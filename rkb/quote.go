@@ -102,6 +102,13 @@ func quoteHasFigure(quote, found string) bool {
 			}
 		}
 		if !derived {
+			fEff := f
+			if fEff.Class == "" && i+1 < len(fs) && (fs[i+1].Class == "mult" || fs[i+1].Class == "pp") {
+				fEff.Class = fs[i+1].Class
+			}
+			derived = derivedFromQuoted(fEff, q)
+		}
+		if !derived {
 			return false
 		}
 	}
@@ -115,7 +122,8 @@ func figureIn(f figure, q []figure) bool {
 }
 
 // figuresHeld returns the figures of q that are f: the same quantity, with f's
-// unit when f names one.
+// unit when f names one. An unsigned percentage reduction ("23.6%") matches a
+// signed reduction in a source table ("-23.6%").
 func figuresHeld(f figure, q []figure) []figure {
 	var out []figure
 	for _, g := range q {
@@ -124,9 +132,85 @@ func figuresHeld(f figure, q []figure) []figure {
 		}
 		if sameQuantity(f, g, 1) || sameQuantity(g, f, 1) {
 			out = append(out, g)
+			continue
+		}
+		if f.Class == "pct" && g.Class == "pct" && !strings.HasPrefix(f.Tok, "-") && strings.HasPrefix(g.Tok, "-") {
+			gu := g
+			gu.Tok = strings.TrimPrefix(g.Tok, "-")
+			if sameQuantity(f, gu, 1) || sameQuantity(gu, f, 1) {
+				out = append(out, g)
+			}
 		}
 	}
 	return out
+}
+
+// derivedFromQuoted checks whether a derived figure in found is arithmetically
+// justified by quoted operands in q:
+//   - mult / pct: ratio or percentage change between two same-class non-pct figures in q
+//   - pp: difference between two pct figures in q, or 100× a decimal proportion (0 < |g| <= 1) in q
+//   - unitless count (>= 20): sum of two distinct unitless figures (>= 10 each) in q
+func derivedFromQuoted(f figure, q []figure) bool {
+	fv := numVal(f.Tok) * f.Mult
+	if math.IsNaN(fv) {
+		return false
+	}
+	tol := precision(f.Tok)*f.Mult + 1e-9
+	switch f.Class {
+	case "mult", "pct":
+		for a := range q {
+			for b := range q {
+				if a != b && derivedFrom(f, q[a], q[b]) {
+					return true
+				}
+			}
+		}
+	case "pp":
+		dv := math.Abs(fv)
+		for a := range q {
+			if q[a].Class == "" && strings.Contains(q[a].Tok, ".") {
+				v := math.Abs(numVal(q[a].Tok) * q[a].Mult)
+				if v > 0 && v <= 1 && math.Abs(dv-v*100) <= tol {
+					return true
+				}
+			}
+			if q[a].Class != "pct" {
+				continue
+			}
+			for b := a + 1; b < len(q); b++ {
+				if q[b].Class != "pct" {
+					continue
+				}
+				diff := math.Abs(numVal(q[b].Tok)*q[b].Mult - numVal(q[a].Tok)*q[a].Mult)
+				if math.Abs(dv-diff) <= tol {
+					return true
+				}
+			}
+		}
+	case "":
+		if fv < 20 {
+			return false
+		}
+		for a := range q {
+			if q[a].Class != "" {
+				continue
+			}
+			va := numVal(q[a].Tok) * q[a].Mult
+			if va < 10 {
+				continue
+			}
+			for b := a + 1; b < len(q); b++ {
+				if q[b].Class != "" {
+					continue
+				}
+				vb := numVal(q[b].Tok) * q[b].Mult
+				if vb >= 10 && math.Abs(fv-(va+vb)) <= tol {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // derivedFrom reports whether d is the percentage change from `from` to `to`

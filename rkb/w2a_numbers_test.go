@@ -125,3 +125,83 @@ func TestW2AIngestRefusesQuoteWithoutTheFigure(t *testing.T) {
 		t.Errorf("verdict %s", v)
 	}
 }
+
+func TestQuoteHasFigureDerivedAndSigned(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		quote, found string
+		want         bool
+	}{
+		{
+			"signed pct reduction matches unsigned pct found",
+			"| verify-citations, embedder path | 1,478,223 ns/op | 1,129,088 ns/op | **−23.6%** (re-run: −22.2%) |",
+			"23.6%",
+			true,
+		},
+		{
+			"computed ratio range from raw KL pairs in quote",
+			"vs fp32 over 155 positions: transformers bf16 mean KL 5.736e-4 ... tessl bf16 mean KL 3.430e-5 ... over 512 positions: transformers bf16 mean KL 3.791e-4 ... tessl bf16 mean KL 3.132e-5",
+			"12.1–16.7×",
+			true,
+		},
+		{
+			"computed episode sum from two quoted arms",
+			"two locally served models (1,440 episodes), plus a separately registered API-served arm (1,440 more).",
+			"2,880 episodes",
+			true,
+		},
+		{
+			"percentage-point range from pct pairs and decimal deltas",
+			"Qwen 3.8 27B rises from 79.4% to 95.0% (Δ = +0.156) and Ornith-1.5 35B-A3B from 40.0% to 60.6% (Δ = +0.206).",
+			"15.6–20.6 percentage points",
+			true,
+		},
+		// Adversarial rejections
+		{
+			"wrong signed pct value still rejected",
+			"| verify-citations | **−19.2%** |",
+			"23.6%",
+			false,
+		},
+		{
+			"cross-class ratio rejected (servers vs ms)",
+			"5 servers answered in 20 ms at median",
+			"4×",
+			false,
+		},
+		{
+			"wrong computed ratio rejected",
+			"transformers bf16 mean KL 5.000e-4 ... tessl bf16 mean KL 3.430e-5",
+			"16.7×",
+			false,
+		},
+		{
+			"wrong sum rejected",
+			"first arm 1,440 episodes, second arm 1,000 episodes",
+			"2,880 episodes",
+			false,
+		},
+		{
+			"tiny accidental sum rejected",
+			"1 retry and 2 fallbacks",
+			"3 episodes",
+			false,
+		},
+		{
+			"bare integer does not satisfy percentage points",
+			"tested 15.6 queries across 20.6 shards",
+			"15.6–20.6 percentage points",
+			false,
+		},
+		{
+			"time unit still never satisfies pct",
+			"run 7: the cache answered 40 ms at median across all of the runs",
+			"40%",
+			false,
+		},
+	} {
+		if got := quoteHasFigure(tc.quote, tc.found); got != tc.want {
+			t.Errorf("%s: quoteHasFigure(%q, %q) = %v, want %v", tc.name, tc.quote, tc.found, got, tc.want)
+		}
+	}
+}
