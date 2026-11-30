@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Http } from "../src/crawler";
-import { crawlRow, progressText, runCrawlToVani } from "../src/crawlrun";
+import { crawlRow, crawlStatus, isCrawlRunning, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, stopCrawl } from "../src/crawlrun";
 import { MAX_PAGE_JOB_LINKS } from "../src/scraper";
 
 const ORIGIN = "https://acme.wd1.myworkdayjobs.com";
@@ -313,5 +313,116 @@ describe("progressText", () => {
     expect(progressText({ phase: "listing", done: 3, of: 138, jobs: 60 })).toBe("Listing the board… 60 jobs found (about 138 pages)");
     expect(progressText({ phase: "details", done: 4, of: 200, jobs: 4 })).toBe("Reading descriptions 4/200…");
     expect(progressText({ phase: "pages", done: 2, jobs: 40 })).toBe("Page 2: 40 jobs so far…");
+  });
+});
+
+describe("stopCrawl, onCrawlState, and crawlRow sync", () => {
+  test("stopCrawl wakes in-flight abort-aware sleep immediately, sends nothing, and syncs crawlRow", async () => {
+    const events: boolean[] = [];
+    const unsub = onCrawlState(active => { events.push(active); });
+    const sent: unknown[] = [];
+
+    // Multi-card LinkedIn DOM where clicking cards enters abortSleep (~450ms delay).
+    const cardEl = {
+      tagName: "DIV",
+      localName: "div",
+      getAttribute: (n: string) => n === "role" ? "button" : n === "componentkey" ? "job-card-component-ref-4499000011" : null,
+      hasAttribute: () => false,
+      querySelectorAll: (sel: string) => {
+        if (sel === "p") {
+          return [
+            { tagName: "P", localName: "p", textContent: "Staff Engineer", getAttribute: () => null, querySelectorAll: () => [], children: [], childNodes: [] },
+            { tagName: "P", localName: "p", textContent: "Acme Corp", getAttribute: () => null, querySelectorAll: () => [], children: [], childNodes: [] },
+            { tagName: "P", localName: "p", textContent: "Austin, TX (Remote)", getAttribute: () => null, querySelectorAll: () => [], children: [], childNodes: [] },
+          ];
+        }
+        return [];
+      },
+      querySelector: () => null,
+      children: [],
+      childNodes: [],
+      click: () => {},
+      scrollIntoView: () => {},
+    };
+    const fakeDoc = {
+      title: "LinkedIn",
+      querySelector: (sel: string) => sel.includes("SearchResultsMainContent") ? {
+        querySelectorAll: (s: string) => s === '[role="button"][componentkey]' ? [cardEl] : [],
+      } : null,
+      querySelectorAll: (sel: string) => {
+        if (sel === '[role="button"][componentkey]') return [cardEl];
+        return [];
+      },
+      createElement: () => ({}),
+    } as unknown as Document;
+
+    // Two thin cards so crawlLinkedIn sleeps between clicks via real setTimeout abortSleep.
+    const card2 = {
+      ...cardEl,
+      getAttribute: (n: string) => n === "role" ? "button" : n === "componentkey" ? "job-card-component-ref-4499000022" : null,
+    };
+    (fakeDoc.querySelectorAll as unknown) = (sel: string) => (sel === '[role="button"][componentkey]' ? [cardEl, card2] : []);
+    (fakeDoc.querySelector as unknown) = (sel: string) => sel.includes("SearchResultsMainContent") ? {
+      querySelectorAll: (s: string) => (s === '[role="button"][componentkey]' ? [cardEl, card2] : s === "p, span" ? [] : []),
+    } : null;
+
+    const started = Date.now();
+    const runP = runLockedCrawl(
+      {
+        doc: fakeDoc,
+        pageUrl: "https://www.linkedin.com/jobs/search-results/?keywords=Rust",
+        pageTitle: "Search | LinkedIn",
+        send: async m => { sent.push(m); return { queued: 1 }; },
+      },
+      false,
+      () => {},
+    );
+
+    expect(isCrawlRunning()).toBe(true);
+    expect(crawlStatus().running).toBe(true);
+
+    // A crawlRow created mid-run immediately shows its Stop button and clicking it aborts the active run.
+    const createdButtons: Array<{ textContent: string; hidden: boolean; disabled: boolean; click?: () => void }> = [];
+    const uiDoc = {
+      createElement: (tag: string) => {
+        const obj: { type: string; textContent: string; title: string; className: string; hidden: boolean; disabled: boolean; style: { cssText: string }; setAttribute: () => void; append: () => void; addEventListener: (ev: string, fn: () => void) => void; click?: () => void } = {
+          type: "",
+          textContent: "",
+          title: "",
+          className: "",
+          hidden: false,
+          disabled: false,
+          style: { cssText: "" },
+          setAttribute: () => {},
+          append: () => {},
+          addEventListener: (ev: string, fn: () => void) => { if (ev === "click") obj.click = fn; },
+        };
+        if (tag === "button") createdButtons.push(obj);
+        return obj;
+      },
+    } as unknown as Document;
+
+    crawlRow(uiDoc, () => ({ doc: doc(), pageUrl: PAGE, pageTitle: "", send: async () => ({}) }), () => false, () => {});
+    const goBtn = createdButtons[0]!;
+    const stopBtn = createdButtons[1]!;
+    expect(goBtn.disabled).toBe(true);
+    expect(stopBtn.hidden).toBe(false);
+
+    stopBtn.click?.();
+    const res = await runP;
+    const elapsed = Date.now() - started;
+
+    unsub();
+    expect(res.ok).toBe(false);
+    expect(res.text).toContain("Stopped.");
+    expect(res.text).toContain("Nothing was sent.");
+    expect(sent).toHaveLength(0);
+    expect(elapsed).toBeLessThan(350);
+    expect(isCrawlRunning()).toBe(false);
+    expect(stopCrawl()).toBe(false);
+    expect(goBtn.disabled).toBe(false);
+    expect(stopBtn.hidden).toBe(true);
+    expect(events[0]).toBe(true);
+    expect(events[events.length - 1]).toBe(false);
   });
 });

@@ -17,6 +17,7 @@ import { isWorkdaySharedHost, workdaySharedPath } from "./applied";
 import { clipBytes, excerpt, extractDetail, plainText } from "./detail";
 import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
+import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, readLinkedInDetail } from "./linkedin";
 import { type UserTargetProfile, rankListing } from "./relevance";
 
 export { clipBytes, excerpt, plainText };
@@ -46,8 +47,21 @@ const MAX_DETAIL_FAILS_IN_ROW = 8;
 export const DEFAULT_WORKDAY_DETAILS = 200;
 /** Descriptions a generic DOM crawl fetches by default from same-origin posting URLs, most relevant first. */
 export const DEFAULT_PAGE_DETAILS = 50;
+/** Descriptions a live-DOM LinkedIn crawl captures by clicking cards in the split pane, most relevant first. */
+export const DEFAULT_LINKEDIN_DETAILS = 1000;
+/** Default maximum pages walked on LinkedIn search results. */
+export const DEFAULT_LINKEDIN_PAGES = 40;
 const MAX_PAGE_DETAIL_FAILS_IN_ROW = 5;
 const THIN_SNIPPET_BYTES = 400;
+const MAX_LINKEDIN_SCROLL_STEPS = 30;
+
+function hostOfUrl(raw: string): string {
+  try {
+    return new URL(raw).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
 
 export interface CrawlOptions {
   /** Stops the crawl; what was collected so far is still returned. */
@@ -70,6 +84,10 @@ export interface CrawlOptions {
   deadlineMs?: number;
   /** How long a clicked "next" may take to change the list, in ms. */
   pageWaitMs?: number;
+  /** How long a clicked split-pane job card may take to load its detail pane, in ms. */
+  detailWaitMs?: number;
+  /** Optional subset of listing job URLs whose descriptions and rows should be captured and returned. */
+  onlyUrls?: ReadonlySet<string>;
   /** The company the jobs belong to; Workday's API does not name it. */
   company?: string;
   profile?: Partial<UserTargetProfile>;
@@ -680,7 +698,7 @@ export interface PageDeps {
 
 // Whole-string matches only: "Next Gen Platform Engineer" or "Next slide" is not a pager.
 const ARROWS = "[›»>→]{1,2}";
-const NEXT_WORDS = "(go to )?(the )?next( page| results| set of results)?|more results";
+const NEXT_WORDS = "(go to |view )?(the )?next( page| results| set of results)?|more results";
 const NEXT_TEXT = new RegExp(`^(${NEXT_WORDS})(\\s*${ARROWS})?$`, "i");
 const ARROW_ONLY = new RegExp(`^${ARROWS}$`);
 const MORE_TEXT = /^(load|show|see|view) more( jobs| results| positions| openings| roles)?$/i;
@@ -765,13 +783,17 @@ export function findNext(doc: Document, pageUrl: string): NextStep {
     if (step) return step;
   }
 
+  const inCarousel = (el: HTMLElement): boolean => {
+    if (typeof el.closest !== "function") return false;
+    return el.closest('[aria-roledescription="carousel"], [data-testid*="carousel"]') !== null;
+  };
   const found = doc.querySelectorAll('button, a, [role="button"]');
-  const all = Array.from(found).slice(0, MAX_CONTROLS) as HTMLElement[];
+  const all = Array.from(found).slice(0, MAX_CONTROLS).filter(el => !inCarousel(el as HTMLElement)) as HTMLElement[];
   const label = (el: HTMLElement) => (el.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
   const text = (el: HTMLElement) => (el.textContent ?? "").replace(/\s+/g, " ").trim();
   // Strongest signal first; a bare arrow (often a carousel's) only when nothing better is there.
   const tiers: Array<(el: HTMLElement) => boolean> = [
-    el => el.getAttribute("data-uxi-element-id") === "next",
+    el => el.getAttribute("data-uxi-element-id") === "next" || el.getAttribute("data-testid") === "pagination-controls-next-button-visible",
     el => NEXT_TEXT.test(label(el)) || NEXT_TEXT.test(text(el)),
     el => MORE_TEXT.test(text(el)) || MORE_TEXT.test(label(el)),
     el => ARROW_ONLY.test(text(el)) && label(el) === "",
@@ -1028,6 +1050,350 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
   };
 }
 
+function mergePageJob(map: Map<string, PageJob>, key: string, incoming: PageJob): void {
+  const cur = map.get(key);
+  if (!cur) {
+    map.set(key, incoming);
+    return;
+  }
+  map.set(key, {
+    ...cur,
+    title: cur.title || incoming.title,
+    company: cur.company || incoming.company,
+    location: cur.location || incoming.location,
+    posted: cur.posted || incoming.posted,
+    snippet: bytes(incoming.snippet) > bytes(cur.snippet) ? incoming.snippet : cur.snippet,
+  });
+}
+
+function dispatchScroll(el: HTMLElement): void {
+  if (typeof el.dispatchEvent !== "function" || typeof Event !== "function") return;
+  try { el.dispatchEvent(new Event("scroll")); } catch {}
+}
+
+/**
+ * Walk a live LinkedIn results page without background HTTP fetches: scroll its virtualized list
+ * container to reveal all cards on the current page, click ranked thin cards to capture full split-pane
+ * descriptions, and advance via the real search pagination control (never photo carousels).
+ */
+export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDeps, options: CrawlOptions = {}): Promise<CrawlReport> {
+  const maxPages = Math.max(1, options.maxPages ?? DEFAULT_LINKEDIN_PAGES);
+  const maxJobs = Math.max(1, options.maxJobs ?? 2000);
+  const rawMaxDetails = options.maxDetails ?? DEFAULT_LINKEDIN_DETAILS;
+  const maxDetails = Number.isFinite(rawMaxDetails) ? Math.max(0, Math.min(Math.floor(rawMaxDetails), maxJobs)) : 0;
+  const waitMs = options.pageWaitMs ?? 10_000;
+  const detailWaitMs = options.detailWaitMs ?? 5_000;
+  const delay = options.delayMs ?? 450;
+  const scrollDelay = options.delayMs !== undefined ? Math.min(options.delayMs, 250) : 250;
+  const pollStep = delay === 0 ? 0 : 150;
+  const pagePollStep = delay === 0 ? 0 : 250;
+  const onlyKeys = options.onlyUrls && options.onlyUrls.size > 0
+    ? new Set([...options.onlyUrls].map(jobKey).filter(Boolean))
+    : null;
+
+  const liveUrl = (): string => {
+    try {
+      return doc.defaultView?.location?.href || pageUrl;
+    } catch {
+      return pageUrl;
+    }
+  };
+
+  const notes: string[] = [];
+  const seen = new Map<string, PageJob>();
+  const described = new Set<string>();
+  let pages = 0;
+  let complete = false;
+  let shortened = 0;
+  let unread = 0;
+  let expected: number | undefined;
+  let detailsUsed = 0;
+  let filled = 0;
+  let detailFailed = 0;
+  let failedInRow = 0;
+  let stoppedByFails = false;
+
+  const collectStep = (pageMap: Map<string, PageJob>, url: string): void => {
+    const read = readScrape(deps.scrape(doc, url));
+    if (read.boardTotal !== undefined) expected = Math.max(expected ?? 0, read.boardTotal);
+    if (read.unread > 0) unread += read.unread;
+    for (const j of read.jobs) {
+      const k = jobKey(j.url);
+      if (k) mergePageJob(pageMap, k, j);
+    }
+    const active = readLinkedInDetail(doc, url);
+    if (active && active.description && active.url) {
+      const ak = jobKey(active.url);
+      const cur = ak ? pageMap.get(ak) : undefined;
+      if (ak && cur && cur.snippet === excerpt(active.description, MAX_SNIPPET).text) {
+        described.add(ak);
+      }
+    }
+  };
+
+  try {
+    for (;;) {
+      if (options.signal?.aborted) { notes.push("stopped"); break; }
+
+      const url = liveUrl();
+      const pageMap = new Map<string, PageJob>();
+      collectStep(pageMap, url);
+
+      // Scroll virtualized LazyColumn / results pane to hydrate cards across the whole page.
+      const scroller = findLinkedInScrollContainer(doc);
+      if (scroller && typeof scroller.scrollHeight === "number" && typeof scroller.clientHeight === "number" && scroller.scrollHeight > scroller.clientHeight + 20) {
+        const stepSize = Math.max(300, Math.floor(scroller.clientHeight * 0.75));
+        let steps = 0;
+        for (let top = stepSize; steps < MAX_LINKEDIN_SCROLL_STEPS; top += stepSize, steps++) {
+          const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          const target = Math.min(top, maxTop);
+          scroller.scrollTop = target;
+          dispatchScroll(scroller);
+          await deps.sleep(scrollDelay);
+          if (options.signal?.aborted) break;
+          collectStep(pageMap, liveUrl());
+          const updatedMaxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+          if (target >= updatedMaxTop) break;
+        }
+        scroller.scrollTop = 0;
+        dispatchScroll(scroller);
+      }
+
+      if (options.signal?.aborted) { notes.push("stopped"); break; }
+
+      let fresh = 0;
+      const pageKeys: string[] = [];
+      for (const [k, j] of pageMap) {
+        if (!seen.has(k)) {
+          if (seen.size >= maxJobs) break;
+          const ex = excerpt(j.snippet);
+          if (ex.shortened) shortened++;
+          seen.set(k, { ...j, snippet: ex.text });
+          fresh++;
+        }
+        if (seen.has(k)) pageKeys.push(k);
+      }
+
+      pages++;
+      options.onProgress?.({ phase: "pages", done: pages, jobs: seen.size });
+
+      if (pages > 1 && fresh === 0) {
+        notes.push(`page ${pages} showed no jobs not already seen`);
+        break;
+      }
+
+      // Capture full JDs from the live split-pane for every job on this page before paginating away.
+      if (maxDetails > 0 && detailsUsed < maxDetails && !stoppedByFails && !options.signal?.aborted) {
+        const missing = pageKeys
+          .filter(k => !described.has(k) && (!onlyKeys || onlyKeys.has(k)))
+          .map(k => ({ key: k, j: seen.get(k)! }));
+        const ranked = missing
+          .map((item, idx) => ({ ...item, idx, score: rankListing(item.j, options.profile) }))
+          .sort((a, b) => b.score - a.score || a.idx - b.idx);
+        const budget = Math.max(0, maxDetails - detailsUsed);
+        const picked = ranked.slice(0, budget);
+        const detailTotal = onlyKeys
+          ? Math.min(maxDetails, onlyKeys.size)
+          : Math.min(maxDetails, Math.max(expected ?? 0, seen.size));
+
+        for (const item of picked) {
+          if (options.signal?.aborted) { notes.push("stopped"); break; }
+          const id = linkedInJobId(item.j.url);
+          if (!id) continue;
+
+          // Check whether this posting's full JD is already loaded in the right-hand pane.
+          const currentDetail = readLinkedInDetail(doc, liveUrl());
+          if (currentDetail && currentDetail.description && currentDetail.jobId === id) {
+            const ex = excerpt(currentDetail.description, MAX_SNIPPET);
+            if (ex.shortened) shortened++;
+            const company = currentDetail.company || item.j.company;
+            const location = !item.j.location || item.j.location.toLowerCase() === company.toLowerCase()
+              ? (currentDetail.location || item.j.location)
+              : item.j.location;
+            seen.set(item.key, {
+              ...item.j,
+              snippet: ex.text,
+              company,
+              location,
+              posted: item.j.posted || currentDetail.posted,
+            });
+            described.add(item.key);
+            filled++;
+            detailsUsed++;
+            failedInRow = 0;
+            try { options.onProgress?.({ phase: "details", done: detailsUsed, of: detailTotal, jobs: filled }); } catch {}
+            continue;
+          }
+
+          let btn = findLinkedInCardButton(doc, id);
+          if (!btn && scroller && typeof scroller.scrollHeight === "number" && typeof scroller.clientHeight === "number" && scroller.scrollHeight > scroller.clientHeight + 20) {
+            const stepSize = Math.max(300, Math.floor(scroller.clientHeight * 0.75));
+            let steps = 0;
+            for (let top = 0; steps < MAX_LINKEDIN_SCROLL_STEPS; top += stepSize, steps++) {
+              const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+              const target = Math.min(top, maxTop);
+              scroller.scrollTop = target;
+              dispatchScroll(scroller);
+              await deps.sleep(scrollDelay);
+              if (options.signal?.aborted) break;
+              btn = findLinkedInCardButton(doc, id);
+              const updatedMaxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+              if (btn || target >= updatedMaxTop) break;
+            }
+          }
+
+          if (options.signal?.aborted) { notes.push("stopped"); break; }
+          if (!btn) {
+            detailFailed++;
+            failedInRow++;
+            if (failedInRow >= MAX_PAGE_DETAIL_FAILS_IN_ROW) { stoppedByFails = true; break; }
+            continue;
+          }
+
+          if (detailsUsed > 0) await deps.sleep(delay);
+          if (options.signal?.aborted) { notes.push("stopped"); break; }
+
+          const prevDesc = readLinkedInDetail(doc, liveUrl())?.description ?? "";
+          try { btn.scrollIntoView?.({ block: "nearest" }); } catch {}
+          btn.click();
+
+          const maxPolls = Math.max(1, Math.min(40, pollStep > 0 ? Math.ceil(detailWaitMs / pollStep) : 2));
+          let matched: ReturnType<typeof readLinkedInDetail> = null;
+          for (let attempt = 0; attempt < maxPolls; attempt++) {
+            await deps.sleep(pollStep);
+            if (options.signal?.aborted) break;
+            const d = readLinkedInDetail(doc, liveUrl());
+            if (d && d.description && (d.jobId === id || (d.jobId === "" && d.description !== prevDesc))) {
+              matched = d;
+              break;
+            }
+          }
+
+          if (options.signal?.aborted) { notes.push("stopped"); break; }
+          detailsUsed++;
+          if (matched) {
+            failedInRow = 0;
+            filled++;
+            const ex = excerpt(matched.description, MAX_SNIPPET);
+            if (ex.shortened) shortened++;
+            const company = matched.company || item.j.company;
+            const location = !item.j.location || item.j.location.toLowerCase() === company.toLowerCase()
+              ? (matched.location || item.j.location)
+              : item.j.location;
+            seen.set(item.key, {
+              ...item.j,
+              snippet: ex.text,
+              company,
+              location,
+              posted: item.j.posted || matched.posted,
+            });
+            described.add(item.key);
+          } else {
+            detailFailed++;
+            failedInRow++;
+          }
+          try { options.onProgress?.({ phase: "details", done: detailsUsed, of: detailTotal, jobs: filled }); } catch {}
+          if (failedInRow >= MAX_PAGE_DETAIL_FAILS_IN_ROW) { stoppedByFails = true; break; }
+        }
+      }
+
+      if (options.signal?.aborted) { if (!notes.includes("stopped")) notes.push("stopped"); break; }
+      if (seen.size >= maxJobs) { notes.push(`stopped at ${maxJobs} jobs`); break; }
+      if (pages >= maxPages) {
+        if (maxPages === 1) complete = true;
+        else notes.push(`stopped at the limit of ${maxPages} pages`);
+        break;
+      }
+
+      let nextBtn = findLinkedInNextButton(doc);
+      if (!nextBtn) {
+        const disabledPrimary = doc.querySelector('button[data-testid="pagination-controls-next-button-visible"], button.artdeco-pagination__button--next');
+        if (disabledPrimary) {
+          complete = true;
+          break;
+        }
+        const fallback = findNext(doc, liveUrl());
+        if (fallback.kind === "none") {
+          if (fallback.why) notes.push(fallback.why);
+          else complete = true;
+          break;
+        }
+        if (fallback.kind === "load") {
+          notes.push("LinkedIn next-page link navigates away and was not fetched");
+          break;
+        }
+        nextBtn = fallback.el;
+      }
+
+      await deps.sleep(delay);
+      if (options.signal?.aborted) { notes.push("stopped"); break; }
+
+      const beforeSet = new Set(pageMap.keys());
+      const beforeFp = [...pageMap.keys()].join("|");
+      nextBtn.click();
+
+      let changed = false;
+      let lastFp = "";
+      const maxPagePolls = Math.max(2, Math.min(80, pagePollStep > 0 ? Math.ceil(waitMs / pagePollStep) : 4));
+      for (let attempt = 0; attempt < maxPagePolls; attempt++) {
+        await deps.sleep(pagePollStep);
+        if (options.signal?.aborted) break;
+        const now = readScrape(deps.scrape(doc, liveUrl())).jobs;
+        const nowKeys = now.map(j => jobKey(j.url)).filter(Boolean);
+        const fp = nowKeys.join("|");
+        const hasNew = nowKeys.length > 0 && fp !== beforeFp && nowKeys.some(k => !beforeSet.has(k));
+        if (hasNew && fp === lastFp) {
+          changed = true;
+          break;
+        }
+        lastFp = hasNew ? fp : "";
+      }
+
+      if (options.signal?.aborted) { notes.push("stopped"); break; }
+      if (!changed) {
+        notes.push(`page ${pages + 1} did not load within ${Math.round(waitMs / 1000)} s`);
+        break;
+      }
+    }
+  } catch (e) {
+    notes.push(`the walk failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  const outEntries = onlyKeys
+    ? [...seen.entries()].filter(([k]) => onlyKeys.has(k))
+    : [...seen.entries()];
+  const remainingUnread = outEntries.filter(([k]) => !described.has(k)).length;
+  if (detailFailed > 0) {
+    complete = false;
+    notes.push(`${detailFailed} job description${detailFailed === 1 ? "" : "s"} could not be read; listing text kept`);
+  }
+  if (stoppedByFails) {
+    complete = false;
+    notes.push(`stopped reading descriptions after ${MAX_PAGE_DETAIL_FAILS_IN_ROW} failures in a row`);
+  }
+  if (remainingUnread > 0 && detailsUsed >= maxDetails && maxDetails > 0) {
+    complete = false;
+    notes.push(`${remainingUnread} job${remainingUnread === 1 ? "" : "s"} left without full descriptions (descriptions read for the top ${detailsUsed})`);
+  }
+
+  const outJobs = outEntries.map(([, j]) => j);
+  const short = !onlyKeys && maxPages > 1 && expected !== undefined && seen.size < expected;
+  if (complete && short) notes.push(`the board lists ${expected} jobs and ${seen.size} were read`);
+
+  const whole = complete && unread === 0 && !short && detailFailed === 0 && !stoppedByFails;
+  return {
+    mode: "pages",
+    jobs: outJobs,
+    listed: outJobs.length,
+    ...(expected !== undefined ? { expected } : {}),
+    requests: 0,
+    parts: pages,
+    shortened,
+    complete: whole,
+    notes: whole ? [] : notes,
+  };
+}
+
 // ---------------------------------------------------------------- Handing the crawl to Vani
 
 export interface SendResult {
@@ -1162,10 +1528,12 @@ export async function sendScrape(
   return { ok: said.ok, text: left ? `${said.text.replace(/[.\s]+$/, "")}. ${left}` : said.text };
 }
 
-/** The crawl a page calls for: Workday's API on a Workday board, its own pagination anywhere else. */
+/** The crawl a page calls for: Workday's API on a Workday board, live-DOM crawl on LinkedIn, pagination anywhere else. */
 export async function crawlListing(doc: Document, pageUrl: string, deps: PageDeps, options: CrawlOptions = {}, http?: Http): Promise<CrawlReport> {
   const wd = parseWorkdayBoard(pageUrl);
-  return wd ? crawlWorkday(wd, options, http) : crawlPages(doc, pageUrl, deps, options);
+  if (wd) return crawlWorkday(wd, options, http);
+  if (isLinkedInHost(hostOfUrl(pageUrl))) return crawlLinkedIn(doc, pageUrl, deps, options);
+  return crawlPages(doc, pageUrl, deps, options);
 }
 
 /** The crawl's outcome in one line, saying what was left out; never reads as complete when it was not. */

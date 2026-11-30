@@ -16,6 +16,7 @@ import { excerpt, isPagerText, sameListing } from "./crawler";
 import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
 import { scorePillText } from "./joblist";
 import { unreadSite, unreadSiteText } from "./jobsites";
+import { canonicalLinkedInJobUrl, cleanCompanyLogoAlt, isLinkedInHost, linkedInJobId, scrapeLinkedInPage } from "./linkedin";
 
 const WORKDAY_JOBS_HOST = /(^|\.)myworkdayjobs\.com$/;
 /** A Workday host: tenant-labelled, or the shared wd{N}.myworkdaysite.com. */
@@ -149,7 +150,7 @@ function jobId(title: string, company: string, url: string): string {
 }
 
 const NON_JOB_EXACT_TEXT = /^(privacy(\s+policy)?|terms(\s+of\s+(service|use))?|cookie(s|\s+policy)?|our\s+culture|life\s+at\s+[\w\s]+|benefits|about(\s+us)?|contact(\s+us)?|log\s*in|sign\s*in|blog|press|news|events|all\s+jobs|search\s+jobs|back\s+to\s+jobs?|menu|close)$/i;
-const NON_JOB_HREF = /\/(privacy(-policy)?|terms(-of-(service|use))?|cookies?|about(-us)?|contact(-us)?|login|signin|blog|news|events)\/?$/i;
+const NON_JOB_HREF = /\/(privacy(-policy)?|terms(-of-(service|use))?|cookies?|about(-us)?|contact(-us)?|login|signin|blog|news|events|premium|talent\/job-posting-redirect|jobs-tracker|jobs\/preferences|explore-career-insights)\/?$/i;
 
 /** Check if an anchor element looks like a job posting link. */
 function isJobLink(a: HTMLAnchorElement): boolean {
@@ -157,9 +158,12 @@ function isJobLink(a: HTMLAnchorElement): boolean {
   const text = clean(a.textContent).toLowerCase();
   if (!href || href.startsWith("#") || href.startsWith("javascript:")) return false;
   if (NON_JOB_EXACT_TEXT.test(text)) return false;
-  if (NON_JOB_HREF.test(href) && !/\/(jobs?|careers?|positions?|openings?)\//i.test(href)) return false;
+  // Test only the path (never query parameters such as ?utype=job or ?job_title=).
+  const pathOnly = href.split(/[?#]/, 1)[0] ?? "";
+  if (/\/(?:premium|talent\/job-posting-redirect|jobs-tracker|jobs\/preferences|explore-career-insights)(?:\/|$)/i.test(pathOnly)) return false;
+  if (NON_JOB_HREF.test(pathOnly) && !/\/(jobs?|careers?|positions?|openings?)\//i.test(pathOnly)) return false;
 
-  const pathMatches = /\b(jobs?|careers?|positions?|openings?|apply|postings?|opportunities)\b/.test(href);
+  const pathMatches = /\b(jobs?|careers?|positions?|openings?|apply|postings?|opportunities)\b/.test(pathOnly);
   const textMatches = /\b(engineer|developer|designer|manager|specialist|lead|analyst|architect|consultant|director|scientist|fellow|intern|counsel|officer|associate|coordinator|head|vp)\b/.test(text);
 
   return pathMatches && (textMatches || text.length > 5);
@@ -236,6 +240,9 @@ const GENERIC_COUNT_HEADING =
 const GENERIC_ATS_LABEL =
   /^(?:greenhouse|lever|ashby|workday|smartrecruiters|icims)(?:\s+(?:hq|software|careers?|jobs?|job\s+board|careers?\s+portal|portal))?\s*[!.]*$/i;
 
+const GENERIC_JOB_SITE_LABEL =
+  /^(?:linkedin|indeed|glassdoor|naukri|ziprecruiter|wellfound|angellist|dice|monster|simplyhired)(?:\s+(?:jobs?|careers?|talent|inc))?\s*[!.]*$/i;
+
 const GENERIC_COMPANY_WORD =
   /^(?:open|all|current|search(?:\s+for)?|back(?:\s+to)?|return(?:\s+to)?|explore|find|browse|view(?:\s+all)?|available|our|company|home|portal|hiring)\s*[!.]*$/i;
 
@@ -246,9 +253,9 @@ function isGenericBoardHeading(s: string): boolean {
 
 function isGenericCompanyCandidate(s: string): boolean {
   const t = clean(s);
-  if (isGenericBoardHeading(t) || GENERIC_ATS_LABEL.test(t) || GENERIC_COMPANY_WORD.test(t)) return true;
+  if (isGenericBoardHeading(t) || GENERIC_ATS_LABEL.test(t) || GENERIC_JOB_SITE_LABEL.test(t) || GENERIC_COMPANY_WORD.test(t)) return true;
   const parts = t.split(/\s*\|\s*|\s+[-–—·]\s+/).map(clean).filter(Boolean);
-  if (parts.length >= 2 && parts.every(p => isGenericBoardHeading(p) || GENERIC_ATS_LABEL.test(p) || GENERIC_COMPANY_WORD.test(p))) {
+  if (parts.length >= 2 && parts.every(p => isGenericBoardHeading(p) || GENERIC_ATS_LABEL.test(p) || GENERIC_JOB_SITE_LABEL.test(p) || GENERIC_COMPANY_WORD.test(p))) {
     return true;
   }
   const atBoard = /^(?:jobs|careers|openings|opportunities)\s+(?:at|with)\s+(.+)$/i.exec(t);
@@ -308,13 +315,13 @@ function extractCompanyName(doc: Document, fallbackTitle?: string, base?: string
     if (orgName && !isGenericCompanyCandidate(orgName)) return orgName;
   }
 
-  // 3. Logo image alt text (e.g. "Anthropic Logo" -> "Anthropic", or Ashby nav logo alt="Perplexity")
+  // 3. Logo image alt text (e.g. "Anthropic Logo" -> "Anthropic", "Company logo for, Deloitte." -> "Deloitte")
   const logoAlt = doc
     .querySelector(".image-container img[alt], .logo img[alt], a[class*='Logo'] img[alt], a[class*='logo'] img[alt], img[class*='Logo'][alt], img[class*='logo'][alt], img[alt*='logo' i]")
     ?.getAttribute("alt");
   if (logoAlt) {
-    const cleaned = clean(logoAlt.replace(/\s+logo$/i, ""));
-    if (cleaned && cleaned.length > 1 && !/^logo$/i.test(cleaned) && !isGenericCompanyCandidate(cleaned)) {
+    const cleaned = cleanCompanyLogoAlt(logoAlt);
+    if (cleaned && !isGenericCompanyCandidate(cleaned)) {
       return cleaned;
     }
   }
@@ -541,42 +548,6 @@ function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undef
     } catch {}
   }
   return { jobs, unread: budget.over };
-}
-
-/** Scrape listings from LinkedIn jobs results. */
-function scrapeLinkedIn(doc: Document, base: string, profile?: Partial<UserTargetProfile>): ScrapedJob[] {
-  const jobs: ScrapedJob[] = [];
-  const cards = doc.querySelectorAll("li.jobs-search-results__list-item, .job-card-container, .base-card");
-
-  cards.forEach(card => {
-    const titleEl = card.querySelector(".job-card-list__title, .base-search-card__title, a.job-card-container__link");
-    const compEl = card.querySelector(".job-card-container__company-name, .base-search-card__subtitle");
-    const locEl = card.querySelector(".job-card-container__metadata-item, .job-search-card__location");
-    const linkEl = (card.querySelector("a[href*='/jobs/view/'], a.base-card__full-link") ?? titleEl) as HTMLAnchorElement | null;
-    const snippetEl = card.querySelector(".job-card-list__snippet, .base-search-card__metadata");
-
-    const title = clean(titleEl?.textContent);
-    const company = clean(compEl?.textContent);
-    const location = clean(locEl?.textContent);
-    const url = resolveUrl(linkEl?.getAttribute("href"), base);
-    const snippet = clean(snippetEl?.textContent);
-
-    if (title && url) {
-      const relevance = evaluateRelevance({ title, company, description: snippet, location }, profile);
-      jobs.push({
-        id: jobId(title, company, url),
-        title,
-        company,
-        location,
-        url,
-        salary: extractSalaryRange(card.textContent ?? ""),
-        snippet,
-        relevance,
-      });
-    }
-  });
-
-  return jobs;
 }
 
 /** Scrape listings from Indeed search results. */
@@ -1160,6 +1131,7 @@ export function namesPosting(url: string): boolean {
     return false;
   }
   if (ID_PARAMS.some(p => (u.searchParams.get(p) ?? "").trim() !== "")) return true;
+  if (/^\d+$/.test((u.searchParams.get("currentJobId") ?? "").trim())) return true;
   return u.pathname.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || UUID.test(seg));
 }
 
@@ -1277,8 +1249,11 @@ function scrapeGeneric(doc: Document, base: string, profile?: Partial<UserTarget
 
 /** One posting's key across readers: its URL without a trailing slash, or title and company without one. */
 function dedupeKey(j: ScrapedJob): string {
-  // A Workday posting has several routes (/job/, /details/, locale-prefixed); applied.ts folds them to one key.
-  const folded = isWorkdayHost(hostOf(j.url)) ? postingKey(j.url) : null;
+  // A Workday or LinkedIn posting has several routes; fold them to one canonical key.
+  const host = hostOf(j.url);
+  const wd = isWorkdayHost(host) ? postingKey(j.url) : null;
+  const liId = !wd && isLinkedInHost(host) ? linkedInJobId(j.url) : null;
+  const folded = wd ?? (liId ? canonicalLinkedInJobUrl(liId) : null);
   return (folded ?? (j.url ? j.url.replace(/\/$/, "") : `${j.title}|${j.company}`)).toLowerCase();
 }
 
@@ -1350,8 +1325,12 @@ export function scrapePageJobs(
   }
 
   // Check specific platforms or DOM ATS signatures
-  if (host.includes("linkedin.com")) {
-    jobs.push(...scrapeLinkedIn(currentDoc, base, profile));
+  const onLinkedIn = isLinkedInHost(host);
+  let linkedInTotal: number | undefined;
+  if (onLinkedIn) {
+    const li = scrapeLinkedInPage(currentDoc, base, profile);
+    jobs.push(...li.jobs);
+    linkedInTotal = li.boardTotal;
   } else if (host.includes("indeed.com")) {
     jobs.push(...scrapeIndeed(currentDoc, base, profile));
   } else if (
@@ -1370,18 +1349,20 @@ export function scrapePageJobs(
 
   // The link-by-link reader runs when the readers above found almost nothing, and is also kept when it
   // finds more jobs they missed than they found: a page that marks up a few featured roles as structured
-  // data and lists hundreds more as cards. On an ATS board the readers above already hold every posting,
-  // so the link reader adds no more than a stray navigation link and is not kept.
-  const known = new Set(jobs.map(dedupeKey));
-  const generic = scrapeGeneric(currentDoc, base, profile);
-  const missed = new Set(generic.jobs.map(dedupeKey).filter(k => !known.has(k))).size;
+  // data and lists hundreds more as cards. On an ATS board or LinkedIn the dedicated readers already hold
+  // every posting; falling back to generic anchor scraping on LinkedIn only picks up upsell/nav noise.
   let skipped = 0;
-  if (jobs.length < 2 || missed > known.size) {
-    jobs.push(...generic.jobs);
-    unread += generic.unread;
-    skipped = generic.skipped;
+  if (!onLinkedIn) {
+    const known = new Set(jobs.map(dedupeKey));
+    const generic = scrapeGeneric(currentDoc, base, profile);
+    const missed = new Set(generic.jobs.map(dedupeKey).filter(k => !known.has(k))).size;
+    if (jobs.length < 2 || missed > known.size) {
+      jobs.push(...generic.jobs);
+      unread += generic.unread;
+      skipped = generic.skipped;
+    }
   }
-  const boardTotal = remix.boardTotal ?? talentBrewTotal(currentDoc);
+  const boardTotal = linkedInTotal ?? remix.boardTotal ?? talentBrewTotal(currentDoc);
 
   // Deduplicate by normalized URL or Title+Company. A pager control is never a job, whichever reader
   // found it.

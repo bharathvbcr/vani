@@ -49,6 +49,25 @@ const HOSTS: Record<JobSite, RegExp> = {
   naukri: /(^|\.)naukri\.com$/,
 };
 
+// Job aggregators Vani's daemon does not poll daily (matches cmd/vani/jobsingest.go).
+const UNSUPPORTED_SAVE_HOSTS: readonly RegExp[] = [
+  HOSTS.linkedin,
+  HOSTS.glassdoor,
+  HOSTS.naukri,
+  /(^|\.)indeed\.com$/,
+  /(^|\.)ziprecruiter\.com$/,
+  /(^|\.)wellfound\.com$/,
+  /(^|\.)dice\.com$/,
+  /(^|\.)monster\.com$/,
+  /(^|\.)simplyhired\.com$/,
+];
+
+/** True when Vani refuses `save_search` for `host` (third-party aggregators where only saved jobs are ingested). */
+export function isUnsupportedSaveHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  return h !== "" && UNSUPPORTED_SAVE_HOSTS.some(re => re.test(h));
+}
+
 /** The job site a page's host belongs to, or null. */
 export function jobSiteOf(host: string): JobSiteInfo | null {
   const h = host.trim().toLowerCase().replace(/\.$/, "");

@@ -2,7 +2,7 @@
 import { type Answer, type Bank, type FieldInfo, ownAnswer } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactItems, omitContactAnswers, readImport } from "./contacts";
-import type { CaptureReply, FillReply, ScanReply, ExtensionToBackground } from "./messages";
+import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
 import { type Offer, offerSubject } from "./applied";
@@ -12,7 +12,8 @@ import { boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, type S
 import { type IngestSource, sendable } from "./ingest";
 import { sendScrape } from "./crawler";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
-import { JOB_SITES, searchDefaults, searchUrl } from "./jobsites";
+import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
+import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
 import { scoreWord } from "./jobrow";
 import type { PortalInfo } from "./portal";
 import type { FormAuditReport } from "./formaudit";
@@ -914,6 +915,32 @@ let scrapedUnread = 0;
 let scrapedBoardTotal: number | undefined;
 /** Navigation links the scraped page's link reader left out (ScrapeResult.skipped). */
 let scrapedSkipped = 0;
+/** Hostname reported by the most recent scrape. */
+let scrapedHost = "";
+
+/** Ask the active tab's top frame, falling back to toFrames (auto-injects on activeTab sites like LinkedIn). */
+async function sendToTopFrame<T>(msg: ToContent, valid?: (x: T) => boolean): Promise<T | null> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id === undefined) return null;
+  let r = await chrome.tabs.sendMessage<T>(tab.id, msg, { frameId: 0 }).catch(() => null);
+  if (r === null || r === undefined || (valid && !valid(r))) {
+    const fan = await toFrames<T>(msg, { tabId: tab.id, registered }).catch(() => null);
+    const hit = fan?.answered.find(a => a.frameId === 0)?.reply ?? fan?.answered[0]?.reply ?? null;
+    if (hit !== null && hit !== undefined && (!valid || valid(hit))) return hit;
+    return null;
+  }
+  return r;
+}
+
+function syncCrawlButtons(active: boolean): void {
+  const crawlBtn = $("#scraper-crawl") as HTMLButtonElement | null;
+  const stopBtn = $("#scraper-stop") as HTMLButtonElement | null;
+  if (crawlBtn) crawlBtn.disabled = active;
+  if (stopBtn) {
+    stopBtn.hidden = !active;
+    if (!active) stopBtn.disabled = false;
+  }
+}
 
 /**
  * Send jobs to Vani, every one, in bounded batches (crawler.ts sendScrape), and say what Vani answered, or
@@ -1342,7 +1369,23 @@ function jobCard(j: ScrapedJob): HTMLElement {
   trackBtn.onclick = async () => {
     trackBtn.disabled = true;
     try {
-      const r = await sendToVani({ pageUrl: scrapedPage.pageUrl, pageTitle: scrapedPage.pageTitle, jobs: [j] }, false);
+      let r: { ok: boolean; text: string };
+      if (isLinkedInHost(scrapedHost || host) && !j.description && isHttpUrl(j.url)) {
+        const reply = await sendToTopFrame<{ ok?: boolean; text?: string; error?: string; jobs?: IngestSource[] }>({
+          type: "crawlToVani",
+          saveSearch: false,
+          mode: "page",
+          urls: [j.url],
+        });
+        if (!reply) {
+          r = { ok: false, text: "This page did not answer. Reload it, then try again." };
+        } else {
+          if (Array.isArray(reply.jobs)) mergeScrapedDescriptions(scrapedJobs, reply.jobs);
+          r = { ok: reply.ok === true, text: reply.text ?? reply.error ?? "No answer from Vani." };
+        }
+      } else {
+        r = await sendToVani({ pageUrl: scrapedPage.pageUrl, pageTitle: scrapedPage.pageTitle, jobs: [j] }, false);
+      }
       status(r.ok ? `Vani: ${r.text}.` : r.text, r.ok ? "ok" : "error");
       if (r.ok) flashCopied(trackBtn, "Sent");
       else toast(r.text);
@@ -1434,8 +1477,7 @@ function initScraper(): void {
           toast("No page to scrape.");
           return;
         }
-        // The top frame answers: its URL is the listing page's (every frame has a content script and would answer otherwise).
-        const r = await chrome.tabs.sendMessage<ScrapeResult>(tab.id, { type: "scrapeJobs" }, { frameId: 0 }).catch(() => null);
+        const r = await sendToTopFrame<ScrapeResult>({ type: "scrapeJobs" }, x => Array.isArray(x.jobs));
         if (!r || !Array.isArray(r.jobs)) {
           toast("This page did not answer. Reload it, then scrape again.");
           return;
@@ -1445,8 +1487,11 @@ function initScraper(): void {
           return;
         }
         scrapeGen += 1;
+        scrapedHost = typeof r.host === "string" ? r.host : host;
         const save = $("#scraper-save") as HTMLButtonElement | null;
         if (save) delete save.dataset.sending;
+        const saveSearchBox = $("#scraper-save-search") as HTMLInputElement | null;
+        if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(scrapedHost);
         const out = $("#scraper-save-result");
         if (out) out.textContent = "";
         scrapedJobs = r.jobs;
@@ -1480,18 +1525,82 @@ function initScraper(): void {
       if (out) out.textContent = "Sending...";
       try {
         const again = ($("#scraper-save-search") as HTMLInputElement | null)?.checked ?? false;
-        // Past one batch the popup must stay open: closing it ends the batches after the one in flight.
-        const r = await sendToVani({ ...scrapedPage, jobs }, again, (from, to, total) => {
-          if (out && gen === scrapeGen && total > to - from + 1) out.textContent = `Sending ${from}–${to} of ${total}… keep this popup open until it finishes.`;
-        });
-        if (gen !== scrapeGen) return;
-        if (out) out.textContent = r.text;
-        status(r.ok ? `Vani: ${r.text}.` : r.text, r.ok ? "ok" : "error");
+        if (isLinkedInHost(scrapedHost || host) && jobs.some(j => !j.description)) {
+          if (out) out.textContent = `Reading full JDs for ${jobs.length} LinkedIn job${jobs.length === 1 ? "" : "s"}… (keeps running even if popup closes)`;
+          syncCrawlButtons(true);
+          try {
+            const reply = await sendToTopFrame<{ ok?: boolean; text?: string; error?: string; jobs?: IngestSource[] }>({
+              type: "crawlToVani",
+              saveSearch: again,
+              mode: "page",
+              urls: jobs.map(j => j.url),
+            });
+            if (gen !== scrapeGen) return;
+            const ok = reply?.ok === true;
+            const text = reply?.text ?? reply?.error ?? "This page did not answer. Reload it, then try again.";
+            if (Array.isArray(reply?.jobs)) mergeScrapedDescriptions(scrapedJobs, reply.jobs);
+            if (out) out.textContent = text;
+            status(ok ? `Vani: ${text}` : text, ok ? "ok" : "error");
+          } finally {
+            syncCrawlButtons(false);
+          }
+        } else {
+          // Past one batch the popup must stay open: closing it ends the batches after the one in flight.
+          const r = await sendToVani({ ...scrapedPage, jobs }, again, (from, to, total) => {
+            if (out && gen === scrapeGen && total > to - from + 1) out.textContent = `Sending ${from}–${to} of ${total}… keep this popup open until it finishes.`;
+          });
+          if (gen !== scrapeGen) return;
+          if (out) out.textContent = r.text;
+          status(r.ok ? `Vani: ${r.text}.` : r.text, r.ok ? "ok" : "error");
+        }
       } finally {
         if (gen !== scrapeGen) return;
         delete saveBtn.dataset.sending;
         renderScraper();
       }
+    };
+  }
+
+  const crawlBtn = $("#scraper-crawl") as HTMLButtonElement | null;
+  if (crawlBtn) {
+    crawlBtn.onclick = async () => {
+      const out = $("#scraper-save-result");
+      const done = busy(crawlBtn, "Starting…");
+      try {
+        const again = ($("#scraper-save-search") as HTMLInputElement | null)?.checked ?? false;
+        const reply = await sendToTopFrame<{ ok?: boolean; started?: boolean; text?: string; error?: string }>({
+          type: "crawlToVani",
+          saveSearch: again,
+          mode: "all",
+        });
+        const ok = reply?.ok === true || reply?.started === true;
+        const text = reply?.text ?? reply?.error ?? "This page did not answer. Reload it, then try again.";
+        if (out) out.textContent = text;
+        status(text, ok ? "ok" : "error");
+        toast(text);
+        done();
+        if (reply?.started === true) syncCrawlButtons(true);
+      } catch (e) {
+        done();
+        toast(`Crawl failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    };
+  }
+
+  const stopBtn = $("#scraper-stop") as HTMLButtonElement | null;
+  if (stopBtn) {
+    stopBtn.onclick = async () => {
+      stopBtn.disabled = true;
+      const out = $("#scraper-save-result");
+      const reply = await sendToTopFrame<{ ok?: boolean; stopped?: boolean; text?: string; error?: string }>({
+        type: "crawlToVani",
+        saveSearch: false,
+        mode: "stop",
+      });
+      const text = reply?.text ?? reply?.error ?? "Could not reach the page to stop.";
+      if (out) out.textContent = text;
+      toast(text);
+      syncCrawlButtons(false);
     };
   }
 
@@ -1602,7 +1711,21 @@ async function rescanTab(notify = false): Promise<void> {
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
     if (hostEl) hostEl.textContent = host || "(no page)";
-    if (tab?.id !== undefined) void appliedRow(tab.id, tab.url);
+    if (scrapedJobs.length === 0) {
+      const saveSearchBox = $("#scraper-save-search") as HTMLInputElement | null;
+      if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
+    }
+    if (tab?.id !== undefined) {
+      void appliedRow(tab.id, tab.url);
+      void chrome.tabs
+        .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
+        .then(r => {
+          syncCrawlButtons(r?.running === true);
+          const out = $("#scraper-save-result");
+          if (r?.running === true && out && r.text) out.textContent = r.text;
+        })
+        .catch(() => syncCrawlButtons(false));
+    }
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
       pick: $("#resume-pick"), view: $("#resume-view"), remove: $("#resume-remove"),

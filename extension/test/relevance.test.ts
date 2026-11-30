@@ -22,6 +22,8 @@ describe("relevance engine", () => {
   test("extractSalaryRange extracts various salary formats", () => {
     expect(extractSalaryRange("Salary: $150,000 - $190,000 per year")).toBe("$150,000 - $190,000");
     expect(extractSalaryRange("Comp: $140k to $180k")).toBe("$140k to $180k");
+    expect(extractSalaryRange("Pay: $180K/yr - $240K/yr")).toBe("$180K/yr - $240K/yr");
+    expect(extractSalaryRange("Contract: $75/hr - $95/hr")).toBe("$75/hr - $95/hr");
     expect(extractSalaryRange("Hourly rate: $75/hr")).toBe("$75/hr");
     expect(extractSalaryRange("Competitive compensation and equity")).toBeUndefined();
   });

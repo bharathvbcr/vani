@@ -54,7 +54,13 @@ const bytes = (s: string): number => new TextEncoder().encode(s).length;
  * Crawl the listing `deps.pageUrl` shows and send it to Vani. Stop (the signal) ends the crawl and
  * sends nothing. The answer says what was read, what was left out and what Vani said, never more.
  */
-export async function runCrawlToVani(deps: CrawlRunDeps, saveSearch: boolean, signal: AbortSignal, onStatus: (text: string) => void): Promise<{ text: string; report: CrawlReport }> {
+export async function runCrawlToVani(
+  deps: CrawlRunDeps,
+  saveSearch: boolean,
+  signal: AbortSignal,
+  onStatus: (text: string) => void,
+  opts?: { maxPages?: number; onlyUrls?: readonly string[] },
+): Promise<{ text: string; report: CrawlReport }> {
   const host = (() => { try { return new URL(deps.pageUrl).hostname; } catch { return ""; } })();
   const blocked = unreadSite(host);
   if (blocked) {
@@ -67,16 +73,36 @@ export async function runCrawlToVani(deps: CrawlRunDeps, saveSearch: boolean, si
     return { jobs: r.jobs.map(j => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.description || j.snippet, posted: j.posted })), unread: r.unread, ...(r.boardTotal !== undefined ? { boardTotal: r.boardTotal } : {}) };
   };
   const loader = pageLoader(deps);
-  const pageDeps: PageDeps = { scrape, load: loader, loadDetail: loader, sleep: ms => (deps.http ? deps.http.sleep(ms) : new Promise(r => setTimeout(r, ms))) };
+  const abortSleep = (ms: number): Promise<void> => {
+    if (deps.http) return deps.http.sleep(ms);
+    if (signal.aborted) return Promise.resolve();
+    return new Promise(resolve => {
+      const done = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        clearTimeout(timer);
+        done();
+      };
+      const timer = setTimeout(done, ms);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  };
+  const pageDeps: PageDeps = { scrape, load: loader, loadDetail: loader, sleep: abortSleep };
   const company = workdayCompany(deps.doc); // the board's API does not name it
-  onStatus("Starting the crawl…");
+  onStatus(opts?.maxPages === 1 ? "Reading full descriptions…" : "Starting the crawl…");
   const report = await crawlListing(deps.doc, deps.pageUrl, pageDeps, {
     signal,
     profile: deps.profile,
     company: company || undefined,
+    ...(opts?.maxPages !== undefined ? { maxPages: opts.maxPages } : {}),
+    ...(opts?.onlyUrls ? { onlyUrls: new Set(opts.onlyUrls) } : {}),
     onProgress: p => onStatus(progressText(p)),
   }, deps.http);
-  const read = describeCrawl(report);
+  const read = opts?.maxPages === 1 && report.complete
+    ? `Read ${report.jobs.length} job${report.jobs.length === 1 ? "" : "s"} with full descriptions.`
+    : describeCrawl(report);
   if (signal.aborted) return { text: `Stopped. ${read} Nothing was sent.`, report };
   if (report.jobs.length === 0) return { text: `${read} Nothing to send.`, report };
 
@@ -97,6 +123,77 @@ export async function runCrawlToVani(deps: CrawlRunDeps, saveSearch: boolean, si
 }
 
 let running: AbortController | null = null;
+let lastCrawlStatus = "";
+type CrawlStateListener = (active: boolean, status: string) => void;
+const listeners = new Set<CrawlStateListener>();
+
+function notifyCrawlState(status?: string): void {
+  if (status !== undefined) lastCrawlStatus = status;
+  const active = running !== null;
+  for (const fn of listeners) {
+    try { fn(active, lastCrawlStatus); } catch {}
+  }
+}
+
+/** Subscribe to active crawl / full-JD save transitions across drawer, panel, and popup. */
+export function onCrawlState(fn: CrawlStateListener): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+
+/** Current crawl/full-JD state for reconnecting UI controls. */
+export function crawlStatus(): { running: boolean; status: string } {
+  return { running: running !== null, status: lastCrawlStatus };
+}
+
+/** Abort any running crawl or full-JD save on this page immediately. */
+export function stopCrawl(): boolean {
+  if (!running) return false;
+  running.abort();
+  notifyCrawlState("Stopping…");
+  return true;
+}
+
+/** True while a live crawl or full-JD save is active on this page. */
+export function isCrawlRunning(): boolean {
+  return running !== null;
+}
+
+/**
+ * Run a crawl/full-JD save under the page-level single-flight lock so the floating drawer
+ * and the toolbar popup cannot overlap.
+ */
+export async function runLockedCrawl(
+  deps: CrawlRunDeps,
+  saveSearch: boolean,
+  onStatus: (text: string) => void,
+  opts?: { maxPages?: number; onlyUrls?: readonly string[] },
+): Promise<{ ok: boolean; text: string; report: CrawlReport }> {
+  const empty: CrawlReport = { mode: "pages", jobs: [], listed: 0, requests: 0, parts: 0, shortened: 0, complete: false, notes: [] };
+  if (running) {
+    return { ok: false, text: "A crawl is already running on this page.", report: empty };
+  }
+  const ac = new AbortController();
+  running = ac;
+  const say = (t: string) => {
+    notifyCrawlState(t);
+    onStatus(t);
+  };
+  notifyCrawlState(opts?.maxPages === 1 ? "Reading full descriptions…" : "Starting the crawl…");
+  try {
+    const r = await runCrawlToVani(deps, saveSearch, ac.signal, say, opts);
+    notifyCrawlState(r.text);
+    const ok = !ac.signal.aborted && r.report.jobs.length > 0 && !r.text.includes("does not read");
+    return { ok, text: r.text, report: r.report };
+  } catch (e: unknown) {
+    const msg = `The crawl failed: ${e instanceof Error ? e.message : String(e)}`;
+    notifyCrawlState(msg);
+    return { ok: false, text: msg, report: empty };
+  } finally {
+    running = null;
+    notifyCrawlState();
+  }
+}
 
 /**
  * The drawer row: a "Crawl all pages → Vani" button, a Stop button while it runs, and its status.
@@ -110,30 +207,38 @@ export function crawlRow(doc: Document, deps: () => CrawlRunDeps, saveSearch: ()
   const go = doc.createElement("button");
   go.type = "button";
   go.textContent = "Crawl all pages → Vani";
-  go.title = "Read every page of this listing and send its jobs to Vani. On a Workday board it reads the board's own API and fetches the descriptions of the most relevant jobs; elsewhere it walks the listing and fetches same-origin posting pages for the most relevant roles";
+  go.title = "Read every page of this listing and send its jobs to Vani. On Workday it reads the board's API and fetches descriptions; on LinkedIn it scrolls each page and clicks cards in the split pane to capture full descriptions; elsewhere it walks pagination and fetches same-origin posting pages";
   const stop = doc.createElement("button");
   stop.type = "button";
   stop.textContent = "Stop";
   stop.className = "s";
-  stop.hidden = true;
+  stop.hidden = running === null;
+  go.disabled = running !== null;
   const status = doc.createElement("div");
   status.setAttribute("role", "status");
   status.style.cssText = "font-size:10px;color:#cbd5e1;";
+  if (running !== null && lastCrawlStatus) status.textContent = lastCrawlStatus;
   buttons.append(go, stop);
   row.append(buttons, status);
 
+  onCrawlState((active, text) => {
+    go.disabled = active;
+    stop.hidden = !active;
+    stop.disabled = active && running?.signal.aborted === true;
+    if (text) status.textContent = text;
+  });
+
   go.addEventListener("click", () => {
     if (running) { status.textContent = "A crawl is already running on this page."; return; }
-    const ac = new AbortController();
-    running = ac;
-    go.disabled = true;
-    stop.hidden = false;
-    const say = (t: string) => { status.textContent = t; };
-    void runCrawlToVani(deps(), saveSearch(), ac.signal, say)
-      .then(r => { say(r.text); toast(r.report.jobs.length > 0 && !ac.signal.aborted ? "Crawl finished; see the drawer for what Vani took." : "Crawl ended; see the drawer."); })
-      .catch((e: unknown) => { say(`The crawl failed: ${e instanceof Error ? e.message : String(e)}`); })
-      .finally(() => { running = null; go.disabled = false; stop.hidden = true; });
+    void runLockedCrawl(deps(), saveSearch(), t => { status.textContent = t; })
+      .then(r => {
+        status.textContent = r.text;
+        toast(r.ok ? "Crawl finished; see the drawer for what Vani took." : "Crawl ended; see the drawer.");
+      });
   });
-  stop.addEventListener("click", () => { running?.abort(); status.textContent = "Stopping…"; });
+  stop.addEventListener("click", () => {
+    stop.disabled = true;
+    if (stopCrawl()) status.textContent = "Stopping…";
+  });
   return row;
 }

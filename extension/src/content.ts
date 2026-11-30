@@ -31,7 +31,8 @@ import {
 } from "./suggestjob";
 import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder, releaseFillClaim, tryClaimFill } from "./frames";
-import { unreadSite } from "./jobsites";
+import { isUnsupportedSaveHost, unreadSite } from "./jobsites";
+import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
 import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
 import { type FindRow, applyVaniRow, withRowError } from "./jobrow";
@@ -51,7 +52,7 @@ import { emptyBank, type Match } from "./types";
 import { createBankMemo } from "./bankcache";
 import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
-import { crawlRow } from "./crawlrun";
+import { crawlRow, crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
 import { QUIET_MS, carryMatches, observeRoots, runRounds, waitForQuiet } from "./rounds";
 import { matchAll, settleAmbiguous } from "./samequestion";
 
@@ -493,6 +494,7 @@ function ensurePanel(): void {
           <button class="b-scrape" id="scrape-btn" style="display:none;" title="Scrape job listings on this page">Scrape</button>
           <button class="c" title="Clear highlights from page">Clear</button>
           <button class="c undo" hidden title="Put back the fields the last Fill wrote. Anything you changed since is kept.">Undo fill</button>
+          <button class="s" id="crawl-stop-btn" hidden title="Stop the active scrape or crawl on this page">Stop crawl</button>
           <button class="ctrl min-btn" title="Minimize to small badge">—</button>
           <button class="ctrl x" title="Hide panel">×</button>
         </div>
@@ -522,6 +524,19 @@ function ensurePanel(): void {
   });
   panel.querySelector("button.undo")!.addEventListener("click", () => { void undoLastFill(); });
   syncUndo();
+
+  const crawlStopBtn = panel.querySelector<HTMLButtonElement>("#crawl-stop-btn")!;
+  crawlStopBtn.addEventListener("click", () => {
+    crawlStopBtn.disabled = true;
+    stopCrawl();
+    toast("Stopping…");
+  });
+  const syncPanelCrawl = (active: boolean) => {
+    crawlStopBtn.hidden = !active;
+    if (!active) crawlStopBtn.disabled = false;
+  };
+  syncPanelCrawl(isCrawlRunning());
+  onCrawlState(syncPanelCrawl);
 
   const relBadge = panel.querySelector<HTMLElement>("#rel-badge")!;
   repeatNotice = createRepeatNotice(document, panel.querySelector<HTMLElement>("#repeat-drawer")!);
@@ -710,32 +725,48 @@ function renderScrapedDrawer(res: ScrapeResult): void {
 
   const saveRow = document.createElement("div");
   saveRow.className = "ssave";
+  const canSaveSearch = !isUnsupportedSaveHost(res.host || location.hostname);
   const again = document.createElement("label");
   again.style.cssText = "display:flex;gap:4px;align-items:center;";
+  if (!canSaveSearch) {
+    again.title = "Vani does not poll this job site daily; jobs you scrape here are still saved.";
+  }
   const againBox = document.createElement("input");
   againBox.type = "checkbox";
-  againBox.checked = true;
+  againBox.checked = canSaveSearch;
   again.append(againBox, document.createTextNode("Search this page again daily"));
   const saveBtn = document.createElement("button");
   saveBtn.type = "button";
   saveBtn.textContent = "Save to Vani";
   const result = document.createElement("div");
   result.setAttribute("role", "status");
-  saveBtn.addEventListener("click", () => {
-    saveBtn.disabled = true;
-    result.textContent = "Sending...";
-    void saveScrapeToVani(res, againBox.checked, (from, to, total) => {
-      if (total > to - from + 1) result.textContent = `Sending ${from}–${to} of ${total}…`;
-    }).then(t => { result.textContent = t; }).finally(() => { saveBtn.disabled = false; });
-  });
-  // The drawer shows one page; this walks every page of the listing (crawlrun.ts) and sends it the same way.
-  const crawl = crawlRow(document, () => ({
+  const crawlDeps = () => ({
     doc: document,
     pageUrl: location.href,
     pageTitle: document.title,
     profile: targetProfileFromBank(lastBank),
-    send: m => send<unknown>(m as PageToBackground),
-  }), () => againBox.checked, toast);
+    send: (m: unknown) => send<unknown>(m as PageToBackground),
+  });
+  saveBtn.addEventListener("click", () => {
+    saveBtn.disabled = true;
+    if (isLinkedInHost(res.host || location.hostname) && res.jobs.some(j => !j.description)) {
+      result.textContent = "Reading full JDs…";
+      void runLockedCrawl(crawlDeps(), againBox.checked, t => { result.textContent = t; toast(t); }, { maxPages: 1 })
+        .then(r => {
+          mergeScrapedDescriptions(res.jobs, r.report.jobs);
+          result.textContent = r.text;
+          toast(r.text);
+        })
+        .finally(() => { saveBtn.disabled = false; });
+    } else {
+      result.textContent = "Sending...";
+      void saveScrapeToVani(res, againBox.checked, (from, to, total) => {
+        if (total > to - from + 1) result.textContent = `Sending ${from}–${to} of ${total}…`;
+      }).then(t => { result.textContent = t; }).finally(() => { saveBtn.disabled = false; });
+    }
+  });
+  // The drawer shows one page; this walks every page of the listing (crawlrun.ts) and sends it the same way.
+  const crawl = crawlRow(document, crawlDeps, () => againBox.checked, toast);
   saveRow.append(again, saveBtn, result, crawl);
   drawer.append(saveRow);
   toast(`Scraped ${ranked.length} ${ranked.length === 1 ? "job" : "jobs"}.`);
@@ -2079,6 +2110,43 @@ if (!window.__vaniApply && !coveredByParent()) {
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
     scrapeJobs: () => scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref()),
+    crawlToVani: async (saveSearch, mode, urls) => {
+      if (window.top !== window) return { ok: false, error: "not top frame" };
+      if (mode === "status") {
+        const s = crawlStatus();
+        return { ok: true, running: s.running, text: s.status };
+      }
+      if (mode === "stop") {
+        const stopped = stopCrawl();
+        if (stopped) toast("Stopping…");
+        return { ok: true, stopped, text: stopped ? "Stopping crawl…" : "No crawl is running on this page." };
+      }
+      const deps = () => ({
+        doc: document,
+        pageUrl: location.href,
+        pageTitle: document.title,
+        profile: targetProfileFromBank(lastBank),
+        send: (m: unknown) => send<unknown>(m as PageToBackground),
+      });
+      if (mode === "page") {
+        ensurePanel();
+        panel?.querySelector<HTMLElement>(".p")?.classList.remove("minimized");
+        const r = await runLockedCrawl(deps(), saveSearch, t => toast(t), { maxPages: 1, onlyUrls: urls });
+        toast(r.text);
+        return { ok: r.ok, text: r.text, jobs: r.report.jobs };
+      }
+      if (isCrawlRunning()) {
+        return { ok: false, started: false, text: "A crawl is already running on this page." };
+      }
+      ensurePanel();
+      panel?.querySelector<HTMLElement>(".p")?.classList.remove("minimized");
+      void runLockedCrawl(deps(), saveSearch, t => toast(t)).then(r => { toast(r.text); });
+      return {
+        ok: true,
+        started: true,
+        text: "Crawling all pages with full JDs — check the on-page Vani panel for live progress.",
+      };
+    },
     getRelevance: () => ({
       relevance: lastRelevance ?? (isReadableJob(jobInfo()) ? evaluateRelevance(jobInfo(), targetProfileFromBank(lastBank)) : undefined),
       job: jobInfo(),

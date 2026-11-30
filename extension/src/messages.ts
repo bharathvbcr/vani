@@ -128,6 +128,8 @@ export type ToContent =
   | { type: "appliedShow" }
   /** Live scrape jobs on the current page */
   | { type: "scrapeJobs" }
+  /** Capture full JDs, crawl, stop, or inspect active crawl status from the top frame */
+  | { type: "crawlToVani"; saveSearch: boolean; mode: "page" | "all" | "stop" | "status"; urls?: string[] }
   /** Real-time relevance check and portal details */
   | { type: "getRelevance" }
   /** Scroll and highlight a missed filling */
@@ -386,6 +388,9 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   clearMarks: () => true,
   appliedShow: () => true,
   scrapeJobs: () => true,
+  crawlToVani: m => typeof m.saveSearch === "boolean" &&
+    (m.mode === "page" || m.mode === "all" || m.mode === "stop" || m.mode === "status") &&
+    (m.urls === undefined || (Array.isArray(m.urls) && m.urls.length <= 200 && m.urls.every(u => typeof u === "string" && u.length <= 2048))),
   getRelevance: () => true,
   jumpToMissed: m => typeof m.index === "number",
   insertTailored: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.text === "string" && optOrdinal(m.ordinal) && optBool(m.overwrite),

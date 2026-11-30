@@ -610,10 +610,12 @@ function mark(ref: FieldRef, review: boolean, title: string): void {
 }
 
 function unmark(el: HTMLElement): void {
-  el.style.outline = "";
-  el.style.outlineOffset = "";
-  el.removeAttribute("data-vani-fill");
-  el.removeAttribute("data-vani-why");
+  if (el.style) {
+    el.style.outline = "";
+    el.style.outlineOffset = "";
+  }
+  el.removeAttribute?.("data-vani-fill");
+  el.removeAttribute?.("data-vani-why");
 }
 
 /**
@@ -623,8 +625,9 @@ function unmark(el: HTMLElement): void {
  * and must still read as Vani's when the form is saved.
  */
 export function clearMarks(root: ParentNode = document, opts: { forget?: boolean } = {}): void {
-  for (const el of marked) unmark(el);
+  const prev = [...marked];
   marked.clear();
+  for (const el of prev) unmark(el);
   root.querySelectorAll<HTMLElement>("[data-vani-fill]").forEach(unmark);
   if (opts.forget !== false) forgetFills();
 }

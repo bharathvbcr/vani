@@ -296,6 +296,9 @@ function isBoilerplateElement(e: Element, inSection: boolean): boolean {
   if (ALWAYS_SKIP_TAGS.has(tag) || CHROME_TAGS.has(tag)) return true;
   if (tag === "header" && !inSection) return true;
   if (isHiddenElement(e)) return true;
+  if (attrLower(e, "data-testid") === "expandable-text-button") return true;
+  const elId = attrLower(e, "id");
+  if (elId === "jobright-linkedin-banner-mount" || elId === "jobright-linkedin-popup-mount" || attrLower(e, "class").includes("simplify-jobs-shadow-root")) return true;
   const role = attrLower(e, "role");
   if (role && role.split(/\s+/).some(r => SKIP_ROLES.has(r))) return true;
   const clsId = `${attrLower(e, "class")} ${attrLower(e, "id")}`;
@@ -481,6 +484,18 @@ function extractDomDetail(doc: Document): DetailExtract {
     if (el && !candidates.some(c => c.el === el)) candidates.push({ el, inSection, isBody });
   };
 
+  const sduiBoxes = doc.querySelectorAll ? Array.from(doc.querySelectorAll('[data-testid="expandable-text-box"]')) : [];
+  for (const box of sduiBoxes) {
+    let cur: Element | null = box;
+    let inAbout = false;
+    for (let up = 0; cur && up < 6; up++) {
+      const id = cur.getAttribute?.("id") ?? "";
+      if (id.startsWith("JobDetails_AboutTheJob_")) { inAbout = true; break; }
+      cur = (cur as { parentElement?: Element | null }).parentElement ?? null;
+    }
+    if (inAbout) addCandidate(box, true, false);
+  }
+  addCandidate(doc.querySelector?.('[id="job-details"], .jobs-description__content .jobs-box__html-content, .jobs-description__content'), true, false);
   addCandidate(doc.querySelector?.("main"), true, false);
   addCandidate(doc.querySelector?.('[role="main"]'), true, false);
   const articles = doc.querySelectorAll ? Array.from(doc.querySelectorAll("article")) : [];

@@ -6,6 +6,7 @@ import { clean } from "./guards";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
+import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -185,7 +186,7 @@ export function postingKey(doc: Document, href: string): string {
   // Length and opening together: two postings' bodies rarely agree on both.
   return [
     href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
-    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length,
+    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, linkedInPostingMarker(doc),
   ].join("\n");
 }
 
@@ -216,7 +217,19 @@ export function navigationHref(): string | undefined {
   }
 }
 
+function hostFromHref(raw?: string): string {
+  if (!raw) return "";
+  try { return new URL(raw).hostname; } catch { return ""; }
+}
+
 export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
+  const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
+  if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
+    const li = readLinkedInDetail(doc, ctx.href ?? "");
+    if (li) return { company: li.company, title: li.title, description: li.description };
+    if (onLinkedIn) return { company: "", title: "", description: "" };
+  }
+
   const found: Record<string, unknown>[] = [];
   const blocks = Array.from(doc.querySelectorAll('script[type="application/ld+json"]')).slice(0, MAX_LD_BLOCKS);
   for (const s of blocks) {
@@ -274,8 +287,8 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
       .querySelector(".image-container img[alt], .logo img[alt], a[class*='Logo'] img[alt], a[class*='logo'] img[alt], img[class*='Logo'][alt], img[class*='logo'][alt], img[alt*='logo' i]")
       ?.getAttribute("alt");
     if (logoAlt) {
-      const cleaned = clean(logoAlt.replace(/\s+logo$/i, ""));
-      if (cleaned && cleaned.length > 1 && !/^(company|careers?|jobs?|logo)$/i.test(cleaned)) {
+      const cleaned = cleanCompanyLogoAlt(logoAlt);
+      if (cleaned) {
         company = cleaned;
       }
     }

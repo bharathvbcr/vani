@@ -151,6 +151,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   clearMarks: () => true,
   appliedShow: r => typeof r === "object" && r !== null && "shown" in r,
   scrapeJobs: r => typeof r === "object" && r !== null && "jobs" in r,
+  crawlToVani: r => typeof r === "object" && r !== null && ("ok" in r || "started" in r || "running" in r || "stopped" in r || "error" in r),
   getRelevance: r => typeof r === "object" && r !== null,
   jumpToMissed: () => true,
   insertTailored: () => true,
@@ -396,6 +397,7 @@ export interface ContentHandlers {
   /** Show a pending Applied question; only the top frame has one (null in a sub-frame). */
   appliedShow: (() => Promise<void>) | null;
   scrapeJobs?(): Promise<unknown> | unknown;
+  crawlToVani?(saveSearch: boolean, mode: "page" | "all" | "stop" | "status", urls?: string[]): Promise<unknown> | unknown;
   getRelevance?(): Promise<unknown> | unknown;
   jumpToMissed?(index: number): void | Promise<void>;
   insertTailored?(label: string, text: string, ordinal?: number, overwrite?: boolean): { ok: boolean; error?: string; reason?: string } | Promise<{ ok: boolean; error?: string; reason?: string }>;
@@ -437,6 +439,12 @@ export function contentListener(h: ContentHandlers): Listener {
     }
     if (msg.type === "scrapeJobs") {
       void Promise.resolve().then(() => h.scrapeJobs?.()).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
+      return true;
+    }
+    if (msg.type === "crawlToVani") {
+      void Promise.resolve()
+        .then(() => h.crawlToVani ? h.crawlToVani(msg.saveSearch, msg.mode, msg.urls) : { ok: false, error: "This frame cannot crawl." })
+        .then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
       return true;
     }
     if (msg.type === "getRelevance") {

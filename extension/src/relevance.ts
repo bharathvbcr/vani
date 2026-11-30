@@ -322,9 +322,11 @@ export function extractWorkplaceType(text: string): "Remote" | "Hybrid" | "On-si
   return "Unknown";
 }
 
-/** Extract salary range from text, e.g. "$140,000 - $180,000". */
+/** Extract salary range from text, e.g. "$140,000 - $180,000" or "$180K/yr - $240K/yr". */
 export function extractSalaryRange(text: string): string | undefined {
-  const rangeMatch = text.match(/\$[\d,]+(?:\.\d+)?(?:\s*(?:k|thousand))?\s*(?:-|to|–)\s*\$[\d,]+(?:\.\d+)?(?:\s*(?:k|thousand))?/i);
+  const salaryUnit = String.raw`(?:\s*\/\s*(?:yr|year|annum|hr|hour)\b)?`;
+  const salaryBound = String.raw`\$[\d,]+(?:\.\d+)?(?:\s*(?:k|thousand))?${salaryUnit}`;
+  const rangeMatch = text.match(new RegExp(`${salaryBound}\\s*(?:-|to|–)\\s*${salaryBound}`, "i"));
   if (rangeMatch) return rangeMatch[0].trim();
 
   const singleMatch = text.match(/\$[\d,]+(?:\.\d+)?\s*(?:k|thousand)\s*(?:\/|per\s+)?(?:yr|year|annum|hr|hour)?/i)

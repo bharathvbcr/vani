@@ -1,7 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { emptyBank, type Bank, type FieldInfo } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { fillAll } from "../src/fill";
+import { clearMarks, fillAll } from "../src/fill";
 import { mergeCapture } from "../src/bank";
 import {
   ANSWER_KEY_BY_JARVIS, MAX_CONTACT_ASKS, NOT_RUN_NOTE, contactItems, jarvisKeyOf, mayAskContactKey,
@@ -42,6 +42,7 @@ class Box {
   constructor(doc: Doc) { this.ownerDocument = doc; }
   getAttribute(name: string): string | null { return this.attrs[name] ?? null; }
   setAttribute(name: string, value: string): void { this.attrs[name] = value; }
+  removeAttribute(name: string): void { delete this.attrs[name]; }
   dispatchEvent(): boolean { return true; }
   focus(): void {}
   blur(): void {}
@@ -108,6 +109,7 @@ describe("catalog", () => {
 });
 
 describe("fill", () => {
+  afterAll(() => clearMarks({ querySelectorAll: () => [] } as unknown as ParentNode));
   const logs: string[] = [];
   const orig = console.log;
   console.log = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); orig(...args); };
