@@ -722,14 +722,14 @@ Each phase ships on its own and is useful by itself.
    invalidation step (it replaces the file).
 3. **Text facts store (Layer 2). Done; see "Phase 3 results".** Built as `internal/jobfacts`, not
    `internal/jobindex`: it holds every text-derived fact a view reads, not only hits.
-4. **`vani jobs serve` (Layer 3). Read ops done; see "Phase 4 results".** Writes (`mark`, `note`,
+4. **`vani jobs serve` (Layer 3). Read ops and `export` (2026-11-29) done; see "Phase 4 results".** Other writes (`mark`, `note`,
    `stage`) still go through the command.
 5. **Swift client and fallback (Layer 4). Done.** As built, `JobsServeClient`
    (`macos/Sources/VaniApplyKit/JobsServe.swift`) runs its own `Process` rather than
    `VaniProcess.launch`, because a `LaunchedJob` reads one reply and exits, and serve does neither.
    It shares `VaniProcess.environment`, `decodeReply` and the reply size cap with the command path.
-   The app's `JobsClient` asks serve for `list`, `stats`, `gaps` and `show`, and runs the command
-   whenever serve cannot answer. Serve restarts once, 2 s after it dies. Row patching after a write
+   The app's `JobsClient` asks serve for `list`, `stats`, `gaps`, `show` and `export`, and runs the command
+   whenever serve cannot answer (but never for an export serve took). Serve restarts once, 2 s after it dies. Row patching after a write
    and the stale `JobsModel` comment came with the Swift quick win (merge `6951e10`).
 6. **Prove it. Done; the targets are not met.** `docs/BENCHMARKS.md` ("2026-11-11, the Jobs read
    path at the live scale") gives the results at the live scale.

@@ -475,6 +475,15 @@ type env struct {
 	// resident is what `vani jobs serve` keeps between requests (the ledger
 	// Reader and the facts store); nil for a command that opens them per read.
 	resident *jobsResident
+	// stdin, when set, is what the command reads in place of os.Stdin: `jobs
+	// serve` gives each request its params.input (os.Stdin is serve's request
+	// stream). A command run from a shell has none.
+	stdin io.Reader
+	// commit, when set, is asked once just before a command's first write.
+	// False means the request was already answered (serve's deadline): the
+	// command writes nothing. True means it is now answered only by its own
+	// outcome. Nil lets every write go ahead.
+	commit func() bool
 
 	// runLog is the log file a manual run's output goes to, as its starter said
 	// (VANI_RUN_LOG, checked by checkRunLog); "" when it said nothing or what it

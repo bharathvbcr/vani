@@ -1567,6 +1567,10 @@ public struct JobsStats: Codable, Equatable, Sendable {
 
 public struct JobsClient: Sendable {
     public static let timeout: TimeInterval = 30
+    /// How long an export or its dry run may take. Serve answers one within its own 30 s deadline
+    /// unless it has begun writing (then the workbook and the record's 3 s lock wait); without
+    /// serve, the command reads the whole ledger, about 25 s at 130k records on a loaded machine.
+    public static let exportTimeout: TimeInterval = 120
     /// A list of 5,000 jobs without descriptions is about 5 MB.
     static let maxOutputBytes = 16 << 20
     public static let maxNoteBytes = 2000
@@ -1579,18 +1583,22 @@ public struct JobsClient: Sendable {
     /// the flag keeps working until the setting is used.
     public let halfLifeDays: Double?
     let timeout: TimeInterval
+    /// How long an export or its dry run may take; `timeout` unless the client was given one.
+    let exportTimeout: TimeInterval
     /// The app's resident `vani jobs serve` (`JobsServeClient.shared`), which answers list,
-    /// stats, gaps and show without a process per call; nil runs every command.
+    /// stats, gaps, show and export without a process per call; nil runs every command.
     public let serve: JobsServeClient?
 
     public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil, halfLifeDays: Double? = nil,
-                timeout: TimeInterval = JobsClient.timeout, serve: JobsServeClient? = nil) {
+                timeout: TimeInterval = JobsClient.timeout, exportTimeout: TimeInterval? = nil,
+                serve: JobsServeClient? = nil) {
         self.vaniBinary = vaniBinary
         self.configPath = configPath
         self.stateDir = stateDir
         self.halfLifeDays = halfLifeDays
         self.serve = serve
         self.timeout = timeout
+        self.exportTimeout = exportTimeout ?? timeout
     }
 
     /// jobinsight.DefaultScoreHalfLifeDays and MaxHalfLifeDays: Vani refuses a
@@ -1670,7 +1678,7 @@ public struct JobsClient: Sendable {
     public func export(_ view: JobView, query: String = "", sort: JobSort = .standard, filter: JobFilter = JobFilter(),
                        _ scope: JobsExportScope, to url: URL, already: JobsAlreadyExported? = nil) throws -> JobsExport {
         try runExport(Self.exportArguments(view, query: query, sort: sort, filter: filter, scope, out: url.path,
-                                           already: already, halfLifeDays: halfLifeDays), scope)
+                                           already: already, halfLifeDays: halfLifeDays), scope, writes: true)
     }
 
     /// What `export` would write, without writing anything (`--dry-run`): above all, how many of
@@ -1678,10 +1686,10 @@ public struct JobsClient: Sendable {
     public func exportCheck(_ view: JobView, query: String = "", sort: JobSort = .standard, filter: JobFilter = JobFilter(),
                             _ scope: JobsExportScope) throws -> JobsExport {
         try runExport(Self.exportArguments(view, query: query, sort: sort, filter: filter, scope, out: nil,
-                                           halfLifeDays: halfLifeDays, dryRun: true), scope)
+                                           halfLifeDays: halfLifeDays, dryRun: true), scope, writes: false)
     }
 
-    private func runExport(_ args: [String], _ scope: JobsExportScope) throws -> JobsExport {
+    private func runExport(_ args: [String], _ scope: JobsExportScope, writes: Bool) throws -> JobsExport {
         var input: Data?
         if case let .keys(keys) = scope {
             guard !keys.isEmpty else { throw BankError("Select at least one role to export.") }
@@ -1690,10 +1698,9 @@ public struct JobsClient: Sendable {
             }
             input = Data((keys.joined(separator: "\n") + "\n").utf8)
         }
-        return try VaniProcess.call(vaniBinary, args, configPath: configPath, stateDir: stateDir, input: input,
-                                    // "missing" can name every asked-for key: the list's bound, not a small one.
-                                    timeout: timeout, maxOutputBytes: Self.maxOutputBytes, decoder: Self.decoder,
-                                    tooOld: "this vani is too old to export jobs; rebuild the app")
+        // "missing" can name every asked-for key: the list's bound, not a small one.
+        return try call(args, maxOutputBytes: Self.maxOutputBytes, tooOld: "this vani is too old to export jobs; rebuild the app",
+                        input: input, writes: writes, timeout: exportTimeout)
     }
 
     /// `out` nil is vani's default file, for a dry run that writes none.
@@ -1713,14 +1720,20 @@ public struct JobsClient: Sendable {
         return args + halfLifeArguments(halfLifeDays) + selection(query, filter)
     }
 
-    /// Runs `vani <args>` and decodes its reply. `jobs list|stats|gaps|show --json` go to the
-    /// resident serve when there is one and it can answer (its reply is the command's, read the
-    /// same way); otherwise, and for every other command, the command runs.
+    /// Runs `vani <args>` and decodes its reply, with `input` as its stdin. `jobs
+    /// list|stats|gaps|show|export --json` go to the resident serve when there is one and it can
+    /// answer (its reply is the command's, read the same way); otherwise, and for every other
+    /// command, the command runs. `writes` marks a call that writes (an export that is not a dry
+    /// run): once serve has taken it, it is never run a second time as the command. `timeout`
+    /// replaces the client's for this call.
     func call<T: Decodable>(_ args: [String], maxOutputBytes: Int = JobsClient.maxOutputBytes,
                             tooOld: String = "this vani is too old for Jobs; rebuild the app",
+                            input: Data? = nil, writes: Bool = false, timeout: TimeInterval? = nil,
                             cancellation: CancelFlag? = nil) throws -> T {
+        let timeout = timeout ?? self.timeout
         if let serve, args.count >= 3, args[0] == "jobs", args[2] == "--json", JobsServeClient.ops.contains(args[1]),
-           let answer = try serve.ask(op: args[1], args: Array(args.dropFirst(3)), timeout: timeout, cancellation: cancellation) {
+           let answer = try serve.ask(op: args[1], args: Array(args.dropFirst(3)), input: input.map { String(decoding: $0, as: UTF8.self) },
+                                      writes: writes, timeout: timeout, cancellation: cancellation) {
             let name = "vani jobs \(args[1])"
             switch answer {
             case .failed(let message):
@@ -1732,7 +1745,7 @@ public struct JobsClient: Sendable {
                 }
             }
         }
-        return try VaniProcess.call(vaniBinary, args, configPath: configPath, stateDir: stateDir,
+        return try VaniProcess.call(vaniBinary, args, configPath: configPath, stateDir: stateDir, input: input,
                                     timeout: timeout, maxOutputBytes: maxOutputBytes, decoder: Self.decoder,
                                     tooOld: tooOld, cancellation: cancellation)
     }

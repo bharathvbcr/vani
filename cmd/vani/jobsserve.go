@@ -17,9 +17,10 @@ import (
 	"time"
 )
 
-// `vani jobs serve` answers the Jobs views (list, stats, gaps, show) for the
-// app from one long-lived process, so a sort, filter or view change does not
-// pay a process start, a checkpoint load and a facts store load every time.
+// `vani jobs serve` answers the Jobs views (list, stats, gaps, show) and the
+// Jobs export (export) for the app from one long-lived process, so a sort,
+// filter or view change, or an export, does not pay a process start, a
+// checkpoint load and a facts store load every time.
 //
 // The wire is Manvi's serve contract (manvi/serve/protocol.go), copied, not
 // imported: NDJSON on stdin and stdout, one request per line,
@@ -34,6 +35,13 @@ import (
 // params.args are the flags of `vani jobs <op>` (without --json, which serve
 // adds), so every request is parsed, checked and answered by the same code as
 // the command, and a result is exactly the reply `vani jobs <op> --json` prints.
+// params.input, only for export, is what the command would read on stdin (the
+// keys of --keys-stdin); serve never hands a request its own stdin.
+//
+// export is serve's one op that writes. A request still computing at its
+// deadline is answered E_TIMEOUT and then writes nothing (env.commit); one that
+// has begun writing has no deadline left and is answered by its outcome, so an
+// answer never says an export failed that wrote its workbook.
 // Errors are values: a failed request never ends the session. Unknown fields are
 // ignored. The process exits when stdin closes, once every accepted request has
 // its response.
@@ -52,8 +60,10 @@ const jobsServeProtocol = 1
 
 const (
 	// serveMaxLine bounds a request line; a longer one is refused and the
-	// session lives on.
-	serveMaxLine = 64 << 10
+	// session lives on. It holds an export of maxJobsLimit keys of
+	// marks.MaxKeyBytes each (TestServeMaxLineHoldsAnExportsKeys). The app
+	// sends no longer line (JobsServeClient.maxRequestBytes).
+	serveMaxLine = 4 << 20
 	// serveMaxRunning bounds the requests being computed at once, superseded
 	// and timed-out ones included (their work runs to its end; only its answer
 	// is dropped). A request past it is refused E_BUSY, retryable.
@@ -101,6 +111,8 @@ type serveError struct {
 
 type serveArgs struct {
 	Args []string `json:"args"`
+	// Input is the command's stdin; only the ops in serveTakesInput read it.
+	Input *string `json:"input,omitempty"`
 }
 
 // serveHello is hello's result.
@@ -117,16 +129,21 @@ type serveOpLimit struct {
 	DeadlineMS int64 `json:"deadline_ms"`
 }
 
-// serveOps are the Jobs view commands serve answers, by op.
+// serveOps are the Jobs commands serve answers, by op.
 var serveOps = map[string]func(*env, []string) error{
-	"list":  (*env).jobsList,
-	"stats": (*env).jobsStatsCmd,
-	"gaps":  (*env).jobsGapsCmd,
-	"show":  (*env).jobsShow,
+	"list":   (*env).jobsList,
+	"stats":  (*env).jobsStatsCmd,
+	"gaps":   (*env).jobsGapsCmd,
+	"show":   (*env).jobsShow,
+	"export": (*env).jobsExport,
 }
 
+// serveTakesInput are the ops whose request may carry params.input.
+var serveTakesInput = []string{"export"}
+
 // serveSupersedes are the ops whose newer request replaces an older one: the
-// views a host re-asks for as its controls change. show is per job and is not.
+// views a host re-asks for as its controls change. show is per job and is not;
+// export writes, and one export never cancels another.
 var serveSupersedes = []string{"list", "stats", "gaps"}
 
 func (e *env) jobsServe(args []string) error {
@@ -209,11 +226,40 @@ type jobsServer struct {
 	limitOnce sync.Once
 }
 
-// serveCall is one accepted request: answered exactly once (answer).
+// serveCall is one accepted request: answered exactly once (answer), or, once
+// its command has committed to writing, only by its command's outcome.
 type serveCall struct {
 	id   string
-	once sync.Once
 	done chan struct{}
+
+	mu        sync.Mutex
+	answered  bool
+	committed bool
+}
+
+// claim marks call answered, reporting whether this caller is the one to
+// answer it. A deadline or a newer request (force false) does not claim a
+// committed call.
+func (c *serveCall) claim(force bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.answered || (c.committed && !force) {
+		return false
+	}
+	c.answered = true
+	return true
+}
+
+// commit is env.commit for call's command: true, and from now on only the
+// command's outcome answers call, unless call was already answered.
+func (c *serveCall) commit() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.answered {
+		return false
+	}
+	c.committed = true
+	return true
 }
 
 func newJobsServer(e *env, res *jobsResident, out io.Writer) *jobsServer {
@@ -275,6 +321,10 @@ func (s *jobsServer) accept(line []byte) {
 			return
 		}
 	}
+	if p.Input != nil && !slices.Contains(serveTakesInput, req.Op) {
+		s.write(serveResponse{ID: req.ID, Error: badServeRequest("params.input: %s reads no input", req.Op)})
+		return
+	}
 	if bad := slices.IndexFunc(p.Args, isJSONFlag); bad >= 0 {
 		s.write(serveResponse{ID: req.ID, Error: badServeRequest("args: %q: serve always replies in JSON", p.Args[bad])})
 		return
@@ -296,17 +346,17 @@ func (s *jobsServer) accept(line []byte) {
 	}
 	s.mu.Unlock()
 	if older != nil {
-		s.answer(older, serveResponse{ID: older.id, Error: &serveError{Code: serveErrSuperseded,
+		s.answerUncommitted(older, serveResponse{ID: older.id, Error: &serveError{Code: serveErrSuperseded,
 			Message: fmt.Sprintf("request %s replaced it", req.ID)}})
 	}
-	go s.compute(call, req.Op, run, p.Args)
+	go s.compute(call, req.Op, run, p)
 	go func() {
 		t := time.NewTimer(s.deadline)
 		defer t.Stop()
 		select {
 		case <-call.done:
 		case <-t.C:
-			s.answer(call, serveResponse{ID: call.id, Error: &serveError{Code: serveErrTimeout, Retryable: true,
+			s.answerUncommitted(call, serveResponse{ID: call.id, Error: &serveError{Code: serveErrTimeout, Retryable: true,
 				Message: fmt.Sprintf("no answer within %s", s.deadline)}})
 		}
 	}()
@@ -314,7 +364,7 @@ func (s *jobsServer) accept(line []byte) {
 
 // compute runs the command for one request and answers it, unless a newer
 // request or the deadline answered it first.
-func (s *jobsServer) compute(call *serveCall, op string, run func(*env, []string) error, args []string) {
+func (s *jobsServer) compute(call *serveCall, op string, run func(*env, []string) error, p serveArgs) {
 	defer func() {
 		s.mu.Lock()
 		s.running--
@@ -323,16 +373,23 @@ func (s *jobsServer) compute(call *serveCall, op string, run func(*env, []string
 		}
 		s.mu.Unlock()
 	}()
-	resp := s.runOp(call.id, run, args)
-	if resp.OK && op != "show" && s.limit != nil {
+	resp := s.runRequest(call.id, run, p, call.commit)
+	if resp.OK && slices.Contains(serveSupersedes, op) && s.limit != nil { // the views: list, stats, gaps
 		s.limitOnce.Do(s.limit)
 	}
 	s.answer(call, resp)
 }
 
-// runOp runs one view command as `vani jobs <op> --json` would, in an env of
-// its own over the resident Reader and facts store.
-func (s *jobsServer) runOp(id string, run func(*env, []string) error, args []string) (resp serveResponse) {
+// runOp is runRequest for a request of flags alone, with no commit to ask.
+func (s *jobsServer) runOp(id string, run func(*env, []string) error, args []string) serveResponse {
+	return s.runRequest(id, run, serveArgs{Args: args}, nil)
+}
+
+// runRequest runs one command as `vani jobs <op> --json` would, in an env of
+// its own over the resident Reader and facts store, with p.Input as its stdin
+// (an empty one when there is none) and commit asked before its first write
+// (nil: none asked).
+func (s *jobsServer) runRequest(id string, run func(*env, []string) error, p serveArgs, commit func() bool) (resp serveResponse) {
 	resp.ID = id
 	defer func() {
 		if p := recover(); p != nil {
@@ -341,9 +398,13 @@ func (s *jobsServer) runOp(id string, run func(*env, []string) error, args []str
 		}
 	}()
 	var stdout bytes.Buffer
+	var input string
+	if p.Input != nil {
+		input = *p.Input
+	}
 	e := &env{configPath: s.base.configPath, stateDir: s.base.stateDir, paths: s.base.paths,
-		stdout: &stdout, stderr: s.errw, resident: s.res}
-	err := run(e, append([]string{"--json"}, args...)) // flags stop at the first positional (show KEY)
+		stdout: &stdout, stderr: s.errw, resident: s.res, stdin: strings.NewReader(input), commit: commit}
+	err := run(e, append([]string{"--json"}, p.Args...)) // flags stop at the first positional (show KEY)
 	reply := bytes.TrimSpace(stdout.Bytes())
 	switch {
 	case err == nil && json.Valid(reply):
@@ -388,11 +449,23 @@ func (s *jobsServer) hello(id string) serveResponse {
 
 // answer writes call's one response; later answers for it are dropped.
 func (s *jobsServer) answer(call *serveCall, resp serveResponse) {
-	call.once.Do(func() {
-		s.write(resp)
-		close(call.done)
-		s.pending.Done()
-	})
+	if call.claim(true) {
+		s.finish(call, resp)
+	}
+}
+
+// answerUncommitted is answer for a deadline or a newer request: a call whose
+// command has committed to writing is left to its command's own answer.
+func (s *jobsServer) answerUncommitted(call *serveCall, resp serveResponse) {
+	if call.claim(false) {
+		s.finish(call, resp)
+	}
+}
+
+func (s *jobsServer) finish(call *serveCall, resp serveResponse) {
+	s.write(resp)
+	close(call.done)
+	s.pending.Done()
 }
 
 // write writes one response line, encoded as the commands encode their replies

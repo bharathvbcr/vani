@@ -441,6 +441,15 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Fixed
 
+- **Jobs export runs in the resident serve, within the app's limit** (2026-11-29). `vani jobs export`
+  read the ledger with its descriptions on a path of its own, and its dry run took about 22 s at
+  129,577 records against the app's 30 s limit, which the app meets twice per export (the repeat check,
+  then the write). It now reads through `jobs list`'s view read, and the app asks the resident
+  `vani jobs serve` for it (op `export`). It is serve's first write: a request past its deadline
+  writes nothing, one that has begun writing is answered by its outcome, and the app never re-runs as
+  the command an export serve took. The app's export wait is 120 s.
+
+
 - **Re-triage with Sonnet no longer pays for readings it cannot keep** (2026-11-17). The owner's
   store of manual readings reached its 5,000-reading bound that morning. From then on, every new
   posting's re-triage asked Sonnet, was charged, and then failed to save with `store`. The app

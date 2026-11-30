@@ -695,7 +695,8 @@ The owner's career session reads it and works the terms into the bank through `r
 
 `vani jobs export` writes the first `--top N` roles (default 100, up to 5,000) or selected keys (`--keys-stdin`)
 to an `.xlsx` workbook using `internal/xlsx` (standard library `archive/zip` + XML, zero external dependencies).
-- Reads the ledger without holding the ledger lock, so it executes while the daemon is running.
+- Reads the ledger without holding the ledger lock, so it executes while the daemon is running. It reads through `jobs list`'s own read (`jobsView`: text facts in place of descriptions), so its rows are the list's.
+- The Mac app asks the resident `vani jobs serve` for it (op `export`, keys in `params.input`) and waits up to 120 s. A serve whose hello does not offer `export` gets it run as the command, as does a request longer than serve reads (4 MiB). Serve answers an export `E_TIMEOUT` only while it has written nothing: past its 30 s deadline the export writes nothing, and once it has begun writing it is answered by its outcome. The app never runs an export that serve took a second time as the command; if serve dies with it open, the app says the file may have been written.
 - Writes the workbook atomically via temporary file and rename.
 - Every text cell is written as an inline string (`<is><t>`), preventing spreadsheet formula execution if a posting starts with `=`.
 - Missing keys or filtered-out roles are tracked and reported in `--json` output (`missing`), without aborting the export.
@@ -720,7 +721,9 @@ descriptions of the shown posting's company only (`rowScope`). None of them read
 the ledger.
 
 The Mac app runs one `vani jobs serve` per vani binary, config and state folder
-(`JobsServeClient` in `VaniApplyKit`), with the same environment as its other `vani` calls. It
+(`JobsServeClient` in `VaniApplyKit`), with the same environment as its other `vani` calls.
+It answers `list`, `stats`, `gaps`, `show` and `export` (the one op that writes; see "Exporting
+roles"). It
 keeps the Reader and the facts store between requests and reads marks, the config and every other
 store per request (the config once per request, shared by the read and the ranking; the
 knowledge-base profile, one rkb run, once per request, shared by the semantic and kbmatch

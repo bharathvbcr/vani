@@ -47,7 +47,7 @@ func TestServeLimitAfterTheFirstView(t *testing.T) {
 		s.running++
 		s.mu.Unlock()
 		s.pending.Add(1) // answer releases it, as accept would have taken it
-		s.compute(call, op, serveOps[op], args)
+		s.compute(call, op, serveOps[op], serveArgs{Args: args})
 	}
 	run("show", "gh:acme:00")
 	if n != 0 {

@@ -28,10 +28,17 @@ import (
 
 // `vani jobs export` writes jobs to an Excel workbook (internal/xlsx): the
 // first --top of the list `jobs list` would show with the same flags, in the
-// same order, or, with --keys-stdin, the roles the app has selected. Like
-// list it reads the ledger without its lock; it writes the workbook and the
+// same order, or, with --keys-stdin, the roles the app has selected. It reads
+// through list's own read (jobsView: the ledger without its lock, text facts
+// in place of descriptions, and under `jobs serve` the resident Reader and
+// facts store), so its rows are the list's; it writes the workbook and the
 // record of what was exported (internal/exportlog). Description text is left
 // out, as the list leaves it out.
+//
+// Under `jobs serve` the keys come from the request's params.input, never
+// from serve's stdin, and the workbook is written only if the request has not
+// been answered yet (env.commit): a request serve gave up on at its deadline
+// writes nothing, and one that has begun writing is answered by its outcome.
 //
 // A job an earlier export wrote is not written again unasked: by default the
 // export asks in a terminal, and elsewhere (--json, --keys-stdin, a pipe)
@@ -176,18 +183,19 @@ func (e *env) jobsExport(args []string) error {
 		}
 		var keys []posting.Key
 		if *keysStdin {
-			if keys, err = readExportKeys(exportKeysInput); err != nil {
+			keysIn := exportKeysInput
+			if e.stdin != nil {
+				keysIn = e.stdin
+			}
+			if keys, err = readExportKeys(keysIn); err != nil {
 				return err
 			}
 		}
-		snap, m, err := e.jobsState()
+		rd, in, err := e.jobsView(o.HalfLife)
 		if err != nil {
 			return err
 		}
-		in, err := e.newInsight(o.HalfLife, snap, m)
-		if err != nil {
-			return err
-		}
+		snap, m := rd.snap, rd.m
 		logPath := exportlog.Path(e.stateDir)
 		rec, err := exportlog.Read(logPath)
 		if err != nil {
@@ -211,6 +219,11 @@ func (e *env) jobsExport(args []string) error {
 		} else {
 			l = jobview.BuildList(snap, m, &o.Opts, in, in.info, listKeywords, limit)
 		}
+		// As list: rows ranked over a posting whose text could not be read are
+		// not the list's rows, and are not written.
+		if err := in.facts.err(); err != nil {
+			return err
+		}
 		jobs, total := l.Jobs[:min(*top, len(l.Jobs))], l.Total
 		if keys != nil {
 			jobs, reply.Missing = pickJobs(l.Jobs, keys)
@@ -229,7 +242,7 @@ func (e *env) jobsExport(args []string) error {
 		}
 		choice := *already
 		if prior.N > 0 && choice == exportedAsk && !*dryRun {
-			if *asJSON || *keysStdin || !exportPromptTTY() {
+			if *asJSON || *keysStdin || e.stdin != nil || !exportPromptTTY() {
 				return alreadyExportedError{prior, len(jobs)}
 			}
 			if choice, err = e.askAlreadyExported(prior, len(jobs), keys == nil); err != nil {
@@ -246,6 +259,9 @@ func (e *env) jobsExport(args []string) error {
 		}
 		if *dryRun {
 			return nil
+		}
+		if e.commit != nil && !e.commit() {
+			return errors.New("jobs export: the request was answered before the workbook was written (it took too long); nothing written")
 		}
 		var buf bytes.Buffer
 		if err := xlsx.Write(&buf, exportSheet(jobs, o.more.Currency)); err != nil {

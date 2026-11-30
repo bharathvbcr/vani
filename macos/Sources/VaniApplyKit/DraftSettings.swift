@@ -166,10 +166,12 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     /// tab, the Chrome host and the agent all read and write one set of marks. It reads no key.
     /// `resident` asks the app's one `vani jobs serve` for these paths (JobsServeClient.shared)
     /// to answer the views; only the app sets it, so a short-lived process starts no serve.
-    public func jobsClient(vaniBinary: URL, timeout: TimeInterval = JobsClient.timeout, resident: Bool = false) -> JobsClient {
+    /// `exportTimeout` bounds an export (`JobsClient.exportTimeout`, longer than a view's).
+    public func jobsClient(vaniBinary: URL, timeout: TimeInterval = JobsClient.timeout,
+                           exportTimeout: TimeInterval = JobsClient.exportTimeout, resident: Bool = false) -> JobsClient {
         let config = vaniConfig.isEmpty ? nil : vaniConfig, state = vaniStateDir.isEmpty ? nil : vaniStateDir
         return JobsClient(vaniBinary: vaniBinary, configPath: config, stateDir: state,
-                          halfLifeDays: jobsHalfLifeDays, timeout: timeout,
+                          halfLifeDays: jobsHalfLifeDays, timeout: timeout, exportTimeout: exportTimeout,
                           serve: resident ? JobsServeClient.shared(binary: vaniBinary, configPath: config, stateDir: state) : nil)
     }
 

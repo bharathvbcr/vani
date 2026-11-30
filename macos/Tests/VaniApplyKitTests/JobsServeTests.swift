@@ -136,4 +136,142 @@ final class JobsServeTests: XCTestCase {
         XCTAssertThrowsError(try c.list(.new, cancellation: flag)) { XCTAssertTrue($0 is VaniCallCancelled) }
         XCTAssertFalse(try c.list(.new).jobs.isEmpty)
     }
+
+    // MARK: export, against a fake vani
+
+    /// A write serve took and did not settle throws; only a refusal made before the command ran
+    /// lets the command run it.
+    func testAnswerForAWrite() throws {
+        func line(_ code: String) -> Data {
+            Data(#"{"id":"7","ok":false,"error":{"code":"\#(code)","message":"why"}}"#.utf8)
+        }
+        let name = "vani jobs export"
+        XCTAssertEqual(try JobsServeClient.answer(line("E_COMMAND"), id: "7", name: name, timeout: 30, writes: true), .failed(message: "why"))
+        for refused in ["E_BUSY", "E_BAD_REQUEST", "E_TOO_LARGE"] {
+            XCTAssertNil(try JobsServeClient.answer(line(refused), id: "7", name: name, timeout: 30, writes: true), refused)
+        }
+        XCTAssertThrowsError(try JobsServeClient.answer(line("E_TIMEOUT"), id: "7", name: name, timeout: 120, writes: true)) {
+            XCTAssertEqual(($0 as? BankError)?.description, "vani jobs export did not finish in vani jobs serve (why); nothing was written",
+                           "serve's deadline, not this wait's 120 s")
+        }
+        for unsettled in [line("E_INTERNAL"), line("E_SOMETHING_NEW"), Data("not json".utf8),
+                          Data(#"{"id":"7","ok":true}"#.utf8)] {
+            XCTAssertThrowsError(try JobsServeClient.answer(unsettled, id: "7", name: name, timeout: 30, writes: true)) {
+                XCTAssertTrue(($0 as? BankError)?.description.contains("did not settle") == true, "\($0)")
+            }
+        }
+    }
+
+    /// A vani at dir/vani whose \`jobs serve\` says hello offering \`ops\` and, for an export,
+    /// replies (\`onExport\` "reply") or exits with the request open ("die"); anything else it
+    /// refuses. Run as a command, it appends its arguments to dir/ran and prints an export reply.
+    private func fakeVani(offering ops: [String], onExport: String) throws -> (vani: URL, ran: URL) {
+        let dir = try tempDir(self)
+        let vani = dir.appendingPathComponent("vani"), ran = dir.appendingPathComponent("ran")
+        let list = ops.map { "\"\($0)\"" }.joined(separator: ",")
+        let reply = #"{"path":"/x.xlsx","rows":1,"total":1,"view":"new","sort":"default","missing":[]}"#
+        let script = #"""
+        #!/bin/sh
+        if [ "$2" = serve ]; then
+          while IFS= read -r line; do
+            id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+            case "$line" in
+              *'"op":"hello"'*) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":[\#(list)]}}\n' "$id" ;;
+              *'"op":"export"'*) [ \#(onExport) = die ] && exit 1; printf '{"id":"%s","ok":true,"result":\#(reply)}\n' "$id" ;;
+              *) printf '{"id":"%s","ok":false,"error":{"code":"E_BAD_REQUEST","message":"fake"}}\n' "$id" ;;
+            esac
+          done
+          exit 0
+        fi
+        echo "$@" >> '\#(ran.path)'
+        cat > /dev/null
+        printf '%s\n' '\#(reply)'
+        """#
+        try Data(script.utf8).write(to: vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vani.path)
+        return (vani, ran)
+    }
+
+    /// Starts serve and waits for its hello, at most 30 s.
+    private func waitServed(_ serve: JobsServeClient) throws {
+        let deadline = Date().addingTimeInterval(30)
+        while !serve.isReady {
+            _ = try serve.ask(op: "list", args: [], timeout: 5)
+            guard Date() < deadline else { return XCTFail("serve never said hello: \(serve.unavailable ?? "no reason")") }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
+    /// An export goes to a serve that offers it, never to the command.
+    func testExportGoesToServe() throws {
+        let (vani, ran) = try fakeVani(offering: ["gaps", "hello", "list", "show", "stats", "export"], onExport: "reply")
+        let serve = JobsServeClient(binary: vani, configPath: nil, stateDir: nil)
+        defer { serve.stop() }
+        try waitServed(serve)
+        let c = JobsClient(vaniBinary: vani, serve: serve)
+        let before = serve.answered
+        XCTAssertEqual(try c.export(.new, .keys(["gh:a:1"]), to: URL(fileURLWithPath: "/x.xlsx"), already: .include).rows, 1)
+        XCTAssertEqual(try c.exportCheck(.new, .top(100)).rows, 1)
+        XCTAssertEqual(serve.answered - before, 2, "both went to serve")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path), "the command ran")
+    }
+
+    /// A serve from before export (its hello does not offer it) stays in use for the views, and an
+    /// export runs the command.
+    func testExportRunsTheCommandWhenServeDoesNotOfferIt() throws {
+        let (vani, ran) = try fakeVani(offering: ["gaps", "hello", "list", "show", "stats"], onExport: "reply")
+        let serve = JobsServeClient(binary: vani, configPath: nil, stateDir: nil)
+        defer { serve.stop() }
+        try waitServed(serve)
+        let c = JobsClient(vaniBinary: vani, serve: serve)
+        let before = serve.answered
+        XCTAssertEqual(try c.export(.new, .top(100), to: URL(fileURLWithPath: "/x.xlsx"), already: .include).rows, 1)
+        XCTAssertEqual(serve.answered, before, "serve was asked an op it does not offer")
+        XCTAssertTrue(try String(contentsOf: ran, encoding: .utf8).contains("jobs export --json"))
+        XCTAssertTrue(serve.isReady)
+        XCTAssertNil(serve.unavailable, "a serve without export is not disabled")
+    }
+
+    /// A serve that dies with an export open may have written it: the export throws and is not run
+    /// again as the command. A dry run, which writes nothing, runs the command instead.
+    func testExportServeDiedIsNotRunAgain() throws {
+        let (vani, ran) = try fakeVani(offering: ["gaps", "hello", "list", "show", "stats", "export"], onExport: "die")
+        let serve = JobsServeClient(binary: vani, configPath: nil, stateDir: nil)
+        defer { serve.stop() }
+        try waitServed(serve)
+        let c = JobsClient(vaniBinary: vani, serve: serve)
+        XCTAssertThrowsError(try c.export(.new, .top(100), to: URL(fileURLWithPath: "/x.xlsx"), already: .skip)) {
+            XCTAssertTrue(($0 as? BankError)?.description.contains("did not settle") == true, "\($0)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ran.path), "the export ran a second time as the command")
+
+        Thread.sleep(forTimeInterval: JobsServeClient.restartBackoff + 0.2)
+        try waitServed(serve)
+        XCTAssertEqual(try c.exportCheck(.new, .top(100)).rows, 1, "the dry run's command answers")
+        XCTAssertTrue(try String(contentsOf: ran, encoding: .utf8).contains("--dry-run"))
+    }
+
+    /// An export waits as long as the client was told: the app's client 120 s, a client given only a
+    /// timeout that timeout.
+    func testExportTimeout() {
+        let vani = URL(fileURLWithPath: "/x/vani")
+        XCTAssertEqual(DraftSettings().jobsClient(vaniBinary: vani).exportTimeout, JobsClient.exportTimeout)
+        XCTAssertEqual(JobsClient(vaniBinary: vani, timeout: 10).exportTimeout, 10)
+        XCTAssertEqual(JobsClient(vaniBinary: vani, timeout: 10, exportTimeout: 99).exportTimeout, 99)
+    }
+
+    /// A request longer than serve reads runs the command rather than be refused unrouted.
+    func testOversizedExportRunsTheCommand() throws {
+        let (vani, ran) = try fakeVani(offering: ["gaps", "hello", "list", "show", "stats", "export"], onExport: "reply")
+        let serve = JobsServeClient(binary: vani, configPath: nil, stateDir: nil)
+        defer { serve.stop() }
+        try waitServed(serve)
+        let c = JobsClient(vaniBinary: vani, serve: serve)
+        let key = "gh:" + String(repeating: "k", count: 1000)
+        let keys = Array(repeating: key, count: JobsServeClient.maxRequestBytes / 1000 + 1)
+        let before = serve.answered
+        XCTAssertNoThrow(try c.export(.new, .keys(Array(keys.prefix(JobsClient.maxExportRows))), to: URL(fileURLWithPath: "/x.xlsx"), already: .include))
+        XCTAssertEqual(serve.answered, before, "an oversized request was sent")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ran.path))
+    }
 }

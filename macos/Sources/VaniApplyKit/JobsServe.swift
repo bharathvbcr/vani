@@ -1,7 +1,7 @@
 import Foundation
 
 /// `vani jobs serve`, kept running for the Jobs tab: one process per vani binary, config and state
-/// folder, answering `jobs list|stats|gaps|show` over NDJSON on its stdin and stdout
+/// folder, answering `jobs list|stats|gaps|show|export` over NDJSON on its stdin and stdout
 /// (`cmd/vani/jobsserve.go`). Its result for a request is byte for byte the reply
 /// `vani jobs <op> --json` prints, so a reply decodes exactly as the command's does.
 ///
@@ -12,9 +12,19 @@ import Foundation
 /// A request the command itself failed is thrown as the command's own error, one serve replaced
 /// with a newer request as `VaniCallCancelled`, and one serve gave up on at its deadline as the
 /// command's timeout, so falling back never doubles a slow wait.
+///
+/// `export` writes. A write is asked of serve only when serve's hello offers it, and once it has
+/// been sent it never falls back to the command: a serve that dies with it open, or fails inside,
+/// may have written the file, so `ask` throws instead of letting the command export again.
 public final class JobsServeClient: @unchecked Sendable {
-    /// The ops serve answers; anything else always runs the command.
-    public static let ops: Set<String> = ["list", "stats", "gaps", "show"]
+    /// The ops a serve must offer to be asked anything.
+    static let requiredOps: Set<String> = ["list", "stats", "gaps", "show"]
+    /// The ops serve may answer; anything else always runs the command. One past `requiredOps`
+    /// is asked only of a serve whose hello offers it.
+    public static let ops: Set<String> = requiredOps.union(["export"])
+    /// The longest request line sent (`serveMaxLine` in jobsserve.go); a longer request runs the
+    /// command, so serve never refuses a line it cannot route back.
+    static let maxRequestBytes = 4 << 20
     /// The wire's major version (`jobsServeProtocol`).
     public static let protocolVersion = 1
     /// How long serve may take to say hello (it opens the ledger checkpoint and the facts store
@@ -44,6 +54,8 @@ public final class JobsServeClient: @unchecked Sendable {
     private var running: Running?
     /// Whether `running` has said hello; requests go to it only then.
     private var ready = false
+    /// The ops `running`'s hello offered.
+    private var served: Set<String> = []
     private var pending: [String: Waiter] = [:]
     private var nextID = 0
     private var starts = 0
@@ -128,14 +140,19 @@ public final class JobsServeClient: @unchecked Sendable {
 
     // MARK: asking
 
-    /// Asks serve for `vani jobs <op> --json <args>`. Nil means serve cannot answer now and the
-    /// caller runs the command. Throws `VaniCallCancelled` when `cancellation` is set or serve
-    /// replaced the request with a newer one, and the command's timeout when serve gave up on it.
-    public func ask(op: String, args: [String], timeout: TimeInterval, cancellation: CancelFlag? = nil) throws -> Answer? {
+    /// Asks serve for `vani jobs <op> --json <args>`, with `input` as the command's stdin. Nil means
+    /// serve cannot answer now and the caller runs the command. Throws `VaniCallCancelled` when
+    /// `cancellation` is set or serve replaced the request with a newer one, and the command's
+    /// timeout when serve gave up on it. With `writes`, a request serve took and did not settle
+    /// (it died with it open, failed inside, or this wait ran out) throws rather than return nil.
+    public func ask(op: String, args: [String], input: String? = nil, writes: Bool = false,
+                    timeout: TimeInterval, cancellation: CancelFlag? = nil) throws -> Answer? {
         let name = "vani jobs \(op)"
         // As VaniProcess.run: a call cancelled before it began starts nothing.
         if cancellation?.isSet == true { throw VaniCallCancelled(command: name) }
-        guard Self.ops.contains(op), let (id, waiter) = send(op: op, params: ["args": args]) else { return nil }
+        var params: [String: Any] = ["args": args]
+        if let input { params["input"] = input }
+        guard Self.ops.contains(op), let (id, waiter) = send(op: op, params: params) else { return nil }
         let deadline = Date().addingTimeInterval(timeout)
         while waiter.done.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
             if cancellation?.isSet == true {
@@ -144,11 +161,15 @@ public final class JobsServeClient: @unchecked Sendable {
             }
             if Date() >= deadline {
                 forget(id)
+                if writes { throw Self.unsettled(name, "it did not answer within \(Int(timeout)) s") }
                 throw BankError("\(name) did not finish within \(Int(timeout)) s")
             }
         }
-        guard let line = waiter.line else { return nil } // serve died with the request open
-        let answer = try Self.answer(line, id: id, name: name, timeout: timeout)
+        guard let line = waiter.line else { // serve died with the request open
+            if writes { throw Self.unsettled(name, "vani jobs serve stopped before it answered") }
+            return nil
+        }
+        let answer = try Self.answer(line, id: id, name: name, timeout: timeout, writes: writes)
         if answer != nil {
             lock.lock()
             answeredCount += 1
@@ -157,16 +178,29 @@ public final class JobsServeClient: @unchecked Sendable {
         return answer
     }
 
-    /// Reads one response line for request `id`. Internal so tests can feed it lines.
-    static func answer(_ line: Data, id: String, name: String, timeout: TimeInterval) throws -> Answer? {
+    /// The error for a write serve took and did not settle: it may have written its file.
+    static func unsettled(_ name: String, _ why: String) -> BankError {
+        BankError("\(name) did not settle (\(why)). It may have written its file and recorded those roles as exported; check before exporting again.")
+    }
+
+    /// Reads one response line for request `id`. Internal so tests can feed it lines. With `writes`,
+    /// only a refusal serve makes before running the command (busy, bad request, too large) is nil;
+    /// any other line that is not the command's reply or failure throws `unsettled`.
+    static func answer(_ line: Data, id: String, name: String, timeout: TimeInterval, writes: Bool = false) throws -> Answer? {
         if let result = okResult(line, id: id) { return .reply(result) }
-        guard let r = try? JSONDecoder().decode(ServeResponse.self, from: line), r.id == id else { return nil }
+        guard let r = try? JSONDecoder().decode(ServeResponse.self, from: line), r.id == id else {
+            if writes { throw unsettled(name, "vani jobs serve sent a line this app cannot read") }
+            return nil
+        }
         if r.ok {
             // Not the layout okResult reads: take the result through a parse. Its bytes may differ
             // from the command's, but its value does not.
             guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
                   let result = object["result"],
-                  let data = try? JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]) else { return nil }
+                  let data = try? JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]) else {
+                if writes { throw unsettled(name, "vani jobs serve sent a reply this app cannot read") }
+                return nil
+            }
             return .reply(data)
         }
         switch r.error?.code {
@@ -175,9 +209,19 @@ public final class JobsServeClient: @unchecked Sendable {
         case "E_SUPERSEDED":
             throw VaniCallCancelled(command: name)
         case "E_TIMEOUT":
+            // Serve's own deadline, which is not this wait's. Serve answers a write timed out only
+            // while it has written nothing.
+            if writes {
+                throw BankError("\(name) did not finish in vani jobs serve (\(r.error?.message ?? "its deadline passed")); nothing was written")
+            }
             throw BankError("\(name) did not finish within \(Int(timeout)) s")
+        case "E_BUSY", "E_BAD_REQUEST", "E_TOO_LARGE":
+            return nil // refused before it ran: the command answers instead
         default:
-            return nil // busy, refused, internal: the command answers instead
+            // Internal, or a code this app does not know: a read runs the command instead; a write
+            // may have happened.
+            if writes { throw unsettled(name, r.error?.message ?? "vani jobs serve failed") }
+            return nil
         }
     }
 
@@ -227,8 +271,9 @@ public final class JobsServeClient: @unchecked Sendable {
     }
 
     /// Writes the request to a serve that has said hello and registers its waiter. Nil when
-    /// serve is not to be asked now: disabled, backing off after a death, or not ready (in which
-    /// case a start is begun in the background if none is under way).
+    /// serve is not to be asked now: disabled, backing off after a death, not ready (in which
+    /// case a start is begun in the background if none is under way), not offering `op`, or the
+    /// request is longer than serve reads.
     private func send(op: String, params: [String: Any]) -> (String, Waiter)? {
         lock.lock()
         guard disabled == nil else { lock.unlock(); return nil }
@@ -237,7 +282,12 @@ public final class JobsServeClient: @unchecked Sendable {
             lock.unlock()
             return nil
         }
-        guard ready, let (id, w, line) = registerLocked(op: op, params: params) else { lock.unlock(); return nil }
+        guard ready, served.contains(op), let (id, w, line) = registerLocked(op: op, params: params) else { lock.unlock(); return nil }
+        guard line.count <= Self.maxRequestBytes else {
+            pending[id] = nil
+            lock.unlock()
+            return nil
+        }
         lock.unlock()
         return writeRequest(line, id: id, to: r) ? (id, w) : nil
     }
@@ -339,11 +389,12 @@ public final class JobsServeClient: @unchecked Sendable {
             diedLocked(r.generation)
             return
         }
-        guard result.protocol == Self.protocolVersion, Self.ops.isSubset(of: Set(result.ops)) else {
+        guard result.protocol == Self.protocolVersion, Self.requiredOps.isSubset(of: Set(result.ops)) else {
             disabled = "vani jobs serve speaks protocol \(result.protocol); this app speaks \(Self.protocolVersion). Rebuild the app."
             diedLocked(r.generation)
             return
         }
+        served = Set(result.ops)
         ready = true
     }
 

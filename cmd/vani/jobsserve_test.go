@@ -124,7 +124,7 @@ func TestJobsServeAnswersAsTheCommand(t *testing.T) {
 		}
 	}
 	var h serveHello
-	if !got["h"].OK || json.Unmarshal(got["h"].Result, &h) != nil || h.Protocol != jobsServeProtocol || len(h.Ops) != 5 ||
+	if !got["h"].OK || json.Unmarshal(got["h"].Result, &h) != nil || h.Protocol != jobsServeProtocol || len(h.Ops) != len(serveOps)+1 ||
 		h.OpLimits["list"].DeadlineMS != serveDeadline.Milliseconds() {
 		t.Errorf("hello: %+v %s", got["h"], got["h"].Result)
 	}
