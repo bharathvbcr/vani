@@ -1254,6 +1254,15 @@ comment, so the next audit would report it as a bug. Line numbers are on main at
       `vani rankfit` is re-run.
     - Eval thresholds and Lappi promotion evidence for the primary start from n=0.
     - `vani teacher --of` now defaults to `d1-2-ultra`; pass `--of d1-ultra` for the old set.
+  - **Switched to `liquid/d1.3-ultra` (2026-12-01, the owner's call).** It answers as `d1-3-ultra`.
+    One synthetic one-slot probe resolved it to `liquid/d1.3-ultra-20261130` (provider Liquid,
+    HTTP 200, $0.0000023). Rows written as `d1-2-ultra` keep that name: the backend name comes from
+    the model, so nothing is re-credited and no legacy pinning is needed (only pre-2026-10-19 `jev`
+    rows are, to `d1-ultra`). As at the d1.2 switch, these start again for the new name: d1.2-ultra's
+    drops are unjudged under the new triage model id (dropped unless a refresh is asked for), the
+    rank-fit `Calibration` has no `d1-3-ultra` entry (raw p until `vani rankfit`; d1-2-ultra never
+    got one either), eval thresholds and Lappi promotion evidence start from n=0, and
+    `vani teacher --of` defaults to `d1-3-ultra` (`--of d1-2-ultra` for the old set).
   - **The first live runs read nothing (2026-10-18, about 22:10).** `OPENROUTER_API_KEY` was unset,
     so d1-ultra was off. Anthropic refused every call with HTTP 400, "This API key is not scoped to
     a workspace", because `ANTHROPIC_WORKSPACE_ID` was unset; Vani sends `anthropic-workspace-id`

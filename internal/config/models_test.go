@@ -113,7 +113,7 @@ func TestDecisionSwitchAddsTheHostAndKeepsTheOthers(t *testing.T) {
 	// Choosing Liquid when it was off turns it on with the default model.
 	c.Decide.OpenRouterModel, c.Decide.OpenRouterKeyEnv = "", ""
 	if err := c.ApplyModelSelection(ModelSelection{DecisionProvider: DecisionOpenRouter}); err != nil ||
-		c.Decide.OpenRouterModel != "liquid/d1.2-ultra" || c.Decide.OpenRouterKeyEnv != "OPENROUTER_API_KEY" {
+		c.Decide.OpenRouterModel != "liquid/d1.3-ultra" || c.Decide.OpenRouterKeyEnv != "OPENROUTER_API_KEY" {
 		t.Errorf("liquid from off: %+v", c.Decide)
 	}
 }

@@ -62,7 +62,7 @@ const (
 
 var decisionProviders = []DecisionProvider{
 	{ID: DecisionOpenRouter, Label: "Liquid (OpenRouter)", Host: hostOpenRouter,
-		DefaultModel: "liquid/d1.2-ultra", KeychainService: KeychainOpenRouter},
+		DefaultModel: "liquid/d1.3-ultra", KeychainService: KeychainOpenRouter},
 	// docs.subq.ai (read 2026-11-17): subq-snap-1.2 is the decision model,
 	// $0.04 per 1M input tokens, output free; usage reports input_tokens only.
 	{ID: DecisionSubQ, Label: "SubQ Snap", Endpoint: "https://" + hostSubQ + "/v1/systemone", Host: hostSubQ,

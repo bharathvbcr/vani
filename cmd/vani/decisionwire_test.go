@@ -68,7 +68,7 @@ func TestDecisionJevReachesEachProvider(t *testing.T) {
 	}{
 		{config.DecisionSubQ, "SUBQ_API_KEY", "api.subq.ai", "/v1/systemone", "Authorization", "subq-snap-1-2"},
 		{config.DecisionGemini, "GEMINI_API_KEY", "generativelanguage.googleapis.com", "/v1beta/decisions", "x-goog-api-key", "gemini-decision-1"},
-		{config.DecisionOpenRouter, "OPENROUTER_API_KEY", "openrouter.ai", "/api/alpha/decisions", "Authorization", "d1-2-ultra"},
+		{config.DecisionOpenRouter, "OPENROUTER_API_KEY", "openrouter.ai", "/api/alpha/decisions", "Authorization", "d1-3-ultra"},
 	} {
 		w := providerWired(t, tc.provider)
 		t.Setenv(tc.env, providerKeySentinel)
@@ -250,7 +250,7 @@ func TestSwiftKeyRoutesMatchTheProviderTable(t *testing.T) {
 // one combined prompt. Each slot of the unified question has a distinct,
 // non-empty question.
 func TestTriageInstructionsPerProvider(t *testing.T) {
-	if got := triageInstructions(config.Decide{OpenRouterModel: "liquid/d1.2-ultra"}); got != nil {
+	if got := triageInstructions(config.Decide{OpenRouterModel: "liquid/d1.3-ultra"}); got != nil {
 		t.Errorf("openrouter got per-slot questions: %v", got)
 	}
 	q := jobcategory.UnifiedQuestion(posting.Posting{Title: "Engineer", Description: "Build things."}, "")
