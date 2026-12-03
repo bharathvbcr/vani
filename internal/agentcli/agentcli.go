@@ -733,8 +733,9 @@ func (w *limitWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-// runProcess starts the CLI in its own process group, feeds stdin, and kills
-// the whole group at the timeout or when ctx ends.
+// runProcess starts the CLI in its own process group (a job object on
+// Windows), feeds stdin, and kills the whole group at the timeout or when ctx
+// ends.
 func runProcess(ctx context.Context, inv invocation) ([]byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, inv.timeout)
 	defer cancel()
@@ -747,9 +748,19 @@ func runProcess(ctx context.Context, inv invocation) ([]byte, []byte, error) {
 	out := &limitWriter{n: MaxOutputBytes}
 	errw := &limitWriter{n: 64 << 10}
 	cmd.Stdout, cmd.Stderr = out, errw
-	ownGroup(cmd)
+	group := ownGroup(cmd)
 	cmd.WaitDelay = 3 * time.Second
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	if err := group.started(); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		group.close()
+		return nil, errw.buf.Bytes(), err
+	}
+	err := cmd.Wait()
+	group.close()
 	if ctx.Err() == context.DeadlineExceeded {
 		return out.buf.Bytes(), errw.buf.Bytes(), &Error{Code: CodeTimeout, Err: fmt.Errorf("agentcli: %s ran past %v", filepath.Base(inv.bin), inv.timeout)}
 	}

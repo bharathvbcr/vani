@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"testing"
 	"time"
 
@@ -24,8 +25,9 @@ func TestMain(m *testing.M) {
 }
 
 // playFake is the fake CLI's whole run.
-//   - slow: starts a child that holds stdout and stderr open, then sleeps; both
-//     outlive any test timeout unless the group is killed.
+//   - slow: starts a child that holds stdout and stderr open, writes the
+//     child's pid to child.pid in its folder, then sleeps; both outlive any
+//     test timeout unless the group is killed.
 //   - loud: prints 5,000,000 bytes, past MaxOutputBytes.
 //   - echo: prints $FOO|$ANTHROPIC_API_KEY| and then its stdin.
 func playFake(role string) int {
@@ -38,6 +40,15 @@ func playFake(role string) int {
 		child := exec.Command(os.Args[0], "child")
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		// Written whole, then renamed, so a reader never sees half a pid.
+		if err := os.WriteFile("child.pid.tmp", []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if err := os.Rename("child.pid.tmp", "child.pid"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}

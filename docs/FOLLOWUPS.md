@@ -45,6 +45,30 @@ flowchart TD
     N8N -.->|vani.event lines| VANI_RUN
 ```
 
+## Windows portability (2026-12-03, branch `win/portability`): what is left
+
+Windows is compiled, not supported (RUNTIME.md). These were found by complete Go-suite runs on one
+Windows 11 host. Not fixed on the branch (decided by Fable, delegated by the owner):
+
+- **jobs serve rereads every request on Windows.** `statChange` has no Windows implementation
+  (`cmd/vani/filestamp_other.go`), so `stampOf` never trusts a stamp and nothing is reused. That is
+  correct, only slower. A fix needs the change time, which `os.Stat` does not give on Windows
+  (`GetFileInformationByHandleEx`, FileBasicInfo, through a lazy kernel32 call), plus the identity from
+  `internal/fileid`. Failing: `TestFileStampSeesEveryChange`,
+  `TestJobsServeKeepsTheReadAndAnswersAsTheCommand`.
+- **Run-history prune can fail with "Access is denied" under concurrent finalises**
+  (`TestConcurrentFinalisesStayBounded`; `pruneRunHistory`, `cmd/vani/runhistory.go`). Several
+  writers prune the same record, and `os.Remove` gets ERROR_ACCESS_DENIED. The likely cause is a
+  delete already pending from another remover (inferred, not reproduced). Reproduce it on Windows
+  before changing anything: the same error is also what a real permission failure gives, so it must
+  not simply be read as "already gone".
+- **agentcli's tree kill on Windows has not been run there.** The job-object kill
+  (`internal/agentcli/proc_windows.go`) and `TestRunProcessCancelKillsTheCLIsChildren` pass on macOS
+  and cross-compile. Still to do: run `./internal/agentcli` on Windows, and once against a no-op
+  `ownGroup` to see the test fail.
+- The other failures still open on Windows (atomicfile host limits, the pipeline NearDup deadline
+  tests, unclassified ones) and the per-run numbers are listed in the local pass report, not here.
+
 ## Job boards: ZipRecruiter, Dice, Adzuna and the Indeed skill (2026-11-25): what is left
 
 The owner asked for Indeed and the other boards the ATS adapters do not reach, LinkedIn excluded.

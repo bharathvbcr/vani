@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -302,13 +303,9 @@ func TestFlattenConversation(t *testing.T) {
 	}
 }
 
+// The timeout is reported as a timeout and the run ends. WaitDelay alone keeps
+// this under the bound, so the group kill itself is proved by the test below.
 func TestRunProcessKillsTheGroupAtTimeout(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		// ownGroup is a no-op there (proc_other.go): only the CLI is killed, and
-		// the run ends after cmd.WaitDelay with its child still running. A pass
-		// here would prove the wait delay, not a group kill.
-		t.Skip("agentcli kills no process group on Windows")
-	}
 	bin := fakeProgram(t, "slow")
 	start := time.Now()
 	_, _, err := runProcess(context.Background(), invocation{bin: bin, dir: t.TempDir(), timeout: 300 * time.Millisecond})
@@ -317,6 +314,57 @@ func TestRunProcessKillsTheGroupAtTimeout(t *testing.T) {
 	}
 	if d := time.Since(start); d > 6*time.Second {
 		t.Errorf("took %v: the background child held the pipes", d)
+	}
+}
+
+// Cancelling a run kills what the CLI started, not only the CLI: the run ends
+// before cmd.WaitDelay, which a child holding the pipes would make it wait
+// out, and the child is gone. The cancel waits for the child to exist, so the
+// test cannot pass by killing the CLI before it started anything.
+func TestRunProcessCancelKillsTheCLIsChildren(t *testing.T) {
+	bin := fakeProgram(t, "slow")
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type seen struct {
+		pid int
+		at  time.Time
+	}
+	seenc := make(chan seen, 1)
+	go func() {
+		defer cancel()
+		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if b, err := os.ReadFile(pidFile); err == nil {
+				if pid, err := strconv.Atoi(string(b)); err == nil {
+					seenc <- seen{pid, time.Now()}
+					return
+				}
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		seenc <- seen{}
+	}()
+	_, _, err := runProcess(ctx, invocation{bin: bin, dir: dir, timeout: 2 * time.Minute})
+	ended := time.Now()
+	s := <-seenc
+	if s.pid == 0 {
+		t.Fatalf("the fake CLI never reported its child (run: %v)", err)
+	}
+	if err == nil {
+		t.Fatal("a cancelled run reported success")
+	}
+	if d := ended.Sub(s.at); d >= 2500*time.Millisecond {
+		t.Errorf("the run ended %v after the cancel: the child held the pipes until WaitDelay", d)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for processRunning(t, s.pid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the CLI's child (pid %d) still runs after the run was cancelled", s.pid)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
