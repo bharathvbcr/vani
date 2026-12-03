@@ -211,6 +211,7 @@ nothing and needs no file.
 | `vani` in a terminal | you | environment, else Keychain | environment only |
 | `vani` in an agent shell | an agent | none with `VANI_NO_KEYCHAIN=1` | environment only |
 | `vani mcp` (gitpulse-mcp or devmap mcp, read-only tools; below) | an agent or you | not used | none |
+| `vani jobs shortlist` (what to apply to: top roles by company, with the application limits their postings state, counted against the roles marked applied; `skills/vani-apply-picks`) | an agent or you | not used | none; asks no model and writes only the Jobs read model (`readmodel/`), as `jobs list` does |
 
 Keychain items present for this user on 2026-10-20: `openrouter-api-key` and
 `anthropic-api-key`. There is no Gemini item.

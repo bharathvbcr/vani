@@ -9,6 +9,19 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Added
 
+- **`vani jobs shortlist`: what to apply to, for an agent** (2026-12-02, the owner's request). The
+  top roles of a `jobs list` selection, grouped by company. Each company carries the application
+  limits its own postings state, read without a model by `internal/applylimit`: caps such as "3
+  applications within a 90 day period" or "no more than 3 in any 90 days", "once every six months",
+  and same-role or company-wide waits such as "wait 180 days before re-applying". Each limit is
+  quoted, and counted against the roles marked applied there (`samecompany.Index.Applications`),
+  with what is used and left and when a slot frees. A cap with no stated period counts open
+  applications, and a wait timed from a rejection or an interview counts from that recorded stage.
+  Same-role limits sit apart (`role_limits`), older wording a newer posting replaced is marked
+  `superseded`, and a `summary` counts companies with limits, full or flagged. Roles over a limit,
+  inside a same-role wait or relisted are flagged, never left out (Rule 7). The new skill `skills/vani-apply-picks` has an agent
+  read it, open the finalists with `jobs show`, and recommend apply, skip or later.
+
 - **ZipRecruiter, Dice and Adzuna boards, and Indeed through Claude** (2026-11-25, the owner's request;
   LinkedIn left out). `zr` and `dc` read the boards' own job-search MCP servers with no sign-in,
   through a new Streamable-HTTP MCP client (`internal/sources/mcphttp`) that keeps every request in

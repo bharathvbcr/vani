@@ -278,6 +278,14 @@ commands:
                              in those states/areas, or listed as remote). --view pending lists
                              the postings no run has triaged yet, unranked (no fit, relevance or
                              priority), freshest first; only list and folders take it
+  jobs shortlist [--json] [--companies N] [--per-company N] [same selection flags and --sort as list]
+                             what to apply to, for an agent or a person: the top roles of the
+                             selection grouped by company (default 15 companies, 3 roles each;
+                             closed roles left out unless --open=false), each company with the
+                             application limits its postings state ("3 applications per 90
+                             days", "wait 180 days to reapply to the same role"), quoted, and
+                             how the roles marked applied there count against them. Roles over a
+                             limit are flagged, never left out; asks no model
   jobs stats [--json] [same selection flags as list]
                              distributions over the selection: fit, age, scores, companies, keywords,
                              US states, areas and remote listings

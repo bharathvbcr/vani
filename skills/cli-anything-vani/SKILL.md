@@ -93,6 +93,10 @@ and work while a run holds the ledger.
     and escalated unsure primaries—while each job's JSON `triage` map keeps raw primary readings)
 - `vani jobs show KEY` prints one role with its description. `vani jobs find --url URL` says
   which tracked role a page is.
+- `vani jobs shortlist` is the "what should I apply to" read: the top roles grouped by company,
+  with each employer's stated application limits counted against the roles marked applied there.
+  It takes `jobs list`'s selection flags, plus `--companies` and `--per-company`. The workflow is
+  `skills/vani-apply-picks/SKILL.md`.
 - `vani jobs serve` is the Mac app's long-lived Jobs reader (NDJSON on stdin/stdout). It is not
   for agents: run `vani --json jobs list|stats|gaps|show` instead, which reply identically.
 - `vani labels` prints the label vocabularies (fit, status, category, triage).
