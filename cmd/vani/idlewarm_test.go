@@ -1558,3 +1558,54 @@ func TestIdleWarmBadChunkAdversarial(t *testing.T) {
 		}
 	})
 }
+
+// A backoff set while one snapshot could not load does not hold back another:
+// moving the model (semantic.snapshot) lets the next check try it at once,
+// and a state written before the backoff named its snapshot is tried once too.
+func TestIdleWarmBackoffEndsWhenTheSnapshotChanges(t *testing.T) {
+	f := newIdleFixture(t, 3)
+	ctx := context.Background()
+	clock := jobsT0
+	oldNow := now
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = oldNow })
+	f.cfg.Semantic.Snapshot = "/models/old/rev1"
+	failing := true
+	openEmbedder = func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
+		f.opens.Add(1)
+		if failing {
+			return nil, nil, fmt.Errorf("%w: config.json missing", semantic.ErrUnavailable)
+		}
+		return f.emb, func() error { f.closes.Add(1); return nil }, nil
+	}
+	if wait := f.w.step(ctx); wait != 10*time.Minute {
+		t.Fatalf("first backoff %v, want 10m", wait)
+	}
+	if st := f.state_(t); st.Snapshot != "/models/old/rev1" {
+		t.Fatalf("backoff did not record its snapshot: %+v", st)
+	}
+	// Same snapshot, inside the backoff: not tried.
+	clock = clock.Add(time.Minute)
+	if wait := f.w.step(ctx); wait != 9*time.Minute || f.opens.Load() != 1 {
+		t.Fatalf("same snapshot: wait %v, %d opens", wait, f.opens.Load())
+	}
+	// The model moves: tried now, scores, and the backoff is gone.
+	f.cfg.Semantic.Snapshot = "/models/vani/rev1"
+	failing = false
+	f.w.step(ctx)
+	st := f.state_(t)
+	if f.opens.Load() != 2 || st.BackoffSec != 0 || !st.NextEligible.IsZero() || f.scored() != 3 {
+		t.Fatalf("after the move: %d opens, %+v, %d scored", f.opens.Load(), st, f.scored())
+	}
+
+	// A state from before the field existed (no snapshot) is not trusted to be about this model.
+	old := idleState{Kind: idleBackoff, BackoffSec: 3600, NextEligible: clock.Add(time.Hour)}
+	if err := writeIdleState(f.state, old); err != nil {
+		t.Fatal(err)
+	}
+	f.addPosting(3) // something left to warm, so a check that is let through loads the model
+	f.w.step(ctx)
+	if st := f.state_(t); f.opens.Load() != 3 || st.BackoffSec != 0 || f.scored() != 4 {
+		t.Fatalf("an unnamed backoff held back the configured model (%d opens, %+v, %d scored)", f.opens.Load(), st, f.scored())
+	}
+}
