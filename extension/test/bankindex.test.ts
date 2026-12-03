@@ -79,7 +79,9 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
   }
 
   const contact = want ? "" : ak || contactOf(field.label);
-  const contactsOf = (a: Answer) => new Set([a.key, ...a.labels].map(w => contactOf(w) || (AUTOCOMPLETE_MEANINGS.has(w) ? w : "")).filter(Boolean));
+  // A city or state saved as several comma parts ("City, State, Country") is a location answer, not the basic.
+  const place = (m: string, a: Answer) => (m === "city" || m === "state") && a.value.some(v => v.includes(","));
+  const contactsOf = (a: Answer) => new Set([a.key, ...a.labels].map(w => contactOf(w) || (AUTOCOMPLETE_MEANINGS.has(w) ? w : "")).filter(m => m !== "" && !place(m, a)));
   const intentsOf = (a: Answer) => new Set([a.key, ...a.labels].map(l => intentOf(l)).filter(Boolean));
   if (contact) {
     for (const a of answers) if (usable(a) && contactsOf(a).has(contact)) candidates.push({ a, via: "autocomplete", score: 0.9 });

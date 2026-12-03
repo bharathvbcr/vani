@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { TYPE_TO_SEARCH, fillRef, peekOptions } from "../src/fill";
+import { MAX_PEEKS, PEEK_BUDGET_MS, TYPE_TO_SEARCH, fillAll, fillRef, peekLazyOptions, peekOptions } from "../src/fill";
+import { emptyBank } from "../src/types";
 
 // bun test has no DOM. This fake is only enough for fillRef to drive a combobox, a select, and a
 // checkbox/radio group, and to read back what the control kept. Overlapping labels are synthetic tokens.
@@ -1024,5 +1025,65 @@ describe("peekOptions reads a lazy dropdown's choices and chooses nothing", () =
     const whole = combo(doc2, "lb-whole", ["A", "B"], "self");
     for (const o of whole.opts) o.attrs["aria-setsize"] = "2";
     expect(await peekOptions(whole.trigger as unknown as HTMLElement)).toEqual(["A", "B"]);
+  });
+});
+
+describe("a contact Jarvis supplies for a picker is chosen as one of its options", () => {
+  const places = ["Springfield, Illinois, United States", "Springfield, Oregon, United States"];
+  const jarvis = (text: string) => ({ get: async () => ({ status: "value" as const, text }), choose: async () => ({ status: "empty" as const }) });
+  test("a value that singles out one option selects it, for review when it was inferred", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-jcity", places, "self");
+    const [out] = await fillAll([comboRef(c.trigger, "City")], emptyBank(), "jobs.example", { contacts: jarvis("Springfield, Oregon") });
+    expect(c.shown()).toEqual(["Springfield, Oregon, United States"]);
+    expect(out).toMatchObject({ filled: true, review: true });
+  });
+  test("a value no option takes is not reported filled, and nothing is selected", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-jnone", places, "self");
+    const [out] = await fillAll([comboRef(c.trigger, "City")], emptyBank(), "jobs.example", { contacts: jarvis("Springfield") });
+    expect(c.shown()).toEqual([]);
+    expect(out?.filled).toBe(false);
+  });
+});
+
+describe("peekLazyOptions reads only lazy single dropdowns, within its bounds", () => {
+  const lazy = (n: number, over: Partial<FieldRef> = {}): FieldRef => ({
+    info: baseInfo(`Q${n}`, "select"), els: [{ isConnected: true, id: `e${n}` } as unknown as HTMLElement], widget: "combobox", manual: "", ...over,
+  });
+  test("at most MAX_PEEKS dropdowns are opened, however many there are", async () => {
+    const refs = Array.from({ length: MAX_PEEKS + 25 }, (_, i) => lazy(i));
+    let opened = 0;
+    const out = await peekLazyOptions(refs, async () => { opened++; return ["A", "B"]; }, () => 0);
+    expect(opened).toBe(MAX_PEEKS);
+    expect(out.size).toBe(MAX_PEEKS);
+  });
+  test("no dropdown is opened once the time budget is spent", async () => {
+    let t = 0;
+    let opened = 0;
+    const refs = Array.from({ length: 10 }, (_, i) => lazy(i));
+    const out = await peekLazyOptions(refs, async () => { opened++; t += PEEK_BUDGET_MS / 2 + 1; return ["A"]; }, () => t);
+    expect(opened).toBe(2);
+    expect(out.size).toBe(2);
+  });
+  test("fields with options, groups, other widgets and detached ones are skipped; a failed read stays unknown", async () => {
+    const withOpts = lazy(1, { info: baseInfo("Q1", "select", ["X"]) });
+    const group = lazy(2, { els: [{ isConnected: true } as unknown as HTMLElement, { isConnected: true } as unknown as HTMLElement] });
+    const native = lazy(3, { widget: "native" });
+    const gone = lazy(4, { els: [{ isConnected: false } as unknown as HTMLElement] });
+    const throws = lazy(5);
+    const empty = lazy(6);
+    const good = lazy(7);
+    const seen: FieldRef[] = [];
+    const all = [withOpts, group, native, gone, throws, empty, good];
+    const out = await peekLazyOptions(all, async el => {
+      const r = all.find(x => x.els[0] === el)!;
+      seen.push(r);
+      if (r === throws) throw new Error("page went away");
+      return r === empty ? [] : ["Only"];
+    }, () => 0);
+    expect(seen).toEqual([throws, empty, good]);
+    expect([...out.keys()]).toEqual([good]);
+    expect(out.get(good)).toEqual(["Only"]);
   });
 });

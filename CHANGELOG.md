@@ -468,11 +468,15 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 - **Fill and Review on real ATS dropdowns** (2026-12-02, the owner's report on a Greenhouse form: 3
   of its fields filled). Contact fields no longer stay empty when Jarvis cannot be asked (Safari, no
-  Jarvis set up): Fill takes the basic from the answer bank, yellow (Jarvis may hold a newer one),
-  and the popup saves basics there when Jarvis did not store them; with neither, the field is still
-  "not run". "Location (City)", "City of residence" and "Location (State)" read as the City and
-  State basics, so an old answer saved under that wording no longer fills green over a newer city.
-  A place saved as "City, State" takes the one option that begins with it, yellow.
+  Jarvis set up): Fill takes the basic from the answer bank, green when no Jarvis is set up and
+  yellow when it is or holds the contacts (the host says which: `jarvis_owns_contacts`), and the
+  popup saves basics there when Jarvis did not store them; with neither, the field is still "not
+  run". A Jarvis contact for a dropdown is chosen as one of its options instead of typed into it.
+  "Location (City)", "City of residence" and "Location (State)" read as the City and State basics,
+  so an old answer saved under that wording no longer fills green over a newer city, while a value
+  saved as "City, State, Country" stays out of plain City and State fields. A place saved as "City,
+  State" takes the one option that begins with it, yellow, and an option that shares only most of
+  its words with the saved value is now yellow too (it was green).
   Self-identification "No"/"Yes" answers map onto the form's sentences ("No, I am not Hispanic or
   Latino", "I am not a protected veteran"), yellow; a fuzzy option match never crosses a negation, and
   a run-together saved value ("YesIamauthorized…") still finds its option. The popup's "type into

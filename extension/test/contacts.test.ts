@@ -5,7 +5,7 @@ import { CONTACT_FROM_BANK, clearMarks, fillAll } from "../src/fill";
 import { mergeCapture } from "../src/bank";
 import {
   ANSWER_KEY_BY_JARVIS, MAX_CONTACT_ASKS, NOT_RUN_NOTE, contactItems, jarvisKeyOf, mayAskContactKey,
-  omitContactAnswers, readChoice, readGet, readImport,
+  contactFallback, omitContactAnswers, putStored, readChoice, readGet, readImport,
 } from "../src/contacts";
 import { exportBank } from "../src/bank";
 
@@ -157,15 +157,30 @@ describe("fill", () => {
   });
 
   test("Safari's host, which has no contacts, reads as a check that did not run, so the bank still fills", async () => {
-    // NativeProtocol.swift answers a contacts op with no contacts backend this way (the Safari handler passes none).
-    const safari = { status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here" };
-    expect(readGet(safari).status).toBe("not_run");
-    const el = box();
-    const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
-      contacts: { get: async () => readGet(safari), choose: async () => ({ status: "empty" }) },
-    });
-    expect(out[0]).toMatchObject({ filled: true, review: true });
-    expect(el.value).toBe(secret);
+    // NativeProtocol.swift answers a contacts op with no contacts backend this way (the Safari handler passes none),
+    // saying whether Jarvis holds the contacts here.
+    const safari = (owns: boolean) => ({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: owns });
+    expect(readGet(safari(false))).toMatchObject({ status: "not_run", owned: false });
+    expect(readGet(safari(true)).owned).toBe(true);
+    expect(readGet({ status: "not_run" }).owned).toBeUndefined();
+    const fill = async (reply: unknown) => {
+      const el = box();
+      const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+        contacts: { get: async () => readGet(reply), choose: async () => ({ status: "empty" }) },
+      });
+      return { out: out[0], el };
+    };
+    // No Jarvis here: the bank is the only copy, as sure as any saved answer.
+    const alone = await fill(safari(false));
+    expect(alone.out).toMatchObject({ filled: true, review: false });
+    expect(alone.el.value).toBe(secret);
+    expect(alone.el.attrs["data-vani-why"] ?? "").not.toContain(CONTACT_FROM_BANK);
+    // Jarvis holds them, or the host could not say: the bank's copy may be older, so it is filled for a look.
+    for (const reply of [safari(true), { status: "not_run", note: "the check did not run" }]) {
+      const r = await fill(reply);
+      expect(r.out).toMatchObject({ filled: true, review: true });
+      expect(r.el.attrs["data-vani-why"]).toContain(CONTACT_FROM_BANK);
+    }
   });
 
   test("Jarvis that answers keeps its value confident, and a bank answer is not asked for", async () => {
@@ -272,5 +287,25 @@ describe("fill", () => {
     expect(out[MAX_CONTACT_ASKS]).toMatchObject({ filled: false, reason: "not_run" });
     expect(out[MAX_CONTACT_ASKS]?.detail).toContain(NOT_RUN_NOTE);
     expect(out.slice(0, MAX_CONTACT_ASKS).every(o => o.reason === "no_match")).toBe(true);
+  });
+});
+
+describe("the popup leaves contacts Jarvis did not store to the answer bank", () => {
+  const f = (label: string) => info({ label, value: ["x"] });
+  test("only an explicit stored reply counts as stored", () => {
+    expect(putStored({ stored: true })).toBe(true);
+    for (const r of [null, undefined, {}, { stored: false }, { stored: "true" }, { error: "jarvis serve did not answer" }, [true]]) expect(putStored(r)).toBe(false);
+  });
+  test("unstored contact basics go to the bank with a note; stored ones and other questions do not", () => {
+    const fields = [f("Email"), f("Phone"), f("City"), f("Are you open to relocation?")];
+    const out = contactFallback(fields, new Set(["email", "city"]));
+    expect(out.fields.map(x => x.label)).toEqual(["Email", "City"]);
+    expect(out.note).toBe("Jarvis could not be reached, so 2 contact values were saved with your answers.");
+    expect(contactFallback(fields, new Set(["phone"])).note).toBe("Jarvis could not be reached, so 1 contact value was saved with your answers.");
+  });
+  test("everything stored, or nothing to save, adds nothing and says nothing", () => {
+    expect(contactFallback([f("Email")], new Set())).toEqual({ fields: [], note: null });
+    expect(contactFallback([], new Set(["email"]))).toEqual({ fields: [], note: null });
+    expect(contactFallback([f("Are you open to relocation?")], new Set(["email"]))).toEqual({ fields: [], note: null });
   });
 });

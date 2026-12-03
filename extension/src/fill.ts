@@ -5,7 +5,7 @@
 // ARIA widgets are driven the way a person would: open, click the option whose
 // text maps to the saved answer, and check the widget now shows it. A widget
 // that cannot be driven is reported "manual", never "filled".
-import type { Bank, Match } from "./types";
+import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
@@ -177,6 +177,15 @@ const SETTLE_MS = 50;
 const FRAME_MS = 16;
 export const KEPT_NOT = "the page did not keep the value";
 /** A search box that lists nothing until it is typed into, with typing off. */
+/** Jarvis's value for a contact, shaped as the match fillTracked drives a picker with (never saved: no bank answer). */
+function contactMatch(info: FieldInfo, key: string, text: string): Match {
+  const answer: Answer = {
+    key, labels: [], kind: info.kind, value: [text], sensitivity: "standard", signatures: [], uses: 0, fills: 0,
+    updatedAt: new Date(0).toISOString(), review: false,
+  };
+  return { answer, via: "autocomplete", score: 1, value: [text], review: false };
+}
+
 /** Why a contact basic filled from the answer bank is yellow: Jarvis, which holds the current one, could not be asked. */
 export const CONTACT_FROM_BANK = "Jarvis could not be asked, so this is your saved answer, which may be older than the contact Jarvis holds: check it";
 
@@ -469,6 +478,36 @@ export async function peekOptions(trigger: HTMLElement): Promise<string[]> {
   if (!wasOpen && showing().length > 0) key(trigger, "Escape");
   if (!wasOpen) trigger.blur();
   return texts;
+}
+
+/** Review opens at most this many lazily loaded dropdowns, within this long in all. */
+export const MAX_PEEKS = 40;
+export const PEEK_BUDGET_MS = 6_000;
+
+/**
+ * The choices of each single dropdown whose options were not on the page (a combobox that loads them when opened),
+ * read by opening it (peekOptions). Bounded by MAX_PEEKS and PEEK_BUDGET_MS; a field it could not read keeps its
+ * options unknown. `peek` and `now` are the page and the clock, given by tests.
+ */
+export async function peekLazyOptions(
+  refs: readonly FieldRef[],
+  peek: (el: HTMLElement) => Promise<string[]> = peekOptions,
+  now: () => number = Date.now,
+): Promise<Map<FieldRef, string[]>> {
+  const out = new Map<FieldRef, string[]>();
+  const end = now() + PEEK_BUDGET_MS;
+  let n = 0;
+  for (const ref of refs) {
+    if (n >= MAX_PEEKS || now() > end) break;
+    const el = ref.els[0];
+    if (ref.widget !== "combobox" || ref.info.options.length > 0 || ref.els.length !== 1 || !el?.isConnected) continue;
+    n++;
+    try {
+      const opts = await peek(el);
+      if (opts.length > 0) out.set(ref, opts);
+    } catch { /* unread: its options stay unknown */ }
+  }
+  return out;
 }
 
 function pickFrom(values: string[], question: string): { pick: (options: string[]) => string | null; inferred: () => boolean } {
@@ -1139,21 +1178,30 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
     // Jarvis is the first source for a contact basic. When it could not be asked, the answer bank still fills the
     // field as it would without Jarvis; only a field the bank cannot answer either reports the check that did not run.
     let contactsDown: string | undefined;
+    let jarvisMayBeNewer = false;
     const catalog = opts.contacts ? jarvisKeyOf(ref.info) : "";
     if (catalog && opts.contacts) {
       const got = await opts.contacts.get(catalog);
       if (got.status === "value" && got.text) {
-        const t = await writeSupplied(ref, got.text, false, catalog);
+        // A dropdown or search-as-you-type picker takes the contact as one of its own options, chosen and read back
+        // like a saved answer; typing it into the picker's box would leave nothing selected.
+        const t = ref.widget === "native" || ref.widget === undefined
+          ? await writeSupplied(ref, got.text, false, catalog)
+          : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), opts);
         if (t.written) written.push(t.written);
         return t.outcome;
       }
-      if (got.status === "not_run") contactsDown = got.note ?? NOT_RUN_NOTE;
+      if (got.status === "not_run") {
+        contactsDown = got.note ?? NOT_RUN_NOTE;
+        // With no Jarvis set up the bank is the only copy, and as sure as any saved answer.
+        jarvisMayBeNewer = got.owned !== false;
+      }
     }
     const found = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null);
     if (!found && contactsDown !== undefined) return notRun(ref.info.label, contactsDown);
     // Jarvis owns a contact once it holds one, and the popup's edits go there, so the bank's copy may be the older
     // one: filled for a look, never as confident as Jarvis's own value.
-    const m = found && contactsDown !== undefined ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
+    const m = found && jarvisMayBeNewer ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
     if (!m && opts.contacts && mayAskContactKey(ref.info)) {
       if (asks >= MAX_CONTACT_ASKS) return notRun(ref.info.label);
       asks++;

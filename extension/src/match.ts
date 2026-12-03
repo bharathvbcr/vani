@@ -121,7 +121,9 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   const bestScore = Math.max(0, ...scores);
   if (bestScore < 0.6) return null;
   const option = onlyOne(options, scores.flatMap((s, i) => (s === bestScore ? [i] : [])));
-  return option === null ? null : { option, inferred: vNeg || negated(normalizeLabel(option)) };
+  // An option that only shares most of its words with the saved value is a resemblance, not the answer: checked.
+  // The same words once folded ("United States" and "United States of America") are the answer.
+  return option === null ? null : { option, inferred: bestScore < 1 || vNeg || negated(normalizeLabel(option)) };
 }
 
 /** mapChoiceFor's option alone. */

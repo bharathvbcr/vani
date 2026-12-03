@@ -1,7 +1,7 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, ownAnswer, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
-import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactItems, omitContactAnswers, readImport } from "./contacts";
+import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
@@ -516,17 +516,16 @@ async function saveBasics(): Promise<void> {
   const unstored = new Set<string>();
   for (const put of edits.puts) {
     const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
-    const rec = raw && typeof raw === "object" ? raw as { stored?: boolean; error?: string } : null;
-    if (rec?.stored === true) {
+    if (putStored(raw)) {
       storedPuts++;
       contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
     } else {
       unstored.add(idForJarvis(put.key));
     }
   }
-  const fallback = allFields.filter(f => { const b = groupOf(f); return b?.group === "contact" && unstored.has(b.id); });
-  fields = [...fields, ...fallback];
-  if (fallback.length > 0) putNotes.push(`Jarvis could not be reached, so ${fallback.length === 1 ? "1 contact value was" : `${fallback.length} contact values were`} saved with your answers.`);
+  const fallback = contactFallback(allFields, unstored);
+  fields = [...fields, ...fallback.fields];
+  if (fallback.note) putNotes.push(fallback.note);
   if (edits.cleared.length > 0) putNotes.push("A stored contact cannot be cleared from here.");
   if (fields.length === 0 && storedPuts === 0) {
     savingBasics = false;

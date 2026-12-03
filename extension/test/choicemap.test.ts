@@ -31,6 +31,17 @@ describe("mapChoice: unchanged behaviour", () => {
   });
 });
 
+describe("mapChoiceFor: an option that only resembles the saved value is checked", () => {
+  test("most of the words in common picks the option, for review", () => {
+    // Before: a 0.6 word overlap filled green, as sure as the saved text itself.
+    expect(mapChoiceFor("alpha beta gamma", ["alpha beta gamma delta", "omega"])).toEqual({ option: "alpha beta gamma delta", inferred: true });
+    expect(mapChoiceFor("Senior Software Engineer", ["Software Engineer Senior Level", "Staff Engineer"])).toEqual({ option: "Software Engineer Senior Level", inferred: true });
+  });
+  test("the same words once folded stay confident", () => {
+    expect(mapChoiceFor("United States", ["Canada", "United States of America"])).toEqual({ option: "United States of America", inferred: false });
+  });
+});
+
 describe("mapChoice: a negation is never crossed", () => {
   test("a positive answer does not take the option that says not", () => {
     // Before: both mapped onto the "not" option (token overlap ignored the negation), inverting the answer.

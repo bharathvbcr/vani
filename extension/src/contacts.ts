@@ -77,6 +77,11 @@ export interface ContactGet {
   status: "value" | "missing" | "not_run";
   text?: string;
   note?: string;
+  /**
+   * On not_run: whether Jarvis holds the contacts here (set up, or given them by an import), so the answer bank's
+   * copy may be the older one. Undefined when the host did not say (an older host, a failed message): not known.
+   */
+  owned?: boolean;
 }
 
 export interface ContactChoice {
@@ -99,14 +104,15 @@ function notRun(note = NOT_RUN_NOTE): { status: "not_run"; note: string } {
 export function readGet(reply: unknown): ContactGet {
   const r = record(reply);
   if (!r) return notRun();
+  const owned = typeof r.jarvis_owns_contacts === "boolean" ? { owned: r.jarvis_owns_contacts } : {};
   if (typeof r.error === "string" || typeof r.code === "string") {
     const msg = typeof r.error === "string" ? r.error : "";
     if (msg.includes("not stored")) return { status: "missing" };
-    if (msg.includes("bank executable is missing")) return notRun(`${NOT_RUN_NOTE}: bank executable is missing`);
-    return notRun(msg.includes(NOT_RUN_NOTE) ? msg : NOT_RUN_NOTE);
+    if (msg.includes("bank executable is missing")) return { ...notRun(`${NOT_RUN_NOTE}: bank executable is missing`), ...owned };
+    return { ...notRun(msg.includes(NOT_RUN_NOTE) ? msg : NOT_RUN_NOTE), ...owned };
   }
   if (typeof r.text === "string" && r.text !== "") return { status: "value", text: r.text };
-  if (r.status === "not_run") return notRun(typeof r.note === "string" ? r.note : NOT_RUN_NOTE);
+  if (r.status === "not_run") return { ...notRun(typeof r.note === "string" ? r.note : NOT_RUN_NOTE), ...owned };
   if (r.status === "missing") return { status: "missing" };
   return notRun();
 }
@@ -130,6 +136,25 @@ export function readChoice(reply: unknown): ContactChoice {
   }
   if (status === "not_run") return notRun(typeof r.note === "string" && r.note.includes(NOT_RUN_NOTE) ? r.note : NOT_RUN_NOTE);
   return { status: status as ContactChoice["status"], note: typeof r.note === "string" ? r.note : undefined };
+}
+
+/** Whether the host stored a contact put: only an explicit `stored: true` did; an error, a timeout or no reply did not. */
+export function putStored(reply: unknown): boolean {
+  return record(reply)?.stored === true;
+}
+
+/**
+ * The popup's basics a failed Jarvis put leaves to the answer bank: the contact fields among `fields` whose basic id
+ * Jarvis did not store, and the line that says so (null when every contact was stored). Saved as answers, they are
+ * what Fill reads when Jarvis cannot be asked, so a contact typed in the popup is never lost.
+ */
+export function contactFallback(fields: readonly FieldInfo[], unstored: ReadonlySet<string>): { fields: FieldInfo[]; note: string | null } {
+  const out = fields.filter(f => {
+    const b = BASICS.find(x => x.label === f.label);
+    return b?.group === "contact" && unstored.has(b.id);
+  });
+  if (out.length === 0) return { fields: [], note: null };
+  return { fields: out, note: `Jarvis could not be reached, so ${out.length === 1 ? "1 contact value was" : `${out.length} contact values were`} saved with your answers.` };
 }
 
 export interface ContactEdit {

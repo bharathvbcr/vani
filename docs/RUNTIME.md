@@ -443,7 +443,13 @@ click and closed again with Escape and nothing chosen (at most 40 per Review, 6 
 options are sent like any other's. One that still lists none (a search box), or whose list is cut
 short (over 200, or a virtualized window smaller than its `aria-setsize`), is sent as
 `options_unknown` and takes only a saved answer's text as it is, which Fill maps onto an option
-when it opens the list. The
+when it opens the list.
+
+**Embedding snapshot.** The live config's `semantic.snapshot` points at Vani's own copy,
+`~/Library/Application Support/Vani/models/embeddinggemma-2/<revision>` (moved there 2026-12-03),
+not the shared Hugging Face cache, which lost the model twice (2026-11-19, 2026-12-02; cause not
+found). Stored vectors are keyed to the folder name (the revision), so a copy keeps them; refresh
+it with `hf download google/embeddinggemma-2 --revision <revision>` and `cp -RL` from the cache. The
 prompt carries today's date, options in page order with their index, and each field's
 `autocomplete` and `name` hints.
 

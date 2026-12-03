@@ -143,6 +143,14 @@ const CONTACT_LABELS: ReadonlyArray<readonly [string, RegExp]> = [
   ["website", contact("(?:personal )?(?:website|web site)(?: (?:url|link|address))?|personal site")],
 ];
 
+/**
+ * Whether a saved value can answer a contact basic as a whole. City and state are one place name: a value saved as
+ * "City, State, Country" (a location picker's option) answers its own question, never a plain City or State field.
+ */
+export function fitsContact(meaning: string, value: readonly string[]): boolean {
+  return (meaning !== "city" && meaning !== "state") || value.every(v => !v.includes(","));
+}
+
 /** The contact basic a question is, as the key it is stored under ("email", "postal code"), or "". */
 export function contactOf(label: string): string {
   const q = normalizeLabel(label);

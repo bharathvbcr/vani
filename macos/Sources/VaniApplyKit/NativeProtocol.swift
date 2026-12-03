@@ -255,13 +255,21 @@ public enum NativeProtocol {
             guard let body = req["request"] as? [String: Any], let op = body["op"] as? String, !op.isEmpty else {
                 return ["error": "contacts needs a request", "code": "E_BAD_REQUEST"]
             }
-            guard let contacts else {
-                return ["status": "not_run", "note": "the check did not run", "code": "unsupported",
-                        "error": "contacts are not available here"]
+            var reply: [String: Any]
+            if let contacts {
+                reply = contacts.run(body)
+                if op == "import", (reply["failed"] as? [Any])?.isEmpty != false, reply["error"] == nil, reply["stored"] is [Any] {
+                    ContactsMarker.write(in: store.directory)
+                }
+            } else {
+                reply = ["status": "not_run", "note": "the check did not run", "code": "unsupported",
+                         "error": "contacts are not available here"]
             }
-            let reply = contacts.run(body)
-            if op == "import", (reply["failed"] as? [Any])?.isEmpty != false, reply["error"] == nil, reply["stored"] is [Any] {
-                ContactsMarker.write(in: store.directory)
+            // When Jarvis could not be asked, say whether it holds the contacts (set up, or given them by an import):
+            // only then may the answer bank's copy be older, and the extension fills it for a look.
+            if reply["status"] as? String == "not_run" {
+                reply[jarvisOwnsContactsKey] = ContactsMarker.exists(in: store.directory)
+                    || JarvisLocation.load(from: store.directory) != nil
             }
             return reply
         case "draft":

@@ -46,6 +46,9 @@ public struct JarvisLocation: Equatable, Sendable {
     }
 }
 
+/// The reply field of a contacts op that did not run: whether Jarvis holds the contacts here.
+public let jarvisOwnsContactsKey = "jarvis_owns_contacts"
+
 /// Written after a contact import stored every value, so a later export of the
 /// answer bank leaves those values out.
 public enum ContactsMarker {

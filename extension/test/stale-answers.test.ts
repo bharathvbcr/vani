@@ -195,6 +195,21 @@ describe("contact basics compete as one concept with the same question saved und
     expect(fillValue(b, field({ label: "Location (City)*" }), GH)).toBe("Newest Town");
   });
 
+  test("a 'City, State, Country' saved under a location wording never fills a plain City or State field", () => {
+    // Before: once "Location (City)" read as the city basic, its picker value ("City, State, Country") competed for
+    // every City field as the newest answer and filled whole, green.
+    let b = emptyBank();
+    b = mergeCapture(b, [field({ label: "City", autocomplete: "address-level2", value: ["Old Town"] })], BASICS_HOST, at("2026-10-01T10:00:00Z")).bank;
+    b = mergeCapture(b, [field({ label: "State", autocomplete: "address-level1", value: ["Old State"] })], BASICS_HOST, at("2026-10-01T10:00:00Z")).bank;
+    b = save(b, field({ label: "Location (City)", value: ["Old Town, Old State, Old Country"] }), GH, "2026-10-28T10:00:00Z");
+    b = save(b, field({ label: "Location (State)", value: ["Old State, Old Country"] }), GH, "2026-10-28T10:00:00Z");
+    expect(fillValue(b, field({ label: "City" }), GH)).toBe("Old Town");
+    expect(fillValue(b, field({ label: "City", autocomplete: "address-level2" }), GH)).toBe("Old Town");
+    expect(fillValue(b, field({ label: "State" }), GH)).toBe("Old State");
+    // Its own wording still finds it.
+    expect(fillValue(b, field({ label: "Location (City)*" }), GH)).toBe("Old Town, Old State, Old Country");
+  });
+
   test("a newer form-captured answer still beats an older basic", () => {
     let b = emptyBank();
     b = mergeCapture(b, [field({ kind: "email", label: "Email", autocomplete: "email", value: ["basic@example.com"] })], BASICS_HOST, at("2026-09-01T10:00:00Z")).bank;

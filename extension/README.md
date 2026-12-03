@@ -32,9 +32,9 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
      choice Fill had to infer: a self-identification "No" or "Yes" written as the form's sentence
      ("No, I am not Hispanic or Latino", "I am not a protected veteran"), a place saved as "City, State"
      written as the one option that begins with it ("City, State, Country"; a bare city that begins
-     several options picks none), or an option that only resembles your saved one; and a contact
-     basic taken from your saved answers because Jarvis, which holds the current one, could not be
-     asked. An option that says the opposite of your answer ("not", "no", "never")
+     several options picks none), or an option that shares most but not all of its words with your
+     saved one; and a contact basic taken from your saved answers because Jarvis, which is set up here
+     and may hold a newer one, could not be asked. An option that says the opposite of your answer ("not", "no", "never")
      is never picked for it. Check these.
    A saved answer longer than the field's character limit (`maxlength`) is never written, cut or
    otherwise: the field stays empty, outlined **yellow**, and its tooltip says how long the answer
@@ -58,9 +58,13 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    Mac app can reach Jarvis; when it cannot (Safari, or no Jarvis set up) they are saved as ordinary
    answers instead, under the keys a form's `autocomplete` or question resolves to, and the popup
    says so. Fill reads a contact from Jarvis first and, when Jarvis cannot be asked, from your saved
-   answers, outlined yellow; with neither, the field is left empty as "not run", never guessed. A
-   form's "Location (City)", "City of residence" or "Location (State)" is the same basic as City or
-   State, so your latest answer to it wins over an older one saved under that wording. The section opens by itself while no first name or email is saved. Below them are the
+   answers: green when no Jarvis is set up (they are the only copy), yellow when Jarvis is set up or
+   was given your contacts (it may hold a newer one); with neither, the field is left empty as "not
+   run", never guessed. A contact Jarvis supplies for a dropdown or search picker is chosen as one of
+   its options, like a saved answer. A form's "Location (City)", "City of residence" or "Location
+   (State)" is the same basic as City or State, so your latest answer to it wins over an older one
+   saved under that wording; a value saved as several parts ("City, State, Country", from a location
+   picker) answers only its own question, never a plain City or State field. The section opens by itself while no first name or email is saved. Below them are the
    **questions most forms ask** (`src/intents.ts`): authorized to work, visa sponsorship, relocation,
    working in person, interviewed or applied before, earliest start date, deadlines or timeline,
    how you heard, salary expectations, where you'll work from (the "address from which you plan on
@@ -460,9 +464,11 @@ exact wording's answer fills, green. No answer (no Apple Intelligence, an older 
 timeout): the exact wording's answer fills yellow, saying why. An alternative whose own answer has
 gone stale is never offered, and a legal or sensitive question (work authorization, sponsorship,
 agreements, attestations, self-identification) is never asked about: it stays yellow, for you to
-read. A choice is only ever written as the option with exactly its text, or the one option it
-matches once punctuation is set aside; where that would be several ("C", "C++", "C#"), nothing is
-chosen.
+read. A choice is written confidently (green) only as the option with exactly its text, the one option it
+matches once punctuation is set aside, or one with the same words once spellings are folded ("United
+States" and "United States of America"); where that would be several ("C", "C++", "C#"), nothing is
+chosen. Any other option it picks (a self-identification sentence, a place that begins with your
+saved one, an option sharing most of its words) is yellow, and never one that says the opposite.
 
 A question left empty says why in the panel when there is a reason: your saved start date has
 passed, or your saved answer is not one of this form's options. A handle is not a URL: "GitHub

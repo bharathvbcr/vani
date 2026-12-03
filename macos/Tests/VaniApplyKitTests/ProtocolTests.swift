@@ -266,4 +266,26 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(got.joined, want)
         for s in got.wireSizes { XCTAssertLessThanOrEqual(s, NativeMessaging.maxReplyBytes) }
     }
+
+    func testContactsNotRunSaysWhetherJarvisHoldsTheContacts() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let req: [String: Any] = ["op": "contacts", "request": ["op": "get", "key": "email"]]
+        // No contacts backend (Safari), nothing set up: the bank is the only owner.
+        var reply = NativeProtocol.handle(req, store: store, source: .safari)
+        XCTAssertEqual(reply["status"] as? String, "not_run")
+        XCTAssertEqual(reply[jarvisOwnsContactsKey] as? Bool, false)
+        // After an import copied them to Jarvis, a bank copy may be the older one.
+        ContactsMarker.write(in: dir)
+        reply = NativeProtocol.handle(req, store: store, source: .safari)
+        XCTAssertEqual(reply[jarvisOwnsContactsKey] as? Bool, true)
+        // A backend that answers is passed through untouched.
+        struct Answers: ContactsRunning { func run(_ request: [String: Any]) -> [String: Any] { ["text": "a@example.com"] } }
+        reply = NativeProtocol.handle(req, store: store, source: .chrome, contacts: Answers())
+        XCTAssertNil(reply[jarvisOwnsContactsKey])
+        // One that did not run carries the flag too.
+        struct Down: ContactsRunning { func run(_ request: [String: Any]) -> [String: Any] { ["status": "not_run", "note": "the check did not run"] } }
+        reply = NativeProtocol.handle(req, store: store, source: .chrome, contacts: Down())
+        XCTAssertEqual(reply[jarvisOwnsContactsKey] as? Bool, true)
+    }
 }

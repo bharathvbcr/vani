@@ -12,7 +12,7 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, peekOptions, undoCount, undoFill } from "./fill";
+import { type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, peekLazyOptions, undoCount, undoFill } from "./fill";
 import { NOT_RUN_NOTE, readChoice, readGet } from "./contacts";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker } from "./tracker";
@@ -1227,31 +1227,6 @@ async function readProvider(): Promise<Provider> {
   } catch { return ""; }
 }
 
-/** Review opens at most this many lazily loaded dropdowns, within this long in all. */
-const MAX_PEEKS = 40;
-const PEEK_BUDGET_MS = 6_000;
-
-/**
- * The choices of each single dropdown whose options were not on the page (a combobox that loads them when opened),
- * read by opening it (fill.peekOptions). Bounded by MAX_PEEKS and PEEK_BUDGET_MS; a field it could not read keeps
- * its options unknown.
- */
-async function peekLazyOptions(refs: readonly FieldRef[]): Promise<Map<FieldRef, string[]>> {
-  const out = new Map<FieldRef, string[]>();
-  const end = Date.now() + PEEK_BUDGET_MS;
-  let n = 0;
-  for (const ref of refs) {
-    if (n >= MAX_PEEKS || Date.now() > end) break;
-    const el = ref.els[0];
-    if (ref.widget !== "combobox" || ref.info.options.length > 0 || ref.els.length !== 1 || !el?.isConnected) continue;
-    n++;
-    try {
-      const opts = await peekOptions(el);
-      if (opts.length > 0) out.set(ref, opts);
-    } catch { /* unread: its options stay unknown */ }
-  }
-  return out;
-}
 
 async function reviewAll(): Promise<void> {
   if (reviewing) { toast("Review is already running on this page."); return; }
