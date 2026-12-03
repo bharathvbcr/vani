@@ -485,14 +485,20 @@ only annotating: a confident fill still needs the words to match.
    (extension/test/vectors/option-picks.json, the model's own cosines; nothing held out: the cutoffs
    were read off these cases), words alone pick 8 right; this adds 8 more ("Hybrid" as "Mix of remote
    and office", "Twitter" as "X/Twitter", "Senior" as "Senior level"), picks none wrong, and leaves 12
-   alone. This works in a native `<select>` and in a custom dropdown while Fill has its list open.
+   alone. This works in a native `<select>` and in a custom dropdown while Fill has its list open;
+   in a type-to-search box (with typing allowed) the site's own search for your saved value goes
+   first, and the embedding reads only what is listed after it.
 
 Nothing that is legal, sponsorship, clearance, export control, self-identification, a contact basic,
-an essay, a file or a password is read by meaning, on either side, and an answer marked for review,
+an essay, a file or a password is read by meaning, on either side: the gate is fieldtriage's own
+guard words (work authorization, visas such as H-1B and OPT/CPT, self-identification, consent; a
+test fails when the extension's copy drifts from Go's) plus screening history, clearances, export
+rules and age, and an answer marked for review,
 secret or with several values is never offered. Bounds: 80 page labels and 600 texts per request,
 8 option requests per Fill, 10 s for the whole phase (8 s per option while a list is open). A
 `vani` built without Tessl, no model snapshot, an older Mac app or a timeout changes nothing, and
-the Fill message says the check did not run. A by-meaning fill saved as it was filled changes nothing
+the Fill message says the check did not run (or, when it stopped partway, what it did before it
+stopped); after the phase runs out of time, no option is asked about while Fill opens lists. A by-meaning fill saved as it was filled changes nothing
 in your bank: it adds no wording, and your saved answer is not marked for review (an ordinary yellow
 fill saved unchanged is), so the field is read by meaning again next time. Edit it, and your edit is
 saved like any answer you type.

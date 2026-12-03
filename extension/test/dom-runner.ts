@@ -591,35 +591,53 @@ async function byMeaning(): Promise<void> {
   check("by meaning: saved as filled, the saved answer keeps its value and is not marked for review", saved?.review === false && saved.value.join() === "Hybrid", JSON.stringify(saved));
   box.remove();
 
-  const w = document.createElement("div");
-  w.innerHTML = '<div class="select-container"><label id="bm2-l">Highest degree</label><div class="select__control"><div class="select__single-value"></div>' +
-    '<input id="bm2" role="combobox" aria-expanded="false" aria-controls="bm2-list" aria-labelledby="bm2-l"></div></div><div id="bm2-list" role="listbox" hidden></div>';
-  document.body.append(w);
-  const input = q<HTMLInputElement>(w, "#bm2");
-  const list = q<HTMLElement>(w, "#bm2-list");
-  const single = w.querySelector(".select__single-value")!;
-  const render = (opts: string[]) => {
-    list.textContent = "";
-    for (const o of opts) {
-      const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
-      d.addEventListener("click", () => { single.textContent = o; input.value = ""; list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); });
-      list.append(d);
-    }
-    list.hidden = false; input.setAttribute("aria-expanded", "true");
+  // A type-to-search box: opened, it lists a default few; typed into, it lists what `search` finds for the text.
+  const combo = (id: string, search: (q: string) => string[]) => {
+    const w = document.createElement("div");
+    w.innerHTML = `<div class="select-container"><label id="${id}-l">Highest degree</label><div class="select__control"><div class="select__single-value"></div>` +
+      `<input id="${id}" role="combobox" aria-expanded="false" aria-controls="${id}-list" aria-labelledby="${id}-l"></div></div><div id="${id}-list" role="listbox" hidden></div>`;
+    document.body.append(w);
+    const input = q<HTMLInputElement>(w, `#${id}`);
+    const list = q<HTMLElement>(w, `#${id}-list`);
+    const single = w.querySelector(".select__single-value")!;
+    const render = (opts: string[]) => {
+      list.textContent = "";
+      for (const o of opts) {
+        const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
+        d.addEventListener("click", () => { single.textContent = o; input.value = ""; list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); });
+        list.append(d);
+      }
+      list.hidden = false; input.setAttribute("aria-expanded", "true");
+    };
+    const typed: string[] = [];
+    input.addEventListener("mousedown", () => render(["Bachelor's Degree", "Master's Degree"]));
+    input.addEventListener("input", () => { typed.push(input.value); render(input.value ? search(input.value) : []); });
+    input.addEventListener("keydown", e => { if (e.key === "Escape") { list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); } });
+    return { w, input, single, render, typed };
   };
-  let typedN = 0;
-  input.addEventListener("mousedown", () => render(["Bachelor's Degree", "Master's Degree"]));
-  // Typing "MS" would show an option the saved "MS" maps by its words: what a fill in the vanished option's name would take.
-  input.addEventListener("input", () => { typedN++; render(input.value ? ["MS"] : []); });
-  input.addEventListener("keydown", e => { if (e.key === "Escape") { list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); } });
-  let picks = 0;
-  const out2 = await fillAll(scanForm(w).refs, bankOf(info("Highest degree", "select", ["MS"])), "x.example", {
+
+  // The site's own search lists the exact option for the saved "MS": it is typed for first, and the embedding is not asked.
+  const exact = combo("bm2", () => ["MS", "MS in Finance"]);
+  let asked2 = 0;
+  const out2 = await fillAll(scanForm(exact.w).refs, bankOf(info("Highest degree", "select", ["MS"])), "x.example", {
     typeahead: true,
-    pickOption: async () => { picks++; render(["Bachelor's Degree"]); return "Master's Degree"; },
+    pickOption: async () => { asked2++; return "Master's Degree"; },
   });
-  check("by meaning: an option that left the list while it was read is not chosen, and nothing is typed in its name",
-    picks === 1 && out2[0]?.filled === false && typedN === 0 && single.textContent === "", `picks ${picks} typed ${typedN} shown ${single.textContent} ${JSON.stringify(out2[0])}`);
-  w.remove();
+  check("by meaning: a type-to-search list is searched for the saved value before the embedding reads the default list",
+    asked2 === 0 && exact.typed[0] === "MS" && exact.single.textContent === "MS" && out2[0]?.filled === true, `asked ${asked2} typed ${JSON.stringify(exact.typed)} shown ${exact.single.textContent} ${JSON.stringify(out2[0])}`);
+  exact.w.remove();
+
+  // The search finds nothing the words map; the embedding reads what is listed, and its option leaves the list meanwhile.
+  const gone = combo("bm3", () => ["Bachelor's Degree", "Master's Degree"]);
+  let asked3 = 0;
+  const out3 = await fillAll(scanForm(gone.w).refs, bankOf(info("Highest degree", "select", ["MS"])), "x.example", {
+    typeahead: true,
+    pickOption: async () => { asked3++; gone.render(["Bachelor's Degree"]); return "Master's Degree"; },
+  });
+  check("by meaning: an option that left the list while it was read is not chosen, nothing else is chosen for it, and the search text is cleared",
+    asked3 === 1 && out3[0]?.filled === false && gone.typed.join("|") === "MS|" && gone.single.textContent === "" && gone.input.value === "",
+    `asked ${asked3} typed ${JSON.stringify(gone.typed)} shown ${gone.single.textContent} ${JSON.stringify(out3[0])}`);
+  gone.w.remove();
 }
 
 async function oncePerPage(): Promise<void> {

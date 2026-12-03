@@ -25,8 +25,43 @@ import { motivationEssay } from "./intents";
 import { jarvisKeyOf } from "./contacts";
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 
-/** Work authorization, immigration, agreements and attestations: never settled by an embedding (normalized text). */
-export const LEGAL = /\b(sponsor\w*|authori[sz]\w*|visa|citizen\w*|immigra\w*|work permit|right to work|eligib\w*|legally|agree\w*|consent\w*|arbitrat\w*|certif(y|ies|ication)|attest\w*|acknowledg\w*|polic(y|ies)|background check|criminal|convict\w*|clearance|itar|export control)\b/;
+/**
+ * fieldtriage.go's guard words (internal/decide/fieldtriage: workAuthRE, selfIDRE, consentRE, broaderRE), copied as Go
+ * writes them; similar.test.ts reads that file and fails when the two drift. Go reads them case-insensitively, except the
+ * cased tail `(?-i:OPT|CPT)`, which becomes its own case-sensitive pattern here.
+ */
+export const FIELDTRIAGE_GUARD = {
+  workAuthRE: String.raw`(?i)\b(visa|sponsor(ship)?|work(ing)? ?authori[sz]ation|authori[sz]ed to work|right to work|work rights|citizens?|citizenship|nationality|nationals|national of|immigration|work permit|green card|permanent residen(t|ts|ce|cy)|(eligible|eligibility|legally entitled) to work|legally (entitled|permitted|allowed|authori[sz]ed|eligible|able)|u\.? ?s\.? ?persons?|employment (authori[sz]ation|eligibility)|h-?1b|h-?4|l-?1|tn status|f[- ]?1 (visa|student|status))\b|\b(?-i:OPT|CPT)\b`,
+  selfIDRE: String.raw`(?i)\b(gender|sex|sexual|sexuality|(fe)?male|race|racial|ethnic(ity|al)?|hispanic|latin[oax]|veteran|military|armed forces|uniformed services|disability|disabilit(y|ies)|disabled|handicap(ped)?|medical (condition|history)|health (condition|status)|sexual orientation|lgbt\w*|queer|gay|lesbian|bisexual|non-?binary|cisgender|transgender|african[- ]american|caucasian|native american|alaska(n)? native|american indian|pacific islander|native hawaiian|indigenous|asian|age|religio(n|us)|pronouns?|criminal|convict(ed|ion|ions)?|marital|marital status)\b|\b(over|under|above|below|older than|younger than|at least|age) (16|18|21|40|55|62|65)\b|\b(16|18|21|40|55|62|65) ?(\+|or (older|over|above|younger|under|more)|years old|years of age)|(^|[,/(]|\bor) ?(black|white)\b ?($|[,/)]|\bor\b)`,
+  consentRE: String.raw`(?i)\b(agree|agreement|arbitrat\w*|consent|acknowledg\w*|certify|terms (and|&) conditions|privacy (notice|policy)|ai policy)\b`,
+  broaderRE: String.raw`(?i)\b(date of birth|birth ?date|dob|national origin|pregnan\w*|felony|arrest(ed|s)?|social security|ssn|passport)\b`,
+} as const;
+
+/** A Go `(?i)…` pattern, with an optional `|\b(?-i:A|B)\b` tail, as JS patterns. Throws at load on any other shape. */
+function goGuard(src: string): RegExp[] {
+  const m = /^\(\?i\)([\s\S]*?)(?:\|\\b\(\?-i:([^)]*)\)\\b)?$/.exec(src);
+  if (!m) throw new Error("fieldtriage guard pattern has a shape similar.ts cannot read");
+  return m[2] ? [new RegExp(m[1]!, "i"), new RegExp(`\\b(${m[2]})\\b`)] : [new RegExp(m[1]!, "i")];
+}
+const GUARD: RegExp[] = Object.values(FIELDTRIAGE_GUARD).flatMap(goGuard);
+
+/**
+ * What an embedding alone must never settle, beyond fieldtriage's guard words (normalized text): agreements, attestations,
+ * screening history, clearances, export rules, age, and visa codes as a normalized saved wording spells them ("h 1b", "opt").
+ */
+export const LEGAL = /\b(sponsor\w*|authori[sz]\w*|visa|citizen\w*|immigra\w*|work permit|right to work|eligib\w*|legally|agree\w*|consent\w*|arbitrat\w*|certif(y|ies|ication)|attest\w*|acknowledg\w*|polic(y|ies)|background check|criminal|convict\w*|clearance|itar|export control|export administration|h ?1 ?b|h ?4|opt|cpt|ead|ts sci|top secret|polygraph|terminat\w*|dismiss\w*|fired|discharged|of legal age|minimum age|\d{2} years (or|and) (older|over|above))\b/;
+/** Cased abbreviations, read on the wording as written: the EAR export rules. */
+const LEGAL_CASED = /\b(EAR|ITAR|OFAC)\b/;
+
+/**
+ * Whether a label or saved wording is one an embedding must not read: fieldtriage's guard words (on the wording as written
+ * and normalized, as Go reads its folds), or LEGAL.
+ */
+export function legalWording(s: string): boolean {
+  const n = normalizeLabel(s);
+  if (LEGAL.test(n) || LEGAL_CASED.test(s)) return true;
+  return GUARD.some(re => re.test(s) || re.test(n));
+}
 
 /** `semantic.LikelyCos`: the label pairs asked for are at least this close; the host's tier (with its lexical veto) decides. */
 export const LIKELY_COS = 0.95;
@@ -92,15 +127,14 @@ export function simText(s: string): string {
 export function similarAllowed(info: FieldInfo): boolean {
   if (info.kind === "file" || info.kind === "password" || info.kind === "hidden") return false;
   if (classify(info) !== "standard") return false;
-  const n = normalizeLabel(info.label);
-  if (n === "" || LEGAL.test(n) || motivationEssay(info.label)) return false;
+  if (normalizeLabel(info.label) === "" || legalWording(info.label) || motivationEssay(info.label)) return false;
   return jarvisKeyOf(info) === "" && contactOf(info.label) === "";
 }
 
 /** Whether a saved answer may be offered to an unmatched field by its wording: a standard, confident answer to no legal question. */
 function offerable(a: Answer): boolean {
   if (a.sensitivity !== "standard" || a.review === true || a.value.length === 0) return false;
-  return [a.key, ...a.labels].every(w => { const n = normalizeLabel(w); return !LEGAL.test(n) && contactOf(w) === "" && !motivationEssay(w); });
+  return [a.key, ...a.labels].every(w => !legalWording(w) && contactOf(w) === "" && !motivationEssay(w));
 }
 
 /** The id's answer, as match.ts sets it on a Match: `wording` is the saved question wording it was captured under. */
@@ -243,7 +277,7 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
     const own = matches.get(ref) ?? null;
     if (own) {
       const alt = alternativeOf(own);
-      if (!alt || LEGAL.test(normalizeLabel(alt.wording))) continue;
+      if (!alt || legalWording(alt.wording)) continue;
       const label = simText(ref.info.label), wording = simText(alt.wording);
       if (label && wording) ambiguous.push({ ref, own, alt, label, wording });
       continue;
@@ -363,11 +397,12 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
 
 /**
  * The option picker Fill uses while a list is open (fill.ts FillOptions.pickOption): the same rule and gate as the phase,
- * counted against the same MAX_OPTION_ASKS, each request bounded by OPTION_ASK_MS. A host that is down is asked no more.
+ * counted against the same MAX_OPTION_ASKS, each request bounded by OPTION_ASK_MS. A host that is down, or that the phase
+ * before Fill ran out of time waiting for, is asked no more.
  */
 export function optionPicker(ask: AskSimilar, report: SimilarReport, ms = OPTION_ASK_MS): (value: string, options: readonly string[], field: FieldInfo) => Promise<string | null> {
   return async (value, options, field) => {
-    if (report.state === "down" || report.options >= MAX_OPTION_ASKS || !similarAllowed(field)) return null;
+    if (report.state === "down" || report.state === "timeout" || report.options >= MAX_OPTION_ASKS || !similarAllowed(field)) return null;
     report.options++;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<{ option: null; down: string }>(resolve => { timer = setTimeout(() => resolve({ option: null, down: "the check ran out of time" }), ms); });
@@ -386,7 +421,8 @@ export function optionPicker(ask: AskSimilar, report: SimilarReport, ms = OPTION
 export function similarLine(r: SimilarReport): string {
   const asked = r.ambiguous + r.newQuestions + r.options;
   if (asked === 0) return "";
-  if (r.state === "down") return `. Meaning check did not run (${r.reason ?? "no reason"}): fields it would have read stay as they are`;
+  const did = r.same + r.matched + r.picked;
+  if (r.state === "down" && did === 0) return `. Meaning check did not run (${r.reason ?? "no reason"}): fields it would have read stay as they are`;
   const yellow: string[] = [];
   if (r.matched) yellow.push(`${r.matched} new question${r.matched === 1 ? "" : "s"} matched`);
   if (r.picked) yellow.push(`${r.picked} option${r.picked === 1 ? "" : "s"} picked`);
@@ -394,7 +430,8 @@ export function similarLine(r: SimilarReport): string {
     ...(r.same ? [`${r.same} reworded question${r.same === 1 ? "" : "s"} settled`] : []),
     ...(yellow.length ? [`${yellow.join(", ")} (yellow, check them)`] : []),
   ];
-  const timeout = r.state === "timeout" ? "; it ran out of time, the rest left as they are" : "";
+  const timeout = r.state === "timeout" ? "; it ran out of time, the rest left as they are"
+    : r.state === "down" ? `; then it stopped (${r.reason ?? "no reason"}), the rest left as they are` : "";
   const omitted = r.omitted ? `; ${r.omitted} wording${r.omitted === 1 ? "" : "s"} past its bound not compared` : "";
   if (parts.length === 0) return timeout || omitted ? `. Meaning check: nothing matched${timeout}${omitted}` : "";
   return `. By meaning, on this Mac: ${parts.join("; ")}${timeout}${omitted}`;

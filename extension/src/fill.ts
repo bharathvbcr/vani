@@ -411,8 +411,14 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     }
   }
   let target = choose();
-  // No option maps by its words: `late` (an embedding, similar.ts) may name one while the list stays open. It names one of the
-  // texts it was shown, which is looked up again in the list as it is now.
+  if (!target && isInput && typed && typeahead) {
+    setText(trigger as HTMLInputElement, typed);
+    typedHere = true;
+    await waitFor(() => (target = choose()) !== null, 900, root);
+  }
+  // No option maps by its words, shown or typed for (the site's own search goes first: it can list the exact option): `late`
+  // (an embedding, similar.ts) may name one of what is showing now while the list stays open. It names one of the texts it
+  // was shown, which is looked up again in the list as it is now.
   if (!target && late && showing().length > 0) {
     let p: string | null = null;
     try { p = await late(showing().map(txt)); } catch { p = null; }
@@ -421,11 +427,6 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       // The named option left the list while it was being read: choose nothing else in its name (no typing either).
       if (!target) return giveUp();
     }
-  }
-  if (!target && isInput && typed && typeahead) {
-    setText(trigger as HTMLInputElement, typed);
-    typedHere = true;
-    await waitFor(() => (target = choose()) !== null, 900, root);
   }
   if (!target) {
     // An open search box that lists nothing until something is typed (a city search): say so, for the hint below.

@@ -23,6 +23,12 @@ were ported with notice. Source files do not carry an upstream copyright header.
   Apple on-device `sameQuestion` op (`SameQuestion.swift`, `career.same_question`), and there is no
   longer a "different" verdict. extension README "By meaning"; macos/README "Similar wordings".
 
+  Opus review fixes (same day): the gate is now fieldtriage's own guard words (a test fails when the
+  extension's copy drifts from Go's) plus screening history, clearances, export rules and age, so "Will
+  you require H-1B transfer support?" or "TS/SCI" is never read by meaning or turned green; in a
+  type-to-search box the site's search for the saved value runs before the embedding reads the list;
+  a phase that ran out of time asks no option while Fill opens lists (up to 64 s held open before);
+  and a check that stopped partway says what it filled.
 - **AI review of a filled form: Claude Code, Antigravity or Manvi** (2026-12-02, the owner's request).
   The extension's **Review** button sends the form and the saved answers to `vani autofill`, which
   asks the provider chosen in the popup (`autofill.provider`; Claude Code by default, on its own

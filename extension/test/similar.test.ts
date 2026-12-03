@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Answer, Bank, FieldInfo, Match } from "../src/types";
 import { emptyBank } from "../src/types";
 import {
-  LIKELY_COS, MAX_OPTION_ASKS, MAX_PAGE_LABELS, OPTION_MARGIN, OPTION_MIN_COS, type SimilarRequest, alternativeOf, emptyReport,
+  FIELDTRIAGE_GUARD, LIKELY_COS, MAX_OPTION_ASKS, MAX_PAGE_LABELS, OPTION_MARGIN, OPTION_MIN_COS, type SimilarRequest, alternativeOf, emptyReport,
   matchAll, optionPicker, parseSimilar, pickOption, settleBySimilarity, similarAllowed, similarLine,
 } from "../src/similar";
 import { MAX_SIMILAR_TEXTS } from "../src/messages";
@@ -117,6 +117,9 @@ describe("similarAllowed: what never reaches an embedding", () => {
       ["Gender", {}], ["Are you Hispanic/Latino?", {}], ["Veteran Status", {}], ["Please identify your race", {}],
       ["Email", {}], ["Phone", {}], ["City", {}], ["LinkedIn Profile", {}], ["First Name", {}],
       ["Why do you want to work here?", { kind: "textarea" }], ["Resume", { kind: "file" }], ["Password", { kind: "password" }], ["", {}],
+      // fieldtriage's guard words, and screening questions beyond them
+      ["Will you require H-1B transfer support?", {}], ["Do you need a green card?", {}], ["Do you hold an active TS/SCI?", {}],
+      ["Are you a U.S. person under EAR?", {}], ["Do you need OPT/CPT?", {}], ["Are you 18 years or older?", {}], ["Have you ever been terminated?", {}],
     ] as Array<[string, Partial<FieldInfo>]>) {
       expect([label, similarAllowed(field("x", label, p).info)]).toEqual([label, false]);
     }
@@ -384,6 +387,30 @@ describe("ambiguous: the id's wording and the field's", () => {
     for (const [r] of cases) expect(matches.get(r)?.review).toBe(true);
   });
 
+  test("fieldtriage's guard words and the screening questions beyond them are not compared, on either side: nothing turns green", async () => {
+    const own = answer("h1b transfer", ["No"]);
+    const ids = answer("do you need an h 1b transfer", ["Yes"]);
+    const guarded = ["Will you require H-1B transfer support?", "Do you need a green card?", "Do you hold an active TS/SCI?", "Are you a U.S. person under EAR?",
+      "Do you need OPT/CPT?", "Are you 18 years or older?", "Have you ever been terminated?", "do you need an h 1b transfer", "do you need opt cpt"];
+    const cases: Array<[R, string]> = [
+      ...guarded.map((l, i): [R, string] => [field(`f${i}`, l), "Notice period"]), // the field's side
+      ...guarded.map((l, i): [R, string] => [field(`w${i}`, "Transfer timing"), l]), // the saved wording's side
+    ];
+    const matches = new Map<R, Match | null>(cases.map(([r, wording]) => [r, ambiguous(own, ids, wording)]));
+    const seen: SimilarRequest[] = [];
+    const report = await settleBySimilarity(cases.map(c => c[0]), matches, host(Object.fromEntries(cases.map(([r, w]) => [`${r.info.label}|${w}`, 0.99])), seen));
+    expect(seen.length).toBe(0);
+    expect(report.ambiguous).toBe(0);
+    for (const [r] of cases) expect(matches.get(r)).toMatchObject({ answer: own, review: true });
+  });
+
+  test("a check that stopped after it filled says what it filled, then that it stopped", () => {
+    const line = similarLine({ ...emptyReport(), newQuestions: 1, matched: 1, options: 1, state: "down", reason: "model gone" });
+    expect(line).toContain("1 new question matched");
+    expect(line).toContain("then it stopped (model gone)");
+    expect(line).not.toContain("did not run");
+  });
+
   test("no candidates, no request, nothing to say", async () => {
     const seen: SimilarRequest[] = [];
     const report = await settleBySimilarity([], new Map(), host({}, seen));
@@ -491,6 +518,12 @@ describe("optionPicker: Fill's picks while a list is open", () => {
     expect(await never("Twitter", opts, info)).toBeNull();
     expect(asks).toBe(1);
   });
+  test("after the phase before Fill ran out of time, the picker asks nothing more", async () => {
+    const seen: SimilarRequest[] = [];
+    const pick = optionPicker(host({}, seen), { ...emptyReport(), state: "timeout" });
+    expect(await pick("LinkedIn", opts, info)).toBeNull();
+    expect(seen.length).toBe(0);
+  });
   test("a junk option list never reaches the host", async () => {
     const seen: SimilarRequest[] = [];
     const pick = optionPicker(host({}, seen), emptyReport());
@@ -545,5 +578,15 @@ describe("a fill the walk already made yellow stays an ordinary review fill", ()
     expect(m.meaning).toBeUndefined();
     expect(m.note).toContain("by meaning");
     expect(m.note).toContain("days ago");
+  });
+});
+
+describe("the guard words are fieldtriage's own", () => {
+  test("FIELDTRIAGE_GUARD is fieldtriage.go's four patterns, character for character", async () => {
+    const go = await Bun.file(new URL("../../internal/decide/fieldtriage/fieldtriage.go", import.meta.url)).text();
+    const lits: Record<string, string> = {};
+    for (const m of go.matchAll(/(\w+RE)\s*=\s*regexp\.MustCompile\(`([^`]*)`\)/g)) lits[m[1]!] = m[2]!;
+    expect(Object.keys(FIELDTRIAGE_GUARD).sort()).toEqual(["broaderRE", "consentRE", "selfIDRE", "workAuthRE"]);
+    for (const [k, v] of Object.entries(FIELDTRIAGE_GUARD)) expect([k, lits[k]]).toEqual([k, v]);
   });
 });
