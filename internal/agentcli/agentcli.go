@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/exefile"
 )
 
 // The CLIs this package can drive, by their provider name.
@@ -213,8 +214,8 @@ func Resolve(kind, explicit, home string, getenv func(string) string) (string, e
 			return p, nil
 		}
 		for _, p := range []string{
-			filepath.Join(home, ".claude", "local", "claude"),
-			filepath.Join(home, ".local", "bin", "claude"),
+			filepath.Join(home, ".claude", "local", exeName("claude")),
+			filepath.Join(home, ".local", "bin", exeName("claude")),
 			"/opt/homebrew/bin/claude",
 			"/usr/local/bin/claude",
 		} {
@@ -224,7 +225,7 @@ func Resolve(kind, explicit, home string, getenv func(string) string) (string, e
 		}
 	case Antigravity:
 		for _, p := range []string{
-			filepath.Join(home, ".local", "bin", "agy"),
+			filepath.Join(home, ".local", "bin", exeName("agy")),
 			"/opt/homebrew/bin/agy",
 			"/usr/local/bin/agy",
 		} {
@@ -244,10 +245,14 @@ func Resolve(kind, explicit, home string, getenv func(string) string) (string, e
 // lookPath finds a command on PATH (a seam for tests).
 var lookPath = exec.LookPath
 
-func executable(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
-}
+// executable reports whether p is a program Resolve may return (exefile.Is).
+// On Windows that is a file named .exe: Claude Code's Windows installer puts
+// its launcher at ~/.local/bin/claude.exe, and the files in its versions folder
+// have no extension, so they are never chosen there.
+func executable(p string) bool { return exefile.Is(p) }
+
+// exeName is the file name of the program name on this platform.
+func exeName(name string) string { return exefile.Name(name) }
 
 // newestVersion is the executable in dir whose name is the highest dotted
 // version, or "" when there is none.
@@ -728,8 +733,9 @@ func (w *limitWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-// runProcess starts the CLI in its own process group, feeds stdin, and kills
-// the whole group at the timeout or when ctx ends.
+// runProcess starts the CLI in its own process group (a job object on
+// Windows), feeds stdin, and kills the whole group at the timeout or when ctx
+// ends.
 func runProcess(ctx context.Context, inv invocation) ([]byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, inv.timeout)
 	defer cancel()
@@ -742,9 +748,19 @@ func runProcess(ctx context.Context, inv invocation) ([]byte, []byte, error) {
 	out := &limitWriter{n: MaxOutputBytes}
 	errw := &limitWriter{n: 64 << 10}
 	cmd.Stdout, cmd.Stderr = out, errw
-	ownGroup(cmd)
+	group := ownGroup(cmd)
 	cmd.WaitDelay = 3 * time.Second
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	if err := group.started(); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		group.close()
+		return nil, errw.buf.Bytes(), err
+	}
+	err := cmd.Wait()
+	group.close()
 	if ctx.Err() == context.DeadlineExceeded {
 		return out.buf.Bytes(), errw.buf.Bytes(), &Error{Code: CodeTimeout, Err: fmt.Errorf("agentcli: %s ran past %v", filepath.Base(inv.bin), inv.timeout)}
 	}

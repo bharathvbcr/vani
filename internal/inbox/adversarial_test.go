@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func TestPendingCountsOnlyRegularNonDotJSONFiles(t *testing.T) {
@@ -96,6 +98,7 @@ func TestDrainWhereBadIsARegularFileSurfacesAnErrorAndStillFolds(t *testing.T) {
 }
 
 func TestDrainWhereBadIsUnreadableReportsPruneError(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root reads anything")
 	}

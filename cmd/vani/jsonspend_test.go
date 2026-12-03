@@ -11,6 +11,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 	"github.com/bharathvbcr/Vani/internal/resume"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -119,7 +120,7 @@ func TestKBMatchRunStoppedJSON(t *testing.T) {
 var kbBulletText = []string{"Cut latency", "Shipped a widget"}
 
 func TestKBSyncAppliesJSON(t *testing.T) {
-	bank, rkb, _ := kbApprovedSimple(t, "/opt/devprism/devprism")
+	bank, rkb, _ := kbApprovedSimple(t, fakepath.Abs("/opt/devprism/devprism"))
 	f := &fakeDevPrism{confirm: map[string]bool{"beta-proj": true}}
 	fakeStart(t, f)
 	o, errOut := mustCode(t, 0, "--json", "kb", "sync", "--bank", bank, "--rkb", rkb)
@@ -173,7 +174,7 @@ func TestKBSyncReplaceJSON(t *testing.T) {
 
 // A sync that stops part-way keeps what it did beside the failure.
 func TestKBSyncPartialJSON(t *testing.T) {
-	bank, rkb, _ := kbApprovedSimple(t, "/opt/devprism/devprism")
+	bank, rkb, _ := kbApprovedSimple(t, fakepath.Abs("/opt/devprism/devprism"))
 	f := &failNthUpsert{fakeDevPrism: &fakeDevPrism{}, n: 2}
 	old := startKB
 	startKB = func(context.Context, resume.Config) (kbClient, error) { return &kbFailClient{f}, nil }

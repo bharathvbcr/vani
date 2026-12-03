@@ -106,8 +106,8 @@ func TestPlistPinsExactlyConfigAndStateDir(t *testing.T) {
 		}
 	}
 	for k, want := range map[string]string{
-		"StandardOutPath":   "/live/Vani/.state/state/logs/vani.out.log",
-		"StandardErrorPath": "/live/Vani/.state/state/logs/vani.err.log",
+		"StandardOutPath":   filepath.Join("/live/Vani/.state/state", "logs", "vani.out.log"),
+		"StandardErrorPath": filepath.Join("/live/Vani/.state/state", "logs", "vani.err.log"),
 	} {
 		if got := top[k].Text; got != want {
 			t.Errorf("%s = %q, want %q (logs follow the pinned state dir)", k, got, want)

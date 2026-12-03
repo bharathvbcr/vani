@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // appHome is a temp home whose Mac app settings file holds body ("" writes
@@ -27,15 +29,20 @@ func appHome(t *testing.T, body string) string {
 
 func envOf(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
+// jsonPath is p as the inside of a JSON string: a Windows path's backslashes
+// are escapes in JSON.
+func jsonPath(p string) string { return strings.ReplaceAll(p, `\`, `\\`) }
+
 func TestAppSettingsPath(t *testing.T) {
-	want := "/h/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/draft-settings.json"
+	want := filepath.FromSlash("/h/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/draft-settings.json")
 	if got := AppSettingsPath("/h"); got != want {
 		t.Fatalf("%q", got)
 	}
 }
 
 func TestResolveAgainstAppSettings(t *testing.T) {
-	const live, liveState = "/repo/.state/config.json", "/repo/.state/state"
+	live, liveState := fakepath.Abs("/repo/.state/config.json"), fakepath.Abs("/repo/.state/state")
+	jl, jls := jsonPath(live), jsonPath(liveState)
 	defaults := func(home string) (string, string) { return pathsFor("darwin", envOf(nil), home) }
 	for _, c := range []struct {
 		name     string
@@ -49,16 +56,16 @@ func TestResolveAgainstAppSettings(t *testing.T) {
 		{name: "empty settings mean the default", settings: `{"vaniConfig":"","vaniStateDir":"","anthropicAccount":"x"}`, app: "agrees"},
 		{name: "settings naming the defaults", settings: `{"vaniConfig":"%C","vaniStateDir":"%S"}`, app: "agrees"},
 		{name: "settings naming them uncleaned", settings: `{"vaniConfig":"%C/","vaniStateDir":"%S/./"}`, app: "agrees"},
-		{name: "both differ", settings: `{"vaniConfig":"` + live + `","vaniStateDir":"` + liveState + `"}`, mismatch: true, app: "names " + live},
-		{name: "config differs only", settings: `{"vaniConfig":"` + live + `"}`, mismatch: true, app: "names " + live},
-		{name: "state differs only", settings: `{"vaniStateDir":"` + liveState + `"}`, mismatch: true, app: "names "},
-		{name: "both from env: not compared", settings: `{"vaniConfig":"` + live + `","vaniStateDir":"` + liveState + `"}`,
-			env: map[string]string{"VANI_CONFIG": "/x/c.json", "VANI_STATE_DIR": "/x/s"}, app: "not checked"},
-		{name: "env config agrees, default state differs", settings: `{"vaniConfig":"` + live + `","vaniStateDir":"` + liveState + `"}`,
+		{name: "both differ", settings: `{"vaniConfig":"` + jl + `","vaniStateDir":"` + jls + `"}`, mismatch: true, app: "names " + live},
+		{name: "config differs only", settings: `{"vaniConfig":"` + jl + `"}`, mismatch: true, app: "names " + live},
+		{name: "state differs only", settings: `{"vaniStateDir":"` + jls + `"}`, mismatch: true, app: "names "},
+		{name: "both from env: not compared", settings: `{"vaniConfig":"` + jl + `","vaniStateDir":"` + jls + `"}`,
+			env: map[string]string{"VANI_CONFIG": fakepath.Abs("/x/c.json"), "VANI_STATE_DIR": fakepath.Abs("/x/s")}, app: "not checked"},
+		{name: "env config agrees, default state differs", settings: `{"vaniConfig":"` + jl + `","vaniStateDir":"` + jls + `"}`,
 			env: map[string]string{"VANI_CONFIG": live}, mismatch: true, app: "names "},
-		{name: "env state agrees, default config differs", settings: `{"vaniConfig":"` + live + `","vaniStateDir":"` + liveState + `"}`,
+		{name: "env state agrees, default config differs", settings: `{"vaniConfig":"` + jl + `","vaniStateDir":"` + jls + `"}`,
 			env: map[string]string{"VANI_STATE_DIR": liveState}, mismatch: true, app: "names "},
-		{name: "env state, config agrees by default", settings: `{"vaniStateDir":"` + liveState + `"}`,
+		{name: "env state, config agrees by default", settings: `{"vaniStateDir":"` + jls + `"}`,
 			env: map[string]string{"VANI_STATE_DIR": liveState}, app: "agrees"},
 		{name: "malformed", settings: `{"vaniConfig":`, app: "unreadable", warn: true},
 		{name: "wrong type", settings: `{"vaniConfig":42}`, app: "unreadable", warn: true},
@@ -68,7 +75,7 @@ func TestResolveAgainstAppSettings(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
 			dc, ds := defaults(home)
-			body := strings.NewReplacer("%C", dc, "%S", ds).Replace(c.settings)
+			body := strings.NewReplacer("%C", jsonPath(dc), "%S", jsonPath(ds)).Replace(c.settings)
 			if body != "" {
 				p := AppSettingsPath(home)
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -101,13 +108,14 @@ func TestResolveAgainstAppSettings(t *testing.T) {
 // The refusal names both the app's pair and the resolved one, filling an
 // unnamed side with the resolved path.
 func TestResolveRefusalText(t *testing.T) {
-	home := appHome(t, `{"vaniConfig":"/repo/.state/config.json"}`)
+	live := fakepath.Abs("/repo/.state/config.json")
+	home := appHome(t, `{"vaniConfig":"`+jsonPath(live)+`"}`)
 	_, ds := pathsFor("darwin", envOf(nil), home)
 	_, err := Resolve(envOf(nil), home, "darwin")
 	if err == nil {
 		t.Fatal("no refusal")
 	}
-	for _, want := range []string{"config /repo/.state/config.json and state dir " + ds, "VANI_CONFIG=/repo/.state/config.json VANI_STATE_DIR=" + ds, AppSettingsPath(home)} {
+	for _, want := range []string{"config " + live + " and state dir " + ds, "VANI_CONFIG=" + live + " VANI_STATE_DIR=" + ds, AppSettingsPath(home)} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q lacks %q", err, want)
 		}
@@ -115,15 +123,16 @@ func TestResolveRefusalText(t *testing.T) {
 }
 
 func TestResolveSourcesAndPlatforms(t *testing.T) {
-	home := appHome(t, `{"vaniConfig":"/repo/.state/config.json","vaniStateDir":"/repo/.state/state"}`)
+	home := appHome(t, `{"vaniConfig":"`+jsonPath(fakepath.Abs("/repo/.state/config.json"))+`","vaniStateDir":"`+jsonPath(fakepath.Abs("/repo/.state/state"))+`"}`)
 	for _, goos := range []string{"linux", "windows"} {
 		r, err := Resolve(envOf(nil), home, goos)
 		if err != nil || r.AppSettings != "not checked" || r.ConfigFrom != FromDefault || r.StateFrom != FromDefault {
 			t.Errorf("%s: %+v %v", goos, r, err)
 		}
 	}
-	r, err := Resolve(envOf(map[string]string{"VANI_CONFIG": "/a/c.json", "VANI_STATE_DIR": "/a/s"}), home, "darwin")
-	if err != nil || r.ConfigPath != "/a/c.json" || r.StateDir != "/a/s" || r.ConfigFrom != FromEnv || r.StateFrom != FromEnv {
+	ac, as := fakepath.Abs("/a/c.json"), fakepath.Abs("/a/s")
+	r, err := Resolve(envOf(map[string]string{"VANI_CONFIG": ac, "VANI_STATE_DIR": as}), home, "darwin")
+	if err != nil || r.ConfigPath != ac || r.StateDir != as || r.ConfigFrom != FromEnv || r.StateFrom != FromEnv {
 		t.Fatalf("%+v %v", r, err)
 	}
 	// Resolve's paths are Paths' paths.

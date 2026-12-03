@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -603,8 +604,8 @@ func TestPlistXMLEscaping(t *testing.T) {
 		"<string>com.vani&#34;&lt;&amp;&gt;</string>",
 		"/Applications/V&amp;V/vani",
 		"&lt;a href=&#34;y&#34;&gt;&amp;&#39;",
-		"/st/&lt;d&gt;/logs/vani.out.log",
-		"/st/&lt;d&gt;/logs/vani.err.log",
+		filepath.Join("/st/&lt;d&gt;", "logs", "vani.out.log"), // the log paths are joined with the host separator
+		filepath.Join("/st/&lt;d&gt;", "logs", "vani.err.log"),
 		"<key>VANI_CONFIG</key>\n\t\t<string>/cfg/a&amp;b/&lt;c&gt;.json</string>",
 		"<key>VANI_STATE_DIR</key>\n\t\t<string>/st/&lt;d&gt;</string>",
 		"<key>RunAtLoad</key>\n\t<true/>",

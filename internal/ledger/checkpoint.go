@@ -154,7 +154,7 @@ func (r *Reader) saveCheckpoint() error {
 // file r.ev (size bytes long), and returns why not otherwise. On a non-empty
 // answer r's fold state is unspecified; the caller resets it.
 func (r *Reader) loadCheckpoint(size int64) string {
-	f, err := os.Open(r.opts.Checkpoint)
+	f, err := atomicfile.Open(r.opts.Checkpoint)
 	if errors.Is(err, os.ErrNotExist) {
 		return "no checkpoint yet"
 	}

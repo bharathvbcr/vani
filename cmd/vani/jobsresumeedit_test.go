@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // jrEdit is a valid owner edit of the test bank: the model's own reply shape.
@@ -110,7 +111,7 @@ func TestJobsResumeRenderWithoutFitSavesNothingAndNeverReadsAsFitted(t *testing.
 	if b, err := os.ReadFile(path); err != nil || string(b) != "<html></html>" {
 		t.Errorf("preview = %q, %v", b, err)
 	}
-	if fi, _ := os.Stat(path); fi == nil || fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(path); fi == nil || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Errorf("mode = %v", fi)
 	}
 	// Only the preview remains: rkb's build folder, with its header, is gone.

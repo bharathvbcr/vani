@@ -195,7 +195,7 @@ type Assignments struct {
 // ReadAssignments reads an assignments file. The file must be exactly the size
 // its header gives, every label below k, and k within 1..n.
 func ReadAssignments(path string) (Assignments, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return Assignments{}, err
 	}
@@ -270,7 +270,7 @@ func ReadKeys(path string) ([]string, error) {
 	if !st.Mode().IsRegular() || st.Size() > int64(MaxRows)*(MaxKeyBytes+1) {
 		return nil, formatErr("%s is not a regular file within the bound", path)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := atomicfile.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}

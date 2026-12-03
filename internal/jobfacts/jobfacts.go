@@ -209,7 +209,7 @@ var headerReads atomic.Int64
 // headerFormat reads only the Format field of the file at s.path.
 func (s *Store) headerFormat() (int, bool) {
 	headerReads.Add(1)
-	f, err := os.Open(s.path)
+	f, err := atomicfile.Open(s.path)
 	if err != nil {
 		return 0, false
 	}
@@ -223,7 +223,7 @@ func (s *Store) headerFormat() (int, bool) {
 }
 
 func (s *Store) load() string {
-	f, err := os.Open(s.path)
+	f, err := atomicfile.Open(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		s.seen = fileIdentity{known: true}
 		return "empty: no store yet"

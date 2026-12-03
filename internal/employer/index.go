@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"sync"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -174,7 +173,7 @@ func Load(path string) (*Index, error) {
 }
 
 func readIndexFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("employer: open index: %w", err)
 	}

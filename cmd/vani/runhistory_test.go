@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 var histT0 = time.Date(2026, 10, 22, 9, 0, 0, 123_000_000, time.UTC)
@@ -309,7 +311,7 @@ func TestHistoryHoldsNothingBeyondTheRecord(t *testing.T) {
 	if !bytes.Equal(raw, want) {
 		t.Errorf("history bytes differ from the record encoding")
 	}
-	if info, err := os.Stat(runHistoryPath(stateDir, runID(r))); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(runHistoryPath(stateDir, runID(r))); err != nil || (ownermode.Enforced(t) && info.Mode().Perm() != 0o600) {
 		t.Errorf("history file: %v, %v; want mode 0600", info, err)
 	}
 }

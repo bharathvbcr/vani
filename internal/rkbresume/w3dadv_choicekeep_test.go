@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // Two separate builds of the same inputs (fresh builders, fresh build folders,
@@ -119,7 +121,7 @@ func TestW3dadvChoiceDirIsPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o700 {
+	if ownermode.Enforced(t) && st.Mode().Perm() != 0o700 {
 		t.Errorf("created folder mode %v, want 0700", st.Mode().Perm())
 	}
 	wide := filepath.Join(t.TempDir(), "wide")
@@ -127,7 +129,7 @@ func TestW3dadvChoiceDirIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	(choiceKeep{dir: wide}).save(sha256Hex([]byte("b")), "reply", time.Now())
-	if st, _ := os.Stat(wide); st.Mode().Perm()&0o077 != 0 {
+	if st, _ := os.Stat(wide); ownermode.Enforced(t) && st.Mode().Perm()&0o077 != 0 {
 		t.Errorf("an existing 0755 folder still holds kept replies at %v", st.Mode().Perm())
 	}
 }

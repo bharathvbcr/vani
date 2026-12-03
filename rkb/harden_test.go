@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -237,6 +238,9 @@ func TestWriteAtomicLeavesNoTemp(t *testing.T) {
 	}
 	_ = os.Chmod(p, 0o600)
 	_ = writeAtomic(p, []byte("x"))
+	if runtime.GOOS == "windows" {
+		t.Skip("mode check: Windows keeps no Unix permission bits")
+	}
 	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
 		t.Errorf("mode not preserved: %v", st.Mode())
 	}

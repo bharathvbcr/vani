@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -46,7 +45,7 @@ type cooldownRec struct {
 // read as an entry whose backoff window has just passed.
 func LoadCooldowns(path string, at time.Time) (map[string]HostCooldown, string) {
 	out := map[string]HostCooldown{}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return out, ""
 	}

@@ -17,6 +17,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func removedTombs(t *testing.T, stateDir string) map[string]pipeline.RemovedBoard {
@@ -131,6 +133,9 @@ func TestWatchlistRemoveLeavesATombstone(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustCode(t, 0, "watchlist", "add", "--ats", "gh", "--token", "initech", "--company", "Initech", "--allow-host")
+	if !ownermode.DeniesAccess(t) {
+		return // the rest needs a read-only config folder
+	}
 	cfgDir := filepath.Dir(cfgPath)
 	if err := os.Chmod(cfgDir, 0o500); err != nil {
 		t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 var at = time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)
@@ -53,7 +54,7 @@ func TestImpressionsRoundTrip(t *testing.T) {
 		t.Fatalf("rows %+v", got.Rows)
 	}
 	fi, err := os.Stat(filepath.Join(Dir(dir), ImpressionsFile))
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("log mode %v, %v", fi, err)
 	}
 }

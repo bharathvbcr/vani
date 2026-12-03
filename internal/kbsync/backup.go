@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/childenv"
+	"github.com/bharathvbcr/Vani/internal/exefile"
 	"github.com/bharathvbcr/Vani/internal/rkbexec"
 )
 
@@ -71,7 +72,7 @@ func (b Backuper) binary() (string, error) {
 		return b.SQLite, nil
 	}
 	for _, p := range sqliteCandidates {
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+		if exefile.Is(p) {
 			return p, nil
 		}
 	}

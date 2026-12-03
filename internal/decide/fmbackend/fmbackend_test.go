@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/exefile"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -26,7 +28,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	fakeHelper = filepath.Join(dir, "vani-fm")
+	fakeHelper = filepath.Join(dir, exefile.Name("vani-fm"))
 	build := exec.Command("go", "build", "-o", fakeHelper, "./testdata/fakefm")
 	if out, err := build.CombinedOutput(); err != nil {
 		os.RemoveAll(dir)
@@ -442,6 +444,9 @@ func TestExplicitPathIsNotReplacedByAnotherBinary(t *testing.T) {
 }
 
 func TestBinaryLookupOrder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Vani Apply.app bundle and its extensionless helpers are macOS-only")
+	}
 	root := t.TempDir()
 	helpers := filepath.Join(root, "Vani Apply.app", "Contents", "Helpers")
 	macos := filepath.Join(root, "Vani Apply.app", "Contents", "MacOS")
@@ -515,7 +520,7 @@ func copyFile(t *testing.T, from, to string) {
 
 func TestStartFailureIsUnavailable(t *testing.T) {
 	// Executable bit set, but not a runnable image.
-	p := filepath.Join(t.TempDir(), "vani-fm")
+	p := filepath.Join(t.TempDir(), exefile.Name("vani-fm"))
 	if err := os.WriteFile(p, []byte("not a binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -590,7 +595,12 @@ func TestHelperGetsOnlyHOME(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(raw)); got != "HOME=/Users/someone" {
+	want := "HOME=/Users/someone"
+	if runtime.GOOS == "windows" {
+		// os/exec adds SYSTEMROOT to a child's environment on Windows.
+		want += "\nSYSTEMROOT=" + os.Getenv("SYSTEMROOT")
+	}
+	if got := strings.TrimSpace(strings.ReplaceAll(string(raw), "\r", "")); got != want {
 		t.Fatalf("helper environment %q", got)
 	}
 }

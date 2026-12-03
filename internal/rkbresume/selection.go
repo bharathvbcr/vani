@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 )
 
@@ -66,7 +66,7 @@ type baseEntry struct {
 // keys (kbsync.ParseSelection), and a shape this package can rewrite without
 // letting rkb pull in bullets the owner did not list.
 func loadBase(path string, maxPages int) (*baseSel, *Error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, fail(CodeKB, "base selection: %v", err)
 	}

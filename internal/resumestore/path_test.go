@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // PDFPath names the file Save wrote, absolute, under the state dir's resumes
@@ -25,7 +27,7 @@ func TestPDFPathIsTheFileSaveWrote(t *testing.T) {
 	if err != nil || !bytes.Equal(b, pdf) {
 		t.Errorf("the path does not hold the saved PDF: %v", err)
 	}
-	if st, _ := os.Stat(p); st == nil || st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(p); st == nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Errorf("mode = %v", st)
 	}
 	// A key that looks like a path steers nothing: the folder is the key's hash.

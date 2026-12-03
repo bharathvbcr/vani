@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,11 +52,16 @@ func TestResolve(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(vdir, "3.0.0"), []byte("not executable"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exe(t, filepath.Join(home, ".local", "bin", "claude"), "#!/bin/sh\n")
+	launcher := exe(t, filepath.Join(home, ".local", "bin", exeName("claude")), "#!/bin/sh\n")
+	if runtime.GOOS == "windows" {
+		// No execute bit, and the versions folder's files are not named .exe:
+		// the launcher is what Windows runs.
+		want = launcher
+	}
 	if got, err := Resolve(ClaudeCode, "", home, noenv); err != nil || got != want {
 		t.Errorf("newest version: %q, %v; want %q", got, err, want)
 	}
-	env := exe(t, filepath.Join(home, "elsewhere", "claude"), "#!/bin/sh\n")
+	env := exe(t, filepath.Join(home, "elsewhere", exeName("claude")), "#!/bin/sh\n")
 	getenv := func(k string) string {
 		if k == "VANI_CLAUDE_BIN" {
 			return env
@@ -64,7 +71,7 @@ func TestResolve(t *testing.T) {
 	if got, err := Resolve(ClaudeCode, "", home, getenv); err != nil || got != env {
 		t.Errorf("VANI_CLAUDE_BIN: %q, %v", got, err)
 	}
-	explicit := exe(t, filepath.Join(home, "configured", "claude"), "#!/bin/sh\n")
+	explicit := exe(t, filepath.Join(home, "configured", exeName("claude")), "#!/bin/sh\n")
 	if got, err := Resolve(ClaudeCode, explicit, home, getenv); err != nil || got != explicit {
 		t.Errorf("explicit wins over the variable: %q, %v", got, err)
 	}
@@ -76,7 +83,7 @@ func fake(t *testing.T, kind string, opt Options, out string, runErr error) (*Pr
 	home := t.TempDir()
 	name := map[string]string{ClaudeCode: "claude", Antigravity: "agy"}[kind]
 	opt.Kind, opt.Home = kind, home
-	opt.Binary = exe(t, filepath.Join(home, "bin", name), "#!/bin/sh\n")
+	opt.Binary = exe(t, filepath.Join(home, "bin", exeName(name)), "#!/bin/sh\n")
 	if opt.Getenv == nil {
 		opt.Getenv = func(k string) string {
 			return map[string]string{"ANTHROPIC_API_KEY": "sk-secret", "USER": "u", "CLAUDE_CONFIG_DIR": "/inherited"}[k]
@@ -296,8 +303,10 @@ func TestFlattenConversation(t *testing.T) {
 	}
 }
 
+// The timeout is reported as a timeout and the run ends. WaitDelay alone keeps
+// this under the bound, so the group kill itself is proved by the test below.
 func TestRunProcessKillsTheGroupAtTimeout(t *testing.T) {
-	bin := exe(t, filepath.Join(t.TempDir(), "slow"), "#!/bin/sh\nsleep 30 &\nsleep 30\n")
+	bin := fakeProgram(t, "slow")
 	start := time.Now()
 	_, _, err := runProcess(context.Background(), invocation{bin: bin, dir: t.TempDir(), timeout: 300 * time.Millisecond})
 	if CodeOf(err) != CodeTimeout {
@@ -308,8 +317,59 @@ func TestRunProcessKillsTheGroupAtTimeout(t *testing.T) {
 	}
 }
 
+// Cancelling a run kills what the CLI started, not only the CLI: the run ends
+// before cmd.WaitDelay, which a child holding the pipes would make it wait
+// out, and the child is gone. The cancel waits for the child to exist, so the
+// test cannot pass by killing the CLI before it started anything.
+func TestRunProcessCancelKillsTheCLIsChildren(t *testing.T) {
+	bin := fakeProgram(t, "slow")
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type seen struct {
+		pid int
+		at  time.Time
+	}
+	seenc := make(chan seen, 1)
+	go func() {
+		defer cancel()
+		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if b, err := os.ReadFile(pidFile); err == nil {
+				if pid, err := strconv.Atoi(string(b)); err == nil {
+					seenc <- seen{pid, time.Now()}
+					return
+				}
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		seenc <- seen{}
+	}()
+	_, _, err := runProcess(ctx, invocation{bin: bin, dir: dir, timeout: 2 * time.Minute})
+	ended := time.Now()
+	s := <-seenc
+	if s.pid == 0 {
+		t.Fatalf("the fake CLI never reported its child (run: %v)", err)
+	}
+	if err == nil {
+		t.Fatal("a cancelled run reported success")
+	}
+	if d := ended.Sub(s.at); d >= 2500*time.Millisecond {
+		t.Errorf("the run ended %v after the cancel: the child held the pipes until WaitDelay", d)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for processRunning(t, s.pid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the CLI's child (pid %d) still runs after the run was cancelled", s.pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestRunProcessBoundsOutput(t *testing.T) {
-	bin := exe(t, filepath.Join(t.TempDir(), "loud"), "#!/bin/sh\nhead -c 5000000 /dev/zero\n")
+	bin := fakeProgram(t, "loud")
 	_, _, err := runProcess(context.Background(), invocation{bin: bin, dir: t.TempDir(), timeout: 20 * time.Second})
 	if CodeOf(err) != CodeBadOutput {
 		t.Fatalf("err = %v", err)
@@ -317,7 +377,7 @@ func TestRunProcessBoundsOutput(t *testing.T) {
 }
 
 func TestRunProcessPassesStdinAndEnvOnly(t *testing.T) {
-	bin := exe(t, filepath.Join(t.TempDir(), "echo"), "#!/bin/sh\nprintf '%s|' \"$FOO\" \"$ANTHROPIC_API_KEY\"\ncat\n")
+	bin := fakeProgram(t, "echo")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-secret")
 	out, _, err := runProcess(context.Background(), invocation{bin: bin, dir: t.TempDir(), env: []string{"FOO=bar"}, stdin: []byte("in"), timeout: 10 * time.Second})
 	if err != nil || string(out) != "bar||in" {
@@ -338,7 +398,7 @@ func TestAntigravityForgetsItsConversation(t *testing.T) {
 		"bad id":   {`{"conversation_id":"--all","status":"SUCCESS","response":"pong"}`, false},
 		"not json": {"Error: boom", false},
 	} {
-		p, err := New(Options{Kind: Antigravity, Home: t.TempDir(), Binary: exe(t, filepath.Join(t.TempDir(), "agy"), "#!/bin/sh\n"), Getenv: func(string) string { return "" }})
+		p, err := New(Options{Kind: Antigravity, Home: t.TempDir(), Binary: exe(t, filepath.Join(t.TempDir(), exeName("agy")), "#!/bin/sh\n"), Getenv: func(string) string { return "" }})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -329,7 +329,7 @@ func readRegular(path string, max int64) ([]byte, error) {
 	if st.Size() > max {
 		return nil, fmt.Errorf("%w: %s is %d bytes, over %d", ErrDamaged, filepath.Base(path), st.Size(), max)
 	}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -383,12 +383,14 @@ func scan(dir string, now time.Time) (listing, error) {
 func (s *Store) openJob(key string) (dir string, l listing, err error) {
 	dir = s.dir(key)
 	l, err = scan(dir, s.now())
-	if errors.Is(err, os.ErrNotExist) {
-		return "", listing{}, ErrNotFound
-	}
 	if err != nil {
+		// The kind is checked before a missing folder is believed: listing a
+		// file is ENOTDIR on Unix but "path not found" (ErrNotExist) on Windows.
 		if st, serr := os.Lstat(dir); serr == nil && !st.IsDir() {
 			return "", listing{}, fmt.Errorf("%w: %s is not a folder", ErrDamaged, jobFolder(key)[:12])
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return "", listing{}, ErrNotFound
 		}
 		return "", listing{}, fmt.Errorf("resumestore: %w", err)
 	}

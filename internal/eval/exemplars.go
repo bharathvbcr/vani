@@ -373,7 +373,7 @@ func WriteExemplars(path string, s ExemplarSet, replace bool) error {
 		if _, err := os.Lstat(keep); err == nil {
 			return fmt.Errorf("eval: %s already exists; not overwriting an archived set", filepath.Base(keep))
 		}
-		if err := os.Rename(path, keep); err != nil {
+		if err := atomicfile.Rename(path, keep); err != nil {
 			return fmt.Errorf("eval: keeping the old set: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {

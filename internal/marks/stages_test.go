@@ -14,6 +14,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func appliedStore(t *testing.T, at time.Time) string {
@@ -457,7 +458,7 @@ func TestStageLineCapCoversAFullSizeKey(t *testing.T) {
 func TestStagesFileIsOwnerOnlyAndNotThroughALink(t *testing.T) {
 	dir := appliedStore(t, t0)
 	mustStage(t, dir, k1, StageScreening, t0.Add(time.Hour))
-	if st, _ := os.Stat(filepath.Join(dir, stagesName)); st.Mode().Perm()&0o077 != 0 {
+	if st, _ := os.Stat(filepath.Join(dir, stagesName)); ownermode.Enforced(t) && st.Mode().Perm()&0o077 != 0 {
 		t.Errorf("stages.jsonl is %v", st.Mode().Perm())
 	}
 	dir = appliedStore(t, t0)

@@ -594,7 +594,7 @@ func readBounded(path string, max int) ([]byte, error) {
 	if !fi.Mode().IsRegular() || fi.Size() > int64(max) {
 		return nil, notRegular
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := atomicfile.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

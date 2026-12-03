@@ -243,7 +243,7 @@ func openBoardHealth(stateDir string, warnf func(string, ...any)) *boardHealth {
 // may seed it); a file that cannot be used is none too, with a warning.
 func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
 	doc = boardHealthDoc{Version: boardHealthVersion, Boards: map[string]boardHealthRec{}}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return doc, false, ""
 	}

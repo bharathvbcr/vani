@@ -379,7 +379,7 @@ func flock(dir string, exclusive, create bool, deadline time.Time) (*os.File, er
 	if create {
 		flags |= os.O_CREATE
 	}
-	l, err := os.OpenFile(filepath.Join(dir, lockName), flags, 0o600)
+	l, err := atomicfile.OpenFile(filepath.Join(dir, lockName), flags, 0o600)
 	if err != nil {
 		if !create && errors.Is(err, os.ErrNotExist) {
 			return nil, nil

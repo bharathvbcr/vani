@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/mcpstdio"
 	"github.com/bharathvbcr/Vani/internal/mcpstdio/mcpfake"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // withFakeMCP replaces the server table with one server, "fake", that is this
@@ -28,7 +29,7 @@ func withFakeMCP(t *testing.T, mode string) string {
 	mcpServers = []mcpServerSpec{
 		{"fake", "the test fake", func() (string, []string, error) { return os.Args[0], nil, nil }, env},
 		{"absent", "not installed", func() (string, []string, error) { return "", nil, errors.New("absent is not on PATH") }, nil},
-		{"gone", "a path that does not exist", func() (string, []string, error) { return "/nonexistent/mcp-server", nil, nil }, nil},
+		{"gone", "a path that does not exist", func() (string, []string, error) { return fakepath.Abs("/nonexistent/mcp-server"), nil, nil }, nil},
 	}
 	mcpStartTimeout = 5 * time.Second
 	t.Cleanup(func() { mcpServers, mcpStartTimeout, mcpInput = saved, savedStart, savedInput })
@@ -170,8 +171,8 @@ func TestMCPFailureCodes(t *testing.T) {
 	}{
 		{[]string{"call", "nobody", "read_struct"}, codeMCPUnknownServer, "fake, absent, gone"},
 		{[]string{"call", "absent", "read_struct"}, codeMCPUnavailable, "not on PATH"},
-		{[]string{"call", "gone", "read_struct"}, codeMCPUnavailable, "/nonexistent/mcp-server"},
-		{[]string{"tools", "gone"}, codeMCPUnavailable, "/nonexistent/mcp-server"},
+		{[]string{"call", "gone", "read_struct"}, codeMCPUnavailable, fakepath.Abs("/nonexistent/mcp-server")},
+		{[]string{"tools", "gone"}, codeMCPUnavailable, fakepath.Abs("/nonexistent/mcp-server")},
 		{[]string{"call", "fake", "nope"}, codeMCPUnknownTool, "vani mcp tools fake"},
 		{[]string{"call", "fake", "read_iserror"}, codeMCPToolError, "boom"},
 		{[]string{"call", "fake", "read_rpcerror"}, codeMCPToolError, "repo_path is required"},

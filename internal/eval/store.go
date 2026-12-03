@@ -319,7 +319,7 @@ var ErrBusy = errors.New("eval: labels are locked by another writer")
 // Each call opens its own file, so writers in one process exclude each other
 // as well as writers in other processes.
 func (s *Store) lockLabels() (unlock func(), err error) {
-	f, err := os.OpenFile(filepath.Join(s.labelDir, labelsLockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := atomicfile.OpenFile(filepath.Join(s.labelDir, labelsLockFile), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("eval: open labels lock: %w", err)
 	}
@@ -393,7 +393,7 @@ func (s *Store) update(key posting.Key, fn func(prev Entry, exists bool) (Entry,
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(s.labelsPath(), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
+	f, err := atomicfile.OpenFile(s.labelsPath(), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
 		return fmt.Errorf("eval: open labels: %w", err)
 	}
@@ -426,7 +426,7 @@ func (s *Store) Labels() (map[posting.Key]Entry, int, error) {
 	if s == nil {
 		return nil, 0, errors.New("eval: no label store")
 	}
-	f, err := os.Open(s.labelsPath())
+	f, err := atomicfile.Open(s.labelsPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return map[posting.Key]Entry{}, 0, nil
 	}
@@ -509,7 +509,7 @@ func (s *Store) Text(hash string) (string, error) {
 	if !validHash(hash) {
 		return "", fmt.Errorf("eval: malformed text hash %q", hash)
 	}
-	b, err := os.ReadFile(filepath.Join(s.textDir, hash))
+	b, err := atomicfile.ReadFile(filepath.Join(s.textDir, hash))
 	if err != nil {
 		return "", err
 	}

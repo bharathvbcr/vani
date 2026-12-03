@@ -19,6 +19,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // keepCounts is a readKeep's hits and misses, for "what did this step reuse".
@@ -348,6 +350,7 @@ func TestJobsServeKeepsNoFactsMapWithAnUnsavedStore(t *testing.T) {
 // Readings that cannot be read are never reused: each request warns, as the
 // command does, and readings that can be read again are read.
 func TestJobsServeUnreadableReadingsWarnEveryRequest(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Getuid() == 0 {
 		t.Skip("root reads a file of mode 000")
 	}

@@ -71,6 +71,9 @@ type srcRepo struct {
 
 func bootstrapScript(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("bootstrap.sh is a bash script, and Windows cannot exec a script")
+	}
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bootstrap.sh needs bash")
 	}

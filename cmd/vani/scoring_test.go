@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // No devprism.binary: scoring is off, and the run says so. A silent skip let
@@ -23,7 +25,7 @@ func TestRunnerWarnsWhenScoringIsOff(t *testing.T) {
 // scoring warning.
 func TestRunnerScoresWithDevPrism(t *testing.T) {
 	cfg := reasonsConfig(t)
-	cfg.DevPrism.Binary = "/nonexistent/devprism"
+	cfg.DevPrism.Binary = fakepath.Abs("/nonexistent/devprism")
 	r, warn := runnerFor(t, cfg, t.TempDir())
 	if r.SkipScoring || r.Scorer == nil {
 		t.Fatalf("skip %v scorer %T", r.SkipScoring, r.Scorer)

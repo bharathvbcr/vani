@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -192,7 +191,7 @@ var errStaleView = errors.New("employer: view was derived from a different index
 // an unknown format or version, or not derived from the index whose bytes
 // hash to indexSum.
 func readView(path, indexSum string, indexBytes int64) (*View, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("employer: open view: %w", err)
 	}
@@ -295,7 +294,7 @@ func LoadView(indexPath string) (*View, ViewInfo, error) {
 
 // hashIndexFile streams the index file through sha256 without holding it.
 func hashIndexFile(path string) (string, int64, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return "", 0, fmt.Errorf("employer: open index: %w", err)
 	}

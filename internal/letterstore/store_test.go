@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func testStore(t *testing.T) *Store {
@@ -44,7 +45,7 @@ func TestSaveAndUseOneLetterPerKey(t *testing.T) {
 		}
 		return fi.Mode().Perm()
 	}
-	if mode("v1.txt") != 0o600 || mode("v1.pdf") != 0o600 || mode("v1.json") != 0o600 {
+	if ownermode.Enforced(t) && (mode("v1.txt") != 0o600 || mode("v1.pdf") != 0o600 || mode("v1.json") != 0o600) {
 		t.Fatalf("modes txt %v pdf %v json %v", mode("v1.txt"), mode("v1.pdf"), mode("v1.json"))
 	}
 	again, err := s.Save(ctx, "gh:acme:1", "I want this role at Acme.", "named", pdfBytes('A'))

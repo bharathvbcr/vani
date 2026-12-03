@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 )
 
@@ -77,7 +78,7 @@ func (e *env) trimErrLog() {
 // means the file changed underneath: nothing is written then.
 func trimTail(path string, seen, keep int64) error {
 	_ = seen
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := atomicfile.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}

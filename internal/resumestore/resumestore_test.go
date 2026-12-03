@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 var t0 = time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)
@@ -85,7 +87,7 @@ func TestSaveGetRoundTripAndFileModes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if st.Mode().Perm() != mode {
+		if ownermode.Enforced(t) && st.Mode().Perm() != mode {
 			t.Errorf("%q mode %v, want %v", name, st.Mode().Perm(), mode)
 		}
 	}
@@ -870,7 +872,7 @@ func TestAttemptsAreBoundedAndValidated(t *testing.T) {
 		t.Fatalf("window is not the most recent lines: first %+v last %+v", got[0], got[len(got)-1])
 	}
 	st, _ := os.Stat(filepath.Join(state, "resumes", jobFolder("k"), attemptsFile))
-	if st.Size() > maxAttemptsBytes || st.Mode().Perm() != 0o600 {
+	if st.Size() > maxAttemptsBytes || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Fatalf("attempts file %d bytes mode %v", st.Size(), st.Mode().Perm())
 	}
 	for _, a := range []Attempt{{Code: ""}, {Code: "has space"}, {Code: strings.Repeat("c", 65)}, {Code: "ok", Cost: Cost{USD: math.Inf(1)}}, {Code: "ok", Cost: Cost{USD: -1}}} {

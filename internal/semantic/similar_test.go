@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 var labelSynonyms = [][]string{{"linkedin", "linked"}, {"url", "link", "profile"}}
@@ -395,6 +397,7 @@ func TestSimilarPairsResumesAfterPartialFailure(t *testing.T) {
 }
 
 func TestSimilarPairsCacheSaveFailureKeepsThePairs(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root writes anywhere")
 	}

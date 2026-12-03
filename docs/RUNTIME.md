@@ -978,6 +978,34 @@ State directory files and locks created during operations:
 | `<state>/readmodel/ledger.ckpt` | The Jobs reads' checkpoint of the ledger fold (`ledger.Reader`): lean records, where each description sits in `ledger/events.jsonl`, and the covered prefix of that file. Gob. Saved by any jobs read that folded at least 8 MiB of new lines, under `ledger.ckpt.lock` (a try-lock: a reader that finds it held skips the save). Trusted only while its format, the events file's identity and size, its last covered line and 32 sampled lines match; otherwise the read folds the whole file. Safe to delete. |
 | `<state>/readmodel/jobfacts` | The Jobs views' text facts (`internal/jobfacts`): per posting, keyword hits, text hashes, stated pay and the knowledge-base match prefix, filed under the description's fingerprint. Gob, replaced atomically under `jobfacts.lock` (try-lock). A store from another build's derivers is not read. Safe to delete; the next `jobs list` derives it again (about 26k postings, a few seconds). |
 
+## Windows (compiled, not supported)
+
+`vani` builds for Windows and its Go test suite runs there, but Windows is not a supported
+platform (`config.Paths`). The difference that matters most is who can read your files.
+
+**Private files are not owner-only on Windows.** Vani creates its private files 0600 and its
+folders 0700: config, ledger, résumés and letters, marks, the spend and eval stores, exports and
+locks. On macOS and Linux that limits them to your user. Windows keeps no Unix permission bits (Go
+maps a mode only to the read-only attribute), and Vani sets no access lists. So on Windows each
+file is as private as the access list it inherits from its folder.
+
+- **Default location.** `%AppData%\Vani` is inside your profile. On the one Windows 11 host
+  checked (2026-12-02), `%AppData%` grants full access to SYSTEM, the Administrators group and the
+  profile's own user, inherited by everything under it. Other standard users get nothing.
+- **Elsewhere.** A `VANI_CONFIG` or `VANI_STATE_DIR` outside the profile gets whatever that folder
+  grants, which can include other users of the machine.
+- **Tests.** Tests that assert 0600 or 0700 skip only that check on Windows
+  (`internal/testutil/ownermode`), as a skipped subtest named `unix mode`. A passing Windows run
+  says nothing about who can read the files.
+- **macOS and Linux are unchanged.** The modes are created and tested as before, and no access is
+  widened.
+
+**Other Windows limits:**
+- `rekey` refuses ([FOLLOWUPS A2-7](FOLLOWUPS.md)).
+- `vani launchd plist` and the Mac app are macOS-only.
+- Vani's file locks take a byte at the far end of the file, so they do not exclude a lock that
+  Manvi takes on byte 0 of the same file. No file is locked by both today.
+
 ## When a posting dies (`internal/pipeline/liveness.go`)
 
 One owner: reconcile. Board health and the run report only describe what it did; nothing in `cmd/vani` changes it.

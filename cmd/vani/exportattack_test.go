@@ -11,6 +11,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func newExportEnv(t *testing.T, state string) (*env, *bytes.Buffer) {
@@ -117,11 +118,11 @@ func TestExportDefaultPathPermissions(t *testing.T) {
 	putEntry(t, state, eval.Entry{Key: "gh:1", Labels: map[string]string{"role_fit": "strong_fit"}})
 	mustCode(t, 0, "export", "heldout")
 	for _, p := range []string{filepath.Join(state, "export"), filepath.Join(state, "export", "heldout")} {
-		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0o700 {
+		if st, err := os.Stat(p); err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o700) {
 			t.Errorf("%s: %v %v, want 0700", p, st, err)
 		}
 	}
-	if st, err := os.Stat(exportFile(state)); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(exportFile(state)); err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Errorf("export file: %v %v, want 0600", st, err)
 	}
 }

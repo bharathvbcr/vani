@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -44,7 +43,7 @@ type starvedDoc struct {
 // too, with a warning that says so. Keys that are empty, over maxStarvedKey, or
 // beyond maxStarvedBoards are dropped.
 func LoadStarved(path string, at time.Time) ([]string, string) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ""
 	}

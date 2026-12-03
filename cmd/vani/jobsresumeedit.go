@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
 	"github.com/bharathvbcr/Vani/internal/rkbresume"
@@ -177,7 +178,7 @@ func (e *env) keepPreview(res rkbresume.Result) (string, *resumeError) {
 	if res.BuildDir == "" || res.HTMLPath == "" || !strings.HasPrefix(res.HTMLPath, filepath.Clean(res.BuildDir)+string(filepath.Separator)) {
 		return "", jrErr(rkbresume.CodeRender, "jobs resume: rkb left no page to show")
 	}
-	f, err := os.Open(res.HTMLPath)
+	f, err := atomicfile.Open(res.HTMLPath)
 	if err != nil {
 		return "", jrErr(rkbresume.CodeRender, "jobs resume: the rendered page could not be read")
 	}

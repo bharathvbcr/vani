@@ -10,9 +10,11 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/fileid"
 )
 
-// Unix identity is the device and inode os.Stat already returned. statFileID
+// Unix identity is the device and inode os.Stat already returned. fileid.Stat
 // does not open the file: a FIFO with no writer would block an open, and this
 // check has to come back within a second with replaced false.
 func TestAdvUnixIdentityIsStatDevIno(t *testing.T) {
@@ -29,12 +31,12 @@ func TestAdvUnixIdentityIsStatDevIno(t *testing.T) {
 	if !ok {
 		t.Fatalf("os.Stat Sys type %T, want *syscall.Stat_t", fi.Sys())
 	}
-	dev, ino, err := statFileID(path, fi)
+	id, err := fileid.Stat(path, fi)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dev != uint64(st.Dev) || ino != uint64(st.Ino) {
-		t.Fatalf("statFileID dev %#x ino %#x, os.Stat dev %#x ino %#x", dev, ino, uint64(st.Dev), uint64(st.Ino))
+	if id.Dev != uint64(st.Dev) || id.Ino != uint64(st.Ino) {
+		t.Fatalf("fileid.Stat dev %#x ino %#x, os.Stat dev %#x ino %#x", id.Dev, id.Ino, uint64(st.Dev), uint64(st.Ino))
 	}
 	oldPath := executablePath
 	t.Cleanup(func() { executablePath = oldPath })
@@ -85,7 +87,7 @@ func TestAdvFIFOIsNotAReplacementAndDoesNotBlock(t *testing.T) {
 
 	type result struct {
 		idErr          error
-		dev, ino       uint64
+		id             fileid.ID
 		statErr        error
 		replaced       bool
 		replacedStderr string
@@ -95,7 +97,7 @@ func TestAdvFIFOIsNotAReplacementAndDoesNotBlock(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		var r result
-		r.dev, r.ino, r.idErr = statFileID(path, fi)
+		r.id, r.idErr = fileid.Stat(path, fi)
 		_, r.statErr = statExecutable(path)
 		var replacedBuf bytes.Buffer
 		r.replaced = w.replaced(&replacedBuf)
@@ -118,10 +120,10 @@ func TestAdvFIFOIsNotAReplacementAndDoesNotBlock(t *testing.T) {
 		t.Fatal("FIFO check blocked past one second")
 	}
 	if r.idErr != nil {
-		t.Fatalf("unix statFileID: %v", r.idErr)
+		t.Fatalf("unix fileid.Stat: %v", r.idErr)
 	}
-	if r.dev != uint64(st.Dev) || r.ino != uint64(st.Ino) {
-		t.Fatalf("FIFO statFileID dev %#x ino %#x, stat dev %#x ino %#x", r.dev, r.ino, uint64(st.Dev), uint64(st.Ino))
+	if r.id.Dev != uint64(st.Dev) || r.id.Ino != uint64(st.Ino) {
+		t.Fatalf("FIFO fileid.Stat dev %#x ino %#x, stat dev %#x ino %#x", r.id.Dev, r.id.Ino, uint64(st.Dev), uint64(st.Ino))
 	}
 	if r.statErr == nil || !strings.Contains(r.statErr.Error(), "not a regular file") {
 		t.Fatalf("FIFO statExecutable: %v, want not a regular file before any open", r.statErr)

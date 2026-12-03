@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 // maxRunLogBytes is how much of one run's own log is kept. Past it, further
@@ -117,7 +119,7 @@ func openOwnedRunLog(stateDir, id string) (*os.File, string, error) {
 	if _, err := checkRunLog(stateDir, path); err != nil {
 		return nil, "", err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := atomicfile.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, "", err
 	}

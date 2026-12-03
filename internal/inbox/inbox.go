@@ -391,7 +391,7 @@ func Drain(ctx context.Context, dir string, limit int, fn func(Batch) error) (re
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return rep, nil // nothing was ever spooled; a drain creates nothing
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
+	lock, err := atomicfile.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return rep, fmt.Errorf("inbox: open drain lock: %w", err)
 	}
@@ -488,7 +488,7 @@ func Pending(dir string) (int, error) {
 var errTooBig = fmt.Errorf("file exceeds %d bytes", MaxBatchBytes)
 
 func readBounded(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -561,7 +561,7 @@ func moveBad(dir, name string) error {
 	if err := os.MkdirAll(bad, 0o700); err != nil {
 		return fmt.Errorf("inbox: create bad dir: %w", err)
 	}
-	if err := os.Rename(filepath.Join(dir, name), filepath.Join(bad, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := atomicfile.Rename(filepath.Join(dir, name), filepath.Join(bad, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("inbox: move unparseable batch aside: %w", err)
 	}
 	return nil

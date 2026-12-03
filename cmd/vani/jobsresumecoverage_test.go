@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rkbcoverage"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // The coverage commands run in process against the resume tests' fakes: a
@@ -371,7 +372,7 @@ func TestJobsResumeGapsHandsOverUncoveredTermsAndDevPrismsMissing(t *testing.T) 
 	if _, err := time.Parse(time.RFC3339, ls[0].At); err != nil {
 		t.Errorf("at = %q", ls[0].At)
 	}
-	if st, err := os.Stat(want); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(want); err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Errorf("mode = %v, %v", st.Mode(), err)
 	}
 	raw, _ := os.ReadFile(want)

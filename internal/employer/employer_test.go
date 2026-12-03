@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // Synthetic files in the documented layouts. Every organisation is invented.
@@ -237,7 +239,7 @@ func TestSaveLoadRoundTripAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(path)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Fatalf("mode %v %v", st.Mode(), err)
 	}
 	y, err := Load(path)

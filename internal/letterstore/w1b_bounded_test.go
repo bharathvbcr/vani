@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func w1bSaved(t *testing.T) (*Store, string) {
@@ -57,6 +59,7 @@ func TestW1bReadBoundedAtTheBound(t *testing.T) {
 // Room leaves no temp file behind and agrees with Save on a new posting in a
 // read-only store root.
 func TestW1bRoomWritesNothingAndSeesAReadOnlyRoot(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	s, dir := w1bSaved(t)
 	before, _ := os.ReadDir(dir)
 	if err := s.Room(context.Background(), "gh:acme:1"); err != nil {

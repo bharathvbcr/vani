@@ -20,7 +20,7 @@ func replaceByRename(t *testing.T, path string, data string) {
 		t.Error(err)
 		return
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := atomicfile.Rename(tmp, path); err != nil {
 		t.Error(err)
 	}
 }

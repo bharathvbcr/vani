@@ -17,6 +17,8 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/rkbresume"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/faketool"
 )
 
 // fakeResumeRKB plays rkb for `vani resume`: it answers claims export, lint,
@@ -164,9 +166,7 @@ func resumeSetup(t *testing.T, input string, f *fakeResumeRKB, p llm.Provider) {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "pdftotext"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	faketool.PDFToText(t, bin)
 	t.Setenv("PATH", bin)
 
 	bank := filepath.Join(dir, "bank.json")
@@ -196,7 +196,7 @@ func resumeSetup(t *testing.T, input string, f *fakeResumeRKB, p llm.Provider) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.KB = config.KB{Bank: bank, RKB: "/fake/rkb", CodeRoot: dir, Selections: []string{base}, BaseSelection: base}
+	cfg.KB = config.KB{Bank: bank, RKB: fakepath.Abs("/fake/rkb"), CodeRoot: dir, Selections: []string{base}, BaseSelection: base}
 	if p != nil {
 		cfg.LLM = resumeLLM
 	}

@@ -78,7 +78,7 @@ func lockConfig(path string) (target string, unlock func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return "", nil, fmt.Errorf("config: open lock: %w", err)
 	}
-	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := atomicfile.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return "", nil, fmt.Errorf("config: open lock: %w", err)
 	}

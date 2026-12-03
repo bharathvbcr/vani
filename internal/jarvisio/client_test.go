@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/exefile"
 )
 
 var fakePath string
@@ -19,12 +21,18 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	fakePath = filepath.Join(dir, "jarvis")
+	fakePath = filepath.Join(dir, exefile.Name("jarvis"))
 	build := exec.Command("go", "build", "-o", fakePath, "./testdata/fake")
 	if out, err := build.CombinedOutput(); err != nil {
 		os.RemoveAll(dir)
 		panic("build fake jarvis: " + err.Error() + "\n" + string(out))
 	}
+	// Run the fresh binary once (no stdin, so it exits at once): the first
+	// start of a new executable on Windows took seconds, which the attack
+	// tests' 2 s call bounds read as a serve that never answered.
+	warm, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	_ = exec.CommandContext(warm, fakePath, "--root", dir).Run()
+	cancel()
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -147,22 +155,17 @@ func errorsAs(err error, target **Error) bool {
 	return errors.As(err, target)
 }
 
-// shellJarvis is a jarvis stand-in that floods stderr with n bytes (before or
+// floodJarvis is a jarvis stand-in that floods stderr with n bytes (before or
 // after its replies) and then answers hello and the call.
-func shellJarvis(t *testing.T, n int, floodFirst bool) Client {
+func floodJarvis(t *testing.T, n int, floodFirst bool) Client {
 	t.Helper()
-	dir := t.TempDir()
-	flood := fmt.Sprintf("head -c %d /dev/zero | tr '\\0' x >&2\n", n)
-	replies := "printf '%s\\n%s\\n' '{\"id\":\"h\",\"ok\":true}' '{\"id\":\"c\",\"ok\":true}'\n"
-	body := replies + flood
+	mode := fmt.Sprintf("flood %d", n)
 	if floodFirst {
-		body = flood + replies
+		mode += " first"
 	}
-	bin := filepath.Join(dir, "jarvis")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+body+"cat >/dev/null\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return Client{Binary: bin, Root: t.TempDir(), Timeout: 10 * time.Second}
+	c := client(t, mode)
+	c.Timeout = 10 * time.Second
+	return c
 }
 
 // A child that writes far more than the pipe holds to stderr must not block on
@@ -178,7 +181,7 @@ func TestChildThatWritesMegabytesToStderrFinishes(t *testing.T) {
 		"nothing":                  {0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := shellJarvis(t, tc.n, tc.first)
+			c := floodJarvis(t, tc.n, tc.first)
 			start := time.Now()
 			err := c.call(context.Background(), "list", nil, nil, "")
 			if err != nil {

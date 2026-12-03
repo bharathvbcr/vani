@@ -13,23 +13,25 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // A process-lifetime field that is not the schedule changes together with an
 // exclusion: the exclusion applies and the pinned field says so.
 func TestAdvDevPrismBinaryChangeIsPinnedWithANote(t *testing.T) {
+	devprismOld := fakepath.Abs("/opt/devprism-old")
 	e, cfgPath, start, stderr := advEnv(t)
-	start.DevPrism.Binary = "/opt/devprism-old"
+	start.DevPrism.Binary = devprismOld
 	w, app := lifecycleApp(t, start)
 	_ = w.lazyScorer() // the daemon has scored once: the scorer is built
 	edited := start
-	edited.DevPrism.Binary = "/opt/devprism-new"
+	edited.DevPrism.Binary = fakepath.Abs("/opt/devprism-new")
 	edited.Exclude.Companies = []string{"Acme"}
 	writeConfig(t, cfgPath, edited)
 	if _, err := e.reloadConfig(app, start, nil); !errors.Is(err, errConfigRestart) {
 		t.Fatalf("devprism binary change: %v, want errConfigRestart", err)
 	}
-	if got := w.lazyScorer().cfg.BinaryPath; got != "/opt/devprism-old" {
+	if got := w.lazyScorer().cfg.BinaryPath; got != devprismOld {
 		t.Fatalf("scorer binary is %q, want the process-lifetime binary", got)
 	}
 	if len(w.cfg.Exclude.Companies) != 1 {
@@ -41,13 +43,13 @@ func TestAdvDevPrismBinaryChangeIsPinnedWithANote(t *testing.T) {
 	// tools_hash is the same pinned field. The binary in the file matches the
 	// one this process kept, so only the hash differs.
 	hashEdit := edited
-	hashEdit.DevPrism.Binary = "/opt/devprism-old"
+	hashEdit.DevPrism.Binary = devprismOld
 	hashEdit.DevPrism.ToolsHash = "abc123"
 	writeConfig(t, cfgPath, hashEdit)
 	if _, err := e.reloadConfig(app, start, nil); !errors.Is(err, errConfigRestart) {
 		t.Fatalf("devprism tools_hash change: %v, want errConfigRestart", err)
 	}
-	if got := w.lazyScorer().cfg.BinaryPath; got != "/opt/devprism-old" {
+	if got := w.lazyScorer().cfg.BinaryPath; got != devprismOld {
 		t.Fatalf("scorer binary is %q after a tools_hash change", got)
 	}
 }

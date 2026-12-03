@@ -9,6 +9,8 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // The JSON forms of the commands that had only text: each reply decodes into
@@ -605,6 +607,7 @@ func TestOwnFailureRepliesCarryACode(t *testing.T) {
 // A logo refresh that fails keeps its counts beside the failure, and the
 // failure is not a success-shaped reply with exit 1.
 func TestLogosRefreshFailureJSON(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
 	}
@@ -640,8 +643,7 @@ func TestLogosRefreshFailureJSON(t *testing.T) {
 func TestBenchFailureJSON(t *testing.T) {
 	state, _, model := benchSetup(t)
 	seedBench(t, state, "gh:a:1", "Serve models.", "jev", nil, "", nil)
-	bad := filepath.Join(t.TempDir(), "llama-bad")
-	writeLlama(t, bad, false)
+	bad := writeLlama(t, filepath.Join(t.TempDir(), "llama-bad"), false)
 	for _, args := range [][]string{
 		{"bench", "local", "--json", "--binary", bad, "--model", model},
 		{"--json", "bench", "local", "--binary", bad, "--model", model},

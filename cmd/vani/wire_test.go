@@ -17,9 +17,11 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/exefile"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -88,7 +90,7 @@ func TestRunOnceFailsFastWithoutBackend(t *testing.T) {
 }
 
 func TestLightpandaBinaryResolution(t *testing.T) {
-	if got, err := lightpandaBinary("/opt/lp/lightpanda"); err != nil || got != "/opt/lp/lightpanda" {
+	if got, err := lightpandaBinary(fakepath.Abs("/opt/lp/lightpanda")); err != nil || got != fakepath.Abs("/opt/lp/lightpanda") {
 		t.Fatalf("configured: %q %v", got, err)
 	}
 	dir := t.TempDir()
@@ -96,7 +98,7 @@ func TestLightpandaBinaryResolution(t *testing.T) {
 	if _, err := lightpandaBinary(""); err == nil || !strings.Contains(err.Error(), "set lightpanda_binary") {
 		t.Fatalf("missing binary: err = %v", err)
 	}
-	bin := filepath.Join(dir, "lightpanda")
+	bin := filepath.Join(dir, exefile.Name("lightpanda"))
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +115,7 @@ func TestPageSourceStartsAndStopsProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &wired{cfg: config.Config{LightpandaBinary: "/opt/lp/lightpanda"}, warn: &bytes.Buffer{}}
+	w := &wired{cfg: config.Config{LightpandaBinary: fakepath.Abs("/opt/lp/lightpanda")}, warn: &bytes.Buffer{}}
 	src, stop, err := w.pageSource(context.Background(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +143,7 @@ func TestPageBrowserInterval(t *testing.T) {
 	}
 	proxy := page.ProxyInfo{Addr: "127.0.0.1:9", Token: "0123456789abcdef0123456789abcdef"}
 	for _, d := range []time.Duration{0, 5 * time.Second, page.MaxInterval} {
-		paced, browser, err := pageBrowser("/opt/lp/lightpanda", d, c, proxy)
+		paced, browser, err := pageBrowser(fakepath.Abs("/opt/lp/lightpanda"), d, c, proxy)
 		if err != nil || paced == nil || browser == nil {
 			t.Fatalf("interval %s: %v", d, err)
 		}
@@ -150,14 +152,14 @@ func TestPageBrowserInterval(t *testing.T) {
 		}
 	}
 	for _, d := range []time.Duration{-time.Millisecond, page.MaxInterval + time.Millisecond} {
-		if _, _, err := pageBrowser("/opt/lp/lightpanda", d, c, proxy); err == nil || !strings.Contains(err.Error(), "page_interval_ms") {
+		if _, _, err := pageBrowser(fakepath.Abs("/opt/lp/lightpanda"), d, c, proxy); err == nil || !strings.Contains(err.Error(), "page_interval_ms") {
 			t.Errorf("interval %s: %v", d, err)
 		}
 	}
-	if _, _, err := pageBrowser("/opt/lp/lightpanda", 0, nil, proxy); err == nil {
+	if _, _, err := pageBrowser(fakepath.Abs("/opt/lp/lightpanda"), 0, nil, proxy); err == nil {
 		t.Error("pageBrowser without a doer succeeded")
 	}
-	if _, _, err := pageBrowser("/opt/lp/lightpanda", 0, c, page.ProxyInfo{Addr: "10.0.0.1:80", Token: proxy.Token}); err == nil {
+	if _, _, err := pageBrowser(fakepath.Abs("/opt/lp/lightpanda"), 0, c, page.ProxyInfo{Addr: "10.0.0.1:80", Token: proxy.Token}); err == nil {
 		t.Error("pageBrowser accepted a proxy that is not on loopback")
 	}
 	if _, _, err := pageBrowser("lightpanda", 0, c, proxy); err == nil {
@@ -170,7 +172,7 @@ func TestPageBrowserInterval(t *testing.T) {
 		t.Errorf("page proxy tunnel lifetime %s is shorter than a board (%s)", pageProxyConfig.MaxLifetime, page.BoardTimeout)
 	}
 
-	w := &wired{cfg: config.Config{LightpandaBinary: "/opt/lp/lightpanda", PageIntervalMS: 5000}, warn: &bytes.Buffer{}}
+	w := &wired{cfg: config.Config{LightpandaBinary: fakepath.Abs("/opt/lp/lightpanda"), PageIntervalMS: 5000}, warn: &bytes.Buffer{}}
 	_, stop, err := w.pageSource(context.Background(), c)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +228,7 @@ func TestLappiShadowThenPrimary(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	cfg := defaultWithLLM()
 	cfg.Decide.OpenRouterModel = ""
-	cfg.Decide.Lappi = &config.Lappi{Socket: "/tmp/vani-test-no-agent.sock"}
+	cfg.Decide.Lappi = &config.Lappi{Socket: fakepath.Abs("/tmp/vani-test-no-agent.sock")}
 	cfg.Decide.Shadow = "lappi"
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
@@ -327,7 +329,7 @@ func TestLocalServerModeUsesTheStartedEndpoint(t *testing.T) {
 	cfg := defaultWithLLM()
 	cfg.Decide.OpenRouterModel = ""
 	cfg.Decide.Local = &config.Local{Model: "test-d1",
-		Server: &config.LocalServer{Binary: "/opt/llama/llama-server", ModelPath: "/opt/models/d1.gguf"}}
+		Server: &config.LocalServer{Binary: fakepath.Abs("/opt/llama/llama-server"), ModelPath: fakepath.Abs("/opt/models/d1.gguf")}}
 	cfg.Decide.Shadow = "local"
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
@@ -370,7 +372,7 @@ func TestRunOnceGoesOnWhenTheLocalServerFails(t *testing.T) {
 	cfg := defaultWithLLM()
 	cfg.Decide.OpenRouterModel = ""
 	cfg.Decide.Local = &config.Local{Model: "test-d1", Server: &config.LocalServer{
-		Binary: filepath.Join(t.TempDir(), "no-such-llama-server"), ModelPath: "/opt/models/d1.gguf", StartTimeoutMS: 2000}}
+		Binary: filepath.Join(t.TempDir(), "no-such-llama-server"), ModelPath: fakepath.Abs("/opt/models/d1.gguf"), StartTimeoutMS: 2000}}
 	cfg.Decide.Shadow = "local"
 	cfg.Watchlist = []sources.Board{{ATS: posting.Page, Token: "initech-careers", Company: "Initech",
 		URL: "https://careers.initech.example/jobs", LinkPattern: `^https://careers\.initech\.example/jobs/\d+$`}}

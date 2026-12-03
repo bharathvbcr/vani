@@ -568,7 +568,7 @@ func (s *chunkStore) refresh() (ev vecEvent, err error) {
 		return ev, serr
 	}
 	if torn > 0 {
-		if err = f.Truncate(end); err != nil {
+		if err = atomicfile.Truncate(f, end); err != nil {
 			return ev, fmt.Errorf("%w: truncate torn tail: %v", ErrCache, err)
 		}
 		if err = atomicfile.Sync(f); err != nil {
@@ -643,7 +643,7 @@ func (s *chunkStore) rewrite(ctx context.Context, keep []vecKeep) (dropped int, 
 	if err = s.checkSpace(ctx, keep, int64(len(hdr))); err != nil {
 		return 0, err
 	}
-	tmp, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := atomicfile.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("%w: compaction file: %v", ErrCache, err)
 	}
@@ -712,7 +712,7 @@ func (s *chunkStore) rewrite(ctx context.Context, keep []vecKeep) (dropped int, 
 		return dropped, err
 	}
 	s.close()
-	if err = os.Rename(tmpPath, s.path); err != nil {
+	if err = atomicfile.Rename(tmpPath, s.path); err != nil {
 		_ = os.Remove(tmpPath)
 		err = fmt.Errorf("%w: replace log: %v", ErrCache, err)
 		if f, _, oerr := atomicfile.OpenAppend(s.path, os.O_APPEND); oerr == nil {
@@ -963,7 +963,7 @@ func (s *chunkStore) append(ctx context.Context, recs []vecRec) (appended int, e
 		werr = atomicfile.Sync(s.f)
 	}
 	if werr != nil {
-		if terr := s.f.Truncate(s.end); terr != nil {
+		if terr := atomicfile.Truncate(s.f, s.end); terr != nil {
 			s.broken = true
 		} else {
 			_ = atomicfile.Sync(s.f)
@@ -1023,7 +1023,7 @@ type VectorDamage struct {
 // are still returned).
 func VectorStatus(cacheDir string) (VectorStats, error) {
 	var vs VectorStats
-	f, err := os.Open(filepath.Join(cacheDir, vectorLogFileName))
+	f, err := atomicfile.OpenFile(filepath.Join(cacheDir, vectorLogFileName), os.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return vs, nil
 	}

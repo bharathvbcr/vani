@@ -292,7 +292,7 @@ func AppendImpressions(ctx context.Context, stateDir string, rows []Impression) 
 			if cerr := f.Close(); cerr != nil {
 				return 0, fmt.Errorf("feedback: rotate %s: %w", ImpressionsFile, cerr)
 			}
-			if rerr := os.Rename(live, filepath.Join(dir, RotatedFile)); rerr != nil {
+			if rerr := atomicfile.Rename(live, filepath.Join(dir, RotatedFile)); rerr != nil {
 				return 0, fmt.Errorf("feedback: rotate %s: %w", ImpressionsFile, rerr)
 			}
 			f, _, err = openImpression(live)
@@ -327,7 +327,7 @@ func AppendImpressions(ctx context.Context, stateDir string, rows []Impression) 
 			err = errors.Join(err, fmt.Errorf("feedback: the partial write could not be cut back safely: %w", serr))
 		} else if now.Size() != st.Size()+int64(wrote) {
 			err = errors.Join(err, fmt.Errorf("feedback: the partial write could not be cut back safely: %s changed by %d bytes besides ours", ImpressionsFile, now.Size()-st.Size()-int64(wrote)))
-		} else if terr := f.Truncate(st.Size()); terr != nil {
+		} else if terr := atomicfile.Truncate(f, st.Size()); terr != nil {
 			err = errors.Join(err, fmt.Errorf("feedback: the partial write could not be cut back: %w", terr))
 		}
 		_ = f.Close()
@@ -417,7 +417,7 @@ func lock(ctx context.Context, dir string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("feedback: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := atomicfile.OpenFile(filepath.Join(dir, lockFile), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("feedback: %w", err)
 	}
