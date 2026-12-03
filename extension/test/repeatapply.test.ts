@@ -1,9 +1,10 @@
 // The repeat-apply notice: parsed defensively off the host's jobFind reply, drawn as a passive note,
-// and never in the way of Fill. No DOM and no chrome: the elements are fakes.
+// and never in the way of Fill. No DOM and no chrome. How the card is drawn is pinned in content-ui.test.ts.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type NoticeEl, createRepeatNotice, parseFindRepeatApply, parseRepeatApply } from "../src/repeatapply";
+import { createRepeatNote, parseFindRepeatApply, parseRepeatApply } from "../src/repeatapply";
+import { createNoticeStack } from "../src/pageui";
 import { parseFindRow } from "../src/jobrow";
 
 const NOTE = {
@@ -16,25 +17,6 @@ const NOTE = {
 };
 
 const GOLDEN = JSON.parse(readFileSync(join(import.meta.dir, "../../internal/jobview/testdata/rows.golden.json"), "utf8")) as { rows: Array<Record<string, unknown>> };
-
-class El implements NoticeEl<El> {
-  textContent: string | null = "";
-  title = "";
-  style = { display: "", cssText: "" };
-  children: El[] = [];
-  private clicks: Array<() => void> = [];
-  append(...c: El[]): void { this.children.push(...c); }
-  replaceChildren(...c: El[]): void { this.children = [...c]; }
-  addEventListener(_t: "click", fn: () => void): void { this.clicks.push(fn); }
-  click(): void { for (const f of this.clicks) f(); }
-  text(): string { return [this.textContent ?? "", ...this.children.map(c => c.text())].join(""); }
-  find(pred: (e: El) => boolean): El | undefined {
-    if (pred(this)) return this;
-    for (const c of this.children) { const f = c.find(pred); if (f) return f; }
-    return undefined;
-  }
-}
-const doc = { createElement: (_tag: string) => new El() };
 
 describe("parsing the note", () => {
   test("a well-formed note is read", () => {
@@ -90,48 +72,6 @@ describe("old and new replies", () => {
   });
 });
 
-describe("the notice", () => {
-  const note = parseRepeatApply(NOTE)!;
-
-  test("renders the sentence as text, never as markup", () => {
-    const drawer = new El();
-    const n = createRepeatNotice(doc, drawer);
-    const hostile = { ...note, text: "<img src=x onerror=alert(1)> applied" };
-    n.show(hostile, "https://x.example/a");
-    expect(drawer.style.display).toBe("block");
-    expect(drawer.text()).toBe("<img src=x onerror=alert(1)> applied" + "x");
-    expect(drawer.children.length).toBe(1);
-  });
-
-  test("no note hides the drawer, and clears what was shown", () => {
-    const drawer = new El();
-    const n = createRepeatNotice(doc, drawer);
-    n.show(note, "https://x.example/a");
-    n.show(undefined, "https://x.example/a");
-    expect(drawer.style.display).toBe("none");
-    expect(drawer.children.length).toBe(0);
-  });
-
-  test("dismissing hides it for that page across rescans, and not for another page", () => {
-    const drawer = new El();
-    const n = createRepeatNotice(doc, drawer);
-    n.show(note, "https://x.example/a");
-    drawer.find(e => e.title === "Dismiss")!.click();
-    expect(drawer.style.display).toBe("none");
-    n.show(note, "https://x.example/a"); // a page-activity rescan
-    expect(drawer.style.display).toBe("none");
-    n.show(note, "https://x.example/b");
-    expect(drawer.style.display).toBe("block");
-  });
-
-  test("showing it more than once does not stack copies", () => {
-    const drawer = new El();
-    const n = createRepeatNotice(doc, drawer);
-    for (let i = 0; i < 5; i++) n.show(note, "https://x.example/a");
-    expect(drawer.children.length).toBe(1);
-  });
-});
-
 // The notice is a passive drawer in the panel. It must stay out of the way of filling a form: fill()
 // never reads it, awaits it or branches on it, and the one place it is drawn is the scan's panel update.
 describe("it never blocks Fill", () => {
@@ -145,21 +85,128 @@ describe("it never blocks Fill", () => {
 
   test("fill() does not touch the notice or the cached note", () => {
     const fill = between("async function fill(", "// --- floating panel");
-    for (const word of ["repeatNotice", "repeatApply", "vaniRepeatApply", "repeat-drawer"]) expect(fill).not.toContain(word);
+    for (const word of ["showRepeat", "repeatCard", "repeatApply", "vaniRepeatApply", "repeatDismissedFor"]) expect(fill).not.toContain(word);
   });
 
   test("the Fill button is wired straight to fill(), with no check of the notice in front of it", () => {
-    const line = content.split("\n").find(l => l.includes('panel.querySelector(".f")'))!;
+    const line = content.split("\n").find(l => l.includes("onFill:"))!;
     expect(line).toContain("void fill()");
     expect(line).not.toContain("repeat");
   });
 
   test("the notice is drawn from the scan reply only, and the scan does not wait on it", () => {
-    const shows = content.split("\n").filter(l => l.includes("repeatNotice?.show("));
-    expect(shows.length).toBe(2);
+    // showRepeat is called from the scan's panel update (scheduleScan) and from its own Dismiss button, and nowhere else.
+    const draw = between("async function scheduleScan(", "/** The repeat-apply note");
+    const own = between("function showRepeat(", "\n}\n");
+    const rest = content.replace(draw, "").replace(own, "");
+    expect(rest).not.toMatch(/showRepeat\(/);
+    expect(draw).toContain("showRepeat(note, location.href)");
     const scanFn = between("async function scan(", "/** Watches the page");
     // The note is read from the answer the relevance lookup already fetched; no extra await, no throw.
     expect(scanFn).toContain("vaniRepeatApply()");
     expect(scanFn).not.toMatch(/await[^\n]*repeat/i);
+  });
+});
+
+// The card over the page kit: the slice of a DOM it uses is faked (bun has none), the way pageui.test.ts does it.
+class FakeNode {
+  attrs = new Map<string, string>();
+  children: FakeNode[] = [];
+  listeners = new Map<string, Array<(e: unknown) => void>>();
+  parent: FakeNode | null = null;
+  own = "";
+  constructor(public tagName: string) {}
+  get isConnected(): boolean { let n: FakeNode | null = this; while (n?.parent) n = n.parent; return n?.tagName === "#document-root"; }
+  get textContent(): string { return this.own + this.children.map(c => c.textContent).join(""); }
+  set textContent(v: string) { this.own = v; this.children = []; }
+  setAttribute(k: string, v: string): void { this.attrs.set(k, String(v)); }
+  removeAttribute(k: string): void { this.attrs.delete(k); }
+  getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
+  append(...nodes: FakeNode[]): void { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+  remove(): void { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; }
+  addEventListener(t: string, fn: (e: unknown) => void): void { this.listeners.set(t, [...(this.listeners.get(t) ?? []), fn]); }
+  click(): void { for (const f of this.listeners.get("click") ?? []) f({}); }
+  walk(): FakeNode[] { return [this, ...this.children.flatMap(c => c.walk())]; }
+}
+function kit() {
+  const root = new FakeNode("#document-root");
+  const layer = new FakeNode("div");
+  root.append(layer);
+  const doc = { createElement: (t: string) => new FakeNode(t), createElementNS: (_ns: string, t: string) => new FakeNode(t) } as unknown as Document;
+  const stack = createNoticeStack(() => layer as unknown as HTMLElement);
+  return { layer, stack, note: createRepeatNote(doc, stack) };
+}
+const dismiss = (n: FakeNode): FakeNode => n.walk().find(x => x.tagName === "button" && x.textContent === "Dismiss")!;
+
+describe("the repeat-apply card", () => {
+  test("a note is one card holding its text as text", () => {
+    const { layer, note } = kit();
+    note.show({ text: NOTE.text }, "https://x.example/a");
+    expect(layer.children).toHaveLength(1);
+    expect(layer.textContent).toContain("You applied to 2 other roles at Acme");
+    expect(layer.walk().some(n => n.tagName === "img")).toBe(false);
+  });
+
+  test("text that looks like markup stays text", () => {
+    const { layer, note } = kit();
+    note.show({ text: "<img src=x onerror=alert(1)>" }, "https://x.example/a");
+    expect(layer.walk().map(n => n.tagName).filter(t => t === "img")).toEqual([]);
+    expect(layer.textContent).toContain("<img src=x onerror=alert(1)>");
+  });
+
+  test("no note, or one with no text, clears the card", () => {
+    const { layer, note } = kit();
+    note.show({ text: "Applied lately." }, "https://x.example/a");
+    note.show(undefined, "https://x.example/a");
+    expect(layer.children).toHaveLength(0);
+    note.show({ text: "Applied lately." }, "https://x.example/a");
+    note.show({ text: "" }, "https://x.example/a");
+    expect(layer.children).toHaveLength(0);
+  });
+
+  test("showing it again does not stack copies, and changed text replaces the card", () => {
+    const { layer, note } = kit();
+    for (let i = 0; i < 5; i++) note.show({ text: "Applied lately." }, "https://x.example/a");
+    expect(layer.children).toHaveLength(1);
+    note.show({ text: "Applied twice lately." }, "https://x.example/a");
+    expect(layer.children).toHaveLength(1);
+    expect(layer.textContent).toContain("Applied twice lately.");
+  });
+
+  test("a card the page removed is put back by the next scan", () => {
+    const { layer, note } = kit();
+    note.show({ text: "Applied lately." }, "https://x.example/a");
+    layer.children[0]!.remove();
+    note.show({ text: "Applied lately." }, "https://x.example/a");
+    expect(layer.children).toHaveLength(1);
+  });
+
+  test("dismissing hides it for that page across rescans, and not for another page", () => {
+    const { layer, note } = kit();
+    const note1 = { text: "Applied lately." };
+    note.show(note1, "https://x.example/a");
+    dismiss(layer).click();
+    expect(layer.children).toHaveLength(0);
+    note.show(note1, "https://x.example/a"); // a page-activity rescan
+    expect(layer.children).toHaveLength(0);
+    note.show(note1, "https://x.example/b");
+    expect(layer.children).toHaveLength(1);
+  });
+});
+
+describe("the notice stack", () => {
+  test("a key keeps one card, a second put replaces it, null clears it, and keys are independent", () => {
+    const { layer, stack } = kit();
+    const card = (t: string) => { const n = new FakeNode("div"); n.textContent = t; return n as unknown as HTMLElement; };
+    stack.put("a", card("one"));
+    stack.put("b", card("other"));
+    stack.put("a", card("two"));
+    expect(layer.children.map(c => c.textContent).sort()).toEqual(["other", "two"]);
+    expect(stack.has("a")).toBe(true);
+    stack.put("a", null);
+    expect(stack.has("a")).toBe(false);
+    expect(layer.children.map(c => c.textContent)).toEqual(["other"]);
+    stack.put("never", null); // clearing a key never put is a no-op
+    expect(layer.children).toHaveLength(1);
   });
 });

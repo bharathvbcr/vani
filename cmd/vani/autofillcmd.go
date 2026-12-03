@@ -53,6 +53,9 @@ type autofillReply struct {
 // "kept","rejected"} or {"error","code"}. --probe instead reports which
 // providers can be asked.
 func (e *env) cmdAutofill(args []string) error {
+	if len(args) > 0 && args[0] == "issues" {
+		return e.cmdAutofillIssues(args[1:])
+	}
 	fs := e.newFlags("autofill")
 	probe := fs.Bool("probe", false, "report which providers are installed and configured, as JSON, and ask nothing")
 	live := fs.Bool("live", false, "with --probe: ask each CLI provider one tiny question to check its login")

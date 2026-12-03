@@ -12,7 +12,7 @@ import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
 import { answerKey, hostDisabled, mergeCapture } from "./bank";
 import { classify } from "./classify";
-import { type FieldRef, type FormScan, filledBy, readRefValue, scanForm, withReviewTags } from "./extract";
+import { type FieldRef, type FormScan, filledBy, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
@@ -44,18 +44,29 @@ export interface TrackerDeps {
   host: string;
   getBank(): Promise<Bank | null>;
   /** Send fields for storage; resolves with the counts, `{ error }` when the background refused them with a reason, or null if it did not answer. */
-  send(fields: FieldInfo[]): Promise<CaptureReply | { error: string } | null>;
+  send(fields: FieldInfo[], ctx?: { final: boolean }): Promise<CaptureReply | { error: string } | null>;
   /** The page changed shape (debounced, with a maximum wait so a mutation storm cannot starve it). */
   onDom?: () => void;
   onResult?: (r: FlushResult) => void;
   /** A button that sends the application was clicked (applied.isFinalSubmit); not Next, Continue, Save or Review. */
   onSubmit?: () => void;
   /**
+   * The page moved on without sending the application: a click on Next, Continue or the like, Enter in a field, a form's
+   * submit event, or a route change. `reason` is a label for the move, never a value. Not called for the click onSubmit reports.
+   */
+  onStep?: (reason: string) => void;
+  /**
    * Whether an event came from the user. Defaults to `ev.isTrusted === true`; only the DOM test page, which
    * can dispatch nothing but script events, replaces it. The content script never passes it, and a page script
    * cannot reach a content script's arguments, so a page cannot turn it on.
    */
   isTrusted?: (ev: Event) => boolean;
+  /**
+   * The user changed a field Fill had written: a trusted event left it holding a value other than the one Fill
+   * recorded. Once per element; never for a page script's rewrite, a field Fill did not write, or one whose
+   * fill was undone or cleared (its record is gone). Carries no value.
+   */
+  onCorrection?: (ref: FieldRef) => void;
   commitMs?: number;
   domMs?: number;
   domMaxWaitMs?: number;
@@ -279,8 +290,18 @@ export function createTracker(d: TrackerDeps): Tracker {
       const by = filledBy(r.els[0], value);
       if (by) f.filledBy = by; else delete f.filledBy;
       fold(f);
+      corrected(r, value);
     } catch { return; /* a control mid-render: the next event reads it again */ }
     for (const e of r.els) held.add(e);
+  }
+  /** Elements whose correction was already reported. */
+  const reported = new WeakSet<object>();
+  /** absorb is reached from trusted events only: report once when it finds a field Fill wrote now holding another value. */
+  function corrected(r: FieldRef, value: readonly string[]): void {
+    const el = r.els[0];
+    if (!d.onCorrection || !el || reported.has(el) || writeStatus(el, value) !== "changed") return;
+    reported.add(el);
+    try { d.onCorrection(r); } catch { /* a reporting failure must not stop the capture */ }
   }
   /** Controls whose value a trusted event has already absorbed. */
   const held = new WeakSet<object>();
@@ -375,7 +396,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     for (const f of batch) sent.delete(keyOf(f));
   }
 
-  async function run(reason: string, explicit: boolean): Promise<FlushResult | null> {
+  async function run(reason: string, explicit: boolean, final: boolean): Promise<FlushResult | null> {
     if (pending.size === 0) return null;
     if (!explicit && peak < MIN_FORM_FIELDS) return null; // not a form: only Save keeps it
     const read = await d.getBank().catch(() => null);
@@ -388,7 +409,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     const { fields, skipped } = unsent(selfId);
     const diff = pendingDiff(bank ?? emptyBank(), fields, d.host, explicit);
     const batch = diff.send.slice(0, MAX_SEND);
-    const raw = batch.length > 0 ? await d.send(batch) : null;
+    const raw = batch.length > 0 ? await d.send(batch, { final }) : null;
     const refused = raw !== null && "error" in raw ? raw.error : undefined;
     const reply = raw !== null && !("error" in raw) ? raw : null;
     if (reply) markSent(batch, selfId);
@@ -427,14 +448,16 @@ export function createTracker(d: TrackerDeps): Tracker {
    * not re-read, so a page's rewrite after the user's last event is never taken for their answer. One a page can
    * cause (a route change, a script's pagehide) reads nothing; Save reads everything.
    */
-  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all"): Promise<FlushResult | null> {
+  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false): Promise<FlushResult | null> {
     fromDom(read);
-    const p = chain.then(() => run(reason, explicit));
+    const p = chain.then(() => run(reason, explicit, final));
     chain = p.catch(() => undefined); // flushes run one at a time, or two would both see an empty bank
     return p;
   }
   const flush = (reason: string, explicit = false): Promise<FlushResult | null> => flushWith(reason, explicit, explicit ? "all" : "none");
-  const flushByUser = (reason: string): Promise<FlushResult | null> => flushWith(reason, false, "operated");
+  const flushByUser = (reason: string, final = false): Promise<FlushResult | null> => flushWith(reason, false, "operated", final);
+  /** A route change: saved as before, and reported as a step. */
+  const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
 
   function commitSoon(ms = commitMs): void {
     clearTimeout(commitTimer);
@@ -447,7 +470,7 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   function checkRoute(): void {
     const href = win.location.href;
-    if (href !== lastHref) { lastHref = href; void flush("route change"); }
+    if (href !== lastHref) { lastHref = href; routeChanged(); }
   }
 
   function fireDom(): void {
@@ -477,8 +500,11 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (!t?.closest) return;
     const adv = t.closest("button, input[type=submit], [role=button], a[role=button]");
     if (adv && isAdvance(adv)) {
-      void flushByUser((adv.textContent || "advance").trim().toLowerCase().slice(0, 40));
-      if (isFinalSubmit(controlLabel(adv)) && adv.getAttribute("data-vani-suppress-applied") !== "1") d.onSubmit?.();
+      const final = isFinalSubmit(controlLabel(adv)) && adv.getAttribute("data-vani-suppress-applied") !== "1";
+      const label = (adv.textContent || "advance").trim().toLowerCase().slice(0, 40);
+      void flushByUser(label, final);
+      if (final) d.onSubmit?.();
+      else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
       return;
     }
     if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], input[type=radio], input[type=checkbox], label")) commitSoon(150);
@@ -488,7 +514,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     const k = ev as KeyboardEvent;
     if (!isTrusted(ev) || !once(ev) || k.key !== "Enter" || k.isComposing) return;
     const t = ev.composedPath()[0] as Element | undefined;
-    if (t?.localName === "input") setTimeout(() => { if (!disposed) void flushByUser("enter"); }, 150);
+    if (t?.localName === "input") setTimeout(() => { if (disposed) return; void flushByUser("enter"); try { d.onStep?.("enter"); } catch { /* see above */ } }, 150);
   }
 
   function wireRoot(root: Document | ShadowRoot): void {
@@ -502,7 +528,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     // once the page's own handlers (an input mask) have run.
     for (const type of ["input", "pointerdown", "mousedown"]) on(type, touch);
     for (const type of ["input", "change", "click", "focusout"]) on(type, settle, false);
-    on("submit", ev => { if (isTrusted(ev) && once(ev)) void flushByUser("submitted"); });
+    on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted"); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
     on("click", ev => { touch(ev); onClick(ev); });
     on("keydown", ev => { touch(ev); onKey(ev); });
     on("change", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); });   // `change` and `focusout` are separate events, and
@@ -522,7 +548,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   wireRoot(d.doc);
   const onHide = () => flushNow();
   const onVis = () => { if (d.doc.visibilityState === "hidden") flushNow(); };
-  const onRoute = () => { lastHref = win.location.href; void flush("route change"); };
+  const onRoute = () => { lastHref = win.location.href; routeChanged(); };
   win.addEventListener("pagehide", onHide);
   d.doc.addEventListener("visibilitychange", onVis);
   win.addEventListener("popstate", onRoute);
@@ -530,7 +556,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   // The Navigation API sees history.pushState, which a content script's isolated
   // world cannot patch; where it is missing, markDom's href check covers it.
   const nav = (win as unknown as { navigation?: EventTarget }).navigation;
-  const onNavigate = () => { void flush("route change"); };
+  const onNavigate = () => routeChanged();
   nav?.addEventListener("navigate", onNavigate);
   cleanups.push(() => {
     win.removeEventListener("pagehide", onHide);

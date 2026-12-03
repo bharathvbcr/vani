@@ -341,7 +341,7 @@ describe("sender policy", () => {
   };
   /** One valid message per type, so a refusal can only be the sender's. */
   const valid: { [K in keyof typeof TO_BACKGROUND]: Record<string, unknown> } = {
-    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] },
+    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, 
     setSettings: { settings: { captureSelfId: true } }, deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] },
     replaceBank: { json: bankJson }, draft: { question: "Why?" },
     contacts: { op: "list" }, contactsCopied: {},
@@ -1125,7 +1125,7 @@ describe("sender context: no page message steers a native call", () => {
   const job = { title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" };
   /** One valid body per key; url and tabId fields are what a page must not send. */
   const body: Record<PolicyKey, Record<string, unknown>> = {
-    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, setSettings: { settings: { captureSelfId: true } },
+    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, setSettings: { settings: { captureSelfId: true } },
     deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] }, replaceBank: { json: "{}" }, draft: { question: "Why?" },
     "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },

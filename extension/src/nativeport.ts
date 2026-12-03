@@ -53,7 +53,7 @@ export interface PortTransportOptions {
  *  keeps the caller's 10 s. jobStart and jobResult are excluded so a cold host gets the caller's 10 s:
  *  the agent returns as soon as the job is queued, and the slow part is the hop, not the model. */
 const PORT_OPS = new Set([
-  "ping", "get", "getChunk", "put", "patch", "log",
+  "ping", "get", "getChunk", "put", "patch", "log", "fillReport",
   "resumePut", "resumeGet", "resumeInfo", "resumeDelete",
   "coverGet", "coverInfo",
 ]);

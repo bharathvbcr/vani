@@ -5,22 +5,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { noticeOf, parseFindFormNote } from "../src/formnote";
 import { parseFindRow } from "../src/jobrow";
-import { type NoticeEl, createRepeatNotice } from "../src/repeatapply";
 
 const NOTE = "Application form: 4 of 6 questions required; sponsorship: only a yes/no on being authorized without it.";
 const GOLDEN = JSON.parse(readFileSync(join(import.meta.dir, "../../internal/jobview/testdata/rows.golden.json"), "utf8")) as { rows: Array<Record<string, unknown>> };
-
-class El implements NoticeEl<El> {
-  textContent: string | null = "";
-  title = "";
-  style = { display: "", cssText: "" };
-  children: El[] = [];
-  append(...c: El[]): void { this.children.push(...c); }
-  replaceChildren(...c: El[]): void { this.children = [...c]; }
-  addEventListener(_t: "click", _fn: () => void): void {}
-  text(): string { return [this.textContent ?? "", ...this.children.map(c => c.text())].join(""); }
-}
-const doc = { createElement: (_tag: string) => new El() };
 
 describe("parsing the note", () => {
   test("a well-formed note is read, only for a found job", () => {
@@ -76,13 +63,6 @@ describe("the one drawer", () => {
     expect(noticeOf({ text: "Applied lately." }, undefined)).toEqual({ text: "Applied lately." });
     expect(noticeOf(undefined, NOTE)).toEqual({ text: NOTE });
     expect(noticeOf({ text: "Applied lately." }, NOTE)).toEqual({ text: `Applied lately. ${NOTE}` });
-  });
-
-  test("renders the sentence as text, never as markup", () => {
-    const drawer = new El();
-    createRepeatNotice(doc, drawer).show(noticeOf(undefined, "<img src=x onerror=alert(1)>"), "https://x.example/a");
-    expect(drawer.style.display).toBe("block");
-    expect(drawer.text()).toBe("<img src=x onerror=alert(1)>" + "x");
   });
 });
 

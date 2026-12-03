@@ -6,6 +6,7 @@ import { type Answer, type Bank, emptyBank } from "./types";
 import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
+import type { FillReport, FillReportMeta } from "./fillreportwire";
 
 export const NATIVE_HOST = "dev.vbcr.vani_apply";
 const KEY = "vaniBank";
@@ -25,6 +26,9 @@ export interface PatchOutcome {
   /** Set only when a `baseRev` was given and the Mac app's bank had moved on: nothing was written, `rev` is its current one. */
   conflict?: boolean;
 }
+
+/** The most undelivered fill reports counted; the wire's meta.dropped bound (fillreportwire.ts). */
+const MAX_DROPPED = 1_000_000;
 
 export interface LogEntry {
   event: "capture" | "fill" | "edit" | "delete" | "import" | "settings";
@@ -189,6 +193,8 @@ export function createStore(opts: StoreOptions = {}) {
   let mergedHere = ""; // digest of the browser bank this worker merged into the Mac app (see migrate)
   let note: string | null = null;
   let pingPromise: Promise<boolean> | null = null;
+  let fillReportsDropped = 0; // fill reports not delivered since the last one that was (a count, never a report)
+  let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
   let migratePromise: Promise<void> | null = null;
 
   const serializeWrite = createLock();
@@ -484,6 +490,25 @@ export function createStore(opts: StoreOptions = {}) {
     },
 
     /**
+     * Fire-and-forget fill report (fillreportwire.ts). Mac app only; never throws, never rejects. A report that cannot
+     * be delivered (the Mac app is not reachable, it refused, or it is too old to know the op) is counted, never kept:
+     * page labels must not rest in a second place. The count rides on the next delivered report's meta.dropped and
+     * is taken off only after the Mac app accepted that report. After "unknown op" this worker stops trying.
+     */
+    async logFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
+      const drop = (): void => { fillReportsDropped = Math.min(fillReportsDropped + 1, MAX_DROPPED); };
+      if (fillReportsUnsupported || now() >= nativeUntil) return drop();
+      const dropped = fillReportsDropped;
+      try {
+        await call({ op: "fillReport", report, meta: { ...meta, dropped } });
+        fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
+      } catch (e) {
+        if (e instanceof NativeError && /^unknown op\b/.test(e.message)) fillReportsUnsupported = true;
+        drop();
+      }
+    },
+
+    /**
      * Granular row-level delta update without full bank transfer. With `baseRev` (Mac app only) the
      * host refuses the patch when its bank has moved on: nothing is written and `conflict` is set.
      */
@@ -543,4 +568,5 @@ export const replaceBank = store.replaceBank;
 export const storageMode = store.storageMode;
 export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
+export const logFillReport = store.logFillReport;
 export const patchAnswers = store.patchAnswers;

@@ -12,8 +12,10 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, peekLazyOptions, undoCount, undoFill } from "./fill";
-import { NOT_RUN_NOTE, readChoice, readGet } from "./contacts";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, peekLazyOptions, undoCount, undoFill } from "./fill";
+import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
+import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
+import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker } from "./tracker";
 import {
@@ -37,7 +39,10 @@ import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
 import { type FindRow, applyVaniRow, withRowError } from "./jobrow";
 import { noticeOf } from "./formnote";
-import { type RepeatNotice, createRepeatNotice } from "./repeatapply";
+import { createRepeatNote } from "./repeatapply";
+import {
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
+} from "./pageui";
 import { auditForm, jumpToField, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
@@ -57,11 +62,12 @@ import {
 import { createBankMemo } from "./bankcache";
 import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
-import { crawlRow, crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
+import { crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
 import { QUIET_MS, carryMatches, observeRoots, runRounds, waitForQuiet } from "./rounds";
 import { type SimilarRequest, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
 const PANEL_LIST = 8;
+const MAX_APPLY_FAIL_REPORTS = 10;
 
 function send<T>(msg: PageToBackground): Promise<T> {
   return chrome.runtime.sendMessage<T>(msg);
@@ -183,6 +189,7 @@ async function scan(cached = false): Promise<ScanReply> {
   const s = scanForm(document);
   lastBank = b;
   lastRefs = s.refs;
+  lastStats = statsOf(s);
   const matches = new Map<FieldRef, Match | null>();
   const job = jobInfo();
   const coverage = coverageOf(s.refs, b, location.hostname, { capped: s.capped, unread: s.unread }, matches, job.description.trim().length, whyNoMatch, applicationKey(location.href));
@@ -253,6 +260,7 @@ function askSimilar(req: SimilarRequest): Promise<unknown> {
  * then the content lock, both before bank() is awaited.
  */
 async function fill(overwrite = false, typeahead = false): Promise<FillReply> {
+  panelDismissed = false; // a Fill the owner asked for (popup, shortcut, panel) brings back a panel they closed; the scan after it draws it
   if (fillInvokedByHolder()) return performFill(overwrite, typeahead);
   return fillFromPanel(overwrite, typeahead);
 }
@@ -263,16 +271,19 @@ async function fillFromPanel(overwrite = false, typeahead = false): Promise<Fill
     // Synchronous refuse: a message fill is already writing. Do not fillSettled; that gate belongs to the holder.
     if (fillClaimHeld()) {
       toast(FILL_BUSY);
+      sendReport(busyReport);
       return { outcomes: [] };
     }
     const claimed = await send<{ ok?: boolean; error?: string }>({ type: "fillClaim" });
     if (!claimed || claimed.ok !== true) {
       toast(typeof claimed?.error === "string" && claimed.error !== "" ? claimed.error : FILL_BUSY);
+      sendReport(busyReport);
       return { outcomes: [] };
     }
     gate = true;
     if (!tryClaimFill()) {
       toast(FILL_BUSY);
+      sendReport(busyReport);
       return { outcomes: [] };
     }
     try {
@@ -280,13 +291,128 @@ async function fillFromPanel(overwrite = false, typeahead = false): Promise<Fill
     } finally {
       releaseFillClaim();
     }
-  } catch {
+  } catch (e) {
     toast("Fill failed.");
+    // performFill reports its own throw; this one is from the claim, before any fill ran.
+    if (reportedThrow !== e) sendReport(() => buildFillReport({ trigger: "fill", exit: "threw", portal: portalId(), scan: lastStats, filled: 0, rows: [], error: errorOf(e, [...bankAnswerValues(lastBank), ...personalNow()]) }));
     return { outcomes: [] };
   } finally {
     if (gate) void send({ type: "fillSettled" }).catch(() => undefined);
   }
 }
+
+// --- fill reports -------------------------------------------------------------------------------
+// What a Fill, page step, Submit, Review, Apply, correction or undo could not finish goes to the Mac app (through the
+// background, which adds the hosts and the version) so a later version can be fixed against real pages. Labels and reasons
+// only, never a value (fillreport.ts). Sending is fire and forget: a report never changes, delays or fails what the owner did.
+
+type ScanStats = { fields: number; capped: boolean; nodesCapped: boolean; unread: number };
+const statsOf = (s: { refs: readonly unknown[]; capped: boolean; nodesCapped: boolean; unread: number }): ScanStats =>
+  ({ fields: s.refs.length, capped: s.capped, nodesCapped: s.nodesCapped, unread: s.unread });
+let lastStats: ScanStats = { fields: 0, capped: false, nodesCapped: false, unread: 0 };
+/** The contact texts the last fill fetched, for scrubbing the labels of later reports. */
+let lastContactTexts: string[] = [];
+
+function portalId(): string {
+  try { return detectPortal(document, location.href).id; } catch { return "other"; }
+}
+
+function personalNow(): string[] {
+  return personalValues({ bank: lastBank, contacts: lastContactTexts });
+}
+
+/** Builds and sends one report. A host the owner turned off sends nothing; a builder that throws or a report that does not validate sends nothing. */
+function sendReport(make: () => FillReport | null): void {
+  try {
+    if (lastBank && disabledHere(lastBank)) return;
+    const report = make();
+    if (!report) return;
+    void send({ type: "fillReport", report }).catch(() => undefined);
+  } catch { /* a report never changes what the owner did */ }
+}
+
+function rowsReport(trigger: Trigger, rows: readonly FillReportRow[], scan: ScanStats = lastStats): FillReport | null {
+  return buildFillReport({ trigger, exit: "done", portal: portalId(), scan, filled: 0, rows });
+}
+
+/** A Fill that did not run: another one holds the claim. */
+function busyReport(): FillReport | null {
+  return buildFillReport({ trigger: "fill", exit: "busy", portal: portalId(), scan: lastStats, filled: 0, rows: [] });
+}
+
+/** The error the last performFill reported, so the catch that toasts "Fill failed." does not report it twice. */
+let reportedThrow: unknown;
+
+/** Fill has run on this page, so what a later step or Submit finds still empty is what Fill left. */
+let fillRan = false;
+const STEP_GAP_MS = 4000;
+const STEPS_PER_FILL = 3;
+let stepsLeft = 0;
+let lastStepAt = -Infinity;
+
+/**
+ * The form audit at a step (Next, Continue, Enter, a route change) or at the final Submit, after a Fill on this page: what
+ * is still empty, invalid or unattached. A Fill value the page marks invalid reads as rejected_value. Steps are limited to
+ * a few per Fill and one per STEP_GAP_MS, so typing and Enter cannot fill the log.
+ */
+function reportStep(trigger: "step" | "submit", routeChange = false): void {
+  if (!fillRan) return;
+  // A route change has already replaced the page: the audit is the last scan taken before it, or nothing.
+  if (routeChange && !lastAudit) return;
+  const at = Date.now();
+  if (trigger === "step") {
+    if (stepsLeft <= 0 || at - lastStepAt < STEP_GAP_MS) return;
+    stepsLeft--;
+  }
+  lastStepAt = at;
+  sendReport(() => {
+    const held = (ref: FieldRef): boolean => {
+      try { return writeStatus(ref.els[0], readRefValue(ref)) === "held"; } catch { return false; }
+    };
+    if (routeChange) return rowsReport(trigger, rowsFromAudit(lastRefs, lastAudit!, personalNow(), { held }));
+    const s = scanForm(document);
+    return rowsReport(trigger, rowsFromAudit(s.refs, auditForm(s.refs), personalNow(), { held }), statsOf(s));
+  });
+}
+
+/**
+ * Whether the form as it is at this flush could be submitted: the audit finds no invalid field and no empty required one.
+ * Learn-on-submit is told "submitted" only then; a check that cannot run is not a yes.
+ */
+function learnableNow(): boolean {
+  try { return learnableSubmit(auditForm(scanForm(document).refs)); } catch { return false; }
+}
+
+const CORRECTION_DEBOUNCE_MS = 2000;
+const MAX_CORRECTIONS = 80;
+let corrections: FieldRef[] = [];
+const correctedEls = new WeakSet<Element>();
+let correctionTimer: ReturnType<typeof setTimeout> | undefined;
+
+function flushCorrections(): void {
+  clearTimeout(correctionTimer);
+  correctionTimer = undefined;
+  const refs = corrections;
+  corrections = [];
+  if (refs.length === 0) return;
+  sendReport(() => rowsReport("correction", refs.map(r => rowOf(r, "corrected", {}, personalNow()))));
+}
+
+/** The owner changed a value Fill wrote: batched per page for 2 s (each wait restarts it; 80 send at once), once per element. */
+function noteCorrection(ref: FieldRef): void {
+  const el = ref.els[0];
+  if (!el || correctedEls.has(el) || corrections.length >= MAX_CORRECTIONS) return;
+  correctedEls.add(el);
+  corrections.push(ref);
+  if (corrections.length >= MAX_CORRECTIONS) { flushCorrections(); return; }
+  clearTimeout(correctionTimer);
+  correctionTimer = setTimeout(flushCorrections, CORRECTION_DEBOUNCE_MS);
+}
+
+/** Jarvis keys asked for ahead of the meaning phase: at most one per distinct contact field of the first scan, and this many. */
+const MAX_CONTACT_PREFETCH = 9;
+/** Time one Fill may spend in all its contacts.choose asks together. */
+const CHOOSE_BUDGET_MS = 15_000;
 
 /** The popup's stored "Type into search-as-you-type fields"; off when unset or unreadable. */
 async function readTypeahead(): Promise<boolean> {
@@ -298,83 +424,174 @@ async function readTypeahead(): Promise<boolean> {
 }
 
 async function performFill(overwrite = false, typeahead = false): Promise<FillReply> {
-  // The panel's Fill and the shortcut carry no choice of their own: the popup's stored one applies to them too.
-  typeahead ||= await readTypeahead();
-  const b = await bank();
-  if (!b || disabledHere(b)) return { outcomes: [] };
-  clearMarks(document, { forget: false }); // an earlier fill the user has not touched is still Vani's on save
-  beginFill(); // the fill before this one can no longer be undone
-  // Taken now: filling fires input events, whose scans replace lastScan while this runs.
-  const prior = lastScan?.bank === b ? lastScan : undefined;
-  // Before round 1, so the phase does not spend the rounds' budget: on-device embeddings (similar.ts) settle fields whose id and
-  // exact wording belong to different saved answers, match fields with no saved answer, and pick options for saved choices a
-  // field does not list. Labels and wordings only, values only in private requests. What it matches fills yellow; a check
-  // that did not run changes nothing and the toast says so.
-  const first = scanForm(document);
-  const page = applicationKey(location.href);
-  const settled = matchAll(first.refs, b, location.hostname, prior ? carryMatches(first.refs, prior) : undefined, page);
-  const meaning = await settleBySimilarity(first.refs, settled, askSimilar, { overwrite, bank: b, host: location.hostname, pageKey: page }, emptyReport());
-  const pickOption = optionPicker(askSimilar, meaning);
-  // Round 1 fills the page; later rounds fill what the first made appear (rounds.ts). Only round 1 may overwrite.
-  let roots: readonly Node[] = [document]; // the roots the latest scan walked: the settle watches all of them
-  const outcomes = await runRounds<FieldRef, FillOutcome>({
-    scan: () => { const s = scanForm(document); roots = s.roots; return s.refs; },
-    fill: (refs, round) => fillAll(refs, b, location.hostname, {
-      overwrite: overwrite && round === 1,
-      typeahead,
-      resume: resumeForThisJob,
-      cover: coverForThisJob,
-      pageKey: page,
-      pickOption,
-      contacts: {
-        get: async key => readGet(await send({ type: "contacts", op: "get", key })),
-        choose: async (label, kind) => readChoice(await send({ type: "contacts", op: "choose", label, kind })),
+  const tel = createFillTelemetry(() => performance.now());
+  let scanned: ReturnType<typeof scanForm> | undefined;
+  let meaning = emptyReport();
+  let b: Bank | null = null;
+  reportedThrow = undefined;
+  try {
+    // The panel's Fill and the shortcut carry no choice of their own: the popup's stored one applies to them too.
+    typeahead ||= await readTypeahead();
+    const endBank = tel.span("bank");
+    b = await bank();
+    endBank();
+    if (!b) {
+      sendReport(() => tel.toReport({ trigger: "fill", exit: "no_bank", portal: portalId(), scan: lastStats, personal: [] }));
+      return { outcomes: [] };
+    }
+    if (disabledHere(b)) return { outcomes: [] };
+    const bk = b;
+    clearMarks(document, { forget: false }); // an earlier fill the user has not touched is still Vani's on save
+    beginFill(); // the fill before this one can no longer be undone
+    // Taken now: filling fires input events, whose scans replace lastScan while this runs.
+    const prior = lastScan?.bank === bk ? lastScan : undefined;
+    const endScan = tel.span("scan");
+    const first = scanForm(document);
+    endScan();
+    scanned = first;
+    lastStats = statsOf(first);
+    const page = applicationKey(location.href);
+    const settled = matchAll(first.refs, bk, location.hostname, prior ? carryMatches(first.refs, prior) : undefined, page);
+    const similar = (req: SimilarRequest): Promise<unknown> => { tel.countSimilar(); return askSimilar(req); };
+    // Jarvis contact values: each key is asked once per fill, the answers are kept for every round, and once one ask did not run
+    // the rest are not asked (they would not run either). The keys the first scan will need are asked now, together with the
+    // meaning phase below, instead of one after another inside round 1.
+    const asked = new Map<string, Promise<ContactGet>>();
+    let down: ContactGet | undefined;
+    let sends = 0;
+    let sendMs = 0;
+    const getContact = (key: string): Promise<ContactGet> => {
+      if (down) return Promise.resolve(down);
+      let p = asked.get(key);
+      if (!p) {
+        p = (async () => {
+          const t0 = performance.now();
+          sends++;
+          try {
+            const got = readGet(await send({ type: "contacts", op: "get", key }));
+            if (got.status === "not_run") down ??= got;
+            if (got.status === "value" && got.text) tel.contactText(got.text);
+            return got;
+          } finally { sendMs += Math.max(0, performance.now() - t0); }
+        })();
+        asked.set(key, p);
+      }
+      return p;
+    };
+    const keys = [...new Set(first.refs.map(r => jarvisKeyOf(r.info)).filter(k => k !== ""))].slice(0, MAX_CONTACT_PREFETCH);
+    const prefetch = Promise.all(keys.map(k => getContact(k).catch(() => undefined)));
+    // Before round 1, so the phase does not spend the rounds' budget: on-device embeddings (similar.ts) settle fields whose id and
+    // exact wording belong to different saved answers, match fields with no saved answer, and pick options for saved choices a
+    // field does not list. Labels and wordings only, values only in private requests. What it matches fills yellow; a check
+    // that did not run changes nothing and the toast says so.
+    const endMeaning = tel.span("meaning");
+    meaning = await settleBySimilarity(first.refs, settled, similar, { overwrite, bank: bk, host: location.hostname, pageKey: page }, meaning);
+    endMeaning();
+    await prefetch;
+    const pickOption = optionPicker(similar, meaning);
+    const chooseBudget: ChooseBudget = { chooseLeft: MAX_CONTACT_ASKS, chooseMsLeft: CHOOSE_BUDGET_MS };
+    // Round 1 fills the page from the scan above; later rounds fill what the first made appear (rounds.ts). Only round 1 may overwrite.
+    let roots: readonly Node[] = first.roots; // the roots the latest scan walked: the settle watches all of them
+    // The first scan was taken before the meaning wait: round 1 fills from it only while every element is still on the page, else
+    // the rounds scan again, and the matches carry over to the fields provably unchanged (carryMatches below).
+    const fresh = initialIfFresh(first.refs);
+    const outcomes = await runRounds<FieldRef, FillOutcome>({
+      ...(fresh ? { initial: fresh } : {}),
+      scan: () => {
+        const end = tel.span("scan");
+        const s = scanForm(document);
+        end();
+        roots = s.roots;
+        return s.refs;
       },
-      // The scan made new field objects: the earlier scan's matches carry over only to fields provably unchanged (same bank, same elements).
-      // The pre-fill pass matched every field of the page, so it is the one carried, with the model's answers in it.
-      ...(round === 1 ? { matches: carryMatches(refs, { refs: first.refs, matches: settled }) } : {}),
-    }),
-    settle: ms => waitForQuiet(observeDom(roots), QUIET_MS, ms),
-    now: Date.now,
-  });
-  bankMemo.invalidate(); // the fill counts below change the bank's revision
-  lastFillReasons = reasonsByLabel(outcomes); // Review tells the provider why Fill left a field
-  const keys = outcomes.filter(o => o.filled && o.key).map(o => o.key!);
-  if (keys.length) void send({ type: "filled", keys }).catch(() => undefined);
-  const filled = outcomes.filter(o => o.filled).length;
-  const review = outcomes.filter(o => o.filled && o.review).length;
-  const left = outcomes.filter(o => !o.filled && o.reason === "no_match").length;
-  const manual = outcomes.filter(o => !o.filled && o.reason === "manual").length;
-  const tooLong = outcomes.filter(o => !o.filled && o.reason === "too_long").length;
-  const coverNote = outcomes.find(o => o.reason === "no_cover" || o.reason === "cover_unavailable" || (o.reason === "refused" && (o.detail ?? "").includes("cover letter")));
-  const resumeNote = outcomes.find(o => o !== coverNote && (o.reason === "no_resume" || o.reason === "resume_unavailable" || o.reason === "refused"));
-  // With no resume chosen for this job, the offer (bottom left) says so; otherwise the reason goes in the toast.
-  const offered = resumeOffer.offerAfterFill(outcomes);
-  toast(`Filled ${filled} fields` + (review ? `, ${review} to review (yellow)` : "") + (left ? `, ${left} new questions` : "") + (manual ? `, ${manual} to do by hand` : "") +
-    (tooLong ? `, ${tooLong} too long for the field (left empty, yellow: shorten by hand)` : "") +
-    // What the meaning check matched, ran out of time on, or could not run for (similar.ts); each yellow outline's note says why.
-    similarLine(meaning) +
-    (resumeNote?.detail && !offered ? `. Resume not attached: ${resumeNote.detail}` : "") +
-    (coverNote?.detail ? `. Cover letter not attached: ${coverNote.detail}` : "") + ". Check, then submit yourself.");
-  syncUndo();
-  return { outcomes };
+      fill: (refs, round) => {
+        tel.setRound(round);
+        return fillAll(refs, bk, location.hostname, {
+          overwrite: overwrite && round === 1,
+          typeahead,
+          resume: resumeForThisJob,
+          cover: coverForThisJob,
+          pageKey: page,
+          pickOption,
+          contacts: {
+            get: getContact,
+            choose: async (label, kind) => readChoice(await send({ type: "contacts", op: "choose", label, kind })),
+          },
+          chooseBudget,
+          calls: tel.calls,
+          onField: tel.onField,
+          // The scan made new field objects: the earlier scan's matches carry over only to fields provably unchanged (same bank, same elements).
+          // The pre-fill pass matched every field of the page, so it is the one carried, with the model's answers in it.
+          ...(round === 1 ? { matches: carryMatches(refs, { refs: first.refs, matches: settled }) } : {}),
+        });
+      },
+      settle: ms => waitForQuiet(observeDom(roots), QUIET_MS, ms),
+      now: Date.now,
+      onRound: s => {
+        tel.onRound(s);
+        if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
+      },
+    });
+    // The contacts asked for are the ones sent, not the lookups fillAll counted (most of them were answered from the kept ones).
+    tel.calls.get = sends;
+    tel.calls.getMs = sendMs;
+    bankMemo.invalidate(); // the fill counts below change the bank's revision
+    lastFillReasons = reasonsByLabel(outcomes); // Review tells the provider why Fill left a field
+    const keysFilled = outcomes.filter(o => o.filled && o.key).map(o => o.key!);
+    if (keysFilled.length) void send({ type: "filled", keys: keysFilled }).catch(() => undefined);
+    const filled = outcomes.filter(o => o.filled).length;
+    const review = outcomes.filter(o => o.filled && o.review).length;
+    const left = outcomes.filter(o => !o.filled && o.reason === "no_match").length;
+    const manual = outcomes.filter(o => !o.filled && o.reason === "manual").length;
+    const tooLong = outcomes.filter(o => !o.filled && o.reason === "too_long").length;
+    const coverNote = outcomes.find(o => o.reason === "no_cover" || o.reason === "cover_unavailable" || (o.reason === "refused" && (o.detail ?? "").includes("cover letter")));
+    const resumeNote = outcomes.find(o => o !== coverNote && (o.reason === "no_resume" || o.reason === "resume_unavailable" || o.reason === "refused"));
+    // With no resume chosen for this job, the offer (bottom left) says so; otherwise the reason goes in the toast.
+    const offered = resumeOffer.offerAfterFill(outcomes);
+    toast(`Filled ${filled} fields` + (review ? `, ${review} to review (yellow)` : "") + (left ? `, ${left} new questions` : "") + (manual ? `, ${manual} to do by hand` : "") +
+      (tooLong ? `, ${tooLong} too long for the field (left empty, yellow: shorten by hand)` : "") +
+      // What the meaning check matched, ran out of time on, or could not run for (similar.ts); each yellow outline's note says why.
+      similarLine(meaning) +
+      (resumeNote?.detail && !offered ? `. Resume not attached: ${resumeNote.detail}` : "") +
+      (coverNote?.detail ? `. Cover letter not attached: ${coverNote.detail}` : "") + ". Check, then submit yourself.");
+    lastContactTexts = tel.contactTexts();
+    fillRan = true;
+    stepsLeft = STEPS_PER_FILL;
+    sendReport(() => tel.toReport({
+      trigger: "fill", exit: first.refs.length === 0 ? "no_fields" : "done", portal: portalId(), scan: statsOf(first),
+      meaning: { state: meaning.state, omitted: meaning.omitted }, personal: personalValues({ bank: bk, contacts: lastContactTexts }),
+    }));
+    syncUndo();
+    return { outcomes };
+  } catch (e) {
+    reportedThrow = e;
+    const stats = scanned ? statsOf(scanned) : lastStats;
+    sendReport(() => tel.toReport({
+      trigger: "fill", exit: "threw", portal: portalId(), scan: stats, meaning: { state: meaning.state, omitted: meaning.omitted },
+      personal: personalValues({ bank: b, contacts: tel.contactTexts() }), values: bankAnswerValues(b),
+      error: errorOf(e, [...bankAnswerValues(b), ...personalValues({ bank: b, contacts: tel.contactTexts() })]),
+    }));
+    throw e;
+  }
 }
 
 /** The panel's Undo fill button is there while the last fill has something to put back. */
 function syncUndo(): void {
-  const b = panel?.querySelector<HTMLButtonElement>("button.undo");
-  if (b) b.hidden = undoCount() === 0;
+  panelH?.setUndo(undoCount() > 0);
 }
 
 /** Put back what the last fill wrote, keeping anything the person has changed since, and say what happened. */
 async function undoLastFill(): Promise<void> {
   // A field Review's Apply wrote was committed for saving (tracker.commit): put back, it is no longer the owner's answer.
+  const restored: FieldRef[] = [];
   const r = await undoFill(ref => {
+    restored.push(ref);
     if (!reviewCommitted.has(ref)) return;
     reviewCommitted.delete(ref);
     tracker.retract({ ...ref.info });
   });
   syncUndo();
+  if (restored.length > 0) sendReport(() => rowsReport("undo", restored.slice(0, MAX_CORRECTIONS).map(ref => rowOf(ref, "undone", {}, personalNow()))));
   const parts = [`Undid ${r.restored} filled field${r.restored === 1 ? "" : "s"}`];
   if (r.edited) parts.push(`${r.edited} you have changed since were kept`);
   if (r.manual) parts.push(`${r.manual} could not be put back (clear ${r.manual === 1 ? "it" : "them"} by hand)`);
@@ -383,347 +600,189 @@ async function undoLastFill(): Promise<void> {
 }
 
 // --- floating panel -----------------------------------------------------------
+// The panel, its cards, the Applied and resume offers, the field tooltip and the resume preview all live in ONE closed
+// shadow root (pageui.ts mountUi): the panel and the cards that belong to it in the dock, the offers in the notices, the
+// tooltip and the preview in the overlay. Page and model text goes in as text only, nothing is styled inline, and every
+// control is a real button.
 
-let panel: ShadowRoot | null = null;
-let statusEl: HTMLElement | null = null;
+let ui: Ui | null = null;
+let panelH: PanelHandle | null = null;
+/** The dock position and the minimised state outlive the panel: closing and reopening it, or a rebuilt host, keeps both. */
+let savedPos: Pos | null = null;
+let savedMin = false;
+/** The owner closed the panel: scans do not bring it back until the page's route changes or Vani is asked for (popup, shortcut, Fill). */
+let panelDismissed = false;
+/** The cards under the panel, and the slots the scans fill. */
+let extraEl: HTMLElement | null = null;
+let relEl: HTMLDetailsElement | null = null;
+let missedBox: HTMLElement | null = null;
+let scrapeBox: HTMLElement | null = null;
+let listWrap: HTMLDetailsElement | null = null;
 let listEl: HTMLElement | null = null;
-let panelHost: HTMLElement | null = null;
-let repeatNotice: RepeatNotice | null = null;
+let listBadge: HTMLElement | null = null;
+/** What the status line says, for the scan that must not replace a message the owner has not read yet. */
+let statusMain = "";
+let portalBadge: { text: string; tone: BadgeTone } | null = null;
 
-function makeDraggable(host: HTMLElement, handle: HTMLElement): void {
-  let isDragging = false;
-  let startX = 0, startY = 0;
-  let initLeft = 0, initTop = 0;
-
-  handle.addEventListener("pointerdown", (e: PointerEvent) => {
-    if ((e.target as HTMLElement).localName === "button") return;
-    isDragging = true;
-    startX = e.clientX;
-    startY = e.clientY;
-    const rect = host.getBoundingClientRect();
-    initLeft = rect.left;
-    initTop = rect.top;
-    try { handle.setPointerCapture(e.pointerId); } catch {}
-  });
-
-  handle.addEventListener("pointermove", (e: PointerEvent) => {
-    if (!isDragging) return;
-    const dx = e.clientX - startX;
-    const dy = e.clientY - startY;
-    const rect = host.getBoundingClientRect();
-    const maxLeft = Math.max(0, window.innerWidth - rect.width - 8);
-    const maxTop = Math.max(0, window.innerHeight - rect.height - 8);
-    const nextLeft = Math.min(maxLeft, Math.max(8, initLeft + dx));
-    const nextTop = Math.min(maxTop, Math.max(8, initTop + dy));
-    host.style.left = `${nextLeft}px`;
-    host.style.top = `${nextTop}px`;
-    host.style.right = "auto";
-    host.style.bottom = "auto";
-  });
-
-  const endDrag = (e: PointerEvent): void => {
-    if (!isDragging) return;
-    isDragging = false;
-    try { handle.releasePointerCapture(e.pointerId); } catch {}
-  };
-  handle.addEventListener("pointerup", endDrag);
-  handle.addEventListener("pointercancel", endDrag);
+/** The one host. A host the page removed is mounted again. */
+function getUi(): Ui {
+  const u = mountUi(document, { getPos: () => savedPos, setPos: p => { savedPos = p; } });
+  ui = u;
+  return u;
 }
 
-function ensurePanel(): void {
-  if (panelHost && !panelHost.isConnected) {
-    panel = null;
-    panelHost = null;
-    listEl = null;
-    statusEl = null;
-    repeatNotice = null;
-  }
-  if (panel) return; // one panel in this frame; a same-origin child never gets here (coveredByParent)
-  const host = document.createElement("div");
-  panelHost = host;
-  host.setAttribute("data-vani-panel", "");
-  host.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647;";
-  panel = host.attachShadow({ mode: "closed" });
-  panel.innerHTML = `
-    <style>
-      .p{font:12px/1.4 system-ui,-apple-system,sans-serif;background:rgba(15,23,42,0.95);backdrop-filter:blur(12px);color:#f1f5f9;border-radius:12px;padding:9px 12px;box-shadow:0 8px 30px rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.12);width:min(380px,calc(100vw - 24px));user-select:none;transition:all .18s ease}
-      .p.minimized{padding:5px 10px;border-radius:20px;cursor:pointer;max-width:fit-content;background:rgba(15,23,42,0.98);box-shadow:0 4px 16px rgba(0,0,0,0.3)}
-      .p.minimized .full-view{display:none}
-      .p:not(.minimized) .min-view{display:none}
-      .min-view{display:flex;align-items:center;gap:6px;font-weight:600;font-size:11px;color:#10b981}
-      .r{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
-      .drag-handle{cursor:grab;color:#64748b;font-size:13px;padding:0 2px;letter-spacing:-1px}
-      .drag-handle:active{cursor:grabbing}
-      button{font:inherit;border:0;border-radius:6px;padding:4px 8px;cursor:pointer;background:#10b981;color:#fff;font-weight:500;transition:all .15s ease}
-      button:hover:not(:disabled){filter:brightness(1.12)}
-      button:active:not(:disabled){filter:brightness(0.94)}
-      button.s{background:#334155}
-      button.g{background:#8b5cf6}
-      button.ai{background:#0e7490}
-      button.c{background:#475569}
-      button.b-scrape{background:#0284c7}
-      button:disabled{opacity:.5;cursor:default}
-      .ctrl{background:transparent;color:#94a3b8;padding:2px 5px;font-size:12px;border-radius:4px}
-      .ctrl:hover{background:rgba(255,255,255,0.12);color:#fff}
-      .t{flex:1;cursor:pointer;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-      .u{margin:8px 0 0;padding:0;list-style:none;max-height:340px;overflow-y:auto;color:#cbd5e1}
-      .u[hidden]{display:none}
-      .u li{margin:0 0 8px;padding:8px;border:1px solid rgba(255,255,255,.08);border-radius:8px;background:rgba(255,255,255,.03);font-size:11px}
-      .u li.more{border:0;background:transparent;padding:2px 4px;color:#94a3b8}
-      .q{font-weight:600;color:#f8fafc;line-height:1.35}
-      .chip{display:inline-block;margin-top:4px;font-size:10px;font-weight:650;padding:1px 6px;border-radius:999px;background:#334155;color:#e2e8f0}
-      .chip.on{background:#4c1d95;color:#ddd6fe}
-      .chip.warn{background:#78350f;color:#fde68a}
-      .snip{margin-top:4px;color:#cbd5e1;font-size:11px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-      .why{color:#94a3b8;font-size:11px;margin-top:3px}
-      .h{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
-      .h button{background:#1e293b;border:1px solid #334155;padding:3px 7px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
-      .h button.d,.h button.regen{background:#6d28d9;border-color:#6d28d9}
-      .h button.f{background:#047857;border-color:#047857}
-      .dr{margin-top:6px;display:flex;flex-direction:column;gap:6px}
-      .dr,.snip,.why{user-select:text}
-      .dr textarea{font:11px/1.45 system-ui,sans-serif;width:100%;box-sizing:border-box;min-height:96px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:6px;resize:vertical;user-select:text;cursor:text}
-      .dr textarea:focus{outline:2px solid #8b5cf6;border-color:#8b5cf6}
-      .m{color:#94a3b8;font-size:11px;line-height:1.4}
-      .pill{font-size:10px;font-weight:600;padding:2px 8px;border-radius:999px;cursor:default;white-space:nowrap;flex:none}
-      .pill.act{cursor:pointer}
-      .pill.ok{background:#065f46;color:#6ee7b7}
-      .pill.rev{background:#78350f;color:#fcd34d}
-      .pill.muted{background:#334155;color:#cbd5e1}
-      .sjob{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.06)}
-      .sjob-main{min-width:0;flex:1}
-      .stitle{display:block;font-weight:600;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}
-      a.stitle:hover{text-decoration:underline}
-      .ssub{font-size:10px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      .shead{font-weight:600;margin-bottom:6px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex:none}
-      .sjobs{display:flex;flex-direction:column;gap:6px;overflow-y:auto;min-height:0;flex:1 1 auto}
-      .ssave{margin-top:6px;display:flex;flex-direction:column;gap:4px;flex:none}
-      .shead,.sjob,.ssave{user-select:text}
-      #scrape-drawer{max-height:320px;display:flex;flex-direction:column;overflow:hidden}
-      .drawer{margin-top:8px;padding:8px;border-radius:6px;font-size:11px}
-    </style>
-    <div class="p">
-      <div class="min-view">
-        <span>⚡ Vani</span> <span id="min-text" style="color:#cbd5e1;font-weight:normal;">• Active</span>
-      </div>
-      <div class="full-view">
-        <div class="r">
-          <span class="drag-handle" title="Drag to reposition">⋮⋮</span>
-          <span class="t" title="Show or hide detected questions">Vani</span>
-          <span class="pill" id="portal-badge" style="display:none;background:#334155;color:#93c5fd;" title="Detected portal"></span>
-          <span class="pill" id="rel-badge" style="display:none;" title="Relevance or estimate for this posting"></span>
-          <span class="pill act" id="missed-badge" style="display:none;background:#78350f;color:#fcd34d;" title="Missed required fields"></span>
-          <button class="f" title="Fill matching questions (Alt+Shift+F)">Fill</button>
-          <button class="g" title="Ask decision model about new free-text questions and draft essays">Suggest</button>
-          <button class="ai" title="Ask Vani's default provider to check this form against your saved answers and fix what Fill got wrong">Review</button>
-          <button class="s" title="Save answers on this page">Save</button>
-          <button class="b-scrape" id="scrape-btn" style="display:none;" title="Scrape job listings on this page">Scrape</button>
-          <button class="c" title="Clear highlights from page">Clear</button>
-          <button class="c undo" hidden title="Put back the fields the last Fill wrote. Anything you changed since is kept.">Undo fill</button>
-          <button class="s" id="crawl-stop-btn" hidden title="Stop the active scrape or crawl on this page">Stop crawl</button>
-          <button class="ctrl min-btn" title="Minimize to small badge">—</button>
-          <button class="ctrl x" title="Hide panel">×</button>
-        </div>
-        <div class="drawer" id="rel-drawer" style="display:none;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);color:#6ee7b7;"></div>
-        <div class="drawer" id="repeat-drawer" style="display:none;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3);color:#fbbf24;user-select:text;"></div>
-        <div class="drawer" id="missed-drawer" style="display:none;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.3);color:#fbbf24;"></div>
-        <div class="drawer" id="scrape-drawer" style="display:none;background:rgba(2,132,199,0.12);border:1px solid rgba(2,132,199,0.3);color:#7dd3fc;"></div>
-        <ul class="u" hidden></ul>
-      </div>
-    </div>`;
+function details(): HTMLDetailsElement {
+  const d = document.createElement("details");
+  d.className = "card";
+  return d;
+}
 
-  statusEl = panel.querySelector(".t");
-  listEl = panel.querySelector(".u");
-  const panelDiv = panel.querySelector<HTMLElement>(".p")!;
-  const dragHandle = panel.querySelector<HTMLElement>(".drag-handle")!;
-  const minBtn = panel.querySelector<HTMLElement>(".min-btn")!;
-  const minView = panel.querySelector<HTMLElement>(".min-view")!;
+function titleRow(text: string, count?: number, tone: BadgeTone = "rev"): HTMLElement {
+  const sum = document.createElement("summary");
+  const t = document.createElement("span");
+  t.className = "card-title";
+  t.textContent = text;
+  sum.append(t);
+  if (count !== undefined) sum.append(badge(document, String(count), tone));
+  return sum;
+}
 
-  makeDraggable(host, dragHandle);
+function setStatus(main: string, sub = ""): void {
+  statusMain = main;
+  panelH?.setStatus(main, sub);
+}
 
-  panel.querySelector(".f")!.addEventListener("click", () => { void fill(); });
-  panel.querySelector(".g")!.addEventListener("click", () => { void suggestAll(); });
-  panel.querySelector("button.ai")!.addEventListener("click", () => { void reviewAll(); });
-  void readProvider().then(p => { const b = reviewButton(); if (b) b.title = reviewTitle(p); });
-  panel.querySelector(".s")!.addEventListener("click", () => { void capture("saved"); });
-  panel.querySelector(".c")!.addEventListener("click", () => {
-    clearMarks(document);
-    toast("Highlights cleared.");
+function syncExtras(): void {
+  if (extraEl) setHidden(extraEl, savedMin);
+  syncList();
+}
+
+/** The question list is there while it has rows, and counts them. */
+function syncList(): void {
+  if (!listWrap || !listEl) return;
+  if (listBadge) listBadge.textContent = String(listEl.querySelectorAll("li:not(.more)").length);
+  setHidden(listWrap, listEl.childElementCount === 0);
+}
+
+function expandPanel(): void {
+  savedMin = false;
+  panelH?.setMinimized(false);
+  syncExtras();
+}
+
+function ensurePanel(reopen = false): void {
+  if (reopen) panelDismissed = false;
+  if (panelDismissed) return;
+  const u = getUi();
+  if (panelH?.el.isConnected) return; // one panel in this frame; a same-origin child never gets here (coveredByParent)
+  const h = buildPanel(document, {
+    name: "Vani",
+    shortcut: "Alt+Shift+F",
+    onFill: () => { void fill(); },
+    onSave: () => { void capture("saved"); },
+    onClear: () => { clearMarks(document); toast("Highlights cleared."); },
+    onSuggest: () => { void suggestAll(); },
+    onReview: () => { void reviewAll(); },
+    onUndo: () => { void undoLastFill(); },
+    onMinimize: m => { savedMin = m; syncExtras(); },
+    onClose: () => dismissPanel(),
+    board: {
+      onScrape: () => { renderScrapedDrawer(scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref())); },
+      onStop: () => { stopCrawl(); toast("Stopping..."); },
+    },
   });
-  panel.querySelector("button.undo")!.addEventListener("click", () => { void undoLastFill(); });
+  panelH = h;
+  h.review.title = reviewTitle("");
+  void readProvider().then(p => { if (panelH === h) h.review.title = reviewTitle(p); });
+  if (h.board) { setHidden(h.board.el, true); h.board.setRunning(isCrawlRunning()); }
+  h.setMinimized(savedMin);
+  h.setPortal(portalBadge);
+  if (statusMain) h.setStatus(statusMain);
+
+  relEl = details();
+  setHidden(relEl, true);
+  missedBox = document.createElement("div");
+  scrapeBox = document.createElement("div");
+  listWrap = details();
+  const sum = titleRow("Questions", 0);
+  listBadge = sum.lastElementChild as HTMLElement;
+  const wrap = listWrap;
+  // The summary's own click is the owner's choice to show or hide the list; their choice sticks (listForced).
+  sum.addEventListener("click", () => { listForced = !wrap.open; });
+  listEl = document.createElement("ul");
+  listEl.className = "u";
+  listWrap.append(sum, listEl);
+  setHidden(listWrap, true);
+  extraEl = document.createElement("div");
+  extraEl.className = "extra";
+  extraEl.append(relEl, missedBox, scrapeBox, listWrap);
+  u.dock.append(h.el, extraEl);
+  u.drag(h.dragHandle);
+  syncExtras();
   syncUndo();
-
-  const crawlStopBtn = panel.querySelector<HTMLButtonElement>("#crawl-stop-btn")!;
-  crawlStopBtn.addEventListener("click", () => {
-    crawlStopBtn.disabled = true;
-    stopCrawl();
-    toast("Stopping…");
-  });
-  const syncPanelCrawl = (active: boolean) => {
-    crawlStopBtn.hidden = !active;
-    if (!active) crawlStopBtn.disabled = false;
-  };
-  syncPanelCrawl(isCrawlRunning());
-  onCrawlState(syncPanelCrawl);
-
-  const relBadge = panel.querySelector<HTMLElement>("#rel-badge")!;
-  repeatNotice = createRepeatNotice(document, panel.querySelector<HTMLElement>("#repeat-drawer")!);
-  const relDrawer = panel.querySelector<HTMLElement>("#rel-drawer")!;
-  relBadge.addEventListener("click", () => {
-    relDrawer.style.display = relDrawer.style.display === "none" ? "block" : "none";
-  });
-
-  const missedBadge = panel.querySelector<HTMLElement>("#missed-badge")!;
-  const missedDrawer = panel.querySelector<HTMLElement>("#missed-drawer")!;
-  missedBadge.addEventListener("click", () => {
-    missedDrawer.style.display = missedDrawer.style.display === "none" ? "block" : "none";
-  });
-
-  const scrapeBtn = panel.querySelector<HTMLElement>("#scrape-btn")!;
-  scrapeBtn.addEventListener("click", () => {
-    const res = scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref());
-    renderScrapedDrawer(res);
-  });
-
-  minBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    panelDiv.classList.add("minimized");
-  });
-  minView.addEventListener("click", () => {
-    panelDiv.classList.remove("minimized");
-  });
-  panel.querySelector(".x")!.addEventListener("click", () => dismissPanel());
-  statusEl!.addEventListener("click", () => {
-    if (!listEl || listEl.childElementCount === 0) return;
-    listEl.hidden = !listEl.hidden;
-    listForced = !listEl.hidden;
-  });
-  document.documentElement.appendChild(host);
 }
 
-function renderMissedDrawer(audit: FormAuditReport): void {
-  const drawer = panel?.querySelector<HTMLElement>("#missed-drawer");
-  if (!drawer) return;
-  drawer.textContent = "";
-  const header = document.createElement("div");
-  header.style.cssText = "font-weight:600;margin-bottom:4px;display:flex;justify-content:space-between;";
-  const titleSpan = document.createElement("span");
-  titleSpan.textContent = `⚠️ Missed Fillings (${audit.missedCount})`;
-  const closeSpan = document.createElement("span");
-  closeSpan.style.cssText = "cursor:pointer;color:#94a3b8;";
-  closeSpan.title = "Close";
-  closeSpan.textContent = "✕";
-  closeSpan.addEventListener("click", () => { drawer.style.display = "none"; });
-  header.append(titleSpan, closeSpan);
-  drawer.append(header);
+/** The cards that hold an offer, a note or a result, stacked above the dock; each key keeps one card. */
+const notices = createNoticeStack(() => getUi().notices);
 
-  const list = document.createElement("ul");
-  list.style.cssText = "margin:0;padding-left:14px;display:flex;flex-direction:column;gap:4px;";
-  audit.missed.slice(0, 10).forEach(m => {
-    const li = document.createElement("li");
-    li.style.cursor = "pointer";
-    li.title = "Click to jump and focus this field";
-    li.textContent = m.description;
-    li.addEventListener("click", () => {
+function putNotice(key: string, card: HTMLElement | null): void {
+  notices.put(key, card);
+}
+
+function noticeCard(text: string, buttons: readonly NoticeButton[] = []): HTMLElement {
+  return pageNoticeCard(document, text, buttons);
+}
+
+/** The missed required fields: a collapsible list whose rows jump to the field, and a line saying how many more there are. */
+function renderMissed(audit: FormAuditReport): void {
+  if (!missedBox) return;
+  const wasOpen = missedBox.firstElementChild?.hasAttribute("open") === true;
+  const items = audit.missed.map(m => ({
+    text: m.description,
+    onSelect: () => {
       const ref = lastRefs[m.refIndex];
-      if (ref) {
-        jumpToField(ref);
-        toast(`Jumped to "${preview(m.label)}"`);
-      }
-    });
-    list.append(li);
-  });
-  drawer.append(list);
-}
-
-function renderRelDrawer(rel: RelevanceResult): void {
-  const drawer = panel?.querySelector<HTMLElement>("#rel-drawer");
-  if (!drawer) return;
-  drawer.textContent = "";
-  const header = document.createElement("div");
-  header.style.cssText = "font-weight:600;margin-bottom:4px;display:flex;justify-content:space-between;";
-  const titleSpan = document.createElement("span");
-  titleSpan.textContent = `🎯 Relevance: ${rel.fitLabel}`;
-  const closeSpan = document.createElement("span");
-  closeSpan.style.cssText = "cursor:pointer;color:#94a3b8;";
-  closeSpan.title = "Close";
-  closeSpan.textContent = "✕";
-  closeSpan.addEventListener("click", () => { drawer.style.display = "none"; });
-  header.append(titleSpan, closeSpan);
-  drawer.append(header);
-
-  const body = document.createElement("div");
-  body.style.cssText = "display:flex;flex-direction:column;gap:3px;";
-  if (rel.matchedSkills.length > 0) {
-    const s = document.createElement("div");
-    const label = document.createElement("span");
-    label.style.color = "#94a3b8";
-    label.textContent = "Skills: ";
-    s.append(label, document.createTextNode(rel.matchedSkills.slice(0, 5).join(", ")));
-    body.append(s);
-  }
-  if (rel.missingSkills.length > 0) {
-    const m = document.createElement("div");
-    const label = document.createElement("span");
-    label.style.color = "#94a3b8";
-    label.textContent = "JD mentions: ";
-    m.append(label, document.createTextNode(rel.missingSkills.slice(0, 4).join(", ")));
-    body.append(m);
-  }
-  if (rel.dealbreakers.length > 0) {
-    const d = document.createElement("div");
-    d.style.color = "#f87171";
-    d.textContent = `⚠️ ${rel.dealbreakers.join("; ")}`;
-    body.append(d);
-  }
-  drawer.append(body);
+      if (ref) { jumpToField(ref); toast("Jumped to \"" + preview(m.label) + "\""); }
+    },
+  }));
+  const el = section(document, "Missed required fields", audit.missedCount, items, 10);
+  if (wasOpen) el.setAttribute("open", "");
+  missedBox.replaceChildren(el);
 }
 
 function renderScrapedDrawer(res: ScrapeResult): void {
-  const drawer = panel?.querySelector<HTMLElement>("#scrape-drawer");
-  if (!drawer) return;
-  drawer.textContent = "";
-  drawer.style.display = "flex";
+  if (!scrapeBox) return;
+  scrapeBox.replaceChildren();
   const ranked = selectJobs(res.jobs, { query: "", minScore: 0, remoteOnly: false });
-  const preview = ranked.slice(0, DRAWER_PREVIEW);
+  const shown = ranked.slice(0, DRAWER_PREVIEW);
   // Save hands over every one of res.jobs, in batches. Job links the scraper did not read (past its bound) are res.unread, said below.
   const can = sendable(res.jobs);
-
-  const header = document.createElement("div");
-  header.className = "shead";
-  const titleSpan = document.createElement("span");
   const unread = unreadText(res.unread);
   const more = boardTotalText(res.boardTotal, res.jobs.length);
   const skipped = skippedText(res.skipped);
-  titleSpan.textContent = [drawerSummary(res.jobs.length, preview.length, can.count, can.leftOut), unread && `${unread}.`, more && `${more}.`, skipped && `${skipped}.`].filter(Boolean).join(" ");
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "ctrl";
-  closeBtn.title = "Close";
-  closeBtn.setAttribute("aria-label", "Close scraped jobs");
-  closeBtn.textContent = "x";
-  closeBtn.addEventListener("click", () => { drawer.style.display = "none"; });
-  header.append(titleSpan, closeBtn);
-  drawer.append(header);
 
-  if (res.refused) {
-    titleSpan.textContent = res.refused;
-    return;
-  }
+  const card = details();
+  card.open = true;
+  const note = document.createElement("p");
+  note.className = "card-note";
+  note.textContent = res.refused || [drawerSummary(res.jobs.length, shown.length, can.count, can.leftOut), unread && unread + ".", more && more + ".", skipped && skipped + "."].filter(Boolean).join(" ");
+  const close = btn("s", "Close");
+  close.addEventListener("click", () => { scrapeBox?.replaceChildren(); });
+  card.append(titleRow("Scraped jobs", res.jobs.length, "muted"), note);
+  scrapeBox.append(card);
+  if (res.refused) { card.append(close); return; }
   if (ranked.length === 0) {
+    card.append(close);
     toast("No jobs found on this page.");
     return;
   }
 
-  const list = document.createElement("div");
-  list.className = "sjobs";
-  for (const j of preview) {
-    const item = document.createElement("div");
+  const list = document.createElement("ul");
+  list.className = "u";
+  for (const j of shown) {
+    const item = document.createElement("li");
     item.className = "sjob";
-
     const textCol = document.createElement("div");
     textCol.className = "sjob-main";
-
     const titleEl = document.createElement(isHttpUrl(j.url) ? "a" : "div");
     titleEl.className = "stitle";
     titleEl.textContent = j.title;
@@ -733,40 +792,29 @@ function renderScrapedDrawer(res: ScrapeResult): void {
       titleEl.target = "_blank";
       titleEl.rel = "noopener noreferrer";
     }
-
     const subEl = document.createElement("div");
     subEl.className = "ssub";
     const place = j.location.trim() || (j.relevance.workplaceType && j.relevance.workplaceType !== "Unknown" ? j.relevance.workplaceType : "");
-    subEl.textContent = [companyLine(j.company), place].filter(Boolean).join(" · ");
-
+    subEl.textContent = [companyLine(j.company), place].filter(Boolean).join(" - ");
     textCol.append(titleEl, subEl);
-
-    const scoreBadge = document.createElement("span");
-    scoreBadge.className = `pill ${scoreTone(j.relevance.score)}`;
-    scoreBadge.textContent = scorePillText(j.relevance);
-    scoreBadge.title = j.relevance.fitLabel;
-
-    item.append(textCol, scoreBadge);
+    const score = badge(document, scorePillText(j.relevance), scoreTone(j.relevance.score));
+    score.title = j.relevance.fitLabel;
+    item.append(textCol, score);
     list.append(item);
   }
-  drawer.append(list);
 
   const saveRow = document.createElement("div");
   saveRow.className = "ssave";
   const canSaveSearch = !isUnsupportedSaveHost(res.host || location.hostname);
   const again = document.createElement("label");
-  again.style.cssText = "display:flex;gap:4px;align-items:center;";
-  if (!canSaveSearch) {
-    again.title = "Vani does not poll this job site daily; jobs you scrape here are still saved.";
-  }
+  if (!canSaveSearch) again.title = "Vani does not poll this job site daily; jobs you scrape here are still saved.";
   const againBox = document.createElement("input");
   againBox.type = "checkbox";
   againBox.checked = canSaveSearch;
   again.append(againBox, document.createTextNode("Search this page again daily"));
-  const saveBtn = document.createElement("button");
-  saveBtn.type = "button";
-  saveBtn.textContent = "Save to Vani";
-  const result = document.createElement("div");
+  const saveBtn = btn("f", "Save to Vani");
+  const result = document.createElement("p");
+  result.className = "muted";
   result.setAttribute("role", "status");
   const crawlDeps = () => ({
     doc: document,
@@ -775,30 +823,57 @@ function renderScrapedDrawer(res: ScrapeResult): void {
     profile: targetProfileFromBank(lastBank),
     send: (m: unknown) => send<unknown>(m as PageToBackground),
   });
+  /** What Vani answered to a save: a card of its own, so it stays when the list is closed. */
+  const answered = (text: string): void => {
+    result.textContent = "";
+    putNotice("scrape", noticeCard(text, [{ label: "Dismiss", onClick: () => putNotice("scrape", null) }]));
+  };
   saveBtn.addEventListener("click", () => {
     saveBtn.disabled = true;
     if (isLinkedInHost(res.host || location.hostname) && res.jobs.some(j => !j.description)) {
-      result.textContent = "Reading full JDs…";
+      result.textContent = "Reading full JDs...";
       void runLockedCrawl(crawlDeps(), againBox.checked, t => { result.textContent = t; toast(t); }, { maxPages: 1 })
         .then(r => {
           mergeScrapedDescriptions(res.jobs, r.report.jobs);
-          result.textContent = r.text;
+          answered(r.text);
           toast(r.text);
         })
         .finally(() => { saveBtn.disabled = false; });
     } else {
       result.textContent = "Sending...";
       void saveScrapeToVani(res, againBox.checked, (from, to, total) => {
-        if (total > to - from + 1) result.textContent = `Sending ${from}–${to} of ${total}…`;
-      }).then(t => { result.textContent = t; }).finally(() => { saveBtn.disabled = false; });
+        if (total > to - from + 1) result.textContent = "Sending " + from + "-" + to + " of " + total + "...";
+      }).then(answered).finally(() => { saveBtn.disabled = false; });
     }
   });
-  // The drawer shows one page; this walks every page of the listing (crawlrun.ts) and sends it the same way.
-  const crawl = crawlRow(document, crawlDeps, () => againBox.checked, toast);
-  saveRow.append(again, saveBtn, result, crawl);
-  drawer.append(saveRow);
-  toast(`Scraped ${ranked.length} ${ranked.length === 1 ? "job" : "jobs"}.`);
+  // The list shows one page; this walks every page of the listing (crawlrun.ts) and sends it the same way.
+  const crawlGo = btn("s", "Crawl all pages to Vani");
+  crawlGo.title = "Read every page of this listing and send its jobs to Vani. On Workday it reads the board's API and fetches descriptions; on LinkedIn it scrolls each page and clicks cards in the split pane to capture full descriptions; elsewhere it walks pagination and fetches same-origin posting pages";
+  crawlGo.disabled = isCrawlRunning();
+  const crawlNote = document.createElement("p");
+  crawlNote.className = "muted";
+  crawlNote.setAttribute("role", "status");
+  crawlSlot = { go: crawlGo, note: crawlNote };
+  crawlGo.addEventListener("click", () => {
+    if (isCrawlRunning()) { crawlNote.textContent = "A crawl is already running on this page."; return; }
+    void runLockedCrawl(crawlDeps(), againBox.checked, t => { crawlNote.textContent = t; })
+      .then(r => {
+        crawlNote.textContent = r.text;
+        toast(r.ok ? "Crawl finished; see the list for what Vani took." : "Crawl ended; see the list.");
+      });
+  });
+  const actions = document.createElement("div");
+  actions.className = "card-actions";
+  actions.append(saveBtn, crawlGo, close);
+  saveRow.append(again, actions, result, crawlNote);
+  // The list scrolls (pageui.css gives it a height) and the save row stays in view under it.
+  card.append(list, saveRow);
+  panelH?.board?.setText("Scraped " + ranked.length + (ranked.length === 1 ? " job." : " jobs."));
+  toast("Scraped " + ranked.length + " " + (ranked.length === 1 ? "job" : "jobs") + ".");
 }
+
+/** The save row's crawl button and status line, kept current by the crawl state (registered once, at the bottom). */
+let crawlSlot: { go: HTMLButtonElement; note: HTMLElement } | null = null;
 
 /** Send every scraped job to Vani, in bounded batches (crawler.ts sendScrape), and say what Vani answered; a failure is reported, never swallowed. */
 async function saveScrapeToVani(res: ScrapeResult, saveSearch: boolean, onBatch: (from: number, to: number, total: number) => void): Promise<string> {
@@ -811,13 +886,7 @@ let heldUntil = 0;
 
 /** Show a message the user must be able to read; rescans (every DOM change) leave it alone for HOLD_MS. */
 function toast(text: string): void {
-  if (statusEl) statusEl.textContent = text;
-  // A minimized draft stays labelled as open. A toast must not replace that.
-  if (helpBusy) syncBadge();
-  else {
-    const minText = panel?.querySelector<HTMLElement>("#min-text");
-    if (minText) minText.textContent = `• ${preview(text, 18)}`;
-  }
+  setStatus(text);
   heldUntil = Date.now() + HOLD_MS;
 }
 
@@ -841,26 +910,22 @@ function dismissPanel(): void {
   draftEpoch++;
   if (!suggesting) helpBusy = false;
   reviewOpen = false;
-  panelHost?.remove();
-  panel = null;
-  panelHost = null;
+  panelH?.el.remove();
+  extraEl?.remove();
+  panelH = null;
+  extraEl = null;
+  relEl = null;
+  missedBox = null;
+  scrapeBox = null;
+  listWrap = null;
   listEl = null;
-  statusEl = null;
+  listBadge = null;
+  panelDismissed = true; // scans leave it closed until the route changes or Vani is asked for
 }
 
-function syncBadge(c?: Coverage, rel?: { score: number }): void {
-  const minText = panel?.querySelector<HTMLElement>("#min-text");
-  const minView = panel?.querySelector<HTMLElement>(".min-view");
-  if (!minText) return;
-  if (helpBusy) {
-    minText.textContent = "• Draft open";
-    if (minView) minView.title = "A draft is open. Click to return to it.";
-    return;
-  }
-  if (minView) minView.title = "";
-  if (c && c.found >= MIN_FORM_FIELDS) minText.textContent = `• ${c.known}/${c.found}`;
-  else if (rel) minText.textContent = `• ${rel.score}%`;
-  else if (minText.textContent === "• Draft open") minText.textContent = "•";
+/** The panel's badge slot: the portal while nothing is open, "Draft open" while a draft or Suggest holds the list (a minimised panel still says so). */
+function syncBadge(): void {
+  panelH?.setPortal(helpBusy ? { text: "Draft open", tone: "ai" } : portalBadge);
 }
 
 const REASON: Record<NonNullable<FillOutcome["reason"]>, string> = {
@@ -885,17 +950,20 @@ function whyNot(o: Pick<FillOutcome, "reason" | "detail">): string {
   return o.detail ?? REASON[o.reason ?? "manual"];
 }
 
+/** The old row-button names, as the classes pageui.ts styles: f primary, d and regen the accent, anything else the plain small button. */
+const BTN_CLASS: Record<string, string> = { f: "primary sm", d: "accent sm", regen: "accent sm" };
+
 function btn(cls: string, text: string): HTMLButtonElement {
   const b = document.createElement("button");
   b.type = "button";
-  b.className = cls;
+  b.className = BTN_CLASS[cls] ?? "sm";
   b.textContent = text;
   return b;
 }
 
 function preview(s: string, n = 40): string {
   const t = s.replace(/\s+/g, " ").trim();
-  return t.length > n ? t.slice(0, n - 1) + "…" : t;
+  return t.length > n ? t.slice(0, n - 1) + "..." : t;
 }
 
 
@@ -951,7 +1019,7 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
   const epoch = draftEpoch;
   helpBusy = true;
   // The editor lives in the full view. Minimizing only hides it; opening a draft shows it again.
-  panel?.querySelector(".p")?.classList.remove("minimized");
+  expandPanel();
   syncBadge();
   let closed = false;
   const dead = (): boolean => closed || epoch !== draftEpoch;
@@ -995,10 +1063,10 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
     ta.disabled = on;
   };
   const writing = (again: boolean): string => again
-    ? "Writing another answer… The field keeps its current text until you insert this one."
+    ? "Writing another answer... The field keeps its current text until you insert this one."
     : offer === "regenerate"
-      ? "Writing another answer… The field keeps the current draft until you replace it."
-      : "Drafting from the job description… this can take a minute or two.";
+      ? "Writing another answer... The field keeps the current draft until you replace it."
+      : "Drafting from the job description... this can take a minute or two.";
 
   copy.addEventListener("click", () => {
     const text = ta.value.trim();
@@ -1097,7 +1165,7 @@ async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: 
 const suggestNotes = new Map<string, FieldSuggestion>();
 
 function suggestButton(): HTMLButtonElement | null {
-  return panel?.querySelector<HTMLButtonElement>("button.g") ?? null;
+  return panelH?.suggest ?? null;
 }
 
 async function suggestAll(): Promise<void> {
@@ -1138,13 +1206,13 @@ async function suggestAll(): Promise<void> {
   const b = suggestButton();
   if (b) b.disabled = true;
   const count = request.fields.length;
-  toast(`Asking Vani about ${count} questions…`);
+  toast(`Asking Vani about ${count} questions...`);
   try {
     // An older vani refuses the newer request shape whole; runSuggest resends it once in the old one (suggestjob.ts).
     const run = await runSuggest(request, req => ({
       start: () => send({ type: "jobStart", kind: "suggest", request: req }),
       poll: id => send({ type: "jobPoll", job: id }),
-      onTick: ms => toast(`Vani is reading ${count} questions and drafting the answers… ${Math.round(ms / 1000)} s`),
+      onTick: ms => toast(`Vani is reading ${count} questions and drafting the answers... ${Math.round(ms / 1000)} s`),
     }), SUGGEST_TIMEOUT_MS);
     const parsed = run.result;
     if (!parsed.ok) {
@@ -1217,7 +1285,7 @@ let reviewOpen = false;
 const reviewCommitted = new WeakSet<FieldRef>();
 
 function reviewButton(): HTMLButtonElement | null {
-  return panel?.querySelector<HTMLButtonElement>("button.ai") ?? null;
+  return panelH?.review ?? null;
 }
 
 /** The provider chosen in the popup (an extension-local preference); Vani's default when unset, unknown or unreadable. */
@@ -1263,11 +1331,11 @@ async function reviewAll(): Promise<void> {
     const built = made.built;
     const count = built.request.fields.length;
     const note = trimmedNote(built.trimmed);
-    toast(`Asking ${name} to review ${count} fields…` + (note ? ` (${note})` : ""));
+    toast(`Asking ${name} to review ${count} fields...` + (note ? ` (${note})` : ""));
     const r = await runJob({
       start: () => send({ type: "jobStart", kind: "autofill", request: built.request }),
       poll: id => send({ type: "jobPoll", job: id }),
-      onTick: ms => toast(`${name} is reviewing ${count} fields… ${Math.round(ms / 1000)} s`),
+      onTick: ms => toast(`${name} is reviewing ${count} fields... ${Math.round(ms / 1000)} s`),
     }, AUTOFILL_TIMEOUT_MS);
     if (!r.ok) { toast(retell(r, provider).error); return; }
     const parsed = parseAutofillReply(r.reply, built, provider);
@@ -1287,12 +1355,13 @@ function closeReview(): void {
 
 /** The preview: a header with Apply all and Close, then one row per proposal. Page and reply text go in as text, never markup. */
 function showReview(r: ReviewReply, built: BuiltRequest, refs: readonly FieldRef[], note: string): void {
-  ensurePanel();
+  ensurePanel(true); // the reply to a Review the owner asked for is shown even if the panel was closed meanwhile
   if (!listEl) return;
   reviewOpen = true;
   listForced = true;
-  listEl.hidden = false;
+  if (listWrap) listWrap.open = true;
   listEl.textContent = "";
+  expandPanel();
   const refOf = (id: string): FieldRef | undefined => { const i = built.index.get(id); return i === undefined ? undefined : refs[i]; };
   const head = document.createElement("li");
   const q = document.createElement("div");
@@ -1311,6 +1380,8 @@ function showReview(r: ReviewReply, built: BuiltRequest, refs: readonly FieldRef
   head.append(bar);
   listEl.append(head);
   const appliers: Array<() => Promise<boolean | null>> = [];
+  /** Failed applies reported for this preview: a bound, so Apply all on a page that takes none sends a few reports, not one per field. */
+  let applyFailsReported = 0;
   /** An Apply or Apply all is writing: a second one would start a new undo under it. */
   let applying = false;
   for (const p of r.proposals) {
@@ -1347,6 +1418,7 @@ function showReview(r: ReviewReply, built: BuiltRequest, refs: readonly FieldRef
         if (apply.disabled) return null;
         const ok = await applyProposal(p, ref, r.provider, status);
         if (ok) apply.disabled = true;
+        else if (applyFailsReported++ < MAX_APPLY_FAIL_REPORTS) sendReport(() => rowsReport("apply", [rowOf(ref, "apply_failed", {}, personalNow())]));
         return ok;
       };
       apply.addEventListener("click", () => {
@@ -1376,6 +1448,14 @@ function showReview(r: ReviewReply, built: BuiltRequest, refs: readonly FieldRef
     li.textContent = `Not used: ${unused.slice(0, 5).map(u => u.why).join("; ")}${unused.length > 5 ? `; and ${unused.length - 5} more` : ""}.`;
     listEl.append(li);
   }
+  // One report for the reply: the fields the provider flagged and the proposals that were not used. Labels only, never the provider's reasons.
+  sendReport(() => {
+    const personal = personalNow();
+    const rows: FillReportRow[] = [];
+    for (const p of r.proposals) if (p.action === "flag") { const f = refOf(p.id); if (f) rows.push(rowOf(f, "review_flag", {}, personal)); }
+    for (const u of unused) { const f = refOf(u.id); if (f) rows.push(rowOf(f, "review_unused", {}, personal)); }
+    return rowsReport("review", rows);
+  });
   all.addEventListener("click", () => {
     if (applying) { toast("Review is still applying changes. Wait for it to finish."); return; }
     if (fillClaimHeld()) { toast(FILL_BUSY); return; }
@@ -1533,10 +1613,10 @@ function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false
   const job = jobInfo();
   const o = draftOffer(ref.info, ref.manual, job.description.trim().length);
   if (!draftEnabled(o.offer)) return { ok: false, error: o.note };
-  ensurePanel();
+  ensurePanel(true); // the popup asked for this draft: it reopens a panel the owner closed
   if (!listEl) return { ok: false, error: "This frame has no panel to show the draft in." };
   listForced = true;
-  listEl.hidden = false;
+  if (listWrap) listWrap.open = true;
   let li = rowFor(labelOf(ref), picked);
   if (!li) {
     li = document.createElement("li");
@@ -1548,6 +1628,7 @@ function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false
     li.append(q);
     listEl.prepend(li);
   }
+  syncList();
   li.scrollIntoView({ block: "nearest" });
   void startDraft(ref, job, li, o.offer);
   return { ok: true };
@@ -1791,24 +1872,43 @@ function renderUnknown(c: Coverage): void {
   }
 }
 
-/** The panel's relevance pill and drawer: shown for a rated posting, hidden otherwise. */
+/** The relevance card: its summary shows the score, and opens to the skills the posting asks for and the ones it names that are not saved. */
 function showRelevance(rel: RelevanceResult | undefined): void {
-  const relBadge = panel?.querySelector<HTMLElement>("#rel-badge");
-  if (!relBadge) return;
-  if (rel) {
-    relBadge.className = `pill act ${scoreTone(rel.score)}`;
-    relBadge.textContent = scorePillText(rel);
-    relBadge.title = rel.fitLabel;
-    relBadge.style.display = "inline-block";
-    renderRelDrawer(rel);
-    return;
-  }
-  relBadge.style.display = "none";
-  const drawer = panel?.querySelector<HTMLElement>("#rel-drawer");
-  if (drawer) drawer.style.display = "none";
+  if (!relEl) return;
+  if (!rel) { setHidden(relEl, true); return; }
+  const sum = titleRow("Fit: " + rel.fitLabel);
+  sum.append(badge(document, scorePillText(rel), scoreTone(rel.score)));
+  const list = document.createElement("ul");
+  list.className = "u";
+  const line = (text: string, cls = ""): void => {
+    const li = document.createElement("li");
+    if (cls) li.className = cls;
+    li.textContent = text;
+    list.append(li);
+  };
+  if (rel.matchedSkills.length > 0) line("Skills: " + rel.matchedSkills.slice(0, 5).join(", "));
+  if (rel.missingSkills.length > 0) line("JD mentions: " + rel.missingSkills.slice(0, 4).join(", "));
+  if (rel.dealbreakers.length > 0) line("Dealbreakers: " + rel.dealbreakers.join("; "), "bad");
+  relEl.replaceChildren(sum, list);
+  setHidden(relEl, false);
 }
 
+/** Retries of a scan left for after a fill, and the wait between them: a fill that never settles must not leave a timer running for ever. */
+let scanRetries = 0;
+let scanDeferred: ReturnType<typeof setTimeout> | undefined;
+const SCAN_RETRY_MS = 150;
+const MAX_SCAN_RETRIES = 200;
+
 async function scheduleScan(): Promise<void> {
+  // A fill is writing: each field it fills fires input events that would rescan and redraw the panel under it. One scan runs once it has settled.
+  if (fillClaimHeld()) {
+    if (scanDeferred === undefined && scanRetries < MAX_SCAN_RETRIES) {
+      scanRetries++;
+      scanDeferred = setTimeout(() => { scanDeferred = undefined; void scheduleScan(); }, SCAN_RETRY_MS);
+    }
+    return;
+  }
+  scanRetries = 0;
   const s = await scan(true);
   const c = s.coverage;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
@@ -1816,52 +1916,51 @@ async function scheduleScan(): Promise<void> {
   if (s.disabled || (!isJobPage && (!c || c.found < MIN_FORM_FIELDS))) {
     // An in-app navigation away from a posting: its score must not stay on a panel left open.
     showRelevance(undefined);
-    repeatNotice?.show(undefined, location.href);
+    showRepeat(undefined, location.href);
     return;
   }
+  const note = noticeOf(s.repeatApply, s.formNote);
+  // The owner closed the panel: nothing of it is drawn again until the route changes or Vani is asked for (popup, shortcut, Fill).
+  if (panelDismissed) { showRepeat(undefined, location.href); return; }
   ensurePanel();
+  const h = panelH;
+  if (!h) return;
   if (c && c.found >= MIN_FORM_FIELDS) renderUnknown(c);
-  if (listEl && !helpBusy && !reviewOpen && listForced === null) {
-    const show = !!c && (c.unknown > 0 || c.manual > 0 || (Array.isArray(c.held) && c.held.length > 0));
-    listEl.hidden = !show;
+  if (listWrap && !helpBusy && !reviewOpen && listForced === null) {
+    listWrap.open = !!c && (c.unknown > 0 || c.manual > 0 || (Array.isArray(c.held) && c.held.length > 0));
   }
+  syncList();
 
-  // Update dynamic portal badge
-  const portalBadge = panel?.querySelector<HTMLElement>("#portal-badge");
-  if (portalBadge && s.portal && s.portal.id !== "general") {
-    portalBadge.textContent = s.portal.badge + (s.portal.stepInfo ? ` ${s.portal.stepInfo.currentStep}/${s.portal.stepInfo.totalSteps}` : "");
-    portalBadge.style.display = "inline-block";
-  }
+  portalBadge = s.portal && s.portal.id !== "general"
+    ? { text: s.portal.badge + (s.portal.stepInfo ? " " + s.portal.stepInfo.currentStep + "/" + s.portal.stepInfo.totalSteps : ""), tone: "muted" }
+    : null;
+  syncBadge();
 
   showRelevance(s.relevance);
-  repeatNotice?.show(noticeOf(s.repeatApply, s.formNote), location.href);
+  showRepeat(note, location.href);
 
-  // Update dynamic missed fillings pill
-  const missedBadge = panel?.querySelector<HTMLElement>("#missed-badge");
-  if (missedBadge && s.audit && s.audit.missedCount > 0) {
-    missedBadge.textContent = `⚠️ ${s.audit.missedCount} Missed`;
-    missedBadge.style.display = "inline-block";
-    renderMissedDrawer(s.audit);
-  } else if (missedBadge) {
-    missedBadge.style.display = "none";
-  }
+  if (s.audit && s.audit.missedCount > 0) renderMissed(s.audit);
+  else missedBox?.replaceChildren();
 
-  // Update scrape button if on a board or job listings found
-  const scrapeBtn = panel?.querySelector<HTMLElement>("#scrape-btn");
-  if (scrapeBtn) {
+  // The board card (Scrape, and Stop while a crawl runs) is there on a job board or a page with job listings.
+  if (h.board) {
     const isBoard = s.portal?.isJobBoard || document.querySelectorAll(
       "a[href*='/jobs/'], a[href*='/job/'], a[href*='/careers/'], a[href*='/positions/'], .ashby-job-posting-brief, [class*='job-card'], [class*='job-post'], tr.job-post, .opening, .posting"
     ).length >= 2;
-    scrapeBtn.style.display = isBoard && !unreadSite(location.hostname) ? "inline-block" : "none";
+    setHidden(h.board.el, !(isBoard && !unreadSite(location.hostname)));
   }
 
-  if (statusEl && Date.now() >= heldUntil && !statusEl.textContent?.startsWith("Filled") && !statusEl.textContent?.startsWith("Saved")) {
-    if (c && c.found >= MIN_FORM_FIELDS) statusEl.textContent = `Vani: ${coverageLine(c)}`;
-    else if (isJobPage) statusEl.textContent = `Vani: ${s.relevance ? s.relevance.fitLabel : "Job page"}`;
-    syncBadge(c, s.relevance);
-  } else if (helpBusy || panel?.querySelector("#min-text")?.textContent === "• Draft open") {
-    syncBadge(c, s.relevance);
+  if (Date.now() >= heldUntil && !statusMain.startsWith("Filled") && !statusMain.startsWith("Saved")) {
+    if (c && c.found >= MIN_FORM_FIELDS) setStatus(coverageLine(c));
+    else if (isJobPage) setStatus(s.relevance ? s.relevance.fitLabel : "Job page");
   }
+}
+
+/** The repeat-apply note, as a notice card that stays closed on a page the owner dismissed it for (repeatapply.ts holds the behaviour). */
+const repeatNote = createRepeatNote(document, notices);
+
+function showRepeat(note: { text: string } | undefined, page: string): void {
+  repeatNote.show(note, page);
 }
 
 // --- mark Applied ---------------------------------------------------------------------
@@ -1873,144 +1972,53 @@ async function scheduleScan(): Promise<void> {
 // Posting text goes into the bar as text, never as markup.
 
 let applied: AppliedFlow | null = null;
-let appliedBar: { host: HTMLElement; text: HTMLElement; yes: HTMLButtonElement; no: HTMLButtonElement } | null = null;
 let appliedHide: ReturnType<typeof setTimeout> | undefined;
 
 function offerText(o: Parameters<typeof offerSubject>[0]): string {
-  return `Did your application go through? Mark ${offerSubject(o)} as Applied in Vani?`;
+  return "Did your application go through? Mark " + offerSubject(o) + " as applied in Vani?";
 }
 
-function ensureAppliedBar(): NonNullable<typeof appliedBar> {
-  if (appliedBar?.host.isConnected) return appliedBar;
-  const host = document.createElement("div");
-  host.setAttribute("data-vani-applied", "");
-  host.style.cssText = "position:fixed;right:16px;top:16px;z-index:2147483647;";
-  const root = host.attachShadow({ mode: "closed" });
-  root.innerHTML = `
-    <style>
-      .p{font:13px system-ui,sans-serif;background:#111;color:#eee;border-radius:10px;padding:10px 12px;box-shadow:0 4px 16px #0006;max-width:340px}
-      .t{margin:0 0 8px}
-      .r{display:flex;gap:8px;justify-content:flex-end}
-      button{font:inherit;border:0;border-radius:6px;padding:5px 9px;cursor:pointer;background:#2e8b57;color:#fff}
-      button.n{background:#444}
-      button:disabled{opacity:.5;cursor:default}
-      [hidden]{display:none}
-    </style>
-    <div class="p" role="status" aria-live="polite"><p class="t"></p><div class="r"><button class="y">Mark Applied</button><button class="n">Not now</button></div></div>`;
-  const bar = {
-    host,
-    text: root.querySelector<HTMLElement>(".t")!,
-    yes: root.querySelector<HTMLButtonElement>(".y")!,
-    no: root.querySelector<HTMLButtonElement>(".n")!,
-  };
-  bar.yes.addEventListener("click", () => { void applied?.accept(); });
-  bar.no.addEventListener("click", () => { void applied?.dismiss(); });
-  document.documentElement.appendChild(host);
-  appliedBar = bar;
-  return bar;
-}
-
+/** The offer is a notice card: it works with no panel, and each state replaces the card. */
 const appliedUi: AppliedUi = {
   offer(o) {
     clearTimeout(appliedHide);
-    const b = ensureAppliedBar();
-    b.text.textContent = offerText(o);
-    b.yes.textContent = "Mark Applied";
-    b.yes.disabled = b.no.disabled = false;
-    b.yes.hidden = b.no.hidden = false;
+    putNotice("applied", noticeCard(offerText(o), [
+      { label: "Mark applied", primary: true, onClick: () => { void applied?.accept(); } },
+      { label: "Not now", onClick: () => { void applied?.dismiss(); } },
+    ]));
   },
   working() {
-    if (appliedBar) { appliedBar.yes.disabled = appliedBar.no.disabled = true; appliedBar.text.textContent = "Marking Applied…"; }
+    if (notices.has("applied")) putNotice("applied", noticeCard("Marking as applied..."));
   },
   done(o) {
-    const b = ensureAppliedBar();
-    b.text.textContent = `Marked ${offerSubject(o)} as Applied.`;
-    b.yes.hidden = b.no.hidden = true;
+    putNotice("applied", noticeCard("Marked " + offerSubject(o) + " as applied."));
     clearTimeout(appliedHide);
     appliedHide = setTimeout(() => appliedUi.hide(), 4000);
   },
   failed(_o, message) {
-    const b = ensureAppliedBar();
-    b.text.textContent = `Could not mark it Applied: ${preview(message, 160)}`;
-    b.yes.textContent = "Try again";
-    b.yes.disabled = b.no.disabled = false;
-    b.yes.hidden = b.no.hidden = false;
+    putNotice("applied", noticeCard("Could not mark it applied: " + preview(message, 160), [
+      { label: "Try again", primary: true, onClick: () => { void applied?.accept(); } },
+      { label: "Not now", onClick: () => { void applied?.dismiss(); } },
+    ]));
   },
   hide() {
     clearTimeout(appliedHide);
-    appliedBar?.host.remove();
-    appliedBar = null;
+    putNotice("applied", null);
   },
 };
 
 // --- field tooltips -------------------------------------------------------------
 
-let tooltipHost: HTMLElement | null = null;
-let tooltipRoot: ShadowRoot | null = null;
-
-function ensureTooltip(): { host: HTMLElement; root: ShadowRoot } {
-  if (tooltipHost && tooltipRoot && tooltipHost.isConnected) return { host: tooltipHost, root: tooltipRoot };
-  const host = document.createElement("div");
-  host.setAttribute("data-vani-tooltip-host", "");
-  host.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none;";
-  const root = host.attachShadow({ mode: "closed" });
-  root.innerHTML = `
-    <style>
-      .tip {
-        position: fixed;
-        background: rgba(15, 23, 42, 0.96);
-        backdrop-filter: blur(8px);
-        color: #f8fafc;
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        border-radius: 8px;
-        padding: 5px 9px;
-        font: 11px/1.3 system-ui, -apple-system, sans-serif;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.4);
-        pointer-events: none;
-        opacity: 0;
-        transform: translateY(2px);
-        transition: opacity 0.15s ease, transform 0.15s ease;
-        max-width: 280px;
-        z-index: 2147483647;
-      }
-      .tip.show { opacity: 1; transform: translateY(0); }
-      .badge {
-        display: inline-block;
-        font-weight: 700;
-        font-size: 10px;
-        text-transform: uppercase;
-        margin-right: 4px;
-        padding: 1px 5px;
-        border-radius: 4px;
-        letter-spacing: 0.02em;
-      }
-      .badge.ok { background: rgba(16, 185, 129, 0.25); color: #10b981; border: 1px solid #10b981; }
-      .badge.review { background: rgba(245, 158, 11, 0.25); color: #f59e0b; border: 1px solid #f59e0b; }
-      .why { color: #cbd5e1; }
-    </style>
-    <div class="tip"></div>
-  `;
-  document.documentElement.appendChild(host);
-  tooltipHost = host;
-  tooltipRoot = root;
-  return { host, root };
-}
+let tipEl: HTMLElement | null = null;
 
 function showFieldTooltip(target: HTMLElement): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
-  const { root } = ensureTooltip();
-  const tip = root.querySelector<HTMLElement>(".tip")!;
-  const isOk = fillType === "ok";
-  tip.textContent = "";
-  const badge = document.createElement("span");
-  badge.className = `badge ${isOk ? "ok" : "review"}`;
-  badge.textContent = isOk ? "✓ Confident" : "⚠️ Review";
-  const whySpan = document.createElement("span");
-  whySpan.className = "why";
-  whySpan.textContent = why;
-  tip.append(badge, whySpan);
+  const u = getUi();
+  hideFieldTooltip();
+  tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why);
+  u.overlay.append(tipEl);
   const rect = target.getBoundingClientRect();
   const tipWidth = 260;
   let left = rect.left;
@@ -2018,15 +2026,12 @@ function showFieldTooltip(target: HTMLElement): void {
   if (left < 10) left = 10;
   let top = rect.top - 34;
   if (top < 10) top = rect.bottom + 6;
-  tip.style.left = `${left}px`;
-  tip.style.top = `${top}px`;
-  tip.classList.add("show");
+  u.placeTip(left, top);
 }
 
 function hideFieldTooltip(): void {
-  if (!tooltipRoot) return;
-  const tip = tooltipRoot.querySelector<HTMLElement>(".tip");
-  if (tip) tip.classList.remove("show");
+  tipEl?.remove();
+  tipEl = null;
 }
 
 function wireTooltips(): void {
@@ -2044,146 +2049,95 @@ function wireTooltips(): void {
 // offer to build one (the agent runs `vani resume`) or choose a PDF. Only on a click; the
 // PDF is then bound to the job and attached, outlined yellow. Text goes in as text.
 
-let resumeBar: { host: HTMLElement; text: HTMLElement; buttons: Record<OfferAction, HTMLButtonElement> } | null = null;
 let resumeHide: ReturnType<typeof setTimeout> | undefined;
+/** The actions the offer last asked with, so a busy offer keeps its buttons (disabled) while it works. */
+let resumeActions: readonly OfferAction[] = [];
 
-function ensureResumeBar(): NonNullable<typeof resumeBar> {
-  if (resumeBar?.host.isConnected) return resumeBar;
-  const host = document.createElement("div");
-  host.setAttribute("data-vani-resume", "");
-  host.style.cssText = "position:fixed;left:16px;bottom:16px;z-index:2147483647;";
-  const root = host.attachShadow({ mode: "closed" });
-  root.innerHTML = `
-    <style>
-      .p{font:13px system-ui,sans-serif;background:#111;color:#eee;border-radius:10px;padding:10px 12px;box-shadow:0 4px 16px #0006;max-width:380px}
-      .t{margin:0 0 8px}
-      .r{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
-      button{font:inherit;border:0;border-radius:6px;padding:5px 9px;cursor:pointer;background:#444;color:#fff}
-      button.build,button.view{background:#2e8b57}
-      button:disabled{opacity:.5;cursor:default}
-      [hidden]{display:none}
-    </style>
-    <div class="p" role="status" aria-live="polite"><p class="t"></p><div class="r">
-      <button class="build">Build and attach</button><button class="choose">Choose PDF…</button><button class="view">View resume</button><button class="dismiss">Not now</button></div></div>`;
-  const bar = {
-    host,
-    text: root.querySelector<HTMLElement>(".t")!,
-    buttons: {
-      build: root.querySelector<HTMLButtonElement>(".build")!,
-      choose: root.querySelector<HTMLButtonElement>(".choose")!,
-      view: root.querySelector<HTMLButtonElement>(".view")!,
-      dismiss: root.querySelector<HTMLButtonElement>(".dismiss")!,
-    },
-  };
-  bar.buttons.build.addEventListener("click", () => { void resumeOffer.build(); });
-  bar.buttons.choose.addEventListener("click", () => { void resumeOffer.choose(); });
-  bar.buttons.view.addEventListener("click", () => { void resumeOffer.view(); });
-  bar.buttons.dismiss.addEventListener("click", () => resumeOffer.dismiss());
-  document.documentElement.appendChild(host);
-  resumeBar = bar;
-  return bar;
+const RESUME_BUTTONS: Record<OfferAction, { label: string; primary: boolean; run: () => void }> = {
+  build: { label: "Build and attach", primary: true, run: () => { void resumeOffer.build(); } },
+  choose: { label: "Choose PDF...", primary: false, run: () => { void resumeOffer.choose(); } },
+  view: { label: "View resume", primary: true, run: () => { void resumeOffer.view(); } },
+  dismiss: { label: "Not now", primary: false, run: () => resumeOffer.dismiss() },
+};
+
+function resumeCard(text: string, actions: readonly OfferAction[], disabled: boolean): HTMLElement {
+  return noticeCard(text, actions.map(a => ({ label: RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled })));
 }
 
 const resumeUi: OfferUi = {
   ask(text, actions) {
     clearTimeout(resumeHide);
-    const b = ensureResumeBar();
-    b.text.textContent = text;
-    for (const [a, btn] of Object.entries(b.buttons) as [OfferAction, HTMLButtonElement][]) { btn.hidden = !actions.includes(a); btn.disabled = false; }
+    resumeActions = actions;
+    putNotice("resume", resumeCard(text, actions, false));
   },
   busy(text) {
-    const b = ensureResumeBar();
-    b.text.textContent = text;
-    for (const btn of Object.values(b.buttons)) btn.disabled = true;
+    putNotice("resume", resumeCard(text, resumeActions, true));
   },
   done(text) {
-    const b = ensureResumeBar();
-    b.text.textContent = text;
-    for (const btn of Object.values(b.buttons)) btn.hidden = true;
+    putNotice("resume", noticeCard(text));
     clearTimeout(resumeHide);
     resumeHide = setTimeout(() => resumeUi.hide(), 8000);
   },
   hide() {
     clearTimeout(resumeHide);
-    resumeBar?.host.remove();
-    resumeBar = null;
+    putNotice("resume", null);
   },
 };
 
-let resumeView: { host: HTMLElement; url: string; onKey: (e: KeyboardEvent) => void } | null = null;
-let resumeNote: { host: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null;
+let resumeView: { back: HTMLElement; url: string; onKey: (e: KeyboardEvent) => void } | null = null;
+let resumeNoteTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** Preview opened. The popup closes when Preview takes focus, so the confirmation stays on the page.
- *  The name is text, in a closed shadow the page cannot read. No page URL. */
+/** Preview opened. The popup closes when Preview takes focus, so the confirmation stays on the page. The name is text, in a closed shadow the page cannot read. No page URL. */
 function showResumeNote(name: string): void {
-  if (resumeNote) {
-    clearTimeout(resumeNote.timer);
-    resumeNote.host.remove();
-    resumeNote = null;
-  }
-  const host = document.createElement("div");
-  host.setAttribute("data-vani-resume-note", "");
-  host.style.cssText = "position:fixed;z-index:2147483647;left:16px;right:16px;bottom:16px;";
-  const root = host.attachShadow({ mode: "closed" });
-  const box = document.createElement("div");
-  box.style.cssText = "background:#111;color:#eee;font:13px system-ui,sans-serif;padding:10px 12px;border-radius:10px;box-shadow:0 8px 24px #000a;cursor:pointer;";
-  box.textContent = `Opened ${name} in Preview`;
-  root.append(box);
-  const timer = setTimeout(() => {
-    host.remove();
-    if (resumeNote?.host === host) resumeNote = null;
-  }, 6000);
-  box.addEventListener("click", () => {
-    clearTimeout(timer);
-    host.remove();
-    if (resumeNote?.host === host) resumeNote = null;
-  });
-  document.documentElement.append(host);
-  resumeNote = { host, timer };
+  clearTimeout(resumeNoteTimer);
+  putNotice("resumeNote", noticeCard("Opened " + name + " in Preview", [{ label: "Dismiss", onClick: () => { clearTimeout(resumeNoteTimer); putNotice("resumeNote", null); } }]));
+  resumeNoteTimer = setTimeout(() => putNotice("resumeNote", null), 6000);
 }
 
 function closeResumeOverlay(): void {
   if (!resumeView) return;
   window.removeEventListener("keydown", resumeView.onKey, true);
   URL.revokeObjectURL(resumeView.url);
-  resumeView.host.remove();
+  resumeView.back.remove();
   resumeView = null;
 }
 
 /**
- * The PDF the page already holds, drawn in a closed shadow so the page cannot read it.
+ * The PDF the page already holds, drawn in the overlay of the closed shadow root so the page cannot read it.
  * Used only when Preview did not open. Clicks inside the shadow are not treated as clicks
  * on the host: a closed shadow retargets those, so only the backdrop and Close dismiss it.
  */
 function showResumeOverlay(name: string, bytes: Uint8Array): void {
   closeResumeOverlay();
-  const host = document.createElement("div");
-  host.setAttribute("data-vani-resume-view", "");
-  host.style.cssText = "position:fixed;inset:0;z-index:2147483647;";
-  const root = host.attachShadow({ mode: "closed" });
+  const u = getUi();
   const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "application/pdf" }));
-  root.innerHTML = `
-    <style>
-      .back{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}
-      .box{display:flex;flex-direction:column;width:min(920px,calc(100% - 48px));height:min(90vh,calc(100% - 48px));background:#111;color:#eee;border-radius:12px;overflow:hidden;box-shadow:0 8px 32px #000a;font:13px system-ui,sans-serif}
-      .bar{display:flex;align-items:center;gap:8px;padding:8px 10px}
-      .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      button{font:inherit;border:0;border-radius:6px;padding:5px 9px;cursor:pointer;background:#444;color:#fff}
-      .note{margin:0 10px 8px;color:#bbb;font-size:12px}
-      embed{flex:1;width:100%;border:0;background:#fff}
-    </style>
-    <div class="back"><div class="box"><div class="bar"><span class="name"></span><button type="button">Close</button></div><p class="note">If the preview is blank, this page blocked it. View resume in the Vani Apply popup opens it in Preview.</p><embed type="application/pdf"></div></div>`;
-  const back = root.querySelector<HTMLElement>(".back")!;
-  root.querySelector(".name")!.textContent = name;
-  root.querySelector("embed")!.setAttribute("src", url);
-  const close = root.querySelector("button")!;
+  const back = document.createElement("div");
+  back.className = "rv-back";
+  const box = document.createElement("div");
+  box.className = "card rv-box";
+  const bar = document.createElement("div");
+  bar.className = "rv-bar";
+  const title = document.createElement("h3");
+  title.className = "card-title";
+  title.textContent = name;
+  const close = btn("s", "Close");
   close.addEventListener("click", () => closeResumeOverlay());
+  bar.append(title, close);
+  const note = document.createElement("p");
+  note.className = "card-note";
+  note.textContent = "If the preview is blank, this page blocked it. View resume in the Vani Apply popup opens it in Preview.";
+  const pdf = document.createElement("embed");
+  pdf.className = "rv-pdf";
+  pdf.setAttribute("type", "application/pdf");
+  pdf.setAttribute("src", url);
+  box.append(bar, note, pdf);
+  back.append(box);
   back.addEventListener("click", e => { if (e.target === back) closeResumeOverlay(); });
   const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeResumeOverlay(); };
   window.addEventListener("keydown", onKey, true);
-  document.documentElement.appendChild(host);
+  u.overlay.append(back);
   close.focus();
-  resumeView = { host, url, onKey };
+  resumeView = { back, url, onKey };
 }
 
 /** A file input clicked from the button press (a user gesture), resolved on its choice or Cancel. */
@@ -2364,16 +2318,21 @@ if (!window.__vaniApply && !coveredByParent()) {
     doc: document,
     host: location.hostname,
     getBank: bank,
-    send: async fields => {
+    send: async (fields, ctx) => {
       const key = applicationKey(location.href);
-      const r = await send<CaptureReply | { error: string }>({ type: "capture", host: location.hostname, fields, ...(key ? { postingKey: key } : {}) });
+      const r = await send<CaptureReply | { error: string }>({ type: "capture", host: location.hostname, fields, ...(key ? { postingKey: key } : {}), ...(ctx?.final && learnableNow() ? { submitted: true } : {}) });
       bankMemo.invalidate(); // the scan that follows must see what was just saved
       if (r && "added" in r) return r;
       return r && typeof r.error === "string" ? { error: r.error } : null;
     },
     onDom: () => { void scheduleScan(); },
     onResult: r => announce(r),
-    onSubmit: () => { void applied?.submitted(); },
+    onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
+    onStep: reason => {
+      if (reason === "route change") panelDismissed = false; // a new page: a panel the owner closed may come back
+      reportStep("step", reason === "route change");
+    },
+    onCorrection: noteCorrection,
   });
   applied = createAppliedFlow({ send, ui: appliedUi, href: () => location.href });
   if (window.top === window) void applied.resume();
@@ -2385,6 +2344,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     fill,
     submitPage: () => submitThisPage(),
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
+    fillBusy: () => sendReport(busyReport),
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
@@ -2397,8 +2357,8 @@ if (!window.__vaniApply && !coveredByParent()) {
       }
       if (mode === "stop") {
         const stopped = stopCrawl();
-        if (stopped) toast("Stopping…");
-        return { ok: true, stopped, text: stopped ? "Stopping crawl…" : "No crawl is running on this page." };
+        if (stopped) toast("Stopping...");
+        return { ok: true, stopped, text: stopped ? "Stopping crawl..." : "No crawl is running on this page." };
       }
       const deps = () => ({
         doc: document,
@@ -2408,8 +2368,8 @@ if (!window.__vaniApply && !coveredByParent()) {
         send: (m: unknown) => send<unknown>(m as PageToBackground),
       });
       if (mode === "page") {
-        ensurePanel();
-        panel?.querySelector<HTMLElement>(".p")?.classList.remove("minimized");
+        ensurePanel(true);
+        expandPanel();
         const r = await runLockedCrawl(deps(), saveSearch, t => toast(t), { maxPages: 1, onlyUrls: urls });
         toast(r.text);
         return { ok: r.ok, text: r.text, jobs: r.report.jobs };
@@ -2417,13 +2377,13 @@ if (!window.__vaniApply && !coveredByParent()) {
       if (isCrawlRunning()) {
         return { ok: false, started: false, text: "A crawl is already running on this page." };
       }
-      ensurePanel();
-      panel?.querySelector<HTMLElement>(".p")?.classList.remove("minimized");
+      ensurePanel(true);
+      expandPanel();
       void runLockedCrawl(deps(), saveSearch, t => toast(t)).then(r => { toast(r.text); });
       return {
         ok: true,
         started: true,
-        text: "Crawling all pages with full JDs — check the on-page Vani panel for live progress.",
+        text: "Crawling all pages with full JDs - check the on-page Vani panel for live progress.",
       };
     },
     getRelevance: () => ({
@@ -2465,6 +2425,15 @@ if (!window.__vaniApply && !coveredByParent()) {
   // The popup cannot list a cross-origin frame it may not script; this frame tells the background it is here.
   void send({ type: "frameReady" }).catch(() => undefined);
   wireTooltips();
+  // The board card shows Stop while a crawl runs; the save row's crawl button and status line follow it.
+  onCrawlState((active, text) => {
+    panelH?.board?.setRunning(active);
+    if (text) panelH?.board?.setText(text);
+    if (crawlSlot?.go.isConnected) {
+      crawlSlot.go.disabled = active;
+      if (text) crawlSlot.note.textContent = text;
+    }
+  });
 
   // Real-time reactivity as user types or selects options in form controls
   let liveInputTimer: ReturnType<typeof setTimeout> | undefined;

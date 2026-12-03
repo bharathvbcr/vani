@@ -19,6 +19,13 @@ import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 
+/** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
+export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
+export const NO_PDF = "the used letter has no PDF";
+export const NO_TEXT = "the used letter has no text";
+export const PAGE_REFUSED_FILE = "this page did not take the file; attach it by hand";
+export const PAGE_REFUSED_COVER = "this page did not take the cover letter; attach it by hand";
+
 export interface FillOutcome {
   label: string;
   filled: boolean;
@@ -858,7 +865,23 @@ export interface FillOptions {
    * Absent: such a field is left for the person, as before.
    */
   pickOption?: (value: string, options: readonly string[], field: FieldInfo) => Promise<string | null>;
+  /** Called once for each field fillAll handles, after the pass, with its outcome and the milliseconds it took. Never carries a value. */
+  onField?: (ref: FieldRef, outcome: FillOutcome, ms: number) => void;
+  /**
+   * One allowance for contacts.choose that outlives a single fillAll (the rounds of one Fill share it): replaces the
+   * per-call MAX_CONTACT_ASKS count. fillAll decrements chooseLeft per ask and chooseMsLeft by the time each took, asks no
+   * more once either reaches zero, and sets `down` on the first "not_run" answer so no later field or round asks again.
+   */
+  chooseBudget?: ChooseBudget;
+  /** Filled in by fillAll: how many contacts calls it made and how long they took. */
+  calls?: FillCalls;
+  /** The clock for timing (milliseconds); defaults to performance.now. */
+  now?: () => number;
 }
+
+export interface ChooseBudget { chooseLeft: number; chooseMsLeft: number; down?: boolean }
+
+export interface FillCalls { get: number; getMs: number; choose: number; chooseMs: number }
 
 // --- undo ---------------------------------------------------------------------------------------
 
@@ -1097,11 +1120,11 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
     dt.items.add(new w.File([r.bytes.slice()], r.name, { type: "application/pdf" }));
     el.files = dt.files;
   } catch {
-    return { label, filled: false, reason: "refused", detail: "this page did not take the file; attach it by hand" };
+    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
   }
   const got = el.files?.[0];
   if (el.files?.length !== 1 || !got || got.name !== r.name || got.size !== r.bytes.length) {
-    return { label, filled: false, reason: "refused", detail: "this page did not take the file; attach it by hand" };
+    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
   }
   fire(el, "input");
   fire(el, "change");
@@ -1120,7 +1143,7 @@ async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: 
   if (!opts.overwrite && hasValue(ref)) return { label, filled: false, reason: "has_value" };
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
-  if (!r.hasPDF || r.bytes.length === 0) return { label, filled: false, reason: "no_cover", detail: "the used letter has no PDF" };
+  if (!r.hasPDF || r.bytes.length === 0) return { label, filled: false, reason: "no_cover", detail: NO_PDF };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
   const w = winOf(el);
   try {
@@ -1128,11 +1151,11 @@ async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: 
     dt.items.add(new w.File([r.bytes.slice()], r.name, { type: "application/pdf" }));
     el.files = dt.files;
   } catch {
-    return { label, filled: false, reason: "refused", detail: "this page did not take the cover letter; attach it by hand" };
+    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
   }
   const got = el.files?.[0];
   if (el.files?.length !== 1 || !got || got.name !== r.name || got.size !== r.bytes.length) {
-    return { label, filled: false, reason: "refused", detail: "this page did not take the cover letter; attach it by hand" };
+    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
   }
   fire(el, "input");
   fire(el, "change");
@@ -1145,7 +1168,7 @@ async function insertCoverBody(ref: FieldRef, get: () => Promise<CoverFetch>, op
   const label = ref.info.label;
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
-  if (!r.body.trim()) return { label, filled: false, reason: "no_cover", detail: "the used letter has no text" };
+  if (!r.body.trim()) return { label, filled: false, reason: "no_cover", detail: NO_TEXT };
   return insertDraft(ref, r.body, { overwrite: opts.overwrite === true });
 }
 
@@ -1194,17 +1217,22 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
   const written: Written[] = [];
   const at = new Map<Written, number>();
   let asks = 0;
+  let chooseDown = false;
+  const now = opts.now ?? (() => performance.now());
+  const budget = opts.chooseBudget;
+  const calls = opts.calls;
+  const ms = new Array<number>(refs.length).fill(0);
   const notRun = (label: string, note?: string): FillOutcome => ({
     label, filled: false, reason: "not_run", detail: note && note.includes(NOT_RUN_NOTE) ? note : NOT_RUN_NOTE,
   });
   const one = async (ref: FieldRef): Promise<FillOutcome> => {
     if (ref.info.kind === "file" && isCoverField(ref.info)) {
-      if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: "no cover letter chosen for this job" };
+      if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: NO_COVER_CHOSEN };
       return attachCover(ref, getCover, opts);
     }
     if (ref.info.kind === "file" && getResume && isResumeField(ref.info)) return attachResume(ref, getResume, opts);
     if (isCoverText(ref.info)) {
-      if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: "no cover letter chosen for this job" };
+      if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: NO_COVER_CHOSEN };
       return insertCoverBody(ref, getCover, opts);
     }
     if (ref.info.kind === "file" || ref.info.kind === "password") return { label: ref.info.label, filled: false, reason: "untouchable" };
@@ -1214,7 +1242,9 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
     let jarvisMayBeNewer = false;
     const catalog = opts.contacts ? jarvisKeyOf(ref.info) : "";
     if (catalog && opts.contacts) {
+      const t0 = now();
       const got = await opts.contacts.get(catalog);
+      if (calls) { calls.get++; calls.getMs += Math.max(0, now() - t0); }
       if (got.status === "value" && got.text) {
         // A dropdown or search-as-you-type picker takes the contact as one of its own options, chosen and read back
         // like a saved answer; typing it into the picker's box would leave nothing selected.
@@ -1236,9 +1266,16 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
     // one: filled for a look, never as confident as Jarvis's own value.
     const m = found && jarvisMayBeNewer ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
     if (!m && opts.contacts && mayAskContactKey(ref.info)) {
-      if (asks >= MAX_CONTACT_ASKS) return notRun(ref.info.label);
+      if (chooseDown || budget?.down === true) return notRun(ref.info.label);
+      if (budget ? budget.chooseLeft <= 0 || budget.chooseMsLeft <= 0 : asks >= MAX_CONTACT_ASKS) return notRun(ref.info.label);
       asks++;
+      if (budget) budget.chooseLeft--;
+      const t0 = now();
       const choice = await opts.contacts.choose(ref.info.label, ref.info.kind);
+      const took = Math.max(0, now() - t0);
+      if (calls) { calls.choose++; calls.chooseMs += took; }
+      if (budget) budget.chooseMsLeft -= took;
+      if (choice.status === "not_run") { chooseDown = true; if (budget) budget.down = true; }
       if (choice.status === "filled" && choice.text && choice.key) {
         const t = await writeSupplied(ref, choice.text, true, choice.key);
         if (t.written) written.push(t.written);
@@ -1255,7 +1292,9 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
   for (const wave of [false, true]) {
     for (let i = 0; i < refs.length; i++) {
       if (driven(refs[i]!) === wave) {
+        const t0 = now();
         out[i] = await one(refs[i]!);
+        ms[i] = Math.max(0, now() - t0);
         const w = written.at(-1);
         if (w && !at.has(w)) at.set(w, i);
       }
@@ -1266,5 +1305,10 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
   for (const w of lost) out[at.get(w)!] = revertedOutcome(out[at.get(w)!]!);
   // Read once the whole pass is done, so a field a later one changed (a country resetting its state) is recorded as it ended up.
   remember(written.filter(w => !lost.has(w)));
+  if (opts.onField) {
+    for (let i = 0; i < refs.length; i++) {
+      try { opts.onField(refs[i]!, out[i]!, ms[i]!); } catch { /* a reporting failure must not change the fill */ }
+    }
+  }
   return out;
 }

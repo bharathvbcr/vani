@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Http } from "../src/crawler";
-import { crawlRow, crawlStatus, isCrawlRunning, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, stopCrawl } from "../src/crawlrun";
+import { crawlStatus, isCrawlRunning, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, stopCrawl } from "../src/crawlrun";
 import { MAX_PAGE_JOB_LINKS } from "../src/scraper";
 
 const ORIGIN = "https://acme.wd1.myworkdayjobs.com";
@@ -279,33 +279,6 @@ describe("runCrawlToVani", () => {
     expect(r.report.complete).toBe(false);
     expect(r.text).toContain("1 job description could not be read");
   });
-
-  test("crawlRow tooltip describes same-origin detail fetching outside Workday", () => {
-    let goButton: { title: string } | null = null;
-    const fakeUiDoc = {
-      createElement: (tag: string) => {
-        const el = {
-          type: "",
-          textContent: "",
-          title: "",
-          className: "",
-          hidden: false,
-          disabled: false,
-          style: { cssText: "" },
-          setAttribute: () => {},
-          append: () => {},
-          addEventListener: () => {},
-        };
-        if (tag === "button" && !goButton) goButton = el;
-        return el;
-      },
-    } as unknown as Document;
-
-    crawlRow(fakeUiDoc, () => ({ doc: doc(), pageUrl: PAGE, pageTitle: "", send: async () => ({}) }), () => false, () => {});
-    expect(goButton!.title).toContain("Workday");
-    expect(goButton!.title).toContain("same-origin");
-    expect(goButton!.title).not.toContain("elsewhere a job carries what its listing shows");
-  });
 });
 
 describe("progressText", () => {
@@ -316,8 +289,8 @@ describe("progressText", () => {
   });
 });
 
-describe("stopCrawl, onCrawlState, and crawlRow sync", () => {
-  test("stopCrawl wakes in-flight abort-aware sleep immediately, sends nothing, and syncs crawlRow", async () => {
+describe("stopCrawl and onCrawlState", () => {
+  test("stopCrawl wakes in-flight abort-aware sleep immediately, sends nothing, and tells onCrawlState listeners", async () => {
     const events: boolean[] = [];
     const unsub = onCrawlState(active => { events.push(active); });
     const sent: unknown[] = [];
@@ -381,34 +354,10 @@ describe("stopCrawl, onCrawlState, and crawlRow sync", () => {
     expect(isCrawlRunning()).toBe(true);
     expect(crawlStatus().running).toBe(true);
 
-    // A crawlRow created mid-run immediately shows its Stop button and clicking it aborts the active run.
-    const createdButtons: Array<{ textContent: string; hidden: boolean; disabled: boolean; click?: () => void }> = [];
-    const uiDoc = {
-      createElement: (tag: string) => {
-        const obj: { type: string; textContent: string; title: string; className: string; hidden: boolean; disabled: boolean; style: { cssText: string }; setAttribute: () => void; append: () => void; addEventListener: (ev: string, fn: () => void) => void; click?: () => void } = {
-          type: "",
-          textContent: "",
-          title: "",
-          className: "",
-          hidden: false,
-          disabled: false,
-          style: { cssText: "" },
-          setAttribute: () => {},
-          append: () => {},
-          addEventListener: (ev: string, fn: () => void) => { if (ev === "click") obj.click = fn; },
-        };
-        if (tag === "button") createdButtons.push(obj);
-        return obj;
-      },
-    } as unknown as Document;
-
-    crawlRow(uiDoc, () => ({ doc: doc(), pageUrl: PAGE, pageTitle: "", send: async () => ({}) }), () => false, () => {});
-    const goBtn = createdButtons[0]!;
-    const stopBtn = createdButtons[1]!;
-    expect(goBtn.disabled).toBe(true);
-    expect(stopBtn.hidden).toBe(false);
-
-    stopBtn.click?.();
+    // The listener has been told the crawl is active; the Stop the panel offers calls stopCrawl, which aborts the active run.
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.every(a => a)).toBe(true);
+    expect(stopCrawl()).toBe(true);
     const res = await runP;
     const elapsed = Date.now() - started;
 
@@ -420,8 +369,6 @@ describe("stopCrawl, onCrawlState, and crawlRow sync", () => {
     expect(elapsed).toBeLessThan(350);
     expect(isCrawlRunning()).toBe(false);
     expect(stopCrawl()).toBe(false);
-    expect(goBtn.disabled).toBe(false);
-    expect(stopBtn.hidden).toBe(true);
     expect(events[0]).toBe(true);
     expect(events[events.length - 1]).toBe(false);
   });

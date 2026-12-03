@@ -277,7 +277,50 @@ function addUnique(list: string[], item: string, cap: number): string[] {
  * replaces the old one: the latest answer is the one the user means now.
  * Secret fields are never stored; self-id fields only when enabled.
  */
-export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null): CaptureResult {
+/**
+ * Make `answer` the only holder of the host|id signature `sig`: one host|id names one question.
+ */
+function takeSignature(answers: Record<string, Answer>, answer: string, sig: string): void {
+  for (const [k, a] of Object.entries(answers)) {
+    if (k !== answer && a.signatures.includes(sig)) answers[k] = { ...a, signatures: a.signatures.filter(s => s !== sig) };
+  }
+}
+
+/**
+ * What a submitted form teaches about a field whose value is still exactly what Fill wrote: the person looked at the
+ * application, sent it, and left that answer, so this site's id for the field now names it (the next Fill matches it
+ * by signature, a confident match) and its wording joins the answer when no other answer holds it. Returns the answer
+ * as changed, or undefined when nothing was learned: a review answer (long-text draft), a sensitivity other than
+ * standard, a value Review's provider or a draft wrote, an answer that cannot take this field's kind (an embedding's
+ * reading across choice and text), or a field with no stable id. Learning is not typing: no use is counted and the
+ * timestamp stays, so submitting twice changes nothing the second time.
+ */
+function learnFromSubmit(answers: Record<string, Answer>, f: FieldInfo, host: string, sens: Sensitivity): Answer | undefined {
+  const by = f.filledBy;
+  if (!by || sens !== "standard" || f.aiApplied === true || f.drafted === true) return undefined;
+  const a = ownAnswer(answers, by.key);
+  if (!a || a.review || a.sensitivity !== "standard") return undefined;
+  if (by.meaning === true && !kindsCompatible(a.kind, f.kind)) return undefined;
+  const sig = signature(host, f);
+  if (!sig) return undefined;
+  const label = normalizeLabel(f.label);
+  // A wording another answer holds stays with it, and a wording that would change how this answer is classified is not added.
+  const wordingFree = label !== "" && label.length <= MAX_VALUE_CHARS && !a.labels.includes(label) && a.key !== label
+    && !Object.values(answers).some(o => o.key === label || o.labels.includes(label))
+    && classify({ kind: a.kind, label: [a.key, ...a.labels, label].join(" "), name: "", autocomplete: "" }) === "standard";
+  const hasSig = a.signatures.includes(sig);
+  if (hasSig && !wordingFree) return undefined;
+  const next: Answer = {
+    ...a,
+    signatures: hasSig ? a.signatures : addUnique(a.signatures, sig, MAX_SIGNATURES),
+    labels: wordingFree ? addUnique(a.labels, label, MAX_LABELS) : a.labels,
+  };
+  answers[a.key] = next;
+  takeSignature(answers, a.key, sig);
+  return next;
+}
+
+export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null, submitted = false): CaptureResult {
   const out: Bank = { ...bank, answers: { ...bank.answers } };
   const res: CaptureResult = { bank: out, added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 };
   const owners = ownerIndex(out.answers);
@@ -338,6 +381,10 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // it, and a fill that was for review leaves that answer marked for review, unless it was yellow only for an
     // embedding's reading of the field (filledBy.meaning): that says nothing about the answer itself.
     if (f.filledBy) {
+      // A submitted form with the field left as Fill wrote it: learned instead of marked for review (the person saw it
+      // and sent it). Only the final submit says so; any other capture entrenches nothing.
+      const learned = submitted ? learnFromSubmit(out.answers, f, host, sens) : undefined;
+      if (learned) { owners.add(learned); res.updated++; continue; }
       if (prev && prev.key === f.filledBy.key && f.filledBy.review && f.filledBy.meaning !== true && !prev.review) {
         out.answers[prev.key] = { ...prev, review: true };
         res.updated++;
@@ -383,11 +430,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     }
 
     // One host|id names one question: the answer that just took the signature is its only holder.
-    if (sig) {
-      for (const [k, a] of Object.entries(out.answers)) {
-        if (k !== target && a.signatures.includes(sig)) out.answers[k] = { ...a, signatures: a.signatures.filter(s => s !== sig) };
-      }
-    }
+    if (sig) takeSignature(out.answers, target, sig);
 
     // Every other answer that shares this intent (a basic or a captured wording) takes the new value. Not an AI value.
     const want = ai ? "" : intentOf(f.label);
@@ -416,8 +459,8 @@ export interface CaptureDelta {
 /**
  * Computes the minimal delta (upsert and deleteKeys) for granular row-level patching.
  */
-export function mergeCaptureDelta(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null): CaptureDelta {
-  const result = mergeCapture(bank, fields, host, now, postingKey);
+export function mergeCaptureDelta(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null, submitted = false): CaptureDelta {
+  const result = mergeCapture(bank, fields, host, now, postingKey, submitted);
   const upsert: Answer[] = [];
   const deleteKeys: string[] = [];
   for (const [k, a] of Object.entries(result.bank.answers)) {

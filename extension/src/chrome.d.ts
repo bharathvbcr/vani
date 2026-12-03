@@ -1,5 +1,8 @@
 // The slice of the Chrome extension API this extension uses. Declared here
 // instead of adding @types/chrome as a dependency.
+/** Replaced by build.ts (Bun.build define) with YYYYMMDD-<sha7>, or "". Absent when unbundled (tests): read it only through typeof. */
+declare const VANI_BUILD_ID: string;
+
 declare namespace chrome {
   namespace runtime {
     /** `tab` is absent for an extension page such as the popup; `frameId` is 0 for a tab's top frame. */
@@ -8,6 +11,8 @@ declare namespace chrome {
     function sendMessage<T = unknown>(message: unknown): Promise<T>;
     /** The absolute URL of a file in this extension ("" gives its root, chrome-extension://<id>/). */
     function getURL(path: string): string;
+    /** This extension's manifest; only `version` is read. */
+    function getManifest(): { version: string };
     /** Callback form only: Chrome does not return a promise from this call. The reply is whatever JSON the host sent: check it before use. */
     function sendNativeMessage(application: string, message: object, cb: (response: unknown) => void): void;
     /** A long-lived native port. While it is open Chrome keeps the service worker alive (Chrome 105+). */

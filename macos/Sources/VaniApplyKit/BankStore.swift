@@ -255,30 +255,62 @@ public final class BankStore: @unchecked Sendable {
         line.append(0x0A)
         try withLock(exclusive: true) {
             try ensureDirectory()
-            let fm = FileManager.default
-            if let size = (try? fm.attributesOfItem(atPath: activityURL.path)[.size] as? NSNumber)?.intValue,
-               size + line.count > maxActivityBytes {
-                let old = directory.appendingPathComponent("activity.1.jsonl")
-                try? fm.removeItem(at: old)
-                try fm.moveItem(at: activityURL, to: old)
-                _ = chmod(old.path, 0o600)
-                let dirFd = open(directory.path, O_RDONLY | O_CLOEXEC)
-                if dirFd >= 0 {
-                    if fcntl(dirFd, F_FULLFSYNC) != 0 { _ = fsync(dirFd) }
-                    close(dirFd)
-                }
+            try appendRotating(line, to: activityURL, rotatedTo: directory.appendingPathComponent("activity.1.jsonl"),
+                               maxBytes: maxActivityBytes)
+        }
+    }
+
+    /// Append one line to url, first moving a file that the line would push past maxBytes to `old` (one
+    /// previous generation, replaced). The file is created and kept mode 0600 and fsynced. The caller holds
+    /// the lock for url and has made the directory.
+    private func appendRotating(_ line: Data, to url: URL, rotatedTo old: URL, maxBytes: Int) throws {
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue,
+           size + line.count > maxBytes {
+            try? fm.removeItem(at: old)
+            try fm.moveItem(at: url, to: old)
+            _ = chmod(old.path, 0o600)
+            let dirFd = open(directory.path, O_RDONLY | O_CLOEXEC)
+            if dirFd >= 0 {
+                if fcntl(dirFd, F_FULLFSYNC) != 0 { _ = fsync(dirFd) }
+                close(dirFd)
             }
-            if !fm.fileExists(atPath: activityURL.path) {
-                guard fm.createFile(atPath: activityURL.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-                    throw BankError("cannot create \(activityURL.lastPathComponent)")
-                }
+        }
+        if !fm.fileExists(atPath: url.path) {
+            guard fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw BankError("cannot create \(url.lastPathComponent)")
             }
-            _ = chmod(activityURL.path, 0o600)
-            let h = try FileHandle(forWritingTo: activityURL)
-            defer { try? h.close() }
-            try h.seekToEnd()
-            try h.write(contentsOf: line)
-            try? h.synchronize()
+        }
+        _ = chmod(url.path, 0o600)
+        let h = try FileHandle(forWritingTo: url)
+        defer { try? h.close() }
+        try h.seekToEnd()
+        try h.write(contentsOf: line)
+        try? h.synchronize()
+    }
+
+    /// Fill reports (FillReports.swift) are kept in fill-reports.jsonl beside the bank, one line each, rotated
+    /// to fill-reports.1.jsonl past maxBytes. Its own lock keeps a burst of reports from waiting on the bank.
+    /// report and meta are what FillReports.validate and validateMeta returned. A symlink or any
+    /// other non-regular file at the path is refused, never written through.
+    public func logFillReport(report: [String: Any], meta: [String: Any], source: Source, now: Date = Date(),
+                              maxBytes: Int = 2 * 1024 * 1024) throws {
+        let line = try FillReports.line(report: report, meta: meta, source: source, now: now)
+        let url = directory.appendingPathComponent("fill-reports.jsonl")
+        try ensureDirectory()
+        try withFileLock(directory.appendingPathComponent("fill-reports.lock"), exclusive: true, wait: lockWait,
+                         what: "the fill report log") {
+            // lstat, not PathProbe.leaf: that one follows a link to a regular file and calls it regular.
+            var st = stat()
+            if lstat(url.path, &st) == 0 {
+                guard (st.st_mode & S_IFMT) == S_IFREG else {
+                    throw BankError("\(url.lastPathComponent) is not a regular file")
+                }
+            } else if errno != ENOENT {
+                throw BankError("cannot inspect \(url.lastPathComponent): \(String(cString: strerror(errno)))")
+            }
+            try appendRotating(line, to: url, rotatedTo: directory.appendingPathComponent("fill-reports.1.jsonl"),
+                               maxBytes: maxBytes)
         }
     }
 

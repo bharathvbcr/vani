@@ -571,6 +571,21 @@ flowchart LR
   and makes no network requests. The only new channel is the local native-messaging pipe to the
   Mac app, whose activity log receives event names, the page hostname and counts, never answers
   or labels. Disk protection is the OS's (FileVault). Other extensions cannot read this storage.
+- **Fill reports (since 2026-12-03):** after a Fill, a page step, Submit, Review, Apply, a correction
+  or an undo, the page sends a report of the fields it could not finish to the Mac app, which appends
+  it to `fill-reports.jsonl` (mode 0600, 2 MiB, one older generation kept as `fill-reports.1.jsonl`)
+  in the same App Group folder. A report holds the page's own text for each such field (its question
+  label, name, automation id and autocomplete token), its kind and widget, why it was left, the
+  match route and a score band, timings and call counts, and a scan summary. It never holds a value:
+  not your answer, not the page's value, not the saved answer that failed to match, and not Review's
+  reasons. A self-ID or secret field's label is withheld (only its class is kept). Labels are scrubbed
+  of your contact details (the bank's contact answers and any contact fetched during that fill),
+  emails and runs of 7 or more digits, then clipped to 200 characters. That scrub is best-effort: a
+  page that prints something personal in a label in another form could still leave it in the file.
+  The browser's sender supplies the hostnames, never the page. If the Mac app is missing or too old
+  to take a report, the report is dropped and only a count is carried; nothing is queued in the
+  browser. A host you disabled sends nothing. `vani autofill issues` reads the file; delete the two
+  files to clear it.
 - **Native port (Chrome):** bank ops share one `connectNative` port (`src/nativeport.ts`) instead of
   launching the host per message. The host is one serial loop, so replies arrive in request order
   and are matched by position (no request ids; the protocol is unchanged). Up to 4 calls are in

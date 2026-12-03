@@ -12,6 +12,7 @@ import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapply";
 import type { FormAuditReport } from "./formaudit";
+import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 
@@ -34,8 +35,10 @@ type ContactsMessage =
  */
 export type PageToBackground =
   | { type: "getBank"; fresh?: boolean } // fresh: skip the background's 2 s memo (Fill: the Mac app may have changed behind it)
-  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string }
+  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "filled"; keys: string[] }
+  /** What a Fill, step, Submit, Review, Apply, Suggest, correction or undo could not finish (fillreportwire.ts): page text and reasons, never values. The background adds the hosts from the sender. */
+  | { type: "fillReport"; report: FillReport }
   /** Only the question label and the posting as shown on the page: never field values or bank content. */
   | { type: "draft"; question: string; job: JobInfo; maxWords?: number; attempt?: number }
   | Extract<ContactsMessage, { op: "get" | "choose" }>
@@ -88,7 +91,7 @@ export type PageToBackground =
  */
 export type ExtensionToBackground =
   | { type: "getBank"; fresh?: boolean }
-  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string }
+  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "setSettings"; settings: Partial<Settings> }
   | { type: "deleteAnswer"; key: string }
   | { type: "editAnswer"; key: string; value: string[]; review?: boolean }
@@ -185,8 +188,9 @@ const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
 export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, unknown>) => boolean } = {
   getBank: m => m.fresh === undefined || typeof m.fresh === "boolean",
-  capture: m => Array.isArray(m.fields) && typeof m.host === "string" && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)),
+  capture: m => Array.isArray(m.fields) && typeof m.host === "string" && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
   filled: m => Array.isArray(m.keys) && m.keys.every(k => typeof k === "string"),
+  fillReport: m => validateFillReport(m.report) !== null,
   setSettings: m => isRecord(m.settings),
   deleteAnswer: m => typeof m.key === "string",
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
@@ -329,6 +333,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   getBank: ANY,
   capture: ANY,
   filled: PAGE,
+  fillReport: PAGE,
   setSettings: POPUP,
   deleteAnswer: POPUP,
   editAnswer: POPUP,

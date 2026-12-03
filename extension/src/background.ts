@@ -5,6 +5,7 @@ import { type Answer, type Bank, ownAnswer } from "./types";
 import { type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
   logActivity,
+  logFillReport,
   loadBank,
   loadSnapshot,
   migrationNote,
@@ -21,8 +22,38 @@ import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from ".
 import { parseFindRow } from "./jobrow";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
 import { runCover } from "./cover";
+import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 
 const draft = createDrafter();
+
+/** The build id build.ts injected; "" when the script was not bundled (tests, live checks). */
+const BUILD = typeof VANI_BUILD_ID === "string" ? VANI_BUILD_ID : "";
+
+/** Frames per fill that get a "did not answer" report: a page with many broken frames must not flood the log. */
+const MAX_FRAME_REPORTS = 10;
+
+/** The host of a page URL, or null. */
+function hostOfURL(u: string | undefined): string | null {
+  try { return new URL(u ?? "").hostname || null; } catch { return null; }
+}
+
+/**
+ * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
+ * owner turned Vani off for any of those hosts or the bank that says so cannot be read. The Mac app call is not awaited.
+ */
+async function sendFillReport(report: FillReport, host: string, topHost: string): Promise<void> {
+  let held: Bank;
+  try {
+    held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
+  } catch {
+    return;
+  }
+  if ([host, topHost].some(h => hostDisabled(held, h))) return;
+  const meta = validateFillReportMeta({ host, topHost, version: chrome.runtime.getManifest().version, build: BUILD, dropped: 0 });
+  if (meta === null) return;
+  const { dropped: _dropped, ...rest } = meta;
+  void logFillReport(report, rest);
+}
 
 function str(x: unknown): string {
   return typeof x === "string" ? x : "";
@@ -316,6 +347,36 @@ function clearFillGate(tabId: number): void {
   fillGates.delete(tabId);
 }
 
+/**
+ * One frame_no_answer report for each frame that failed the fill fan-out (at most MAX_FRAME_REPORTS): the page text is
+ * not known, only the frame. The frame's host is the browser-reported URL the frame registry kept for it (matched to
+ * the frame by position, and only when the registry holds a URL for every listed frame), else the tab's own URL.
+ */
+async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["failed"]): Promise<void> {
+  try {
+    if (failed.length === 0) return;
+    let frameHosts = new Map<number, string>();
+    try {
+      const [ids, pages] = await Promise.all([frameRegistry.list(tabId), frameRegistry.pages(tabId)]);
+      if (ids.length === pages.length) frameHosts = new Map(ids.map((id, i) => [id, hostOfURL(pages[i]) ?? ""]));
+    } catch { /* fall back to the tab's URL */ }
+    let tabHost: string | null | undefined;
+    for (const f of failed.slice(0, MAX_FRAME_REPORTS)) {
+      if (tabHost === undefined) {
+        try { tabHost = hostOfURL((await chrome.tabs.get(tabId)).url); } catch { tabHost = null; }
+      }
+      const host = frameHosts.get(f.frameId) || tabHost;
+      if (!host) continue;
+      const report = validateFillReport({
+        v: 1, trigger: "frames", exit: /no answer in/.test(f.error) ? "timeout" : "done", portal: "other",
+        scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0,
+        rows: [{ reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0 }],
+      });
+      if (report !== null) await sendFillReport(report, host, tabHost || host);
+    }
+  } catch { /* a report is never worth failing a fill */ }
+}
+
 async function dispatchFill(tabId: number, msg: { type: "fill"; overwrite?: boolean; typeahead?: boolean }, timeoutMs?: number): Promise<FanOut<FillReply>> {
   try {
     const r = await toFrames<FillReply>(msg, {
@@ -326,6 +387,7 @@ async function dispatchFill(tabId: number, msg: { type: "fill"; overwrite?: bool
     });
     for (const id of r.gone) settleFillFrame(tabId, id);
     for (const f of r.failed) if (PORT_CLOSED.test(f.error)) settleFillFrame(tabId, f.frameId);
+    void reportSilentFrames(tabId, r.failed);
     return r;
   } catch (e) {
     // Nothing was left filling: a throw here is "could not start" or no tab, not a frame that timed out.
@@ -490,12 +552,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       try {
         if (mode === "mac-app") {
           const b = await loadBank({ fresh: true }); // the delta is computed against this: never a window-old copy
-          const delta = mergeCaptureDelta(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null);
+          const delta = mergeCaptureDelta(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
           const { droppedSecret } = await patchAnswers(delta.upsert, delta.deleteKeys);
           result = refusedByApp(delta.counts, droppedSecret);
         } else {
           await update(b => {
-            const { bank, ...counts } = mergeCapture(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null);
+            const { bank, ...counts } = mergeCapture(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
             result = counts;
             return bank;
           });
@@ -722,6 +784,16 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (!claimFillGate(tabId)) return { error: FILL_BUSY };
       armFillFrames(tabId, [frameId]);
       sealFillGate(tabId);
+      return { ok: true };
+    }
+    case "fillReport": {
+      const report = validateFillReport(msg.report);
+      if (report === null) return { error: "bad fill report", code: "bad_request" };
+      const hosts = ctx.hosts;
+      if (hosts === null) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
+      const [own, tabHost] = hosts;
+      if (own === undefined) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
+      await sendFillReport(report, own, tabHost ?? own);
       return { ok: true };
     }
     case "fillSettled": {

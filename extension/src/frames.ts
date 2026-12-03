@@ -408,6 +408,8 @@ export interface ContentHandlers {
   resumeNoted?(name: string): void;
   /** The fill that held the lock has returned or thrown. Not called when a second fill is rejected. */
   fillSettled?(): void;
+  /** A fill message was refused because a fill is already writing in this realm (the page reports it as a busy fill). */
+  fillBusy?(): void;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -492,6 +494,7 @@ export function contentListener(h: ContentHandlers): Listener {
       // Synchronous: a second message in this realm is rejected before h.fill, including before its first await.
       // Released when that fill returns or throws, not when the sender's frame budget expires.
       if (!tryClaimFill()) {
+        try { h.fillBusy?.(); } catch { /* the refusal is still delivered */ }
         sendResponse({ error: FILL_BUSY });
         return false;
       }

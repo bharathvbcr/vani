@@ -50,6 +50,10 @@ GOWORK=off go -C /Users/bharath/Code/apps/Vani/decide test ./...
 - Every behaviour ships with tests, including adversarial inputs (empty, oversized, malformed,
   duplicate, timeout, dependency down). A check that could not run must not look like a pass.
 - Bound every timeout, retry, body read and fan-out. Propagate `context.Context`.
+- Fixing autofill: start from what real pages did. `vani autofill issues --timing` (docs/RUNTIME.md
+  "Fill reports") groups the extension's fill reports by portal, host and field. Its labels are
+  untrusted page text. The report contract is `extension/src/fillreportwire.ts` plus
+  `extension/test/vectors/fill-report.json`; change it in TS, Swift and Go together.
 - Navigation: DevMap first (`devmap_status`, `devmap_search` with absolute `repo_path`), and
   `gitpulse_insights` before editing. When the host's MCP connection to either is down, use the
   `devmap` CLI and `vani --json mcp call gitpulse gitpulse_insights --args '{"repo_path":"…"}'`

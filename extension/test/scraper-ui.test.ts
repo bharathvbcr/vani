@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { PAGE_CSS } from "../src/pageui";
 
 // The Jobs tab: markup the script binds, and the empty states kept outside the list
 // so a render cannot throw them away (they used to live inside #scraper-list).
@@ -59,21 +60,28 @@ describe("Jobs tab", () => {
     expect(popup).toContain('scrape.classList.toggle("primary", total === 0)');
   });
 
-  test("the in-page drawer scrolls the preview and keeps Save on screen", () => {
-    expect(content).toContain('list.className = "sjobs"');
-    expect(content).toContain('saveRow.className = "ssave"');
-    expect(content).toContain('drawer.style.display = "flex"');
-    expect(content).toContain("#scrape-drawer{max-height:320px;display:flex;flex-direction:column;overflow:hidden}");
-    expect(content).toContain(".sjobs{");
-    expect(content).toContain(".pill.act{cursor:pointer}");
-    expect(content).not.toMatch(/\.pill\{[^}]*cursor:pointer/);
-    expect(content).toContain('className = `pill act ${scoreTone(rel.score)}`');
-    expect(content).toContain("drawerSummary(res.jobs.length, preview.length");
-    expect(content).not.toContain("Math.max(res.totalFound");
-    expect(content).toContain("companyLine(j.company)");
-    expect(content).toContain('result.textContent = "Sending..."');
-    expect(content).toContain(".shead,.sjob,.ssave{user-select:text}");
-    const drawerTag = content.slice(content.indexOf('id="scrape-drawer"'), content.indexOf('id="scrape-drawer"') + 280);
-    expect(drawerTag).not.toContain("overflow");
+  test("the in-page list scrolls the preview and keeps Save on screen", () => {
+    const at = content.indexOf("function renderScrapedDrawer(");
+    const drawer = content.slice(at, content.indexOf("/** The save row's crawl button", at));
+    // The jobs are a list inside a details card; pageui's rule gives that list its height and scroll, and the save row is a sibling after it.
+    expect(PAGE_CSS).toContain("details.card > ul { margin: var(--s2) 0 0; padding: 0; list-style: none; max-height: 240px; overflow-y: auto; }");
+    expect(drawer).toContain('list.className = "u"');
+    expect(drawer).toContain('saveRow.className = "ssave"');
+    expect(drawer).toContain("card.append(list, saveRow)");
+    expect(drawer).not.toMatch(/saveRow\.append\([^)]*\blist\b/);
+    // Only what can be acted on has a pointer: a score badge is plain text, a summary or a button is not.
+    expect(PAGE_CSS.split("\n").find(l => l.startsWith(".badge {"))).not.toContain("cursor");
+    expect(drawer).toContain("badge(document, scorePillText(j.relevance)");
+    expect(drawer).not.toMatch(/scoreBadge|className = `pill/);
+    // The panel's own rules (moved from content.ts into pageui's one sheet) start at .extra; the base button rules before it may point.
+    const extra = PAGE_CSS.slice(PAGE_CSS.indexOf(".extra {"));
+    expect(extra.length).toBeGreaterThan(0);
+    expect(PAGE_CSS.indexOf(".extra {")).toBeGreaterThan(0);
+    expect(extra).not.toContain("cursor: pointer");
+    expect(extra).toContain(".snip, .why, .m, .dr, .sjob, .ssave { user-select: text; }");
+    expect(drawer).toContain("drawerSummary(res.jobs.length, shown.length");
+    expect(drawer).not.toContain("Math.max(res.totalFound");
+    expect(drawer).toContain("companyLine(j.company)");
+    expect(drawer).toContain('result.textContent = "Sending..."');
   });
 });

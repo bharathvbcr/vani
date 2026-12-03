@@ -410,6 +410,9 @@ commands:
                              review a filled form against the answer bank with Claude Code,
                              Antigravity or Manvi: JSON request on stdin, validated proposals
                              on stdout; --probe lists which providers can be asked
+  autofill issues [--host H] [--portal P] [--timing] [--limit N] [--json]
+                             what Fill could not finish, from the Mac app's fill report log,
+                             by portal and host (page text, quoted; reads local files only)
   resume                     build a resume PDF for one job with rkb (the model picks the
                              bullets): JSON request on stdin, JSON reply with the PDF on stdout
   cover                      one cover letter for the same JSON job request as draft (the question

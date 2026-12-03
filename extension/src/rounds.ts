@@ -53,6 +53,28 @@ export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
   /** Resolve once the page has been quiet, or after `maxMs`. */
   settle(maxMs: number): Promise<void>;
   now(): number;
+  /** The refs of a scan the caller already made; round 1 uses them instead of calling scan() again. */
+  initial?: R[];
+  /** Called once per round, after its fill and the wait and rescan that follow it, with how the round went. */
+  onRound?(stats: RoundStats): void;
+}
+
+/**
+ * Why the rounds ended: max_rounds (the round limit), budget (no time left to settle and scan again),
+ * quiet (the round filled nothing, so the page cannot have changed), nothing_new (the rescan found no field not yet tried).
+ */
+export type RoundStop = "max_rounds" | "budget" | "quiet" | "nothing_new";
+
+export interface RoundStats {
+  round: number;
+  /** Time spent in fill() for this round. */
+  fillMs: number;
+  /** Time spent waiting for the page to settle after this round (0 when the rounds ended before waiting). */
+  settleMs: number;
+  /** How many of this round's fields were filled. */
+  filled: number;
+  /** Set on the last round only. */
+  stop?: RoundStop;
 }
 
 export interface RoundsLimits {
@@ -69,21 +91,29 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
   const started = deps.now();
   const attempted = new WeakSet<Element>();
   const all: O[] = [];
-  let todo = deps.scan();
+  let todo = deps.initial ?? deps.scan();
   for (let round = 1; ; round++) {
+    const fillStart = deps.now();
     const outcomes = await deps.fill(todo, round);
+    const fillMs = Math.max(0, deps.now() - fillStart);
     recordAttempts(attempted, todo, outcomes);
     all.push(...outcomes);
+    const filled = outcomes.filter(o => o.filled).length;
+    let settleMs = 0;
+    const end = (stop: RoundStop): O[] => { deps.onRound?.({ round, fillMs, settleMs, filled, stop }); return all; };
     // A round that filled nothing changed nothing on the page, so nothing new can have appeared.
-    if (round >= maxRounds || !outcomes.some(o => o.filled)) break;
+    if (round >= maxRounds) return end("max_rounds");
+    if (filled === 0) return end("quiet");
     const left = budgetMs - (deps.now() - started);
-    if (left <= 0) break;
+    if (left <= 0) return end("budget");
+    const settleStart = deps.now();
     await deps.settle(Math.min(quietCapMs, left));
-    if (deps.now() - started >= budgetMs) break;
+    settleMs = Math.max(0, deps.now() - settleStart);
+    if (deps.now() - started >= budgetMs) return end("budget");
     todo = untriedRefs(attempted, deps.scan());
-    if (todo.length === 0) break;
+    if (todo.length === 0) return end("nothing_new");
+    deps.onRound?.({ round, fillMs, settleMs, filled });
   }
-  return all;
 }
 
 /**
