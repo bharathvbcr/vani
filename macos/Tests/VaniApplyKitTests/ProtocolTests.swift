@@ -275,6 +275,12 @@ final class ProtocolTests: XCTestCase {
         var reply = NativeProtocol.handle(req, store: store, source: .safari)
         XCTAssertEqual(reply["status"] as? String, "not_run")
         XCTAssertEqual(reply[jarvisOwnsContactsKey] as? Bool, false)
+        // A jarvis.json whose binary is gone is a broken Jarvis that may hold newer contacts, not no Jarvis.
+        let jarvisFile = dir.appendingPathComponent(JarvisLocation.fileName)
+        try Data(#"{"binary":"/nonexistent/jarvis","root":"/nonexistent"}"#.utf8).write(to: jarvisFile)
+        reply = NativeProtocol.handle(req, store: store, source: .safari)
+        XCTAssertEqual(reply[jarvisOwnsContactsKey] as? Bool, true)
+        try FileManager.default.removeItem(at: jarvisFile)
         // After an import copied them to Jarvis, a bank copy may be the older one.
         ContactsMarker.write(in: dir)
         reply = NativeProtocol.handle(req, store: store, source: .safari)

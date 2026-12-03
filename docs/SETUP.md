@@ -206,6 +206,10 @@ Semantic matching orders postings against the eligible profile without dropping 
 when both `kb.bank` and `semantic.snapshot` (the `snapshots/<revision>` directory of a
 `google/embeddinggemma-2` Hugging Face snapshot, not the repo root) are set; Vani has no download
 command (`VANI_TESSL_SNAPSHOT` sets the snapshot for tests, or `~/.cache/huggingface/hub/models--google--embeddinggemma-2/snapshots/*`). Recorded ids look like `tessl/embeddinggemma-2@<revision>/f32/d<width>`.
+Point `semantic.snapshot` at a copy Vani owns rather than at the shared cache, which other tools
+prune: `hf download google/embeddinggemma-2 --revision <revision>`, then `cp -RL` the
+`snapshots/<revision>` directory to `~/Library/Application Support/Vani/models/embeddinggemma-2/<revision>`.
+Keep the folder name: the id (and so every stored vector) is keyed to it, not to the path.
 
 - **`target_summary`, `identifying-words.txt`, `motivation_notes`, drop floors:** Keep
   `target_summary` under 1,024 collapsed-whitespace bytes with no names, contact details,

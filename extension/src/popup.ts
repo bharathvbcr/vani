@@ -1,7 +1,7 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, ownAnswer, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
-import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, omitContactAnswers, putStored, readImport } from "./contacts";
+import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
@@ -514,8 +514,10 @@ async function saveBasics(): Promise<void> {
   // A contact Jarvis could not store is saved with the answers instead, as before Jarvis: Fill reads it from there
   // whenever Jarvis cannot be asked (fill.ts), so it is never lost.
   const unstored = new Set<string>();
+  let noJarvis = edits.puts.length > 0;
   for (const put of edits.puts) {
     const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
+    noJarvis &&= noJarvisHere(raw);
     if (putStored(raw)) {
       storedPuts++;
       contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
@@ -523,7 +525,7 @@ async function saveBasics(): Promise<void> {
       unstored.add(idForJarvis(put.key));
     }
   }
-  const fallback = contactFallback(allFields, unstored);
+  const fallback = contactFallback(allFields, unstored, noJarvis);
   fields = [...fields, ...fallback.fields];
   if (fallback.note) putNotes.push(fallback.note);
   if (edits.cleared.length > 0) putNotes.push("A stored contact cannot be cleared from here.");

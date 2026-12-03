@@ -476,7 +476,10 @@ were ported with notice. Source files do not carry an upstream copyright header.
   so an old answer saved under that wording no longer fills green over a newer city, while a value
   saved as "City, State, Country" stays out of plain City and State fields. A place saved as "City,
   State" takes the one option that begins with it, yellow, and an option that shares only most of
-  its words with the saved value is now yellow too (it was green).
+  its words with the saved value is now yellow too (it was green). With no Jarvis set up, saving
+  basics no longer says Jarvis could not be reached, and a `jarvis.json` whose binary moved counts as
+  a Jarvis that holds the contacts; a dropdown that says its size is unknown (`aria-setsize` -1)
+  stays "unknown" for Review.
   Self-identification "No"/"Yes" answers map onto the form's sentences ("No, I am not Hispanic or
   Latino", "I am not a protected veteran"), yellow; a fuzzy option match never crosses a negation, and
   a run-together saved value ("YesIamauthorized…") still finds its option. The popup's "type into
@@ -487,6 +490,12 @@ were ported with notice. Source files do not carry an upstream copyright header.
   "fill by hand". On the same form Fill went from 3 fields to 12 (13 with search fields on), and
   Review's Apply set the clearance, employment-history and race questions , and the city from a saved location (headless
   Chrome with the real answer bank; Safari picks this up once Vani Apply.app is rebuilt).
+
+- **The idle warm retries at once when the embedding model moves** (2026-12-03). A backoff after
+  the model failed to load (up to 4 h, kept in `semantic-idle.json`) now records the
+  `semantic.snapshot` it was set under, and a different configured snapshot is tried on the next
+  check. The live snapshot moved out of the Hugging Face cache, which lost the model twice, into
+  `~/Library/Application Support/Vani/models/` (docs/SETUP.md).
 
 - **Jobs export runs in the resident serve, within the app's limit** (2026-11-29). `vani jobs export`
   read the ledger with its descriptions on a path of its own, and its dry run took about 22 s at

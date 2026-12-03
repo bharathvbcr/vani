@@ -5,7 +5,7 @@ import { CONTACT_FROM_BANK, clearMarks, fillAll } from "../src/fill";
 import { mergeCapture } from "../src/bank";
 import {
   ANSWER_KEY_BY_JARVIS, MAX_CONTACT_ASKS, NOT_RUN_NOTE, contactItems, jarvisKeyOf, mayAskContactKey,
-  contactFallback, omitContactAnswers, putStored, readChoice, readGet, readImport,
+  contactFallback, noJarvisHere, omitContactAnswers, putStored, readChoice, readGet, readImport,
 } from "../src/contacts";
 import { exportBank } from "../src/bank";
 
@@ -307,5 +307,17 @@ describe("the popup leaves contacts Jarvis did not store to the answer bank", ()
     expect(contactFallback([f("Email")], new Set())).toEqual({ fields: [], note: null });
     expect(contactFallback([], new Set(["email"]))).toEqual({ fields: [], note: null });
     expect(contactFallback([f("Are you open to relocation?")], new Set(["email"]))).toEqual({ fields: [], note: null });
+  });
+});
+
+describe("with no Jarvis set up, saving basics to the answers is not reported as a failure", () => {
+  test("the host's no-Jarvis reply is read as such, and only that", () => {
+    expect(noJarvisHere({ status: "not_run", jarvis_owns_contacts: false })).toBe(true);
+    for (const r of [{ status: "not_run", jarvis_owns_contacts: true }, { status: "not_run" }, null, { error: "port closed" }]) expect(noJarvisHere(r)).toBe(false);
+  });
+  test("the fields still go to the answers, without the Jarvis note", () => {
+    const out = contactFallback([info({ label: "Email", value: ["x"] })], new Set(["email"]), true);
+    expect(out.fields.map(f => f.label)).toEqual(["Email"]);
+    expect(out.note).toBe(null);
   });
 });

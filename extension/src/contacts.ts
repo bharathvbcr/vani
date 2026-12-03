@@ -143,17 +143,24 @@ export function putStored(reply: unknown): boolean {
   return record(reply)?.stored === true;
 }
 
+/** Whether a contacts reply says no Jarvis is set up here (jarvis_owns_contacts: false); undefined says nothing. */
+export function noJarvisHere(reply: unknown): boolean {
+  return record(reply)?.jarvis_owns_contacts === false;
+}
+
 /**
  * The popup's basics a failed Jarvis put leaves to the answer bank: the contact fields among `fields` whose basic id
  * Jarvis did not store, and the line that says so (null when every contact was stored). Saved as answers, they are
  * what Fill reads when Jarvis cannot be asked, so a contact typed in the popup is never lost.
  */
-export function contactFallback(fields: readonly FieldInfo[], unstored: ReadonlySet<string>): { fields: FieldInfo[]; note: string | null } {
+export function contactFallback(fields: readonly FieldInfo[], unstored: ReadonlySet<string>, noJarvis = false): { fields: FieldInfo[]; note: string | null } {
   const out = fields.filter(f => {
     const b = BASICS.find(x => x.label === f.label);
     return b?.group === "contact" && unstored.has(b.id);
   });
   if (out.length === 0) return { fields: [], note: null };
+  // With no Jarvis set up the answers are where contacts belong: nothing went wrong, so nothing to say.
+  if (noJarvis) return { fields: out, note: null };
   return { fields: out, note: `Jarvis could not be reached, so ${out.length === 1 ? "1 contact value was" : `${out.length} contact values were`} saved with your answers.` };
 }
 

@@ -210,6 +210,18 @@ describe("contact basics compete as one concept with the same question saved und
     expect(fillValue(b, field({ label: "Location (City)*" }), GH)).toBe("Old Town, Old State, Old Country");
   });
 
+  test("submitting a picker's 'City, State, Country' leaves the city basic as it was", () => {
+    // The real path: Fill picked the full option from the city basic, the person submitted, and capture ran.
+    let b = emptyBank();
+    b = mergeCapture(b, [field({ label: "City", autocomplete: "address-level2", value: ["Old Town"] })], BASICS_HOST, at("2026-10-01T10:00:00Z")).bank;
+    const before = { ...b.answers["city"]! };
+    b = mergeCapture(b, [field({ kind: "select", label: "Location (City)*", value: ["Old Town, Old State, Old Country"] })], GH, at("2026-10-28T10:00:00Z")).bank;
+    expect(b.answers["city"]?.value).toEqual(before.value);
+    expect(b.answers["city"]?.labels).toEqual(before.labels);
+    expect(fillValue(b, field({ label: "City" }), GH)).toBe("Old Town");
+    expect(fillValue(b, field({ label: "Location (City)*" }), GH)).toBe("Old Town, Old State, Old Country");
+  });
+
   test("a newer form-captured answer still beats an older basic", () => {
     let b = emptyBank();
     b = mergeCapture(b, [field({ kind: "email", label: "Email", autocomplete: "email", value: ["basic@example.com"] })], BASICS_HOST, at("2026-09-01T10:00:00Z")).bank;

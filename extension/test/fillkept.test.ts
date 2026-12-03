@@ -1017,6 +1017,12 @@ describe("peekOptions reads a lazy dropdown's choices and chooses nothing", () =
     expect(await peekOptions(c.trigger as unknown as HTMLElement)).toEqual([]);
     expect(c.shown()).toEqual([]);
   });
+  test("a list that says its size is unknown (aria-setsize -1) reads as unknown", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-unknown", ["Option 1", "Option 2"], "self");
+    for (const o of c.opts) o.attrs["aria-setsize"] = "-1";
+    expect(await peekOptions(c.trigger as unknown as HTMLElement)).toEqual([]);
+  });
   test("a list past the cap reads as unknown, and one that declares its own size whole is kept", async () => {
     const doc = new FakeDoc();
     const long = combo(doc, "lb-long", Array.from({ length: 201 }, (_, i) => `Option ${i + 1}`), "self");

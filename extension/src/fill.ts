@@ -473,8 +473,10 @@ export async function peekOptions(trigger: HTMLElement): Promise<string[]> {
   const all = [...new Set(els.map(txt).filter(t => t !== ""))];
   // A list cut short is not the list: past the cap, or a virtualized one that shows a window of a longer set
   // (aria-setsize). Sent as complete, it would make a real option look like one the form lacks; unknown is honest.
-  const declared = Math.max(0, ...els.map(e => Number(e.getAttribute("aria-setsize")) || 0));
-  const texts = all.length > MAX_PEEKED_OPTIONS || declared > all.length ? [] : all;
+  const sizes = els.map(e => Number(e.getAttribute("aria-setsize")) || 0);
+  const declared = Math.max(0, ...sizes);
+  // aria-setsize="-1" says the size is not known: the list may well go on.
+  const texts = all.length > MAX_PEEKED_OPTIONS || declared > all.length || sizes.some(s => s < 0) ? [] : all;
   if (!wasOpen && showing().length > 0) key(trigger, "Escape");
   if (!wasOpen) trigger.blur();
   return texts;
