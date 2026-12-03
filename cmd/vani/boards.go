@@ -33,7 +33,19 @@ var boardListParallel = maxBoardListParallel
 const (
 	maxBoardListParallel = 16
 	pageListParallel     = 1
+	// familyListParallel is how many boards of one rate-limit family
+	// (srcutil.RateFamily: Workday's tenants) list at once. Its value is a
+	// judgement, not a measured limit: sixteen Workday tenants at once drew
+	// 429s from the shared edge (2026-12-02 on), and four keeps a run's
+	// Workday requests near a quarter of that while the pool's other slots
+	// list other hosts.
+	familyListParallel = 4
 )
+
+// familyRetryBudget is what one rate-limit family's boards may spend waiting
+// to retry, together, out of the run's srcutil.RunRetryBudget, so a family
+// that is throttled cannot leave every other host's 429 to fail at once.
+const familyRetryBudget = srcutil.RunRetryBudget / 3
 
 // Bounds on the run record's board report. Totals stay exact past them; only
 // the per-board entries are cut, and the cut is counted (Unrecorded).
@@ -469,7 +481,7 @@ func launchBoardFetches(ctx context.Context, watchlist []sources.Board, srcs map
 					release()
 					results[i] <- listFetch{kind: fetchDone, err: fmt.Errorf("adapter %s/%s exited without returning", b.ATS, oneLine(b.Token, maxBoardNameRunes))}
 				}()
-				listed, err := listOneBoard(ctx, src, b)
+				listed, err := listOneBoard(gate.withFamilyBudget(ctx, b), src, b)
 				canceled := ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 				if gate.parallel > 1 && !canceled {
 					release()
@@ -495,7 +507,8 @@ func launchBoardFetches(ctx context.Context, watchlist []sources.Board, srcs map
 }
 
 // listGate hands out fetch slots. The host slot is taken first, then the
-// shared pool, so a board waiting on a busy host does not hold a pool slot.
+// host's rate-limit family slot when it has one, then the shared pool, so a
+// board waiting on a busy host or family does not hold a pool slot.
 type listGate struct {
 	parallel int
 	global   chan struct{}
@@ -503,6 +516,8 @@ type listGate struct {
 	inFlight atomic.Int32
 	mu       sync.Mutex
 	hosts    map[string]chan struct{}
+	families map[string]chan struct{}
+	budgets  map[string]*srcutil.SharedRetryBudget
 }
 
 func newListGate(parallel int) *listGate {
@@ -514,6 +529,8 @@ func newListGate(parallel int) *listGate {
 		global:   make(chan struct{}, parallel),
 		page:     make(chan struct{}, pageListParallel),
 		hosts:    map[string]chan struct{}{},
+		families: map[string]chan struct{}{},
+		budgets:  map[string]*srcutil.SharedRetryBudget{},
 	}
 }
 
@@ -525,8 +542,14 @@ func (g *listGate) active() int {
 // parks the board when ok is false and tries a later one, so a busy host does
 // not fill the pool with waiters.
 func (g *listGate) tryAcquire(b sources.Board) (release func(), ok bool) {
-	host := g.host(listFetchHost(b))
+	name := listFetchHost(b)
+	host := g.host(name)
 	if !tryTake(host) {
+		return nil, false
+	}
+	family := g.family(srcutil.RateFamily(name))
+	if family != nil && !tryTake(family) {
+		giveSlot(host)
 		return nil, false
 	}
 	pool := g.global
@@ -534,6 +557,9 @@ func (g *listGate) tryAcquire(b sources.Board) (release func(), ok bool) {
 		pool = g.page
 	}
 	if !tryTake(pool) {
+		if family != nil {
+			giveSlot(family)
+		}
 		giveSlot(host)
 		return nil, false
 	}
@@ -541,8 +567,44 @@ func (g *listGate) tryAcquire(b sources.Board) (release func(), ok bool) {
 	return func() {
 		g.inFlight.Add(-1)
 		giveSlot(pool)
+		if family != nil {
+			giveSlot(family)
+		}
 		giveSlot(host)
 	}, true
+}
+
+// family is the slot pool of rate-limit family name, nil for "" (no family).
+func (g *listGate) family(name string) chan struct{} {
+	if name == "" {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ch := g.families[name]
+	if ch == nil {
+		ch = make(chan struct{}, familyListParallel)
+		g.families[name] = ch
+	}
+	return ch
+}
+
+// withFamilyBudget returns ctx drawing on the retry budget of b's rate-limit
+// family, made on first use under ctx's budget (the run's), so the family's
+// boards share familyRetryBudget of it. A board in no family gets ctx.
+func (g *listGate) withFamilyBudget(ctx context.Context, b sources.Board) context.Context {
+	name := srcutil.RateFamily(listFetchHost(b))
+	if name == "" {
+		return ctx
+	}
+	g.mu.Lock()
+	fb := g.budgets[name]
+	if fb == nil {
+		fb = srcutil.NewSharedRetryBudget(ctx, familyRetryBudget, name+" family")
+		g.budgets[name] = fb
+	}
+	g.mu.Unlock()
+	return fb.With(ctx)
 }
 
 func (g *listGate) host(name string) chan struct{} {
@@ -572,7 +634,8 @@ func giveSlot(sem chan struct{}) { <-sem }
 // Recruitee, Pinpoint, BambooHR, Personio, Feed, Page) resolve to their tenant
 // host via config.BoardHost so different companies on those ATSs list in
 // parallel; boards on a shared ATS API host (Greenhouse, Ashby, Lever, etc.)
-// share that host slot.
+// share that host slot. Tenants of a rate-limit family (Workday's) still list
+// in parallel, but only familyListParallel of them at once (listGate).
 func listFetchHost(b sources.Board) string {
 	if h, ok := config.BoardHost(b); ok && h != "" {
 		return strings.ToLower(h)

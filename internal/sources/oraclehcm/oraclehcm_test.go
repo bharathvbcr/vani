@@ -900,6 +900,15 @@ func TestDetailFailuresFailTheBoardAndAreNotGone(t *testing.T) {
 				}
 				return
 			}
+			if name == "429" {
+				// A rate-limited detail ends the detail requests and the listing
+				// is kept (srcutil.DetailStep): the rows from the 429 on are left
+				// for a later run, counted unanswered, and none is gone.
+				if err != nil || len(got) != 5 || st.Unanswered != 15 || st.Gone != 0 {
+					t.Fatalf("%d postings, stats %+v, err %v; want the 5 read, 15 unanswered, none gone", len(got), st, err)
+				}
+				return
+			}
 			if err == nil {
 				t.Fatalf("got %d postings and no error", len(got))
 			}

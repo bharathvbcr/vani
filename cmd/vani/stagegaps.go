@@ -122,9 +122,10 @@ type boardFetch struct {
 	PaySkipped int
 	Gone       int
 	PayError   string
-	// Unanswered is details whose request failed transiently and were left for a
-	// later run (the adapters' Stats.Unanswered): a new row is not returned, a
-	// stored one is returned as stored.
+	// Unanswered is details whose request failed transiently, or was not sent
+	// after the detail host rate limited the board, left for a later run (the
+	// adapters' Stats.Unanswered): a new row is not returned, a stored one is
+	// returned as stored.
 	Unanswered int
 	// Prefiltered is new listed rows the drop policy rejected before any
 	// detail request (the adapter's Stats.Prefiltered): never stored.

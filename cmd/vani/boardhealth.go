@@ -97,6 +97,11 @@ type boardHealthRec struct {
 	// failed attempt leaves them as they are.
 	DeferredSince time.Time `json:"deferred_since,omitzero"`
 	ShortSince    time.Time `json:"short_since,omitzero"`
+	// UnansweredSince starts the streak of good reads that each left detail
+	// requests unanswered (timed out, or not sent after the detail host rate
+	// limited the step, srcutil.DetailStep); zero while the last good read left
+	// none. A failed attempt leaves it as it is.
+	UnansweredSince time.Time `json:"unanswered_since,omitzero"`
 	// ZeroSince and ZeroReads are the streak of good reads that each listed 0
 	// postings (boardszero.go): when its first read was and how many there
 	// are. Both zero while the last good read listed some (or did not say).
@@ -134,6 +139,9 @@ func (r boardHealthRec) sane(at time.Time) boardHealthRec {
 	}
 	if ahead(r.ShortSince) {
 		r.ShortSince = at
+	}
+	if ahead(r.UnansweredSince) {
+		r.UnansweredSince = at
 	}
 	if ahead(r.ZeroSince) {
 		r.ZeroSince, r.ZeroReads = time.Time{}, 0
@@ -182,7 +190,7 @@ func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) bo
 	r = r.sane(at)
 	if goodRead(e) {
 		return boardHealthRec{LastOK: at, LastTried: at, Outcome: boardRead, DeferredSince: r.DeferredSince, ShortSince: r.ShortSince,
-			ZeroSince: r.ZeroSince, ZeroReads: r.ZeroReads}
+			UnansweredSince: r.UnansweredSince, ZeroSince: r.ZeroSince, ZeroReads: r.ZeroReads}
 	}
 	r.LastTried = at
 	r.Outcome = e.Outcome

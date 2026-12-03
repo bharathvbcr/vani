@@ -496,10 +496,11 @@ type boardReport struct {
 	// Prefiltered is new listed rows the drop policy rejected before any
 	// detail request: never stored.
 	Prefiltered int `json:"prefiltered,omitempty"`
-	// Unanswered is details whose request failed transiently and were left for
-	// a later run (Stats.Unanswered of the bounded-detail adapters): a new row
-	// was not returned, a stored one was returned as stored (stale). Per run,
-	// not a streak: it does not feed DeferredSince. Additive.
+	// Unanswered is details whose request failed transiently, or was not sent
+	// after the detail host rate limited the board (srcutil.DetailStep), left
+	// for a later run (Stats.Unanswered of the bounded-detail adapters): a new
+	// row was not returned, a stored one was returned as stored (stale). It
+	// feeds its own streak (UnansweredSince), not DeferredSince. Additive.
 	Unanswered int `json:"unanswered,omitempty"`
 	// Short is rows a read board counted but did not list: a Workday query
 	// under its 2000-row window that ended before its own total
@@ -521,6 +522,10 @@ type boardReport struct {
 	// Additive.
 	DeferredSince *time.Time `json:"deferred_since,omitempty"`
 	ShortSince    *time.Time `json:"short_since,omitempty"`
+	// UnansweredSince, set when Unanswered is, is when the board's current
+	// streak of good reads that each left details unanswered began; past
+	// boardStaleAfter the board is named in the attention line. Additive.
+	UnansweredSince *time.Time `json:"unanswered_since,omitempty"`
 
 	// endedRun marks the board whose failure ended the listing (the run was
 	// cancelled, or the ledger failed under it): its outcome says nothing

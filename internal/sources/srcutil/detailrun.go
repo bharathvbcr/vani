@@ -23,7 +23,21 @@ var ErrCannotHold = errors.New("stored postings with unreadable text could not b
 // reuse the stored rows, request each row of Plan.Fetch in order, bound the
 // requests that came back gone (MaxGone, and a board whose every request was
 // gone with nothing reused), bound the ones that missed transiently
-// (DetailMisses), and keep the postings in listing order. What differs between
+// (DetailMisses), stop at a rate limit (below), and keep the postings in
+// listing order.
+//
+// A detail request the host rate limited (ErrRateLimited, after the retries the
+// budgets allowed) ends the step's requests: every later request would go to
+// the same host, which the run's HostThrottle now holds as limited. The listing
+// itself was read, so it is kept rather than thrown away with the board (before
+// 2026-12-03 one detail 429 failed NVIDIA's board with 1134 rows listed and 871
+// reused). The rows not answered are left for a later run under the guards a
+// transient miss has: a stored row is returned as stored, a new row is left out
+// only where CanDefer (and LeftOut) allow, and an unusable stored row is held
+// only where a BadRowSink can report it. Each counts as Unanswered, so the board
+// reads as partial in the run report, never as a clean read. Where a guard
+// refuses, or nothing was answered or reused at all, the board fails with the
+// rate limit as before. What differs between
 // adapters (the request, what "gone" is, how a stored row is returned, what an
 // accepted posting must also satisfy, and how errors read) stays in the
 // adapter, behind these fields.
@@ -77,8 +91,9 @@ type DetailResult struct {
 	// new and answered; Refreshed ones were stored and re-read; Skipped ones
 	// answered but are not listed; Gone ones were closed since the listing.
 	Reused, Fetched, Refreshed, Skipped, Gone int
-	// Unanswered rows missed transiently; LeftOut of them were new rows
-	// (not listed), the rest stored rows returned as stored.
+	// Unanswered rows missed transiently, or were not requested after the
+	// host rate limited the step; LeftOut of them were new rows (not listed),
+	// the rest stored rows returned as stored or held.
 	Unanswered, LeftOut int
 	// Held unusable stored rows were not listed, being past the request limit
 	// (Plan.Held) or missed on their re-read. They were reported to the
@@ -108,12 +123,23 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 	misses := NewDetailMisses(d.Plan, d.CanDefer)
 	misses.canHold = bad.CanHold()
 	allowed := MaxGone(len(d.Plan.Fetch))
+	limitedAt := -1 // the Plan.Fetch index whose request was rate limited
+	var limited error
+	cutStored := 0 // stored rows returned as stored after it
+fetch:
 	for n, i := range d.Plan.Fetch {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
 		p, err := d.Fetch(ctx, i)
 		switch {
+		case err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited):
+			stored, lerr := d.leaveRest(&res, reuse, bad.CanHold(), n, err)
+			if lerr != nil {
+				return res, lerr
+			}
+			limitedAt, limited, cutStored = n, err, stored
+			break fetch
 		case err != nil && d.Gone != nil && errors.Is(err, d.Gone):
 			// Closed between the listing and its detail; leaving it out is the
 			// truth. Many at once is the detail endpoint failing, not postings
@@ -161,6 +187,11 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		}
 		res.Slots[i] = p
 	}
+	if limited != nil && res.Fetched+res.Refreshed+res.Skipped+res.Reused+cutStored == 0 {
+		// Nothing answered and nothing stored to show: the board has no
+		// listing but the rate limit's, so it is rate limited as before.
+		return res, d.fetchErr(d.Plan.Fetch[limitedAt], limited)
+	}
 	err := misses.Done(res.Fetched + res.Refreshed + res.Skipped)
 	if err != nil && d.DoneErr != nil {
 		err = d.DoneErr(err)
@@ -171,6 +202,47 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		err = bad.Done()
 	}
 	return res, err
+}
+
+// leaveRest leaves Plan.Fetch[n:] for a later run after the request for
+// Plan.Fetch[n] was rate limited (err), under a transient miss's guards (see
+// DetailStep). It returns how many stored rows it returned as stored, or the
+// board's error when a row may not be left out.
+func (d DetailStep) leaveRest(res *DetailResult, reuse func(int), canHold bool, n int, err error) (int, error) {
+	stored := 0
+	for k := n; k < len(d.Plan.Fetch); k++ {
+		i := d.Plan.Fetch[k]
+		switch {
+		case d.Plan.unusableAt(k):
+			if !canHold {
+				return 0, d.fetchErr(d.Plan.Fetch[n], err)
+			}
+			res.Held++
+		case k >= d.Plan.New:
+			reuse(i)
+			stored++
+		default:
+			if !d.CanDefer {
+				return 0, d.fetchErr(d.Plan.Fetch[n], err)
+			}
+			if d.LeftOut != nil {
+				if lerr := d.LeftOut(i, err); lerr != nil {
+					return 0, lerr
+				}
+			}
+			res.LeftOut++
+		}
+		res.Unanswered++
+	}
+	return stored, nil
+}
+
+// fetchErr is FetchErr's wording of err for row i, or err itself.
+func (d DetailStep) fetchErr(i int, err error) error {
+	if d.FetchErr != nil {
+		return d.FetchErr(i, err)
+	}
+	return err
 }
 
 // Postings is the listed postings of slots, in order.

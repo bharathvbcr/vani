@@ -189,16 +189,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckCount(len(resp.Jobs)); err != nil {
 		return nil, fmt.Errorf("workable %q: %w", b.Token, err)
 	}
-	seenID := map[string]bool{}
-	for i, j := range resp.Jobs {
-		id := strings.TrimSpace(j.Shortcode)
-		if _, err := posting.WorkableKey(b.Token, id); err != nil {
-			return nil, fmt.Errorf("workable %q: job %d: %w", b.Token, i, err)
-		}
-		if seenID[strings.ToLower(id)] {
-			return nil, fmt.Errorf("workable %q: job %d: duplicate shortcode %q", b.Token, i, id)
-		}
-		seenID[strings.ToLower(id)] = true
+	jobs, alsoAt, err := collapseLocations(b.Token, resp.Jobs)
+	if err != nil {
+		return nil, err
 	}
 	company := b.Company
 	if strings.TrimSpace(company) == "" {
@@ -213,15 +206,20 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			stored[p.Key] = p
 		}
 	}
-	keys := make([]posting.Key, len(resp.Jobs))
-	plan := make([]srcutil.DetailRow, len(resp.Jobs))
-	for i, j := range resp.Jobs {
+	keys := make([]posting.Key, len(jobs))
+	plan := make([]srcutil.DetailRow, len(jobs))
+	for i, j := range jobs {
 		key, _ := posting.WorkableKey(b.Token, strings.TrimSpace(j.Shortcode)) // checked above
 		keys[i] = key
 		_, ok := stored[key]
 		plan[i] = srcutil.DetailRow{ID: strings.ToLower(strings.TrimSpace(j.Shortcode)), Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
 		if !ok && s.opt != nil && s.opt.DropListed != nil {
+			// A job listed at several places is dropped only when every
+			// place is: one wanted location keeps it.
 			plan[i].Drop = s.opt.DropListed(listedPosting(company, j))
+			for _, other := range alsoAt[i] {
+				plan[i].Drop = plan[i].Drop && s.opt.DropListed(listedPosting(company, other))
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
@@ -231,14 +229,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, fmt.Errorf("workable %q: %w: the board lists %d jobs and each costs a detail request, over the %d limit",
 			b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
 	}
-	st := Stats{Listed: len(resp.Jobs), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	st := Stats{Listed: len(jobs), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(resp.Jobs), Plan: pl, CanDefer: s.opt != nil,
+		Board: b, Rows: len(jobs), Plan: pl, CanDefer: s.opt != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
-			j := resp.Jobs[i]
+			j := jobs[i]
 			var d detail
 			if err := srcutil.GetJSONLimit(ctx, s.d, jobURL(b.Token, strings.TrimSpace(j.Shortcode)), maxDetailBody, &d); err != nil {
 				if errors.Is(err, srcutil.ErrBoardNotFound) {
@@ -271,6 +269,46 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, err
 	}
 	return srcutil.Postings(res.Slots), nil
+}
+
+// collapseLocations folds the widget's rows of one job into one. The widget
+// lists a job once per location under one shortcode, the rows differing only in
+// city, state and country (2026-12-03: raydar 988 rows for 969 jobs, weekday-1
+// 1244 for 829, runware 40 for 25), which failed those boards for eight days as
+// "duplicate shortcode". It returns each job's first row, in listing order, and
+// for each the rows that repeat it at other places. A repeated shortcode whose
+// rows differ in anything but the place names two different jobs and fails the
+// board, as does a shortcode that makes no key.
+func collapseLocations(token string, rows []listJob) ([]listJob, [][]listJob, error) {
+	out := make([]listJob, 0, len(rows))
+	also := make([][]listJob, 0, len(rows))
+	at := make(map[string]int, len(rows))
+	for i, j := range rows {
+		id := strings.TrimSpace(j.Shortcode)
+		if _, err := posting.WorkableKey(token, id); err != nil {
+			return nil, nil, fmt.Errorf("workable %q: job %d: %w", token, i, err)
+		}
+		first, dup := at[strings.ToLower(id)]
+		if !dup {
+			at[strings.ToLower(id)] = len(out)
+			out = append(out, j)
+			also = append(also, nil)
+			continue
+		}
+		if !samePlacedJob(out[first], j) {
+			return nil, nil, fmt.Errorf("workable %q: job %d: duplicate shortcode %q names a different job", token, i, id)
+		}
+		also[first] = append(also[first], j)
+	}
+	return out, also, nil
+}
+
+// samePlacedJob is whether two widget rows are one job at two places: equal in
+// everything but city, state and country.
+func samePlacedJob(a, b listJob) bool {
+	a.City, a.State, a.Country = "", "", ""
+	b.City, b.State, b.Country = "", "", ""
+	return a == b
 }
 
 // listedPosting is what a widget row says of its job before any detail: the

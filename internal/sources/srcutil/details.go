@@ -18,7 +18,8 @@ import (
 // board per run. New rows past that number are deferred to the next run; not
 // being stored, their absence ages nothing. A detail request that fails
 // transiently is left for a later run the same way, within a bound
-// (DetailMisses); any other detail failure fails the board.
+// (DetailMisses), and a rate-limited one ends the requests and leaves the rest
+// the same way (DetailStep); any other detail failure fails the board.
 
 // RefreshDays is how many runs it takes to re-read every stored posting.
 const RefreshDays = 30

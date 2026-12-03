@@ -575,10 +575,22 @@ func TestNotGoneParity(t *testing.T) {
 			t.Run(f.name+"/"+name, func(t *testing.T) {
 				s, b, r := f.build(t, 20, map[int]srctest.Reply{5: rep})
 				ps, err := s.List(context.Background(), b)
-				if err == nil {
+				switch {
+				case name == "429":
+					// A rate-limited detail ends the detail requests
+					// (srcutil.DetailStep): the board keeps what it read and
+					// leaves the rest for a later run, or, where a row may not
+					// be left out, fails rate limited. Neither lists every row.
+					if err != nil && !errors.Is(err, srcutil.ErrRateLimited) {
+						t.Fatalf("err = %v, want the rate limit or a kept listing", err)
+					}
+					if err == nil && len(ps) >= 20 {
+						t.Fatalf("got all %d postings past a rate-limited detail", len(ps))
+					}
+				case err == nil:
 					t.Fatalf("got %d postings, want the board to fail", len(ps))
 				}
-				if errors.Is(err, srcutil.ErrBoardNotFound) || strings.Contains(err.Error(), "are gone") {
+				if err != nil && (errors.Is(err, srcutil.ErrBoardNotFound) || strings.Contains(err.Error(), "are gone")) {
 					t.Errorf("read as gone/not-found: %v", err)
 				}
 				r.mu.Lock()
