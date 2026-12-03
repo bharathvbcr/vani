@@ -58,8 +58,10 @@ func (s *Store) Exists(key string) (bool, error) {
 // their modification times: pruning orders jobs by them, and a re-key must not
 // make a job look newly saved.
 //
-// Not supported on Windows, which cannot rename a folder holding its open lock
-// file (internal/rekey, the caller, refuses there too).
+// The job lock is let go for the rename and taken again on the moved folder,
+// because Windows will not rename a folder holding an open file; the store lock
+// keeps every other job-lock taker out meanwhile. internal/rekey, the only
+// caller, still refuses on Windows.
 func (s *Store) Rekey(ctx context.Context, oldKey, newKey string) error {
 	if err := CheckKey(oldKey); err != nil {
 		return err
