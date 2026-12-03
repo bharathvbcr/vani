@@ -346,7 +346,7 @@ describe("sender policy", () => {
     replaceBank: { json: bankJson }, draft: { question: "Why?" },
     contacts: { op: "list" }, contactsCopied: {},
     jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" },
-    sameQuestion: { a: "Notice period", b: "When can you start?" },
+    similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: {}, appliedDismiss: {},
     frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
@@ -409,15 +409,18 @@ describe("sender policy", () => {
   });
 });
 
-describe("sameQuestion", () => {
+describe("similar", () => {
   const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
+  const ok = { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 };
 
-  test("a page's two labels reach the host as exactly {op, a, b}, and the reply is passed back", async () => {
-    nativeReply = () => ({ reading: "answered", value: "same" });
+  test("a page's request reaches the host as exactly {op, texts, split, private, min_cos}, and the reply is passed back", async () => {
+    nativeReply = () => ({ available: true, split: 1, private: false, pairs: [] });
     try {
-      const r = await ask({ type: "sameQuestion", a: "Notice period", b: "When can you start?", value: ["30 days"], bank: {} }, content);
-      expect(last()).toEqual({ op: "sameQuestion", a: "Notice period", b: "When can you start?" });
-      expect(r.replies).toEqual([{ reading: "answered", value: "same" }]);
+      const r = await ask({ type: "similar", ...ok, value: ["30 days"], bank: {} }, content);
+      expect(last()).toEqual({ op: "similar", texts: ["Notice period", "when can you start"], split: 1, private: false, min_cos: 0.95 });
+      expect(r.replies).toEqual([{ available: true, split: 1, private: false, pairs: [] }]);
+      await ask({ type: "similar", ...ok, private: true, minCos: 0 }, content);
+      expect(last()).toEqual({ op: "similar", texts: ["Notice period", "when can you start"], split: 1, private: true, min_cos: 0 });
     } finally {
       nativeReply = undefined;
     }
@@ -426,20 +429,30 @@ describe("sameQuestion", () => {
   test("an old host's error reply and an unreachable host come back as coded replies, never a throw", async () => {
     nativeReply = () => ({ error: "unknown op", code: "bad_request" });
     try {
-      expect((await ask({ type: "sameQuestion", a: "A", b: "B" }, content)).replies).toEqual([{ error: "unknown op", code: "bad_request" }]);
+      expect((await ask({ type: "similar", ...ok }, content)).replies).toEqual([{ error: "unknown op", code: "bad_request" }]);
     } finally {
       nativeReply = undefined;
     }
-    expect((await ask({ type: "sameQuestion", a: "A", b: "B" }, content)).replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    expect((await ask({ type: "similar", ...ok }, content)).replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
   });
 
-  test("an empty, oversized or non-string label is refused before the host is asked", async () => {
+  test("a malformed request is refused before the host is asked", async () => {
     const natives = nativeSent.length;
-    for (const m of [{ a: "", b: "B" }, { a: "A", b: "" }, { a: "x".repeat(301), b: "B" }, { a: "A", b: "x".repeat(301) }, { a: 1, b: "B" }, { a: "A" }]) {
-      expect((await ask({ type: "sameQuestion", ...m }, content)).replies).toEqual([{ error: "malformed sameQuestion message" }]);
-    }
+    const bad: Array<Record<string, unknown>> = [
+      { ...ok, texts: ["only one"] }, { ...ok, texts: [] }, { ...ok, texts: "A" }, { ...ok, texts: ["A", ""] }, { ...ok, texts: ["A", "   "] },
+      { ...ok, texts: ["A", "x".repeat(301)] }, { ...ok, texts: ["A", 7] }, { ...ok, texts: Array.from({ length: 601 }, (_, i) => `t${i}`) },
+      { ...ok, split: 0 }, { ...ok, split: 2 }, { ...ok, split: 1.5 }, { ...ok, split: "1" },
+      { ...ok, private: "no" }, { ...ok, private: undefined },
+      { ...ok, minCos: -0.1 }, { ...ok, minCos: 1.5 }, { ...ok, minCos: Number.NaN }, { ...ok, minCos: "0.9" },
+    ];
+    for (const m of bad) expect((await ask({ type: "similar", ...m }, content)).replies).toEqual([{ error: "malformed similar message" }]);
     expect(nativeSent.length).toBe(natives);
-    expect(checkToBackground({ type: "sameQuestion", a: "x".repeat(300), b: "y" })).toMatchObject({ msg: { type: "sameQuestion" } });
+    expect(checkToBackground({ type: "similar", ...ok, texts: ["x".repeat(300), "y"] })).toMatchObject({ msg: { type: "similar" } });
+    expect(checkToBackground({ type: "similar", ...ok, texts: Array.from({ length: 600 }, (_, i) => `t${i}`) })).toMatchObject({ msg: { type: "similar" } });
+  });
+
+  test("the retired on-device message is an unknown message now", () => {
+    expect(checkToBackground({ type: "sameQuestion", a: "A", b: "B" })).toMatchObject({ error: expect.any(String) });
   });
 });
 
@@ -1117,7 +1130,7 @@ describe("sender context: no page message steers a native call", () => {
     "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
-    contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, sameQuestion: { a: "A", b: "B" },
+    contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, frameReady: {}, frames: {},
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
     coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },

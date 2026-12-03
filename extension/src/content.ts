@@ -59,7 +59,7 @@ import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
 import { crawlRow, crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
 import { QUIET_MS, carryMatches, observeRoots, runRounds, waitForQuiet } from "./rounds";
-import { matchAll, settleAmbiguous } from "./samequestion";
+import { type SimilarRequest, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
 const PANEL_LIST = 8;
 
@@ -241,9 +241,9 @@ async function resumeForThisJob(): Promise<ResumeFetch> {
   }
 }
 
-/** One sameQuestion ask, through the background. A throw (no worker) is read as "down" by settleAmbiguous. */
-function askSameQuestion(a: string, b: string): Promise<unknown> {
-  return send<unknown>({ type: "sameQuestion", a, b });
+/** One similar request, through the background. A throw (no worker) is read as "did not run" by similar.ts. */
+function askSimilar(req: SimilarRequest): Promise<unknown> {
+  return send<unknown>({ type: "similar", texts: req.texts, split: req.split, private: req.private, minCos: req.minCos });
 }
 
 /**
@@ -306,13 +306,15 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
   beginFill(); // the fill before this one can no longer be undone
   // Taken now: filling fires input events, whose scans replace lastScan while this runs.
   const prior = lastScan?.bank === b ? lastScan : undefined;
-  // Before round 1, so the ask phase does not spend the rounds' budget: fields whose id and exact wording belong to
-  // different saved answers are settled by the Mac app's on-device model (samequestion.ts). Labels only. Anything it
-  // cannot settle keeps its yellow match, and a host that does not know the op is not an error.
+  // Before round 1, so the phase does not spend the rounds' budget: on-device embeddings (similar.ts) settle fields whose id and
+  // exact wording belong to different saved answers, match fields with no saved answer, and pick options for saved choices a
+  // field does not list. Labels and wordings only, values only in private requests. What it matches fills yellow; a check
+  // that did not run changes nothing and the toast says so.
   const first = scanForm(document);
   const page = applicationKey(location.href);
   const settled = matchAll(first.refs, b, location.hostname, prior ? carryMatches(first.refs, prior) : undefined, page);
-  const same = await settleAmbiguous(first.refs, settled, askSameQuestion, { overwrite, bank: b, host: location.hostname });
+  const meaning = await settleBySimilarity(first.refs, settled, askSimilar, { overwrite, bank: b, host: location.hostname, pageKey: page }, emptyReport());
+  const pickOption = optionPicker(askSimilar, meaning);
   // Round 1 fills the page; later rounds fill what the first made appear (rounds.ts). Only round 1 may overwrite.
   let roots: readonly Node[] = [document]; // the roots the latest scan walked: the settle watches all of them
   const outcomes = await runRounds<FieldRef, FillOutcome>({
@@ -323,6 +325,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       resume: resumeForThisJob,
       cover: coverForThisJob,
       pageKey: page,
+      pickOption,
       contacts: {
         get: async key => readGet(await send({ type: "contacts", op: "get", key })),
         choose: async (label, kind) => readChoice(await send({ type: "contacts", op: "choose", label, kind })),
@@ -349,9 +352,8 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
   const offered = resumeOffer.offerAfterFill(outcomes);
   toast(`Filled ${filled} fields` + (review ? `, ${review} to review (yellow)` : "") + (left ? `, ${left} new questions` : "") + (manual ? `, ${manual} to do by hand` : "") +
     (tooLong ? `, ${tooLong} too long for the field (left empty, yellow: shorten by hand)` : "") +
-    // Said only when the model settled something or ran out of time; a host that cannot answer (an older app) says nothing here,
-    // and the yellow outline's own note explains the fill.
-    (same.same + same.different > 0 || same.timedOut ? `. Reworded questions: ${same.same + same.different} of ${same.asked} settled on this Mac, the rest left yellow` : "") +
+    // What the meaning check matched, ran out of time on, or could not run for (similar.ts); each yellow outline's note says why.
+    similarLine(meaning) +
     (resumeNote?.detail && !offered ? `. Resume not attached: ${resumeNote.detail}` : "") +
     (coverNote?.detail ? `. Cover letter not attached: ${coverNote.detail}` : "") + ". Check, then submit yourself.");
   syncUndo();

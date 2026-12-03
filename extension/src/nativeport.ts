@@ -48,9 +48,9 @@ export interface PortTransportOptions {
  *  jobStart, jobResult, resumeOpen, resumeOpenData, unknown) runs per message so it cannot hold up the
  *  serial host's bank ops, and so the caller's deadline is not clamped to callTimeoutMs.
  *  resumeOpen is excluded on purpose: the host then calls NSWorkspace.open, which can stall until the
- *  port's own timeout and would block every bank call queued behind it. sameQuestion is excluded for the
- *  same reason (it runs the on-device model, seconds not milliseconds) and because the per-message spawn
- *  keeps the caller's 8 s. jobStart and jobResult are excluded so a cold host gets the caller's 10 s:
+ *  port's own timeout and would block every bank call queued behind it. similar is excluded for the
+ *  same reason (it runs `vani answers similar`, seconds not milliseconds) and because the per-message spawn
+ *  keeps the caller's 10 s. jobStart and jobResult are excluded so a cold host gets the caller's 10 s:
  *  the agent returns as soon as the job is queued, and the slow part is the hop, not the model. */
 const PORT_OPS = new Set([
   "ping", "get", "getChunk", "put", "patch", "log",

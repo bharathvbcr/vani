@@ -335,9 +335,10 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     const target = prev?.key ?? key;
     // The value is still what Fill wrote: Vani's own fill coming back, not the user answering. It entrenches
     // nothing (no use, wording, signature, timestamp or propagation), lands only on the answer that filled
-    // it, and a fill that was for review leaves that answer marked for review.
+    // it, and a fill that was for review leaves that answer marked for review, unless it was yellow only for an
+    // embedding's reading of the field (filledBy.meaning): that says nothing about the answer itself.
     if (f.filledBy) {
-      if (prev && prev.key === f.filledBy.key && f.filledBy.review && !prev.review) {
+      if (prev && prev.key === f.filledBy.key && f.filledBy.review && f.filledBy.meaning !== true && !prev.review) {
         out.answers[prev.key] = { ...prev, review: true };
         res.updated++;
       }

@@ -113,6 +113,24 @@ func clipBytes(s string, n int) (string, bool) {
 // most MaxSimilarPairs pairs, and a context deadline of at most SimilarDeadline
 // (ErrBounds on the first three).
 func SimilarPairs(ctx context.Context, e Embedder, c *VectorCache, texts []string, minCos float64) ([]Pair, Report, error) {
+	return similarPairs(ctx, e, c, texts, 0, minCos)
+}
+
+// SimilarCross is SimilarPairs over the pairs that cross split only: every
+// returned pair has A < split <= B. The first split texts are one side (the
+// questions on a form page, or one saved value), the rest the other (the saved
+// wordings, or a field's options). Pairs within a side are never compared, so
+// they neither cost time nor count against MaxSimilarPairs. split must be in
+// 1..len(texts)-1 (ErrBounds otherwise); everything else is as SimilarPairs.
+func SimilarCross(ctx context.Context, e Embedder, c *VectorCache, texts []string, split int, minCos float64) ([]Pair, Report, error) {
+	if split < 1 || split >= len(texts) {
+		return nil, Report{}, fmt.Errorf("%w: split %d is outside 1..%d", ErrBounds, split, len(texts)-1)
+	}
+	return similarPairs(ctx, e, c, texts, split, minCos)
+}
+
+// similarPairs is SimilarPairs, or SimilarCross when split > 0.
+func similarPairs(ctx context.Context, e Embedder, c *VectorCache, texts []string, split int, minCos float64) ([]Pair, Report, error) {
 	var rep Report
 	switch {
 	case e == nil:
@@ -169,6 +187,9 @@ func SimilarPairs(ctx context.Context, e Embedder, c *VectorCache, texts []strin
 
 	pairs := []Pair{}
 	for i := 0; i < len(texts); i++ {
+		if split > 0 && i >= split {
+			break // every pair left would have both texts on the second side
+		}
 		if slot[i] < 0 {
 			continue
 		}
@@ -177,7 +198,11 @@ func SimilarPairs(ctx context.Context, e Embedder, c *VectorCache, texts []strin
 			return nil, rep, err
 		}
 		vi := rows[slot[i]]
-		for j := i + 1; j < len(texts); j++ {
+		from := i + 1
+		if split > 0 {
+			from = split
+		}
+		for j := from; j < len(texts); j++ {
 			if slot[j] < 0 {
 				continue
 			}

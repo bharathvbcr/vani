@@ -315,8 +315,8 @@ final class JobAppliedTests: XCTestCase {
     /// The XPC interface itself: both calls cross a real in-process connection with their replies intact.
     final class Service: NSObject, AgentXPC, NSXPCListenerDelegate {
         let ops: AgentJobsOps
-        let fm: FMHelper?
-        init(ops: AgentJobsOps, fm: FMHelper? = nil) { self.ops = ops; self.fm = fm }
+        let similarBackend: SimilarBackend?
+        init(ops: AgentJobsOps, similar: SimilarBackend? = nil) { self.ops = ops; self.similarBackend = similar }
         func listener(_ listener: NSXPCListener, shouldAcceptNewConnection c: NSXPCConnection) -> Bool {
             c.exportedInterface = NSXPCInterface(with: AgentXPC.self)
             c.exportedObject = self
@@ -328,23 +328,24 @@ final class JobAppliedTests: XCTestCase {
         func find(url: String, reply: @escaping (Data?, String?) -> Void) { let r = ops.find(url: url); reply(r.match, r.error) }
         func markApplied(key: String, reply: @escaping (String?) -> Void) { reply(ops.markApplied(key: key)) }
         func ingest(payload: Data, reply: @escaping (Data?, String?) -> Void) { let r = ops.ingest(payload: payload); reply(r.reply, r.error) }
-        func sameQuestion(a: String, b: String, reply: @escaping (Data?, String?) -> Void) {
-            guard let fm else { return reply(nil, "unused") }
-            let r = SameQuestion.agentReply(a: a, b: b, helper: fm)
+        func similar(request: Data, reply: @escaping (Data?, String?) -> Void) {
+            guard let similarBackend else { return reply(nil, "unused") }
+            let r = SimilarOp.agentReply(request: request, backend: similarBackend)
             reply(r.reply, r.error)
         }
         func identity(reply: @escaping (String) -> Void) { reply("/Applications/Vani Apply.app") }
     }
 
-    /// Safari's sameQuestion route across a real in-process XPC connection: the agent side re-checks the
-    /// labels and runs the helper, and the reply that comes back is the op's closed reply.
-    func testSameQuestionCrossesAnXPCConnection() throws {
+    /// Safari's similar route across a real in-process XPC connection: the agent side checks the request again and runs
+    /// vani, and what comes back passes the client's own check (XPCAgentClient re-reads it with SimilarOp.checked).
+    func testSimilarCrossesAnXPCConnection() throws {
         let dir = try tempDir(self)
-        let helper = dir.appendingPathComponent("vani-fm")
-        try Data("#!/bin/sh\ncat > /dev/null\necho '{\"v\":1,\"reading\":\"answered\",\"value\":\"different\"}'\n".utf8).write(to: helper)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let vani = dir.appendingPathComponent("vani"), seen = dir.appendingPathComponent("stdin.json")
+        let reply = #"{"available":true,"model":"m","split":1,"private":true,"pairs":[{"a":0,"b":2,"cos":0.97,"tier":"likely"}]}"#
+        try Data("#!/bin/sh\ncat > '\(seen.path)'\necho '\(reply)'\n".utf8).write(to: vani)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vani.path)
         let service = Service(ops: AgentJobsOps(jobs: JobsClient(vaniBinary: try fakeJobsVani(self, find: foundReply, mark: markedReply).vani)),
-                              fm: FMHelper(binary: helper, seconds: SameQuestion.agentSeconds))
+                              similar: SimilarLabels(vaniBinary: vani, timeout: SimilarOp.processSeconds))
         let listener = NSXPCListener.anonymous()
         listener.delegate = service
         listener.resume()
@@ -354,16 +355,26 @@ final class JobAppliedTests: XCTestCase {
         defer { conn.invalidate(); listener.invalidate() }
         let proxy = try XCTUnwrap(conn.synchronousRemoteObjectProxyWithErrorHandler { XCTFail("\($0)") } as? AgentXPC)
 
+        let request = SimilarOp.Request(texts: ["Masters", "Bachelor's degree", "Master's degree"], split: 1, isPrivate: true, minCos: 0)
         var data: Data?, error: String?
-        proxy.sameQuestion(a: "Years of experience", b: "Favorite color") { data = $0; error = $1 }
+        proxy.similar(request: SimilarOp.data(request)) { data = $0; error = $1 }
         XCTAssertNil(error)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(data)) as? [String: Any])
-        XCTAssertEqual(SameQuestion.checked(object) as NSDictionary, ["reading": "answered", "value": "different"])
+        let checked = SimilarOp.checked(object, for: request)
+        XCTAssertEqual(checked["available"] as? Bool, true)
+        XCTAssertEqual((checked["pairs"] as? [[String: Any]])?.count, 1)
+        // vani was asked for exactly this request: the private flag and the split reached it.
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: seen)) as? [String: Any])
+        XCTAssertEqual(sent["private"] as? Bool, true)
+        XCTAssertEqual(sent["split"] as? Int, 1)
 
+        // A request the agent would not take from the page is refused there too, and vani is not started.
+        try FileManager.default.removeItem(at: seen)
         data = nil
-        proxy.sameQuestion(a: "", b: "x") { data = $0; error = $1 }
+        proxy.similar(request: Data(#"{"texts":["only one"],"split":1,"private":false,"min_cos":0.5}"#.utf8)) { data = $0; error = $1 }
         XCTAssertNil(data)
         XCTAssertNotNil(error)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: seen.path))
     }
 
     func testTheJobsCallsCrossAnXPCConnection() throws {

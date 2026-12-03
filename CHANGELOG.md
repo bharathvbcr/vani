@@ -9,6 +9,20 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Added
 
+- **Fill reads wordings by meaning with Tessl embeddings** (2026-12-03, the owner's request). The
+  extension's new `similar` native op runs `vani answers similar --json` (now with `split`, compare
+  across two sides only, and `private`, no vector cache for a request that carries a saved value).
+  Fill uses it three ways, each only annotating: a reworded field id whose two wordings read as
+  `likely` fills the id's answer (green, as the Apple-model check did); a question with no saved
+  answer that reads as exactly one saved question fills that answer **yellow**; and a saved choice
+  that none of a field's options says ("Hybrid") picks the clearly closest option ("Mix of remote and
+  office"), **yellow**, in a native select or while Fill has a custom dropdown open (on 28 synthetic
+  reachable cases: 8 picks beyond word matching's 8, 0 wrong; cutoffs not held out). Legal, sponsorship,
+  clearance, self-identification, contact basics, essays, files and passwords are never read by
+  meaning. A by-meaning fill saved unchanged does not mark its answer for review. This replaces the
+  Apple on-device `sameQuestion` op (`SameQuestion.swift`, `career.same_question`), and there is no
+  longer a "different" verdict. extension README "By meaning"; macos/README "Similar wordings".
+
 - **AI review of a filled form: Claude Code, Antigravity or Manvi** (2026-12-02, the owner's request).
   The extension's **Review** button sends the form and the saved answers to `vani autofill`, which
   asks the provider chosen in the popup (`autofill.provider`; Claude Code by default, on its own

@@ -19,6 +19,6 @@
 - **DevMap was degraded** (`analyzer_freshness: false`) when this was written; no graph query was used. Claims rest on reading source.
 - The full list of native operations was not read: only the header comment's `ping`, `get`, `put`, `log`, `draft` and `contacts` were seen directly. `jobsIngest` is from `docs/EXTENSION_INGEST.md`. The wording "job operations" in the spec is from the existence of `macos/Sources/VaniApplyKit/JobIngest.swift` and `Jobs.swift`, not from reading them.
 - The freshness windows (21, 21, 90, 180 days), the 512 KB resume cap and the "Never touched" list are from the README, not from code; they were not matched to `extension/src/intents.ts` or `resume.ts`.
-- Safari behaviour was not checked; `docs/FOLLOWUPS.md` says Safari's `sameQuestion` path was not run in Safari itself.
+- Safari behaviour was not checked; `docs/FOLLOWUPS.md` says Safari's `similar` path (formerly `sameQuestion`) was not run in Safari itself.
 - Whether the Chrome extension id in `extension/static/chrome-key.json` matches the id the Mac app's native-messaging manifest allows was taken from the README, not compared.
 - The swift sources `Drafting.swift`, `ScheduleAgent.swift`, `Watchlist.swift`, `JobRow.swift` and `JobsView.swift` were recorded in `docs/FOLLOWUPS.md` (2026-11-25) as changed without a Swift toolchain in the build container; whether they now compile was not checked.

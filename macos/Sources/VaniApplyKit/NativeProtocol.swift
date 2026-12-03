@@ -45,11 +45,12 @@ import Foundation
 //                                          the PDF is opened in Preview; the reply has no "pdf" and nothing is logged
 //   {"op":"resumeOpenData","name","pdf"}  -> {"ok":true,"name","bytes"} | {"error","code"}
 //                                          a PDF the page already holds (just built); not stored, not logged
-//   {"op":"sameQuestion","a":"<label>","b":"<label>"}   (each 1..300 characters after trimming)
-//                                         -> {"reading":"answered","value":"same"|"different"}
-//                                          | {"reading":"abstained"|"refused"|"unavailable"|"failed","detail":"<closed code>"}
-//                                          | {"error","code":"bad_request"}   (SameQuestion.swift; on-device model, labels only, ≤ 6 s,
-//                                            nothing logged; Safari reaches it through the agent, Chrome starts vani-fm itself)
+//   {"op":"similar","texts":[...],"split":k,"private":bool,"min_cos":x}   (2..600 texts of 1..300 characters)
+//                                         -> {"available":true,"split":k,"private":bool,"pairs":[{"a","b","cos","tier"}]}
+//                                          | {"available":false,"reason":"..."}  (never "no pairs")
+//                                          | {"error","code":"bad_request"}   (SimilarLabels.swift; Tessl embeddings via
+//                                            `vani answers similar`, pairs across the split only, ≤ 9 s, nothing logged;
+//                                            Safari reaches it through the agent, Chrome starts vani itself)
 //   anything refused                      -> {"error":"..."}
 //
 // Merging stays in the extension (one implementation); this side is a
@@ -80,11 +81,11 @@ public enum NativeProtocol {
     public static func handle(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner? = nil,
                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                               openResume: (@Sendable (URL) -> Bool)? = nil,
-                              sameQuestion: SameQuestionBackend? = nil,
+                              similar: SimilarBackend? = nil,
                               contacts: ContactsRunning? = nil) -> [String: Any] {
         do {
             return try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                                openResume: openResume, sameQuestion: sameQuestion, contacts: contacts)
+                                openResume: openResume, similar: similar, contacts: contacts)
         } catch {
             return ["error": String(describing: error)]
         }
@@ -92,7 +93,7 @@ public enum NativeProtocol {
 
     private static func dispatch(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner?,
                                  agent: AgentClient?, jobs: JobsBackend?, openResume: (@Sendable (URL) -> Bool)?,
-                                 sameQuestion: SameQuestionBackend?, contacts: ContactsRunning?) throws -> [String: Any] {
+                                 similar: SimilarBackend?, contacts: ContactsRunning?) throws -> [String: Any] {
         guard let req = request as? [String: Any], let op = req["op"] as? String else {
             throw BankError("request is not an object with an op")
         }
@@ -231,20 +232,14 @@ public enum NativeProtocol {
             } catch {
                 return ["error": String(describing: error), "code": "jobs"]
             }
-        case "sameQuestion":
-            guard let labels = SameQuestion.labels(a: req["a"], b: req["b"]) else {
-                return ["error": "sameQuestion needs two labels of 1 to \(SameQuestion.maxLabelScalars) characters", "code": "bad_request"]
+        case "similar":
+            guard let request = SimilarOp.request(req) else {
+                return ["error": "similar needs 2 to \(SimilarOp.maxTexts) texts of 1 to \(SimilarOp.maxTextScalars) characters, a split inside them, private and min_cos", "code": "bad_request"]
             }
-            // No backend is a reading, not an error: the extension falls back to its own matching.
-            // Nothing is logged: not the labels, and not a count per question, which would churn the
-            // activity log once per label pair during a fill.
-            guard let backend = sameQuestion ?? (agent as? SameQuestionBackend) else {
-                return SameQuestion.unavailable("unsupported")
-            }
-            let rawA = req["a"] as? String ?? ""
-            let rawB = req["b"] as? String ?? ""
-            if let skipped = SameQuestion.preModelSkip(rawA: rawA, rawB: rawB) { return skipped }
-            return backend.compare(SameQuestion.compareLabels(rawA: rawA, rawB: rawB, flat: labels))
+            // No backend is a reading, not an error: the extension keeps its own matching. Nothing is logged: not the
+            // texts, and not a count per request, which would churn the activity log on every Fill.
+            guard let backend = similar ?? (agent as? SimilarBackend) else { return SimilarOp.unavailable("unsupported") }
+            return backend.similar(request)
         case "coverGet", "coverInfo", "coverOpen":
             return coverOp(op, req, store: store, openResume: openResume)
         case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeOpen":

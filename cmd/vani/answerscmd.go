@@ -40,6 +40,10 @@ func (e *env) cmdAnswers(args []string) error {
 type similarRequest struct {
 	Texts  []string `json:"texts"`
 	MinCos *float64 `json:"min_cos"`
+	// Split, when set, asks for the pairs that cross it only (semantic.SimilarCross).
+	Split *int `json:"split"`
+	// Private texts are embedded without the vector cache: nothing is read from it or written to it.
+	Private bool `json:"private"`
 }
 
 type similarPairJSON struct {
@@ -60,6 +64,10 @@ type similarReply struct {
 	Truncated int `json:"truncated,omitempty"`
 	// Note says what happened that the pairs alone do not: a cache started again.
 	Note string `json:"note,omitempty"`
+	// Split and Private repeat what the request asked for, so a caller can tell this vani honoured them: an older
+	// one ignores both fields, compares every pair and caches every text.
+	Split   int  `json:"split,omitempty"`
+	Private bool `json:"private,omitempty"`
 }
 
 func unavailableSimilar(reason string, err error) similarReply {
@@ -81,8 +89,13 @@ Which question wordings read alike, by embedding. Reads one JSON object on stdin
 and writes one on stdout:
   {"available":true, "model":"...", "pairs":[{"a":0,"b":3,"cos":0.97,"tier":"likely"}, ...]}
   {"available":false, "reason":"...", "pairs":[]}
-a and b index texts (a < b). Send question keys and labels only, never answer
-values: the texts are embedded and cached on disk (state dir semantic/).
+a and b index texts (a < b). The texts are embedded and cached on disk (state dir
+semantic/), so send question keys and labels only, unless the request is private.
+
+"split": k (1 to len(texts)-1) returns only the pairs with a < k <= b: the first k texts
+are compared with the rest, never with each other. "private": true neither reads nor
+writes the vector cache, so a saved answer value (Fill picking an option) is embedded
+and then forgotten. The reply repeats both ("split", "private") when it honoured them.
 
 tier is "likely" at cos >= %.2f unless the two wordings differ by one content word or a
 contrast word (first/last, current/previous, now/future, ...; semantic.LexicalVeto), and
@@ -131,9 +144,16 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 	if len(req.Texts) > semantic.MaxSimilarTexts {
 		return unavailableSimilar(fmt.Sprintf("%d texts sent, at most %d are compared", len(req.Texts), semantic.MaxSimilarTexts), nil), nil
 	}
+	split := 0
+	if req.Split != nil {
+		split = *req.Split
+		if split < 1 || split >= len(req.Texts) {
+			return similarReply{}, fmt.Errorf("answers split %d is outside 1..%d", split, len(req.Texts)-1)
+		}
+	}
 	if len(req.Texts) < 2 {
 		// Nothing to compare: the answer needs no model.
-		return similarReply{Available: true, Pairs: []similarPairJSON{}}, nil
+		return similarReply{Available: true, Pairs: []similarPairJSON{}, Private: req.Private}, nil
 	}
 	truncated := 0
 	for i, t := range req.Texts {
@@ -161,25 +181,26 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 	defer func() { _ = closeEmb() }()
 
 	var note string
-	dir := semanticDir(e.stateDir)
-	cache, err := semantic.OpenVectorCache(dir, 0)
-	if errors.Is(err, semantic.ErrCache) {
-		// A cache holds nothing the model cannot recompute: start it again, and say so.
-		if rerr := semantic.ResetVectorCache(dir); rerr == nil {
-			cache, err = semantic.OpenVectorCache(dir, 0)
-			note = "the vector cache was unreadable and was started again"
-		}
-	}
-	if err != nil {
-		cache, note = nil, "the vector cache could not be opened, so nothing is cached: "+oneLine(err.Error(), 120)
+	var cache *semantic.VectorCache
+	if !req.Private {
+		cache, note = e.similarCache()
 	}
 
-	pairs, rep, err := semantic.SimilarPairs(ctx, emb, cache, req.Texts, minCos)
+	var pairs []semantic.Pair
+	var rep semantic.Report
+	if split > 0 {
+		pairs, rep, err = semantic.SimilarCross(ctx, emb, cache, req.Texts, split, minCos)
+	} else {
+		pairs, rep, err = semantic.SimilarPairs(ctx, emb, cache, req.Texts, minCos)
+	}
 	if err != nil {
 		reason := "the similarity pass did not run"
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
-			reason = fmt.Sprintf("the similarity pass ran out of time (%v); %d of its wordings were embedded and are kept for the next run", timeout, rep.Scored)
+			reason = fmt.Sprintf("the similarity pass ran out of time (%v)", timeout)
+			if !req.Private {
+				reason += fmt.Sprintf("; %d of its wordings were embedded and are kept for the next run", rep.Scored)
+			}
 			err = nil
 		case errors.Is(err, semantic.ErrUnavailable):
 			reason = "the embedding model is unavailable"
@@ -203,7 +224,26 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 		}
 		out[i] = similarPairJSON{A: p.A, B: p.B, Cos: p.Cos, Tier: tier}
 	}
-	return similarReply{Available: true, Model: emb.Model(), Pairs: out, Truncated: truncated, Note: note}, nil
+	return similarReply{Available: true, Model: emb.Model(), Pairs: out, Truncated: truncated, Note: note, Split: split, Private: req.Private}, nil
+}
+
+// similarCache opens the shared vector cache, starting an unreadable one again. A cache that cannot be opened
+// is no cache (nil), and the note says so: the pass still runs, it only embeds everything.
+func (e *env) similarCache() (*semantic.VectorCache, string) {
+	dir := semanticDir(e.stateDir)
+	cache, err := semantic.OpenVectorCache(dir, 0)
+	note := ""
+	if errors.Is(err, semantic.ErrCache) {
+		// A cache holds nothing the model cannot recompute: start it again, and say so.
+		if rerr := semantic.ResetVectorCache(dir); rerr == nil {
+			cache, err = semantic.OpenVectorCache(dir, 0)
+			note = "the vector cache was unreadable and was started again"
+		}
+	}
+	if err != nil {
+		cache, note = nil, "the vector cache could not be opened, so nothing is cached: "+oneLine(err.Error(), 120)
+	}
+	return cache, note
 }
 
 func joinNote(a, b string) string {

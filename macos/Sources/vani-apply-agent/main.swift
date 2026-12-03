@@ -93,12 +93,12 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
         reply(r.reply, r.error)
     }
 
-    // Safari's route to the on-device model: the helper is in Contents/MacOS, beside Helpers where `vani` is.
-    // It spends nothing and runs at once beside a draft; its deadline is under the client's wait.
-    func sameQuestion(a: String, b: String, reply: @escaping (Data?, String?) -> Void) {
+    // Safari's route to Tessl embeddings (`vani answers similar`). It spends nothing and runs at once beside a draft;
+    // the request is checked again here (the agent trusts no caller), and vani's deadline is under the client's wait.
+    // Settings are re-read per call, as for the Jobs ops.
+    func similar(request: Data, reply: @escaping (Data?, String?) -> Void) {
         touch()
-        let r = SameQuestion.agentReply(a: a, b: b, helper: FMHelper.bundled(helpers: vaniBinary.deletingLastPathComponent(),
-                                                                              seconds: SameQuestion.agentSeconds))
+        let r = SimilarOp.agentReply(request: request, backend: DraftSettings.similar(loadingFrom: storeDir, vaniBinary: vaniBinary))
         reply(r.reply, r.error)
     }
 

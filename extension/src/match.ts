@@ -189,9 +189,22 @@ export function whyNoMatch(field: FieldInfo, bank: Bank, host: string, now: numb
     : `Your saved answer "${clipSaved(r.saved)}" is not one of this form's options.`;
 }
 
+/** Why the walk refused its best candidate: a saved date that has passed, or a saved choice (`answer`'s) this form does not offer. */
+export type Refusal = { kind: "past"; saved: string; noun: string } | { kind: "options"; saved: string; answer: Answer };
+
+/**
+ * The refusal behind matchField's null, or null when nothing was refused (or the field is filled). The same walk as
+ * whyNoMatch, structured: similar.ts reads the answer whose choice is none of the options and asks which option it means.
+ */
+export function refusalOf(field: FieldInfo, bank: Bank, host: string, now: number = Date.now()): Refusal | null {
+  const sink: Refusals = {};
+  if (walk(field, bank, host, now, sink, null)) return null;
+  return sink.refusal ?? null;
+}
+
 /** A candidate the walk refused for a reason worth telling the person (whyNoMatch); only filled when asked for. */
 interface Refusals {
-  refusal?: { kind: "past"; saved: string; noun: string } | { kind: "options"; saved: string };
+  refusal?: Refusal;
   /** A review answer that matches, withheld because it was saved for a different posting. */
   held?: Match;
 }
@@ -335,7 +348,7 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
       // superseded one, so a confident candidate that cannot map ends the search.
       if (c.score >= CONFIDENT) {
         const saved = c.a.value.map(v => v.trim()).filter(Boolean).join(", ");
-        if (sink && saved && listsOptions(field)) sink.refusal = { kind: "options", saved };
+        if (sink && saved && listsOptions(field)) sink.refusal = { kind: "options", saved, answer: c.a };
         return null;
       }
       continue;

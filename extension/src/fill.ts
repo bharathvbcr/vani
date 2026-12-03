@@ -382,7 +382,8 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>): HTMLElem
  * happen; "check" when the choice was made but the widget cannot show which
  * (fill it for review); "ok" when it shows the chosen option.
  */
-async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen?: { emptyList?: boolean }): Promise<false | "ok" | "check"> {
+async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen?: { emptyList?: boolean },
+  late?: (options: string[]) => Promise<string | null>): Promise<false | "ok" | "check"> {
   const isInput = trigger.localName === "input";
   // Watch the page and, for a widget inside a shadow root, that root too: its list
   // usually renders there, where a document observer hears nothing.
@@ -410,6 +411,17 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     }
   }
   let target = choose();
+  // No option maps by its words: `late` (an embedding, similar.ts) may name one while the list stays open. It names one of the
+  // texts it was shown, which is looked up again in the list as it is now.
+  if (!target && late && showing().length > 0) {
+    let p: string | null = null;
+    try { p = await late(showing().map(txt)); } catch { p = null; }
+    if (p !== null) {
+      target = showing().find(o => txt(o) === p) ?? null;
+      // The named option left the list while it was being read: choose nothing else in its name (no typing either).
+      if (!target) return giveUp();
+    }
+  }
   if (!target && isInput && typed && typeahead) {
     setText(trigger as HTMLInputElement, typed);
     typedHere = true;
@@ -728,7 +740,7 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   if (opts.forget !== false) forgetFills();
 }
 
-type Result = { ok: boolean; review?: boolean; reason?: FillOutcome["reason"]; detail?: string; recheck?: () => boolean };
+type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; recheck?: () => boolean };
 
 /** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it. */
 function keptResult(w: WriteResult): Result {
@@ -761,7 +773,7 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
 /** A filled outcome the page then reverted. */
 const revertedOutcome = (o: FillOutcome): FillOutcome => ({ label: o.label, filled: false, reason: "manual", detail: KEPT_NOT, ...(o.key ? { key: o.key } : {}) });
 
-async function fillOne(ref: FieldRef, m: Match, typeahead: boolean): Promise<Result> {
+async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption?: FillOptions["pickOption"]): Promise<Result> {
   const el = ref.els[0]!;
   switch (ref.widget) {
     case "combobox":
@@ -769,7 +781,14 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean): Promise<Res
       if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label);
       const p = pickFrom(m.value, ref.info.label);
       const seen: { emptyList?: boolean } = {};
-      const r = await driveCombo(el, p.pick, m.value[0] ?? "", typeahead, seen);
+      // One saved value whose words are none of the options: the picker may name the option it means (yellow, with why).
+      let picked: string | null = null;
+      const value = m.value[0] ?? "";
+      const late = pickOption && m.value.length === 1 && value !== ""
+        ? async (texts: string[]) => (picked = await pickOption(value, texts, ref.info))
+        : undefined;
+      const r = await driveCombo(el, p.pick, value, typeahead, seen, late);
+      if (r && picked !== null) return { ok: true, review: true, meaning: true, detail: `Your saved "${value.slice(0, 60)}" read as "${String(picked).slice(0, 60)}" by meaning, on this Mac: check it` };
       if (r) return { ok: true, review: r === "check" || p.inferred() };
       return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}) };
     }
@@ -832,6 +851,12 @@ export interface FillOptions {
     get(key: string): Promise<ContactGet>;
     choose(label: string, kind: string): Promise<ContactChoice>;
   };
+  /**
+   * A combobox whose saved value maps onto none of the options it shows: the option that value means, or null
+   * (similar.ts optionPicker: an on-device embedding, gated and bounded there). The fill is then yellow, saying so.
+   * Absent: such a field is left for the person, as before.
+   */
+  pickOption?: (value: string, options: readonly string[], field: FieldInfo) => Promise<string | null>;
 }
 
 // --- undo ---------------------------------------------------------------------------------------
@@ -888,6 +913,8 @@ interface Written {
   ref: FieldRef;
   key: string;
   review: boolean;
+  /** Yellow for an embedding's reading, not for the answer (Match.meaning). */
+  meaning?: true;
   /** The field's value before Fill wrote it. */
   before: string[];
   restore: (() => void) | null;
@@ -920,7 +947,7 @@ export function undoCount(): number {
 function remember(ws: Written[]): void {
   for (const w of ws) {
     try {
-      w.after = recordFill(w.ref, w.key, w.review);
+      w.after = recordFill(w.ref, w.key, w.review, w.meaning === true);
     } catch { continue; } // an unreadable field is a field never claimed as Vani's own
     lastFill.push(w);
   }
@@ -990,7 +1017,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     let before: string[] = [];
     let restore: (() => void) | null = null;
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
-    const r = await fillOne(ref, m, opts.typeahead === true);
+    const r = await fillOne(ref, m, opts.typeahead === true, opts.pickOption);
     if (r.reason === "too_long" && r.detail) {
       // Left empty on purpose: outline it, so the person sees the field was not answered and why.
       mark(ref, true, r.detail);
@@ -998,8 +1025,11 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     }
     if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), key });
     const review = m.review || r.review === true;
+    // Yellow only for an embedding's reading (Match.meaning, or a pick made while the list was open for a match that was
+    // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
+    const meaning = m.meaning === true || (r.meaning === true && !m.review);
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}) }, written: { ref, key, review, before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
     return no({ label, filled: false, reason: "manual", key });
   }

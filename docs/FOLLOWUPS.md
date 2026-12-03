@@ -255,11 +255,31 @@ hidden tabs in write-verify; a run-wide time budget for the on-device model; the
 locked across processes; an older `vani` gets the old request shape; `bundle.sh` was run into a
 scratch folder and the bundle verified. What remains, by design or unmeasured:
 
-- **"Same question?" fills green.** When the model says two labels are the same question, the id's
-  newer answer fills confidently. Its readings were checked on 12 pairs only, not measured.
-  Only the first Fill round asks; a field that appears in a later round gets the plain yellow fill.
-- **Safari's `sameQuestion`** goes through the agent over XPC; it has unit and in-process XPC tests
-  but was not run in Safari itself.
+- **A reworded id read as `likely` fills green.** When the field's id and its exact wording name two
+  answers and the Tessl embedding reads the two wordings as `likely` (cos >= 0.95, no lexical veto),
+  the id's newer answer fills confidently, the one path where a cosine makes a fill green. On the
+  owner's bank (205 answers, 234 wordings, 2026-12-03) 32 pairs of wordings from different answers
+  were `likely`, and some of them looked like different questions; the tier's 0 false merges are on
+  the 106-pair fixture, not held out. If one bites, make this path yellow too. Only the first Fill
+  round runs the meaning phase; a field that appears in a later round gets the plain yellow fill
+  (dropdown picks while a list is open run in every round).
+- **By-meaning yellow fills: cutoffs not held out.** New questions (`likely`, one owner) and option
+  picks (best >= 0.85 and a 0.05 lead) were read off the cases they were tested on. Option picks, on
+  the 28 of extension/test/vectors/option-picks.json's 37 synthetic cases a gated field can reach:
+  words alone 8 right, the embedding 8 more, 0 wrong, 12 left alone. The Go test
+  `TestRealOptionPicksFixtureIsTheModels` (`-tags tessl`) keeps the recorded cosines the model's; like
+  every real-model test it looks for the snapshot in the Hugging Face cache only, so since the snapshot
+  moved to Application Support it SKIPS unless `VANI_TESSL_SNAPSHOT` names it (`VANI_EMBED_REQUIRE=1`
+  turns the skip into a failure).
+  No "different" verdict: where the Apple model said two wordings differed (exact wording's answer,
+  green), the embedding leaves the yellow fill.
+- **Word-overlap option picks still demote their answer.** A yellow fill saved unchanged marks its
+  answer for review (bank.mergeCapture). Fills yellow only for an embedding's reading
+  (`filledBy.meaning`) are exempt; the older word-overlap inferences (`mapChoiceFor` "inferred", a
+  self-identification sentence) are the same shape and still demote. Owner's call.
+- **Safari's `similar`** goes through the agent over XPC; it has unit and in-process XPC tests
+  but was not run in Safari itself. Neither was its cost beside the daemon's idle embedding warm on
+  the GPU measured.
 - **An edited draft or chosen option is still saved for review** (yellow next time), as drafts
   always were: the edit does not make it confident.
 - **Migration crash window.** A crash after the app took the merge and before the digest was

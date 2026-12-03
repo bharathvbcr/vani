@@ -119,3 +119,173 @@ public struct SimilarLabels: Sendable {
         return .available(out, model: reply.model.flatMap { $0.isEmpty ? nil : String($0.prefix(100)) })
     }
 }
+
+// MARK: - the `similar` native op
+
+/// The `similar` native op: Fill asks the bundled `vani answers similar` (Tessl EmbeddingGemma, on this Mac) which of
+/// its texts read alike, three ways (extension/src/similar.ts): a page's question labels against the saved wordings,
+/// a field's label against the one other wording its id names, and one saved value against a field's options.
+///
+///   {"op":"similar","texts":[...],"split":k,"private":bool,"min_cos":x}
+///     -> {"available":true,"pairs":[{"a","b","cos","tier"}]}     every pair has a < k <= b
+///      | {"available":false,"reason":"..."}                      the check did not run: never "no pairs"
+///      | {"error":"...","code":"bad_request"}
+///
+/// Only pairs across `split` are compared. A `private` request (a saved value, never a label) is embedded without the
+/// vector cache, so nothing of it is written to disk; a vani that does not say it honoured that is not trusted. The texts
+/// go to vani's stdin and nowhere else, and nothing is logged. Safari's appex starts no process, so its
+/// `XPCAgentClient` asks the agent, which runs the same `SimilarLabels`.
+public enum SimilarOp {
+    /// Texts per request: a page's labels and the saved wordings, or one value and a field's options.
+    public static let maxTexts = 600
+    public static let maxTextScalars = 300
+    /// A real reply holds a few dozen pairs (labels at min_cos 0.95) or one per option. Past this the reply is refused.
+    public static let maxPairs = 5000
+    /// vani's own deadline (--timeout); the child is killed at `processSeconds`, and Safari's XPC wait covers both.
+    public static let vaniSeconds = 5
+    public static let processSeconds: TimeInterval = 7
+    public static let xpcCallSeconds: TimeInterval = 9
+    static let maxOutputBytes = 1 << 20
+
+    public struct Request: Equatable, Sendable {
+        public var texts: [String]
+        public var split: Int
+        public var isPrivate: Bool
+        public var minCos: Double
+    }
+
+    /// A request off the page: 2..maxTexts texts of 1..maxTextScalars characters (not blank), a split inside them,
+    /// a min_cos in 0...1, and a boolean `private`. Nil for anything else.
+    public static func request(_ req: [String: Any]) -> Request? {
+        guard let raw = req["texts"] as? [Any], (2...maxTexts).contains(raw.count) else { return nil }
+        var texts: [String] = []
+        for item in raw {
+            guard let s = item as? String, s.utf8.count <= 4 * maxTextScalars,
+                  (1...maxTextScalars).contains(s.unicodeScalars.count),
+                  !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            texts.append(s)
+        }
+        guard let split = exactInt(req["split"]), split >= 1, split < texts.count else { return nil }
+        guard let p = req["private"] as? Bool, isBool(req["private"]) else { return nil }
+        guard let m = req["min_cos"] as? Double, isNumber(req["min_cos"]), m.isFinite, (0...1).contains(m) else { return nil }
+        return Request(texts: texts, split: split, isPrivate: p, minCos: m)
+    }
+
+    /// The request as JSON: vani's stdin, and the XPC payload the agent checks again.
+    public static func data(_ r: Request) -> Data {
+        let object: [String: Any] = ["texts": r.texts, "split": r.split, "private": r.isPrivate, "min_cos": r.minCos]
+        return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+    }
+
+    /// The agent's reading of an XPC payload: the same checks as the page's request.
+    public static func request(data: Data) -> Request? {
+        guard data.count <= 1 << 20, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return request(object)
+    }
+
+    /// The agent's answer to one XPC call: the request checked again, then the backend. An unreadable request is an
+    /// error string; a check that could not run is an `available:false` reply.
+    public static func agentReply(request data: Data, backend: SimilarBackend) -> (reply: Data?, error: String?) {
+        guard let r = request(data: data) else { return (nil, "not a similar request (SimilarOp.request)") }
+        guard let out = try? JSONSerialization.data(withJSONObject: backend.similar(r)) else { return (nil, "the reply could not be encoded") }
+        return (out, nil)
+    }
+
+    public static func unavailable(_ reason: String) -> [String: Any] {
+        ["available": false, "reason": String(reason.prefix(200))]
+    }
+
+    /// vani's reply (or the agent's) as the op's closed reply. Every pair must cross the split and name a sent text,
+    /// a private request must come back marked private, and the split must be the one asked for: anything else is
+    /// `available:false` with a reason, never a partial list.
+    public static func checked(_ object: [String: Any], for r: Request) -> [String: Any] {
+        guard let available = object["available"] as? Bool, isBool(object["available"]) else {
+            return unavailable("vani's similar reply had no availability")
+        }
+        guard available else {
+            return unavailable((object["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "vani reported no reason")
+        }
+        guard exactInt(object["split"]) == r.split else { return unavailable("this vani does not compare across a split; rebuild the app") }
+        if r.isPrivate, object["private"] as? Bool != true || !isBool(object["private"]) {
+            return unavailable("this vani cannot embed a private request; rebuild the app")
+        }
+        guard let raw = object["pairs"] as? [Any] else { return unavailable("vani's similar reply had no pairs") }
+        guard raw.count <= maxPairs else { return unavailable("vani returned more than \(maxPairs) pairs") }
+        var pairs: [[String: Any]] = []
+        for item in raw {
+            guard let p = item as? [String: Any], let a = exactInt(p["a"]), let b = exactInt(p["b"]),
+                  a >= 0, a < r.split, b >= r.split, b < r.texts.count,
+                  let cos = p["cos"] as? Double, isNumber(p["cos"]), cos.isFinite, (-1...1).contains(cos),
+                  let tier = p["tier"] as? String, tier == "likely" || tier == "possible" else {
+                return unavailable("vani's similar reply named a pair that was not asked for")
+            }
+            pairs.append(["a": a, "b": b, "cos": cos, "tier": tier])
+        }
+        // The split and privacy go back with the pairs, so a reply relayed by the agent passes this same check again.
+        return ["available": true, "split": r.split, "private": r.isPrivate, "pairs": pairs]
+    }
+
+    /// An integer that JSON carried as one (not a Bool, not 1.5).
+    static func exactInt(_ v: Any?) -> Int? {
+        guard let n = v as? NSNumber, !isBool(n), CFNumberIsFloatType(n) == false else { return nil }
+        return n.intValue
+    }
+
+    static func isBool(_ v: Any?) -> Bool {
+        guard let n = v as? NSNumber else { return false }
+        return CFGetTypeID(n) == CFBooleanGetTypeID()
+    }
+
+    static func isNumber(_ v: Any?) -> Bool {
+        guard let n = v as? NSNumber else { return false }
+        return !isBool(n)
+    }
+}
+
+/// Whatever answers a `similar` request: `SimilarLabels` where a process may be started (the Chrome host, the agent),
+/// `XPCAgentClient` for Safari. The request is already checked; the reply is the op's closed reply.
+public protocol SimilarBackend: Sendable {
+    func similar(_ request: SimilarOp.Request) -> [String: Any]
+}
+
+extension SimilarLabels: SimilarBackend {
+    /// Blocks until vani exits or `SimilarOp.processSeconds` pass; call it off the main thread.
+    public func similar(_ request: SimilarOp.Request) -> [String: Any] {
+        let raw: Data
+        do {
+            raw = try VaniProcess.callRaw(vaniBinary, ["answers", "similar", "--json", "--timeout", "\(SimilarOp.vaniSeconds)s"],
+                                          configPath: configPath, stateDir: stateDir, input: SimilarOp.data(request),
+                                          timeout: min(timeout, SimilarOp.processSeconds), maxOutputBytes: SimilarOp.maxOutputBytes,
+                                          tooOld: "this vani predates similar-wording grouping")
+        } catch {
+            return SimilarOp.unavailable(String(describing: error))
+        }
+        guard let object = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else {
+            return SimilarOp.unavailable("vani's similar reply was not an object")
+        }
+        return SimilarOp.checked(object, for: request)
+    }
+}
+
+/// A `similar` backend for settings that could not be read: every request is unavailable, with the reason.
+struct RefusingSimilarBackend: SimilarBackend {
+    let reason: String
+    func similar(_ request: SimilarOp.Request) -> [String: Any] { SimilarOp.unavailable(reason) }
+}
+
+/// Safari's route: the agent runs vani. An agent that is not running, or predates this call, is
+/// `available:false`, which the extension reads as "the check did not run".
+extension XPCAgentClient: SimilarBackend {
+    public func similar(_ request: SimilarOp.Request) -> [String: Any] {
+        let r = call(timeout: SimilarOp.xpcCallSeconds) { agent, done, box in
+            agent.similar(request: SimilarOp.data(request)) { data, error in
+                if let data { box.set(["reply": data]) } else { box.set(["error": error ?? "the agent sent no result"]) }
+                done.signal()
+            }
+        }
+        guard let data = r["reply"] as? Data, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return SimilarOp.unavailable((r["error"] as? String).map { "the Vani Apply agent: \($0)" } ?? "the Vani Apply agent did not answer")
+        }
+        return SimilarOp.checked(object, for: request)
+    }
+}

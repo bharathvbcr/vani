@@ -321,6 +321,83 @@ describe("waitFor over several roots", () => {
 
 // --- driving a widget ---------------------------------------------------------------------------------
 
+describe("a saved choice none of the options says: the picker names one while the list is open", () => {
+  const picker = (said: string | null | Error, calls: Array<{ value: string; options: readonly string[] }>, before?: () => void) =>
+    async (value: string, options: readonly string[]): Promise<string | null> => {
+      calls.push({ value, options: [...options] });
+      before?.();
+      if (said instanceof Error) throw said;
+      return said;
+    };
+
+  test("its pick is chosen, the fill is yellow, and the outcome says what was read as what", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const c = combo(doc, "lp1", ["Bachelor's Degree", "Master's Degree", "Doctorate"], { openAfter: 0, pick: { shows: 0 } });
+    const calls: Array<{ value: string; options: readonly string[] }> = [];
+    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["MS"]), { pickOption: picker("Master's Degree", calls) });
+    expect(calls).toEqual([{ value: "MS", options: ["Bachelor's Degree", "Master's Degree", "Doctorate"] }]);
+    expect(out).toMatchObject({ filled: true, review: true });
+    expect(shownValue(c)).toEqual(["Master's Degree"]);
+    // Recorded as an embedding's reading, so the form saved as filled does not mark "MS" for review (bank.mergeCapture).
+    const r = ref(c.trigger, "Highest degree", "combobox");
+    expect(filledBy(c.trigger as unknown as HTMLElement, readRefValue(r))).toEqual({ key: "highest degree", review: true, meaning: true });
+    nothingLeft();
+  });
+
+  test("a pick for a match that was already yellow is an ordinary review fill, not a by-meaning one", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const c = combo(doc, "lp0", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
+    const yellow = { ...match("highest degree", ["MS"]), review: true };
+    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), yellow, { pickOption: picker("Master's Degree", []) });
+    expect(out).toMatchObject({ filled: true, review: true });
+    const r = ref(c.trigger, "Highest degree", "combobox");
+    expect(filledBy(c.trigger as unknown as HTMLElement, readRefValue(r))).toEqual({ key: "highest degree", review: true });
+    nothingLeft();
+  });
+
+  test("no pick, a throw, or a name that is not one of the options chooses nothing", async () => {
+    for (const said of [null, new Error("host gone"), "Master of Arts"] as const) {
+      fresh();
+      const doc = new FakeDoc();
+      const c = combo(doc, "lp2", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
+      const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["MS"]), { pickOption: picker(said, []) });
+      expect(out.filled).toBe(false);
+      expect(out.reason).toBe("manual");
+      expect(shownValue(c)).toEqual([]);
+      nothingLeft();
+    }
+  });
+
+  test("an option that leaves the list while the picker reads it is not chosen, and nothing else is chosen for it", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const c = combo(doc, "lp3", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
+    const gone = () => { c.opts[1]!.rendered = false; };
+    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["MS"]), { pickOption: picker("Master's Degree", [], gone) });
+    expect(out.filled).toBe(false);
+    expect(shownValue(c)).toEqual([]);
+    nothingLeft();
+  });
+
+  test("an option the words already map is chosen without asking, and a multi-value answer is never asked about", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const c = combo(doc, "lp4", ["Yes", "No"], { openAfter: 0, pick: { shows: 0 } });
+    const calls: Array<{ value: string; options: readonly string[] }> = [];
+    const out = await fillRef(ref(c.trigger, "Relocate", "combobox"), match("relocate", ["Yes"]), { pickOption: picker("No", calls) });
+    expect(out).toMatchObject({ filled: true });
+    expect(out.review ?? false).toBe(false);
+    expect(shownValue(c)).toEqual(["Yes"]);
+    const c2 = combo(doc, "lp5", ["Alpha", "Beta"], { openAfter: 0, pick: { shows: 0 } });
+    await fillRef(ref(c2.trigger, "Pick", "combobox"), match("pick", ["zz", "yy"]), { pickOption: picker("Alpha", calls) });
+    expect(calls).toEqual([]);
+    expect(shownValue(c2)).toEqual([]);
+    nothingLeft();
+  });
+});
+
 describe("fill waits on the page, not on a clock", () => {
   test("a list that renders 30 ms after the click is chosen long before the 500 ms ceiling", async () => {
     fresh();

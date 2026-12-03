@@ -45,8 +45,11 @@ export type PageToBackground =
    */
   | { type: "jobStart"; kind: JobKind; request: object }
   | { type: "jobPoll"; job: string }
-  /** Whether two wordings ask the same question, answered by the Mac app's on-device model. Two question labels, never a field value or a saved answer. */
-  | { type: "sameQuestion"; a: string; b: string }
+  /**
+   * Which texts read alike, by on-device embedding (the Mac app's similar op, similar.ts): the first `split` texts against the rest.
+   * Labels and saved wordings, or (private: embedded and forgotten, never cached) one saved value and a field's options.
+   */
+  | { type: "similar"; texts: string[]; split: number; private: boolean; minCos: number }
   // Offering to mark a job Applied (applied.ts). The background looks the page up under the URL the page sends only if it
   // is on the sender's own origin (pageSentURL: a single-page board pushes new URLs the browser's sender.url never shows), else the sender URL; keeps the offer for the sender's tab, and marks only on appliedMark.
   | { type: "appliedSignal"; url?: string }
@@ -165,9 +168,18 @@ const optBool = (x: unknown) => x === undefined || typeof x === "boolean";
 /** A tab id the background will pass to chrome.tabs.get. A float or a negative is not one. */
 const optTabId = (m: Record<string, unknown>) => m.tabId === undefined || (typeof m.tabId === "number" && Number.isInteger(m.tabId) && m.tabId >= 0 && m.tabId <= Number.MAX_SAFE_INTEGER);
 const optOrdinal = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 10000);
-/** The longest question label sameQuestion carries (the host's own bound). */
-export const MAX_SAME_LABEL = 300;
-const label = (x: unknown) => typeof x === "string" && x.length > 0 && x.length <= MAX_SAME_LABEL;
+/** The longest text, and the most texts, one similar request carries (the host's own bounds). */
+export const MAX_SIMILAR_TEXT = 300;
+export const MAX_SIMILAR_TEXTS = 600;
+const simText = (x: unknown) => typeof x === "string" && x.length > 0 && x.length <= MAX_SIMILAR_TEXT && x.trim() !== "";
+/** A well-formed similar message: the host checks the same again. */
+export function similarMessage(m: Record<string, unknown>): boolean {
+  const texts = m.texts;
+  return Array.isArray(texts) && texts.length >= 2 && texts.length <= MAX_SIMILAR_TEXTS && texts.every(simText)
+    && typeof m.split === "number" && Number.isInteger(m.split) && m.split >= 1 && m.split < texts.length
+    && typeof m.private === "boolean"
+    && typeof m.minCos === "number" && Number.isFinite(m.minCos) && m.minCos >= 0 && m.minCos <= 1;
+}
 const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_ATTEMPT);
 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
@@ -188,7 +200,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   contactsCopied: m => m.set === undefined || typeof m.set === "boolean",
   jobStart: m => m.kind === "suggest" || m.kind === "draft" || m.kind === "resume" || m.kind === "resumeJob" || m.kind === "autofill",
   jobPoll: m => typeof m.job === "string",
-  sameQuestion: m => label(m.a) && label(m.b),
+  similar: similarMessage,
   appliedSignal: optTabId,
   appliedPending: optTabId,
   jobRow: () => true,
@@ -331,7 +343,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   contactsCopied: POPUP,
   jobStart: PAGE,
   jobPoll: PAGE,
-  sameQuestion: PAGE,
+  similar: PAGE,
   appliedSignal: ANY,
   appliedPending: ANY,
   jobRow: PAGE,

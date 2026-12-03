@@ -34,7 +34,9 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
      written as the one option that begins with it ("City, State, Country"; a bare city that begins
      several options picks none), or an option that shares most but not all of its words with your
      saved one; and a contact basic taken from your saved answers because Jarvis, which is set up here
-     and may hold a newer one, could not be asked. An option that says the opposite of your answer ("not", "no", "never")
+     and may hold a newer one, could not be asked; and, read by meaning on this Mac (see "By meaning" below), a new
+     question matched to one saved answer, or an option your saved choice means but does not say ("Hybrid"
+     as "Mix of remote and office"). An option that says the opposite of your answer ("not", "no", "never")
      is never picked for it. Check these.
    A saved answer longer than the field's character limit (`maxlength`) is never written, cut or
    otherwise: the field stays empty, outlined **yellow**, and its tooltip says how long the answer
@@ -457,14 +459,45 @@ A field id that pages generate (`:r3:`, `react-select-3-input`, `mui-12`, `input
 newer answer captured under it takes it from the old one.
 
 A site can reword a question and keep its id, or give its id to a different question; when the
-field's id and its exact wording name two different saved answers, Fill asks Apple's on-device
-model (the two question labels only, never an answer; at most 10 per Fill, 8 s in all) whether
-they are the same question. "Same": the id's newer answer fills, green. "Different": the
-exact wording's answer fills, green. No answer (no Apple Intelligence, an older Mac app, a
-timeout): the exact wording's answer fills yellow, saying why. An alternative whose own answer has
+field's id and its exact wording name two different saved answers, Fill compares the two wordings
+by meaning (below; the question wordings only, never an answer). When they read as the same
+question (`likely`), the id's newer answer fills, green. Anything less, or no reading at all, leaves
+the exact wording's answer yellow, saying why: a similarity score never says two questions differ,
+so there is no "different" verdict. An alternative whose own answer has
 gone stale is never offered, and a legal or sensitive question (work authorization, sponsorship,
 agreements, attestations, self-identification) is never asked about: it stays yellow, for you to
-read. A choice is written confidently (green) only as the option with exactly its text, the one option it
+read.
+
+**By meaning.** Fill reads wordings by meaning with the Tessl embedding model in `vani answers
+similar` (docs/SIMILARITY.md), on this Mac, nothing sent anywhere. It does three things, each
+only annotating: a confident fill still needs the words to match.
+1. **A reworded id** (above): the two wordings, `likely` or nothing.
+2. **A question Fill does not know:** its label against your saved questions' wordings. When
+   exactly one saved answer reads as the same question (`likely`: cosine 0.95 or more, and no
+   one-word contrast such as first/last or current/previous), it fills **yellow**, saying which
+   saved question it matched. Two answers that both read alike fill nothing. On a real bank of 205
+   answers this matched 1 of a SpaceX form's new questions ("Degree" ~ "degree type"); it is meant to
+   be rare.
+3. **A saved choice none of the options says:** your saved value against the field's options, in a
+   request that is never cached on disk. The closest option is picked, **yellow**, only when it
+   scores 0.85 or more and leads the next one by 0.05 (a blank placeholder option is not one). It is
+   asked only when the words alone map to no option. On the 28 synthetic cases a field could reach
+   (extension/test/vectors/option-picks.json, the model's own cosines; nothing held out: the cutoffs
+   were read off these cases), words alone pick 8 right; this adds 8 more ("Hybrid" as "Mix of remote
+   and office", "Twitter" as "X/Twitter", "Senior" as "Senior level"), picks none wrong, and leaves 12
+   alone. This works in a native `<select>` and in a custom dropdown while Fill has its list open.
+
+Nothing that is legal, sponsorship, clearance, export control, self-identification, a contact basic,
+an essay, a file or a password is read by meaning, on either side, and an answer marked for review,
+secret or with several values is never offered. Bounds: 80 page labels and 600 texts per request,
+8 option requests per Fill, 10 s for the whole phase (8 s per option while a list is open). A
+`vani` built without Tessl, no model snapshot, an older Mac app or a timeout changes nothing, and
+the Fill message says the check did not run. A by-meaning fill saved as it was filled changes nothing
+in your bank: it adds no wording, and your saved answer is not marked for review (an ordinary yellow
+fill saved unchanged is), so the field is read by meaning again next time. Edit it, and your edit is
+saved like any answer you type.
+
+A choice is written confidently (green) only as the option with exactly its text, the one option it
 matches once punctuation is set aside, or one with the same words once spellings are folded ("United
 States" and "United States of America"); where that would be several ("C", "C++", "C#"), nothing is
 chosen. Any other option it picks (a self-identification sentence, a place that begins with your

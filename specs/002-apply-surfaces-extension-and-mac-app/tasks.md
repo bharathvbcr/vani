@@ -25,5 +25,5 @@
 
 ## Phase 5: Open work
 - [ ] [T-016] [US3] Decide and record whether the opt-in submit action in `extension/src/submit.ts` is intended, then make `extension/README.md` and the plan text agree with the code; the README says the extension never submits `extension/src/submit.ts` `extension/README.md` `extension/test/submit.test.ts` depends_on: [T-001]
-- [ ] [T-017] [US2] Run the Safari sameQuestion path in Safari itself, which `docs/FOLLOWUPS.md` records as covered only by unit and in-process XPC tests `macos/Sources/VaniApplyExtension` `docs/FOLLOWUPS.md` depends_on: [T-006]
+- [ ] [T-017] [US2] Run the Safari similar path (formerly sameQuestion) in Safari itself, which `docs/FOLLOWUPS.md` records as covered only by unit and in-process XPC tests `macos/Sources/VaniApplyExtension` `docs/FOLLOWUPS.md` depends_on: [T-006]
 - [ ] [T-018] [US4] Compile and test the Swift files recorded as changed without a Swift toolchain on 2026-11-25 `macos/Sources/VaniApplyKit/Drafting.swift` `macos/Sources/VaniApplyKit/JobRow.swift` `docs/FOLLOWUPS.md`

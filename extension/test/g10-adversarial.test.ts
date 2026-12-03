@@ -91,7 +91,7 @@ describe("adversarial: sender shapes", () => {
   const valid: Record<string, Record<string, unknown>> = {
     setSettings: { settings: { captureSelfId: true } }, deleteAnswer: { key: "zz" }, editAnswer: { key: "zz", value: ["v"] },
     replaceBank: { json: bankJson }, resumeInfo: { url: own }, resumeDelete: { url: own },
-    filled: { keys: [] }, draft: { question: "Why?" }, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, sameQuestion: { a: "Notice period", b: "When can you start?" },
+    filled: { keys: [] }, draft: { question: "Why?" }, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
     jobRow: { url: own }, jobKey: { url: own }, frameReady: {}, resumeGet: { url: own }, resumePreview: {},
     resumeShow: { name: "R.pdf", pdf: pdfOf(32) }, attachResume: { name: "R.pdf", pdf: pdfOf(32), pickedAt: "" },
@@ -330,7 +330,7 @@ describe("sender kinds: the popup, an extension page in a tab, a top frame, a su
   const own = "chrome-extension://clhaobdmkmapebgnmpcfmakbfakmgfip/";
   const ctx = (s: SenderLike, named?: unknown) => senderContext(s, own, named);
   const replaceBank = { type: "replaceBank", json: "{}" } as const;
-  const sameQuestion = { type: "sameQuestion", a: "A", b: "B" } as const;
+  const similar = { type: "similar", texts: ["A", "B"], split: 1, private: false, minCos: 0.95 } as const;
 
   test("the browser's sender, and only it, decides the kind", () => {
     expect(ctx({}).kind).toBe("popup");
@@ -359,9 +359,9 @@ describe("sender kinds: the popup, an extension page in a tab, a top frame, a su
   test("an extension page in a tab holds the popup's rights, never a page's", () => {
     const popupTab = ctx({ tab: { id: 4 }, url: own + "popup.html" });
     expect(checkSender({ ...replaceBank }, popupTab)).toBeNull();
-    expect(checkSender({ ...sameQuestion }, popupTab)).toEqual({ error: "sameQuestion is not accepted from an extension page in a tab", code: "bad_request" });
+    expect(checkSender({ ...similar, texts: [...similar.texts] }, popupTab)).toEqual({ error: "similar is not accepted from an extension page in a tab", code: "bad_request" });
     expect(checkSender({ ...replaceBank }, ctx({}))).toBeNull();
-    expect(checkSender({ ...sameQuestion }, ctx({}))).toEqual({ error: "sameQuestion is not accepted from the popup", code: "bad_request" });
+    expect(checkSender({ ...similar, texts: [...similar.texts] }, ctx({}))).toEqual({ error: "similar is not accepted from the popup", code: "bad_request" });
   });
 
   test("a page, or another extension's page, in a tab is refused popup messages", () => {

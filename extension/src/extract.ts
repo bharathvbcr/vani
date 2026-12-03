@@ -937,7 +937,7 @@ export function sameValues(a: readonly string[], b: readonly string[]): boolean 
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-interface FillRecord { key: string; review: boolean; value: string[] }
+interface FillRecord { key: string; review: boolean; meaning: boolean; value: string[] }
 
 /**
  * What Fill last wrote into each control: the answer's key, whether it was a review fill, and the
@@ -947,10 +947,10 @@ interface FillRecord { key: string; review: boolean; value: string[] }
  */
 let fills = new WeakMap<Element, FillRecord>();
 
-/** Remember that Fill wrote `ref`'s current value for answer `key`; returns that value. */
-export function recordFill(ref: FieldRef, key: string, review: boolean): string[] {
+/** Remember that Fill wrote `ref`'s current value for answer `key` (`meaning`: an embedding chose it); returns that value. */
+export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false): string[] {
   const value = readRefValue(ref);
-  fills.set(ref.els[0]!, { key, review, value });
+  fills.set(ref.els[0]!, { key, review, meaning, value });
   return value;
 }
 
@@ -964,10 +964,10 @@ export function forgetFills(): void {
   fills = new WeakMap();
 }
 
-/** `{key, review}` when `el` was filled by Fill and `value` is still exactly what Fill left in it. */
+/** `{key, review, meaning?}` when `el` was filled by Fill and `value` is still exactly what Fill left in it. */
 export function filledBy(el: Element | undefined, value: readonly string[]): FieldInfo["filledBy"] {
   const rec = el ? fills.get(el) : undefined;
-  return rec && sameValues(rec.value, value) ? { key: rec.key, review: rec.review } : undefined;
+  return rec && sameValues(rec.value, value) ? { key: rec.key, review: rec.review, ...(rec.meaning ? { meaning: true as const } : {}) } : undefined;
 }
 
 /** Whether Fill's record for `el` still matches `value`. none: Fill did not write it. */

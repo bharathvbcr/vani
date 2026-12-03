@@ -14,7 +14,7 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, MAX_SAME_LABEL, type SenderContext, type ToBackground, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
+import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
 import { FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, mergeFill, toFrames } from "./frames";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from "./applied";
@@ -44,8 +44,9 @@ const JOB_CALL_MS = 10_000;
  *  outlasts both, so the host's own timeout answer arrives instead of a false "unreachable". */
 const INGEST_CALL_MS = 40_000;
 
-/** sameQuestion runs Apple's on-device model (3 s typical); an answer later than this is not waited for. */
-export const SAME_QUESTION_MS = 8_000;
+/** similar runs `vani answers similar` (Tessl embeddings, 1 to 4 s typical); the host stops it at 7 s and Safari's agent
+ *  hop at 9 s, so this outlasts both and the host's own "did not run" reply arrives instead of a false "unreachable". */
+export const SIMILAR_MS = 10_000;
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -585,12 +586,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
       return native({ op: "jobResult", job: msg.job });
-    case "sameQuestion": {
-      // Two question labels go to the on-device model and nothing else, whatever else the message carried.
-      if (typeof msg.a !== "string" || typeof msg.b !== "string" || msg.a === "" || msg.b === "" || msg.a.length > MAX_SAME_LABEL || msg.b.length > MAX_SAME_LABEL) {
-        return { error: "bad sameQuestion labels", code: "bad_request" };
-      }
-      return native({ op: "sameQuestion", a: msg.a, b: msg.b }, SAME_QUESTION_MS);
+    case "similar": {
+      // The texts, the split, the privacy and the floor go to the host and nothing else, whatever else the message carried.
+      if (!similarMessage(msg as unknown as Record<string, unknown>)) return { error: "bad similar request", code: "bad_request" };
+      return native({ op: "similar", texts: msg.texts, split: msg.split, private: msg.private, min_cos: msg.minCos }, SIMILAR_MS);
     }
     case "appliedSignal": {
       const tabId = ctx.tabId;

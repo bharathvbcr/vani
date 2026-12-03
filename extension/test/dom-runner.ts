@@ -13,7 +13,8 @@ import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import { intentOf, motivationEssay } from "../src/intents";
 import { BASICS_HOST, basicsFields } from "../src/basics";
 import { matchField } from "../src/match";
-import { observeRoots, runRounds, waitForQuiet } from "../src/rounds";
+import { carryMatches, observeRoots, runRounds, waitForQuiet } from "../src/rounds";
+import { type SimilarRequest, matchAll, settleBySimilarity } from "../src/similar";
 import type { ResumeFetch } from "../src/resume";
 
 const lines: string[] = [];
@@ -558,6 +559,67 @@ async function typeahead(): Promise<void> {
   const none = await fillAll(scanForm(root).refs, bankOf(info("School", "select", ["Nonexistent Academy of Arts"])), "x.example", { typeahead: true });
   check("typeahead opted in, nothing matches: at most one query and one clear, field left empty, reported manual", none[0]?.reason === "manual" && typedEvents <= 2 && input.value === "" && shown() === "", `events ${typedEvents} ${JSON.stringify(none[0])}`);
   check("typeahead never submits", anySubmit === 0 && submitClicks === 0);
+}
+
+/**
+ * Fill by meaning, end to end in a real DOM: the pre-pass pick for a native select is carried into the fill the way
+ * content.ts carries it (a fresh scan, carryMatches), written yellow, recorded as an embedding's reading, and saved
+ * back without demoting the saved answer. Then a typed search box whose picked option leaves the list mid-read.
+ */
+async function byMeaning(): Promise<void> {
+  const box = document.createElement("div");
+  box.innerHTML = '<label for="bm1">Work arrangement</label><select id="bm1"><option value=""></option><option>Remote only</option><option>Office only</option><option>Mix of remote and office</option></select>';
+  document.body.append(box);
+  const bank = bankOf(info("Work arrangement", "select", ["Hybrid"]));
+  // The model's own cosines for this case (test/vectors/option-picks.json, "Hybrid").
+  const cos: Record<string, number> = { "Remote only": 0.8081, "Office only": 0.8009, "Mix of remote and office": 0.8813 };
+  const asked: SimilarRequest[] = [];
+  const ask = async (req: SimilarRequest): Promise<unknown> => {
+    asked.push(req);
+    return { available: true, split: 1, private: req.private, pairs: req.texts.slice(1).map((t, i) => ({ a: 0, b: i + 1, cos: cos[t] ?? 0.1, tier: "possible" })) };
+  };
+  const first = scanForm(box).refs;
+  const settled = matchAll(first, bank, "x.example");
+  await settleBySimilarity(first, settled, ask, { bank, host: "x.example" });
+  const fresh = scanForm(box).refs;
+  const out = await fillAll(fresh, bank, "x.example", { matches: carryMatches(fresh, { refs: first, matches: settled }) });
+  const sel = q<HTMLSelectElement>(box, "#bm1");
+  check("by meaning: the pre-pass pick reaches the select through a fresh scan, yellow", out[0]?.filled === true && out[0].review === true && sel.value === "Mix of remote and office" && asked.length === 1 && asked[0]!.private === true, `${sel.value} ${JSON.stringify(out[0])} ${JSON.stringify(asked)}`);
+  const back = scanForm(box).refs[0]!.info;
+  check("by meaning: the fill is recorded as an embedding's reading", back.filledBy?.meaning === true && back.filledBy.review === true, JSON.stringify(back.filledBy));
+  const saved = mergeCapture(bank, [back], "x.example", NOW()).bank.answers["work arrangement"];
+  check("by meaning: saved as filled, the saved answer keeps its value and is not marked for review", saved?.review === false && saved.value.join() === "Hybrid", JSON.stringify(saved));
+  box.remove();
+
+  const w = document.createElement("div");
+  w.innerHTML = '<div class="select-container"><label id="bm2-l">Highest degree</label><div class="select__control"><div class="select__single-value"></div>' +
+    '<input id="bm2" role="combobox" aria-expanded="false" aria-controls="bm2-list" aria-labelledby="bm2-l"></div></div><div id="bm2-list" role="listbox" hidden></div>';
+  document.body.append(w);
+  const input = q<HTMLInputElement>(w, "#bm2");
+  const list = q<HTMLElement>(w, "#bm2-list");
+  const single = w.querySelector(".select__single-value")!;
+  const render = (opts: string[]) => {
+    list.textContent = "";
+    for (const o of opts) {
+      const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
+      d.addEventListener("click", () => { single.textContent = o; input.value = ""; list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); });
+      list.append(d);
+    }
+    list.hidden = false; input.setAttribute("aria-expanded", "true");
+  };
+  let typedN = 0;
+  input.addEventListener("mousedown", () => render(["Bachelor's Degree", "Master's Degree"]));
+  // Typing "MS" would show an option the saved "MS" maps by its words: what a fill in the vanished option's name would take.
+  input.addEventListener("input", () => { typedN++; render(input.value ? ["MS"] : []); });
+  input.addEventListener("keydown", e => { if (e.key === "Escape") { list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); } });
+  let picks = 0;
+  const out2 = await fillAll(scanForm(w).refs, bankOf(info("Highest degree", "select", ["MS"])), "x.example", {
+    typeahead: true,
+    pickOption: async () => { picks++; render(["Bachelor's Degree"]); return "Master's Degree"; },
+  });
+  check("by meaning: an option that left the list while it was read is not chosen, and nothing is typed in its name",
+    picks === 1 && out2[0]?.filled === false && typedN === 0 && single.textContent === "", `picks ${picks} typed ${typedN} shown ${single.textContent} ${JSON.stringify(out2[0])}`);
+  w.remove();
 }
 
 async function oncePerPage(): Promise<void> {
@@ -1622,6 +1684,7 @@ async function main(): Promise<void> {
     ["multi-select", multiSelect],
     ["dates", dates],
     ["typeahead", typeahead],
+    ["by meaning", byMeaning],
     ["once per page", oncePerPage],
     ["fail-closed capture", failClosedCapture],
     ["hostile page", hostilePage],

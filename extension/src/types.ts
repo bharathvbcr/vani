@@ -35,7 +35,7 @@ export interface FieldInfo {
    * back, not the user answering, so it must not entrench (bump uses, gain a wording or signature)
    * or turn a review fill confident.
    */
-  filledBy?: { key: string; review: boolean };
+  filledBy?: { key: string; review: boolean; meaning?: true };
   /** The field's live character limit (maxlength) when it has one; drafts are sized to it. */
   maxChars?: number;
   /**
@@ -99,6 +99,12 @@ export interface Match {
    * wordings are one question. Only when X's value fits this field and is not stale.
    */
   alternative?: { answer: Answer; value: string[]; wording: string };
+  /**
+   * Set when an embedding chose this fill (similar.ts: a new question read as a saved one, or an option read as the saved
+   * choice). It is yellow for that reading, not for the answer, so the fill coming back unchanged does not mark the
+   * answer for review (bank.mergeCapture).
+   */
+  meaning?: true;
 }
 
 export function emptyBank(): Bank {

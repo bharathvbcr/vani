@@ -173,7 +173,7 @@ beforeAll(async () => {
           })();
         }
         if (msg.type === "fillSettled") { settled++; return Promise.resolve({ ok: true }); }
-        if (msg.type === "sameQuestion") return Promise.resolve({ error: "down" });
+        if (msg.type === "similar") return Promise.resolve({ error: "down" });
         return Promise.resolve({ ok: true });
       },
     },

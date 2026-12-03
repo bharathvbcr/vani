@@ -103,8 +103,7 @@ sign --identifier dev.vbcr.vani.fm "$APP/Contents/MacOS/vani-fm"
 sign --entitlements "$MACOS/Support/Group.entitlements" "$APP"
 codesign --verify --deep --strict "$APP"
 # vani finds the on-device helper as ../MacOS/vani-fm from the folder it runs in
-# (internal/decide/fmbackend), and the host and agent find it the same way
-# (FMHelper.bundled): refuse a bundle where that path is not an executable file.
+# (internal/decide/fmbackend): refuse a bundle where that path is not an executable file.
 [ -f "$APP/Contents/Helpers/../MacOS/vani-fm" ] && [ -x "$APP/Contents/Helpers/../MacOS/vani-fm" ] || { echo "bundle.sh: vani-fm is not at Contents/MacOS/vani-fm" >&2; exit 1; }
 rm -rf "$FINAL"
 mv "$APP" "$FINAL"

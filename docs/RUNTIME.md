@@ -315,9 +315,10 @@ running `vani` (`../MacOS/vani-fm`), else `/Applications/Vani Apply.app/Contents
 missing helper, Apple Intelligence off or not ready, a helper timeout, or 15 s of helper time spent
 in the run (`unavailable/slow`) answers `unavailable`, and then every later question of that run
 does too without starting the helper, so the next backend answers. A refusal or abstention is per
-question. The helper's contract is in macos/README.md, "On-device decisions". The same helper also
-answers the browser extension's `sameQuestion` native op (two question labels, "same" or
-"different"), started by the Chrome host itself and, for Safari, by the Vani Apply agent over XPC.
+question. The helper's contract is in macos/README.md, "On-device decisions". The browser
+extension's "same question?" check no longer uses it: its `similar` native op runs `vani answers
+similar --json` (Tessl embeddings, docs/SIMILARITY.md) from the Chrome host and, for Safari, from the
+Vani Apply agent over XPC (macos/README.md, "Similar wordings").
 
 `vani suggest` fields may carry `max_chars` (the control's maxlength, an integer 0 to 100000, 0 or
 absent for none; a negative or larger value is `bad_request`). It is never sent to a model. A field
