@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func hotVec(dim, hot int) []float32 {
@@ -57,7 +59,7 @@ func TestVectorCacheRoundTripAndKeys(t *testing.T) {
 	if w, _ := c2.Get("m", KindSimilarity, "LinkedIn"); w[0] == 9 {
 		t.Error("Get exposed the cached slice")
 	}
-	if fi, err := os.Stat(filepath.Join(dir, vectorsFileName)); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(filepath.Join(dir, vectorsFileName)); err != nil || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Errorf("file: %v %v", fi, err)
 	}
 	leftovers, _ := filepath.Glob(filepath.Join(dir, ".*tmp*"))

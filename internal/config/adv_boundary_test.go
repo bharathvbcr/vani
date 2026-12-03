@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func shortLock(t *testing.T, d time.Duration) {
@@ -81,12 +82,13 @@ func TestAdvLockFileMode0600(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if ownermode.Enforced(t) && st.Mode().Perm() != 0o600 {
 		t.Errorf("lock file mode %v, want 0600", st.Mode().Perm())
 	}
 }
 
 func TestAdvUnwritableDirIsAClearErrorWithNoPartial(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
 	}

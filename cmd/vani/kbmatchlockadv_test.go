@@ -16,6 +16,8 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
 	"github.com/bharathvbcr/decide"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // TestKBMatchRunHelper is the child of the cross-process tests: a real `vani
@@ -341,6 +343,7 @@ func TestKBMatchLockIsALeafAgainstLedgerAndListing(t *testing.T) {
 
 // An unreadable (permission-denied) store is not a corrupt one: neither run replaces it.
 func TestKBMatchPermissionDeniedStoreIsNeverReplaced(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root reads anything")
 	}

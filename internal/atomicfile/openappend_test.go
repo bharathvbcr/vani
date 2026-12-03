@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func TestOpenAppendReportsCreationOnce(t *testing.T) {
@@ -21,7 +23,7 @@ func TestOpenAppendReportsCreationOnce(t *testing.T) {
 		t.Fatalf("second open: created=%v err=%v", created, err)
 	}
 	f.Close()
-	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(p); ownermode.Enforced(t) && st.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", st.Mode())
 	}
 }

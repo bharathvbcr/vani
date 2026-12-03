@@ -13,6 +13,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/resume"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // oldBlock is a block DevPrism holds from an earlier import: ids unlike any rkb
@@ -82,7 +83,7 @@ func stubBackup(t *testing.T, r *replaceRun, f *fakeDevPrism) {
 
 func replaceSetupCmd(t *testing.T) (bank, rkb string, f *fakeDevPrism, r *replaceRun) {
 	t.Helper()
-	bank, rkb, _ = kbApproved(t, "/opt/devprism/devprism")
+	bank, rkb, _ = kbApproved(t, fakepath.Abs("/opt/devprism/devprism"))
 	f = &fakeDevPrism{blocks: oldBlocks()}
 	r = &replaceRun{}
 	stubBackup(t, r, f)
@@ -229,7 +230,7 @@ func TestKBReplaceDeleteCap(t *testing.T) {
 // A selection that approves nothing leaves an empty pool; replace must not read
 // that as "delete everything".
 func TestKBReplaceEmptyPoolNeverWipesDevPrism(t *testing.T) {
-	_, rkb, selection := kbApproved(t, "/opt/devprism/devprism")
+	_, rkb, selection := kbApproved(t, fakepath.Abs("/opt/devprism/devprism"))
 	if err := os.WriteFile(selection, []byte(`{"sections":[{"title":"x","kind":"entries","entries":[{"entry":"delta-proj","bullets":[]}]}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

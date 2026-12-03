@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/faketool"
 )
 
 // The fixture's claims. clmUnv is the figure rkb has not double-verified.
@@ -108,9 +110,7 @@ func newFixture(t *testing.T) *fixture {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "pdftotext"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	faketool.PDFToText(t, bin)
 	t.Setenv("PATH", bin)
 
 	bullets := map[string]any{}
@@ -171,7 +171,7 @@ func newFixture(t *testing.T) *fixture {
 	f.rkb = &fakeRKB{t: t}
 	f.provider = &fakeProvider{}
 	f.cfg = Config{
-		RKB: "/fake/rkb", CodeRoot: "/fake/code", Bank: bankPath,
+		RKB: fakepath.Abs("/fake/rkb"), CodeRoot: fakepath.Abs("/fake/code"), Bank: bankPath,
 		Selections: []string{basePath, otherPath}, BaseSelection: basePath,
 		Model: "m", Provider: f.provider, Runner: f.rkb,
 		// The fixture lets the base stand in for a model that cannot run, as `vani resume`

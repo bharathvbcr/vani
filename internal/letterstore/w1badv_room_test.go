@@ -5,11 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // Room must not answer "room" where Save refuses before spending: a posting
 // folder the user cannot write into fails Save at the first write.
 func TestW1badvRoomAgreesWithSaveOnAReadOnlyPostingFolder(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}

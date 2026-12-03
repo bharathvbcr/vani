@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 var t0 = time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
@@ -107,7 +108,7 @@ func TestFileModes(t *testing.T) {
 	defer f.Close()
 	di, _ := os.Stat(dir)
 	fi, _ := os.Stat(filepath.Join(dir, "events.jsonl"))
-	if di.Mode().Perm() != 0o700 || fi.Mode().Perm() != 0o600 {
+	if (ownermode.Enforced(t) && di.Mode().Perm() != 0o700) || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("modes dir=%v file=%v", di.Mode().Perm(), fi.Mode().Perm())
 	}
 }

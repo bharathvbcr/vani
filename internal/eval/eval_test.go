@@ -11,6 +11,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func newStore(t *testing.T) (*Store, string, string) {
@@ -107,7 +108,7 @@ func TestTextCacheIsHashNamedPrivateAndTraversalSafe(t *testing.T) {
 		t.Fatalf("hash %q", h)
 	}
 	st, err := os.Stat(filepath.Join(textDir, h))
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Fatalf("stat %v perm %v", err, st)
 	}
 	if h2, err := s.PutText("some description"); err != nil || h2 != h {

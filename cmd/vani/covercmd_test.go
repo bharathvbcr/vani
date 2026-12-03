@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 const coverBody = "I want this role at Northwind."
@@ -243,7 +244,7 @@ func TestJobsCoverBuildSavesAVersionAndUseIsWhatIsFetched(t *testing.T) {
 		t.Fatal("use echoed the letter")
 	}
 	fi, err := os.Stat(used.TextPath)
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("text file %v %v", fi, err)
 	}
 }

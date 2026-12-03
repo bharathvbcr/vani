@@ -446,6 +446,7 @@ func TestReadTailBounds(t *testing.T) {
 
 func TestDoctorRedactorFoldsHomeAndUser(t *testing.T) {
 	t.Setenv("HOME", "/Users/someone")
+	t.Setenv("USERPROFILE", "/Users/someone") // the home os.UserHomeDir reads on Windows
 	r := doctorRedactor()
 	got := r("open /Users/someone/Library/x: denied; SomeOne's access_token=abc123")
 	if strings.Contains(strings.ToLower(got), "someone") || !strings.Contains(got, "~/Library/x") || strings.Contains(got, "abc123") {

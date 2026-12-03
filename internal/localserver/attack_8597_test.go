@@ -7,14 +7,20 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-func scriptBinary(t *testing.T, body string) string {
+// signalScript is a llama-server that kills itself with a signal: a Unix shell
+// script, since Windows has no signals to die by.
+func signalScript(t *testing.T, body string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no signals to die by")
+	}
 	p := filepath.Join(t.TempDir(), "llama-server")
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -23,16 +29,24 @@ func scriptBinary(t *testing.T, body string) string {
 }
 
 func TestAttackExitedBeforeReadyVariants(t *testing.T) {
-	for name, tc := range map[string]struct{ body, want string }{
-		"exit 0":            {"exit 0", "exit status 0"},
-		"exit 0 with noise": {"echo boom >&2; exit 0", "boom"},
-		"killed by SIGTERM": {"kill -TERM $$; sleep 30", "signal: terminated"},
-		"killed by SIGSEGV": {"kill -SEGV $$; sleep 30", "signal: segmentation fault"},
-		"exit 255":          {"exit 255", "exit status 255"},
+	// A child killed by a signal is a shell script: a Go program catches
+	// SIGSEGV and exits with status 2 instead of dying by it.
+	for name, tc := range map[string]struct{ mode, script, want string }{
+		"exit 0":            {mode: "exit0", want: "exit status 0"},
+		"exit 0 with noise": {mode: "noise-exit0", want: "boom"},
+		"killed by SIGTERM": {script: "kill -TERM $$; sleep 30", want: "signal: terminated"},
+		"killed by SIGSEGV": {script: "kill -SEGV $$; sleep 30", want: "signal: segmentation fault"},
+		"exit 255":          {mode: "exit255", want: "exit status 255"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			bin := ""
+			if tc.script != "" {
+				bin = signalScript(t, tc.script)
+			} else {
+				bin = fakeBinary(t, tc.mode)
+			}
 			start := time.Now()
-			_, err := Start(context.Background(), Config{Binary: scriptBinary(t, tc.body), Model: model(t), StartTimeout: time.Minute})
+			_, err := Start(context.Background(), Config{Binary: bin, Model: model(t), StartTimeout: time.Minute})
 			if err == nil || !strings.Contains(err.Error(), "exited before it was ready") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -50,7 +64,7 @@ func TestAttackSquatterOnThePortOfADeadChild(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	}))
 	defer squat.Close()
-	cmd := exec.Command("/bin/sh", "-c", "exit 0")
+	cmd := exec.Command(fakeBinary(t, "exit0"))
 	s := &Server{cmd: cmd, exited: make(chan struct{}), stderr: &capped{limit: 100}}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -65,8 +79,9 @@ func TestAttackSquatterOnThePortOfADeadChild(t *testing.T) {
 
 // Stop and Exited race waitHealthy and waitErr's write under -race.
 func TestAttackStopRacesWaitHealthy(t *testing.T) {
+	sleeper := fakeBinary(t, "sleep")
 	for i := 0; i < 20; i++ {
-		cmd := exec.Command("/bin/sh", "-c", "sleep 30")
+		cmd := exec.Command(sleeper)
 		s := &Server{cmd: cmd, exited: make(chan struct{}), stderr: &capped{limit: 100}}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)

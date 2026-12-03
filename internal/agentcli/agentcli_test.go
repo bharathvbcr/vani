@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -50,11 +51,16 @@ func TestResolve(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(vdir, "3.0.0"), []byte("not executable"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exe(t, filepath.Join(home, ".local", "bin", "claude"), "#!/bin/sh\n")
+	launcher := exe(t, filepath.Join(home, ".local", "bin", exeName("claude")), "#!/bin/sh\n")
+	if runtime.GOOS == "windows" {
+		// No execute bit, and the versions folder's files are not named .exe:
+		// the launcher is what Windows runs.
+		want = launcher
+	}
 	if got, err := Resolve(ClaudeCode, "", home, noenv); err != nil || got != want {
 		t.Errorf("newest version: %q, %v; want %q", got, err, want)
 	}
-	env := exe(t, filepath.Join(home, "elsewhere", "claude"), "#!/bin/sh\n")
+	env := exe(t, filepath.Join(home, "elsewhere", exeName("claude")), "#!/bin/sh\n")
 	getenv := func(k string) string {
 		if k == "VANI_CLAUDE_BIN" {
 			return env
@@ -64,7 +70,7 @@ func TestResolve(t *testing.T) {
 	if got, err := Resolve(ClaudeCode, "", home, getenv); err != nil || got != env {
 		t.Errorf("VANI_CLAUDE_BIN: %q, %v", got, err)
 	}
-	explicit := exe(t, filepath.Join(home, "configured", "claude"), "#!/bin/sh\n")
+	explicit := exe(t, filepath.Join(home, "configured", exeName("claude")), "#!/bin/sh\n")
 	if got, err := Resolve(ClaudeCode, explicit, home, getenv); err != nil || got != explicit {
 		t.Errorf("explicit wins over the variable: %q, %v", got, err)
 	}
@@ -76,7 +82,7 @@ func fake(t *testing.T, kind string, opt Options, out string, runErr error) (*Pr
 	home := t.TempDir()
 	name := map[string]string{ClaudeCode: "claude", Antigravity: "agy"}[kind]
 	opt.Kind, opt.Home = kind, home
-	opt.Binary = exe(t, filepath.Join(home, "bin", name), "#!/bin/sh\n")
+	opt.Binary = exe(t, filepath.Join(home, "bin", exeName(name)), "#!/bin/sh\n")
 	if opt.Getenv == nil {
 		opt.Getenv = func(k string) string {
 			return map[string]string{"ANTHROPIC_API_KEY": "sk-secret", "USER": "u", "CLAUDE_CONFIG_DIR": "/inherited"}[k]
@@ -297,7 +303,13 @@ func TestFlattenConversation(t *testing.T) {
 }
 
 func TestRunProcessKillsTheGroupAtTimeout(t *testing.T) {
-	bin := exe(t, filepath.Join(t.TempDir(), "slow"), "#!/bin/sh\nsleep 30 &\nsleep 30\n")
+	if runtime.GOOS == "windows" {
+		// ownGroup is a no-op there (proc_other.go): only the CLI is killed, and
+		// the run ends after cmd.WaitDelay with its child still running. A pass
+		// here would prove the wait delay, not a group kill.
+		t.Skip("agentcli kills no process group on Windows")
+	}
+	bin := fakeProgram(t, "slow")
 	start := time.Now()
 	_, _, err := runProcess(context.Background(), invocation{bin: bin, dir: t.TempDir(), timeout: 300 * time.Millisecond})
 	if CodeOf(err) != CodeTimeout {
@@ -309,7 +321,7 @@ func TestRunProcessKillsTheGroupAtTimeout(t *testing.T) {
 }
 
 func TestRunProcessBoundsOutput(t *testing.T) {
-	bin := exe(t, filepath.Join(t.TempDir(), "loud"), "#!/bin/sh\nhead -c 5000000 /dev/zero\n")
+	bin := fakeProgram(t, "loud")
 	_, _, err := runProcess(context.Background(), invocation{bin: bin, dir: t.TempDir(), timeout: 20 * time.Second})
 	if CodeOf(err) != CodeBadOutput {
 		t.Fatalf("err = %v", err)
@@ -317,7 +329,7 @@ func TestRunProcessBoundsOutput(t *testing.T) {
 }
 
 func TestRunProcessPassesStdinAndEnvOnly(t *testing.T) {
-	bin := exe(t, filepath.Join(t.TempDir(), "echo"), "#!/bin/sh\nprintf '%s|' \"$FOO\" \"$ANTHROPIC_API_KEY\"\ncat\n")
+	bin := fakeProgram(t, "echo")
 	t.Setenv("ANTHROPIC_API_KEY", "sk-secret")
 	out, _, err := runProcess(context.Background(), invocation{bin: bin, dir: t.TempDir(), env: []string{"FOO=bar"}, stdin: []byte("in"), timeout: 10 * time.Second})
 	if err != nil || string(out) != "bar||in" {
@@ -338,7 +350,7 @@ func TestAntigravityForgetsItsConversation(t *testing.T) {
 		"bad id":   {`{"conversation_id":"--all","status":"SUCCESS","response":"pong"}`, false},
 		"not json": {"Error: boom", false},
 	} {
-		p, err := New(Options{Kind: Antigravity, Home: t.TempDir(), Binary: exe(t, filepath.Join(t.TempDir(), "agy"), "#!/bin/sh\n"), Getenv: func(string) string { return "" }})
+		p, err := New(Options{Kind: Antigravity, Home: t.TempDir(), Binary: exe(t, filepath.Join(t.TempDir(), exeName("agy")), "#!/bin/sh\n"), Getenv: func(string) string { return "" }})
 		if err != nil {
 			t.Fatal(err)
 		}

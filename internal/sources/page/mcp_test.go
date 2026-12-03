@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 const (
@@ -418,7 +420,7 @@ func TestMCPStartFailures(t *testing.T) {
 		t.Errorf("hung handshake: %v", err)
 	}
 
-	missing, err := NewMCPBrowser("/nonexistent/lightpanda", nil, time.Second)
+	missing, err := NewMCPBrowser(fakepath.Abs("/nonexistent/lightpanda"), nil, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +430,7 @@ func TestMCPStartFailures(t *testing.T) {
 	if _, err := NewMCPBrowser("lightpanda", nil, time.Second); err == nil {
 		t.Error("relative binary accepted: PATH lookup would be controlled by the environment")
 	}
-	if _, err := NewMCPBrowser("/opt/lp/lightpanda", nil, 0); err == nil {
+	if _, err := NewMCPBrowser(fakepath.Abs("/opt/lp/lightpanda"), nil, 0); err == nil {
 		t.Error("zero timeout accepted")
 	}
 }

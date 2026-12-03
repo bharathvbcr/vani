@@ -14,6 +14,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func valid() Config {
@@ -100,21 +102,24 @@ func TestValidateRules(t *testing.T) {
 		{"zero llm budget with llm", func(c *Config) { c.LLM = LLM{Provider: "gemini", Model: "m"}; c.Decide.DailyUSD.LLM = 0 }, "daily_usd.llm must be above 0"},
 		{"anthropic without prices", func(c *Config) { c.LLM = LLM{Provider: "anthropic", Model: "m"} }, "needs input_nano_usd_per_token"},
 		{"absurd price", func(c *Config) { c.LLM.InputNanoUSDPerToken = 2_000_000 }, "per-token price above"},
-		{"relative selection", func(c *Config) { c.KB.Bank = "/b/bank.json"; c.KB.Selections = []string{"resumes/a.json"} }, "must be an absolute path"},
+		{"relative selection", func(c *Config) {
+			c.KB.Bank = fakepath.Abs("/b/bank.json")
+			c.KB.Selections = []string{"resumes/a.json"}
+		}, "must be an absolute path"},
 		{"duplicate selection", func(c *Config) {
-			c.KB.Bank = "/b/bank.json"
-			c.KB.Selections = []string{"/b/resumes/a.json", "/b/resumes/../resumes/a.json"}
+			c.KB.Bank = fakepath.Abs("/b/bank.json")
+			c.KB.Selections = []string{fakepath.Abs("/b/resumes/a.json"), fakepath.Abs("/b/resumes/../resumes/a.json")}
 		}, "twice"},
 		{"base not a selection", func(c *Config) {
-			c.KB.Bank = "/b/bank.json"
-			c.KB.Selections = []string{"/b/resumes/a.json"}
-			c.KB.BaseSelection = "/b/resumes/b.json"
+			c.KB.Bank = fakepath.Abs("/b/bank.json")
+			c.KB.Selections = []string{fakepath.Abs("/b/resumes/a.json")}
+			c.KB.BaseSelection = fakepath.Abs("/b/resumes/b.json")
 		}, "must be one of kb.selections"},
-		{"selections without bank", func(c *Config) { c.KB.Selections = []string{"/b/resumes/a.json"} }, "needs kb.bank"},
+		{"selections without bank", func(c *Config) { c.KB.Selections = []string{fakepath.Abs("/b/resumes/a.json")} }, "needs kb.bank"},
 		{"too many selections", func(c *Config) {
-			c.KB.Bank = "/b/bank.json"
+			c.KB.Bank = fakepath.Abs("/b/bank.json")
 			for i := 0; i <= MaxKBSelections; i++ {
-				c.KB.Selections = append(c.KB.Selections, fmt.Sprintf("/b/resumes/%d.json", i))
+				c.KB.Selections = append(c.KB.Selections, fakepath.Abs(fmt.Sprintf("/b/resumes/%d.json", i)))
 			}
 		}, "at most"},
 		{"negative price", func(c *Config) { c.LLM.OutputNanoUSDPerToken = -1 }, "needs input_nano_usd_per_token"},
@@ -456,7 +461,7 @@ func TestSaveAtomicAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if ownermode.Enforced(t) && st.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v, want 0600", st.Mode().Perm())
 	}
 	got, err := Load(p)
@@ -492,7 +497,7 @@ func TestPathsEnvOverride(t *testing.T) {
 	env := map[string]string{}
 	get := func(k string) string { return env[k] }
 	c, s := pathsFor("darwin", get, "/home/u")
-	if c != "/home/u/Library/Application Support/Vani/config.json" || s != "/home/u/Library/Application Support/Vani/state" {
+	if c != filepath.FromSlash("/home/u/Library/Application Support/Vani/config.json") || s != filepath.FromSlash("/home/u/Library/Application Support/Vani/state") {
 		t.Fatalf("defaults wrong: %s %s", c, s)
 	}
 	env["VANI_CONFIG"] = "/x/c.json"
@@ -510,10 +515,12 @@ func TestLinuxPathsFollowXDG(t *testing.T) {
 		env          map[string]string
 		config, stat string
 	}{
-		"spec defaults": {map[string]string{}, "/home/u/.config/vani/config.json", "/home/u/.local/state/vani"},
-		"xdg set":       {map[string]string{"XDG_CONFIG_HOME": "/c", "XDG_STATE_HOME": "/s"}, "/c/vani/config.json", "/s/vani"},
+		"spec defaults": {map[string]string{}, filepath.FromSlash("/home/u/.config/vani/config.json"), filepath.FromSlash("/home/u/.local/state/vani")},
+		// An XDG value must be absolute on the host (filepath.IsAbs).
+		"xdg set": {map[string]string{"XDG_CONFIG_HOME": fakepath.Abs("/c"), "XDG_STATE_HOME": fakepath.Abs("/s")},
+			filepath.Join(fakepath.Abs("/c"), "vani", "config.json"), filepath.Join(fakepath.Abs("/s"), "vani")},
 		// The spec: a relative value is invalid and is ignored.
-		"relative xdg ignored": {map[string]string{"XDG_CONFIG_HOME": "rel", "XDG_STATE_HOME": "./s"}, "/home/u/.config/vani/config.json", "/home/u/.local/state/vani"},
+		"relative xdg ignored": {map[string]string{"XDG_CONFIG_HOME": "rel", "XDG_STATE_HOME": "./s"}, filepath.FromSlash("/home/u/.config/vani/config.json"), filepath.FromSlash("/home/u/.local/state/vani")},
 		"vani overrides win": {map[string]string{"XDG_CONFIG_HOME": "/c", "VANI_CONFIG": "/x/c.json", "VANI_STATE_DIR": "/x/state"},
 			"/x/c.json", "/x/state"},
 	} {
@@ -543,7 +550,7 @@ func TestLinuxPathsFollowXDG(t *testing.T) {
 	}
 	// XDG variables do not move the macOS layout.
 	c, _ := pathsFor("darwin", func(k string) string { return map[string]string{"XDG_CONFIG_HOME": "/c"}[k] }, "/Users/u")
-	if c != "/Users/u/Library/Application Support/Vani/config.json" {
+	if c != filepath.FromSlash("/Users/u/Library/Application Support/Vani/config.json") {
 		t.Errorf("darwin config %s", c)
 	}
 }
@@ -637,27 +644,27 @@ func TestLocalConfigRules(t *testing.T) {
 	c.Decide.Local = &Local{Endpoint: good.Endpoint, Model: "m", Questions: "perslot"}
 	check(c, "decide.local.questions")
 
-	srv := &LocalServer{Binary: "/opt/homebrew/bin/llama-server", ModelPath: "/m/d1.gguf"}
+	srv := &LocalServer{Binary: fakepath.Abs("/opt/homebrew/bin/llama-server"), ModelPath: fakepath.Abs("/m/d1.gguf")}
 	c.Decide.Local = &Local{Model: "m", Server: srv}
 	check(c, "")
 	c.Decide.Local = &Local{Model: "m", Server: srv, Endpoint: good.Endpoint}
 	check(c, "not both")
 	for frag, s := range map[string]*LocalServer{
-		"server.binary":           {Binary: "llama-server", ModelPath: "/m/d1.gguf"},
-		"server.model_path":       {Binary: "/b", ModelPath: "d1.gguf"},
-		"server.context_size":     {Binary: "/b", ModelPath: "/m", ContextSize: 100},
-		"server.start_timeout_ms": {Binary: "/b", ModelPath: "/m", StartTimeoutMS: 300_001},
-		"server.batch_size":       {Binary: "/b", ModelPath: "/m", BatchSize: 16},
-		"within 32..8192":         {Binary: "/b", ModelPath: "/m", BatchSize: 8193},
-		"within 32..4096":         {Binary: "/b", ModelPath: "/m", ContextSize: 4096, BatchSize: 8192},
-		"server.parallel":         {Binary: "/b", ModelPath: "/m", Parallel: 17},
-		"parallel -1":             {Binary: "/b", ModelPath: "/m", Parallel: -1},
+		"server.binary":           {Binary: "llama-server", ModelPath: fakepath.Abs("/m/d1.gguf")},
+		"server.model_path":       {Binary: fakepath.Abs("/b"), ModelPath: "d1.gguf"},
+		"server.context_size":     {Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m"), ContextSize: 100},
+		"server.start_timeout_ms": {Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m"), StartTimeoutMS: 300_001},
+		"server.batch_size":       {Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m"), BatchSize: 16},
+		"within 32..8192":         {Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m"), BatchSize: 8193},
+		"within 32..4096":         {Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m"), ContextSize: 4096, BatchSize: 8192},
+		"server.parallel":         {Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m"), Parallel: 17},
+		"parallel -1":             {Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m"), Parallel: -1},
 	} {
 		c.Decide.Local = &Local{Model: "m", Server: s}
 		check(c, frag)
 	}
 	// vllm-d3 as the shadow: the whole prompt in one 8192-token batch, one slot.
-	c.Decide.Local = &Local{Model: "m", Server: &LocalServer{Binary: "/b", ModelPath: "/m/d3.gguf", BatchSize: 8192, Parallel: 1}}
+	c.Decide.Local = &Local{Model: "m", Server: &LocalServer{Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m/d3.gguf"), BatchSize: 8192, Parallel: 1}}
 	check(c, "")
 	c.Decide.Local = good
 	c.Decide.Shadow = ""
@@ -679,8 +686,8 @@ func TestToolPathsMustBeAbsolute(t *testing.T) {
 		}
 	}
 	c := valid()
-	c.KB = KB{Bank: "/a/bank.json", RKB: "/a/rkb", CodeRoot: "/a"}
-	c.LightpandaBinary = "/a/lightpanda"
+	c.KB = KB{Bank: fakepath.Abs("/a/bank.json"), RKB: fakepath.Abs("/a/rkb"), CodeRoot: fakepath.Abs("/a")}
+	c.LightpandaBinary = fakepath.Abs("/a/lightpanda")
 	if err := c.Validate(); err != nil {
 		t.Fatalf("absolute paths rejected: %v", err)
 	}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/agentcli"
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // afProvider answers every request with text and records what it was asked.
@@ -201,7 +203,8 @@ func TestAutofillRefusesMalformedRequests(t *testing.T) {
 }
 
 func TestAutofillProbe(t *testing.T) {
-	afSetup(t, "", &afProvider{}, func(c *config.Config) { c.Autofill.ClaudePath = "/nonexistent/claude" })
+	claude := fakepath.Abs("/nonexistent/claude")
+	afSetup(t, "", &afProvider{}, func(c *config.Config) { c.Autofill.ClaudePath = claude })
 	stdout, _ := mustCode(t, 0, "autofill", "--probe")
 	var out struct {
 		Providers []autofillProbeRow `json:"providers"`
@@ -210,7 +213,7 @@ func TestAutofillProbe(t *testing.T) {
 		t.Fatalf("%s: %v", stdout, err)
 	}
 	cc := out.Providers[0]
-	if cc.Name != "claude-code" || !cc.Default || cc.Available || !strings.Contains(cc.Detail, "/nonexistent/claude") {
+	if cc.Name != "claude-code" || !cc.Default || cc.Available || !strings.Contains(cc.Detail, strconv.Quote(claude)) {
 		t.Errorf("claude-code row = %+v", cc)
 	}
 	if out.Providers[2].Name != "manvi" {
@@ -233,7 +236,7 @@ func TestAutofillConfigValidation(t *testing.T) {
 		}
 	}
 	cfg := config.Default()
-	cfg.Autofill = config.Autofill{Provider: "manvi", ClaudePath: "~/bin/claude", ClaudeConfigDir: "/x", TimeoutSeconds: 60, ClaudeModel: "claude-opus-5-5"}
+	cfg.Autofill = config.Autofill{Provider: "manvi", ClaudePath: "~/bin/claude", ClaudeConfigDir: fakepath.Abs("/x"), TimeoutSeconds: 60, ClaudeModel: "claude-opus-5-5"}
 	if err := cfg.Validate(); err != nil && strings.Contains(err.Error(), "autofill.") {
 		t.Errorf("a good autofill section was refused: %v", err)
 	}

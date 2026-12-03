@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func TestOpenAppendSymlinkAndDirectoryPaths(t *testing.T) {
@@ -35,6 +37,7 @@ func TestOpenAppendSymlinkAndDirectoryPaths(t *testing.T) {
 }
 
 func TestOpenAppendReadOnlyParent(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory modes")
 	}

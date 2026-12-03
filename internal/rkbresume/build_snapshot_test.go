@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // selPathOf is the selection file a step reads, or "".
@@ -89,7 +90,7 @@ func TestEveryRkbStepReadsTheSnapshotOfTheBank(t *testing.T) {
 		if !bytes.Equal(got, orig) {
 			t.Errorf("step %s read a bank that differs from the one Vani judged", step)
 		}
-		if st, err := os.Stat(bank); err == nil && st.Mode().Perm() != 0o600 {
+		if st, err := os.Stat(bank); err == nil && (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 			t.Errorf("snapshot mode %o, want 0600", st.Mode().Perm())
 		}
 		seen = append(seen, step)
@@ -187,7 +188,7 @@ func TestRkbRunsWithATempFolderInsideTheBuildFolder(t *testing.T) {
 			t.Errorf("step %s: TMPDIR = %q, want <build folder>/tmp", step, tmp)
 			return
 		}
-		if st, err := os.Stat(tmp); err != nil || !st.IsDir() || st.Mode().Perm() != 0o700 {
+		if st, err := os.Stat(tmp); err != nil || !st.IsDir() || (ownermode.Enforced(t) && st.Mode().Perm() != 0o700) {
 			t.Errorf("step %s: rkb's temp folder %s is not a private directory (%v)", step, tmp, err)
 		}
 		if step == "fit" { // what rkb's fit leaves when it is killed
@@ -324,7 +325,7 @@ func TestBuildSweepsItsWorkFolderAndWorksInsideIt(t *testing.T) {
 			t.Errorf("the build left %s behind", e.Name())
 		}
 	}
-	if st, err := os.Stat(work); err != nil || st.Mode().Perm() != 0o700 {
+	if st, err := os.Stat(work); err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o700) {
 		t.Errorf("work folder: %v %v", st, err)
 	}
 }

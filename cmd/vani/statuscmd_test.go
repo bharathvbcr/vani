@@ -12,9 +12,10 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -241,9 +242,7 @@ func TestStatusJSONHeldBudgetLockIsBoundedAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := filelock.TryLock(lock, true); err != nil {
-		t.Fatal(err)
-	}
+	holdManviLock(t, lock)
 	old := statusTimeout
 	statusTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { statusTimeout = old })
@@ -355,7 +354,7 @@ func TestStatusJSONDecideSection(t *testing.T) {
 	}
 	cfg.Decide.Shadow = "local"
 	cfg.Decide.Local = &config.Local{
-		Server: &config.LocalServer{Binary: "/opt/homebrew/bin/llama-server", ModelPath: "/tmp/m.gguf"},
+		Server: &config.LocalServer{Binary: fakepath.Abs("/opt/homebrew/bin/llama-server"), ModelPath: fakepath.Abs("/tmp/m.gguf")},
 		Model:  "d1-3b",
 	}
 	if err := config.Save(cfgPath, cfg); err != nil {
@@ -831,7 +830,7 @@ func TestRunRecordIsPrivateAndReplacedWhole(t *testing.T) {
 		}
 	}
 	st, err := os.Stat(runRecordPath(stateDir))
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Fatalf("record mode: %v %v", st, err)
 	}
 	ents, _ := os.ReadDir(filepath.Dir(runRecordPath(stateDir)))

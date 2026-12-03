@@ -13,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
 	"github.com/bharathvbcr/Vani/internal/rkbresume"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func TestJobsResumeBuildSavesATailoredVersionAndMovesCurrent(t *testing.T) {
@@ -38,7 +39,7 @@ func TestJobsResumeBuildSavesATailoredVersionAndMovesCurrent(t *testing.T) {
 	if b, err := os.ReadFile(v1.PDFPath); err != nil || !bytes.Equal(b, testPDF) {
 		t.Errorf("the path does not hold the PDF: %v", err)
 	}
-	if fi, _ := os.Stat(v1.PDFPath); fi == nil || fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(v1.PDFPath); fi == nil || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Errorf("pdf mode = %v", fi)
 	}
 	// The choice stays in the store; the reply carries neither it nor the PDF.

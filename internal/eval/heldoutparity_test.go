@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -46,6 +47,9 @@ func python(t *testing.T, args ...string) []byte {
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not available")
+	}
+	if runtime.GOOS == "windows" && exec.Command(py, "-c", "").Run() != nil {
+		t.Skip("python3 on PATH is the Microsoft Store alias, not a Python")
 	}
 	out, err := exec.Command(py, append([]string{"-I"}, args...)...).Output()
 	if err != nil {

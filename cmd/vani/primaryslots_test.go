@@ -9,6 +9,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -198,7 +199,7 @@ func TestPrimarySlotsWiring(t *testing.T) {
 	cfg := defaultWithLLM()
 	cfg.Decide.OpenRouterModel = ""
 	promoted := []string{jdtriage.Families[0].Slot.Name}
-	cfg.Decide.Lappi = &config.Lappi{Socket: "/tmp/vani-test-no-agent.sock", PrimarySlots: promoted}
+	cfg.Decide.Lappi = &config.Lappi{Socket: fakepath.Abs("/tmp/vani-test-no-agent.sock"), PrimarySlots: promoted}
 	cfg.Decide.Shadow = "lappi"
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 var (
@@ -33,7 +35,7 @@ func TestStoreRoundTripAndCurrency(t *testing.T) {
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(path); err != nil || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Errorf("store mode: %v %v", fi, err)
 	}
 	r, err := OpenStore(path)

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -114,9 +115,13 @@ func TestLoadRefusesTraversalAndBadFiles(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "adir.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	notExist := "no such file"
+	if runtime.GOOS == "windows" {
+		notExist = "cannot find the file"
+	}
 	for id, want := range map[string]string{
 		"wrong-id": "does not match", "unknown-field": "unknown field", "trailing": "trailing data",
-		"huge": "exceeds", "missing": "no such file", "adir": "not a regular file",
+		"huge": "exceeds", "missing": notExist, "adir": "not a regular file",
 	} {
 		if _, err := Load(dir, id); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Load(%s) = %v, want %q", id, err, want)
@@ -379,7 +384,7 @@ func TestApplyRefusesSponsorshipAndInvalidResult(t *testing.T) {
 }
 
 func TestDir(t *testing.T) {
-	if got := Dir(config.Config{}, "/s"); got != "/s/tracks" {
+	if got := Dir(config.Config{}, "/s"); got != filepath.Join("/s", "tracks") {
 		t.Fatalf("default dir %q", got)
 	}
 	if got := Dir(config.Config{TracksDir: "/t"}, "/s"); got != "/t" {

@@ -19,6 +19,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // setup points the CLI at a temp config and state dir.
@@ -123,7 +125,7 @@ func TestInitRefusesOverwrite(t *testing.T) {
 	cfgPath, _ := setup(t)
 	mustCode(t, 0, "init")
 	st, err := os.Stat(cfgPath)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Fatalf("config not created 0600: %v %v", err, st)
 	}
 	if err := os.WriteFile(cfgPath, []byte("keep"), 0o600); err != nil {
@@ -193,8 +195,9 @@ func TestLaunchdPlistPrintsAndInstallsNothing(t *testing.T) {
 	const secret = "sk-ant-not-a-real-key-0000"
 	t.Setenv("ANTHROPIC_API_KEY", secret)
 	t.Setenv("OPENROUTER_API_KEY", secret)
-	o, _ := mustCode(t, 0, "launchd", "plist", "--binary", "/opt/v&v/vani", "--label", "dev.test")
-	for _, want := range []string{"<string>dev.test</string>", "/opt/v&amp;v/vani", "<string>daemon</string>", filepath.Join(stateDir, "logs", "vani.err.log")} {
+	bin := fakepath.Abs("/opt/v&v/vani")
+	o, _ := mustCode(t, 0, "launchd", "plist", "--binary", bin, "--label", "dev.test")
+	for _, want := range []string{"<string>dev.test</string>", strings.ReplaceAll(bin, "&", "&amp;"), "<string>daemon</string>", filepath.Join(stateDir, "logs", "vani.err.log")} {
 		if !strings.Contains(o, want) {
 			t.Errorf("plist missing %q:\n%s", want, o)
 		}
@@ -228,7 +231,7 @@ func TestLaunchdPlistPinsDefaultPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath, stateDir := config.Paths(os.Getenv, home)
-	o, _ := mustCode(t, 0, "launchd", "plist", "--binary", "/opt/vani")
+	o, _ := mustCode(t, 0, "launchd", "plist", "--binary", fakepath.Abs("/opt/vani"))
 	if got, want := plistEnv(t, o), envBlock(cfgPath, stateDir); got != want {
 		t.Errorf("EnvironmentVariables:\n%s\nwant:\n%s", got, want)
 	}
@@ -241,14 +244,14 @@ func TestLaunchdPlistPinsDefaultPaths(t *testing.T) {
 // path would name a different file. Refused like a relative --binary.
 func TestLaunchdPlistRefusesRelativePaths(t *testing.T) {
 	for name, tc := range map[string]struct{ cfg, state, want string }{
-		"relative config": {"Vani/.state/config.json", "/abs/state", "VANI_CONFIG"},
-		"relative state":  {"/abs/config.json", ".state/state", "VANI_STATE_DIR"},
-		"dot config":      {"./config.json", "/abs/state", "VANI_CONFIG"},
+		"relative config": {"Vani/.state/config.json", fakepath.Abs("/abs/state"), "VANI_CONFIG"},
+		"relative state":  {fakepath.Abs("/abs/config.json"), ".state/state", "VANI_STATE_DIR"},
+		"dot config":      {"./config.json", fakepath.Abs("/abs/state"), "VANI_CONFIG"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("VANI_CONFIG", tc.cfg)
 			t.Setenv("VANI_STATE_DIR", tc.state)
-			code, o, e := do(t, "launchd", "plist", "--binary", "/opt/vani")
+			code, o, e := do(t, "launchd", "plist", "--binary", fakepath.Abs("/opt/vani"))
 			if code != 2 {
 				t.Fatalf("exit %d, want 2 (stderr %q)", code, e)
 			}
@@ -270,7 +273,7 @@ func TestLaunchdPlistEscapesPinnedPaths(t *testing.T) {
 	stateDir := filepath.Join(dir, `s&<t>`)
 	t.Setenv("VANI_CONFIG", cfgPath)
 	t.Setenv("VANI_STATE_DIR", stateDir)
-	o, _ := mustCode(t, 0, "launchd", "plist", "--binary", "/opt/vani")
+	o, _ := mustCode(t, 0, "launchd", "plist", "--binary", fakepath.Abs("/opt/vani"))
 	if strings.Contains(o, "v&v") || strings.Contains(o, "<cfg>") || strings.Contains(o, "s&<t>") {
 		t.Errorf("unescaped path in:\n%s", o)
 	}

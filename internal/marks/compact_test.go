@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // randomHistory writes n random mark and note changes over keys postings,
@@ -260,6 +262,7 @@ func TestCompactOfANeverWrittenStoreCreatesNothing(t *testing.T) {
 // The rewrite goes to a temp file first: when it cannot be made, the store
 // is left as it was and still reads.
 func TestFailedCompactionLeavesTheStore(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Getuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}

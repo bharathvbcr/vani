@@ -15,6 +15,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/childenv"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // TestHelperProcess is the fake DevPrism server: the test binary re-execs
@@ -22,6 +25,10 @@ import (
 // interleaves noise (a notification, a server request, a stale response) before
 // every real response. The jd_text argument selects the behaviour.
 func TestHelperProcess(t *testing.T) {
+	if os.Getenv("VANI_FAKE_CAT") == "1" { // echo stdin, as cat does
+		_, _ = io.Copy(os.Stdout, os.Stdin)
+		os.Exit(0)
+	}
 	if os.Getenv("VANI_FAKE_SERVER") != "1" {
 		return
 	}
@@ -483,10 +490,15 @@ func TestChildEnvironmentIsMinimal(t *testing.T) {
 		t.Fatal(err)
 	}
 	sort.Strings(out.Env)
+	// The child gets childenv.Minimal's variables (on Windows also SystemRoot,
+	// TEMP, TMP and USERPROFILE) and "VANI_FAKE_SERVER"; anything else is a leak.
+	passed := map[string]bool{"VANI_FAKE_SERVER": true}
+	for _, e := range childenv.Minimal() {
+		k, _, _ := strings.Cut(e, "=")
+		passed[k] = true
+	}
 	for _, k := range out.Env {
-		switch k {
-		case "PATH", "HOME", "TMPDIR", "VANI_FAKE_SERVER":
-		default:
+		if !passed[k] {
 			// Go's runtime/exec may add nothing else; anything here is a leak.
 			t.Errorf("unexpected env key %q in child (all: %v)", k, out.Env)
 		}
@@ -726,14 +738,13 @@ func TestStartFailures(t *testing.T) {
 	if _, err := Start(context.Background(), Config{}); err == nil {
 		t.Fatal("empty BinaryPath accepted")
 	}
-	if _, err := Start(context.Background(), Config{BinaryPath: "/nonexistent/devprism"}); err == nil {
+	if _, err := Start(context.Background(), Config{BinaryPath: fakepath.Abs("/nonexistent/devprism")}); err == nil {
 		t.Fatal("missing binary accepted")
 	}
 	// A server that never answers the handshake must hit StartTimeout.
 	cfg := fakeConfig(t)
-	cfg.BinaryPath = "/bin/cat" // cat echoes our request back: id matches but method is set, so it is ignored
-	cfg.Args = []string{"-"}
-	cfg.Env = nil
+	// A cat echoes our request back: the id matches but method is set, so it is ignored.
+	cfg.Env = []string{"VANI_FAKE_CAT=1"}
 	cfg.StartTimeout = 300 * time.Millisecond
 	if _, err := Start(context.Background(), cfg); !errors.Is(err, ErrCallTimeout) {
 		t.Fatalf("silent server: err = %v, want ErrCallTimeout", err)
