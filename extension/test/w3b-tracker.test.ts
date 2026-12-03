@@ -67,6 +67,19 @@ describe("w3b: provenance of captured fields", () => {
     expect(s.editOverFill).toBe(1);
   }, 20_000);
 
+  test("a value Review applied is carried by the next Submit, as an answer or a draft as committed", async () => {
+    const s = await scenarios();
+    expect(s.reviewApplied, "both applied fields, the sure copy as an answer and the other as a draft").toBe(1);
+    expect(s.reviewUncommitted, "without the panel's commit a scripted write is never sent").toBe(0);
+  }, 20_000);
+
+  test("Review's tags survive a Save that re-reads the page, and an undone apply is taken back", async () => {
+    const s = await scenarios();
+    expect(s.reviewTagsKept, "answerOf and the AI flag are read from the field's element").toBe(1);
+    expect(s.reviewTagsAbsorbed, "a trusted focusout's re-read keeps answerOf").toBe(1);
+    expect(s.reviewRetracted, "a retracted commit is not sent; the other one is").toBe(1);
+  }, 20_000);
+
   test("a real click on a label marks the control it names", async () => {
     const s = await scenarios();
     expect(s.labelControl).toBe(1);

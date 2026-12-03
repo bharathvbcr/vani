@@ -24,6 +24,7 @@ import { formatJobDetails } from "./jobinfo";
 import { resumeRow } from "./resumerow";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
+import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -1887,6 +1888,28 @@ $("#selfid").onchange = async () => {
   await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
   await refresh();
 };
+// Review's provider is this browser's own preference (chrome.storage.local), not a bank setting: the Mac app validates those.
+const providerSelect = $("#autofill-provider") as HTMLSelectElement | null;
+if (providerSelect) {
+  for (const p of PROVIDERS) {
+    const o = document.createElement("option");
+    o.value = p;
+    o.textContent = PROVIDER_OPTIONS[p];
+    providerSelect.append(o);
+  }
+  void (async () => {
+    try { providerSelect.value = parseProvider((await chrome.storage.local.get(PROVIDER_KEY))[PROVIDER_KEY]); } catch { providerSelect.value = ""; }
+  })();
+  providerSelect.onchange = async () => {
+    const p = parseProvider(providerSelect.value);
+    try {
+      await chrome.storage.local.set({ [PROVIDER_KEY]: p });
+      toast(`AI review provider: ${providerSelect.selectedOptions[0]?.text ?? "Vani's default"}`);
+    } catch (e) {
+      toast(`Could not save the AI review provider: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
 $("#disabled").onchange = async () => {
   if (!current || !host) return;
   const on = ($("#disabled") as HTMLInputElement).checked;

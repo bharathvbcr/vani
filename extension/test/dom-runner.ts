@@ -438,6 +438,14 @@ async function liveHelp(): Promise<void> {
   check("draft: a kept draft is saved for review, never as a confident answer", rescanned.info.drafted === true && savedWhy?.review === true, JSON.stringify(savedWhy));
   const again = draftOffer(rescanned.info, rescanned.manual, 80);
   check("draft: a field holding a Vani draft offers regenerate, and the offer carries no field text", again.offer === "regenerate" && again.button === "Regenerate" && !JSON.stringify(again).includes("Replacement"), JSON.stringify(again));
+  // Review's Apply tags the fields it wrote (content.applyProposal); every scan reads them back, so a later save keeps them.
+  ta.setAttribute("data-vani-ai", "1");
+  q<HTMLSelectElement>(box, "#lh-off").setAttribute("data-vani-answer-of", "office");
+  const tagged = scanForm(box).refs;
+  const tWhy = tagged.find(r => r.info.label.startsWith("Why are you"));
+  const tOff = tagged.find(r => r.els[0]?.id === "lh-off");
+  check("review tags: a scan reads data-vani-ai and data-vani-answer-of into the field", tWhy?.info.aiApplied === true && tWhy.info.answerOf === undefined &&
+    tOff?.info.answerOf === "office" && tOff.info.aiApplied === undefined, JSON.stringify([tWhy?.info, tOff?.info]));
 
   clearMarks();
   box.remove();

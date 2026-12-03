@@ -1194,6 +1194,21 @@ describe("undo the last fill", () => {
     expect(a.el.attrs["data-vani-draft-text"]).toBeUndefined();
   });
 
+  test("an undone field Review applied loses its tags, and the caller is told which fields went back", async () => {
+    fresh();
+    const a = mk("A"), b = mk("B");
+    await fillBoth(a.r, b.r);
+    a.el.setAttribute("data-vani-ai", "1");
+    b.el.setAttribute("data-vani-answer-of", "heard");
+    b.el.value = "typed since";
+    const back: FieldRef[] = [];
+    expect(await undoFill(r => back.push(r))).toEqual({ restored: 1, edited: 1, manual: 0, gone: 0 });
+    expect(back).toEqual([a.r]);
+    expect(a.el.attrs["data-vani-ai"]).toBeUndefined();
+    // A field the person changed since keeps everything, its tags included.
+    expect(b.el.attrs["data-vani-answer-of"]).toBe("heard");
+  });
+
   test("a field the person has edited since is never clobbered, and keeps its outline", async () => {
     fresh();
     const a = mk("A"), b = mk("B");

@@ -130,7 +130,7 @@ interface Refusals {
 }
 
 /** A review answer fills again only on the posting it was saved for. No page key keeps today's fill. */
-function reviewHeld(a: Answer, pageKey: string | null): boolean {
+export function reviewHeld(a: Answer, pageKey: string | null): boolean {
   return a.review === true && pageKey !== null && pageKey !== "" && typeof a.postingKey === "string" && a.postingKey !== "" && a.postingKey !== pageKey;
 }
 

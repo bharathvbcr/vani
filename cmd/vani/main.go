@@ -406,6 +406,10 @@ commands:
                              on stdout (spends from the daily llm budget)
   suggest                    triage a form's new fields with the decision model and draft the
                              essays: JSON request on stdin, JSON reply on stdout
+  autofill [--probe [--live]]
+                             review a filled form against the answer bank with Claude Code,
+                             Antigravity or Manvi: JSON request on stdin, validated proposals
+                             on stdout; --probe lists which providers can be asked
   resume                     build a resume PDF for one job with rkb (the model picks the
                              bullets): JSON request on stdin, JSON reply with the PDF on stdout
   cover                      one cover letter for the same JSON job request as draft (the question
@@ -711,6 +715,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdDraft(args[1:])
 	case "suggest":
 		cmdErr = e.cmdSuggest(args[1:])
+	case "autofill":
+		cmdErr = e.cmdAutofill(args[1:])
 	case "resume":
 		cmdErr = e.cmdResume(args[1:])
 	case "cover":

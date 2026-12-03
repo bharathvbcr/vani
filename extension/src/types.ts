@@ -38,6 +38,23 @@ export interface FieldInfo {
   filledBy?: { key: string; review: boolean };
   /** The field's live character limit (maxlength) when it has one; drafts are sized to it. */
   maxChars?: number;
+  /**
+   * Set by Review's Apply when the value is a saved answer copied as it is (autofilljob.saveAs "answer"): the save
+   * stores into that answer, so this wording joins its labels and the next Fill answers it without a model. Used only
+   * while that answer still holds exactly this value (bank.mergeCapture).
+   */
+  answerOf?: string;
+  /**
+   * The value Review's Apply wrote when it tagged the field aiApplied (read back from the page's tag). A field whose
+   * value is no longer this one was changed by the person after the Apply, and is saved as their own answer.
+   */
+  aiValue?: string[];
+  /**
+   * Set by Review's Apply when the value is the provider's (autofilljob.saveAs "review"): saved for review only, under
+   * this field's own key and for any posting, never into a confident answer or the answers that share its intent
+   * (bank.mergeCapture). An AI value must not overwrite what the person answered elsewhere.
+   */
+  aiApplied?: boolean;
 }
 
 /** One remembered answer. */

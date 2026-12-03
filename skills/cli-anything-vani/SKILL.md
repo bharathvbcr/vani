@@ -254,6 +254,12 @@ owner's calls.
   stdin (`op` put, list, get, import or choose) and a JSON reply. The values are the owner's
   personal data, so never run it unattended, never log or quote its replies, and never pass
   what it returns to a model; `choose` itself shows a model only the keys and descriptions.
+- `vani autofill` reviews a filled application form: a JSON request on stdin (the page's fields,
+  how each was filled, and the saved answers) and a JSON reply of checked proposals to set or
+  flag fields. The provider is Claude Code, Antigravity or Manvi (`autofill.provider` in config,
+  or the request's `provider`). The request carries the owner's saved answers to that model by
+  the owner's choice, so never run it unattended or log its replies. `vani autofill --probe`
+  reports which providers are installed (`--live` also asks each one a test question).
 
 ## App actions from the CLI
 

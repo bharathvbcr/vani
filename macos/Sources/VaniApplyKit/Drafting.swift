@@ -475,7 +475,7 @@ public struct DraftRunner: Sendable {
         if kind == .resumeJob { return runResumeJob(input: input) }
         let failure: DraftReply
         switch invoke(kind.rawValue, input: input, timeout: kind == .draft ? timeout : kind.timeout, withDecisionKey: kind == .suggest,
-                      usesModel: kind.usesModel, maxOutputBytes: kind.maxReplyBytes) {
+                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes) {
         case let .failure(f):
             failure = f
         case let .output(out):

@@ -11,7 +11,7 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { type FieldRef, filledBy, forgetFill, readRefValue, scanForm, writeStatus } from "./extract";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, undoCount, undoFill } from "./fill";
 import { NOT_RUN_NOTE, readChoice, readGet } from "./contacts";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
@@ -49,6 +49,11 @@ import { isHttpUrl } from "./joblink";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
 import { emptyBank, type Match } from "./types";
+import {
+  AUTOFILL_TIMEOUT_MS, type BuiltRequest, PROVIDER_KEY, type Proposal, type Provider, type ReviewReply, type ReviewSource, buildAutofillRequest, canApply,
+  parseAutofillReply, parseProvider, providerName, reasonsByLabel, retell, reviewMatch, reviewTitle, summaryLine, trimmedNote, inApplyAll,
+  changeText, proposedValue, settleApply,
+} from "./autofilljob";
 import { createBankMemo } from "./bankcache";
 import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
@@ -319,6 +324,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     now: Date.now,
   });
   bankMemo.invalidate(); // the fill counts below change the bank's revision
+  lastFillReasons = reasonsByLabel(outcomes); // Review tells the provider why Fill left a field
   const keys = outcomes.filter(o => o.filled && o.key).map(o => o.key!);
   if (keys.length) void send({ type: "filled", keys }).catch(() => undefined);
   const filled = outcomes.filter(o => o.filled).length;
@@ -349,7 +355,12 @@ function syncUndo(): void {
 
 /** Put back what the last fill wrote, keeping anything the person has changed since, and say what happened. */
 async function undoLastFill(): Promise<void> {
-  const r = await undoFill();
+  // A field Review's Apply wrote was committed for saving (tracker.commit): put back, it is no longer the owner's answer.
+  const r = await undoFill(ref => {
+    if (!reviewCommitted.has(ref)) return;
+    reviewCommitted.delete(ref);
+    tracker.retract({ ...ref.info });
+  });
   syncUndo();
   const parts = [`Undid ${r.restored} filled field${r.restored === 1 ? "" : "s"}`];
   if (r.edited) parts.push(`${r.edited} you have changed since were kept`);
@@ -435,6 +446,7 @@ function ensurePanel(): void {
       button:active:not(:disabled){filter:brightness(0.94)}
       button.s{background:#334155}
       button.g{background:#8b5cf6}
+      button.ai{background:#0e7490}
       button.c{background:#475569}
       button.b-scrape{background:#0284c7}
       button:disabled{opacity:.5;cursor:default}
@@ -490,6 +502,7 @@ function ensurePanel(): void {
           <span class="pill act" id="missed-badge" style="display:none;background:#78350f;color:#fcd34d;" title="Missed required fields"></span>
           <button class="f" title="Fill matching questions (Alt+Shift+F)">Fill</button>
           <button class="g" title="Ask decision model about new free-text questions and draft essays">Suggest</button>
+          <button class="ai" title="Ask Vani's default provider to check this form against your saved answers and fix what Fill got wrong">Review</button>
           <button class="s" title="Save answers on this page">Save</button>
           <button class="b-scrape" id="scrape-btn" style="display:none;" title="Scrape job listings on this page">Scrape</button>
           <button class="c" title="Clear highlights from page">Clear</button>
@@ -517,6 +530,8 @@ function ensurePanel(): void {
 
   panel.querySelector(".f")!.addEventListener("click", () => { void fill(); });
   panel.querySelector(".g")!.addEventListener("click", () => { void suggestAll(); });
+  panel.querySelector("button.ai")!.addEventListener("click", () => { void reviewAll(); });
+  void readProvider().then(p => { const b = reviewButton(); if (b) b.title = reviewTitle(p); });
   panel.querySelector(".s")!.addEventListener("click", () => { void capture("saved"); });
   panel.querySelector(".c")!.addEventListener("click", () => {
     clearMarks(document);
@@ -812,6 +827,7 @@ let suggesting = false;
 function dismissPanel(): void {
   draftEpoch++;
   if (!suggesting) helpBusy = false;
+  reviewOpen = false;
   panelHost?.remove();
   panel = null;
   panelHost = null;
@@ -910,6 +926,8 @@ async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: 
 
 async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: DraftOffer): Promise<void> {
   if (helpBusy) return;
+  // Review's reply replaces the list: a draft opened under it would lose its editor and leave the panel busy.
+  if (reviewing || reviewOpen) { toast("Close Review's list first, then Draft."); return; }
   if (offer !== "draft" && offer !== "regenerate" && offer !== "replace") return;
   // A placeholder that repeats the question is not an answer, and it is not something to draft over.
   const own = currentText(ref);
@@ -1072,6 +1090,7 @@ function suggestButton(): HTMLButtonElement | null {
 async function suggestAll(): Promise<void> {
   if (suggesting) { toast("Suggest is already running on this page."); return; }
   if (helpBusy) { toast("Finish or close the open draft in the list first, then Suggest."); return; }
+  if (reviewing || reviewOpen) { toast("Close Review's list first, then Suggest."); return; }
   const job = jobInfo();
   // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
   // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
@@ -1166,6 +1185,245 @@ async function fillChoice(ref: FieldRef, choice: string): Promise<FillOutcome> {
   return o;
 }
 
+// --- Review -------------------------------------------------------------------------------------
+// One click asks the provider the person chose (popup: "AI review provider") to check the whole form against
+// the saved answers: autofilljob.ts builds the request (values and saved answers go; secrets and essays never)
+// and reads the reply. The proposals are shown in the panel list; nothing is written until the person applies
+// one, and then only into a field that is empty or still holds exactly what Fill wrote.
+
+/** The last Fill's reason per field label (autofilljob.reasonsByLabel), for Review's request. */
+let lastFillReasons = new Map<string, string>();
+/** Review is waiting for its reply. */
+let reviewing = false;
+/** Review's preview is in the list: rescans must not redraw it. */
+let reviewOpen = false;
+/**
+ * Fields Review's Apply committed for saving (tracker.commit), so Undo fill takes back those commits and only those:
+ * the undo of an overwriting Fill puts back a value the person typed, whose pending save must stay.
+ */
+const reviewCommitted = new WeakSet<FieldRef>();
+
+function reviewButton(): HTMLButtonElement | null {
+  return panel?.querySelector<HTMLButtonElement>("button.ai") ?? null;
+}
+
+/** The provider chosen in the popup (an extension-local preference); Vani's default when unset, unknown or unreadable. */
+async function readProvider(): Promise<Provider> {
+  try {
+    const store = chrome.storage?.local;
+    if (!store) return "";
+    return parseProvider((await store.get(PROVIDER_KEY))[PROVIDER_KEY]);
+  } catch { return ""; }
+}
+
+async function reviewAll(): Promise<void> {
+  if (reviewing) { toast("Review is already running on this page."); return; }
+  if (suggesting || helpBusy) { toast("Finish Suggest or the open draft first, then Review."); return; }
+  const provider = await readProvider();
+  const name = providerName(provider);
+  const button = reviewButton();
+  if (button) button.title = reviewTitle(provider);
+  const b = await bank();
+  if (!b) { toast("Review needs your saved answers, and they could not be read."); return; }
+  if (disabledHere(b)) { toast("Vani is turned off on this site."); return; }
+  const refs = scanForm(document).refs;
+  const page = applicationKey(location.href);
+  const sources: ReviewSource[] = refs.map(ref => {
+    let value: string[] = [];
+    try { value = readRefValue(ref); } catch { value = [...ref.info.value]; }
+    return {
+      info: ref.info, value, filledBy: filledBy(ref.els[0], value),
+      match: matchField(ref.info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
+    };
+  });
+  const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page });
+  if (!made.ok) { toast(`Review: ${made.error}.`); return; }
+  const built = made.built;
+  const count = built.request.fields.length;
+  const note = trimmedNote(built.trimmed);
+  reviewing = true;
+  if (button) button.disabled = true;
+  toast(`Asking ${name} to review ${count} fields…` + (note ? ` (${note})` : ""));
+  try {
+    const r = await runJob({
+      start: () => send({ type: "jobStart", kind: "autofill", request: built.request }),
+      poll: id => send({ type: "jobPoll", job: id }),
+      onTick: ms => toast(`${name} is reviewing ${count} fields… ${Math.round(ms / 1000)} s`),
+    }, AUTOFILL_TIMEOUT_MS);
+    if (!r.ok) { toast(retell(r, provider).error); return; }
+    const parsed = parseAutofillReply(r.reply, built, provider);
+    if (!parsed.ok) { toast(parsed.error); return; }
+    showReview(parsed, built, refs, note);
+  } finally {
+    reviewing = false;
+    if (button) button.disabled = false;
+  }
+}
+
+function closeReview(): void {
+  reviewOpen = false;
+  listForced = null;
+  void scheduleScan();
+}
+
+/** The preview: a header with Apply all and Close, then one row per proposal. Page and reply text go in as text, never markup. */
+function showReview(r: ReviewReply, built: BuiltRequest, refs: readonly FieldRef[], note: string): void {
+  ensurePanel();
+  if (!listEl) return;
+  reviewOpen = true;
+  listForced = true;
+  listEl.hidden = false;
+  listEl.textContent = "";
+  const refOf = (id: string): FieldRef | undefined => { const i = built.index.get(id); return i === undefined ? undefined : refs[i]; };
+  const head = document.createElement("li");
+  const q = document.createElement("div");
+  q.className = "q";
+  q.textContent = summaryLine(r, built.request.fields);
+  head.append(q);
+  if (note) { const m = document.createElement("div"); m.className = "why"; m.textContent = note; head.append(m); }
+  const bar = document.createElement("div");
+  bar.className = "h";
+  const sets = r.proposals.filter(p => p.action === "set");
+  const all = btn("f", "Apply all changes");
+  all.hidden = !sets.some(inApplyAll);
+  const close = btn("s", "Close");
+  close.addEventListener("click", closeReview);
+  bar.append(all, close);
+  head.append(bar);
+  listEl.append(head);
+  const appliers: Array<() => Promise<boolean | null>> = [];
+  /** An Apply or Apply all is writing: a second one would start a new undo under it. */
+  let applying = false;
+  for (const p of r.proposals) {
+    const ref = refOf(p.id);
+    const sent = built.fields.get(p.id);
+    if (!ref || !sent) continue;
+    const li = document.createElement("li");
+    const label = document.createElement("div");
+    label.className = "q";
+    label.textContent = sent.label;
+    li.append(label);
+    const why = document.createElement("div");
+    why.className = "why";
+    why.textContent = p.reason;
+    const status = document.createElement("div");
+    status.className = "m";
+    const row = document.createElement("div");
+    row.className = "h";
+    if (p.action === "set") {
+      const change = document.createElement("div");
+      change.className = "snip";
+      // The field as it is now: the person may have changed it while the provider worked.
+      let live: string[] | null = null;
+      try { if (ref.els.every(e => e.isConnected)) live = readRefValue(ref); } catch { live = null; }
+      change.textContent = changeText(p, sent, live);
+      const basis = document.createElement("span");
+      basis.className = "chip";
+      basis.textContent = p.basis === "bank" ? "from your answers" : "built from your answers";
+      const conf = document.createElement("span");
+      conf.className = p.confidence === "high" ? "chip on" : "chip warn";
+      conf.textContent = p.confidence === "high" ? "sure" : "check";
+      const apply = btn("f", "Apply");
+      const run = async (): Promise<boolean | null> => {
+        if (apply.disabled) return null;
+        const ok = await applyProposal(p, ref, r.provider, status);
+        if (ok) apply.disabled = true;
+        return ok;
+      };
+      apply.addEventListener("click", () => {
+        if (applying) { toast("Review is still applying changes. Wait for it to finish."); return; }
+        if (fillClaimHeld()) { toast(FILL_BUSY); return; }
+        applying = true;
+        beginFill();
+        void run().finally(() => { applying = false; syncUndo(); });
+      });
+      if (inApplyAll(p)) appliers.push(run);
+      else status.textContent = "Text the AI wrote: read it, then Apply it here. Apply all leaves it out.";
+      row.append(apply);
+      li.append(change, why, basis, document.createTextNode(" "), conf);
+    } else {
+      const show = btn("s", "Show field");
+      show.addEventListener("click", () => { if (ref.els[0]?.isConnected) jumpToField(ref); else status.textContent = "The field is gone from the page."; });
+      row.append(show);
+      li.append(why);
+    }
+    li.append(row, status);
+    listEl.append(li);
+  }
+  const unused = [...r.rejected, ...r.dropped];
+  if (unused.length) {
+    const li = document.createElement("li");
+    li.className = "more";
+    li.textContent = `Not used: ${unused.slice(0, 5).map(u => u.why).join("; ")}${unused.length > 5 ? `; and ${unused.length - 5} more` : ""}.`;
+    listEl.append(li);
+  }
+  all.addEventListener("click", () => {
+    if (applying) { toast("Review is still applying changes. Wait for it to finish."); return; }
+    if (fillClaimHeld()) { toast(FILL_BUSY); return; }
+    applying = true;
+    all.disabled = true;
+    beginFill(); // one undo for the whole batch
+    void (async () => {
+      let done = 0, left = 0;
+      try {
+        for (const run of appliers) {
+          const ok = await run();
+          if (ok === true) done++; else if (ok === false) left++;
+        }
+      } finally {
+        applying = false;
+        syncUndo();
+      }
+      toast(`Applied ${done} change${done === 1 ? "" : "s"}` + (left ? `, ${left} left as they are (see the list)` : "") + ". Check, then submit yourself.");
+    })();
+  });
+}
+
+/**
+ * Write one proposal, if the field is still empty or still holds exactly what Fill wrote. Outlined yellow with the
+ * review note. A value copied from a saved answer the provider is sure of, and that the field then shows, is saved next
+ * time like the person's own answer (its fill record is dropped); anything else is tagged a draft and the provider's
+ * (FieldInfo.aiApplied), saved for review only. The tags go on the field's elements, so every later read carries them.
+ */
+async function applyProposal(p: Proposal, ref: FieldRef, provider: string, status: HTMLElement): Promise<boolean> {
+  if (ref.els.some(e => !e.isConnected)) { status.textContent = "The field is gone from the page."; return false; }
+  let value: string[];
+  try { value = readRefValue(ref); } catch { status.textContent = "The field could not be read, so it was left alone."; return false; }
+  const check = canApply(ref.info, value, writeStatus(ref.els[0], value));
+  if (!check.ok) { status.textContent = check.why; return false; }
+  const o = await fillRef(ref, reviewMatch(labelOf(ref), ref.info.kind, proposedValue(p), provider, p.reason), { overwrite: check.overwrite });
+  if (!o.filled) { status.textContent = `Not applied: ${whyNot(o)}.`; return false; }
+  forgetFill(ref);
+  // What the field shows now decides the save: a widget can settle on a near option, a page can rewrite the value.
+  let after: string[] | null = null;
+  try { after = readRefValue(ref); } catch { /* unreadable now: saved for review, and a later Save reads it again */ }
+  const { save, shows } = settleApply(p, after, o.check === true);
+  // A saved answer copied as it is: this wording joins that answer, so the next Fill needs no review for it.
+  const of = save === "answer" && p.from.length === 1 ? p.from[0]! : "";
+  for (const e of ref.els) {
+    if (of) e.setAttribute(ANSWER_OF_ATTR, of); else e.removeAttribute(ANSWER_OF_ATTR);
+    // The tag records the value written, so a later edit by the person is told from the provider's value (bank.mergeCapture).
+    if (save === "review") e.setAttribute(AI_ATTR, JSON.stringify(after ?? proposedValue(p))); else e.removeAttribute(AI_ATTR);
+  }
+  // The click on Apply is the owner's commit: the next Submit, Next or Save carries the value (tracker.commit).
+  if (after !== null) {
+    // Not a draft: an AI value is held for review by aiApplied, which an edit by the person ends (drafted would not).
+    const field: FieldInfo = { ...ref.info, value: after, drafted: false };
+    if (of) field.answerOf = of; else delete field.answerOf;
+    if (save === "review") { field.aiApplied = true; field.aiValue = after; } else { delete field.aiApplied; delete field.aiValue; }
+    delete field.filledBy;
+    delete field.draftText;
+    tracker.commit(field);
+    reviewCommitted.add(ref);
+  }
+  status.textContent = !shows
+    ? "Applied, but the field shows something else: check it. Saved for review only."
+    : save === "answer"
+      ? "Applied. Saved as your answer to this question when you submit or save."
+      : "Applied, yellow. Saved for review when you submit or save.";
+  return true;
+}
+
 function chipClass(offer: DraftOffer): string {
   if (offer === "regenerate") return "chip on";
   if (offer === "replace" || offer === "needs-posting") return "chip warn";
@@ -1196,7 +1454,8 @@ async function saveOne(ref: FieldRef): Promise<void> {
     toast("Vani does not save this.");
     return;
   }
-  const field: FieldInfo = { ...ref.info };
+  // Review's tags as the field carries them now: the last scan can predate an Apply or an undo (extract.withReviewTags).
+  const field: FieldInfo = withReviewTags(ref.info, ref.els[0]);
   delete field.draftText;
   // Whether this is still Vani's own fill is read from the field now, not from the last scan: an edit since then ends the claim.
   const by = filledBy(ref.els[0], readRefValue(ref));
@@ -1245,7 +1504,7 @@ async function saveOne(ref: FieldRef): Promise<void> {
 
 /** Open the draft editor for one question already detected in this frame. The reply does not wait for the model. */
 function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false; error: string } {
-  if (suggesting || helpBusy) return { ok: false, error: DRAFT_FIELD_BUSY };
+  if (suggesting || helpBusy || reviewing || reviewOpen) return { ok: false, error: DRAFT_FIELD_BUSY };
   const picked = pickOrdinal(lastRefs.length, label, ordinal, i => labelOf(lastRefs[i]!));
   if (picked === "ambiguous") return { ok: false, error: DRAFT_FIELD_AMBIGUOUS };
   if (picked === "absent") return { ok: false, error: DRAFT_FIELD_ABSENT };
@@ -1276,7 +1535,7 @@ function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false
 
 /** The questions with no saved answer, with a draft or regenerate action for each free-text field. */
 function renderUnknown(c: Coverage): void {
-  if (!listEl || helpBusy) return;
+  if (!listEl || helpBusy || reviewOpen) return;
   listEl.textContent = "";
   const job = jobInfo();
   const posting = job.description.trim().length;
@@ -1542,7 +1801,7 @@ async function scheduleScan(): Promise<void> {
   }
   ensurePanel();
   if (c && c.found >= MIN_FORM_FIELDS) renderUnknown(c);
-  if (listEl && !helpBusy && listForced === null) {
+  if (listEl && !helpBusy && !reviewOpen && listForced === null) {
     const show = !!c && (c.unknown > 0 || c.manual > 0 || (Array.isArray(c.held) && c.held.length > 0));
     listEl.hidden = !show;
   }

@@ -384,6 +384,82 @@ a repair turn ran; a field's `answer_kind` is what it was drafted as, or sent to
 as when that did not come back drafted; `answer_*` are the page's one batched turn: fields asked,
 answered, provider turns (0 when none was spent) and milliseconds).
 
+## Reviewing a filled form (`vani autofill`)
+
+`vani autofill` is the model pass behind the extension's **Review** button. It reads one form
+(every field's question, kind, options, character limit, current value and how Fill handled it:
+`confident`, `review`, `none` with Fill's reason, or `typed`) beside the saved answer bank,
+and returns validated proposals: `set` a field (a choice by index into the field's own options,
+a text value within its limit), or `flag` it for the person, each with a short reason. The
+extension previews them; nothing is written until the person applies them.
+
+**The owner waived the personal-data rule for this command (2026-12-02):** unlike `suggest` and
+`draft`, it sends saved answers (contact details and work authorization included) to the
+provider the request names. The extension leaves out secret answers always and self-ID answers
+unless self-ID capture is on.
+
+Providers (`autofill.provider`, or the request's `provider`; default `claude-code`):
+
+| provider | runs | sign-in | spend |
+|---|---|---|---|
+| `claude-code` | `claude -p` (`internal/agentcli`), model `autofill.claude_model` (default `claude-sonnet-5-5`) | the Claude Code login in `autofill.claude_config_dir` (else the inherited `CLAUDE_CONFIG_DIR`, else `~/.claude`) | the owner's Claude plan, not an API key |
+| `antigravity` | `agy --print` with session-only deny rules, model `autofill.antigravity_model` (empty: agy's default; `agy models` lists them) | the Antigravity login | the owner's Antigravity plan |
+| `manvi` | the configured Manvi provider (`llm.provider`, `llm.model`) | the llm key, as for `draft` | the llm daily cap |
+
+How a CLI is started: its path is `autofill.claude_path` / `autofill.antigravity_path`
+(absolute or `~/…`), else `VANI_CLAUDE_BIN` / `VANI_AGY_BIN`, else the installer's places
+(Claude Code: the newest `~/.local/share/claude/versions/<v>`, then `~/.claude/local/claude`,
+`~/.local/bin/claude`; Antigravity: `~/.local/bin/agy`), else PATH. Its environment is built
+from nothing (HOME, USER, LOGNAME, TMPDIR, LANG, a fixed PATH, and CLAUDE_CONFIG_DIR for Claude
+Code), so an Anthropic key in vani's environment never reaches it. It runs in a fresh empty
+folder; Claude Code with `--tools ""`, `--setting-sources ""`, `--strict-mcp-config`,
+`--no-session-persistence` and a replaced system prompt; Antigravity with `--settings` denying
+shell commands, file reads and writes, URL fetches, subagents, workflows and MCP (a headless agy
+refuses only tools the owner's own settings do not allow, and those allow some commands). Checked
+2026-12-02, each before and after: an allowed `git log`, a URL fetch and an MCP tool call (the
+owner has 12 MCP servers enabled in agy) ran without the rules and were refused with them; a file
+read was already refused headless without them; the other rule names come from agy's changelog
+and were not tried. agy's web search is not permission-gated and stays on; its queries go to
+Google, not to a host a page names. `--mode plan` is not used: agy says it has no effect
+headless. agy keeps every print-mode conversation, so each run's conversation is deleted after
+it (`agy conversations clean --yes <id>`, 20 s, success or failure; checked live: no
+conversation file is left). That cleanup opens agy's other conversations, which leaves SQLite
+`-wal`/`-shm` files beside them. Both get the reply's JSON Schema. It
+is killed with its process group at `autofill.timeout_seconds` (default 150, at most 165, so that with vani's own 30 s it stays inside the Mac app's 200 s job limit); the
+whole run is bounded 30 s past that, and the Mac agent's job at 200 s. Output past 4 MiB is
+refused.
+
+Every proposal is checked in Go before it leaves (`internal/autofill`): an unknown or repeated
+field, an option index out of range, several options for a single choice, text over the field's
+limit, a value that names no saved answer or a saved answer that does not exist, `basis: bank`
+text that is not that answer, a `typed` field, and a file, password or hidden field are
+refused and listed under `rejected` with the reason, one entry at a time (a malformed entry is
+rejected alone, not the whole reply). A `derived` value (built from saved answers, such as a
+full name) is never marked confident. A `bank` value is written as the saved answer itself, not
+the model's copy of it, so a copy that drops a dot from an email is never written. A reply with
+no `fields` list (or one cut off mid-list) is `bad_output`; a clean review is `"fields":[]`.
+A choice whose widget loads its options only when opened is sent as `options_unknown` and takes
+only a saved answer's text as it is, which Fill maps onto an option when it opens the list. The
+prompt carries today's date, options in page order with their index, and each field's
+`autocomplete` and `name` hints.
+
+`vani autofill --probe` lists the three providers and whether each is installed and configured;
+`--probe --live` also asks each CLI one tiny question to check its login. Failures carry a code:
+`not_installed`, `not_logged_in`, `timeout`, `bad_output`, `bad_request`, `config`,
+`provider`. Each run appends counts only (set, flag, kept, rejected, ms, code; never a label,
+value or posting) to `<state>/autofill/outcomes.jsonl`, which stops growing at 4 MiB.
+
+Checked live on 2026-12-02 with a synthetic seven-field form: Claude Code (Sonnet 5.5) answered
+in 3-4 s, Antigravity (agy 1.5.21, its default model) in 49 s; both fixed a fuzzy fill that
+answered the wrong question, mapped "USA" onto "United States", built a full name, and flagged a
+required date the bank lacked. The `manvi` path was checked only to refuse cleanly without a key.
+
+In the extension, Review's **Apply all** writes choices and exact copies of saved answers; text
+the provider wrote itself is applied only by its own **Apply**. An applied copy of one saved
+answer is saved on Submit into that answer (`FieldInfo.answerOf`): the page's wording joins its
+labels, so the next Fill answers that wording without a review. The Mac app passes no Anthropic
+key or account launcher to a review that names Claude Code or Antigravity.
+
 ## Building a resume
 
 `vani resume` (`cmd/vani/resumecmd.go`, `internal/rkbresume`) builds one job's resume with rkb, in

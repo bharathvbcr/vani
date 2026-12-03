@@ -443,6 +443,22 @@ describe("sameQuestion", () => {
   });
 });
 
+describe("autofill job", () => {
+  const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
+
+  test("a page's Review request reaches the host as a jobStart of kind autofill", async () => {
+    nativeReply = () => ({ job: "j1" });
+    try {
+      const request = { v: 1, job: { company: "Acme", title: "Engineer", description: "", url: "" }, fields: [], bank: [] };
+      const r = await ask({ type: "jobStart", kind: "autofill", request }, content);
+      expect(last()).toEqual({ op: "jobStart", kind: "autofill", request });
+      expect(r.replies).toEqual([{ job: "j1" }]);
+    } finally {
+      nativeReply = undefined;
+    }
+  });
+});
+
 describe("resume messages", () => {
   const own = "https://boards.greenhouse.io/acme/jobs/1";
   const claimed = "https://boards.greenhouse.io/other/jobs/2";
@@ -815,6 +831,8 @@ describe("message checks", () => {
     expect(checkToBackground({ type: "jobStart", kind: "rm", request: {} })).toEqual({ error: "malformed jobStart message" });
     // The keyed resume build is a job kind of its own, and its lookup is bounded like jobRow's.
     expect(checkToBackground({ type: "jobStart", kind: "resumeJob", request: { key: "gh:acme:1" } })).toEqual({ msg: { type: "jobStart", kind: "resumeJob", request: { key: "gh:acme:1" } } as never });
+    // Review (autofilljob.ts) is a job kind of its own.
+    expect(checkToBackground({ type: "jobStart", kind: "autofill", request: { v: 1 } })).toEqual({ msg: { type: "jobStart", kind: "autofill", request: { v: 1 } } as never });
     // The posting URL is the browser's sender URL: its bound is checked where it is read (jobRow and jobKey handlers).
     expect(checkToBackground({ type: "jobKey" })).toEqual({ msg: { type: "jobKey" } });
   });

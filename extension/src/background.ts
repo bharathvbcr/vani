@@ -578,7 +578,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return r;
     }
     case "jobStart": {
-      if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob") return { error: "unknown job kind", code: "bad_request" };
+      if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
       return native({ op: "jobStart", kind: msg.kind, request: msg.request });
     }

@@ -175,6 +175,59 @@ each one:
   Failures say why: the budget is spent, the Mac app isn't reachable, no key is configured, or the
   draft timed out.
 
+#### Review with Claude Code, Antigravity or Manvi
+
+**Review** (panel button, with the Vani Apply Mac app and its agent running) asks an AI provider to
+check the whole form after Fill and to fix what Fill got wrong. Choose the provider in the popup,
+**Settings & Data > AI review provider**: Vani's default (Vani's config), Claude Code (your
+Claude login), Antigravity (your Google login), or Manvi (Vani's configured model, metered by its
+daily cap). The choice is kept in this browser only, and its name shows in the button's tooltip and
+in the status line.
+
+- **What it sends** (to `vani autofill`, then to the provider you chose): the page's questions
+  with their options and character limits (a single checkbox as "yes"/"no"; a dropdown that lists
+  its options only when opened is marked so, and may only take a saved answer's text as it is), the
+  page's `autocomplete` and name hints, the value each field holds now, how Fill handled each
+  one (filled and sure, filled for review, left empty and why, or typed by you), the posting
+  (company, title, description, and the page address without its query or fragment), **and your
+  saved answers**. That last part is new: unlike Suggest and Draft, Review sends saved answers to
+  the provider. Secret fields and answers (passwords, ID and card numbers, date of birth and the
+  rest of "Never stored or filled" below) are never sent. Self-identification questions and
+  answers are sent only when that setting is on. File, password and hidden fields are never sent,
+  and "why this company" essays are left to Draft. A review answer saved for another posting is
+  not sent, as Fill does not fill it here either. At most 150 fields and 500 saved answers go
+  (the newest), and the whole request stays under 768 KB; when something had to be left out the
+  status line says how many.
+- **Preview, then apply.** Nothing changes on the page until you say so. The panel list shows
+  "<Provider> reviewed N fields: S changes, F flagged, K kept, M not mentioned", and names required
+  fields that are still empty and that nothing set or flagged. Each change shows the question,
+  the field's value as it is now and the proposed one, why, whether it was copied "from your answers" or
+  "built from your answers" (a full name from first and last name, say), and "sure" or "check".
+  **Apply** writes one; **Apply all changes** writes the choices and the exact copies of saved
+  answers, and leaves text the AI wrote itself for you to read and Apply one by one. When an applied
+  value is one of your saved answers copied as it is, Submit adds this question's wording to that
+  answer, so the next form that asks it this way is filled by **Fill** with no review. A flagged field has **Show field**,
+  which scrolls to it. A change is written only into a field that is empty or still holds exactly
+  what Fill wrote, never over something you typed (the row says so), and it is outlined yellow
+  with "AI review (<provider>): <reason>" in its tooltip. When the field then shows something
+  other than the proposal (a list that settled on another option), the row says to check it and the
+  value is saved for review only. **Undo fill** puts back what the last Apply wrote, and it is no
+  longer saved with the form. The extension checks the reply again before showing it: a proposal for a field it
+  did not send, an option the field does not have, or text longer than the field allows is not
+  used, and the list says why.
+- **What it saves for next time.** A value copied as it is from one of your saved answers, that
+  the provider is sure of, is saved under this question's wording like an answer you gave, so the
+  same question fills by itself (green) next time. Anything built from your answers, or marked
+  "check", is saved for review only (it fills yellow, on any posting), under this question's own
+  wording: it never replaces an answer you gave, and when one of your answers already answers this
+  question (the same wording, or the same question in other words, such as a salary or a contact
+  detail) it is not saved at all. Your click on Apply counts as answering the
+  field, so the value is saved with the rest of the form when you submit, go to the next step or
+  press **Save**, like an answer you typed; edit it before then and your edit is what is saved.
+- **Failures say why:** the provider is not installed on this Mac, is not logged in (run it once
+  in Terminal and log in), took too long (Review waits about 3.5 minutes), or did not answer in
+  the expected format. Nothing is written in any of these cases.
+
 ### The relevance badge: Vani's row or an estimate
 
 The score pill on a job page is one of two different numbers, and its label says which.
@@ -473,6 +526,10 @@ flowchart LR
   driver's-licence fields; bank, routing and IBAN fields; date of birth; security questions; one-time
   codes; captchas. Recognition uses input type, `autocomplete` and label words. An import cannot
   bring them in either: they are dropped and counted.
+- **Review sends saved answers:** **Review** is the one feature that sends your saved answers (and the
+  page's current values) off this browser: through the Vani Apply agent and `vani autofill` to the
+  provider you chose (see "Review with Claude Code, Antigravity or Manvi"). Secret fields and answers
+  never go, and self-identification only when that setting is on. It runs only when you press Review.
 - **Opt-in:** voluntary self-identification (gender, race/ethnicity, veteran, disability,
   orientation) is saved and filled only if you turn it on in the popup. It's shown masked in the
   list.

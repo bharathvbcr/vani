@@ -9,6 +9,18 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Added
 
+- **AI review of a filled form: Claude Code, Antigravity or Manvi** (2026-12-02, the owner's request).
+  The extension's **Review** button sends the form and the saved answers to `vani autofill`, which
+  asks the provider chosen in the popup (`autofill.provider`; Claude Code by default, on its own
+  login) to fix fills that answer the wrong question, map values onto options, and fill questions
+  the bank answers under other wording. Every proposal is checked in Go (`internal/autofill`)
+  before the panel previews it; nothing is written without Apply. The CLIs run isolated
+  (`internal/agentcli`; Antigravity with tool deny rules, its saved conversation deleted after each
+  run). Apply all takes choices and exact copies of saved answers; an applied copy teaches Fill the
+  page's wording, and an AI-built value is saved for review only, never beside a confident answer.
+  The owner waived "no personal data in a model prompt" for this feature: saved answers (not
+  secrets or self-ID) go to the chosen provider. docs/RUNTIME.md, "Reviewing a filled form".
+
 - **`vani jobs shortlist`: what to apply to, for an agent** (2026-12-02, the owner's request). The
   top roles of a `jobs list` selection, grouped by company. Each company carries the application
   limits its own postings state, read without a model by `internal/applylimit`: caps such as "3

@@ -145,6 +145,7 @@ var jsonLeaves = []jsonLeaf{
 	{"answers similar", jsonAlways, ""},
 	{"draft", jsonAlways, ""},
 	{"suggest", jsonAlways, ""},
+	{"autofill", jsonAlways, ""},
 	{"resume", jsonAlways, ""},
 	{"cover", jsonAlways, ""},
 	{"contacts", jsonAlways, ""},

@@ -407,8 +407,53 @@ function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
     value: [],
     drafted: el.getAttribute("data-vani-draft") === "1",
     ...draftTextOf(el),
+    ...reviewTags(el),
     ...(max !== null ? { maxChars: max } : {}),
   };
+}
+
+/** Review's Apply tags a field it wrote (content.applyProposal): the saved answer it copied as it is, or that the value is the provider's. */
+export const ANSWER_OF_ATTR = "data-vani-answer-of";
+export const AI_ATTR = "data-vani-ai";
+
+/**
+ * Review's tags, read from the field's element. They live on the page, not on a FieldInfo, because a capture can be
+ * built from a scan that predates the Apply (the tracker's fold, an explicit Save) and would otherwise lose them.
+ * An element with no getAttribute (a node mid-replacement) has none.
+ */
+export function reviewTags(el: Pick<Element, "getAttribute"> | undefined): Pick<FieldInfo, "answerOf" | "aiApplied" | "aiValue"> {
+  if (typeof el?.getAttribute !== "function") return {};
+  const of = el.getAttribute(ANSWER_OF_ATTR);
+  const ai = el.getAttribute(AI_ATTR);
+  const aiValue = ai !== null && ai !== "1" ? aiValueOf(ai) : undefined;
+  return {
+    ...(of !== null && of !== "" && of.length <= 512 ? { answerOf: of } : {}),
+    ...(ai === "1" || aiValue ? { aiApplied: true } : {}),
+    ...(aiValue ? { aiValue } : {}),
+  };
+}
+
+/** The value AI_ATTR records (a JSON list of strings, as applyProposal writes it), or undefined when it is not one. */
+function aiValueOf(s: string): string[] | undefined {
+  if (s.length > 64_000) return undefined;
+  try {
+    const v: unknown = JSON.parse(s);
+    return Array.isArray(v) && v.length <= 50 && v.every(x => typeof x === "string" && x.length <= 8000) ? (v as string[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `f` with Review's tags as `el` carries them now. A FieldInfo from a scan taken before Review's Apply has none, and
+ * one from before an undo still has them: the element is the record.
+ */
+export function withReviewTags(f: FieldInfo, el: Pick<Element, "getAttribute"> | undefined): FieldInfo {
+  const out: FieldInfo = { ...f };
+  delete out.answerOf;
+  delete out.aiApplied;
+  delete out.aiValue;
+  return Object.assign(out, reviewTags(el));
 }
 
 /** The wording last inserted, when the attribute is short enough to be that wording. */

@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Bank, Match } from "./types";
 import {
-  type FieldRef, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoice, matchField } from "./match";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, mayAskContactKey } from "./contacts";
@@ -35,6 +35,11 @@ export interface FillOutcome {
     | "too_long";
   /** Why, in words, for a resume or too_long reason. */
   detail?: string;
+  /**
+   * Filled, but the driver itself doubts the result (a partial multi-select, a combobox that settled on a near option).
+   * `review` cannot say this for a match that is already a review one, as Review's Apply always is.
+   */
+  check?: boolean;
 }
 
 const COLORS = { ok: "#2e8b57", review: "#d4a017" } as const;
@@ -841,9 +846,10 @@ export interface UndoReport {
 /**
  * Put back what the last fill wrote, in the fields that still hold exactly that. A field the person
  * has edited since is never touched, whatever it holds. Each restored field loses its outline and its
- * record. The last fill is spent afterwards: a second call undoes nothing.
+ * record. The last fill is spent afterwards: a second call undoes nothing. `onRestored` is told each field put back, so
+ * a caller that committed that write for saving (Review's Apply) can take the commit back.
  */
-export async function undoFill(): Promise<UndoReport> {
+export async function undoFill(onRestored?: (ref: FieldRef) => void): Promise<UndoReport> {
   const todo = lastFill;
   lastFill = [];
   const report: UndoReport = { restored: 0, edited: 0, manual: 0, gone: 0 };
@@ -866,9 +872,11 @@ export async function undoFill(): Promise<UndoReport> {
     unmark(target);
     marked.delete(target);
     forgetFill(w.ref);
-    // A Suggest answer filled here was tagged a draft; with it undone, what the person writes next is their own.
-    for (const e of w.ref.els) { e.removeAttribute("data-vani-draft"); e.removeAttribute("data-vani-draft-text"); }
+    // A Suggest answer filled here was tagged a draft, and a Review apply tagged with its answer or as the provider's;
+    // with it undone, what the person writes next is their own.
+    for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", AI_ATTR, ANSWER_OF_ATTR]) e.removeAttribute(a);
     report.restored++;
+    onRestored?.(w.ref);
   }
   return report;
 }
@@ -896,7 +904,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), key });
     const review = m.review || r.review === true;
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key }, written: { ref, key, review, before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}) }, written: { ref, key, review, before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
     return no({ label, filled: false, reason: "manual", key });
   }

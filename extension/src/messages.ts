@@ -12,6 +12,7 @@ import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapply";
 import type { FormAuditReport } from "./formaudit";
+import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
@@ -38,8 +39,11 @@ export type PageToBackground =
   /** Only the question label and the posting as shown on the page: never field values or bank content. */
   | { type: "draft"; question: string; job: JobInfo; maxWords?: number; attempt?: number }
   | Extract<ContactsMessage, { op: "get" | "choose" }>
-  /** A job in the Vani Apply agent: a request built by buildSuggestRequest or buildDraftRequest (labels and the posting only). */
-  | { type: "jobStart"; kind: "suggest" | "draft" | "resume" | "resumeJob"; request: object }
+  /**
+   * A job in the Vani Apply agent: a request built by buildSuggestRequest or buildDraftRequest (labels and the posting only), a
+   * resume build, or Review's buildAutofillRequest, which also carries field values and saved answers (autofilljob.ts says which).
+   */
+  | { type: "jobStart"; kind: JobKind; request: object }
   | { type: "jobPoll"; job: string }
   /** Whether two wordings ask the same question, answered by the Mac app's on-device model. Two question labels, never a field value or a saved answer. */
   | { type: "sameQuestion"; a: string; b: string }
@@ -182,7 +186,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
     || (m.op === "choose" && typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.kind === "string" && m.kind.length <= 32)
     || (m.op === "import" && Array.isArray(m.items) && m.items.length <= 9 && m.items.every(item => isRecord(item) && typeof item.key === "string" && typeof item.text === "string" && item.text.length > 0 && item.text.length <= 10_000)),
   contactsCopied: m => m.set === undefined || typeof m.set === "boolean",
-  jobStart: m => m.kind === "suggest" || m.kind === "draft" || m.kind === "resume" || m.kind === "resumeJob",
+  jobStart: m => m.kind === "suggest" || m.kind === "draft" || m.kind === "resume" || m.kind === "resumeJob" || m.kind === "autofill",
   jobPoll: m => typeof m.job === "string",
   sameQuestion: m => label(m.a) && label(m.b),
   appliedSignal: optTabId,

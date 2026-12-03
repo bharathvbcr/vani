@@ -28,18 +28,18 @@ const el = (name: string): Fake => ({ nodeType: 1, name, parentElement: null, ge
 const NAMES = ["Favourite colour", "Favourite editor", "Favourite shell"];
 const page = () => { const els = NAMES.map(n => el(n)); fields = NAMES.map((n, i) => ({ info: info(n), els: [els[i]!], widget: "native", manual: "" })); return els; };
 
-interface Run { sends: number; sent: string[]; filled: boolean[]; values: string[]; submits: number; doc: ReturnType<typeof target>; win: ReturnType<typeof target>; t: ReturnType<typeof createTracker> }
+interface Run { sends: number; sent: string[]; filled: boolean[]; drafted: boolean[]; answerOf: string[]; ai: boolean[]; values: string[]; submits: number; doc: ReturnType<typeof target>; win: ReturnType<typeof target>; t: ReturnType<typeof createTracker> }
 let vt = 0;
 function make(opts: { trusted?: boolean; bank?: Bank } = {}): Run {
   const win = Object.assign(target(), { location: { href: "https://jobs.example/apply" } });
   const doc = Object.assign(target(), { nodeType: 9, defaultView: win, visibilityState: "visible" });
-  const run = { sends: 0, sent: [] as string[], filled: [] as boolean[], values: [] as string[], submits: 0 } as Run;
+  const run = { sends: 0, sent: [] as string[], filled: [] as boolean[], drafted: [] as boolean[], answerOf: [] as string[], ai: [] as boolean[], values: [] as string[], submits: 0 } as Run;
   run.doc = doc; run.win = win;
   run.t = createTracker({
     doc: doc as unknown as Document, host: "jobs.example", getBank: async () => opts.bank ?? emptyBank(), commitMs: 10,
     ...(opts.trusted ? { isTrusted: () => true } : {}),
     clock: { now: () => vt, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>) },
-    send: async f => { run.sends++; run.sent.push(...f.map(x => x.label)); run.values.push(...f.map(x => x.value.join(","))); run.filled.push(...f.map(x => x.filledBy !== undefined)); return { added: f.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; },
+    send: async f => { run.sends++; run.sent.push(...f.map(x => x.label)); run.values.push(...f.map(x => x.value.join(","))); run.filled.push(...f.map(x => x.filledBy !== undefined)); run.drafted.push(...f.map(x => x.drafted === true)); run.answerOf.push(...f.map(x => x.answerOf ?? "")); run.ai.push(...f.map(x => x.aiApplied === true)); return { added: f.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; },
     onSubmit: () => { run.submits++; },
   });
   return run;
@@ -84,6 +84,68 @@ const out: Record<string, number> = {};
   await sleep(60);
   out.trustedSubmitPrompts = trusted.submits; out.trustedSubmitSends = trusted.sends;
   trusted.t.dispose();
+}
+// H4b: Review's Apply (autofilljob.ts). The page scripts the write, so no trusted event marks the field; the panel commits
+// it. A Submit click then carries both applied fields, and only them: a sure copy as an answer, the rest as a draft.
+{
+  const els = page(); const r = make({ trusted: true });
+  r.t.commit({ ...info("Favourite colour", ["teal"]), drafted: false });
+  r.t.commit({ ...info("Favourite editor", ["vim"]), drafted: true });
+  r.t.commit(info("Favourite shell", [""])); // nothing to save: dropped
+  r.doc.fire("click", [clickable("Submit application")]);
+  await sleep(60);
+  const sent = r.sent.map((s, i) => `${s}=${r.values[i]}:${r.drafted[i] ? "draft" : "answer"}:${r.filled[i] ? "fill" : "own"}`).sort().join("|");
+  out.reviewApplied = sent === "Favourite colour=teal:answer:own|Favourite editor=vim:draft:own" ? 1 : 0;
+  void els;
+  r.t.dispose();
+}
+// Without the commit, the same Submit sends nothing: the scripted write was never the owner's.
+{
+  page(); const r = make({ trusted: true });
+  r.doc.fire("click", [clickable("Submit application")]);
+  await sleep(60);
+  out.reviewUncommitted = r.sends;
+  r.t.dispose();
+}
+// Review's tags outlive the commit: an explicit Save rescans the page and folds every field again from the scan, whose
+// FieldInfo can predate the Apply; the tags are read from the field's element (data-vani-answer-of, data-vani-ai).
+{
+  const attrs: Record<string, string>[] = [{ "data-vani-answer-of": "heard" }, { "data-vani-ai": "1" }, {}];
+  const els = NAMES.map((n, i) => ({ ...el(n), getAttribute: (a: string) => attrs[i]![a] ?? null }));
+  fields = NAMES.map((n, i) => ({ info: info(n, [["teal", "vim", "zsh"][i]!]), els: [els[i]!], widget: "native", manual: "" }));
+  const r = make();
+  r.t.commit({ ...info("Favourite colour", ["teal"]), answerOf: "heard" });
+  r.t.commit({ ...info("Favourite editor", ["vim"]), aiApplied: true, drafted: true });
+  await r.t.flush("saved", true);
+  const got = r.sent.map((s, i) => `${s}:${r.answerOf[i]}:${r.ai[i] ? "ai" : ""}`).sort().join("|");
+  out.reviewTagsKept = got === "Favourite colour:heard:|Favourite editor::ai|Favourite shell::" ? 1 : 0;
+  r.t.dispose();
+}
+// The same through a trusted event: a focusout after the Apply re-reads the field (absorb) from a scan that predates it.
+{
+  const attrs: Record<string, string> = { "data-vani-answer-of": "heard" };
+  const els = NAMES.map((n, i) => ({ ...el(n), getAttribute: (a: string) => (i === 0 ? attrs[a] ?? null : null) }));
+  fields = NAMES.map((n, i) => ({ info: info(n, [["teal", "vim", "zsh"][i]!]), els: [els[i]!], widget: "native", manual: "" }));
+  const r = make({ trusted: true });
+  r.t.commit({ ...info("Favourite colour", ["teal"]), answerOf: "heard" });
+  r.doc.fire("focusout", [els[0]!]);
+  r.doc.fire("click", [clickable("Submit application")]);
+  await sleep(60);
+  const i = r.sent.indexOf("Favourite colour");
+  out.reviewTagsAbsorbed = i >= 0 && r.answerOf[i] === "heard" ? 1 : 0;
+  r.t.dispose();
+}
+// Undo of a Review apply takes its commit back: the next Submit carries the other applied field only.
+{
+  page(); const r = make({ trusted: true });
+  const colour = info("Favourite colour", ["teal"]);
+  r.t.commit(colour);
+  r.t.commit(info("Favourite editor", ["vim"]));
+  r.t.retract(colour);
+  r.doc.fire("click", [clickable("Submit application")]);
+  await sleep(60);
+  out.reviewRetracted = r.sent.join("|") === "Favourite editor" ? 1 : 0;
+  r.t.dispose();
 }
 // H5: a custom combobox. The field is the wrapper; the user clicks an option in the popup (a listbox elsewhere in the page,
 // owned through aria-controls on the inner input), and the widget then sets the value with script events. Trusted: captured.

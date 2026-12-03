@@ -75,6 +75,9 @@ type Config struct {
 	// KBMatch configures `vani kbmatch`, the language-model read of whether a
 	// posting's work is the work in the knowledge base.
 	KBMatch       KBMatch `json:"kbmatch,omitzero"`
+	// Autofill configures `vani autofill`, the model pass over a filled
+	// application form (autofill.go).
+	Autofill Autofill `json:"autofill,omitzero"`
 	TargetSummary string  `json:"target_summary"`
 	// MotivationNotes is the owner's own note on what they care about in
 	// their work. `vani draft` gives it to motivation questions ("Why
@@ -1759,6 +1762,7 @@ func (c Config) Validate() error {
 			add("%s %q belongs to the %s provider, but llm.provider is %s", f.key, f.model, owner, c.LLM.Provider)
 		}
 	}
+	validateAutofill(c.Autofill, add)
 	switch c.KBMatch.EffectiveBackend() {
 	case KBMatchLLM:
 		if m := c.KBMatch.Model; m != "" {

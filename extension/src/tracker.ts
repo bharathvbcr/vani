@@ -12,7 +12,7 @@ import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
 import { answerKey, hostDisabled, mergeCapture } from "./bank";
 import { classify } from "./classify";
-import { type FieldRef, type FormScan, filledBy, readRefValue, scanForm } from "./extract";
+import { type FieldRef, type FormScan, filledBy, readRefValue, scanForm, withReviewTags } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
@@ -91,6 +91,17 @@ export interface Tracker {
    * bank read can still be the one from before this save.
    */
   noteSent(field: FieldInfo, captureSelfId: boolean): void;
+  /**
+   * The owner put this value in through the panel (Review's Apply): that click is their commit, as typing would be, so
+   * the next flush, Submit's included, carries it. `field` is read by the caller after the write; a secret or empty
+   * field is handled as any other (held empty, or dropped).
+   */
+  commit(field: FieldInfo): void;
+  /**
+   * The owner undid what Review's Apply wrote into `field` (fill.undoFill): the commit is taken back, so the next flush
+   * does not save the value that is no longer on the page. Only that field's pending entry goes.
+   */
+  retract(field: FieldInfo): void;
   pendingCount(): number;
   observedRoots(): number;
   dispose(): void;
@@ -263,7 +274,8 @@ export function createTracker(d: TrackerDeps): Tracker {
       const value = readRefValue(r);
       // r.info is as of the last scan: whether the value is still Vani's own fill is decided on the value read now,
       // or an edit over a filled field would be dropped as the fill coming back (a flush no longer rescans a plain field).
-      const f: FieldInfo = { ...r.info, value };
+      // Review's tags are read from the element too: r.info can predate the Apply (extract.withReviewTags).
+      const f: FieldInfo = { ...withReviewTags(r.info, r.els[0]), value };
       const by = filledBy(r.els[0], value);
       if (by) f.filledBy = by; else delete f.filledBy;
       fold(f);
@@ -318,7 +330,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       peak = Math.max(peak, scan.refs.length);
       if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanForm(d.doc).refs.length);
       for (const r of scan.refs) {
-        const f = r.info;
+        const f = withReviewTags(r.info, r.els[0]);
         if (f.kind === "password" || classify(f) === "secret") fold(f);
         else if (read === "all" || (read === "operated" && operatedWidget(r))) fold(f);
       }
@@ -532,6 +544,8 @@ export function createTracker(d: TrackerDeps): Tracker {
     snapshot,
     flush,
     noteSent(field, captureSelfId) { markSent([field], captureSelfId); },
+    commit(field) { fold(forCapture(field)); },
+    retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
     observedRoots: () => observers.length,
     dispose() {

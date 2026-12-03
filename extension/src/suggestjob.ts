@@ -24,8 +24,11 @@ export const SUGGEST_TIMEOUT_MS = 345_000;
 /** A draft job is bounded at 150 s by the agent. */
 export const DRAFT_JOB_TIMEOUT_MS = 165_000;
 
-/** `resume` is the stateless build (`vani resume`); `resumeJob` is the keyed one (`vani jobs resume build` then `use`) for a tracked posting. */
-export type JobKind = "suggest" | "draft" | "resume" | "resumeJob";
+/**
+ * `resume` is the stateless build (`vani resume`); `resumeJob` is the keyed one (`vani jobs resume build` then `use`) for a tracked posting.
+ * `autofill` is Review (`vani autofill`, autofilljob.ts): the page's fields, their values and the saved answers, checked by the chosen provider.
+ */
+export type JobKind = "suggest" | "draft" | "resume" | "resumeJob" | "autofill";
 
 /** A choice question carries 2 to 50 options of at most 200 characters each (vani suggest's own bounds). */
 export const MIN_CHOICE_OPTIONS = 2;
