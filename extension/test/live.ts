@@ -285,8 +285,17 @@ async function main(): Promise<void> {
       const v = await cdp.eval<Json>(fr, `({ ...${readValues}, marked: document.querySelectorAll("[data-vani-fill]").length })`);
       return v.fn === VALUES.fn && v.ln === VALUES.ln && v.em === VALUES.em && v.ph === VALUES.ph && v.marked === 4;
     }, 20_000, "the whole-tab Fill's writes and outlines in the iframe");
-    await cdp.eval(fr, setValues(EMPTY));
-    const both = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+    // The whole-tab Fill goes on after its writes (later rounds, the late check of each write) and holds the iframe's
+    // fill lock until it ends. Clear and fill again until the iframe takes the fill, within a bound.
+    const busyIframe = (x: Json) => ((x.r as Json).failed as Array<{ error?: string }>).some(f => /already running/.test(f.error ?? ""));
+    let both: Json = {};
+    const bothEnd = Date.now() + 20_000;
+    for (;;) {
+      await cdp.eval(fr, setValues(EMPTY));
+      both = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+      if (!busyIframe(both) || Date.now() > bothEnd) break;
+      await Bun.sleep(500);
+    }
     const bothFan = both.r as { asked: number; answered: Array<{ frameId: number }>; failed: unknown[] };
     const bothFilled = (both.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length;
     check("with scripts in both frames, toFrames asks both and counts the iframe", bothFan.asked === 2 && bothFan.answered.length === 2 && bothFan.failed.length === 0 && bothFilled === 4,
@@ -342,9 +351,11 @@ async function main(): Promise<void> {
     const basics = await until(() => cdp.eval<Json>(pp, `/^(Saved|Could)/.test(document.querySelector("#basic-status").textContent) && { status: document.querySelector("#basic-status").textContent, shown: document.getElementById("basic-first").value }`), STEP_MS, "basics saved");
     const storedBasics = await cdp.eval<Json>(sw, `chrome.storage.local.get("vaniBank").then(r => Object.fromEntries(["first name", "email", "linkedin", "visa sponsorship", "city"].map(k => [k, r.vaniBank?.answers?.[k]?.value ?? null])))`);
     check("popup basics are saved under the keys Fill uses, beside what was there",
-      basics.status === "Saved 4." && basics.shown === VALUES.fn && JSON.stringify(storedBasics) === JSON.stringify({ "first name": [VALUES.fn], email: [VALUES.em], linkedin: [typedBasics.linkedin], "visa sponsorship": ["No"], city: ["Testville"] }),
+      // With no Mac app here Jarvis cannot be reached: the contact basics are saved with the answers instead (popup.saveBasics).
+      basics.status.startsWith("Saved 4.") && basics.shown === VALUES.fn && JSON.stringify(storedBasics) === JSON.stringify({ "first name": [VALUES.fn], email: [VALUES.em], linkedin: [typedBasics.linkedin], "visa sponsorship": ["No"], city: ["Testville"] }),
       { basics, storedBasics });
-    // 5. The DOM test page.
+    // 5. The DOM test page, in the foreground: the popup's tab opened above would leave this one hidden, where timers are slowed.
+    await cdp.send("Page.bringToFront", {}, pg);
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dom.html` }, pg);
     const title = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/dom.html result");
     const results = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);

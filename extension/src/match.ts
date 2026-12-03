@@ -28,72 +28,137 @@ function onlyOne(options: string[], hits: number[]): string | null {
   return hits.every(i => sameText(options[i]!, first)) ? first : null;
 }
 
+/** A negation in normalized text. A choice that says "not" is never the same answer as one that does not. */
+const NEGATION = /\b(not|no|non|never|none|neither|nor|dont|doesnt|didnt|isnt|arent|wasnt|wont|cannot|cant|without)\b/;
+const negated = (normalized: string): boolean => NEGATION.test(normalized);
+
+/**
+ * Self-identification questions a saved answer can settle with yes or no even when it is worded as a category
+ * ("Asian (Not Hispanic or Latino)" answers "Are you Hispanic/Latino?"). The concept must be in both the question
+ * and the saved value. Kept to these few: a yes/no inferred for anything broader (work authorization, sponsorship)
+ * could invert a consequential answer.
+ */
+const SELF_ID_CONCEPTS: readonly RegExp[] = [
+  /\b(hispanic|latino|latina|latinx|latine)\b/,
+  /\bveteran\b/,
+  /\b(disability|disabled)\b/,
+];
+
+/** "NotProtectedVeteran" (an ATS's stored id) reads as "Not Protected Veteran"; text with spaces is left as it is. */
+function unglue(value: string): string {
+  const v = value.trim();
+  return /^[A-Za-z]+$/.test(v) && /[a-z][A-Z]/.test(v) ? v.replace(/([a-z])([A-Z])/g, "$1 $2") : value;
+}
+
+/** A saved choice mapped onto one option. `inferred`: the option says the same thing in other words, so a fill is checked by hand. */
+export interface ChoiceMap {
+  option: string;
+  inferred: boolean;
+}
+
 /**
  * Map a remembered choice onto this field's options: the option with exactly this text first, then the same label
  * once normalized (then once dialling codes are set aside), then declining (a saved "decline" takes the form's own
- * decline option, and nothing else), then yes/no meaning, then the closest option by tokens. Normalizing drops
- * punctuation, so where it makes two different options read alike (C++, C#) nothing is guessed. A value with no
- * acceptable option maps to nothing, so the field is left alone.
+ * decline option, and nothing else), then yes/no meaning, then a yes/no self-identification question the saved
+ * category settles (`question` is the field's label; inferred), then the closest option by tokens among the options
+ * that agree with the value on negation (inferred when either side is negated). Normalizing drops punctuation, so
+ * where it makes two different options read alike (C++, C#) nothing is guessed. A value with no acceptable option
+ * maps to nothing, so the field is left alone.
  */
-export function mapChoice(value: string, options: string[]): string | null {
+export function mapChoiceFor(value: string, options: string[], question = ""): ChoiceMap | null {
+  const sure = (option: string | null): ChoiceMap | null => (option === null ? null : { option, inferred: false });
   const literal = options.findIndex(o => o.trim() === value.trim());
-  if (literal >= 0) return options[literal]!;
+  if (literal >= 0) return sure(options[literal]!);
+  value = unglue(value);
   const v = normalizeLabel(value);
   const norm = options.map(o => normalizeLabel(o));
   const exacts = norm.flatMap((o, i) => (o === v ? [i] : []));
-  if (exacts.length > 0) return onlyOne(options, exacts);
+  if (exacts.length > 0) return sure(onlyOne(options, exacts));
   const bare = normalizeLabel(withoutDialCode(value));
   const bareOptions = options.map(o => normalizeLabel(withoutDialCode(o)));
   if (bare) {
     const hits = bareOptions.flatMap((o, i) => (o === bare ? [i] : []));
-    if (hits.length === 1) return options[hits[0]!]!;
+    if (hits.length === 1) return sure(options[hits[0]!]!);
   }
   if (DECLINE.test(v)) {
     const declines = norm.flatMap((o, i) => (DECLINE.test(o) ? [i] : []));
-    return declines.length === 1 ? options[declines[0]!]! : null;
+    return declines.length === 1 ? sure(options[declines[0]!]!) : null;
   }
+  const yesNo = (polarity: "yes" | "no"): number => {
+    const set = polarity === "yes" ? YES : NO;
+    return norm.findIndex(o => set.has(o) || o.startsWith(polarity + " "));
+  };
   const polarity = YES.has(v) ? "yes" : NO.has(v) ? "no" : "";
   if (polarity) {
-    const set = polarity === "yes" ? YES : NO;
-    const i = norm.findIndex(o => set.has(o) || o.startsWith(polarity + " "));
-    if (i >= 0) return options[i]!;
+    const i = yesNo(polarity);
+    if (i >= 0) return sure(options[i]!);
   }
   if (polarity === "yes") {
     // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
     const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
-    if (acks.length === 1) return options[acks[0]!]!;
+    if (acks.length === 1) return sure(options[acks[0]!]!);
   }
+  const q = normalizeLabel(question);
+  if (q && !polarity) {
+    const concept = SELF_ID_CONCEPTS.find(re => re.test(q) && re.test(v));
+    const yes = yesNo("yes"), no = yesNo("no");
+    if (concept && yes >= 0 && no >= 0) return { option: options[negated(v) ? no : yes]!, inferred: true };
+  }
+  // A place saved as "City, State" takes the one option that begins with those parts ("City, State, Country"),
+  // checked; a bare "City" begins many such options and so takes none of them.
+  const parts = (s: string) => s.split(",").map(p => normalizeLabel(p)).filter(p => p !== "");
+  const vp = parts(value);
+  if (vp.length >= 2) {
+    const heads = options.flatMap((o, i) => {
+      const op = parts(o);
+      return op.length > vp.length && vp.every((p, j) => op[j] === p) ? [i] : [];
+    });
+    if (heads.length === 1) return { option: options[heads[0]!]!, inferred: true };
+  }
+  const vNeg = negated(v);
   const vt = tokens(withoutDialCode(value));
-  const scores = options.map(o => jaccard(vt, tokens(withoutDialCode(o))));
+  const scores = options.map((o, i) => (negated(norm[i]!) === vNeg ? jaccard(vt, tokens(withoutDialCode(o))) : 0));
   const bestScore = Math.max(0, ...scores);
   if (bestScore < 0.6) return null;
-  return onlyOne(options, scores.flatMap((s, i) => (s === bestScore ? [i] : [])));
+  const option = onlyOne(options, scores.flatMap((s, i) => (s === bestScore ? [i] : [])));
+  return option === null ? null : { option, inferred: vNeg || negated(normalizeLabel(option)) };
+}
+
+/** mapChoiceFor's option alone. */
+export function mapChoice(value: string, options: string[], question = ""): string | null {
+  return mapChoiceFor(value, options, question)?.option ?? null;
 }
 
 export function valueFor(field: FieldInfo, a: Answer): string[] | null {
+  return valueChoice(field, a)?.value ?? null;
+}
+
+/** valueFor, and whether a choice was only inferred from the saved wording (mapChoiceFor), so the fill is checked. */
+export function valueChoice(field: FieldInfo, a: Answer): { value: string[]; inferred: boolean } | null {
   // A multi-select (select multiple, chip picker) takes every saved value, whatever its option count.
   const many = field.kind === "checkbox" || field.multi === true;
   if (field.kind === "checkbox" && field.options.length <= 1 && field.multi !== true) {
     // A single checkbox: the answer's meaning decides checked or not.
     const v = normalizeLabel(a.value[0] ?? "");
-    if (YES.has(v)) return ["yes"];
-    if (NO.has(v)) return ["no"];
+    if (YES.has(v)) return { value: ["yes"], inferred: false };
+    if (NO.has(v)) return { value: ["no"], inferred: false };
     return null;
   }
   if (CHOICE_KINDS.has(field.kind) && field.options.length === 0) {
     // A widget whose options are not on the page until it is opened (combobox,
     // typeahead): the saved choice goes through as is and is mapped onto the
     // real options when it is filled.
-    return a.value.length > 0 ? (many ? a.value : [a.value[0]!]) : null;
+    return a.value.length > 0 ? { value: many ? a.value : [a.value[0]!], inferred: false } : null;
   }
   if (CHOICE_KINDS.has(field.kind)) {
-    const mapped = a.value.map(v => mapChoice(v, field.options)).filter((v): v is string => v !== null);
+    const mapped = a.value.map(v => mapChoiceFor(v, field.options, field.label)).filter((v): v is ChoiceMap => v !== null);
     if (mapped.length === 0) return null;
-    return many ? mapped : [mapped[0]!];
+    const used = many ? mapped : [mapped[0]!];
+    return { value: used.map(m => m.option), inferred: used.some(m => m.inferred) };
   }
   // A text field takes a text answer; a choice answer can fill a text box too
   // ("Country: United States").
-  return a.value.length > 0 ? [a.value.join(", ")] : null;
+  return a.value.length > 0 ? { value: [a.value.join(", ")], inferred: false } : null;
 }
 
 /**
@@ -261,7 +326,8 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     return stamp(y.a) - stamp(x.a) || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0) || y.score - x.score;
   });
   for (const c of candidates) {
-    const value = valueFor(field, c.a);
+    const chosen = valueChoice(field, c.a);
+    const value = chosen?.value ?? null;
     if (!value) {
       // The best claim on this question has no option here. An older answer to the same question would be a
       // superseded one, so a confident candidate that cannot map ends the search.
@@ -283,7 +349,7 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     // A multi-select that lost some saved values to options this page lacks is a partial fill: check it.
     const partial = (field.multi === true || (field.kind === "checkbox" && field.options.length > 1)) && value.length < c.a.value.length;
     // An acknowledgement (intents.ts review) is always checked by hand, however it matched.
-    const m: Match = { answer: c.a, via: c.via, score: c.score, value, review: c.score < CONFIDENT || c.a.review || partial || intent?.review === true || age !== null || ambiguous };
+    const m: Match = { answer: c.a, via: c.via, score: c.score, value, review: c.score < CONFIDENT || c.a.review || partial || chosen!.inferred || intent?.review === true || age !== null || ambiguous };
     if (age) m.note = age.note;
     else if (ambiguous) m.note = "This site used this field for a differently worded question too: check it is the right answer.";
     if (held >= 0) {

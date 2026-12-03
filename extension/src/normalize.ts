@@ -131,9 +131,10 @@ const CONTACT_LABELS: ReadonlyArray<readonly [string, RegExp]> = [
   ["full name", /^(?:your|my|legal) (?:full )?name$/],
   ["email", contact("(?:personal )?e ?mail(?: address)?")],
   ["phone", contact("(?:phone|telephone|tel|mobile|cell)(?: phone)?(?: number| no)?")],
-  ["city", contact("(?:current |home )?city(?: or town| town)?|town")],
-  ["state", contact("state(?: (?:or )?(?:province|region))?|province")],
-  ["country", contact("country(?: (?:or )?region| of residence)?")],
+  // "Location (City)" and "City of residence" are the same basic; "Preferred location (city)" is not (a wish, not where you live).
+  ["city", contact("(?:location )?(?:current |home )?city(?: or town| town| of residence| location)?|town")],
+  ["state", contact("(?:location )?state(?: (?:or )?(?:province|region))?(?: of residence)?|province")],
+  ["country", contact("(?:location )?country(?: (?:or )?region| of residence)?")],
   ["postal code", contact("(?:zip|postal|post) ?code|postcode|zip|pin ?code|zip (?:or )?postal(?: code)?|postal (?:or )?zip(?: code)?")],
   // A handle or username is the account name, not the URL: "GitHub username" is no more the "github" basic (a URL)
   // than "Twitter handle" is "Twitter URL". Answers saved under such a wording are still found by that wording.

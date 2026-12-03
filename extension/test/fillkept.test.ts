@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { fillRef } from "../src/fill";
+import { TYPE_TO_SEARCH, fillRef, peekOptions } from "../src/fill";
 
 // bun test has no DOM. This fake is only enough for fillRef to drive a combobox, a select, and a
 // checkbox/radio group, and to read back what the control kept. Overlapping labels are synthetic tokens.
@@ -918,5 +918,111 @@ describe("adversary: readback is exact, including the edges the first pass skipp
     const emptyRadio = await fillRef(checkRef([blankRadio], "Colour", "radio", ["red"]), match("colour", ["   "]));
     expect(emptyRadio.filled).toBe(false);
     expect(blankRadio.checked).toBe(false);
+  });
+});
+
+describe("combobox choice mapping uses the question and never crosses a negation", () => {
+  const YND = ["Yes", "No", "Decline To Self Identify"];
+  test("a saved self-ID category answers a yes/no question, and the fill is yellow", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-hisp", YND, "self");
+    const out = await fillRef(comboRef(c.trigger, "Are you Hispanic/Latino?"), match("are you hispanic latino", ["Asian (Not Hispanic or Latino) (United States of America)"]));
+    expect(c.shown()).toEqual(["No"]);
+    expect(out.filled).toBe(true);
+    expect(out.review).toBe(true);
+  });
+
+  test("the same value with no self-ID question is left alone", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-other", YND, "self");
+    const out = await fillRef(comboRef(c.trigger, "Do you agree?"), match("x", ["Asian (Not Hispanic or Latino) (United States of America)"]));
+    expect(c.shown()).toEqual([]);
+    expect(out.filled).toBe(false);
+  });
+
+  test("a positive answer never selects the option that says not", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-vet", ["I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran", "I don't wish to answer"], "self");
+    const out = await fillRef(comboRef(c.trigger, "Veteran Status"), match("veteran status", ["I am a protected veteran"]));
+    expect(c.shown()).not.toContain("I am not a protected veteran");
+    expect(out.filled).toBe(false);
+  });
+
+  test("a run-together ATS value selects its option, yellow", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-vet2", ["I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran", "I don't wish to answer"], "self");
+    const out = await fillRef(comboRef(c.trigger, "Veteran Status"), match("veteran status", ["NotProtectedVeteran"]));
+    expect(c.shown()).toEqual(["I am not a protected veteran"]);
+    expect(out.filled).toBe(true);
+    expect(out.review).toBe(true);
+  });
+
+  test("an exact option stays green", async () => {
+    const doc = new FakeDoc();
+    const auth = ["I am authorized to work in the United States for any employer", "I require sponsorship to work in the United States"];
+    const c = combo(doc, "lb-auth", auth, "self");
+    const out = await fillRef(comboRef(c.trigger, "Are you legally authorized to work in the United States?"), match("authorized to work", [auth[0]!]));
+    expect(out.filled).toBe(true);
+    expect(out.review).toBeFalsy();
+  });
+});
+
+describe("a search box that lists nothing until typed into", () => {
+  function searchBox(doc: FakeDoc, id: string): FakeEl {
+    const trigger = doc.body.append(new FakeEl(doc, "input"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = id;
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set(id, list);
+    return trigger;
+  }
+  test("with typing off, the reason says how to fill it", async () => {
+    const doc = new FakeDoc();
+    const out = await fillRef(comboRef(searchBox(doc, "lb-city"), "Location (City)"), match("location city", ["Springfield, Illinois, United States"]));
+    expect(out).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
+  });
+  test("a list that has options but none that match gets no such hint", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-none", ["Yes", "No"], "self");
+    const out = await fillRef(comboRef(c.trigger, "Something"), match("x", ["Purple"]));
+    expect(out.filled).toBe(false);
+    expect(out.detail).toBeUndefined();
+  });
+});
+
+describe("peekOptions reads a lazy dropdown's choices and chooses nothing", () => {
+  test("the options are read, and no option is selected", async () => {
+    const doc = new FakeDoc();
+    const labels = ["Top Secret", "Secret", "Never held a clearance", "Do not wish to disclose"];
+    const c = combo(doc, "lb-clear", labels, "self");
+    expect(await peekOptions(c.trigger as unknown as HTMLElement)).toEqual(labels);
+    expect(c.shown()).toEqual([]);
+  });
+  test("a search box that lists nothing reads as no options", async () => {
+    const doc = new FakeDoc();
+    const trigger = doc.body.append(new FakeEl(doc, "input"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = "lb-empty";
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set("lb-empty", list);
+    expect(await peekOptions(trigger as unknown as HTMLElement)).toEqual([]);
+  });
+  test("a virtualized list that shows a window of a longer set reads as unknown, not as the whole list", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-window", ["Option 1", "Option 2", "Option 3"], "self");
+    for (const o of c.opts) o.attrs["aria-setsize"] = "250";
+    expect(await peekOptions(c.trigger as unknown as HTMLElement)).toEqual([]);
+    expect(c.shown()).toEqual([]);
+  });
+  test("a list past the cap reads as unknown, and one that declares its own size whole is kept", async () => {
+    const doc = new FakeDoc();
+    const long = combo(doc, "lb-long", Array.from({ length: 201 }, (_, i) => `Option ${i + 1}`), "self");
+    expect(await peekOptions(long.trigger as unknown as HTMLElement)).toEqual([]);
+    const doc2 = new FakeDoc();
+    const whole = combo(doc2, "lb-whole", ["A", "B"], "self");
+    for (const o of whole.opts) o.attrs["aria-setsize"] = "2";
+    expect(await peekOptions(whole.trigger as unknown as HTMLElement)).toEqual(["A", "B"]);
   });
 });

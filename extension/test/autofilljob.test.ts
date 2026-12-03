@@ -507,3 +507,15 @@ describe("machine hints and lazily listed options", () => {
     expect(why({})).toBeString();
   });
 });
+
+describe("reply: a choice Fill would only infer is not a copy", () => {
+  const yn = build([
+    src(info("Are you Hispanic/Latino?", { kind: "select", options: ["Yes", "No", "Decline To Self Identify"] })), // a0
+  ], bankOf([answer("ethnicity", ["Asian (Not Hispanic or Latino)"], { sensitivity: "self_id" })], true));
+  test("the provider's No from a saved category is checked, not saved as a copy", () => {
+    const r = parseAutofillReply({ fields: [{ id: "a0", action: "set", option_indexes: [1], from: ["ethnicity"], basis: "bank", confidence: "high", reason: "r" }] }, yn, "claude-code");
+    if (!r.ok) throw new Error(r.error);
+    expect(r.proposals[0]).toMatchObject({ values: ["No"], copy: false });
+    expect(saveAs(r.proposals[0]!)).toBe("review");
+  });
+});

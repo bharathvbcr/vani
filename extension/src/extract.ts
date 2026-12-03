@@ -488,14 +488,17 @@ export function ownedListbox(el: HTMLElement): HTMLElement | null {
  * Where a library shows the chosen value. A button or div widget shows it
  * inside itself. A search input (React-Select) sits beside it: climb a few
  * levels, but never into an ancestor that holds another control, or another
- * widget's value would be read as this one's.
+ * widget's value would be read as this one's. A chip's own remove button is
+ * part of this widget's value, not another control (job-boards.greenhouse.io
+ * puts a <button> in each chip of a multi-select).
  */
 function valueScope(el: HTMLElement): HTMLElement | null {
   const has = (n: HTMLElement) => n.querySelector(`${SINGLE}, ${MULTI}`) !== null;
   if (el.localName !== "input") return has(el) ? el : null;
+  const other = (c: Element) => c !== el && c.closest(MULTI) === null;
   let n: HTMLElement | null = el;
   for (let d = 0; n && d < 4; d++, n = parentOf(n)) {
-    if (n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]").length > 1) return null;
+    if (Array.from(n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]")).filter(other).length > 0) return null;
     if (has(n)) return n;
   }
   return null;

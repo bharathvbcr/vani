@@ -9,7 +9,7 @@ import type { Bank, Match } from "./types";
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
-import { mapChoice, matchField } from "./match";
+import { mapChoiceFor, matchField } from "./match";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, mayAskContactKey } from "./contacts";
 import { dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
@@ -176,6 +176,11 @@ function activeIn(el: Element): Element | null {
 const SETTLE_MS = 50;
 const FRAME_MS = 16;
 export const KEPT_NOT = "the page did not keep the value";
+/** A search box that lists nothing until it is typed into, with typing off. */
+/** Why a contact basic filled from the answer bank is yellow: Jarvis, which holds the current one, could not be asked. */
+export const CONTACT_FROM_BANK = "Jarvis could not be asked, so this is your saved answer, which may be older than the contact Jarvis holds: check it";
+
+export const TYPE_TO_SEARCH = "it is a search box that shows choices only once something is typed: turn on \"Type into search-as-you-type fields\" in the Vani popup, or fill it by hand";
 
 /**
  * Resolve after the page has had a turn to react to a write: a microtask (a handler that reverts
@@ -261,9 +266,9 @@ function selectedText(el: HTMLSelectElement): string {
  * select takes every saved value that maps (mapChoice) onto one of its options,
  * and ends with exactly those selected; `partial` says a saved value had no
  * option, so the fill is flagged for review. Nothing is reported unless the
- * control now shows what was chosen.
+ * control now shows what was chosen. `question` is the field's label (mapChoiceFor).
  */
-function setSelect(el: HTMLSelectElement, values: string[]): { ok: boolean; partial: boolean } {
+function setSelect(el: HTMLSelectElement, values: string[], question: string): { ok: boolean; partial: boolean } {
   if (!el.multiple) {
     const wanted = values.map(normalizeLabel).filter(v => v !== "");
     if (wanted.length === 0) return { ok: false, partial: false };
@@ -286,17 +291,18 @@ function setSelect(el: HTMLSelectElement, values: string[]): { ok: boolean; part
   const texts = options.map(o => o.text);
   const chosen = new Set<number>();
   let missing = 0;
+  let inferred = false;
   for (const v of values) {
     if (normalizeLabel(v) === "") continue;
-    const t = mapChoice(v, texts);
-    const i = t === null ? -1 : texts.indexOf(t);
-    if (i >= 0) chosen.add(i); else missing++;
+    const t = mapChoiceFor(v, texts, question);
+    const i = t === null ? -1 : texts.indexOf(t.option);
+    if (i >= 0) { chosen.add(i); if (t!.inferred) inferred = true; } else missing++;
   }
   if (chosen.size === 0) return { ok: false, partial: false };
   options.forEach((o, i) => { o.selected = chosen.has(i); });
   fire(el, "input"); fire(el, "change");
   const shownAll = [...chosen].every(i => options[i]!.selected);
-  return { ok: shownAll, partial: missing > 0 };
+  return { ok: shownAll, partial: missing > 0 || inferred };
 }
 
 function optionText(el: HTMLInputElement): string {
@@ -367,7 +373,7 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>): HTMLElem
  * happen; "check" when the choice was made but the widget cannot show which
  * (fill it for review); "ok" when it shows the chosen option.
  */
-async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false): Promise<false | "ok" | "check"> {
+async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen?: { emptyList?: boolean }): Promise<false | "ok" | "check"> {
   const isInput = trigger.localName === "input";
   // Watch the page and, for a widget inside a shadow root, that root too: its list
   // usually renders there, where a document observer hears nothing.
@@ -400,7 +406,11 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     typedHere = true;
     await waitFor(() => (target = choose()) !== null, 900, root);
   }
-  if (!target) return giveUp();
+  if (!target) {
+    // An open search box that lists nothing until something is typed (a city search): say so, for the hint below.
+    if (seen && isInput && !typeahead) seen.emptyList = showing().length === 0;
+    return giveUp();
+  }
   const chosenText = txt(target);
   const want = normalizeLabel(chosenText);
   const wantDigits = codeDigits(chosenText);
@@ -431,10 +441,47 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   return verdict;
 }
 
-function pickFrom(values: string[]): (options: string[]) => string | null {
-  return options => {
-    for (const v of values) { const r = mapChoice(v, options); if (r !== null) return r; }
-    return null;
+/** The first saved value that maps onto the options shown. `inferred` says whether the last pick only read alike (mapChoiceFor). */
+/** At most this many option texts are read from one opened dropdown. */
+const MAX_PEEKED_OPTIONS = 200;
+
+/**
+ * The options a closed dropdown lists once it is opened, read and closed again with nothing chosen: opened by a click
+ * only (an arrow key can change the value of some selects), closed with Escape. Empty when it lists nothing (a search
+ * box, or one that did not open), so the caller keeps treating its options as unknown.
+ */
+export async function peekOptions(trigger: HTMLElement): Promise<string[]> {
+  const root = widgetRoots(trigger);
+  const before = new Set(visibleOptions(trigger.ownerDocument));
+  const showing = (): HTMLElement[] => shown(trigger, before);
+  const wasOpen = showing().length > 0;
+  if (!wasOpen) {
+    trigger.focus();
+    realClick(trigger);
+    await waitFor(() => showing().length > 0, 600, root);
+  }
+  const els = showing();
+  const all = [...new Set(els.map(txt).filter(t => t !== ""))];
+  // A list cut short is not the list: past the cap, or a virtualized one that shows a window of a longer set
+  // (aria-setsize). Sent as complete, it would make a real option look like one the form lacks; unknown is honest.
+  const declared = Math.max(0, ...els.map(e => Number(e.getAttribute("aria-setsize")) || 0));
+  const texts = all.length > MAX_PEEKED_OPTIONS || declared > all.length ? [] : all;
+  if (!wasOpen && showing().length > 0) key(trigger, "Escape");
+  if (!wasOpen) trigger.blur();
+  return texts;
+}
+
+function pickFrom(values: string[], question: string): { pick: (options: string[]) => string | null; inferred: () => boolean } {
+  let inferred = false;
+  return {
+    pick: options => {
+      for (const v of values) {
+        const r = mapChoiceFor(v, options, question);
+        if (r !== null) { inferred = r.inferred; return r.option; }
+      }
+      return null;
+    },
+    inferred: () => inferred,
   };
 }
 
@@ -446,15 +493,18 @@ function pickFrom(values: string[]): (options: string[]) => string | null {
  * no option is skipped and the fill is flagged for review; none chosen at all
  * is "manual".
  */
-async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean): Promise<Result> {
+async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, question: string): Promise<Result> {
   let chosen = 0;
+  let check = false;
   for (const v of values) {
-    if (mapChoice(v, readWidgetValue(el)) !== null) { chosen++; continue; }
+    const already = mapChoiceFor(v, readWidgetValue(el), question);
+    if (already !== null) { chosen++; check ||= already.inferred; continue; }
     const have = new Set(readWidgetValue(el).map(normalizeLabel));
-    const ok = await driveCombo(el, opts => mapChoice(v, opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead);
-    if (ok !== false) chosen++;
+    const p = pickFrom([v], question);
+    const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead);
+    if (ok !== false) { chosen++; check ||= ok === "check" || p.inferred(); }
   }
-  return chosen === 0 ? { ok: false, reason: "manual" } : { ok: true, review: chosen < values.length };
+  return chosen === 0 ? { ok: false, reason: "manual" } : { ok: true, review: chosen < values.length || check };
 }
 
 /** ISO text for a native date or month input, or null when the saved value cannot be written there. */
@@ -675,9 +725,12 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean): Promise<Res
   switch (ref.widget) {
     case "combobox":
     {
-      if (ref.info.multi) return fillMulti(el, m.value, typeahead);
-      const r = await driveCombo(el, pickFrom(m.value), m.value[0] ?? "", typeahead);
-      return r ? { ok: true, review: r === "check" } : { ok: false, reason: "manual" };
+      if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label);
+      const p = pickFrom(m.value, ref.info.label);
+      const seen: { emptyList?: boolean } = {};
+      const r = await driveCombo(el, p.pick, m.value[0] ?? "", typeahead, seen);
+      if (r) return { ok: true, review: r === "check" || p.inferred() };
+      return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}) };
     }
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
@@ -691,7 +744,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean): Promise<Res
     default: break;
   }
   if (el.localName === "select") {
-    const r = setSelect(el as HTMLSelectElement, m.value);
+    const r = setSelect(el as HTMLSelectElement, m.value, ref.info.label);
     return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: "no_option" };
   }
   if (ref.info.kind === "radio" || ref.info.kind === "checkbox") {
@@ -729,7 +782,8 @@ export interface FillOptions {
   /** Matches already computed for these refs (coverageOf's `matches`); fillAll matches only the refs missing from it. */
   matches?: Map<FieldRef, Match | null>;
   /**
-   * Jarvis contact values. A known contact label is filled from get, in code.
+   * Jarvis contact values. A known contact label is filled from get, in code; when get
+   * did not run, from the answer bank as without Jarvis (not_run only when the bank has none).
    * An unmatched text field may ask choose, at most MAX_CONTACT_ASKS times.
    * Absent: Fill uses only the answer bank, as before.
    */
@@ -1082,6 +1136,9 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
       return insertCoverBody(ref, getCover, opts);
     }
     if (ref.info.kind === "file" || ref.info.kind === "password") return { label: ref.info.label, filled: false, reason: "untouchable" };
+    // Jarvis is the first source for a contact basic. When it could not be asked, the answer bank still fills the
+    // field as it would without Jarvis; only a field the bank cannot answer either reports the check that did not run.
+    let contactsDown: string | undefined;
     const catalog = opts.contacts ? jarvisKeyOf(ref.info) : "";
     if (catalog && opts.contacts) {
       const got = await opts.contacts.get(catalog);
@@ -1090,9 +1147,13 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
         if (t.written) written.push(t.written);
         return t.outcome;
       }
-      if (got.status === "not_run") return notRun(ref.info.label, got.note);
+      if (got.status === "not_run") contactsDown = got.note ?? NOT_RUN_NOTE;
     }
-    const m = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null);
+    const found = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null);
+    if (!found && contactsDown !== undefined) return notRun(ref.info.label, contactsDown);
+    // Jarvis owns a contact once it holds one, and the popup's edits go there, so the bank's copy may be the older
+    // one: filled for a look, never as confident as Jarvis's own value.
+    const m = found && contactsDown !== undefined ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
     if (!m && opts.contacts && mayAskContactKey(ref.info)) {
       if (asks >= MAX_CONTACT_ASKS) return notRun(ref.info.label);
       asks++;

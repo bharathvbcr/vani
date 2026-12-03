@@ -1,5 +1,5 @@
 // Popup: act on the current page and manage saved answers.
-import { type Answer, type Bank, type FieldInfo, ownAnswer } from "./types";
+import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, ownAnswer, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactItems, omitContactAnswers, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
@@ -498,10 +498,9 @@ async function saveBasics(): Promise<void> {
   }
   const saved = basicsValues(current, contactOverlay);
   const edits = contactEdits(values, saved);
-  const fields = basicsFields(values, saved).filter(f => {
-    const basic = BASICS.find(b => b.label === f.label);
-    return basic?.group !== "contact";
-  });
+  const allFields = basicsFields(values, saved);
+  const groupOf = (f: FieldInfo) => BASICS.find(b => b.label === f.label);
+  let fields = allFields.filter(f => groupOf(f)?.group !== "contact");
   if (fields.length === 0 && edits.puts.length === 0 && edits.cleared.length === 0) {
     if (out) out.textContent = "Nothing new to save.";
     toast("No changes in basics.");
@@ -512,6 +511,9 @@ async function saveBasics(): Promise<void> {
   if (out) out.textContent = "Saving basics...";
   const putNotes: string[] = [];
   let storedPuts = 0;
+  // A contact Jarvis could not store is saved with the answers instead, as before Jarvis: Fill reads it from there
+  // whenever Jarvis cannot be asked (fill.ts), so it is never lost.
+  const unstored = new Set<string>();
   for (const put of edits.puts) {
     const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
     const rec = raw && typeof raw === "object" ? raw as { stored?: boolean; error?: string } : null;
@@ -519,10 +521,12 @@ async function saveBasics(): Promise<void> {
       storedPuts++;
       contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
     } else {
-      const msg = typeof rec?.error === "string" ? rec.error : "";
-      putNotes.push(msg.includes("bank executable is missing") ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE);
+      unstored.add(idForJarvis(put.key));
     }
   }
+  const fallback = allFields.filter(f => { const b = groupOf(f); return b?.group === "contact" && unstored.has(b.id); });
+  fields = [...fields, ...fallback];
+  if (fallback.length > 0) putNotes.push(`Jarvis could not be reached, so ${fallback.length === 1 ? "1 contact value was" : `${fallback.length} contact values were`} saved with your answers.`);
   if (edits.cleared.length > 0) putNotes.push("A stored contact cannot be cleared from here.");
   if (fields.length === 0 && storedPuts === 0) {
     savingBasics = false;
@@ -1888,6 +1892,23 @@ $("#selfid").onchange = async () => {
   await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
   await refresh();
 };
+// "Type into search-as-you-type fields" is kept (chrome.storage.local), so the panel's Fill and the shortcut use it too.
+const typeaheadBox = $("#typeahead") as HTMLInputElement | null;
+if (typeaheadBox) {
+  void (async () => {
+    try { typeaheadBox.checked = parseTypeahead((await chrome.storage.local.get(TYPEAHEAD_KEY))[TYPEAHEAD_KEY]); } catch { typeaheadBox.checked = false; }
+  })();
+  typeaheadBox.onchange = async () => {
+    const on = typeaheadBox.checked;
+    try {
+      await chrome.storage.local.set({ [TYPEAHEAD_KEY]: on });
+      toast(on ? "Fill types into search-as-you-type fields, from the page panel and the shortcut too." : "Fill no longer types into search-as-you-type fields.");
+    } catch (e) {
+      typeaheadBox.checked = !on;
+      toast(`Could not save that setting: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
 // Review's provider is this browser's own preference (chrome.storage.local), not a bank setting: the Mac app validates those.
 const providerSelect = $("#autofill-provider") as HTMLSelectElement | null;
 if (providerSelect) {

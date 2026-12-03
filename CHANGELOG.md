@@ -466,6 +466,24 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Fixed
 
+- **Fill and Review on real ATS dropdowns** (2026-12-02, the owner's report on a Greenhouse form: 3
+  of its fields filled). Contact fields no longer stay empty when Jarvis cannot be asked (Safari, no
+  Jarvis set up): Fill takes the basic from the answer bank, yellow (Jarvis may hold a newer one),
+  and the popup saves basics there when Jarvis did not store them; with neither, the field is still
+  "not run". "Location (City)", "City of residence" and "Location (State)" read as the City and
+  State basics, so an old answer saved under that wording no longer fills green over a newer city.
+  A place saved as "City, State" takes the one option that begins with it, yellow.
+  Self-identification "No"/"Yes" answers map onto the form's sentences ("No, I am not Hispanic or
+  Latino", "I am not a protected veteran"), yellow; a fuzzy option match never crosses a negation, and
+  a run-together saved value ("YesIamauthorized…") still finds its option. The popup's "type into
+  search fields" setting is kept and used by the panel, the shortcut and Review's Apply, and a search
+  box left empty says why. Review opens each dropdown that lists its options only when opened (at
+  most 40, 6 s) to give the provider real options (a list cut short stays "unknown"), and an inferred choice is never taken as a copy of
+  a saved answer. A multi-select whose chips hold a remove button (Greenhouse) is no longer read as
+  "fill by hand". On the same form Fill went from 3 fields to 12 (13 with search fields on), and
+  Review's Apply set the clearance, employment-history and race questions , and the city from a saved location (headless
+  Chrome with the real answer bank; Safari picks this up once Vani Apply.app is rebuilt).
+
 - **Jobs export runs in the resident serve, within the app's limit** (2026-11-29). `vani jobs export`
   read the ledger with its descriptions on a path of its own, and its dry run took about 22 s at
   129,577 records against the app's 30 s limit, which the app meets twice per export (the repeat check,

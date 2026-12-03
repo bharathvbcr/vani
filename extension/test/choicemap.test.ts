@@ -1,0 +1,138 @@
+import { describe, expect, test } from "bun:test";
+import { mapChoice, mapChoiceFor, matchField, valueChoice } from "../src/match";
+import { type Answer, type FieldInfo, emptyBank, TYPEAHEAD_KEY, parseTypeahead } from "../src/types";
+
+// Option lists as job-boards.greenhouse.io showed them on a live posting (SpaceX, 2026-12-02). Values: test only.
+const VETERAN = ["I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran", "I don't wish to answer"];
+const YES_NO_DECLINE = ["Yes", "No", "Decline To Self Identify"];
+const AUTH = [
+  "I am authorized to work in the United States for any employer",
+  "I am authorized to work in the United States for my present employer only",
+  "I require sponsorship to work in the United States",
+  "I am not authorized to work in the United States",
+  "My status to work in the United States is unknown",
+];
+
+function field(p: Partial<FieldInfo>): FieldInfo {
+  return { kind: "select", label: "", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [], ...p };
+}
+function answer(key: string, value: string[], labels: string[] = [key]): Answer {
+  return { key, labels, kind: "select", value, sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-12-01T00:00:00Z", review: false };
+}
+
+describe("mapChoice: unchanged behaviour", () => {
+  test("literal, normalized, dialling code, yes/no and close wording still map, and are not inferred", () => {
+    expect(mapChoiceFor(AUTH[0]!, AUTH)).toEqual({ option: AUTH[0]!, inferred: false });
+    expect(mapChoiceFor("USA", ["United States +1", "United Kingdom +44"])).toEqual({ option: "United States +1", inferred: false });
+    expect(mapChoiceFor("No", ["Yes, I will", "No, I will not"])).toEqual({ option: "No, I will not", inferred: false });
+    expect(mapChoiceFor("United States", ["Canada", "United States of America"])).toEqual({ option: "United States of America", inferred: false });
+    expect(mapChoice("Decline to answer", YES_NO_DECLINE)).toBe("Decline To Self Identify");
+    expect(mapChoice("Yes", ["I am authorized", "I am not authorized"])).toBe(null);
+  });
+});
+
+describe("mapChoice: a negation is never crossed", () => {
+  test("a positive answer does not take the option that says not", () => {
+    // Before: both mapped onto the "not" option (token overlap ignored the negation), inverting the answer.
+    expect(mapChoice("I am a protected veteran", VETERAN)).not.toBe("I am not a protected veteran");
+    expect(mapChoice("I will require sponsorship", ["I will not require sponsorship", "Sponsorship needed"])).toBe(null);
+    expect(mapChoice("Yes, I will require sponsorship", ["No, I will not require sponsorship", "Yes, I will require sponsorship now or in the future"]))
+      .toBe("Yes, I will require sponsorship now or in the future");
+  });
+
+  test("a negative answer does not take a positive option", () => {
+    expect(mapChoice("I am not a protected veteran (other)", ["I am a protected veteran (other)", "Something else"])).toBe(null);
+    expect(mapChoice("I do not require sponsorship", ["I require sponsorship", "Other"])).toBe(null);
+  });
+
+  test("a match that involves a negation is inferred, so Fill writes it yellow", () => {
+    expect(mapChoiceFor("I am not a veteran", VETERAN)).toEqual({ option: "I am not a protected veteran", inferred: true });
+  });
+});
+
+describe("mapChoice: run-together values", () => {
+  test("an ATS id like NotProtectedVeteran reads as words", () => {
+    expect(mapChoiceFor("NotProtectedVeteran", VETERAN)).toEqual({ option: "I am not a protected veteran", inferred: true });
+  });
+  test("ordinary words and text with spaces are untouched", () => {
+    expect(mapChoice("iPhone", ["iPhone", "Android"])).toBe("iPhone");
+    expect(mapChoice("ProtectedVeteran", VETERAN)).not.toBe("I am not a protected veteran");
+  });
+});
+
+describe("mapChoice: yes/no self-identification questions", () => {
+  const hispanic = "Are you Hispanic/Latino?";
+  test("a saved category settles the question, inferred", () => {
+    expect(mapChoiceFor("Asian (Not Hispanic or Latino) (United States of America)", YES_NO_DECLINE, hispanic)).toEqual({ option: "No", inferred: true });
+    expect(mapChoiceFor("Hispanic or Latino", YES_NO_DECLINE, hispanic)).toEqual({ option: "Yes", inferred: true });
+    expect(mapChoiceFor("I am not a protected veteran", ["Yes", "No"], "Are you a protected veteran?")).toEqual({ option: "No", inferred: true });
+    expect(mapChoiceFor("NotProtectedVeteran", ["Yes", "No"], "Are you a protected veteran?")).toEqual({ option: "No", inferred: true });
+    expect(mapChoiceFor("No, I do not have a disability", ["Yes", "No"], "Do you have a disability?")).toEqual({ option: "No", inferred: true });
+  });
+  test("a decline still takes the decline option", () => {
+    expect(mapChoice("I do not wish to answer", YES_NO_DECLINE, hispanic)).toBe("Decline To Self Identify");
+  });
+  test("without the question, or when the value is about something else, nothing is inferred", () => {
+    expect(mapChoice("Asian (Not Hispanic or Latino) (United States of America)", YES_NO_DECLINE)).toBe(null);
+    expect(mapChoice("Asian", YES_NO_DECLINE, hispanic)).toBe(null);
+    expect(mapChoice("Male", YES_NO_DECLINE, hispanic)).toBe(null);
+  });
+  test("work authorization and sponsorship are never inferred to yes or no", () => {
+    expect(mapChoice("I require sponsorship to work in the United States", ["Yes", "No"], "Are you legally authorized to work in the United States?")).toBe(null);
+    expect(mapChoice("I am authorized to work in the United States for any employer", ["Yes", "No"], "Will you now or in the future require sponsorship?")).toBe(null);
+  });
+  test("a list with no yes and no option is not given one", () => {
+    expect(mapChoice("Hispanic or Latino", ["Male", "Female"], hispanic)).toBe(null);
+  });
+  test("empty and oversized inputs map to nothing rather than throwing", () => {
+    expect(mapChoice("", YES_NO_DECLINE, hispanic)).toBe(null);
+    expect(mapChoice("x".repeat(100_000), YES_NO_DECLINE, "y".repeat(100_000))).toBe(null);
+    expect(mapChoice("Hispanic", [], hispanic)).toBe(null);
+  });
+});
+
+describe("matchField: an inferred choice fills yellow", () => {
+  test("a native select whose option was inferred is a review match", () => {
+    const bank = emptyBank();
+    bank.settings.captureSelfId = true; // self-ID answers fill only when the owner turned that on
+    bank.answers["are you hispanic latino"] = { ...answer("are you hispanic latino", ["Asian (Not Hispanic or Latino) (United States of America)"]), sensitivity: "self_id" };
+    const f = field({ label: "Are you Hispanic/Latino?", options: YES_NO_DECLINE });
+    const m = matchField(f, bank, "job-boards.greenhouse.io");
+    expect(m?.value).toEqual(["No"]);
+    expect(m?.review).toBe(true);
+  });
+  test("an exact option stays confident", () => {
+    const a = answer("authorized to work", [AUTH[0]!]);
+    expect(valueChoice(field({ label: "Are you legally authorized to work in the United States?", options: AUTH }), a)).toEqual({ value: [AUTH[0]!], inferred: false });
+  });
+});
+
+describe("typeahead preference", () => {
+  test("only a stored true turns it on", () => {
+    expect(TYPEAHEAD_KEY).toBe("vaniTypeahead");
+    expect(parseTypeahead(true)).toBe(true);
+    for (const x of [undefined, null, false, "true", 1, {}, []]) expect(parseTypeahead(x)).toBe(false);
+  });
+});
+
+describe("mapChoiceFor: a place saved as its leading parts", () => {
+  const places = ["Springfield, Illinois, United States", "Springfield, Missouri, United States", "Springfield, Oregon, United States", "West Springfield, Massachusetts, United States"];
+  test("\"City, State\" takes the one option it begins, for review", () => {
+    expect(mapChoiceFor("Springfield, Missouri", places)).toEqual({ option: "Springfield, Missouri, United States", inferred: true });
+    expect(mapChoiceFor("springfield,  oregon", places)?.option).toBe("Springfield, Oregon, United States");
+  });
+  test("a bare city that begins several options takes none", () => {
+    expect(mapChoiceFor("Springfield", places)).toBe(null);
+  });
+  test("parts that begin no option, or two, take none", () => {
+    expect(mapChoiceFor("Springfield, Texas", places)).toBe(null);
+    expect(mapChoiceFor("Springfield, Illinois", [...places, "Springfield, Illinois, USA"])).toBe(null);
+  });
+  test("the whole option still matches exactly and confidently", () => {
+    expect(mapChoiceFor("Springfield, Oregon, United States", places)).toEqual({ option: "Springfield, Oregon, United States", inferred: false });
+  });
+  test("empty and comma-only values take nothing", () => {
+    expect(mapChoiceFor(",", places)).toBe(null);
+    expect(mapChoiceFor(", ,", places)).toBe(null);
+  });
+});

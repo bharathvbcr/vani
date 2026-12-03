@@ -10,7 +10,7 @@
 import { classify } from "./classify";
 import { clean, clip, isRecord } from "./guards";
 import { motivationEssay } from "./intents";
-import { mapChoice, reviewHeld } from "./match";
+import { mapChoiceFor, reviewHeld } from "./match";
 import { normalizeLabel } from "./normalize";
 import { type JobFailure, jobError } from "./suggestjob";
 import type { JobInfo } from "./draft";
@@ -456,9 +456,10 @@ function isCopy(field: WireField, values: readonly string[] | undefined, text: s
     return want !== "" && (vals.some(v => norm(v) === want) || from.some(a => a.value.length > 1 && norm(a.value.join(", ")) === want));
   }
   if (!values || values.length === 0) return false;
-  // A choice is a copy when Fill itself would pick that option from a named answer's value (match.mapChoice over the field's options).
+  // A choice is a copy when Fill itself would pick that option from a named answer's value (match.mapChoiceFor over the
+  // field's options and question) without inferring it: an option that only reads alike is the provider's judgement.
   const opts = field.options ?? [];
-  return values.every(opt => vals.some(v => mapChoice(v, opts) === opt));
+  return values.every(opt => vals.some(v => { const m = mapChoiceFor(v, opts, field.label); return m !== null && !m.inferred && m.option === opt; }));
 }
 
 /** One proposal checked against the field as sent; the reason when it is not taken. */
@@ -643,7 +644,7 @@ export function reviewNote(provider: string, reason: string): string {
 /**
  * The match Fill writes for an applied proposal: a synthetic answer in no bank (its key is prefixed so it is
  * never taken for a saved one), outlined yellow, carrying the review note. Fill maps a choice onto the field's
- * own options (match.mapChoice), as it does for Suggest's choices.
+ * own options (match.mapChoiceFor), as it does for Suggest's choices.
  */
 export function reviewMatch(label: string, kind: FieldKind, value: string[], provider: string, reason: string, now: Date = new Date()): Match {
   const question = normalizeLabel(label);

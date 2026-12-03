@@ -194,7 +194,8 @@ function rsMulti(input, options) {
       const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
       d.addEventListener("click", () => {
         const chip = document.createElement("div"); chip.className = "select__multi-value";
-        chip.innerHTML = '<div class="select__multi-value__label"></div><div class="select__multi-value__remove" role="button">×</div>';
+        // As job-boards.greenhouse.io renders a chip: its remove control holds a real <button> (live markup, 2026-12-02).
+        chip.innerHTML = '<div class="select__multi-value__label"></div><div class="select__multi-value__remove" role="button"><button type="button" aria-label="Remove selection">×</button></div>';
         chip.firstChild.textContent = o; chips.insertBefore(chip, input); close();
       });
       list.append(d);

@@ -28,8 +28,14 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    outlined:
    - **green**: confident (the same field on the same site, the page's `autocomplete` hint, or the
      same question);
-   - **yellow**: a reworded question matched fuzzily, or a long free-text answer kept as a draft.
-     Check these.
+   - **yellow**: a reworded question matched fuzzily, a long free-text answer kept as a draft, or a
+     choice Fill had to infer: a self-identification "No" or "Yes" written as the form's sentence
+     ("No, I am not Hispanic or Latino", "I am not a protected veteran"), a place saved as "City, State"
+     written as the one option that begins with it ("City, State, Country"; a bare city that begins
+     several options picks none), or an option that only resembles your saved one; and a contact
+     basic taken from your saved answers because Jarvis, which holds the current one, could not be
+     asked. An option that says the opposite of your answer ("not", "no", "never")
+     is never picked for it. Check these.
    A saved answer longer than the field's character limit (`maxlength`) is never written, cut or
    otherwise: the field stays empty, outlined **yellow**, and its tooltip says how long the answer
    is and what the field allows (see Limits).
@@ -43,12 +49,18 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    ago fill yellow, with the age in the tooltip; a start date, deadline or "today's date" that has
    already gone by is not filled at all.
    Fields you have already typed into are left alone, unless you tick "overwrite typed values".
-   Search-as-you-type fields are left alone unless you tick "type into search fields".
+   Search-as-you-type fields are left alone unless you tick "type into search fields". The setting
+   is kept, and the panel's Fill, Alt+Shift+F and Review's Apply use it too. A search box Fill left
+   empty because it shows its choices only once something is typed says so in the panel.
    Questions it hasn't seen are left blank. Answer them, and they're saved for next time.
    **Your basics** in the popup (first and last name, email, phone, city, country, LinkedIn, GitHub,
-   website) fills those on the very first form: they are saved as ordinary answers, under the keys
-   a form's `autocomplete` or question resolves to, and edited or deleted in the answers table like
-   any other. The section opens by itself while no first name or email is saved. Below them are the
+   website) fills those on the very first form. They are kept in Jarvis's contact store when the
+   Mac app can reach Jarvis; when it cannot (Safari, or no Jarvis set up) they are saved as ordinary
+   answers instead, under the keys a form's `autocomplete` or question resolves to, and the popup
+   says so. Fill reads a contact from Jarvis first and, when Jarvis cannot be asked, from your saved
+   answers, outlined yellow; with neither, the field is left empty as "not run", never guessed. A
+   form's "Location (City)", "City of residence" or "Location (State)" is the same basic as City or
+   State, so your latest answer to it wins over an older one saved under that wording. The section opens by itself while no first name or email is saved. Below them are the
    **questions most forms ask** (`src/intents.ts`): authorized to work, visa sponsorship, relocation,
    working in person, interviewed or applied before, earliest start date, deadlines or timeline,
    how you heard, salary expectations, where you'll work from (the "address from which you plan on
@@ -186,7 +198,9 @@ in the status line.
 
 - **What it sends** (to `vani autofill`, then to the provider you chose): the page's questions
   with their options and character limits (a single checkbox as "yes"/"no"; a dropdown that lists
-  its options only when opened is marked so, and may only take a saved answer's text as it is), the
+  its options only when opened is opened first, briefly and without choosing anything, to read
+  them: at most 40 such dropdowns and 6 seconds per Review; one that still shows none, such as a
+  search box, is marked so, and may only take a saved answer's text as it is), the
   page's `autocomplete` and name hints, the value each field holds now, how Fill handled each
   one (filled and sure, filled for review, left empty and why, or typed by you), the posting
   (company, title, description, and the page address without its query or fragment), **and your

@@ -12,7 +12,7 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, undoCount, undoFill } from "./fill";
+import { type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, peekOptions, undoCount, undoFill } from "./fill";
 import { NOT_RUN_NOTE, readChoice, readGet } from "./contacts";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker } from "./tracker";
@@ -48,7 +48,7 @@ import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, s
 import { isHttpUrl } from "./joblink";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
-import { emptyBank, type Match } from "./types";
+import { TYPEAHEAD_KEY, emptyBank, type Match, parseTypeahead } from "./types";
 import {
   AUTOFILL_TIMEOUT_MS, type BuiltRequest, PROVIDER_KEY, type Proposal, type Provider, type ReviewReply, type ReviewSource, buildAutofillRequest, canApply,
   parseAutofillReply, parseProvider, providerName, reasonsByLabel, retell, reviewMatch, reviewTitle, summaryLine, trimmedNote, inApplyAll,
@@ -288,7 +288,18 @@ async function fillFromPanel(overwrite = false, typeahead = false): Promise<Fill
   }
 }
 
+/** The popup's stored "Type into search-as-you-type fields"; off when unset or unreadable. */
+async function readTypeahead(): Promise<boolean> {
+  try {
+    const store = chrome.storage?.local;
+    if (!store) return false;
+    return parseTypeahead((await store.get(TYPEAHEAD_KEY))[TYPEAHEAD_KEY]);
+  } catch { return false; }
+}
+
 async function performFill(overwrite = false, typeahead = false): Promise<FillReply> {
+  // The panel's Fill and the shortcut carry no choice of their own: the popup's stored one applies to them too.
+  typeahead ||= await readTypeahead();
   const b = await bank();
   if (!b || disabledHere(b)) return { outcomes: [] };
   clearMarks(document, { forget: false }); // an earlier fill the user has not touched is still Vani's on save
@@ -1216,6 +1227,32 @@ async function readProvider(): Promise<Provider> {
   } catch { return ""; }
 }
 
+/** Review opens at most this many lazily loaded dropdowns, within this long in all. */
+const MAX_PEEKS = 40;
+const PEEK_BUDGET_MS = 6_000;
+
+/**
+ * The choices of each single dropdown whose options were not on the page (a combobox that loads them when opened),
+ * read by opening it (fill.peekOptions). Bounded by MAX_PEEKS and PEEK_BUDGET_MS; a field it could not read keeps
+ * its options unknown.
+ */
+async function peekLazyOptions(refs: readonly FieldRef[]): Promise<Map<FieldRef, string[]>> {
+  const out = new Map<FieldRef, string[]>();
+  const end = Date.now() + PEEK_BUDGET_MS;
+  let n = 0;
+  for (const ref of refs) {
+    if (n >= MAX_PEEKS || Date.now() > end) break;
+    const el = ref.els[0];
+    if (ref.widget !== "combobox" || ref.info.options.length > 0 || ref.els.length !== 1 || !el?.isConnected) continue;
+    n++;
+    try {
+      const opts = await peekOptions(el);
+      if (opts.length > 0) out.set(ref, opts);
+    } catch { /* unread: its options stay unknown */ }
+  }
+  return out;
+}
+
 async function reviewAll(): Promise<void> {
   if (reviewing) { toast("Review is already running on this page."); return; }
   if (suggesting || helpBusy) { toast("Finish Suggest or the open draft first, then Review."); return; }
@@ -1228,23 +1265,28 @@ async function reviewAll(): Promise<void> {
   if (disabledHere(b)) { toast("Vani is turned off on this site."); return; }
   const refs = scanForm(document).refs;
   const page = applicationKey(location.href);
-  const sources: ReviewSource[] = refs.map(ref => {
-    let value: string[] = [];
-    try { value = readRefValue(ref); } catch { value = [...ref.info.value]; }
-    return {
-      info: ref.info, value, filledBy: filledBy(ref.els[0], value),
-      match: matchField(ref.info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
-    };
-  });
-  const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page });
-  if (!made.ok) { toast(`Review: ${made.error}.`); return; }
-  const built = made.built;
-  const count = built.request.fields.length;
-  const note = trimmedNote(built.trimmed);
   reviewing = true;
   if (button) button.disabled = true;
-  toast(`Asking ${name} to review ${count} fields…` + (note ? ` (${note})` : ""));
   try {
+    // A dropdown that loads its choices only when opened is read first, so the provider picks one of them
+    // instead of guessing words no option has (it is closed again with nothing chosen).
+    const peeked = await peekLazyOptions(refs);
+    const sources: ReviewSource[] = refs.map(ref => {
+      let value: string[] = [];
+      try { value = readRefValue(ref); } catch { value = [...ref.info.value]; }
+      const opts = peeked.get(ref);
+      const info: FieldInfo = opts ? { ...ref.info, options: opts } : ref.info;
+      return {
+        info, value, filledBy: filledBy(ref.els[0], value),
+        match: matchField(info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
+      };
+    });
+    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page });
+    if (!made.ok) { toast(`Review: ${made.error}.`); return; }
+    const built = made.built;
+    const count = built.request.fields.length;
+    const note = trimmedNote(built.trimmed);
+    toast(`Asking ${name} to review ${count} fields…` + (note ? ` (${note})` : ""));
     const r = await runJob({
       start: () => send({ type: "jobStart", kind: "autofill", request: built.request }),
       poll: id => send({ type: "jobPoll", job: id }),
@@ -1391,7 +1433,8 @@ async function applyProposal(p: Proposal, ref: FieldRef, provider: string, statu
   try { value = readRefValue(ref); } catch { status.textContent = "The field could not be read, so it was left alone."; return false; }
   const check = canApply(ref.info, value, writeStatus(ref.els[0], value));
   if (!check.ok) { status.textContent = check.why; return false; }
-  const o = await fillRef(ref, reviewMatch(labelOf(ref), ref.info.kind, proposedValue(p), provider, p.reason), { overwrite: check.overwrite });
+  // The popup's "Type into search-as-you-type fields" applies to Apply too: a city search lists nothing until typed into.
+  const o = await fillRef(ref, reviewMatch(labelOf(ref), ref.info.kind, proposedValue(p), provider, p.reason), { overwrite: check.overwrite, typeahead: await readTypeahead() });
   if (!o.filled) { status.textContent = `Not applied: ${whyNot(o)}.`; return false; }
   forgetFill(ref);
   // What the field shows now decides the save: a widget can settle on a near option, a page can rewrite the value.

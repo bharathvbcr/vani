@@ -113,3 +113,10 @@ export function emptyBank(): Bank {
 export function ownAnswer(answers: Record<string, Answer>, key: string): Answer | undefined {
   return Object.hasOwn(answers, key) ? answers[key] : undefined;
 }
+
+/**
+ * chrome.storage.local key for the popup's "Type into search-as-you-type fields". It is this browser's preference, and
+ * every Fill reads it: the popup's, the panel's and the shortcut's. Off unless it was turned on.
+ */
+export const TYPEAHEAD_KEY = "vaniTypeahead";
+export const parseTypeahead = (x: unknown): boolean => x === true;

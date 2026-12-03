@@ -438,8 +438,12 @@ rejected alone, not the whole reply). A `derived` value (built from saved answer
 full name) is never marked confident. A `bank` value is written as the saved answer itself, not
 the model's copy of it, so a copy that drops a dot from an email is never written. A reply with
 no `fields` list (or one cut off mid-list) is `bad_output`; a clean review is `"fields":[]`.
-A choice whose widget loads its options only when opened is sent as `options_unknown` and takes
-only a saved answer's text as it is, which Fill maps onto an option when it opens the list. The
+A choice whose widget loads its options only when opened is opened first by the extension, with a
+click and closed again with Escape and nothing chosen (at most 40 per Review, 6 s in all), and its
+options are sent like any other's. One that still lists none (a search box), or whose list is cut
+short (over 200, or a virtualized window smaller than its `aria-setsize`), is sent as
+`options_unknown` and takes only a saved answer's text as it is, which Fill maps onto an option
+when it opens the list. The
 prompt carries today's date, options in page order with their index, and each field's
 `autocomplete` and `name` hints.
 

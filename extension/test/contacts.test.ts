@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { emptyBank, type Bank, type FieldInfo } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { clearMarks, fillAll } from "../src/fill";
+import { CONTACT_FROM_BANK, clearMarks, fillAll } from "../src/fill";
 import { mergeCapture } from "../src/bank";
 import {
   ANSWER_KEY_BY_JARVIS, MAX_CONTACT_ASKS, NOT_RUN_NOTE, contactItems, jarvisKeyOf, mayAskContactKey,
@@ -134,10 +134,53 @@ describe("fill", () => {
     expect(logs.join("\n")).not.toContain(secret);
   });
 
-  test("a missing bank does not fill and does not look like no keys", async () => {
+  test("Jarvis that cannot be asked leaves a contact basic to the answer bank, filled for a look", async () => {
+    // Before: the field stayed empty whenever Jarvis could not run, though the bank held the answer (every Safari
+    // fill, and Chrome with no Jarvis set up). The bank is the source Fill had before Jarvis; not_run is kept for a
+    // field it cannot answer either.
     const el = box();
     let chose = 0;
     const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+      contacts: {
+        get: async () => ({ status: "not_run", note: `${NOT_RUN_NOTE}: bank executable is missing` }),
+        choose: async () => { chose++; return { status: "empty" }; },
+      },
+    });
+    expect(out[0]).toMatchObject({ filled: true });
+    expect(out[0]?.reason).toBeUndefined();
+    expect(el.value).toBe(secret);
+    expect(chose).toBe(0);
+    // Jarvis holds the current contact once it owns one, so the bank's copy is never filled as confident.
+    expect(out[0]?.review).toBe(true);
+    expect(el.attrs["data-vani-why"]).toContain(CONTACT_FROM_BANK);
+    expect(el.attrs["data-vani-why"]).not.toContain(secret);
+  });
+
+  test("Safari's host, which has no contacts, reads as a check that did not run, so the bank still fills", async () => {
+    // NativeProtocol.swift answers a contacts op with no contacts backend this way (the Safari handler passes none).
+    const safari = { status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here" };
+    expect(readGet(safari).status).toBe("not_run");
+    const el = box();
+    const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+      contacts: { get: async () => readGet(safari), choose: async () => ({ status: "empty" }) },
+    });
+    expect(out[0]).toMatchObject({ filled: true, review: true });
+    expect(el.value).toBe(secret);
+  });
+
+  test("Jarvis that answers keeps its value confident, and a bank answer is not asked for", async () => {
+    const el = box();
+    const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+      contacts: { get: async () => ({ status: "value", text: "jarvis@example.com" }), choose: async () => ({ status: "empty" }) },
+    });
+    expect(out[0]).toMatchObject({ filled: true, review: false });
+    expect(el.value).toBe("jarvis@example.com");
+  });
+
+  test("a missing bank with no saved answer does not fill and does not look like no keys", async () => {
+    const el = box();
+    let chose = 0;
+    const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], emptyBank(), "jobs.example", {
       contacts: {
         get: async () => ({ status: "not_run", note: `${NOT_RUN_NOTE}: bank executable is missing` }),
         choose: async () => { chose++; return { status: "empty" }; },
@@ -149,6 +192,7 @@ describe("fill", () => {
     expect(chose).toBe(0);
   });
 
+  
   test("an empty catalog does not ask the model, and a non-key reply stays empty", async () => {
     const portfolio = box();
     const calls: string[] = [];
