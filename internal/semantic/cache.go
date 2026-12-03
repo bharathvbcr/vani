@@ -94,7 +94,7 @@ func finite(xs ...float64) bool {
 // the file does not exist; an unreadable, oversized or malformed file is an
 // ErrCache error.
 func readCache(path string, out any) (missing bool, err error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}

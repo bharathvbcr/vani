@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 // linuxUserHz is the clock tick /proc/pid/stat starttime is counted in.
@@ -92,7 +94,7 @@ func linuxBootTime() (int64, bool) {
 }
 
 func readLimited(path string, max int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, err
 	}

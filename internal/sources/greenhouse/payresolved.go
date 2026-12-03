@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
 	"sort"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -76,7 +75,7 @@ func loadPayChecks(path string, warn func(string, ...any)) *payChecks {
 	if path == "" {
 		return c
 	}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return c
 	}

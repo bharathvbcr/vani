@@ -121,9 +121,27 @@ func (s *Store) Rekey(ctx context.Context, oldKey, newKey string) error {
 				return err
 			}
 		}
-		if err := os.Rename(oldDir, newDir); err != nil {
+		// The job lock is let go for the move and taken again on the moved
+		// folder: Windows refuses to rename a folder while any file in it is
+		// open, the lock file included. No one can take the job lock in
+		// between, because every job lock is taken under the store lock
+		// (lockJob, makeRoom), which this holds until the lock is back.
+		if err := jl.Release(); err != nil {
+			return fmt.Errorf("resumestore: rekey: release the job lock: %w", err)
+		}
+		if err := atomicfile.Rename(oldDir, newDir); err != nil {
 			return fmt.Errorf("resumestore: rekey: %w", err)
 		}
+		if beforeRelock != nil {
+			beforeRelock(newDir)
+		}
+		// A lock not retaken leaves the move part done, as a crash after the
+		// rename does: the next Rekey finishes it under newKey's folder.
+		moved, err := filelock.Acquire(ctx, filepath.Join(newDir, lockFile))
+		if err != nil {
+			return busy(err)
+		}
+		jl = moved
 		dir = newDir
 		storeLock.Release()
 		storeHeld = false
@@ -151,6 +169,11 @@ func (s *Store) Rekey(ctx context.Context, oldKey, newKey string) error {
 	}
 	return s.rewriteKeys(dir, oldKey, newKey)
 }
+
+// beforeRelock is called by Rekey between moving a job folder and taking its
+// job lock again, with the moved folder's path. Tests set it to play another
+// process in that window; nothing else does.
+var beforeRelock func(dir string)
 
 // folderState says whether dir is there; something that is not a folder is
 // damage.

@@ -10,41 +10,8 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/fileid"
 )
-
-// The Windows index is two DWORD halves. Adding them, or shifting the high
-// half by the wrong width, makes indexHigh=1,indexLow=0 the same file as
-// indexHigh=0,indexLow=1. A zero pack is the zero identity, and a different
-// volume or index must not land on the same dev and ino.
-func TestAdvPackWindowsFileIDHighHalfDoesNotCollide(t *testing.T) {
-	dev, ino := packWindowsFileID(0, 0, 0)
-	if dev != 0 || ino != 0 {
-		t.Fatalf("packWindowsFileID(0,0,0) = dev %#x ino %#x, want the zero identity", dev, ino)
-	}
-	hiDev, hiIno := packWindowsFileID(7, 1, 0)
-	loDev, loIno := packWindowsFileID(7, 0, 1)
-	if hiDev != 7 || loDev != 7 {
-		t.Fatalf("volume serial is not dev: high (%#x,%#x) low (%#x,%#x)", hiDev, hiIno, loDev, loIno)
-	}
-	if hiIno == loIno {
-		t.Fatalf("indexHigh=1,indexLow=0 packed equal to indexHigh=0,indexLow=1 (ino %#x); the high half was not shifted", hiIno)
-	}
-	if hiIno != uint64(1)<<32 || loIno != 1 {
-		t.Fatalf("got high ino %#x low ino %#x, want %#x and 1", hiIno, loIno, uint64(1)<<32)
-	}
-	volDev, volIno := packWindowsFileID(8, 1, 0)
-	if volDev == hiDev && volIno == hiIno {
-		t.Fatal("a different volume serial packed to the same dev and ino")
-	}
-	idxDev, idxIno := packWindowsFileID(7, 1, 2)
-	if idxDev == hiDev && idxIno == hiIno {
-		t.Fatal("a different file index packed to the same dev and ino")
-	}
-	_, all := packWindowsFileID(1, 0xFFFFFFFF, 0xFFFFFFFF)
-	if all != ^uint64(0) {
-		t.Fatalf("full index packed to %#x, want both halves", all)
-	}
-}
 
 // Two files with the same size and mtime still differ when the packed file
 // index differs. The restart line is said once; a second check still reports
@@ -62,13 +29,12 @@ func TestAdvPackedIndexSameSizeMtimeReplacedOnce(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			d1, i1 := packWindowsFileID(tc.aVol, tc.aHigh, tc.aLow)
-			d2, i2 := packWindowsFileID(tc.bVol, tc.bHigh, tc.bLow)
-			if d1 == d2 && i1 == i2 {
+			a, b := fileid.FromWindows(tc.aVol, tc.aHigh, tc.aLow), fileid.FromWindows(tc.bVol, tc.bHigh, tc.bLow)
+			if a == b {
 				t.Fatal("packs collided, so this case does not change the identity")
 			}
-			start := binIdentity{dev: d1, ino: i1, size: 4096, mtime: 1_000}
-			next := binIdentity{dev: d2, ino: i2, size: start.size, mtime: start.mtime}
+			start := binIdentity{dev: a.Dev, ino: a.Ino, size: 4096, mtime: 1_000}
+			next := binIdentity{dev: b.Dev, ino: b.Ino, size: start.size, mtime: start.mtime}
 			exe := &fakeExe{id: start}
 			exe.install(t, nil)
 			w := watchOwnBinary(&bytes.Buffer{})
@@ -95,7 +61,7 @@ func TestAdvPackedIndexSameSizeMtimeReplacedOnce(t *testing.T) {
 	}
 }
 
-// A statFileID failure (the Windows open or file-index query) is an unreadable
+// A fileid.Stat failure (the Windows open or file-index query) is an unreadable
 // path: replaced is false, nothing is announced, and the daemon does not
 // restart. The one-shot line is still available for a later real replacement.
 func TestAdvStatFileIDErrorStaysQuiet(t *testing.T) {
@@ -112,18 +78,18 @@ func TestAdvStatFileIDErrorStaysQuiet(t *testing.T) {
 	exe.set(binIdentity{}, statErr)
 	var buf bytes.Buffer
 	if w.replaced(&buf) || buf.Len() != 0 {
-		t.Fatalf("statFileID error: replaced, stderr %q", buf.String())
+		t.Fatalf("fileid.Stat error: replaced, stderr %q", buf.String())
 	}
 	if w.replaced(&buf) || buf.Len() != 0 {
-		t.Fatalf("second statFileID error: replaced, stderr %q", buf.String())
+		t.Fatalf("second fileid.Stat error: replaced, stderr %q", buf.String())
 	}
 	e := &env{stderr: &buf, binary: w}
 	if _, err := e.reloadConfig(&App{}, config.Default(), nil); err != nil || buf.Len() != 0 {
-		t.Fatalf("reloadConfig on a statFileID error: %v stderr %q", err, buf.String())
+		t.Fatalf("reloadConfig on a fileid.Stat error: %v stderr %q", err, buf.String())
 	}
 	exe.set(newImage, nil)
 	if !w.replaced(&buf) {
-		t.Fatal("a later replacement was missed after the statFileID error")
+		t.Fatal("a later replacement was missed after the fileid.Stat error")
 	}
 	if n := strings.Count(buf.String(), "replaced on disk"); n != 1 {
 		t.Fatalf("replacement after the error said %d times:\n%s", n, buf.String())
@@ -143,10 +109,10 @@ func TestAdvStatFileIDErrorStaysQuiet(t *testing.T) {
 	})
 	code, _, stderr := do(t, "daemon")
 	if code != exitOK || runs != 4 {
-		t.Fatalf("exit %d after %d runs, want 0 after 4 (a statFileID error is not a restart)\n%s", code, runs, stderr)
+		t.Fatalf("exit %d after %d runs, want 0 after 4 (a fileid.Stat error is not a restart)\n%s", code, runs, stderr)
 	}
 	if strings.Contains(stderr, "replaced on disk") || strings.Contains(stderr, "could not identify") {
-		t.Fatalf("statFileID error was not quiet:\n%s", stderr)
+		t.Fatalf("fileid.Stat error was not quiet:\n%s", stderr)
 	}
 }
 

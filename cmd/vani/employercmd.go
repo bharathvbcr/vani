@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/employer"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 )
@@ -62,7 +63,7 @@ func (e *env) employerImport(args []string) error {
 		return usagef("employer import: expected one CSV file (see docs/EMPLOYER.md)")
 	}
 	path := fs.Arg(0)
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return err
 	}

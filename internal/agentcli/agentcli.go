@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/exefile"
 )
 
 // The CLIs this package can drive, by their provider name.
@@ -213,8 +214,8 @@ func Resolve(kind, explicit, home string, getenv func(string) string) (string, e
 			return p, nil
 		}
 		for _, p := range []string{
-			filepath.Join(home, ".claude", "local", "claude"),
-			filepath.Join(home, ".local", "bin", "claude"),
+			filepath.Join(home, ".claude", "local", exeName("claude")),
+			filepath.Join(home, ".local", "bin", exeName("claude")),
 			"/opt/homebrew/bin/claude",
 			"/usr/local/bin/claude",
 		} {
@@ -224,7 +225,7 @@ func Resolve(kind, explicit, home string, getenv func(string) string) (string, e
 		}
 	case Antigravity:
 		for _, p := range []string{
-			filepath.Join(home, ".local", "bin", "agy"),
+			filepath.Join(home, ".local", "bin", exeName("agy")),
 			"/opt/homebrew/bin/agy",
 			"/usr/local/bin/agy",
 		} {
@@ -244,10 +245,14 @@ func Resolve(kind, explicit, home string, getenv func(string) string) (string, e
 // lookPath finds a command on PATH (a seam for tests).
 var lookPath = exec.LookPath
 
-func executable(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
-}
+// executable reports whether p is a program Resolve may return (exefile.Is).
+// On Windows that is a file named .exe: Claude Code's Windows installer puts
+// its launcher at ~/.local/bin/claude.exe, and the files in its versions folder
+// have no extension, so they are never chosen there.
+func executable(p string) bool { return exefile.Is(p) }
+
+// exeName is the file name of the program name on this platform.
+func exeName(name string) string { return exefile.Name(name) }
 
 // newestVersion is the executable in dir whose name is the highest dotted
 // version, or "" when there is none.

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 // Study is the postings of one export with the binary target (is Sonnet's
@@ -177,7 +179,7 @@ func ReadFitSummary(path string) (FitSummary, error) {
 	if !st.Mode().IsRegular() || st.Size() > 64<<20 {
 		return FitSummary{}, formatErr("%s is not a regular file within 64 MiB", path)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := atomicfile.ReadFile(path)
 	if err != nil {
 		return FitSummary{}, err
 	}

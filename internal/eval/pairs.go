@@ -140,7 +140,7 @@ type PairStore struct {
 // OpenPairStore reads path (a missing file is an empty store).
 func OpenPairStore(path string) (*PairStore, error) {
 	s := &PairStore{path: path, seen: map[string]struct{}{}}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}

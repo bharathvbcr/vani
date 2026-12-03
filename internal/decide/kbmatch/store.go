@@ -95,7 +95,7 @@ func NewStore(path string) *Store {
 // OpenStore reads the store at path; a missing file is an empty store.
 func OpenStore(path string) (*Store, error) {
 	s := NewStore(path)
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
 	}
@@ -283,7 +283,7 @@ func lockAt(target string) (unlock func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("kbmatch: %w", err)
 	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := atomicfile.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("kbmatch: %w", err)
 	}

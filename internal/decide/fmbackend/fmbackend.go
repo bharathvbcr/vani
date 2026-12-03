@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/exefile"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -186,8 +187,7 @@ func usable(p string) bool {
 	if !filepath.IsAbs(p) {
 		return false
 	}
-	fi, err := os.Stat(p)
-	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
+	return exefile.Is(p)
 }
 
 type request struct {

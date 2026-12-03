@@ -63,7 +63,7 @@ func Write(path string, data []byte) (err error) {
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("atomic write %s: close temp file: %w", name, err)
 	}
-	if err = os.Rename(tmpName, path); err != nil {
+	if err = rename(tmpName, path); err != nil {
 		return fmt.Errorf("atomic write %s: replace file: %w", name, err)
 	}
 	if serr := SyncDir(dir); serr != nil {
@@ -115,7 +115,7 @@ func OpenAppend(path string, extra int) (f *os.File, created bool, err error) {
 	}
 	flags := os.O_RDWR | extra
 	for range 4 {
-		f, err = os.OpenFile(path, flags|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err = openFile(path, flags|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			if st, serr := f.Stat(); serr == nil {
 				newFiles.Store(path, st)
@@ -140,7 +140,7 @@ func OpenAppend(path string, extra int) (f *os.File, created bool, err error) {
 		if !st.Mode().IsRegular() {
 			return nil, false, fmt.Errorf("%s (%s): %w", path, st.Mode().Type(), ErrNotRegular)
 		}
-		f, err = os.OpenFile(path, flags, 0o600)
+		f, err = openFile(path, flags, 0o600)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -250,7 +250,7 @@ func openReadOnce(path string) (f *os.File, retry bool, err error) {
 	if err := refuseNonRegular(path, st); err != nil {
 		return nil, false, err
 	}
-	f, err = os.Open(path)
+	f, err = openFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, false, err
 	}

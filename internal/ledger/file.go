@@ -90,7 +90,7 @@ func Open(dir string) (*File, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("ledger: create dir: %w", err)
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
+	lock, err := atomicfile.OpenFile(filepath.Join(dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: open lock: %w", err)
 	}
@@ -321,7 +321,7 @@ type Snapshot struct {
 // out, never repaired (that is the lock holder's job). It never creates,
 // truncates or writes anything.
 func ReadSnapshot(dir string) (Snapshot, error) {
-	ev, err := os.Open(filepath.Join(dir, eventsName))
+	ev, err := atomicfile.Open(filepath.Join(dir, eventsName))
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("ledger: %w", err)
 	}

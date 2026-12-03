@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
+	"github.com/bharathvbcr/Vani/internal/fileid"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -95,7 +97,7 @@ func OpenReader(dir string, opts ReaderOptions) (*Reader, error) {
 // allowed and valid) or from its first byte.
 func (r *Reader) refold(useCheckpoint bool) error {
 	r.closeFile()
-	ev, err := os.Open(r.path)
+	ev, err := atomicfile.Open(r.path)
 	if err != nil {
 		return fmt.Errorf("ledger: %w", err)
 	}
@@ -104,7 +106,12 @@ func (r *Reader) refold(useCheckpoint bool) error {
 		ev.Close()
 		return fmt.Errorf("ledger: %w", err)
 	}
-	r.ev, r.id = ev, fileIDOf(fi)
+	id, err := fileid.Of(ev)
+	if err != nil {
+		ev.Close()
+		return fmt.Errorf("ledger: %w", err)
+	}
+	r.ev, r.id = ev, id
 	r.reset()
 	r.info.Checkpoint = "none"
 	if useCheckpoint && r.opts.Checkpoint != "" {
@@ -158,7 +165,11 @@ func (r *Reader) Advance() (changed bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("ledger: %w", err)
 	}
-	if why := r.mismatch(fi); why != "" {
+	id, err := fileid.Stat(r.path, fi)
+	if err != nil {
+		return false, fmt.Errorf("ledger: %w", err)
+	}
+	if why := r.mismatch(id, fi); why != "" {
 		r.info.Refolds++
 		if err := r.refold(true); err != nil {
 			return false, fmt.Errorf("ledger: %s, and folding it again failed: %w", why, err)
@@ -178,12 +189,13 @@ func (r *Reader) Advance() (changed bool, err error) {
 	return r.good != before, nil
 }
 
-// mismatch is why the fold no longer describes the file at path, or "".
-func (r *Reader) mismatch(fi os.FileInfo) string {
+// mismatch is why the fold no longer describes the file at path (its ID and
+// stat), or "".
+func (r *Reader) mismatch(id FileID, fi os.FileInfo) string {
 	switch {
 	case r.stale:
 		return "a previous read failed"
-	case fileIDOf(fi) != r.id:
+	case id != r.id:
 		return "the events file was replaced"
 	case fi.Size() < r.good:
 		return "the events file shrank"

@@ -44,7 +44,7 @@ func NewSyncState(path string) *SyncState {
 // it as empty would silently re-send every block.
 func LoadState(path string) (*SyncState, error) {
 	st := NewSyncState(path)
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return st, nil
 	}

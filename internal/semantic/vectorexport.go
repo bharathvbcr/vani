@@ -6,6 +6,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 // VectorReader reads the chunk-vector log (vectors.go) without touching it. The
@@ -34,7 +36,7 @@ type VectorReader struct {
 // chunks) is an error; a torn tail is not (TornBytes reports it).
 func OpenVectorReader(cacheDir string) (*VectorReader, error) {
 	path := filepath.Join(cacheDir, vectorLogFileName)
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrCache, err)
 	}

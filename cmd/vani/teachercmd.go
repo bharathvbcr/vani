@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/anthropic"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Manvi/manvi/prompt"
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
@@ -649,7 +649,7 @@ func teacherMeasure(c eval.TeacherCandidate, t eval.TeacherTask) teacherPrompt {
 // readTeacherKeys reads --keys (eval.ReadKeyList's rules), refusing anything
 // but a regular file of bounded size.
 func readTeacherKeys(path string) ([]posting.Key, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, usagef("teacher: --keys: %v", err)
 	}

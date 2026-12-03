@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Which log holds a run's output. The Mac app starts a manual run with its
@@ -45,7 +46,9 @@ func checkRunLog(stateDir, p string) (string, error) {
 	case strings.IndexFunc(p, unicode.IsControl) >= 0:
 		return "", errors.New("it holds a control character")
 	}
-	for _, el := range strings.Split(p, string(filepath.Separator)) {
+	// Split on every separator the OS accepts: Windows takes "/" as well as
+	// "\\", so splitting on filepath.Separator alone would let "a/../b" through.
+	for _, el := range strings.FieldsFunc(p, isPathSeparator) {
 		if el == ".." {
 			return "", errors.New("it holds a .. element")
 		}
@@ -155,4 +158,9 @@ func logLine(p string) string {
 		return "Log: " + p
 	}
 	return fmt.Sprintf("Log: %s (%d bytes, last written %s)", p, st.Size(), st.ModTime().UTC().Format(time.RFC3339))
+}
+
+// isPathSeparator reports whether r separates path elements on this OS.
+func isPathSeparator(r rune) bool {
+	return r < utf8.RuneSelf && os.IsPathSeparator(uint8(r))
 }

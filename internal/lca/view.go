@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -188,7 +187,7 @@ var ErrStaleView = errors.New("lca: view was derived from a different index file
 // unknown format or version, or not derived from the index whose bytes hash to
 // indexSum.
 func readView(path, indexSum string, indexBytes int64) (*View, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("lca: open view: %w", err)
 	}
@@ -316,7 +315,7 @@ func LoadView(indexPath string) (*View, ViewInfo, error) {
 
 // hashIndexFile streams the index file through sha256 without holding it.
 func hashIndexFile(path string) (string, int64, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return "", 0, fmt.Errorf("lca: open index: %w", err)
 	}

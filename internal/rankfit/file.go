@@ -181,7 +181,7 @@ func (f File) Validate() error {
 // Load reads and validates a rank weights file. Any defect is an error: the
 // caller falls back to the hand weights and says so, never uses half a file.
 func Load(path string) (File, error) {
-	fh, err := os.Open(path)
+	fh, err := atomicfile.Open(path)
 	if err != nil {
 		return File{}, fmt.Errorf("rankfit: %w", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -79,7 +78,7 @@ func writeInboxStatus(stateDir string, st inboxStatus) error {
 // A file that is too big, truncated, or the wrong version is an error: a poll
 // that could not be read is not a poll that succeeded.
 func readInboxStatus(stateDir string) (inboxStatus, error) {
-	f, err := os.Open(inboxStatusPath(stateDir))
+	f, err := atomicfile.Open(inboxStatusPath(stateDir))
 	if err != nil {
 		return inboxStatus{}, err
 	}

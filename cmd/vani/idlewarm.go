@@ -260,7 +260,7 @@ func writeIdleState(stateDir string, st idleState) error {
 // too big, truncated or from another version is an error, which a reader says
 // rather than showing an empty state.
 func readIdleState(stateDir string) (idleState, error) {
-	f, err := os.Open(idleStatePath(stateDir))
+	f, err := atomicfile.Open(idleStatePath(stateDir))
 	if errors.Is(err, os.ErrNotExist) {
 		return idleState{}, nil
 	}

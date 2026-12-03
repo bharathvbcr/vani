@@ -23,10 +23,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 // Bounds. All are ceilings, not targets.
@@ -93,7 +94,7 @@ type Bank struct {
 // bullet references (mirroring rkb's parseBank, bank.go:329-359). Unknown
 // fields are tolerated because rkb itself preserves them.
 func Load(bankPath string) (Bank, error) {
-	f, err := os.Open(bankPath)
+	f, err := atomicfile.Open(bankPath)
 	if err != nil {
 		return Bank{}, fmt.Errorf("%w: %v", ErrBank, err)
 	}

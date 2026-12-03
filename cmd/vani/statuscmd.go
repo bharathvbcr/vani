@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/daemon"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -708,7 +709,7 @@ func readLLMSpend(ctx context.Context, path string) (float64, error) {
 // format because decide has no reader for it (docs/FOLLOWUPS.md); the test
 // writes the file with decide.DailyCap itself so a format change fails there.
 func readOpenRouterSpend(path, day, key string) (float64, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}

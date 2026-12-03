@@ -650,7 +650,8 @@ type DropRule struct {
 // VANI_CONFIG and VANI_STATE_DIR win; otherwise macOS keeps both under
 // ~/Library/Application Support/Vani and Linux follows the XDG base
 // directories: $XDG_CONFIG_HOME/vani/config.json and $XDG_STATE_HOME/vani.
-// Windows uses %AppData%\Vani (compiled, untested, unsupported).
+// Windows uses %AppData%\Vani (compiled and tested, not supported: private
+// files are not owner-only there; docs/RUNTIME.md, "Windows").
 func Paths(getenv func(string) string, home string) (configPath, stateDir string) {
 	return pathsFor(runtime.GOOS, getenv, home)
 }
@@ -737,7 +738,7 @@ func LoadWithDeprecations(path string) (Config, []string, error) {
 	if !st.Mode().IsRegular() {
 		return Config{}, nil, fmt.Errorf("config: %s is not a regular file (%s)", path, st.Mode().Type())
 	}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return Config{}, nil, fmt.Errorf("config: %w", err)
 	}

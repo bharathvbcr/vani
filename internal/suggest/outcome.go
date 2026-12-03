@@ -227,7 +227,7 @@ func AppendOutcome(stateDir string, o Outcome) error {
 			if err := f.Close(); err != nil {
 				return fmt.Errorf("suggest: outcome log: %w", err)
 			}
-			if err := os.Rename(live, filepath.Join(dir, OutcomeRotated)); err != nil {
+			if err := atomicfile.Rename(live, filepath.Join(dir, OutcomeRotated)); err != nil {
 				return fmt.Errorf("suggest: rotate outcome log: %w", err)
 			}
 			if f, _, err = openOutcomeLog(live); err != nil {

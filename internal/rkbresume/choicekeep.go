@@ -84,7 +84,7 @@ func (k choiceKeep) load(key string, now time.Time) (string, bool) {
 	if !lst.Mode().IsRegular() {
 		return "", false
 	}
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := atomicfile.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", false
 	}

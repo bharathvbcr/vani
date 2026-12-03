@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -387,7 +386,7 @@ func Load(path string) (*Index, error) {
 
 // readIndexFile reads the index file, bounded by maxIndexFileBytes.
 func readIndexFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("lca: open index: %w", err)
 	}

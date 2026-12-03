@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 )
 
@@ -110,7 +111,7 @@ const maxFingerprintFile = 512 << 20
 // fileSHA256 streams path through sha256, reading at most max bytes (a longer
 // file is an error, not a hash of its start).
 func fileSHA256(path string, max int64) (string, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return "", err
 	}
