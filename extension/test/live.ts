@@ -9,6 +9,10 @@
 //      by the first frame (the old popup's bug) while toFrames counts both.
 //   3. The popup's import input fires again for the same file (after Cancel too).
 //   4. test/dom.html passes.
+//   5. Fill's order (test/fillorder.html): with the meaning check answering after 1.5 s (a stand-in for the Mac app's
+//      `similar` op in test/live-bg.ts), fields with a sure saved answer are written before the reply and the field it
+//      matched after it; a field that appears once the first is written is still filled by round 2; one Undo restores all
+//      of them; a second Fill is answered from the background's cache without another native call.
 //
 // Chrome is driven over its DevTools protocol on a pipe (branded Chrome ignores
 // --load-extension; Extensions.loadUnpacked needs --remote-debugging-pipe and
@@ -25,7 +29,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { emptyBank } from "../src/types";
+import { emptyBank, type FieldInfo } from "../src/types";
 import { exportBank, mergeCapture } from "../src/bank";
 
 const root = normalize(join(import.meta.dir, ".."));
@@ -360,6 +364,89 @@ async function main(): Promise<void> {
     const title = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/dom.html result");
     const results = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/dom.html", title.startsWith("PASS"), title + (title.startsWith("PASS") ? "" : `\n${results}`));
+
+    // 6. Fill's order, in the real content script. Saved answers (replacing the bank of this throwaway profile): three the page words
+    // the same way, and one it words differently, which only the meaning check can settle. The check is a stand-in that answers after
+    // 1.5 s (test/live-bg.ts), logging when each call starts and ends; the page logs the time of every input event (test/fillorder.html).
+    const saved = (label: string, name: string, value: string): FieldInfo => ({ kind: "text", label, name, autocomplete: "", automationId: "", options: [], required: false, value: [value] });
+    const orderBank = mergeCapture(emptyBank(), [
+      saved("Favorite color", "favorite_color", "Teal"), saved("Favorite season", "favorite_season", "Autumn"),
+      saved("Favorite fruit", "favorite_fruit", "Mango"), saved("Primary coding language", "primary_language", "Rust"),
+    ], "127.0.0.1", new Date()).bank;
+    const DELAY_MS = 1500;
+    await cdp.eval(sw, `(async () => {
+      await chrome.storage.local.set({ vaniBank: ${JSON.stringify(orderBank)}, vaniBankMerged: "" });
+      Object.assign(vaniLive.similar, { enabled: true, delayMs: ${DELAY_MS}, pair: { label: "write code", saved: "coding language" }, calls: [], refused: [] });
+      return true;
+    })()`);
+    const orderUrl = `http://127.0.0.1:${site.port}/test/fillorder.html`;
+    await cdp.send("Page.navigate", { url: orderUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(orderUrl)} && document.readyState === "complete" && !!document.getElementById("lang")`), STEP_MS, "the fill-order page");
+    await cdp.eval(sw, `(async () => {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(orderUrl)});
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      return true;
+    })()`);
+    const WANT = { color: "Teal", season: "Autumn", lang: "Rust", fruit: "Mango" };
+    const pageValues = () => cdp.eval<Record<string, string | null>>(pg, `Object.fromEntries(["color", "season", "lang", "fruit"].map(id => [id, document.getElementById(id)?.value ?? null]))`);
+    /** Start a whole-tab Fill and wait for its reply; the fill runs in the content script, the harness only watches the page. */
+    const fillTab = async (): Promise<{ outcomes: Array<{ label: string; filled: boolean }> }> => {
+      await cdp.eval(sw, `(() => {
+        const s = { done: false, reply: null, error: null };
+        globalThis.__order = s;
+        (async () => {
+          const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(orderUrl)});
+          s.reply = await chrome.tabs.sendMessage(tab.id, { type: "fill" });
+        })().catch(e => { s.error = String(e); }).finally(() => { s.done = true; });
+        return true;
+      })()`);
+      const s = await until(() => cdp.eval<Json | false>(sw, `__order.done && __order`), 30_000, "the fill-order Fill's reply");
+      if (s.error) throw new Error(`Fill failed: ${String(s.error)}`);
+      return s.reply as { outcomes: Array<{ label: string; filled: boolean }> };
+    };
+    const writes = () => cdp.eval<Array<{ id: string; value: string; t: number }>>(pg, "window.__writes");
+    const stubCalls = () => cdp.eval<Array<{ startedAt: number; resolvedAt: number; texts: number; split: number }>>(sw, "vaniLive.similar.calls");
+
+    const first = await fillTab();
+    const log = await writes();
+    const calls = await stubCalls();
+    const at = (id: string) => log.find(w => w.id === id && w.value === WANT[id as keyof typeof WANT])?.t;
+    const call = calls[0];
+    const rel = (t: number | undefined) => (t === undefined || !call ? null : t - call.startedAt);
+    const times = { colorMs: rel(at("color")), seasonMs: rel(at("season")), replyMs: call ? call.resolvedAt - call.startedAt : null, langMs: rel(at("lang")), fruitMs: rel(at("fruit")) };
+    check("Fill writes sure saved answers before the delayed meaning reply, the meaning-matched field after it",
+      calls.length === 1 && !!call && call.resolvedAt - call.startedAt >= DELAY_MS - 100 &&
+      at("color") !== undefined && at("season") !== undefined && at("lang") !== undefined &&
+      at("color")! < call.resolvedAt && at("season")! < call.resolvedAt && at("lang")! >= call.resolvedAt,
+      { nativeCalls: calls.length, ...times, refused: await cdp.eval<string[]>(sw, "vaniLive.similar.refused"), unfilled: first.outcomes.filter(o => !o.filled) });
+    check("a field that appears after round 1's first write is filled by round 2, after the meaning reply",
+      !!call && at("fruit") !== undefined && at("fruit")! >= call.resolvedAt &&
+      JSON.stringify(first.outcomes.filter(o => o.filled).map(o => o.label).sort()) === JSON.stringify(["Favorite color", "Favorite fruit", "Favorite season", "Which language do you mostly write code in"]),
+      { ...times, filled: first.outcomes.filter(o => o.filled).map(o => o.label) });
+    check("the page holds every written value", JSON.stringify(await pageValues()) === JSON.stringify(WANT), await pageValues());
+
+    /** The panel's Undo button lives in a closed shadow root: found through the protocol's pierced DOM, and clicked there. */
+    const clickUndo = async (): Promise<boolean> => {
+      const { nodes } = await cdp.send("DOM.getFlattenedDocument", { depth: -1, pierce: true }, pg) as { nodes: Array<{ nodeType: number; nodeName: string; nodeValue: string; parentId?: number; nodeId: number; backendNodeId: number; attributes?: string[] }> };
+      const text = nodes.find(n => n.nodeType === 3 && n.nodeValue === "Undo");
+      const button = text && nodes.find(n => n.nodeId === text.parentId && n.nodeName === "BUTTON");
+      if (!button || (button.attributes ?? []).includes("hidden")) return false;
+      const { object } = await cdp.send("DOM.resolveNode", { backendNodeId: button.backendNodeId }, pg) as { object: { objectId: string } };
+      await cdp.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { this.click(); }" }, pg);
+      return true;
+    };
+    await cdp.send("DOM.enable", {}, pg);
+    const clicked = await until(clickUndo, STEP_MS, "the panel's Undo fill button, shown after the fill");
+    const restored = await until(async () => { const v = await pageValues(); return Object.values(v).every(x => x === "") && v; }, STEP_MS, "Undo to restore every field").catch(() => pageValues());
+    check("one Undo restores the field the meaning check filled, the sure ones and the late one",
+      clicked && Object.values(restored).every(x => x === ""), restored);
+
+    const second = await fillTab();
+    const calls2 = await stubCalls();
+    const after2 = await pageValues();
+    check("a second identical Fill is answered from the similar cache: no second native call, the same fields filled",
+      calls2.length === 1 && JSON.stringify(after2) === JSON.stringify(WANT) && second.outcomes.filter(o => o.filled).length === 4,
+      { nativeCalls: calls2.length, values: after2, filled: second.outcomes.filter(o => o.filled).length });
   } finally {
     if (chrome?.pid !== undefined && chrome.exitCode === null) {
       chrome.kill("SIGTERM");

@@ -199,6 +199,58 @@ async function workday(): Promise<void> {
   check("partial date fills month and year, flagged for review", v("[data-automation-id=dateSectionMonth-input]") === "09" && v("[data-automation-id=dateSectionYear-input]") === "2022" && document.querySelector("[data-vani-fill=review]") !== null);
 }
 
+async function workdayLabels(): Promise<void> {
+  // Shape inferred from labels in fill reports (Safari, 2026-12-03), not a captured Workday page: a
+  // button[aria-haspopup=listbox] whose aria-label is "<question> <displayed value> [Required]".
+  const root = q<HTMLElement>(document, "#wl");
+  const scan = () => new Map(scanForm(root).refs.map(r => [r.els[0]!.id, r] as const));
+  const L = scan();
+  const lab = (id: string): string | undefined => L.get(id)?.info.label;
+  const is = (name: string, id: string, want: string): void => check(`workday labels: ${name}`, lab(id) === want, `${id}: ${JSON.stringify(lab(id))}`);
+  is("the displayed value and Required are dropped (placeholder)", "wl-pt", "Phone Device Type");
+  is("the displayed value and Required are dropped (a degree)", "wl-deg", "Degree");
+  is("a trailing value without Required is dropped", "wl-state", "State");
+  is("a value that only ends in the same letters is not stripped (word boundary)", "wl-gender", "Gender Female");
+  is("a value in the middle of the label is not stripped", "wl-mid", "Mobile Phone Mobile Number");
+  is("a label that is only the value falls through to <label for>", "wl-whole-for", "Preferred Shift");
+  is("a <label for> that is a placeholder is never the label either", "wl-whole-ph", "wl whole ph");
+  is("a label that is only the value falls through to the container's question", "wl-whole-box", "Work Schedule");
+  is("a label that is only the value, with nothing else, falls through to the name and is never a placeholder", "wl-whole-name", "screening q1");
+  is("an icon-only button (no own text) keeps its aria-label as it is", "wl-icon", "Country Required");
+  is("a real label ending in Required keeps it when the button shows other text", "wl-real", "Visa Status Required");
+  is("aria-labelledby that includes the button itself drops its value", "wl-lbself", "Employment Type");
+  is("aria-labelledby that is only the button itself goes on to the stripped aria-label", "wl-lbonly", "Citizenship");
+  is("role=checkbox: its own text is the label, unchanged", "wl-cb", "I agree to the terms");
+  is("role=checkbox: an aria-label ending in its own text is unchanged", "wl-cb2", "Subscribe Subscribe");
+  is("a div combobox is unchanged", "wl-dc", "Country United States");
+  is("an input combobox (react-select) is unchanged", "wl-rs", "Hear About Us Referral");
+  check("workday labels: no scanned field is labelled with a placeholder", [...L.values()].every(r => !/^(select one|select)\b/i.test(r.info.label)), [...L.values()].map(r => r.info.label).join(" | "));
+
+  // The label is the same before and after a value is chosen, so the capture key and sameField stay put.
+  const keysOf = (): string[] => Object.keys(learn(root).answers).sort();
+  const pt = q<HTMLElement>(root, "#wl-pt"), deg = q<HTMLElement>(root, "#wl-deg");
+  const prev = scanForm(root).refs;
+  const carried = new Map(prev.map(r => [r, 1] as const));
+  pt.textContent = "Mobile"; pt.setAttribute("aria-label", "Phone Device Type Mobile Required");
+  deg.textContent = "M.S."; deg.setAttribute("aria-label", "Degree M.S. Required");
+  const after = scan();
+  check("workday labels: after choosing, the label did not change", after.get("wl-pt")?.info.label === "Phone Device Type" && after.get("wl-deg")?.info.label === "Degree");
+  const kept = carryMatches([...after.values()], { refs: prev, matches: carried });
+  check("workday labels: sameField still carries a match over once a value is chosen", kept.size === prev.length, `${kept.size}/${prev.length}`);
+  const keys = keysOf();
+  check("workday labels: the capture keys are the question, one per question", keys.includes("phone device type") && keys.includes("degree") && !keys.some(k => ["phone device type mobile required", "degree m s required", "degree b a required"].includes(k)), keys.join(" | "));
+  deg.textContent = "B.A."; deg.setAttribute("aria-label", "Degree B.A. Required");
+  check("workday labels: the same question under another value is the same capture key", keysOf().join() === keys.join(), keysOf().join(" | "));
+  pt.textContent = "Select One"; pt.setAttribute("aria-label", "Phone Device Type Select One Required");
+
+  // Page chrome and a multi-select's selected-items list are not questions.
+  const all = [...L.values()].map(r => r.info.label);
+  check("workday chrome: the language selector (utilityMenuButton) is not scanned, on the wrapper or on the select itself", !L.has("wl-lang") && !L.has("wl-lang2") && !all.some(l => l.startsWith("languageSelectorButton")), all.join(" | "));
+  check("workday chrome: only the nearest automation id counts, so a field inside another widget is still scanned", L.get("wl-nearest")?.info.label === "Nearest field", String(lab("wl-nearest")));
+  check("workday chrome: the selected-items list is not a field", !L.has("wl-sel") && !all.includes("items selected"), all.join(" | "));
+  check("workday chrome: a real listbox with options is still scanned", L.get("wl-skills")?.info.label === "Skills" && L.get("wl-skills")?.info.options.join() === "Go,Rust", JSON.stringify(L.get("wl-skills")?.info));
+}
+
 async function shadowAndFrames(): Promise<void> {
   const sh = scanForm(q(document, "#sh-src"));
   check("open shadow root: field found", sh.refs.length === 1 && sh.refs[0]!.info.label === "Preferred pronunciation" && sh.refs[0]!.info.value.join() === "SAM", JSON.stringify(sh.refs.map(r => r.info)));
@@ -1693,6 +1745,7 @@ async function main(): Promise<void> {
     ["core", core],
     ["aria", ariaWidgets],
     ["workday", workday],
+    ["workday labels", workdayLabels],
     ["shadow+frames", shadowAndFrames],
     ["repeated", repeated],
     ["tracking", tracking],

@@ -83,6 +83,21 @@ export interface RoundsLimits {
   quietCapMs?: number;
 }
 
+/**
+ * A clock that does not run while the caller waits on something that is not the rounds' own work (Fill's meaning phase): hand its
+ * `now` to runRounds, and wrap each such wait in `excluding`, so the wait does not spend the budget that rounds 2 and 3 live on.
+ */
+export function createPausableClock(now: () => number): { now(): number; excluding<T>(wait: Promise<T>): Promise<T> } {
+  let excluded = 0;
+  return {
+    now: () => now() - excluded,
+    async excluding<T>(wait: Promise<T>): Promise<T> {
+      const t0 = now();
+      try { return await wait; } finally { excluded += Math.max(0, now() - t0); }
+    },
+  };
+}
+
 /** Run up to `maxRounds` rounds within `budgetMs`; the outcomes of every round, in order. */
 export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps: RoundsDeps<R, O>, limits: RoundsLimits = {}): Promise<O[]> {
   const maxRounds = limits.maxRounds ?? MAX_ROUNDS;

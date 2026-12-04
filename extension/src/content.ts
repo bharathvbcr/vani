@@ -32,7 +32,8 @@ import {
   buildSuggestRequest, runJob, runSuggest,
 } from "./suggestjob";
 import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
-import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder, releaseFillClaim, tryClaimFill } from "./frames";
+import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
+import { FILLING, createFillPhase, createPanelFill, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { isUnsupportedSaveHost, unreadSite } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
 import { detectPortal, type PortalInfo } from "./portal";
@@ -63,8 +64,8 @@ import { createBankMemo } from "./bankcache";
 import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
 import { crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
-import { QUIET_MS, carryMatches, observeRoots, runRounds, waitForQuiet } from "./rounds";
-import { type SimilarRequest, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
+import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
+import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
 const PANEL_LIST = 8;
 const MAX_APPLY_FAIL_REPORTS = 10;
@@ -254,51 +255,49 @@ function askSimilar(req: SimilarRequest): Promise<unknown> {
 }
 
 /**
- * Fill the page. A message handler calls this while it already holds the content lock
- * (fillInvokedByHolder): it must not take the background gate, or a second fillSettled would drop that gate early.
- * The panel button calls it directly. That path claims the same background gate as the shortcut and the popup,
- * then the content lock, both before bank() is awaited.
+ * Fill the page. Every fill enters through the message path (contentListener, which holds this frame's lock and calls
+ * fillInvokedByHolder): the popup's and the shortcut's fan-out, and the panel's own press, which asks the background for
+ * that same tab-wide fill. A press that is not inside the holder's call is the panel's: fillFromPanel.
  */
 async function fill(overwrite = false, typeahead = false): Promise<FillReply> {
   panelDismissed = false; // a Fill the owner asked for (popup, shortcut, panel) brings back a panel they closed; the scan after it draws it
   if (fillInvokedByHolder()) return performFill(overwrite, typeahead);
-  return fillFromPanel(overwrite, typeahead);
+  await panelFill.run(overwrite, typeahead);
+  return { outcomes: [] };
 }
 
-async function fillFromPanel(overwrite = false, typeahead = false): Promise<FillReply> {
-  let gate = false;
-  try {
-    // Synchronous refuse: a message fill is already writing. Do not fillSettled; that gate belongs to the holder.
-    if (fillClaimHeld()) {
-      toast(FILL_BUSY);
-      sendReport(busyReport);
-      return { outcomes: [] };
-    }
-    const claimed = await send<{ ok?: boolean; error?: string }>({ type: "fillClaim" });
-    if (!claimed || claimed.ok !== true) {
-      toast(typeof claimed?.error === "string" && claimed.error !== "" ? claimed.error : FILL_BUSY);
-      sendReport(busyReport);
-      return { outcomes: [] };
-    }
-    gate = true;
-    if (!tryClaimFill()) {
-      toast(FILL_BUSY);
-      sendReport(busyReport);
-      return { outcomes: [] };
-    }
-    try {
-      return await performFill(overwrite, typeahead);
-    } finally {
-      releaseFillClaim();
-    }
-  } catch (e) {
-    toast("Fill failed.");
-    // performFill reports its own throw; this one is from the claim, before any fill ran.
-    if (reportedThrow !== e) sendReport(() => buildFillReport({ trigger: "fill", exit: "threw", portal: portalId(), scan: lastStats, filled: 0, rows: [], error: errorOf(e, [...bankAnswerValues(lastBank), ...personalNow()]) }));
-    return { outcomes: [] };
-  } finally {
-    if (gate) void send({ type: "fillSettled" }).catch(() => undefined);
-  }
+/** The step this frame's fill is in, for a second press's message. */
+const fillPhase = createFillPhase();
+
+/** What a second press says: the running fill's phase, here. */
+const stillFillingNow = (): string => stillFilling(fillPhase.get());
+
+/**
+ * The panel's Fill. It takes no lock of its own: the background's fan-out sends this frame its own fill message, and a lock
+ * taken here would refuse it. Its one claim is the background's per-tab gate, taken by fillRun. The reply is counts only.
+ */
+const panelFill = createPanelFill({
+  send: m => send<unknown>(m),
+  toast: text => (text === FILLING ? beginFillToast() : toast(text)),
+  phase: fillPhase,
+  claimHeld: fillClaimHeld,
+  busy: () => sendReport(busyReport),
+  // The throw is from the message to the background, before any fill ran.
+  threw: e => sendReport(() => buildFillReport({ trigger: "fill", exit: "threw", portal: portalId(), scan: lastStats, filled: 0, rows: [], error: errorOf(e, [...bankAnswerValues(lastBank), ...personalNow()]) })),
+});
+
+/** The panel's status before a Fill put "Filling…" there: a frame that finds nothing to fill puts it back. */
+let preFillStatus = "";
+
+function beginFillToast(): void {
+  if (!statusMain.startsWith(FILLING)) preFillStatus = statusMain;
+  toast(FILLING);
+}
+
+/** The Fill ended in this frame with nothing to say here (no field in it): drop the held text, so the next scan owns the status line again. */
+function endFillToast(): void {
+  heldUntil = 0;
+  setStatus(preFillStatus);
 }
 
 // --- fill reports -------------------------------------------------------------------------------
@@ -339,9 +338,6 @@ function rowsReport(trigger: Trigger, rows: readonly FillReportRow[], scan: Scan
 function busyReport(): FillReport | null {
   return buildFillReport({ trigger: "fill", exit: "busy", portal: portalId(), scan: lastStats, filled: 0, rows: [] });
 }
-
-/** The error the last performFill reported, so the catch that toasts "Fill failed." does not report it twice. */
-let reportedThrow: unknown;
 
 /** Fill has run on this page, so what a later step or Submit finds still empty is what Fill left. */
 let fillRan = false;
@@ -428,7 +424,9 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
   let scanned: ReturnType<typeof scanForm> | undefined;
   let meaning = emptyReport();
   let b: Bank | null = null;
-  reportedThrow = undefined;
+  // Said before the first await: a Fill takes seconds to show anything else, and every exit below ends in a toast of its own.
+  beginFillToast();
+  fillPhase.set("reading saved answers");
   try {
     // The panel's Fill and the shortcut carry no choice of their own: the popup's stored one applies to them too.
     typeahead ||= await readTypeahead();
@@ -437,9 +435,13 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     endBank();
     if (!b) {
       sendReport(() => tel.toReport({ trigger: "fill", exit: "no_bank", portal: portalId(), scan: lastStats, personal: [] }));
+      toast("Fill stopped: Vani could not read your saved answers.");
       return { outcomes: [] };
     }
-    if (disabledHere(b)) return { outcomes: [] };
+    if (disabledHere(b)) {
+      toast("Vani is turned off on this site.");
+      return { outcomes: [] };
+    }
     const bk = b;
     clearMarks(document, { forget: false }); // an earlier fill the user has not touched is still Vani's on save
     beginFill(); // the fill before this one can no longer be undone
@@ -452,6 +454,11 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     lastStats = statsOf(first);
     const page = applicationKey(location.href);
     const settled = matchAll(first.refs, bk, location.hostname, prior ? carryMatches(first.refs, prior) : undefined, page);
+    // The meaning phase below can take seconds: say what it is about to read, and keep the phase for a second press.
+    const answered = [...settled.values()].filter(m => m !== null).length;
+    const toRead = settled.size - answered;
+    fillPhase.set("writing");
+    toast(`Filling… ${answered} of ${first.refs.length} fields have a saved answer` + (toRead > 0 ? `, checking up to ${toRead} questions by meaning` : ""));
     const similar = (req: SimilarRequest): Promise<unknown> => { tel.countSimilar(); return askSimilar(req); };
     // Jarvis contact values: each key is asked once per fill, the answers are kept for every round, and once one ask did not run
     // the rest are not asked (they would not run either). The keys the first scan will need are asked now, together with the
@@ -480,15 +487,23 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     };
     const keys = [...new Set(first.refs.map(r => jarvisKeyOf(r.info)).filter(k => k !== ""))].slice(0, MAX_CONTACT_PREFETCH);
     const prefetch = Promise.all(keys.map(k => getContact(k).catch(() => undefined)));
-    // Before round 1, so the phase does not spend the rounds' budget: on-device embeddings (similar.ts) settle fields whose id and
-    // exact wording belong to different saved answers, match fields with no saved answer, and pick options for saved choices a
-    // field does not list. Labels and wordings only, values only in private requests. What it matches fills yellow; a check
-    // that did not run changes nothing and the toast says so.
+    // Started now and not waited for: on-device embeddings (similar.ts) settle fields whose id and exact wording belong to different
+    // saved answers, match fields with no saved answer, and pick options for saved choices a field does not list. Labels and
+    // wordings only, values only in private requests. What it matches fills yellow; a check that did not run changes nothing and
+    // the toast says so. Round 1 writes the fields it cannot change first (fillAll's early/hold) and waits for it only before the
+    // rest; the wait is off the rounds' clock, so it does not spend the budget that rounds 2 and 3 live on.
     const endMeaning = tel.span("meaning");
-    meaning = await settleBySimilarity(first.refs, settled, similar, { overwrite, bank: bk, host: location.hostname, pageKey: page }, meaning);
-    endMeaning();
-    await prefetch;
-    const pickOption = optionPicker(similar, meaning);
+    let meaningOver = false;
+    const meaningRun = settleBySimilarity(first.refs, settled, similar, { overwrite, bank: bk, host: location.hostname, pageKey: page }, meaning)
+      .then(r => r, () => meaning)
+      .finally(() => { meaningOver = true; endMeaning(); });
+    const clock = createPausableClock(Date.now);
+    // A saved choice a list does not offer is read by meaning too: that waits for the phase, which shares the picker's report and its ask limit.
+    const picker = optionPicker(similar, meaning);
+    const pickOption = async (value: string, options: readonly string[], field: FieldInfo): Promise<string | null> => {
+      await clock.excluding(meaningRun);
+      return picker(value, options, field);
+    };
     const chooseBudget: ChooseBudget = { chooseLeft: MAX_CONTACT_ASKS, chooseMsLeft: CHOOSE_BUDGET_MS };
     // Round 1 fills the page from the scan above; later rounds fill what the first made appear (rounds.ts). Only round 1 may overwrite.
     let roots: readonly Node[] = first.roots; // the roots the latest scan walked: the settle watches all of them
@@ -506,6 +521,11 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       },
       fill: (refs, round) => {
         tel.setRound(round);
+        // The pre-fill pass matched every field of the page, so it is the one carried, with the model's answers in it (re-carried below once the phase is over).
+        const carried = round === 1 ? carryMatches(refs, { refs: first.refs, matches: settled }) : undefined;
+        // Fixed before the phase can change any match: the fields it cannot change are written first.
+        const early = carried ? new Set(refs.filter(r => !awaitsMeaning(r, carried, overwrite))) : undefined;
+        const late = early ? refs.length - early.size : 0;
         return fillAll(refs, bk, location.hostname, {
           overwrite: overwrite && round === 1,
           typeahead,
@@ -520,18 +540,32 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
           chooseBudget,
           calls: tel.calls,
           onField: tel.onField,
+          onWritten: tel.onWritten,
           // The scan made new field objects: the earlier scan's matches carry over only to fields provably unchanged (same bank, same elements).
-          // The pre-fill pass matched every field of the page, so it is the one carried, with the model's answers in it.
-          ...(round === 1 ? { matches: carryMatches(refs, { refs: first.refs, matches: settled }) } : {}),
+          ...(carried && early ? {
+            matches: carried,
+            early: (r: FieldRef) => early.has(r),
+            hold: async ({ filled }: { filled: number }) => {
+              if (!meaningOver) {
+                fillPhase.set(`reading ${late} questions by meaning`);
+                toast(`Filled ${filled}, reading ${late} questions by meaning…`);
+              }
+              await clock.excluding(meaningRun);
+              for (const [r, m] of carryMatches(refs, { refs: first.refs, matches: settled })) carried.set(r, m);
+              fillPhase.set("writing");
+            },
+          } : {}),
         });
       },
       settle: ms => waitForQuiet(observeDom(roots), QUIET_MS, ms),
-      now: Date.now,
+      now: clock.now,
       onRound: s => {
         tel.onRound(s);
         if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
       },
     });
+    meaning = await meaningRun; // already over when a late field waited for it; a fill with none to wait for ends it here
+    await prefetch;
     // The contacts asked for are the ones sent, not the lookups fillAll counted (most of them were answered from the kept ones).
     tel.calls.get = sends;
     tel.calls.getMs = sendMs;
@@ -539,17 +573,14 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     lastFillReasons = reasonsByLabel(outcomes); // Review tells the provider why Fill left a field
     const keysFilled = outcomes.filter(o => o.filled && o.key).map(o => o.key!);
     if (keysFilled.length) void send({ type: "filled", keys: keysFilled }).catch(() => undefined);
-    const filled = outcomes.filter(o => o.filled).length;
-    const review = outcomes.filter(o => o.filled && o.review).length;
-    const left = outcomes.filter(o => !o.filled && o.reason === "no_match").length;
-    const manual = outcomes.filter(o => !o.filled && o.reason === "manual").length;
-    const tooLong = outcomes.filter(o => !o.filled && o.reason === "too_long").length;
+    const totals = totalsOf(outcomes);
     const coverNote = outcomes.find(o => o.reason === "no_cover" || o.reason === "cover_unavailable" || (o.reason === "refused" && (o.detail ?? "").includes("cover letter")));
     const resumeNote = outcomes.find(o => o !== coverNote && (o.reason === "no_resume" || o.reason === "resume_unavailable" || o.reason === "refused"));
     // With no resume chosen for this job, the offer (bottom left) says so; otherwise the reason goes in the toast.
     const offered = resumeOffer.offerAfterFill(outcomes);
-    toast(`Filled ${filled} fields` + (review ? `, ${review} to review (yellow)` : "") + (left ? `, ${left} new questions` : "") + (manual ? `, ${manual} to do by hand` : "") +
-      (tooLong ? `, ${tooLong} too long for the field (left empty, yellow: shorten by hand)` : "") +
+    // A frame with no field in it has nothing to say: the tab-wide fill's result is the panel that asked for it, and a "Filled 0" here would be taken for it.
+    if (outcomes.length === 0) endFillToast();
+    else toast(totalsText(totals) +
       // What the meaning check matched, ran out of time on, or could not run for (similar.ts); each yellow outline's note says why.
       similarLine(meaning) +
       (resumeNote?.detail && !offered ? `. Resume not attached: ${resumeNote.detail}` : "") +
@@ -564,7 +595,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     syncUndo();
     return { outcomes };
   } catch (e) {
-    reportedThrow = e;
+    toast("Fill failed.");
     const stats = scanned ? statsOf(scanned) : lastStats;
     sendReport(() => tel.toReport({
       trigger: "fill", exit: "threw", portal: portalId(), scan: stats, meaning: { state: meaning.state, omitted: meaning.omitted },
@@ -572,6 +603,8 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       error: errorOf(e, [...bankAnswerValues(b), ...personalValues({ bank: b, contacts: tel.contactTexts() })]),
     }));
     throw e;
+  } finally {
+    fillPhase.set("");
   }
 }
 
@@ -2344,7 +2377,12 @@ if (!window.__vaniApply && !coveredByParent()) {
     fill,
     submitPage: () => submitThisPage(),
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
-    fillBusy: () => sendReport(busyReport),
+    fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
+    stillFilling: () => {
+      if (!fillClaimHeld() && !panelFill.pending()) return false;
+      toast(stillFillingNow());
+      return true;
+    },
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,

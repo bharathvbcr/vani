@@ -107,6 +107,12 @@ describe("rowOf", () => {
     const r = rowOf(ref({ label: "Gender", kind: "select", options: ["F", "M"] }), "no_option", {}, []);
     expect(r).toMatchObject({ cls: "self_id", label: "" });
   });
+  test("an iCIMS veteran checkbox's label is withheld: it says Vet, not veteran", () => {
+    for (const [label, name] of [["Active Vet", "icims_f_Active_Vet"], ["Not A Vet", "icims_f_Not_a_Vet"], ["Separated Vet", "icims_f_Separated_Vet"]] as const) {
+      expect(rowOf(ref({ label, name, kind: "checkbox" }), "manual", {}, [])).toMatchObject({ cls: "self_id", label: "" });
+    }
+    expect(rowOf(ref({ label: "Vetting process", name: "vetting" }), "manual", {}, [])).toMatchObject({ cls: "standard", label: "Vetting process" });
+  });
   test("a secret field's label is withheld", () => {
     expect(rowOf(ref({ label: "Pick one", kind: "password" }), "untouchable", {}, [])).toMatchObject({ cls: "secret", label: "" });
     expect(rowOf(ref({ label: "Social security number" }), "manual", {}, [])).toMatchObject({ cls: "secret", label: "" });

@@ -16,7 +16,7 @@ const SECRET_LABEL = new RegExp(
 const SELF_ID_LABEL = new RegExp(
   "\\b(" + [
     "gender", "sex", "race", "racial", "ethnicity", "ethnic", "hispanic", "latino", "latina", "latinx",
-    "veteran", "military status", "disability", "disabled", "sexual orientation", "transgender",
+    "veterans?", "vets?", "military status", "disability", "disabled", "sexual orientation", "transgender",
     "pronouns?", "lgbtq", "self identify", "self identification", "eeo", "voluntary",
   ].join("|") + ")\\b",
 );

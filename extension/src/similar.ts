@@ -32,7 +32,7 @@ import type { Answer, Bank, FieldInfo, Match } from "./types";
  */
 export const FIELDTRIAGE_GUARD = {
   workAuthRE: String.raw`(?i)\b(visa|sponsor(ship)?|work(ing)? ?authori[sz]ation|authori[sz]ed to work|right to work|work rights|citizens?|citizenship|nationality|nationals|national of|immigration|work permit|green card|permanent residen(t|ts|ce|cy)|(eligible|eligibility|legally entitled) to work|legally (entitled|permitted|allowed|authori[sz]ed|eligible|able)|u\.? ?s\.? ?persons?|employment (authori[sz]ation|eligibility)|h-?1b|h-?4|l-?1|tn status|f[- ]?1 (visa|student|status))\b|\b(?-i:OPT|CPT)\b`,
-  selfIDRE: String.raw`(?i)\b(gender|sex|sexual|sexuality|(fe)?male|race|racial|ethnic(ity|al)?|hispanic|latin[oax]|veteran|military|armed forces|uniformed services|disability|disabilit(y|ies)|disabled|handicap(ped)?|medical (condition|history)|health (condition|status)|sexual orientation|lgbt\w*|queer|gay|lesbian|bisexual|non-?binary|cisgender|transgender|african[- ]american|caucasian|native american|alaska(n)? native|american indian|pacific islander|native hawaiian|indigenous|asian|age|religio(n|us)|pronouns?|criminal|convict(ed|ion|ions)?|marital|marital status)\b|\b(over|under|above|below|older than|younger than|at least|age) (16|18|21|40|55|62|65)\b|\b(16|18|21|40|55|62|65) ?(\+|or (older|over|above|younger|under|more)|years old|years of age)|(^|[,/(]|\bor) ?(black|white)\b ?($|[,/)]|\bor\b)`,
+  selfIDRE: String.raw`(?i)\b(gender|sex|sexual|sexuality|(fe)?male|race|racial|ethnic(ity|al)?|hispanic|latin[oax]|veterans?|vets?|military|armed forces|uniformed services|disability|disabilit(y|ies)|disabled|handicap(ped)?|medical (condition|history)|health (condition|status)|sexual orientation|lgbt\w*|queer|gay|lesbian|bisexual|non-?binary|cisgender|transgender|african[- ]american|caucasian|native american|alaska(n)? native|american indian|pacific islander|native hawaiian|indigenous|asian|age|religio(n|us)|pronouns?|criminal|convict(ed|ion|ions)?|marital|marital status)\b|\b(over|under|above|below|older than|younger than|at least|age) (16|18|21|40|55|62|65)\b|\b(16|18|21|40|55|62|65) ?(\+|or (older|over|above|younger|under|more)|years old|years of age)|(^|[,/(]|\bor) ?(black|white)\b ?($|[,/)]|\bor\b)`,
   consentRE: String.raw`(?i)\b(agree|agreement|arbitrat\w*|consent|acknowledg\w*|certify|terms (and|&) conditions|privacy (notice|policy)|ai policy)\b`,
   broaderRE: String.raw`(?i)\b(date of birth|birth ?date|dob|national origin|pregnan\w*|felony|arrest(ed|s)?|social security|ssn|passport)\b`,
 } as const;
@@ -251,6 +251,18 @@ export interface PhaseOptions {
   phaseMs?: number;
 }
 
+/**
+ * Whether the phase below may replace this field's match: the field is open to it (not manual, and empty unless Fill overwrites),
+ * a label may go to an embedding at all, and the match is none or carries an alternative (an id and a wording naming two answers).
+ * settleBySimilarity picks its fields with this, and Fill writes the fields it is false for before the phase ends, so the two
+ * cannot drift: a field this says no to keeps its match as it is whatever the phase answers.
+ */
+export function awaitsMeaning<R extends { info: FieldInfo; manual: string }>(ref: R, matches: ReadonlyMap<R, Match | null>, overwrite: boolean): boolean {
+  if (!matches.has(ref) || ref.manual || !(overwrite || !ref.info.value.some(v => v.trim() !== "")) || !similarAllowed(ref.info)) return false;
+  const own = matches.get(ref) ?? null;
+  return own === null || alternativeOf(own) !== null;
+}
+
 export function emptyReport(): SimilarReport {
   return { ambiguous: 0, same: 0, newQuestions: 0, matched: 0, tied: 0, options: 0, picked: 0, omitted: 0, state: "none" };
 }
@@ -268,12 +280,11 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
   refs: readonly R[], matches: Map<R, Match | null>, ask: AskSimilar, opts: PhaseOptions = {}, report: SimilarReport = emptyReport(),
 ): Promise<SimilarReport> {
   const bank = opts.bank, host = opts.host ?? "", pageKey = opts.pageKey ?? null;
-  const open = (r: R) => !r.manual && (opts.overwrite === true || !r.info.value.some(v => v.trim() !== ""));
   const ambiguous: Array<{ ref: R; own: Match; alt: Alternative; label: string; wording: string }> = [];
   const unmatched: Array<{ ref: R; label: string }> = [];
   const choices: Array<{ ref: R; answer: Answer }> = [];
   for (const ref of refs) {
-    if (!matches.has(ref) || !open(ref) || !similarAllowed(ref.info)) continue;
+    if (!awaitsMeaning(ref, matches, opts.overwrite === true)) continue;
     const own = matches.get(ref) ?? null;
     if (own) {
       const alt = alternativeOf(own);

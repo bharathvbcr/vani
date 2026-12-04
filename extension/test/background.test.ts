@@ -353,7 +353,7 @@ describe("sender policy", () => {
     resumeGet: { url: own }, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     resumeDelete: { url: own }, resumePreview: {}, resumeShow: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
-    fillClaim: {}, fillSettled: {}, fillRun: {},
+    fillSettled: {}, fillRun: {},
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -412,6 +412,8 @@ describe("sender policy", () => {
 describe("similar", () => {
   const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
   const ok = { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 };
+  // The tests below send the same request with different host answers: each starts with nothing kept from the last.
+  beforeEach(async () => { (await import("../src/background")).similarCache.clear(); });
 
   test("a page's request reaches the host as exactly {op, texts, split, private, min_cos}, and the reply is passed back", async () => {
     nativeReply = () => ({ available: true, split: 1, private: false, pairs: [] });
@@ -449,6 +451,60 @@ describe("similar", () => {
     expect(nativeSent.length).toBe(natives);
     expect(checkToBackground({ type: "similar", ...ok, texts: ["x".repeat(300), "y"] })).toMatchObject({ msg: { type: "similar" } });
     expect(checkToBackground({ type: "similar", ...ok, texts: Array.from({ length: 600 }, (_, i) => `t${i}`) })).toMatchObject({ msg: { type: "similar" } });
+  });
+
+  const ran = { available: true, split: 1, private: false, pairs: [] };
+  const similarCalls = () => nativeSent.filter(m => (m as { op?: string }).op === "similar").length;
+
+  test("the same request again is answered from memory: one host call, same reply", async () => {
+    nativeReply = () => ran;
+    try {
+      const before = similarCalls();
+      const a = await ask({ type: "similar", ...ok }, content);
+      const b = await ask({ type: "similar", ...ok, value: ["ignored"] }, content);
+      expect(similarCalls() - before).toBe(1);
+      expect(b.replies).toEqual(a.replies);
+      expect(b.replies).toEqual([ran]);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("a request that differs in one text, the split or the floor goes to the host", async () => {
+    nativeReply = () => ran;
+    try {
+      const before = similarCalls();
+      await ask({ type: "similar", ...ok }, content);
+      await ask({ type: "similar", ...ok, texts: ["Notice period", "when can you start?"] }, content);
+      await ask({ type: "similar", ...ok, texts: ["Notice period", "when can you start", "x"], split: 2 }, content);
+      await ask({ type: "similar", ...ok, minCos: 0.9 }, content);
+      expect(similarCalls() - before).toBe(4);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("a private request is never kept, and never answered from a non-private one", async () => {
+    nativeReply = () => ran;
+    try {
+      const before = similarCalls();
+      await ask({ type: "similar", ...ok, private: true }, content);
+      await ask({ type: "similar", ...ok, private: true }, content);
+      expect(similarCalls() - before).toBe(2);
+      await ask({ type: "similar", ...ok }, content); // the same texts, not private: its own answer
+      expect(similarCalls() - before).toBe(3);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("an error, a check that did not run and an unreachable host are not kept", async () => {
+    const before = similarCalls();
+    for (const reply of [{ error: "unknown op", code: "bad_request" }, { available: false, reason: "no model" }]) {
+      nativeReply = () => reply;
+      await ask({ type: "similar", ...ok }, content);
+      await ask({ type: "similar", ...ok }, content);
+    }
+    nativeReply = undefined;
+    expect(similarCalls() - before).toBe(4);
+    nativeReply = () => ran; // the host is back: the next one is asked, and answered
+    try {
+      expect((await ask({ type: "similar", ...ok }, content)).replies).toEqual([ran]);
+    } finally { nativeReply = undefined; }
   });
 
   test("the retired on-device message is an unknown message now", () => {
@@ -826,7 +882,7 @@ describe("ingestJobs", () => {
 
 describe("message checks", () => {
   test("every content message type is accepted with its own fields, and bad options are refused", () => {
-    for (const m of [{ type: "scan" }, { type: "fill" }, { type: "fill", overwrite: true, typeahead: false }, { type: "capture" }, { type: "clearMarks" }, { type: "appliedShow" }, { type: "resumeNoted", name: "Resume_Acme.pdf" }]) {
+    for (const m of [{ type: "scan" }, { type: "fill" }, { type: "fill", overwrite: true, typeahead: false }, { type: "capture" }, { type: "clearMarks" }, { type: "appliedShow" }, { type: "stillFilling" }, { type: "resumeNoted", name: "Resume_Acme.pdf" }]) {
       expect(checkToContent(m)).toEqual({ msg: m as never });
     }
     expect(checkToContent({ type: "resumeNoted", name: "" })).toEqual({ error: "malformed resumeNoted message" });
@@ -1135,7 +1191,7 @@ describe("sender context: no page message steers a native call", () => {
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
     coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
-    fillClaim: {}, fillSettled: {}, fillRun: {},
+    fillSettled: {}, fillRun: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 
@@ -1147,6 +1203,8 @@ describe("sender context: no page message steers a native call", () => {
         const refusal = { error: `${k} is not accepted from ${WORDS[kind]}`, code: "bad_request" };
         if (SENDER_POLICY[k].includes(kind)) {
           expect([k, kind, r]).not.toEqual([k, kind, refusal]);
+          // An allowed fillRun leaves a fire-and-forget silent-frame report behind (reportSilentFrames); let it land before the next refusal is measured.
+          await new Promise(res => setTimeout(res, 20));
         } else {
           expect([k, kind, r]).toEqual([k, kind, refusal]);
           expect([k, kind, JSON.stringify(local), nativeSent.length, tabSent.length]).toEqual([k, kind, before.local, before.natives, before.tabs]);

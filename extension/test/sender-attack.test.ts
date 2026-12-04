@@ -230,7 +230,7 @@ describe("attack: ingestJobs origin", () => {
 describe("attack: sender shapes", () => {
   test("a tab with no id, or TAB_ID_NONE, never acts on a tab", async () => {
     for (const id of [undefined, -1, NaN, 1.5, -0.5, 1e300]) {
-      for (const type of ["appliedMark", "appliedDismiss", "appliedPending", "fillClaim", "frames", "attachResume"]) {
+      for (const type of ["appliedMark", "appliedDismiss", "appliedPending", "fillRun", "frames", "attachResume"]) {
         nativeSent = []; tabSent = [];
         const body: Record<string, unknown> = type === "attachResume" ? { type, name: "R.pdf", pdf: "JVBERi0=", pickedAt: "" } : { type };
         const r = await ask(body, { tab: { id }, frameId: 0, url: "https://a.example/" });
@@ -241,9 +241,8 @@ describe("attack: sender shapes", () => {
     }
   });
 
-  test("frameId undefined is a subframe, so it cannot claim a fill or register a frame", async () => {
+  test("frameId undefined is a subframe, so it cannot register a frame", async () => {
     const s = { tab: { id: 3, url: "https://a.example/" }, url: "https://a.example/" };
-    expect(await ask({ type: "fillClaim" }, s)).toEqual({ async: true, replies: [{ error: "not from a frame", code: "bad_request" }] });
     expect(await ask({ type: "frameReady" }, s)).toEqual({ async: true, replies: [{ error: "not from a frame", code: "bad_request" }] });
   });
 
@@ -297,7 +296,7 @@ describe("attack: rights", () => {
     replaceBank: { type: "replaceBank", json: bank }, "contacts.put": { type: "contacts", op: "put", key: "email", text: "x" }, "contacts.list": { type: "contacts", op: "list" },
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
-    resumeDelete: { type: "resumeDelete", url: "https://a.example/" }, fillRun: { type: "fillRun" },
+    resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));
@@ -319,7 +318,7 @@ describe("attack: rights", () => {
   });
 
   test("an extension page in a tab never is a page: it cannot send page-only messages", async () => {
-    for (const body of [{ type: "filled", keys: [] }, { type: "fillClaim" }, { type: "jobRow" }, { type: "jobKey" }, { type: "frameReady" }, { type: "resumeGet" }, { type: "coverGet" }, { type: "draft", question: "q" }]) {
+    for (const body of [{ type: "filled", keys: [] }, { type: "fillSettled" }, { type: "jobRow" }, { type: "jobKey" }, { type: "frameReady" }, { type: "resumeGet" }, { type: "coverGet" }, { type: "draft", question: "q" }]) {
       expect(refused(await ask(body, extTab)), body.type).toBe(true);
     }
   });

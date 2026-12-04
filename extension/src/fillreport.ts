@@ -357,8 +357,11 @@ export function createFillTelemetry(now: () => number) {
     onRound(s: RoundStats): void {
       if (rounds.length < MAX_ROUNDS) rounds.push({ fill: s.fillMs, settle: s.settleMs });
     },
+    /** The first field of a pass was written (fillAll's onWritten): the clock is read now, not when the pass reports its fields. */
+    onWritten(): void {
+      if (firstWrite === null) firstWrite = Math.max(0, now() - t0);
+    },
     onField(ref: FieldRef, outcome: FillOutcome, ms: number): void {
-      if (firstWrite === null && outcome.filled) firstWrite = Math.max(0, now() - t0);
       pairs.push({ ref, outcome, round, ms });
     },
     /** A contact text contacts.get returned during this fill. */

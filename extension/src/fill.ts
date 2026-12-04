@@ -868,6 +868,20 @@ export interface FillOptions {
   /** Called once for each field fillAll handles, after the pass, with its outcome and the milliseconds it took. Never carries a value. */
   onField?: (ref: FieldRef, outcome: FillOutcome, ms: number) => void;
   /**
+   * Called once, at the moment the first field of this pass was written (its outcome is filled), inside the loop and so
+   * before the late-write check and before onField. A fill report's firstWrite reads the clock here. Never carries a value.
+   */
+  onWritten?: () => void;
+  /**
+   * Fields `early` says yes to are filled first; then `hold` is awaited (told how many of them were filled); then the rest,
+   * in the same order they would have had: one pass, one undo, one read of what each write left, one outcome array. Used while
+   * the meaning phase runs (similar.ts awaitsMeaning): what it cannot change is written without waiting for it. Both are needed
+   * for the split; with only one of them the order is unchanged, and the wait is skipped when no field is left for after it.
+   * A throw from `hold` is the same as its end.
+   */
+  early?: (ref: FieldRef) => boolean;
+  hold?: (early: { filled: number }) => Promise<unknown>;
+  /**
    * One allowance for contacts.choose that outlives a single fillAll (the rounds of one Fill share it): replaces the
    * per-call MAX_CONTACT_ASKS count. fillAll decrements chooseLeft per ask and chooseMsLeft by the time each took, asks no
    * more once either reaches zero, and sets `down` on the first "not_run" answer so no later field or round asks again.
@@ -1289,17 +1303,30 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
     if (t.written) written.push(t.written);
     return t.outcome;
   };
-  for (const wave of [false, true]) {
-    for (let i = 0; i < refs.length; i++) {
-      if (driven(refs[i]!) === wave) {
-        const t0 = now();
-        out[i] = await one(refs[i]!);
-        ms[i] = Math.max(0, now() - t0);
-        const w = written.at(-1);
-        if (w && !at.has(w)) at.set(w, i);
+  let wroteFirst = false;
+  const pass = async (take: (ref: FieldRef) => boolean): Promise<void> => {
+    for (const wave of [false, true]) {
+      for (let i = 0; i < refs.length; i++) {
+        if (take(refs[i]!) && driven(refs[i]!) === wave) {
+          const t0 = now();
+          out[i] = await one(refs[i]!);
+          ms[i] = Math.max(0, now() - t0);
+          if (!wroteFirst && out[i]!.filled) {
+            wroteFirst = true;
+            try { opts.onWritten?.(); } catch { /* a reporting failure must not change the fill */ }
+          }
+          const w = written.at(-1);
+          if (w && !at.has(w)) at.set(w, i);
+        }
       }
     }
-  }
+  };
+  const { early, hold } = opts;
+  if (early && hold && refs.some(r => !early(r))) {
+    await pass(early);
+    try { await hold({ filled: refs.reduce((n, r, i) => n + (early(r) && out[i]?.filled ? 1 : 0), 0) }); } catch { /* a wait that failed is a wait that ended */ }
+    await pass(r => !early(r));
+  } else await pass(() => true);
   // A hidden tab's writes are only provisionally kept: the ones the page took back after all are reported so, and not remembered.
   const lost = await confirmLate(written);
   for (const w of lost) out[at.get(w)!] = revertedOutcome(out[at.get(w)!]!);

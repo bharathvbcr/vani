@@ -16,7 +16,9 @@ import {
   updateBank,
 } from "./store";
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
-import { FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, mergeFill, toFrames } from "./frames";
+import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { countsOf } from "./fillpanel";
+import { createSimilarCache } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from "./applied";
 import { parseFindRow } from "./jobrow";
@@ -78,6 +80,9 @@ const INGEST_CALL_MS = 40_000;
 /** similar runs `vani answers similar` (Tessl embeddings, 1 to 4 s typical); the host stops it at 7 s and Safari's agent
  *  hop at 9 s, so this outlasts both and the host's own "did not run" reply arrives instead of a false "unreachable". */
 export const SIMILAR_MS = 10_000;
+
+/** Replies of the meaning check, kept for the same labels on the next Fill (simcache.ts). Exported for the tests to clear. */
+export const similarCache = createSimilarCache(Date.now);
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -417,8 +422,20 @@ async function fillActiveTab(): Promise<void> {
     return;
   }
   if (tabId === undefined) return;
-  await runTabFill(tabId, { type: "fill" });
+  const r = await runTabFill(tabId, { type: "fill" });
+  // The press is refused with no frame asked: the page would show nothing. Tell the frames that are filling.
+  if ("error" in r && r.error === FILL_BUSY) await noticeStillFilling(tabId);
 }
+
+/** Ask the frames of a tab to say, if they are the ones filling, that a press was refused. Registered frames only: nothing is injected for a notice. */
+async function noticeStillFilling(tabId: number): Promise<void> {
+  try {
+    const ids = await frameRegistry.list(tabId);
+    await fanOut(ids, frameId => chrome.tabs.sendMessage(tabId, { type: "stillFilling" } satisfies ToContent, { frameId }), (r: unknown): r is { shown: boolean } => ACCEPT.stillFilling(r), STILL_FILLING_MS);
+  } catch { /* a notice is never worth failing the shortcut */ }
+}
+
+const STILL_FILLING_MS = 2_000;
 
 /** This extension's own URL root ("chrome-extension://<id>/"), or "" where the runtime cannot say (a test's fake chrome). */
 function ownURL(): string {
@@ -651,7 +668,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "similar": {
       // The texts, the split, the privacy and the floor go to the host and nothing else, whatever else the message carried.
       if (!similarMessage(msg as unknown as Record<string, unknown>)) return { error: "bad similar request", code: "bad_request" };
-      return native({ op: "similar", texts: msg.texts, split: msg.split, private: msg.private, min_cos: msg.minCos }, SIMILAR_MS);
+      const req = { texts: msg.texts, split: msg.split, minCos: msg.minCos, private: msg.private };
+      const kept = similarCache.get(req);
+      if (kept !== undefined) return kept;
+      const reply = await native({ op: "similar", texts: msg.texts, split: msg.split, private: msg.private, min_cos: msg.minCos }, SIMILAR_MS);
+      similarCache.set(req, reply);
+      return reply;
     }
     case "appliedSignal": {
       const tabId = ctx.tabId;
@@ -776,16 +798,6 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if ("error" in file) return file;
       return withoutResumeBytes(await native({ op: "resumeOpenData", name: file.name, pdf: msg.pdf }));
     }
-    case "fillClaim": {
-      const tabId = ctx.tabId;
-      const frameId = ctx.frameId;
-      if (tabId === undefined || !Number.isInteger(tabId) || tabId < 0) return { error: "no tab" };
-      if (frameId === undefined || !Number.isInteger(frameId) || frameId < 0) return { error: "not from a frame", code: "bad_request" };
-      if (!claimFillGate(tabId)) return { error: FILL_BUSY };
-      armFillFrames(tabId, [frameId]);
-      sealFillGate(tabId);
-      return { ok: true };
-    }
     case "fillReport": {
       const report = validateFillReport(msg.report);
       if (report === null) return { error: "bad fill report", code: "bad_request" };
@@ -804,13 +816,20 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true };
     }
     case "fillRun": {
+      // A page fills its own tab, as the browser names it (senderContext ignores any tabId a page sends): never the active one,
+      // which may be another tab by now. The popup and an extension page name theirs, or mean the active one.
+      const fromPage = isPageKind(ctx.kind);
       let tabId = ctx.tabId;
       if (tabId === undefined) {
+        if (fromPage) return { error: "no tab" };
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         tabId = tab?.id;
       }
       if (tabId === undefined) return { error: "no active tab" };
-      return runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead });
+      if (!Number.isSafeInteger(tabId) || tabId < 0) return { error: "no tab" };
+      const r = await runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead });
+      // Every frame's outcomes carry its own labels, and a frame may be of another origin: the page that asked gets counts only.
+      return fromPage && "answered" in r ? { counts: countsOf(r) } : r;
     }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,

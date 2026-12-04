@@ -340,16 +340,60 @@ function fileLabel(el: HTMLElement): string {
   return groupLabel([el]) || own;
 }
 
+/**
+ * A button dropdown whose accessible name carries the value it shows: Workday's is "<question> <value> [Required]" and
+ * its text is the value ("Phone Device Type Select One Required"). Shape inferred from fill reports, not a captured page.
+ */
+function valueButton(el: HTMLElement): boolean {
+  return el.localName === "button" && el.getAttribute("aria-haspopup") === "listbox";
+}
+
+/**
+ * `label` without the value the button shows: its own text at the end, on a word boundary, and a "Required" only when it
+ * directly follows that text. A label that does not end in the value is returned as it is, "Required" included.
+ */
+function withoutOwnValue(label: string, own: string): string {
+  const l = clean(label), o = clean(own);
+  const lo = l.toLowerCase(), oo = o.toLowerCase();
+  if (o === "" || lo.length !== l.length) return l;
+  for (const tail of [`${oo} required`, oo]) {
+    if (!lo.endsWith(tail)) continue;
+    const head = l.slice(0, l.length - tail.length);
+    if (head === "" || /\s$/.test(head)) return head.trim();
+  }
+  return l;
+}
+
 /** A non-labelable widget (role=checkbox, a div combobox) is usually labelled by its own text. */
 function widgetLabel(el: HTMLElement): string {
+  const own = valueButton(el) ? ownText(el) : "";
+  // A name that was nothing but the button's value says nothing; it must not be read again through labelOf.
+  let valueOnly = false;
   const lb = el.getAttribute("aria-labelledby");
-  if (lb) { const t = byIds(lb, el); if (t) return t; }
+  if (lb) {
+    const raw = byIds(lb, el);
+    const t = el.id && lb.split(/\s+/).includes(el.id) ? withoutOwnValue(raw, own) : raw;
+    if (t) return t;
+    valueOnly = raw !== "";
+  }
   const al = clean(el.getAttribute("aria-label"));
-  if (al) return al;
+  if (al) {
+    const t = withoutOwnValue(al, own);
+    if (t) return t;
+    valueOnly = true;
+  }
   const labels = (el as HTMLInputElement).labels;
-  if (labels && labels.length > 0) { const t = ownText(labels[0]!); if (t) return t; }
-  const own = el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "switch" ? ownText(el) : "";
-  return own || labelOf(el);
+  if (labels && labels.length > 0) {
+    const t = ownText(labels[0]!);
+    if (t && !(valueOnly && PLACEHOLDER_TEXT.test(t))) return t;
+  }
+  if (valueOnly) {
+    const q = containerQuestion(el);
+    if (q && !PLACEHOLDER_TEXT.test(q)) return q;
+    return clean(((el as HTMLInputElement).name || el.id || "").replace(/[_\-[\].]+/g, " "));
+  }
+  const text = el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "switch" ? ownText(el) : "";
+  return text || labelOf(el);
 }
 
 /** The question shared by a radio/checkbox group (native or ARIA). */
@@ -639,6 +683,8 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
       const t = el.localName;
       const role = el.getAttribute("role") ?? "";
       if ((el as HTMLInputElement).disabled === true || el.getAttribute("aria-disabled") === "true") continue;
+      // Workday's page chrome (the language menu), not a question on the form.
+      if (el.closest("[data-automation-id]")?.getAttribute("data-automation-id") === "utilityMenuButton") continue;
       const combo = isCombo(el) && t !== "select";
 
       if (!combo && (t === "input" || t === "select" || t === "textarea")) {
@@ -737,7 +783,8 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
 
       if (role === "listbox") {
         // An inline list (not the popup of a combobox, which reads through its trigger).
-        if ((el.id && owned.has(el.id)) || el.closest("[role=combobox]") || !visible(el)) continue;
+        // Nor the selected-items list of a multi-select (Workday's selectedItemList): its owning widget reads those values.
+        if ((el.id && owned.has(el.id)) || el.closest("[role=combobox], [data-automation-id=selectedItemList]") || !visible(el)) continue;
         if (!el.querySelector("[role=option]")) continue;
         if (full()) continue;
         const info = base(el, "select", widgetLabel(el));

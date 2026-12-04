@@ -109,6 +109,73 @@ describe("a message-driven Fill refused for a held claim is reported busy", () =
   });
 });
 
+describe("the Fill's toasts: said at once, and ended on every exit", () => {
+  const perform = between("async function performFill(", "/** The panel's Undo fill");
+  test("performFill says Filling before its first await, and the phase moves through reading, meaning and writing", () => {
+    expect(perform.indexOf("beginFillToast();")).toBeGreaterThan(0);
+    expect(perform.indexOf("beginFillToast();")).toBeLessThan(perform.indexOf("await "));
+    for (const phase of ['"reading saved answers"', "reading ${late} questions by meaning", 'fillPhase.set("writing")', 'fillPhase.set("")']) expect(perform).toContain(phase);
+    expect(perform).toContain("} finally {\n    fillPhase.set(\"\");");
+  });
+
+  test("performFill starts the meaning phase without waiting for it: round 1 writes the early fields, holds, and the wait is off the rounds' clock", () => {
+    expect(perform).not.toContain("meaning = await settleBySimilarity");
+    for (const wired of ["const meaningRun = settleBySimilarity(", "awaitsMeaning(r, carried, overwrite)", "early: (r: FieldRef) => early.has(r)", "await clock.excluding(meaningRun);", "now: clock.now,", "Filled ${filled}, reading ${late} questions by meaning…"]) expect(perform, wired).toContain(wired);
+    // The option picker waits for the phase too: it shares the phase's report and ask limit.
+    expect(between("const pickOption = async", "};")).toContain("await clock.excluding(meaningRun)");
+  });
+
+  test("every exit of performFill ends in a toast: no saved answers, turned off here, no field in this frame, done, and a throw", () => {
+    expect(between("if (!b) {", "if (disabledHere(b))")).toContain('toast("Fill stopped: Vani could not read your saved answers.")');
+    expect(between("if (disabledHere(b)) {", "const bk = b;")).toContain('toast("Vani is turned off on this site.")');
+    expect(perform).toContain("if (outcomes.length === 0) endFillToast();");
+    expect(perform).toContain("else toast(totalsText(totals)");
+    expect(between("} catch (e) {", "throw e;")).toContain('toast("Fill failed.")');
+    // endFillToast gives the status line back; the held toast would otherwise stand for HOLD_MS.
+    expect(between("function endFillToast(", "\n}\n")).toContain("heldUntil = 0");
+  });
+
+  test("the panel's Fill takes no lock and no claim of its own: it asks for the tab-wide fill", () => {
+    const fillFn = between("async function fill(", "const fillPhase");
+    // The message-driven path still tells the background when a frame settled (fillSettled); only the panel's own claim is gone.
+    for (const gone of ["tryClaimFill", "releaseFillClaim", '"fillClaim"']) expect(content.includes(gone), gone).toBe(false);
+    expect(fillFn).not.toContain("fillSettled");
+    expect(fillFn).toContain("await panelFill.run(overwrite, typeahead)");
+    expect(between("const panelFill = createPanelFill({", "});")).toContain("send: m => send<unknown>(m)");
+  });
+
+  test("a refused second press in the message path, and the background's notice, both toast the phase", () => {
+    expect(content).toContain("fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },");
+    expect(between("stillFilling: () => {", "},")).toContain("toast(stillFillingNow())");
+  });
+});
+
+describe("a notice that a Fill is running", () => {
+  const handlers = (filling: boolean) => ({ scan: async () => { throw new Error("unused"); }, fill: async () => { throw new Error("unused"); }, capture: async () => { throw new Error("unused"); }, stillFilling: () => filling }) as unknown as Parameters<typeof contentListener>[0];
+  const ask = (h: Parameters<typeof contentListener>[0], msg: unknown) => {
+    const replies: unknown[] = [];
+    const async = contentListener(h)(msg, {} as chrome.runtime.MessageSender, r => replies.push(r));
+    return { async, replies };
+  };
+  test("a frame that is filling says it shown, one that is not stays silent, and a throwing handler is silent too", () => {
+    expect(ask(handlers(true), { type: "stillFilling" })).toEqual({ async: false, replies: [{ shown: true }] });
+    expect(ask(handlers(false), { type: "stillFilling" })).toEqual({ async: false, replies: [{ shown: false }] });
+    const throwing = { ...handlers(true), stillFilling: () => { throw new Error("boom"); } } as unknown as Parameters<typeof contentListener>[0];
+    expect(ask(throwing, { type: "stillFilling" })).toEqual({ async: false, replies: [{ shown: false }] });
+    const bare = { scan: async () => { throw new Error("unused"); }, fill: async () => { throw new Error("unused"); }, capture: async () => { throw new Error("unused"); } } as unknown as Parameters<typeof contentListener>[0];
+    expect(ask(bare, { type: "stillFilling" })).toEqual({ async: false, replies: [{ shown: false }] });
+  });
+  test("it takes no fill lock and starts no fill", () => {
+    releaseFillClaim();
+    let fills = 0;
+    const h = { ...handlers(true), fill: async () => { fills++; return { outcomes: [] }; } } as unknown as Parameters<typeof contentListener>[0];
+    ask(h, { type: "stillFilling" });
+    expect(fills).toBe(0);
+    expect(ask({ ...h }, { type: "fill" }).async).toBe(true); // the lock was free
+    releaseFillClaim();
+  });
+});
+
 describe("what a report or a learn may carry", () => {
   test("submitted goes with the capture only when learnableSubmit says the audit at that flush is clean", () => {
     const send = between("send: async (fields, ctx)", "bankMemo.invalidate()");

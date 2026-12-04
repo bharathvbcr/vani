@@ -78,10 +78,10 @@ export type PageToBackground =
   | { type: "resumeShow"; name: string; pdf: string }
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /**
-   * The in-page panel is about to fill its own frame. One claim per tab; a second claim is refused.
-   * Cleared by fillSettled from that frame, or when the tab is removed. A frame reply timing out does not clear it.
+   * The in-page panel's Fill: the tab-wide fill, for the sender's own tab (the browser says which; the message names none).
+   * The reply carries counts only (FillCounts), never another frame's outcomes or labels. A fill already in flight in the tab refuses it.
    */
-  | { type: "fillClaim" }
+  | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean }
   /** The content fill() returned or threw. The sender's frame only. */
   | { type: "fillSettled" };
 
@@ -130,6 +130,8 @@ export type DraftResponse = DraftReply;
 export type ToContent =
   | { type: "scan" }
   | { type: "fill"; overwrite?: boolean; typeahead?: boolean }
+  /** A Fill was pressed while this tab's fill is running: a frame that is filling says so in its panel; the others stay silent (`shown`). */
+  | { type: "stillFilling" }
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
   | { type: "submitPage"; armed: true }
   | { type: "capture" }
@@ -224,7 +226,6 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumePreview: m => (m.key === undefined || (typeof m.key === "string" && m.key.length <= 2048)) && optTabId(m),
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
-  fillClaim: () => true,
   fillSettled: () => true,
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
 };
@@ -368,9 +369,9 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   resumePreview: ANY,
   resumeShow: PAGE,
   attachResume: PAGE,
-  fillClaim: PAGE,
   fillSettled: PAGE,
-  fillRun: POPUP,
+  // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
+  fillRun: ANY,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -404,6 +405,7 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
 export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>) => boolean } = {
   scan: () => true,
   fill: m => optBool(m.overwrite) && optBool(m.typeahead),
+  stillFilling: () => true,
   submitPage: m => m.armed === true,
   capture: () => true,
   clearMarks: () => true,

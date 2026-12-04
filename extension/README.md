@@ -24,8 +24,11 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
 
 1. Apply as usual. When you press Submit, or Next/Continue on a multi-step form, the answers on the
    page are saved. **Save answers** in the floating panel or the popup saves them at any time.
-2. On the next application, press **Fill** (panel or popup, or Alt+Shift+F). Each filled field is
-   outlined:
+2. On the next application, press **Fill** (panel or popup, or Alt+Shift+F). All three fill every
+   frame of the tab, so a form embedded from another site (an iCIMS or Greenhouse frame on a company
+   page) is filled from the panel too. Fields with a saved answer are written at once; questions read
+   by meaning follow when that check returns (the same check asked again within 10 minutes is answered
+   from memory). Each filled field is outlined:
    - **green**: confident (the same field on the same site, the page's `autocomplete` hint, or the
      same question);
    - **yellow**: a reworded question matched fuzzily, a long free-text answer kept as a draft, or a

@@ -114,7 +114,7 @@ describe("similarAllowed: what never reaches an embedding", () => {
     for (const [label, p] of [
       ["Are you legally authorized to work in the United States?", {}], ["Will you now or in the future require sponsorship?", {}],
       ["Citizenship Status", {}], ["Active Security Clearance(s)", {}], ["Do you agree to the arbitration agreement?", {}],
-      ["Gender", {}], ["Are you Hispanic/Latino?", {}], ["Veteran Status", {}], ["Please identify your race", {}],
+      ["Gender", {}], ["Are you Hispanic/Latino?", {}], ["Veteran Status", {}], ["Active Vet", { kind: "checkbox", name: "icims_f_Active_Vet" }], ["Not A Vet", { kind: "checkbox" }], ["Please identify your race", {}],
       ["Email", {}], ["Phone", {}], ["City", {}], ["LinkedIn Profile", {}], ["First Name", {}],
       ["Why do you want to work here?", { kind: "textarea" }], ["Resume", { kind: "file" }], ["Password", { kind: "password" }], ["", {}],
       // fieldtriage's guard words, and screening questions beyond them
@@ -125,7 +125,7 @@ describe("similarAllowed: what never reaches an embedding", () => {
     }
   });
   test("an ordinary question is allowed", () => {
-    for (const label of ["Degree", "How did you hear about this job?", "Discipline", "Years of experience with Rust"]) expect(similarAllowed(field("x", label).info)).toBe(true);
+    for (const label of ["Degree", "How did you hear about this job?", "Discipline", "Years of experience with Rust", "Vetting process", "Velvet", "Vetted by"]) expect(similarAllowed(field("x", label).info)).toBe(true);
   });
 });
 

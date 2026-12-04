@@ -39,4 +39,14 @@ final class ClassifierVectorTests: XCTestCase {
             XCTAssertEqual(got.rawValue, c.want, "classify(\(c.kind), \(String(reflecting: c.label).prefix(40)), name \(c.name), ac \(c.autocomplete))")
         }
     }
+
+    /// iCIMS names its veteran checkboxes icims_f_Active_Vet and labels them "Active Vet": the word is vet, not veteran.
+    func testVetIsSelfIdentificationOnAWholeWordOnly() {
+        for (label, name) in [("Active Vet", "icims_f_Active_Vet"), ("Not A Vet", "icims_f_Not_a_Vet"), ("Vets", ""), ("Answer", "icims_f_Medal_Vet")] {
+            XCTAssertEqual(Classifier.classify(kind: .checkbox, label: label, name: name, autocomplete: "").rawValue, "self_id", "\(label) / \(name)")
+        }
+        for label in ["Vetting process", "Velvet", "Vetted by", "Veterinary clinic"] {
+            XCTAssertEqual(Classifier.classify(kind: .text, label: label, name: "", autocomplete: "").rawValue, "standard", label)
+        }
+    }
 }

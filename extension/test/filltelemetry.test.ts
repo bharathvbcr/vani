@@ -27,6 +27,7 @@ describe("createFillTelemetry", () => {
     end = tel.span("scan"); c.tick(5); end(); // the same phase adds up
     tel.setRound(1);
     c.tick(10);
+    tel.onWritten(); // fillAll calls this at the first write; onField only comes after the pass
     tel.onField(ref("Phone"), out({ reason: "no_match" }), 7);
     tel.onField(ref("City"), out({ filled: true }), 40);
     tel.calls.get = 2; tel.calls.getMs = 15; tel.calls.choose = 1; tel.calls.chooseMs = 9;

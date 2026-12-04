@@ -146,6 +146,7 @@ async function probeFrames(tabId: number, timeoutMs: number): Promise<number[]> 
 export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   scan: isScanReply,
   fill: isFillReply,
+  stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
   submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
   capture: isCaptureReply,
   clearMarks: () => true,
@@ -410,6 +411,8 @@ export interface ContentHandlers {
   fillSettled?(): void;
   /** A fill message was refused because a fill is already writing in this realm (the page reports it as a busy fill). */
   fillBusy?(): void;
+  /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
+  stillFilling?(): boolean;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -433,6 +436,12 @@ export function contentListener(h: ContentHandlers): Listener {
       if (!show) { sendResponse({ shown: false }); return false; }
       void Promise.resolve().then(show).then(() => sendResponse({ shown: true }), () => sendResponse({ shown: false }));
       return true;
+    }
+    if (msg.type === "stillFilling") {
+      let shown = false;
+      try { shown = h.stillFilling?.() === true; } catch { /* a notice is never worth an error reply */ }
+      sendResponse({ shown });
+      return false;
     }
     if (msg.type === "clearMarks") {
       const clear = h.clearMarks;
