@@ -650,7 +650,7 @@ func TestBankNativeFieldsMustComeTogether(t *testing.T) {
 // The prompt details the extension names (fillreportwire.ts DETAILS) are read and tallied like the older ones: this reader
 // holds no list of its own, so a name the extension adds needs no change here, and this keeps it that way.
 func TestWorkdayPromptDetailsAreTallied(t *testing.T) {
-	details := []string{"no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone", "list_empty", "fill_error"}
+	details := []string{"no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone", "list_empty", "fill_error", "search_slow"}
 	var lines []string
 	for _, d := range details {
 		lines = append(lines, variant(t, "2026-12-04T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {

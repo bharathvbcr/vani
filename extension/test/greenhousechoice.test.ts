@@ -93,6 +93,19 @@ describe("mapChoiceFor: the degree rule needs a list of degree levels", () => {
   });
 });
 
+describe("mapChoiceFor: head rule precedence and legal questions", () => {
+  test("a unique equal-count head wins over a longer head", () => {
+    expect(mapChoiceFor("Gamma City, TX", ["Gamma City, Texas", "Gamma City, Texas, United States"])).toEqual({ option: "Gamma City, Texas", inferred: true });
+  });
+  test("with no unique equal-count head the unique longer head is taken, as on main", () => {
+    expect(mapChoiceFor("Gamma City, TX", ["Gamma City, Texas, United States", "Gamma City, Ohio, United States"])).toEqual({ option: "Gamma City, Texas, United States", inferred: true });
+  });
+  test("a legal question takes no inferred head pick either", () => {
+    expect(mapChoiceFor("Gamma Land, Norte", ["Gamma Land, Norte, Region"], "Country of citizenship")).toBe(null);
+    expect(mapChoiceFor("Gamma Land, Norte", ["Gamma Land, Norte, Region"], "Which place?")).toEqual({ option: "Gamma Land, Norte, Region", inferred: true });
+  });
+});
+
 describe("mapChoiceFor: a place's state may be its postal code", () => {
   test("City, TX takes City, Texas, United States", () => {
     expect(mapChoiceFor("Austin, TX", ["Austin, Minnesota, United States", "Austin, Texas, United States"])).toEqual({ option: "Austin, Texas, United States", inferred: true });

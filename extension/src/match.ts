@@ -122,21 +122,27 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   // checked; a bare "City" begins many such options and so takes none of them. A state's postal code is its name.
   const parts = (s: string) => s.split(",").map(p => normalizeLabel(p)).filter(p => p !== "").map((p, i) => (i === 0 ? p : canonPlacePart(p)));
   const vp = parts(value);
-  if (vp.length >= 2) {
+  // Work authorization, citizenship, sponsorship and the other questions an embedding must not settle (legal.ts): an inferred pick,
+  // by shared parts or shared words, is no answer to them. The exact, normalized, yes/no rules above and a folded-equal pick still are.
+  const legal = authorizationWording(question);
+  if (vp.length >= 2 && !legal) {
+    // An option with as many parts as the value ("City, TX" for "City, Texas") wins when it is the only one; otherwise the one
+    // option that goes on past the value's parts ("City, State, Country").
     const heads = options.flatMap((o, i) => {
       const op = parts(o);
-      return op.length >= vp.length && vp.every((p, j) => op[j] === p) ? [i] : [];
+      return op.length >= vp.length && vp.every((p, j) => op[j] === p) ? [{ i, equal: op.length === vp.length }] : [];
     });
-    if (heads.length === 1) return { option: options[heads[0]!]!, inferred: true };
+    const equal = heads.filter(h => h.equal), longer = heads.filter(h => !h.equal);
+    const head = equal.length === 1 ? equal[0]! : longer.length === 1 ? longer[0]! : null;
+    if (head) return { option: options[head.i]!, inferred: true };
   }
   const vNeg = negated(v);
   const vt = tokens(withoutDialCode(value));
   const scores = options.map((o, i) => (negated(norm[i]!) === vNeg ? jaccard(vt, tokens(withoutDialCode(o))) : 0));
   const bestScore = Math.max(0, ...scores);
   if (bestScore < 0.6) return null;
-  // Work authorization, citizenship, sponsorship and the other questions an embedding must not settle (legal.ts): shared words
-  // are not an answer to them. The same words once folded (score 1: "United States" for "United States of America") are.
-  if (bestScore < 1 && authorizationWording(question)) return null;
+  // The same words once folded (score 1: "United States" for "United States of America") are the answer even to a legal question.
+  if (bestScore < 1 && legal) return null;
   const option = onlyOne(options, scores.flatMap((s, i) => (s === bestScore ? [i] : [])));
   // An option that only shares most of its words with the saved value is a resemblance, not the answer: checked.
   // The same words once folded ("United States" and "United States of America") are the answer.

@@ -78,12 +78,17 @@ export class FakeEl {
   querySelector(sel: string): FakeEl | null { return this.querySelectorAll(sel)[0] ?? null; }
   querySelectorAll(sel: string): FakeEl[] {
     if (this.boom) throw new Error("page script threw");
-    const want = sel === "[role=option]" ? "any" : sel === "[role=option][aria-selected=true]" ? "selected" : null;
-    if (!want) return [];
+    // Only attribute selectors, alone or chained, in a comma list ("[role=option][aria-selected=true]", "[aria-controls],[aria-owns]"):
+    // anything else matches nothing, as before.
+    const groups = sel.split(",").map(g => g.trim());
+    const ATTR = /\[([a-z-]+)(?:=("?)([^\]"]*)\2)?\]/g;
+    const parsed = groups.map(g => (/^(\[[a-z-]+(=("[^"]*"|[^\]"]*))?\])+$/.test(g) ? [...g.matchAll(ATTR)].map(m => ({ name: m[1]!, value: m[3] })) : null));
+    if (parsed.some(p => p === null)) return [];
+    const matches = (el: FakeEl): boolean => parsed.some(p => p!.every(a => (a.value === undefined ? el.attrs[a.name] !== undefined : el.attrs[a.name] === a.value)));
     const out: FakeEl[] = [];
     const walk = (el: FakeEl): void => {
       for (const c of el.children) {
-        if (c.attrs["role"] === "option" && (want === "any" || c.attrs["aria-selected"] === "true")) out.push(c);
+        if (matches(c)) out.push(c);
         walk(c);
       }
     };

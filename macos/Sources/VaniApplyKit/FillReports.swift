@@ -33,7 +33,7 @@ public enum FillReports {
     static let details: Set<String> = [
         "kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused",
         "no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone",
-        "list_empty", "fill_error",
+        "list_empty", "fill_error", "search_slow",
     ]
     static let widgets: Set<String> = ["native", "combobox", "aria-radio", "aria-checkbox", "contenteditable", "split-date", "split-phone", ""]
     static let classes: Set<String> = ["standard", "self_id", "secret"]

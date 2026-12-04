@@ -390,27 +390,67 @@ const visibleOptions = (s: ParentNode): HTMLElement[] =>
  * not name a list (a popup appended to the page when it opens) shows the options
  * that were not already on screen before it was opened (`before`).
  */
-function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers?: Map<HTMLElement, number>, trust = false): HTMLElement[] {
+function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers?: Map<HTMLElement, number>, trust?: (opts: HTMLElement[]) => boolean): HTMLElement[] {
   const lb = trigger.getAttribute("role") === "listbox" ? trigger : ownedListbox(trigger);
   if (lb) return visibleOptions(lb);
   // A trigger that names no list and says it is collapsed (aria-expanded="false") owns no option that appears now: it is
   // another widget's list rendering late. Remembered with when it was first seen, so that when this one does open, those are
   // still not its own; but an option first seen within STRANGER_GRACE_MS of the flip to "true" was rendered a mutation
-  // batch before the attribute changed, which is this widget's own. `trust` (the open sequence ended with only such
-  // options and the widget still saying "false") takes them all, as a widget that never keeps aria-expanded current needs.
+  // batch before the attribute changed, which is this widget's own. `trust` (asked on every read, never remembered) takes them
+  // all, for a widget that never keeps aria-expanded current: see watchList.
   const expanded = trigger.getAttribute("aria-expanded");
   const now = Date.now();
   if (expanded === "true" && strangers) for (const [o, at] of strangers) if (now - at <= STRANGER_GRACE_MS) strangers.delete(o);
-  const collapsed = expanded === "false" && !trust;
   for (const s of [trigger.getRootNode() as ParentNode, trigger.ownerDocument]) {
-    const opts = visibleOptions(s).filter(o => !before.has(o) && (trust || !strangers?.has(o)));
+    const all = visibleOptions(s).filter(o => !before.has(o));
+    const trusting = all.length > 0 && trust?.(all) === true;
+    const opts = trusting ? all : all.filter(o => !strangers?.has(o));
     if (opts.length) {
-      if (!collapsed) return opts;
+      if (expanded !== "false" || trusting) return opts;
       if (strangers) for (const o of opts) if (!strangers.has(o)) strangers.set(o, now);
       return [];
     }
   }
   return [];
+}
+
+/** Whether a list that appeared beside `trigger` belongs to some other widget: one that says it is open, or one that names it. */
+function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolean {
+  const doc = trigger.ownerDocument;
+  for (const el of Array.from(doc.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) if (el !== trigger) return true;
+  const ids = new Set<string>();
+  for (const o of opts) {
+    let n: HTMLElement | null = o.parentElement;
+    for (let d = 0; n && d < 12; d++, n = n.parentElement) {
+      if (n.getAttribute("role") !== "listbox") continue;
+      const id = n.getAttribute("id");
+      if (id) ids.add(id);
+      break;
+    }
+  }
+  if (ids.size === 0) return false;
+  for (const el of Array.from(doc.querySelectorAll("[aria-controls],[aria-owns]"))) {
+    if (el === trigger) continue;
+    for (const a of ["aria-controls", "aria-owns"]) for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
+  }
+  return false;
+}
+
+/**
+ * What a widget is showing, read as shown() reads it, with the options it must not take as its own tracked. `allowTrust` is
+ * called when the open sequence ended with only options another widget could own while this one still says "false" (a widget
+ * that never updates its state): from then on they are taken, but only on a read where no other combobox says it is open and
+ * no other trigger names the list they sit in. Checked every read, so a later foreign list is never adopted.
+ */
+function watchList(trigger: HTMLElement) {
+  const before = new Set(visibleOptions(trigger.ownerDocument)); // options on screen before this widget is opened are not its own
+  const strangers = new Map<HTMLElement, number>();
+  let allowed = false;
+  return {
+    strangers,
+    showing: (): HTMLElement[] => shown(trigger, before, strangers, opts => allowed && !foreignList(trigger, opts)),
+    allowTrust: (): void => { allowed = true; },
+  };
 }
 
 /** An option first seen this recently before its trigger reports aria-expanded="true" was rendered with that open, not by another widget. */
@@ -432,7 +472,7 @@ interface DriveCtl {
 }
 
 /** What a drive saw, for its caller: the report names it, never the page's text. */
-interface DriveSeen { emptyList?: boolean; typed?: boolean; why?: Detail; options?: number }
+interface DriveSeen { emptyList?: boolean; typed?: boolean; why?: Detail; options?: number; /** A wait was skipped or cut short by the combobox budget or the deadline. */ stopped?: boolean }
 
 /**
  * Open a combobox/listbox/button dropdown, click the option `pick` chooses
@@ -454,23 +494,22 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   // Watch the page and, for a widget inside a shadow root, that root too: its list
   // usually renders there, where a document observer hears nothing.
   const root = widgetRoots(trigger);
-  const before = new Set(visibleOptions(trigger.ownerDocument)); // options on screen before this widget is opened are not its own
-  const strangers = new Map<HTMLElement, number>(); // options that appeared while this widget said it was closed: another widget's
-  let trust = false;
-  const showing = (): HTMLElement[] => shown(trigger, before, strangers, trust);
+  const { strangers, showing, allowTrust } = watchList(trigger);
   // Every wait past the first open draws from the Fill's budget and deadline (Typing.budget), as the typed wait does: none starts
   // when they are spent, and the rounds' clock leaves the time out (excluding).
   const b = ctl?.budget;
-  const roomFor = (cap: number): number => Math.min(cap, b ? PROMPT_TIMING.total - b.spent : Infinity, (b?.until ?? Infinity) - Date.now());
+  // The comboboxes' own share (COMBO_FILL_CAP_MS), so a fill full of searches cannot use up the Workday prompts' time. A wait that is
+  // skipped or ended short by that share or the deadline is a cut: the Fill says it was stopped short and the row is search_slow.
+  const roomFor = (cap: number): number => Math.min(cap, b ? COMBO_FILL_CAP_MS - (b.comboSpent ?? 0) : Infinity, (b?.until ?? Infinity) - Date.now());
+  const stop = (): void => { seen.stopped = true; if (b) b.cut = true; };
   const timed = async (cap: number, cond: () => boolean): Promise<boolean> => {
     const start = Date.now();
     const room = roomFor(cap);
-    const limited = (b?.until ?? Infinity) - start <= cap;
-    if (room <= 0) { if (b && limited) b.cut = true; return false; }
+    if (room <= 0) { stop(); return false; }
     const wait = waitFor(cond, room, root);
     let got = false;
-    try { got = await (ctl?.excluding ? ctl.excluding(wait) : wait); } finally { if (b) b.spent += Math.max(0, Date.now() - start); }
-    if (!got && b && limited) b.cut = true;
+    try { got = await (ctl?.excluding ? ctl.excluding(wait) : wait); } finally { if (b) b.comboSpent = (b.comboSpent ?? 0) + Math.max(0, Date.now() - start); }
+    if (!got && room < cap) stop();
     return got;
   };
   const choose = (): HTMLElement | null => {
@@ -495,15 +534,18 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       await waitFor(() => showing().length > 0, 300, root);
     }
     // Only options another widget could own, and this one still saying "false": take them (a widget that never updates its state).
-    if (showing().length === 0 && strangers.size > 0) trust = true;
+    if (showing().length === 0 && strangers.size > 0) allowTrust();
     // One more open, for a widget that ignored the first (it was not ready for a click) and says so: it still reports itself
     // closed and nothing at all has appeared since. Within the budget; a list that is showing is never clicked again.
-    if (showing().length === 0 && strangers.size === 0 && trigger.getAttribute("aria-expanded") === "false" && roomFor(1) > 0) {
-      trigger.focus();
-      realClick(trigger);
-      if (!(await timed(500, () => showing().length > 0)) && roomFor(1) > 0) {
-        key(trigger, "ArrowDown");
-        await timed(300, () => showing().length > 0);
+    if (showing().length === 0 && strangers.size === 0 && trigger.getAttribute("aria-expanded") === "false") {
+      if (roomFor(1) <= 0) stop();
+      else {
+        trigger.focus();
+        realClick(trigger);
+        if (!(await timed(500, () => showing().length > 0)) && roomFor(1) > 0) {
+          key(trigger, "ArrowDown");
+          await timed(300, () => showing().length > 0);
+        }
       }
     }
   }
@@ -514,7 +556,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     const listed = showing();
     complete = listed.length > 0 && completeOptionTexts(listed).length > 0;
     if (roomFor(TYPED_SETTLE_MS) <= 0) {
-      if (b && (b.until ?? Infinity) - Date.now() <= TYPED_SETTLE_MS) b.cut = true;
+      stop();
     } else {
       setText(trigger as HTMLInputElement, typed);
       typedHere = true;
@@ -532,16 +574,23 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       };
       if (!(await timed(TYPED_SETTLE_MS, found))) target = null;
     }
-    // The typed text left no option that maps, and the list it started from was complete: a short value can be a substring of
-    // wrong options, so the text is cleared and the meaning picker reads the whole list. A list that shows nothing once cleared
-    // (it lists only for typed text) gets the text back, and is read as the site's search filtered it. Within the budget.
-    if (!target && typedHere && complete && !ctl?.city && roomFor(1) > 0) {
-      setText(trigger as HTMLInputElement, "");
-      typedHere = false;
-      if (!(await timed(600, () => showing().length > 0)) && roomFor(1) > 0) {
-        setText(trigger as HTMLInputElement, typed);
-        typedHere = true;
-        await timed(600, () => showing().length > 0);
+    // The typed text left no option that maps, the list it started from was complete, it shows fewer options now and a picker is to
+    // read them: a short value can be a substring of wrong options, so the text is cleared and the picker reads the whole list.
+    // A list that shows nothing once cleared (it lists only for typed text) gets the text back, and is read as the site's
+    // search filtered it. All within the budget; a clear it cannot afford is a cut.
+    if (!target && typedHere && complete && late && !ctl?.city) {
+      if (roomFor(1) <= 0) stop();
+      else {
+        // Cleared, then waited for (within the budget) until the option set is no longer the filtered one it was.
+        const filtered = showing().map(txt).join("\u0001");
+        setText(trigger as HTMLInputElement, "");
+        typedHere = false;
+        await timed(600, () => showing().map(txt).join("\u0001") !== filtered);
+        if (showing().length === 0 && roomFor(1) > 0) {
+          setText(trigger as HTMLInputElement, typed);
+          typedHere = true;
+          await timed(600, () => showing().length > 0);
+        }
       }
     }
   }
@@ -560,7 +609,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   if (!target) {
     // An open search box that lists nothing until something is typed (a city search): say so, for the hint below.
     if (isInput && !typeahead) seen.emptyList = showing().length === 0;
-    return giveUp((seen.options ?? 0) > 0 ? "no_option_matched" : "list_empty");
+    return giveUp(seen.stopped ? "search_slow" : (seen.options ?? 0) > 0 ? "no_option_matched" : "list_empty");
   }
   const chosenText = txt(target);
   const want = normalizeLabel(chosenText);
@@ -616,13 +665,13 @@ function completeOptionTexts(els: HTMLElement[]): string[] {
  */
 export async function peekOptions(trigger: HTMLElement): Promise<string[]> {
   const root = widgetRoots(trigger);
-  const before = new Set(visibleOptions(trigger.ownerDocument));
-  const showing = (): HTMLElement[] => shown(trigger, before);
+  const { strangers, showing, allowTrust } = watchList(trigger);
   const wasOpen = showing().length > 0;
   if (!wasOpen) {
     trigger.focus();
     realClick(trigger);
-    await waitFor(() => showing().length > 0, 600, root);
+    // A widget that stays "closed" while its own list shows is read as it always was (watchList's trust, never over a foreign list).
+    if (!(await waitFor(() => showing().length > 0, 600, root)) && strangers.size > 0) allowTrust();
   }
   const texts = completeOptionTexts(showing());
   if (!wasOpen && showing().length > 0) key(trigger, "Escape");
@@ -738,9 +787,13 @@ export interface PromptBudget {
   spent: number;
   /** Epoch ms of the fill's deadline (FILL_SOFT_MS): no prompt step starts past it. */
   until?: number;
-  /** Set when a prompt was left undone because that deadline came: the Fill says to press it again. */
+  /** Set when a prompt or a combobox search was left undone because that deadline came or a budget was spent: the Fill says to press it again. */
   cut?: boolean;
+  /** The combobox drive time this fill has used (typed searches, re-opens, clears): its own COMBO_FILL_CAP_MS, so the prompts' `spent` is never eaten by it. */
+  comboSpent?: number;
 }
+/** The most combobox wait time one whole fill may spend past each field's first open; the same deadline (until) also ends it. */
+export const COMBO_FILL_CAP_MS = 6_000;
 export const newPromptBudget = (until?: number): PromptBudget => (until === undefined ? { spent: 0 } : { spent: 0, until });
 
 /** Why a prompt was left as it was: fixed texts, never the page's own. */

@@ -4122,6 +4122,67 @@
           }
         ]
       }
+    },
+    {
+      "name": "a combobox search the budget cut short is search_slow",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "greenhouse",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Location (City)",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "search_slow"
+          }
+        ]
+      },
+      "out": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "greenhouse",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Location (City)",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "search_slow"
+          }
+        ]
+      }
     }
   ],
   "meta": [

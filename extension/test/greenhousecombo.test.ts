@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import { emptyBank } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { PROMPT_FILL_CAP_MS, fillAll, fillRef, newPromptBudget } from "../src/fill";
+import { COMBO_FILL_CAP_MS, PROMPT_FILL_CAP_MS, fillAll, fillRef, newPromptBudget, peekOptions } from "../src/fill";
 import { mapChoiceFor } from "../src/match";
 import { cityPlaces } from "../src/contacts";
 import { rowsFromFill } from "../src/fillreport";
@@ -117,7 +117,7 @@ describe("A: a typed search is waited for until its list settles", () => {
   test("the fill's typed-wait budget: none left means no typing, and the wait spends from it", async () => {
     const doc = new FakeDoc();
     const s = searchBox(doc, "c5", { onType: slow(["Gamma City"], 200) });
-    const spent = { ...newPromptBudget(), spent: PROMPT_FILL_CAP_MS };
+    const spent = { ...newPromptBudget(), comboSpent: COMBO_FILL_CAP_MS };
     const t0 = Date.now();
     const out = await fillRef(refOf(s.trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true, promptBudget: spent });
     expect(Date.now() - t0).toBeLessThan(1500);
@@ -126,7 +126,8 @@ describe("A: a typed search is waited for until its list settles", () => {
     const fresh = newPromptBudget();
     const s2 = searchBox(new FakeDoc(), "c5b", { onType: slow(["Gamma City"], 200) });
     expect((await fillRef(refOf(s2.trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true, promptBudget: fresh })).filled).toBe(true);
-    expect(fresh.spent).toBeGreaterThan(100);
+    expect(fresh.comboSpent).toBeGreaterThan(100);
+    expect(fresh.spent).toBe(0); // the Workday prompts' 12 s is not touched
   });
 
   test("the fill's deadline ends the wait early and says the fill was cut", async () => {
@@ -370,16 +371,16 @@ describe("the re-open and the clear after typing draw from the Fill's budget and
 
   test("a spent budget skips the re-open click", async () => {
     const w = ignoresFirst(new FakeDoc());
-    const out = await fillRef(refOf(w.trigger, "Choice"), match("choice", ["Alpha"]), { promptBudget: { ...newPromptBudget(), spent: PROMPT_FILL_CAP_MS } });
+    const out = await fillRef(refOf(w.trigger, "Choice"), match("choice", ["Alpha"]), { promptBudget: { ...newPromptBudget(), comboSpent: COMBO_FILL_CAP_MS } });
     expect(w.clicks).toBe(1);
-    expect(out.filled).toBe(false);
+    expect(out).toMatchObject({ filled: false, code: "search_slow" });
   });
 
   test("the re-open spends from the budget; a deadline in the past skips it too", async () => {
     const budget = newPromptBudget();
     const w = ignoresFirst(new FakeDoc());
     expect((await fillRef(refOf(w.trigger, "Choice"), match("choice", ["Alpha"]), { promptBudget: budget })).filled).toBe(true);
-    expect(budget.spent).toBeGreaterThan(0);
+    expect(budget.comboSpent).toBeGreaterThan(0);
     const w2 = ignoresFirst(new FakeDoc());
     await fillRef(refOf(w2.trigger, "Choice"), match("choice", ["Alpha"]), { promptBudget: newPromptBudget(Date.now() - 1) });
     expect(w2.clicks).toBe(1);
@@ -390,7 +391,7 @@ describe("the re-open and the clear after typing draw from the Fill's budget and
     const s = searchBox(new FakeDoc(), "bud1", { initial: FULL, onType: typed => [{ texts: FULL.filter(o => o.toLowerCase().includes(typed.toLowerCase())), after: 0 }] });
     const calls: string[][] = [];
     const out = await fillRef(refOf(s.trigger, "Favourite"), match("fav", ["zzz unmatched"]), {
-      typeahead: true, promptBudget: { ...newPromptBudget(), spent: PROMPT_FILL_CAP_MS - 150 },
+      typeahead: true, promptBudget: { ...newPromptBudget(), comboSpent: COMBO_FILL_CAP_MS - 150 },
       pickOption: async (_v, options) => { calls.push([...options]); return "Beta Option"; },
     });
     expect(calls).toEqual([]);
@@ -435,4 +436,113 @@ describe("B: the typed bare city, a list that arrives late as City, State, Count
   test("a City, ST option takes the widened City, Texas (as many parts as the value)", () => {
     expect(mapChoiceFor("Gamma City, Texas", ["Gamma City, OH", "Gamma City, TX"])).toEqual({ option: "Gamma City, TX", inferred: true });
   });
+});
+
+// --- review round 3 ------------------------------------------------------------------------------------
+
+describe("K: a foreign list is never adopted by the trust fallback", () => {
+  const ours = (doc: FakeDoc) => {
+    const trigger = doc.body.append(new FakeEl(doc, "button"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-expanded"] = "false";
+    return trigger; // clicking it does nothing: its own list never arrives
+  };
+  const foreignOption = (doc: FakeDoc, into: FakeEl, owner: FakeEl, picked: string[]) => {
+    const o = into.append(new FakeEl(doc, "div", "Yes"));
+    o.attrs["role"] = "option";
+    o.rendered = false;
+    o.on("click", () => { picked.push("Yes"); owner.text = "Yes"; mutate(); });
+    return o;
+  };
+
+  test("another combobox says it is open and its list renders late: not ours", async () => {
+    const doc = new FakeDoc();
+    const mine = ours(doc);
+    const other = doc.body.append(new FakeEl(doc, "button"));
+    other.attrs["role"] = "combobox";
+    other.attrs["aria-expanded"] = "true";
+    const popup = doc.body.append(new FakeEl(doc, "div"));
+    const picked: string[] = [];
+    const o = foreignOption(doc, popup, other, picked);
+    setTimeout(() => { o.rendered = true; mutate(); }, 100);
+    const out = await fillRef(refOf(mine, "Choice"), match("choice", ["Yes"]));
+    expect(out.filled).toBe(false);
+    expect(picked).toEqual([]);
+    expect(other.text).toBe("");
+  });
+
+  test("another trigger names the list that renders late: not ours", async () => {
+    const doc = new FakeDoc();
+    const mine = ours(doc);
+    const other = doc.body.append(new FakeEl(doc, "button"));
+    other.attrs["role"] = "combobox";
+    other.attrs["aria-controls"] = "foreign-list";
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    list.attrs["id"] = "foreign-list";
+    const picked: string[] = [];
+    const o = foreignOption(doc, list, other, picked);
+    setTimeout(() => { o.rendered = true; mutate(); }, 100);
+    const out = await fillRef(refOf(mine, "Choice"), match("choice", ["Yes"]));
+    expect(out.filled).toBe(false);
+    expect(picked).toEqual([]);
+    expect(other.text).toBe("");
+  });
+});
+
+describe("peekOptions on an unnamed widget whose aria-expanded stays false", () => {
+  test("returns its options, as before the closed-widget rule", async () => {
+    const w = unnamed(new FakeDoc(), ["Alpha", "Beta"], open => later(50, open));
+    expect(await peekOptions(w.trigger as unknown as HTMLElement)).toEqual(["Alpha", "Beta"]);
+  });
+});
+
+describe("combobox waits have a budget of their own", () => {
+  test("typed waits spend comboSpent, never the prompts' spent; spent prompts do not stop a combobox", async () => {
+    const s = searchBox(new FakeDoc(), "own1", { onType: slow(["Gamma City"], 400) });
+    const b = { ...newPromptBudget(), spent: PROMPT_FILL_CAP_MS };
+    expect((await fillRef(refOf(s.trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true, promptBudget: b })).filled).toBe(true);
+    expect(b.spent).toBe(PROMPT_FILL_CAP_MS);
+    expect(b.comboSpent).toBeGreaterThan(300);
+  });
+
+  test("a spent combobox budget is a cut, with its own detail, and the prompts keep their room", async () => {
+    const s = searchBox(new FakeDoc(), "own2", { onType: slow(["Gamma City"], 100) });
+    const b = { ...newPromptBudget(), comboSpent: COMBO_FILL_CAP_MS };
+    const out = await fillRef(refOf(s.trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true, promptBudget: b });
+    expect(out).toMatchObject({ filled: false, reason: "manual", code: "search_slow" });
+    expect(b.cut).toBe(true);
+    expect(b.spent).toBe(0);
+  });
+
+  test("a skipped clear after typing is a search_slow too", async () => {
+    const FULL = ["Alpha Option", "Beta Option", "Gamma Option"];
+    const s = searchBox(new FakeDoc(), "own3", { initial: FULL, onType: typed => [{ texts: FULL.filter(o => o.toLowerCase().includes(typed.toLowerCase())), after: 0 }] });
+    const out = await fillRef(refOf(s.trigger, "Favourite"), match("fav", ["zzz unmatched"]), {
+      typeahead: true, promptBudget: { ...newPromptBudget(), comboSpent: COMBO_FILL_CAP_MS - 150 }, pickOption: async () => "Beta Option",
+    });
+    expect(out).toMatchObject({ filled: false, code: "search_slow" });
+  });
+});
+
+describe("D: the clear waits for the option set to change, and needs a picker", () => {
+  const FULL = ["Alpha Option", "Beta Option", "Gamma Option", "Delta Other"];
+  test("a full list that comes back late is read whole, not the stale filtered one", async () => {
+    const s = searchBox(new FakeDoc(), "dc1", {
+      initial: FULL,
+      onType: typed => (typed === "" ? [{ texts: FULL, after: 300 }] : [{ texts: FULL.filter(o => o.toLowerCase().includes(typed.toLowerCase())), after: 0 }]),
+    });
+    const calls: string[][] = [];
+    await fillRef(refOf(s.trigger, "Favourite"), match("fav", ["option"]), { typeahead: true, pickOption: async (_v, o) => { calls.push([...o]); return "Beta Option"; } });
+    expect(calls).toEqual([FULL]);
+  });
+
+  for (const multi of [false, true]) {
+    test(`no picker (${multi ? "multi-select" : "single"}): nothing is cleared and re-typed`, async () => {
+      const inputs: string[] = [];
+      const s = searchBox(new FakeDoc(), "dc2" + multi, { initial: FULL, onType: typed => { inputs.push(typed); return [{ texts: typed === "" ? [] : FULL.filter(o => o.toLowerCase().includes("zzz")), after: 0 }]; } });
+      await fillRef(refOf(s.trigger, "Favourite", multi), match("fav", ["option"]), { typeahead: true });
+      expect(inputs).toEqual(["option", ""]); // typed once, cleared once by the give-up
+    });
+  }
 });
