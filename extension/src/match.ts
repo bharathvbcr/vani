@@ -3,7 +3,9 @@ import { autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens,
 import { classify, untouchable } from "./classify";
 import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf } from "./sections";
 import { type BankIndex, bankIndexFor, fuzzyCandidates } from "./bankindex";
-import { intentByKey, intentOf, motivationEssay } from "./intents";
+import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./intents";
+import { authorizationWording } from "./legal";
+import { canonPlacePart } from "./places";
 
 /** Below this a fuzzy label match is not trusted at all. */
 export const MIN_FUZZY = 0.6;
@@ -106,9 +108,19 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     const yes = yesNo("yes"), no = yesNo("no");
     if (concept && yes >= 0 && no >= 0) return { option: options[negated(v) ? no : yes]!, inferred: true };
   }
+  // A degree level read in another wording (Workday's "Bachelors" for Greenhouse's "Bachelor's Degree"): the one option of that
+  // level, checked. Only between degree-level labels, so a yes/no question about a degree is never answered from one.
+  const level = degreeLevel(value);
+  if (level !== null) {
+    const hits = options.flatMap((o, i) => (degreeLevel(o) === level ? [i] : []));
+    if (hits.length > 0) {
+      const only = onlyOne(options, hits);
+      return only === null ? null : { option: only, inferred: true };
+    }
+  }
   // A place saved as "City, State" takes the one option that begins with those parts ("City, State, Country"),
-  // checked; a bare "City" begins many such options and so takes none of them.
-  const parts = (s: string) => s.split(",").map(p => normalizeLabel(p)).filter(p => p !== "");
+  // checked; a bare "City" begins many such options and so takes none of them. A state's postal code is its name.
+  const parts = (s: string) => s.split(",").map(p => normalizeLabel(p)).filter(p => p !== "").map((p, i) => (i === 0 ? p : canonPlacePart(p)));
   const vp = parts(value);
   if (vp.length >= 2) {
     const heads = options.flatMap((o, i) => {
@@ -117,6 +129,9 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     });
     if (heads.length === 1) return { option: options[heads[0]!]!, inferred: true };
   }
+  // Work authorization, citizenship, sponsorship and the other questions an embedding must not settle (legal.ts): shared words
+  // are not an answer to them. The exact, normalized and yes/no rules above still apply.
+  if (authorizationWording(question)) return null;
   const vNeg = negated(v);
   const vt = tokens(withoutDialCode(value));
   const scores = options.map((o, i) => (negated(norm[i]!) === vNeg ? jaccard(vt, tokens(withoutDialCode(o))) : 0));
@@ -126,6 +141,36 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   // An option that only shares most of its words with the saved value is a resemblance, not the answer: checked.
   // The same words once folded ("United States" and "United States of America") are the answer.
   return option === null ? null : { option, inferred: bestScore < 1 || vNeg || negated(normalizeLabel(option)) };
+}
+
+/** The degree levels, as one family each; MBA, MD and JD are their own, never a master's or a doctorate. */
+type DegreeLevel = "associate" | "bachelor" | "master" | "doctorate" | "mba" | "md" | "jd" | "highschool";
+const DEGREE_FAMILIES: ReadonlyArray<[DegreeLevel, RegExp]> = [
+  ["mba", /^(mba|m b a|master of business administration|masters? in business administration)$/],
+  ["md", /^(md|m d|doctor of medicine|doctorate of medicine)$/],
+  ["jd", /^(jd|j d|juris doctor|juris doctorate)$/],
+  ["doctorate", /^(phd|ph d|dphil|doctor of philosophy|doctorate|doctoral degree|doctorate degree)$/],
+  ["master", /^(masters?|masters? degree|ms|m s|msc|m sc|ma|m a|meng|m eng|mtech|m tech|master of (science|arts|engineering|technology|fine arts|public health|education)( .+)?)$/],
+  ["bachelor", /^(bachelors?|bachelors? degree|bs|b s|bsc|b sc|ba|b a|btech|b tech|be|b e|beng|b eng|bachelor of (science|arts|engineering|technology|fine arts|business administration)( .+)?)$/],
+  ["associate", /^(associates?|associates? degree|associate of (arts|science|applied science)( .+)?|aa|a a|aas|a a s)$/],
+  ["highschool", /^(high school|high school diploma|high school or equivalent|high school diploma or equivalent|ged|secondary school)$/],
+];
+
+/**
+ * The degree level a short label names, or null (anything longer than a label, a question, a sentence). A parenthesised
+ * abbreviation is read when the words before it name no level ("Doctor of Philosophy (Ph.D.)"). A "degree in <field>" tail is
+ * not a level: only the forms above, so "Bachelor of Science in Physics" is a bachelor's and a yes/no is none.
+ */
+function degreeLevel(text: string): DegreeLevel | null {
+  if (text.length > 80) return null;
+  const outside = normalizeLabel(text.replace(/\([^)]*\)/g, " "));
+  const inside = [...text.matchAll(/\(([^)]*)\)/g)].map(m => normalizeLabel(m[1]!));
+  for (const s of [outside, ...inside]) {
+    if (s === "") continue;
+    const hit = DEGREE_FAMILIES.find(([, re]) => re.test(s));
+    if (hit) return hit[0];
+  }
+  return null;
 }
 
 /** mapChoiceFor's option alone. */
@@ -301,6 +346,8 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
   let ambiguous = false;
   let held = -1;
   const sig = signature(host, field);
+  // A generic follow-up ("Please specify") is the site's own field or nothing: no other route below may offer it an answer.
+  const followUp = genericFollowUp(field.label);
   if (sig) {
     const ft = page ? tokens(page.base) : new Set<string>();
     const worded = label ? (idx.byKeyOrLabel.get(label) ?? []).filter(i => usable(answers[i]!)) : [];
@@ -375,6 +422,9 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     }
   }
   const member = (a: Answer) => want ? idx.intentsOf.get(a)?.has(want) === true : contact !== "" && idx.contactsOf.get(a)?.has(contact) === true;
+  if (followUp) {
+    for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i]!.via !== "signature") candidates.splice(i, 1);
+  }
   // A direct claim on this question (this field's id, its exact wording, its declared meaning) or an answer to
   // its concept. The user's latest word among them wins, then the more used: how often an old answer was
   // confirmed must not outweigh a correction. Everything below is a looser resemblance, best score first.

@@ -4,7 +4,7 @@
 import type { Bank, FieldInfo } from "./types";
 import { BASICS, basicsValues } from "./basics";
 import { classify } from "./classify";
-import { intentOf } from "./intents";
+import { genericFollowUp, intentOf } from "./intents";
 import { autocompleteKey, contactOf, normalizeLabel } from "./normalize";
 
 /** How many unmatched fields on one page may ask the model. */
@@ -81,7 +81,7 @@ export function mayAskContactKey(field: Pick<FieldInfo, "kind" | "label" | "name
   if (field.kind !== "text" && field.kind !== "email" && field.kind !== "tel" && field.kind !== "url") return false;
   if (classify(field) !== "standard") return false;
   if (SECRET_EXTRA.test(normalizeLabel(field.label))) return false;
-  if (intentOf(field.label)) return false;
+  if (intentOf(field.label) || genericFollowUp(field.label)) return false;
   if (CONSENT.test(normalizeLabel(field.label))) return false;
   return true;
 }

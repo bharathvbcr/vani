@@ -335,11 +335,11 @@ describe("a saved choice none of the options says: the picker names one while th
     const doc = new FakeDoc();
     const c = combo(doc, "lp1", ["Bachelor's Degree", "Master's Degree", "Doctorate"], { openAfter: 0, pick: { shows: 0 } });
     const calls: Array<{ value: string; options: readonly string[] }> = [];
-    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["MS"]), { pickOption: picker("Master's Degree", calls) });
-    expect(calls).toEqual([{ value: "MS", options: ["Bachelor's Degree", "Master's Degree", "Doctorate"] }]);
+    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["Postgrad"]), { pickOption: picker("Master's Degree", calls) });
+    expect(calls).toEqual([{ value: "Postgrad", options: ["Bachelor's Degree", "Master's Degree", "Doctorate"] }]);
     expect(out).toMatchObject({ filled: true, review: true });
     expect(shownValue(c)).toEqual(["Master's Degree"]);
-    // Recorded as an embedding's reading, so the form saved as filled does not mark "MS" for review (bank.mergeCapture).
+    // Recorded as an embedding's reading, so the form saved as filled does not mark "Postgrad" for review (bank.mergeCapture).
     const r = ref(c.trigger, "Highest degree", "combobox");
     expect(filledBy(c.trigger as unknown as HTMLElement, readRefValue(r))).toEqual({ key: "highest degree", review: true, meaning: true });
     nothingLeft();
@@ -349,7 +349,7 @@ describe("a saved choice none of the options says: the picker names one while th
     fresh();
     const doc = new FakeDoc();
     const c = combo(doc, "lp0", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
-    const yellow = { ...match("highest degree", ["MS"]), review: true };
+    const yellow = { ...match("highest degree", ["Postgrad"]), review: true };
     const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), yellow, { pickOption: picker("Master's Degree", []) });
     expect(out).toMatchObject({ filled: true, review: true });
     const r = ref(c.trigger, "Highest degree", "combobox");
@@ -362,7 +362,7 @@ describe("a saved choice none of the options says: the picker names one while th
       fresh();
       const doc = new FakeDoc();
       const c = combo(doc, "lp2", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
-      const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["MS"]), { pickOption: picker(said, []) });
+      const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["Postgrad"]), { pickOption: picker(said, []) });
       expect(out.filled).toBe(false);
       expect(out.reason).toBe("manual");
       expect(shownValue(c)).toEqual([]);
@@ -375,7 +375,7 @@ describe("a saved choice none of the options says: the picker names one while th
     const doc = new FakeDoc();
     const c = combo(doc, "lp3", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
     const gone = () => { c.opts[1]!.rendered = false; };
-    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["MS"]), { pickOption: picker("Master's Degree", [], gone) });
+    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["Postgrad"]), { pickOption: picker("Master's Degree", [], gone) });
     expect(out.filled).toBe(false);
     expect(shownValue(c)).toEqual([]);
     nothingLeft();
