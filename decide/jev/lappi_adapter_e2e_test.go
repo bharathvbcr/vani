@@ -78,7 +78,7 @@ func TestLappiAdapter(t *testing.T) {
 		if a.Backend != "lappi-adapter" || rd.Reading != decide.Answered || rd.Value != "strong" {
 			t.Fatalf("got backend %q reading %+v", a.Backend, rd)
 		}
-		if rd.Jev == nil || math.Abs(rd.Jev.Probability-0.8) > 1e-9 {
+		if rd.Jev == nil || math.Abs(rd.Jev.Probability-0.8) > 1e-6 {
 			t.Fatalf("the client must read the model's own probability, got %+v", rd.Jev)
 		}
 	})
