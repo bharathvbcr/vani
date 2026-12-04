@@ -55,6 +55,8 @@ export const DETAILS = [
   // a Workday prompt left undone (fill.ts PROMPT_CODE): the search found no choice that reads like the answer, or only categories;
   // the page was too slow to open or take the pick, the open choices would not close, or the field left the page
   "no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone",
+  // a combobox left as it was (fill.ts): its list never showed an option; or Fill threw while driving the field
+  "list_empty", "fill_error",
 ] as const;
 export const WIDGETS = ["native", "combobox", "aria-radio", "aria-checkbox", "contenteditable", "split-date", "split-phone", ""] as const;
 export const CLASSES = ["standard", "self_id", "secret"] as const;

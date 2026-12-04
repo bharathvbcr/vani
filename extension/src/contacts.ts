@@ -6,6 +6,7 @@ import { BASICS, basicsValues } from "./basics";
 import { classify } from "./classify";
 import { genericFollowUp, intentOf } from "./intents";
 import { autocompleteKey, contactOf, normalizeLabel } from "./normalize";
+import { bankIndexFor } from "./bankindex";
 
 /** How many unmatched fields on one page may ask the model. */
 export const MAX_CONTACT_ASKS = 8;
@@ -70,6 +71,38 @@ const CITY_PICKER_LABELS = new Set(["location", "current location", "your locati
  */
 export function isCityPicker(field: Pick<FieldInfo, "label" | "autocomplete">): boolean {
   return jarvisKeyOf(field) === "city" || CITY_PICKER_LABELS.has(normalizeLabel(field.label));
+}
+
+/**
+ * A saved city widened to the "City, State" places a city search may list it under, from the owner's own saved state and
+ * from a saved location answer ("City, State, Country") whose first part is that city. Nothing for a city that already names
+ * more than one part, and nothing when the bank has no state: a bare city begins many places, so it is not guessed among
+ * them. The result is for picking among options the page shows (match.ts mapChoiceFor reads a state's postal code as its
+ * name); what is typed into the search stays the bare city.
+ */
+export function cityPlaces(bank: Bank, city: string): string[] {
+  const c = city.trim();
+  if (c === "" || c.includes(",") || c.length > 80) return [];
+  const idx = bankIndexFor(bank);
+  const usable = (i: number): boolean => idx.answers[i]!.sensitivity === "standard";
+  const out = new Set<string>();
+  for (const i of idx.byContact.get("state") ?? []) {
+    if (!usable(i)) continue;
+    for (const v of idx.answers[i]!.value) {
+      const s = v.trim();
+      if (s !== "" && s.length <= 40 && !s.includes(",")) out.add(`${c}, ${s}`);
+    }
+  }
+  for (const label of CITY_PICKER_LABELS) {
+    for (const i of idx.byKeyOrLabel.get(label) ?? []) {
+      if (!usable(i)) continue;
+      for (const v of idx.answers[i]!.value) {
+        const parts = v.split(",").map(p => p.trim()).filter(p => p !== "");
+        if (parts.length >= 2 && normalizeLabel(parts[0]!) === normalizeLabel(c) && parts[1]!.length <= 40) out.add(`${c}, ${parts[1]!}`);
+      }
+    }
+  }
+  return [...out];
 }
 
 /**

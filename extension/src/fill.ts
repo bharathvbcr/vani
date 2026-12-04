@@ -10,7 +10,7 @@ import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
-import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, mayAskContactKey } from "./contacts";
+import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey } from "./contacts";
 import { dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
@@ -49,6 +49,8 @@ export interface FillOutcome {
   detail?: string;
   /** Why a Workday prompt was left undone, as the fill report names it (PROMPT_CODE): the report never carries `detail`'s text. */
   code?: Detail;
+  /** For a combobox: how many options it showed while it was filled (a list that lists after it is opened has none on the page to scan). */
+  options?: number;
   /**
    * Filled, but the driver itself doubts the result (a partial multi-select, a combobox that settled on a near option).
    * `review` cannot say this for a match that is already a review one, as Review's Apply always is.
@@ -388,43 +390,74 @@ const visibleOptions = (s: ParentNode): HTMLElement[] =>
  * not name a list (a popup appended to the page when it opens) shows the options
  * that were not already on screen before it was opened (`before`).
  */
-function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>): HTMLElement[] {
+function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers?: Set<HTMLElement>): HTMLElement[] {
   const lb = trigger.getAttribute("role") === "listbox" ? trigger : ownedListbox(trigger);
   if (lb) return visibleOptions(lb);
+  // A trigger that names no list and says it is collapsed (aria-expanded="false") owns no option that appears now: it is
+  // another widget's list rendering late. Remembered, so that when this one does open, those are still not its own.
+  const collapsed = trigger.getAttribute("aria-expanded") === "false";
   for (const s of [trigger.getRootNode() as ParentNode, trigger.ownerDocument]) {
-    const opts = visibleOptions(s).filter(o => !before.has(o));
-    if (opts.length) return opts;
+    const opts = visibleOptions(s).filter(o => !before.has(o) && !strangers?.has(o));
+    if (opts.length) {
+      if (!collapsed) return opts;
+      if (strangers) for (const o of opts) strangers.add(o);
+      return [];
+    }
   }
   return [];
 }
+
+/** The longest a typed search is given to list an option, and how long its list must stand unchanged before a resemblance is taken. */
+export const TYPED_SETTLE_MS = 2500;
+export const TYPED_STABLE_MS = 300;
+
+/** What a drive may know beyond its pick: how sure the last pick was, the fill's typed-wait budget, and the kind of field. */
+interface DriveCtl {
+  /** Whether the last pick was the option's own text (exact or normalized), not a resemblance: taken at once, where a resemblance waits for a settled list. */
+  exact?: () => boolean;
+  /** The fill's drive-time budget (Typing.budget), its deadline (until) and the rounds clock's exclusion: the typed wait draws from them. */
+  budget?: PromptBudget;
+  excluding?: Typing["excluding"];
+  /** A city search is never cleared and re-listed: its list is the site's own answer to what was typed. */
+  city?: boolean;
+}
+
+/** What a drive saw, for its caller: the report names it, never the page's text. */
+interface DriveSeen { emptyList?: boolean; typed?: boolean; why?: Detail; options?: number }
 
 /**
  * Open a combobox/listbox/button dropdown, click the option `pick` chooses
  * from the option texts, and check the widget shows it. A typeahead input is
  * typed into only when `typeahead` is true (the user opted in: typing can make
  * the site run its own autocomplete request) and the open list has no
- * acceptable option; then it is typed into once, and cleared again if that did
- * not help. Returns false, leaving the field as it was, when any step does not
- * happen; "check" when the choice was made but the widget cannot show which
+ * acceptable option; then it is typed into once and its list is waited for (a remote search lists after a delay):
+ * an option that is the saved text is taken as soon as it shows, one that only resembles it once the list has
+ * stood unchanged for TYPED_STABLE_MS, and the wait ends at TYPED_SETTLE_MS, the fill's budget or its deadline.
+ * If the typed text found nothing, and the list it started from was complete, the text is cleared so the
+ * meaning picker (`late`) sees the whole list. The field is cleared again if nothing helped. Returns false, leaving the field as it was, when any step does not
+ * happen (`seen.why` says which); "check" when the choice was made but the widget cannot show which
  * (fill it for review); "ok" when it shows the chosen option.
  */
-async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen?: { emptyList?: boolean; typed?: boolean },
-  late?: (options: string[]) => Promise<string | null>): Promise<false | "ok" | "check"> {
+async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen: DriveSeen = {},
+  late?: (options: string[]) => Promise<string | null>, ctl?: DriveCtl): Promise<false | "ok" | "check"> {
   if (isPromptInput(trigger)) return false; // a Workday prompt is driven by drivePrompt alone
   const isInput = trigger.localName === "input";
   // Watch the page and, for a widget inside a shadow root, that root too: its list
   // usually renders there, where a document observer hears nothing.
   const root = widgetRoots(trigger);
   const before = new Set(visibleOptions(trigger.ownerDocument)); // options on screen before this widget is opened are not its own
-  const showing = (): HTMLElement[] => shown(trigger, before);
+  const strangers = new Set<HTMLElement>(); // options that appeared while this widget said it was closed: another widget's
+  const showing = (): HTMLElement[] => shown(trigger, before, strangers);
   const choose = (): HTMLElement | null => {
     const opts = showing();
+    seen.options = Math.max(seen.options ?? 0, opts.length);
     const texts = opts.map(txt);
     const p = pick(texts);
     return p === null ? null : opts[texts.indexOf(p)] ?? null;
   };
   let typedHere = false;
-  const giveUp = (): false => {
+  const giveUp = (why: Detail): false => {
+    seen.why = why;
     if (typedHere) setText(trigger as HTMLInputElement, "");
     if (showing().length > 0) key(trigger, "Escape");
     return false;
@@ -436,13 +469,52 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       key(trigger, "ArrowDown");
       await waitFor(() => showing().length > 0, 300, root);
     }
+    // One more open, for a widget that ignored the first (it was not ready for a click) and says so: it still reports itself closed.
+    if (showing().length === 0 && trigger.getAttribute("aria-expanded") === "false") {
+      trigger.focus();
+      realClick(trigger);
+      await waitFor(() => showing().length > 0, 500, root);
+    }
   }
   let target = choose();
+  let complete = false;
   if (!target && isInput && typed && typeahead) {
-    setText(trigger as HTMLInputElement, typed);
-    typedHere = true;
-    if (seen) seen.typed = true;
-    await waitFor(() => (target = choose()) !== null, 900, root);
+    // The list as it stands now is the list to restore if the typed text finds nothing: complete only when none of it is cut short.
+    const listed = showing();
+    complete = listed.length > 0 && completeOptionTexts(listed).length > 0;
+    const start = Date.now();
+    const b = ctl?.budget;
+    const byDeadline = (b?.until ?? Infinity) - start;
+    const room = Math.min(TYPED_SETTLE_MS, b ? PROMPT_TIMING.total - b.spent : Infinity, byDeadline);
+    if (room <= 0) {
+      if (b && byDeadline <= TYPED_SETTLE_MS) b.cut = true;
+    } else {
+      setText(trigger as HTMLInputElement, typed);
+      typedHere = true;
+      seen.typed = true;
+      let stableKey = "";
+      let stableSince = 0;
+      const found = (): boolean => {
+        const t = choose();
+        if (t === null) { stableKey = ""; return false; }
+        target = t;
+        if (!ctl?.exact || ctl.exact()) return true;
+        const k = showing().map(txt).join("\u0001");
+        if (k !== stableKey) { stableKey = k; stableSince = Date.now(); }
+        return Date.now() - stableSince >= TYPED_STABLE_MS;
+      };
+      const wait = waitFor(found, room, root);
+      let got = false;
+      try { got = await (ctl?.excluding ? ctl.excluding(wait) : wait); } finally { if (b) b.spent += Math.max(0, Date.now() - start); }
+      if (!got) { target = null; if (b && byDeadline <= TYPED_SETTLE_MS) b.cut = true; }
+    }
+    // The typed text filtered the list to nothing at all: the meaning picker is to read the whole list it started from, not an
+    // empty one. A filtered list that still shows options is read as it stands (the site's own search chose them).
+    if (!target && typedHere && complete && !ctl?.city && showing().length === 0) {
+      setText(trigger as HTMLInputElement, "");
+      typedHere = false;
+      await waitFor(() => showing().length > 0, 600, root);
+    }
   }
   // No option maps by its words, shown or typed for (the site's own search goes first: it can list the exact option): `late`
   // (an embedding, similar.ts) may name one of what is showing now while the list stays open. It names one of the texts it
@@ -453,13 +525,13 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     if (p !== null) {
       target = showing().find(o => txt(o) === p) ?? null;
       // The named option left the list while it was being read: choose nothing else in its name (no typing either).
-      if (!target) return giveUp();
+      if (!target) return giveUp("no_option_matched");
     }
   }
   if (!target) {
     // An open search box that lists nothing until something is typed (a city search): say so, for the hint below.
-    if (seen && isInput && !typeahead) seen.emptyList = showing().length === 0;
-    return giveUp();
+    if (isInput && !typeahead) seen.emptyList = showing().length === 0;
+    return giveUp((seen.options ?? 0) > 0 ? "no_option_matched" : "list_empty");
   }
   const chosenText = txt(target);
   const want = normalizeLabel(chosenText);
@@ -486,7 +558,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   };
   // A widget that already shows the chosen option needs no wait for a verdict.
   verdict = judge();
-  if (verdict === null && (!(await waitFor(() => (verdict = judge()) !== null, 600, root)) || verdict === null)) return giveUp();
+  if (verdict === null && (!(await waitFor(() => (verdict = judge()) !== null, 600, root)) || verdict === null)) return giveUp("kept_not");
   if (showing().length > 0 && trigger.getAttribute("role") !== "listbox") key(trigger, "Escape");
   return verdict;
 }
@@ -494,6 +566,19 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
 /** The first saved value that maps onto the options shown. `inferred` says whether the last pick only read alike (mapChoiceFor). */
 /** At most this many option texts are read from one opened dropdown. */
 const MAX_PEEKED_OPTIONS = 200;
+
+/**
+ * The texts of the options an open list shows, when that is the whole list; empty when it is cut short or shows nothing. A
+ * list cut short is not the list: past the cap, or a virtualized one that shows a window of a longer set (aria-setsize).
+ * Sent as complete, it would make a real option look like one the form lacks; unknown is honest. aria-setsize="-1" says the
+ * size is not known: the list may well go on.
+ */
+function completeOptionTexts(els: HTMLElement[]): string[] {
+  const all = [...new Set(els.map(txt).filter(t => t !== ""))];
+  const sizes = els.map(e => Number(e.getAttribute("aria-setsize")) || 0);
+  const declared = Math.max(0, ...sizes);
+  return all.length > MAX_PEEKED_OPTIONS || declared > all.length || sizes.some(s => s < 0) ? [] : all;
+}
 
 /**
  * The options a closed dropdown lists once it is opened, read and closed again with nothing chosen: opened by a click
@@ -510,14 +595,7 @@ export async function peekOptions(trigger: HTMLElement): Promise<string[]> {
     realClick(trigger);
     await waitFor(() => showing().length > 0, 600, root);
   }
-  const els = showing();
-  const all = [...new Set(els.map(txt).filter(t => t !== ""))];
-  // A list cut short is not the list: past the cap, or a virtualized one that shows a window of a longer set
-  // (aria-setsize). Sent as complete, it would make a real option look like one the form lacks; unknown is honest.
-  const sizes = els.map(e => Number(e.getAttribute("aria-setsize")) || 0);
-  const declared = Math.max(0, ...sizes);
-  // aria-setsize="-1" says the size is not known: the list may well go on.
-  const texts = all.length > MAX_PEEKED_OPTIONS || declared > all.length || sizes.some(s => s < 0) ? [] : all;
+  const texts = completeOptionTexts(showing());
   if (!wasOpen && showing().length > 0) key(trigger, "Escape");
   if (!wasOpen) trigger.blur();
   return texts;
@@ -554,7 +632,7 @@ export async function peekLazyOptions(
   return out;
 }
 
-function pickFrom(values: string[], question: string): { pick: (options: string[]) => string | null; inferred: () => boolean } {
+function pickFrom(values: string[], question: string): { pick: (options: string[]) => string | null; inferred: () => boolean; exact: () => boolean } {
   let inferred = false;
   return {
     pick: options => {
@@ -565,6 +643,7 @@ function pickFrom(values: string[], question: string): { pick: (options: string[
       return null;
     },
     inferred: () => inferred,
+    exact: () => !inferred,
   };
 }
 
@@ -576,18 +655,21 @@ function pickFrom(values: string[], question: string): { pick: (options: string[
  * no option is skipped and the fill is flagged for review; none chosen at all
  * is "manual".
  */
-async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, question: string): Promise<Result> {
+async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, question: string, typing: Typing): Promise<Result> {
   let chosen = 0;
   let check = false;
+  const seen: DriveSeen = {};
   for (const v of values) {
     const already = mapChoiceFor(v, readWidgetValue(el), question);
     if (already !== null) { chosen++; check ||= already.inferred; continue; }
     const have = new Set(readWidgetValue(el).map(normalizeLabel));
     const p = pickFrom([v], question);
-    const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead);
+    const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead, seen, undefined, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
     if (ok !== false) { chosen++; check ||= ok === "check" || p.inferred(); }
   }
-  return chosen === 0 ? { ok: false, reason: "manual" } : { ok: true, review: chosen < values.length || check };
+  return chosen === 0
+    ? { ok: false, reason: "manual", code: seen.why ?? "no_option_matched", ...(seen.options !== undefined ? { options: seen.options } : {}) }
+    : { ok: true, review: chosen < values.length || check, ...(seen.options !== undefined ? { options: seen.options } : {}) };
 }
 
 // --- Workday prompts -----------------------------------------------------------------------------
@@ -1168,7 +1250,7 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   if (opts.forget !== false) forgetFills();
 }
 
-type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; recheck?: () => boolean };
+type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; recheck?: () => boolean };
 
 /** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it. */
 function keptResult(w: WriteResult): Result {
@@ -1202,7 +1284,15 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
 const revertedOutcome = (o: FillOutcome): FillOutcome => ({ label: o.label, filled: false, reason: "manual", detail: KEPT_NOT, ...(o.key ? { key: o.key } : {}) });
 
 /** How a combobox is typed into: `city` when only the owner's city is typed (it fills yellow), and what is remembered of search boxes. */
-interface Typing { city: boolean; memo: SearchMemo; host: string; overwrite: boolean; budget: PromptBudget; excluding?: FillOptions["excluding"] }
+interface Typing {
+  /** Only the owner's city is typed (typeCity): it fills yellow. */
+  city: boolean;
+  /** The field is a city picker (contacts.ts isCityPicker), whether or not its city may be typed: its list is never cleared and re-listed, and its saved city may be widened. */
+  cityField: boolean;
+  /** The owner's saved city widened to "City, State" candidates (contacts.ts cityPlaces), to pick among a city search's options. */
+  places?: (city: string) => string[];
+  memo: SearchMemo; host: string; overwrite: boolean; budget: PromptBudget; excluding?: FillOptions["excluding"];
+}
 
 async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: FillOptions["pickOption"], typing: Typing): Promise<Result> {
   const el = ref.els[0]!;
@@ -1212,23 +1302,26 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     case "combobox":
     {
       if (isPromptInput(el)) return fillPrompt(el, m.value, ref.info.label, ref.info.multi === true, typing);
-      if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label);
+      if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label, typing);
       // A search box already found to list nothing until typed into, on this host: no probe wait, and no typing was asked for.
       if (!typeahead && el.localName === "input" && await typing.memo.has(typing.host, ref.info)) return { ok: false, reason: "manual", detail: TYPE_TO_SEARCH };
-      const p = pickFrom(m.value, ref.info.label);
-      const seen: { emptyList?: boolean; typed?: boolean } = {};
+      // A city search lists places as "City, State, Country": the saved city, widened by the owner's state, may take the one that fits.
+      const widened = typing.cityField && typing.places ? typing.places(m.value[0] ?? "") : [];
+      const p = pickFrom([...m.value, ...widened], ref.info.label);
+      const seen: DriveSeen = {};
       // One saved value whose words are none of the options: the picker may name the option it means (yellow, with why).
       let picked: string | null = null;
       const value = m.value[0] ?? "";
       const late = pickOption && m.value.length === 1 && value !== ""
         ? async (texts: string[]) => (picked = await pickOption(value, texts, ref.info))
         : undefined;
-      const r = await driveCombo(el, p.pick, value, typeahead, seen, late);
+      const r = await driveCombo(el, p.pick, value, typeahead, seen, late, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
+      const options = seen.options !== undefined ? { options: seen.options } : {};
       if (r && picked !== null) return { ok: true, review: true, meaning: true, detail: `Your saved "${value.slice(0, 60)}" read as "${String(picked).slice(0, 60)}" by meaning, on this Mac: check it` };
       // The owner's city typed into a search box is a guess at which place the site's list means: yellow.
-      if (r) return { ok: true, review: r === "check" || p.inferred() || (typing.city && seen.typed === true) };
+      if (r) return { ok: true, review: r === "check" || p.inferred() || (typing.city && seen.typed === true), ...options };
       if (seen.emptyList) await typing.memo.add(typing.host, ref.info);
-      return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}) };
+      return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...options };
     }
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
@@ -1270,6 +1363,8 @@ export interface FillOptions {
   typeahead?: boolean;
   /** Type the owner's saved city (and only that) into a search box that is a city field, where `typeahead` is off. The pick fills yellow. */
   typeCity?: boolean;
+  /** The places a saved city may be widened to ("City, State") to pick among a city search's options; fillAll sets it from the bank. Only the pick uses it: the typed text stays the bare city. */
+  cityPlaces?: (city: string) => string[];
   /** The page's host, which a search box found empty-until-typed is remembered under. fillAll fills it from its own `host`. */
   host?: string;
   /** Where search boxes found empty-until-typed are remembered; chrome.storage.local by default. */
@@ -1511,8 +1606,9 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
     const city = opts.typeCity === true && isCityPicker(ref.info);
     const typing: Typing = {
-      city, memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "",
+      city, cityField: isCityPicker(ref.info), memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "",
       overwrite: opts.overwrite === true, budget: opts.promptBudget ?? newPromptBudget(), ...(opts.excluding ? { excluding: opts.excluding } : {}),
+      ...(opts.cityPlaces ? { places: opts.cityPlaces } : {}),
     };
     const r = await fillOne(ref, m, opts.typeahead === true || city, opts.pickOption, typing);
     if (r.reason === "too_long" && r.detail) {
@@ -1520,15 +1616,16 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
       mark(ref, true, r.detail);
       return no({ label, filled: false, reason: "too_long", detail: r.detail, key });
     }
-    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), key });
+    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), key });
     const review = m.review || r.review === true;
     // Yellow only for an embedding's reading (Match.meaning, or a pick made while the list was open for a match that was
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
     const meaning = m.meaning === true || (r.meaning === true && !m.review);
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
-    return no({ label, filled: false, reason: "manual", key });
+    // An exception anywhere in the drive: the field is left as it was, and the report says so (never the page's own message).
+    return no({ label, filled: false, reason: "manual", code: "fill_error", key });
   }
 }
 
@@ -1702,7 +1799,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
 }
 
 export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: FillOptions = {}): Promise<FillOutcome[]> {
-  opts = { ...opts, host: opts.host ?? host, promptBudget: opts.promptBudget ?? newPromptBudget() };
+  opts = { ...opts, host: opts.host ?? host, promptBudget: opts.promptBudget ?? newPromptBudget(), cityPlaces: opts.cityPlaces ?? (city => cityPlaces(bank, city)) };
   const out = new Array<FillOutcome>(refs.length);
   // One request for the resume per fill, made only if a resume input is there.
   let resume: Promise<ResumeFetch> | undefined;

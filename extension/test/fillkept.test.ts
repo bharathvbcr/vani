@@ -1058,7 +1058,7 @@ describe("typing the owner's city into a location search box", () => {
       expect([label, b.seen.typed]).toEqual([label, ["Springfield, Illinois"]]);
       expect(out).toMatchObject({ filled: true, review: true });
     }
-  });
+  }, 20_000); // five boxes in turn: each waits for its typed list to stand still (TYPED_STABLE_MS) before a resemblance is taken
 
   test("a location search box about somewhere else is not typed", async () => {
     for (const label of ["Preferred location", "Work location", "Office location", "Are you willing to relocate?", "Relocation location", "Willing to work from this location"]) {

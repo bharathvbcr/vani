@@ -1,0 +1,315 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Answer, FieldInfo, Match } from "../src/types";
+import { emptyBank } from "../src/types";
+import type { FieldRef } from "../src/extract";
+import { PROMPT_FILL_CAP_MS, fillAll, fillRef, newPromptBudget } from "../src/fill";
+import { cityPlaces } from "../src/contacts";
+import { rowsFromFill } from "../src/fillreport";
+import { FakeDoc, FakeEl, FakeInput, later, mutate } from "./fakedom";
+
+// Greenhouse / react-select style comboboxes against the fake DOM (fakedom.ts). Values and options are synthetic.
+
+const saved: Record<string, unknown> = {};
+beforeAll(() => {
+  for (const k of ["Node", "NodeFilter"]) saved[k] = (globalThis as Record<string, unknown>)[k];
+  Object.assign(globalThis, {
+    Node: { ELEMENT_NODE: 1 },
+    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
+  });
+});
+afterAll(() => { Object.assign(globalThis, saved); });
+
+const info = (label: string, multi = false): FieldInfo =>
+  ({ kind: "select", label, name: "", autocomplete: "", automationId: "", options: [], required: false, value: [], multi });
+const answer = (key: string, value: string[]): Answer =>
+  ({ key, labels: [key], kind: "text", value, sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-12-01T00:00:00Z", review: false });
+const match = (key: string, value: string[]): Match => ({ answer: answer(key, value), via: "label", score: 0.9, value, review: false });
+const refOf = (el: FakeEl, label: string, multi = false): FieldRef => ({ info: info(label, multi), els: [el as unknown as HTMLElement], widget: "combobox", manual: "" });
+
+interface SearchCfg {
+  /** The options listed as soon as the box is opened (react-select: its first page). */
+  initial?: string[];
+  /** What typing `typed` makes the site list, and ms after the input event: one entry per render (a streaming list renders twice). */
+  onType?: (typed: string) => Array<{ texts: string[]; after: number }>;
+  /** aria-setsize on each option: the list is a window onto a longer one. */
+  setsize?: number;
+}
+
+/** A react-select-like search input owning a listbox. Choosing an option puts its text in the box and closes the list. */
+function searchBox(doc: FakeDoc, id: string, cfg: SearchCfg): { trigger: FakeInput; list: FakeEl; clicks: string[]; renders: number } {
+  const trigger = doc.body.append(new FakeInput(doc, () => {})) as FakeInput;
+  trigger.attrs["role"] = "combobox";
+  trigger.attrs["aria-controls"] = id;
+  const list = doc.body.append(new FakeEl(doc, "div"));
+  list.attrs["role"] = "listbox";
+  doc.ids.set(id, list);
+  const state = { trigger, list, clicks: [] as string[], renders: 0 };
+  const render = (texts: string[]): void => {
+    list.children = [];
+    state.renders++;
+    for (const t of texts) {
+      const opt = list.append(new FakeEl(doc, "div", t));
+      opt.attrs["role"] = "option";
+      if (cfg.setsize) opt.attrs["aria-setsize"] = String(cfg.setsize);
+      opt.on("click", () => {
+        state.clicks.push(t);
+        trigger.value = t;
+        list.children = [];
+        mutate();
+      });
+    }
+    mutate();
+  };
+  trigger.on("click", () => { if (!list.children.length && cfg.initial) render(cfg.initial); });
+  trigger.on("input", () => {
+    for (const step of cfg.onType?.(trigger.value) ?? []) later(step.after, () => render(step.texts));
+  });
+  return state;
+}
+
+const slow = (texts: string[], after: number) => () => [{ texts, after }];
+const NEVER = () => [] as Array<{ texts: string[]; after: number }>;
+
+describe("A: a typed search is waited for until its list settles", () => {
+  test("a remote search that lists 1.3 s after typing is chosen from", async () => {
+    const doc = new FakeDoc();
+    const city = "Gamma City, Texas, United States";
+    const s = searchBox(doc, "c1", { onType: slow([city, "Gamma City, Ohio, United States"], 1300) });
+    const out = await fillRef(refOf(s.trigger, "Location (City)"), match("city", [city]), { typeahead: true });
+    expect(out.filled).toBe(true);
+    expect(s.clicks).toEqual([city]);
+    expect(out.review).toBe(false);
+  });
+
+  test("a streaming list: a near option that shows first is not taken over the exact one that follows", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "c2", {
+      onType: () => [
+        { texts: ["alpha beta gamma delta"], after: 100 },
+        { texts: ["alpha beta gamma", "alpha beta gamma delta"], after: 300 },
+      ],
+    });
+    const out = await fillRef(refOf(s.trigger, "Employer"), match("employer", ["alpha beta gamma"]), { typeahead: true });
+    expect(out.filled).toBe(true);
+    expect(s.clicks).toEqual(["alpha beta gamma"]);
+  });
+
+  test("a near option on a list that then stands still is taken, yellow", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "c3", { onType: slow(["alpha beta gamma delta"], 150) });
+    const out = await fillRef(refOf(s.trigger, "Employer"), match("employer", ["alpha beta gamma"]), { typeahead: true });
+    expect(out.filled).toBe(true);
+    expect(out.review).toBe(true);
+    expect(s.clicks).toEqual(["alpha beta gamma delta"]);
+  });
+
+  test("a list that never comes ends within the settle time, with a code and nothing seen", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "c4", { onType: NEVER });
+    const t0 = Date.now();
+    const out = await fillRef(refOf(s.trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true });
+    expect(Date.now() - t0).toBeLessThan(3600);
+    expect(out).toMatchObject({ filled: false, reason: "manual", code: "list_empty", options: 0 });
+    expect(s.trigger.value).toBe("");
+  });
+
+  test("the fill's typed-wait budget: none left means no typing, and the wait spends from it", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "c5", { onType: slow(["Gamma City"], 200) });
+    const spent = { ...newPromptBudget(), spent: PROMPT_FILL_CAP_MS };
+    const t0 = Date.now();
+    const out = await fillRef(refOf(s.trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true, promptBudget: spent });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(out.filled).toBe(false);
+    expect(s.trigger.value).toBe("");
+    const fresh = newPromptBudget();
+    const s2 = searchBox(new FakeDoc(), "c5b", { onType: slow(["Gamma City"], 200) });
+    expect((await fillRef(refOf(s2.trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true, promptBudget: fresh })).filled).toBe(true);
+    expect(fresh.spent).toBeGreaterThan(100);
+  });
+
+  test("the fill's deadline ends the wait early and says the fill was cut", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "c6", { onType: NEVER });
+    const budget = newPromptBudget(Date.now() + 400);
+    const t0 = Date.now();
+    const out = await fillRef(refOf(s.trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true, promptBudget: budget });
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(out.filled).toBe(false);
+    expect(budget.cut).toBe(true);
+  });
+
+  test("a multi-select takes the same wait", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "c7", { onType: slow(["Gamma Skill"], 1200) });
+    const out = await fillRef(refOf(s.trigger, "Skills", true), match("skills", ["Gamma Skill"]), { typeahead: true });
+    expect(out.filled).toBe(true);
+    expect(s.clicks).toEqual(["Gamma Skill"]);
+  });
+});
+
+describe("D: a typed filter must not hide the list from the meaning picker", () => {
+  const FULL = ["Alpha Option", "Beta Option", "Gamma Option"];
+  const filtering = (typed: string) => [{ texts: FULL.filter(o => o.toLowerCase().includes(typed.toLowerCase())), after: 0 }];
+  const picker = (calls: string[][]) => async (_value: string, options: readonly string[]): Promise<string | null> => { calls.push([...options]); return "Beta Option"; };
+
+  test("the typed text found nothing: it is cleared and the picker reads the whole list", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "d1", { initial: FULL, onType: filtering });
+    const calls: string[][] = [];
+    const out = await fillRef(refOf(s.trigger, "Favourite"), match("fav", ["zzz unmatched"]), { typeahead: true, pickOption: picker(calls) });
+    expect(calls).toEqual([FULL]);
+    expect(out.filled).toBe(true);
+    expect(s.clicks).toEqual(["Beta Option"]);
+  });
+
+  test("a list cut short (aria-setsize past what shows) is never cleared and re-listed", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "d2", { initial: FULL, onType: filtering, setsize: 500 });
+    const calls: string[][] = [];
+    const out = await fillRef(refOf(s.trigger, "Favourite"), match("fav", ["zzz unmatched"]), { typeahead: true, pickOption: picker(calls) });
+    expect(calls).toEqual([]);
+    expect(out.filled).toBe(false);
+    expect(s.trigger.value).toBe("");
+  });
+
+  test("a city picker is never cleared and re-listed", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "d3", { initial: FULL, onType: filtering });
+    const calls: string[][] = [];
+    const out = await fillRef(refOf(s.trigger, "City"), match("city", ["zzz unmatched"]), { typeahead: true, pickOption: picker(calls) });
+    expect(calls).toEqual([]);
+    expect(out.filled).toBe(false);
+  });
+});
+
+describe("K: another widget's list is never taken for this one's", () => {
+  test("a sibling's list that renders late, while this trigger says it is closed", async () => {
+    const doc = new FakeDoc();
+    const mk = (texts: string[], rendered: boolean, bucket: string[], into: FakeEl): FakeEl[] => texts.map(t => {
+      const o = into.append(new FakeEl(doc, "div", t));
+      o.attrs["role"] = "option";
+      o.rendered = rendered;
+      o.on("click", () => { bucket.push(t); trigger.text = t; mutate(); });
+      return o;
+    });
+    const aClicks: string[] = [], bClicks: string[] = [];
+    const trigger = doc.body.append(new FakeEl(doc, "button"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-expanded"] = "false";
+    const sibling = doc.body.append(new FakeEl(doc, "div"));
+    const a = mk(["Yes", "No"], false, aClicks, sibling);
+    const own = doc.body.append(new FakeEl(doc, "div"));
+    const b = mk(["Yes", "No"], false, bClicks, own);
+    setTimeout(() => { for (const o of a) o.rendered = true; mutate(); }, 100);
+    trigger.on("click", () => later(700, () => { trigger.attrs["aria-expanded"] = "true"; for (const o of b) o.rendered = true; mutate(); }));
+    const out = await fillRef(refOf(trigger, "Do you agree?"), match("agree", ["Yes"]));
+    expect(aClicks).toEqual([]);
+    expect(bClicks).toEqual(["Yes"]);
+    expect(out.filled).toBe(true);
+  });
+
+  test("a widget that ignores its first open is opened once more", async () => {
+    const doc = new FakeDoc();
+    const trigger = doc.body.append(new FakeEl(doc, "button"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-expanded"] = "false";
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    const picked: string[] = [];
+    const opt = list.append(new FakeEl(doc, "div", "Alpha"));
+    opt.attrs["role"] = "option";
+    opt.rendered = false;
+    opt.on("click", () => { picked.push("Alpha"); trigger.text = "Alpha"; mutate(); });
+    let clicks = 0;
+    trigger.on("click", () => { if (++clicks >= 2) { trigger.attrs["aria-expanded"] = "true"; opt.rendered = true; mutate(); } });
+    const out = await fillRef(refOf(trigger, "Choice"), match("choice", ["Alpha"]));
+    expect(clicks).toBe(2);
+    expect(out.filled).toBe(true);
+  });
+});
+
+describe("E: every combobox failure says why", () => {
+  const listBox = (doc: FakeDoc, id: string, texts: string[], o: { open?: boolean; vanish?: boolean } = {}) => {
+    const trigger = doc.body.append(new FakeEl(doc, "button"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = id;
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set(id, list);
+    const opts = texts.map(t => {
+      const opt = list.append(new FakeEl(doc, "div", t));
+      opt.attrs["role"] = "option";
+      opt.rendered = false;
+      opt.on("click", () => {
+        if (o.vanish) { for (const x of opts) x.rendered = false; mutate(); return; }
+        opt.attrs["aria-selected"] = "true";
+        mutate();
+      });
+      return opt;
+    });
+    trigger.on("click", () => { if (o.open !== false) { for (const x of opts) x.rendered = true; mutate(); } });
+    return { trigger, list };
+  };
+
+  test("the list never showed an option", async () => {
+    const b = listBox(new FakeDoc(), "e1", ["Alpha", "Beta"], { open: false });
+    expect(await fillRef(refOf(b.trigger, "Choice"), match("choice", ["Alpha"]))).toMatchObject({ filled: false, reason: "manual", code: "list_empty", options: 0 });
+  });
+  test("options showed and none mapped: how many it saw", async () => {
+    const b = listBox(new FakeDoc(), "e2", ["Alpha", "Beta", "Gamma"]);
+    expect(await fillRef(refOf(b.trigger, "Choice"), match("choice", ["Zeta"]))).toMatchObject({ filled: false, reason: "manual", code: "no_option_matched", options: 3 });
+  });
+  test("the choice was clicked and the widget did not show it", async () => {
+    const b = listBox(new FakeDoc(), "e3", ["Alpha", "Beta"], { vanish: true });
+    expect(await fillRef(refOf(b.trigger, "Choice"), match("choice", ["Alpha"]))).toMatchObject({ filled: false, reason: "manual", code: "kept_not", options: 2 });
+  });
+  test("the page threw while the field was driven", async () => {
+    const b = listBox(new FakeDoc(), "e4", ["Alpha"]);
+    b.trigger.on("click", () => { b.list.boom = true; });
+    expect(await fillRef(refOf(b.trigger, "Choice"), match("choice", ["Alpha"]))).toMatchObject({ filled: false, reason: "manual", code: "fill_error" });
+  });
+  test("a multi-select that chose nothing says why too", async () => {
+    const b = listBox(new FakeDoc(), "e5", ["Alpha", "Beta"]);
+    expect(await fillRef(refOf(b.trigger, "Skills", true), match("skills", ["Zeta"]))).toMatchObject({ filled: false, reason: "manual", code: "no_option_matched", options: 2 });
+  });
+  test("the report row carries the code and the options seen", async () => {
+    const b = listBox(new FakeDoc(), "e6", ["Alpha", "Beta", "Gamma"]);
+    const r = refOf(b.trigger, "Choice");
+    const outcome = await fillRef(r, match("choice", ["Zeta"]));
+    const [row] = rowsFromFill([{ ref: r, outcome, round: 1, ms: 5 }], []);
+    expect(row).toMatchObject({ reason: "manual", detail: "no_option_matched", options: 3, widget: "combobox" });
+  });
+});
+
+describe("B: a bare city is widened by the owner's state to pick among \"City, State, Country\"", () => {
+  const OPTIONS = ["Gamma City, Minnesota, United States", "Gamma City, Texas, United States"];
+  const bankWith = (...rows: Array<[string, string[]]>) => {
+    const bank = emptyBank();
+    for (const [k, v] of rows) bank.answers[k] = answer(k, v);
+    return bank;
+  };
+  const open = (doc: FakeDoc, id: string) => searchBox(doc, id, { initial: OPTIONS });
+
+  test("cityPlaces: from the saved state, from a saved location, and nothing without either", () => {
+    expect(cityPlaces(bankWith(["city", ["Gamma City"]], ["state", ["TX"]]), "Gamma City")).toEqual(["Gamma City, TX"]);
+    expect(cityPlaces(bankWith(["city", ["Gamma City"]], ["location", ["Gamma City, Texas, United States"]]), "Gamma City")).toEqual(["Gamma City, Texas"]);
+    expect(cityPlaces(bankWith(["location", ["Other Town, Texas, United States"]]), "Gamma City")).toEqual([]);
+    expect(cityPlaces(bankWith(["city", ["Gamma City"]]), "Gamma City")).toEqual([]);
+    expect(cityPlaces(bankWith(["state", ["TX"]]), "Gamma City, Texas")).toEqual([]);
+    expect(cityPlaces(bankWith(["state", ["TX"]]), "")).toEqual([]);
+  });
+
+  test("the state's postal code picks the one place, yellow; the typed text would stay the bare city", async () => {
+    const s = open(new FakeDoc(), "b1");
+    const out = await fillAll([refOf(s.trigger, "City")], bankWith(["city", ["Gamma City"]], ["state", ["TX"]]), "boards.example.test", { typeCity: true });
+    expect(out[0]).toMatchObject({ filled: true, review: true });
+    expect(s.clicks).toEqual(["Gamma City, Texas, United States"]);
+  });
+
+  test("a bare city with no state stays unpicked", async () => {
+    const s = open(new FakeDoc(), "b2");
+    const out = await fillAll([refOf(s.trigger, "City")], bankWith(["city", ["Gamma City"]]), "boards.example.test", { typeCity: true });
+    expect(out[0]).toMatchObject({ filled: false });
+    expect(s.clicks).toEqual([]);
+  });
+});

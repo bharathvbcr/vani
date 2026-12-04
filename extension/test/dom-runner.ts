@@ -730,26 +730,26 @@ async function byMeaning(): Promise<void> {
     return { w, input, single, render, typed };
   };
 
-  // The site's own search lists the exact option for the saved "MS": it is typed for first, and the embedding is not asked.
-  const exact = combo("bm2", () => ["MS", "MS in Finance"]);
+  // The site's own search lists the exact option for the saved "Postgrad": it is typed for first, and the embedding is not asked.
+  const exact = combo("bm2", () => ["Postgrad", "Postgrad in Finance"]);
   let asked2 = 0;
-  const out2 = await fillAll(scanForm(exact.w).refs, bankOf(info("Highest degree", "select", ["MS"])), "x.example", {
+  const out2 = await fillAll(scanForm(exact.w).refs, bankOf(info("Highest degree", "select", ["Postgrad"])), "x.example", {
     typeahead: true,
     pickOption: async () => { asked2++; return "Master's Degree"; },
   });
   check("by meaning: a type-to-search list is searched for the saved value before the embedding reads the default list",
-    asked2 === 0 && exact.typed[0] === "MS" && exact.single.textContent === "MS" && out2[0]?.filled === true, `asked ${asked2} typed ${JSON.stringify(exact.typed)} shown ${exact.single.textContent} ${JSON.stringify(out2[0])}`);
+    asked2 === 0 && exact.typed[0] === "Postgrad" && exact.single.textContent === "Postgrad" && out2[0]?.filled === true, `asked ${asked2} typed ${JSON.stringify(exact.typed)} shown ${exact.single.textContent} ${JSON.stringify(out2[0])}`);
   exact.w.remove();
 
   // The search finds nothing the words map; the embedding reads what is listed, and its option leaves the list meanwhile.
   const gone = combo("bm3", () => ["Bachelor's Degree", "Master's Degree"]);
   let asked3 = 0;
-  const out3 = await fillAll(scanForm(gone.w).refs, bankOf(info("Highest degree", "select", ["MS"])), "x.example", {
+  const out3 = await fillAll(scanForm(gone.w).refs, bankOf(info("Highest degree", "select", ["Postgrad"])), "x.example", {
     typeahead: true,
     pickOption: async () => { asked3++; gone.render(["Bachelor's Degree"]); return "Master's Degree"; },
   });
   check("by meaning: an option that left the list while it was read is not chosen, nothing else is chosen for it, and the search text is cleared",
-    asked3 === 1 && out3[0]?.filled === false && gone.typed.join("|") === "MS|" && gone.single.textContent === "" && gone.input.value === "",
+    asked3 === 1 && out3[0]?.filled === false && gone.typed.join("|") === "Postgrad|" && gone.single.textContent === "" && gone.input.value === "",
     `asked ${asked3} typed ${JSON.stringify(gone.typed)} shown ${gone.single.textContent} ${JSON.stringify(out3[0])}`);
   gone.w.remove();
 }
