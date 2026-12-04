@@ -16,6 +16,7 @@ import { type FieldRef, type FormScan, filledBy, readRefValue, scanForm, withRev
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
+import { PROMPT_POPUP, popupInput } from "./workdayprompt";
 
 /**
  * Fewer questions than this and a page is not treated as an application form:
@@ -218,6 +219,9 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   /** What a click on a listbox option stands for: the one combobox that owns the listbox, or nothing. */
   function popupOwner(first: Element): Element | undefined {
+    // A Workday prompt's popup names its field by the container id it was opened for (data-associated-widget).
+    const prompt = first.closest?.(PROMPT_POPUP);
+    if (prompt) return popupInput(prompt) ?? undefined;
     const popup = first.closest?.("[role=listbox]");
     const id = popup?.id;
     if (!popup || !id) return undefined;

@@ -20,6 +20,7 @@ import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo } from "./searchmemo";
+import { chipLabel, isPromptInput, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -118,11 +119,11 @@ function fire(el: HTMLElement, type: string): void {
   el.dispatchEvent(new (winOf(el).Event)(type, { bubbles: true }));
 }
 
-/** The pointer sequence real clicks produce; some libraries open on mousedown, not click. */
-function realClick(el: HTMLElement): void {
+/** The pointer sequence real clicks produce; some libraries open on mousedown, not click. `pointer` off: mouse events only. */
+function realClick(el: HTMLElement, pointer = true): void {
   const w = winOf(el);
   const init = { bubbles: true, cancelable: true, composed: true, view: w, button: 0 };
-  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+  for (const type of pointer ? ["pointerdown", "mousedown", "pointerup", "mouseup", "click"] : ["mousedown", "mouseup", "click"]) {
     const Ctor = type.startsWith("pointer") && typeof w.PointerEvent === "function" ? w.PointerEvent : w.MouseEvent;
     el.dispatchEvent(new Ctor(type, init));
   }
@@ -535,7 +536,8 @@ export async function peekLazyOptions(
   for (const ref of refs) {
     if (n >= MAX_PEEKS || now() > end) break;
     const el = ref.els[0];
-    if (ref.widget !== "combobox" || ref.info.options.length > 0 || ref.els.length !== 1 || !el?.isConnected) continue;
+    // A Workday prompt lists nothing until searched, and a click on its box cannot be closed again with Escape.
+    if (ref.widget !== "combobox" || ref.info.options.length > 0 || ref.els.length !== 1 || !el?.isConnected || isPromptInput(el)) continue;
     n++;
     try {
       const opts = await peek(el);
@@ -579,6 +581,152 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
     if (ok !== false) { chosen++; check ||= ok === "check" || p.inferred(); }
   }
   return chosen === 0 ? { ok: false, reason: "manual" } : { ok: true, review: chosen < values.length || check };
+}
+
+// --- Workday prompts -----------------------------------------------------------------------------
+// A search-and-pick field (workdayprompt.ts): typed into, searched with Enter, one leaf option clicked, and counted
+// filled only when this field's own chip list then shows that option. The list is virtualised, so choosing from what
+// is on screen without searching is not possible: these prompts are typed by default, whatever the Vani popup's
+// "type into search-as-you-type fields" says (extension/README.md, "Workday prompts"). Everything else leaves the
+// field as it was and is "manual".
+
+/** How long each step is waited for, in ms. An object so a test can shorten them. */
+export const PROMPT_TIMING = { results: 3000, chip: 2000, close: 1000 };
+/** The longest saved value typed into a prompt, and how many values one field is given. */
+const MAX_PROMPT_VALUE = 120;
+const MAX_PROMPT_VALUES = 20;
+
+/** Why a prompt was left as it was: fixed texts, never the page's own. */
+const PROMPT_WHY = {
+  idle: "the page did not open the choices",
+  empty: "the search found no choices",
+  categories: "the search found only categories, which Vani does not open",
+  nomatch: "none of the choices read like the saved answer",
+  taken: "that choice is already selected, and choosing it again would remove it",
+  unseen: "the page did not show the choice as chosen",
+  stuck: "the open choices would not close",
+  value: "the saved answer is too long to search for",
+} as const;
+
+type PromptTry = { ok: true; inferred: boolean; mode: "single" | "multi" | null } | { ok: false; detail: string; mode: "single" | "multi" | null };
+
+function typeInto(el: HTMLElement, text: string): void {
+  const w = winOf(el);
+  const input = el as HTMLInputElement;
+  input.focus({ preventScroll: true });
+  assign(input, text);
+  const Ctor = (w as { InputEvent?: typeof InputEvent }).InputEvent ?? w.Event;
+  el.dispatchEvent(new Ctor("input", { bubbles: true, inputType: "insertText", data: text } as InputEventInit));
+}
+
+function pressEnter(el: HTMLElement): void {
+  const w = winOf(el);
+  for (const type of ["keydown", "keypress", "keyup"]) {
+    el.dispatchEvent(new w.KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true }));
+  }
+}
+
+/** Close this prompt's popup with a click outside it (Escape does not close it); true once it is gone. */
+async function closePrompt(box: HTMLElement): Promise<boolean> {
+  if (!promptPopup(box)) return true;
+  realClick(box.ownerDocument.body, false);
+  return waitFor(() => promptPopup(box) === null, PROMPT_TIMING.close, widgetRoots(box));
+}
+
+/** Search text is a query, never an answer: clear what is left in the box and leave it (Workday clears it on blur too). */
+function clearSearch(el: HTMLElement): void {
+  const input = el as HTMLInputElement;
+  if (input.value !== "") {
+    assign(input, "");
+    fire(el, "input");
+  }
+  if (activeIn(el) === el) el.blur();
+}
+
+/** Search for `value` in one prompt and click the option it names, once; the chip list says whether it took. */
+async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string): Promise<PromptTry> {
+  const roots = widgetRoots(el);
+  let mode: "single" | "multi" | null = null;
+  const fail = (detail: string): PromptTry => ({ ok: false, detail, mode });
+  // A popup left open by an earlier value shows that search's results: close it first, so only this search's are chosen from.
+  if (!(await closePrompt(box))) return fail(PROMPT_WHY.stuck);
+  try {
+    typeInto(el, value);
+    pressEnter(el);
+    const ready = (): boolean => {
+      const popup = promptPopup(box);
+      const list = popup?.querySelector("[data-uxi-widget-type=multiselectlist]");
+      return popup !== null && list?.getAttribute("data-uxi-multiselectlist-issearch") === "true" && promptOptions(popup).length > 0;
+    };
+    if (!(await waitFor(ready, PROMPT_TIMING.results, roots))) return fail(promptPopup(box) ? PROMPT_WHY.empty : PROMPT_WHY.idle);
+    const popup = promptPopup(box)!;
+    mode = notePromptMode(box, popup);
+    const options = promptOptions(popup);
+    const leaves = options.filter(o => o.isLeaf && o.label !== "");
+    const p = pickFrom([value], question);
+    const chosen = p.pick(leaves.map(o => o.label));
+    if (chosen === null) return fail(options.some(o => o.isLeaf) ? PROMPT_WHY.nomatch : PROMPT_WHY.categories);
+    const target = leaves.find(o => o.label === chosen)!;
+    // Clicking a checked option of a multi-select removes it: only an option that positively reads not selected is clicked.
+    if (target.selected || !target.leaf) return fail(PROMPT_WHY.taken);
+    const want = normalizeLabel(target.label);
+    const count = (): number => (promptValue(el) ?? []).filter(l => normalizeLabel(l) === want).length;
+    const before = count();
+    realClick(target.leaf, false);
+    if (!(await waitFor(() => count() > before, PROMPT_TIMING.chip, roots))) return fail(PROMPT_WHY.unseen);
+    return { ok: true, inferred: p.inferred(), mode };
+  } finally {
+    // Cleanup never decides the outcome: the chip list does.
+    try { await closePrompt(box); } catch { /* the popup is left for the page */ }
+    try { clearSearch(el); } catch { /* the text is left for the page's blur */ }
+  }
+}
+
+async function drivePrompt(el: HTMLElement, values: string[], question: string, multi: boolean): Promise<Result> {
+  const box = promptBox(el);
+  const wanted = [...new Set(values.map(v => v.trim()).filter(v => v !== ""))].slice(0, MAX_PROMPT_VALUES);
+  if (!box || !box.getAttribute("id") || wanted.length === 0) return { ok: false, reason: "manual" };
+  let several = multi;
+  let added = 0, present = 0, missed = 0;
+  let check = false;
+  let why = "";
+  for (const v of wanted) {
+    if (!several && added + present > 0) break; // a single-select holds one value
+    if ((promptValue(el) ?? []).some(c => normalizeLabel(c) === normalizeLabel(v))) { present++; continue; }
+    if (v.length > MAX_PROMPT_VALUE) { missed++; why ||= PROMPT_WHY.value; continue; }
+    const r = await addPromptValue(el, box, v, question);
+    if (r.mode) several = r.mode === "multi";
+    if (r.ok) { added++; check ||= r.inferred; } else { missed++; why ||= r.detail; }
+  }
+  if (added === 0) return present > 0 && missed === 0 ? { ok: false, reason: "has_value" } : { ok: false, reason: "manual", ...(why ? { detail: why } : {}) };
+  return { ok: true, review: missed > 0 || check };
+}
+
+/** Prompts are driven one at a time: two open popups at once would each be read as the other's. */
+let promptQueue: Promise<unknown> = Promise.resolve();
+function fillPrompt(el: HTMLElement, values: string[], question: string, multi: boolean): Promise<Result> {
+  const run = promptQueue.then(() => drivePrompt(el, values, question, multi));
+  promptQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** Delete the chips Fill added (those beyond what the field held before), never one that was already there. */
+function promptRestore(el: HTMLElement): (() => void) | null {
+  const box = promptBox(el);
+  if (!box) return null;
+  const had = new Map<string, number>();
+  for (const l of promptValue(el) ?? []) { const k = normalizeLabel(l); had.set(k, (had.get(k) ?? 0) + 1); }
+  return () => {
+    const seen = new Map<string, number>();
+    for (const chip of promptChips(box)) {
+      const k = normalizeLabel(chipLabel(chip));
+      const n = (seen.get(k) ?? 0) + 1;
+      seen.set(k, n);
+      if (n <= (had.get(k) ?? 0)) continue;
+      const charm = chip.querySelector<HTMLElement>("[data-automation-id=DELETE_charm]");
+      if (charm) realClick(charm, false);
+    }
+  };
 }
 
 /** ISO text for a native date or month input, or null when the saved value cannot be written there. */
@@ -701,7 +849,8 @@ function hasValue(ref: FieldRef): boolean {
   switch (ref.widget) {
     case "split-date": return ref.els.some(e => (e as HTMLInputElement).value !== "");
     case "split-phone": return (ref.els[1] as HTMLInputElement).value !== "";
-    case "combobox": return readWidgetValue(first).length > 0;
+    // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
+    case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
     case "aria-radio": return ref.els.some(e => e.getAttribute("aria-checked") === "true");
     case "aria-checkbox": return first.getAttribute("aria-checked") === "true";
     case "contenteditable": return (first.innerText || first.textContent || "").trim() !== "";
@@ -802,6 +951,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
   switch (ref.widget) {
     case "combobox":
     {
+      if (isPromptInput(el)) return fillPrompt(el, m.value, ref.info.label, ref.info.multi === true);
       if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label);
       // A search box already found to list nothing until typed into, on this host: no probe wait, and no typing was asked for.
       if (!typeahead && el.localName === "input" && await typing.memo.has(typing.host, ref.info)) return { ok: false, reason: "manual", detail: TYPE_TO_SEARCH };
@@ -930,8 +1080,10 @@ function restoreFor(ref: FieldRef): (() => void) | null {
   const els = ref.els;
   const el = els[0]!;
   switch (ref.widget) {
-    // A widget Fill drove by clicking its options has no safe way back: clicking again chooses, it does not clear.
-    case "combobox": case "aria-radio": return null;
+    // A Workday prompt goes back by deleting the chips Fill adds. Any other widget Fill drove by clicking its options
+    // has no safe way back: clicking again chooses, it does not clear.
+    case "combobox": return isPromptInput(el) ? promptRestore(el) : null;
+    case "aria-radio": return null;
     case "aria-checkbox": {
       const was = el.getAttribute("aria-checked") === "true";
       return () => { if ((el.getAttribute("aria-checked") === "true") !== was) realClick(el); };
@@ -1052,6 +1204,9 @@ export async function undoFill(onRestored?: (ref: FieldRef) => void): Promise<Un
   if (attempted.length > 0) await settle(attempted[0]!.ref.els[0]!); // a widget answers a click a moment later
   for (const w of attempted) {
     let back = false;
+    const first = w.ref.els[0]!;
+    // A Workday prompt removes a chip a little after its charm is clicked.
+    if (isPromptInput(first)) { try { await waitFor(() => sameValues(readRefValue(w.ref), w.before), PROMPT_TIMING.chip, widgetRoots(first)); } catch { /* read below */ } }
     try { back = sameValues(readRefValue(w.ref), w.before); } catch { /* counted below */ }
     if (!back) { report.manual++; continue; }
     const target = markTarget(w.ref);

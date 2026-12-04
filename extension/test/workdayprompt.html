@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Vani Workday prompt tests</title>
+<style>body{font:13px system-ui;margin:16px} .field{margin:10px 0} pre{background:#f4f4f4;padding:8px} [data-automation-id=selectedItemList]{list-style:none;margin:0;padding:0} [data-automation-id=responsiveMonikerPrompt]{border:1px solid #888;background:#fff;width:340px}</style>
+</head>
+<body>
+<h1>Vani Workday prompt tests</h1>
+<pre id="results">running…</pre>
+<!--
+  A synthetic page that behaves the way a live Workday page was observed to (Safari, 2026-12-03), with invented values.
+  The fields are built by build() from the same markup shape: a label for the input, a multiSelectContainer with the
+  selectinput, the selectedItemList of chips, and (while open) a popup appended to <body>, tied to its field by
+  data-associated-widget. What the script emulates:
+    - Enter in a selectinput renders the popup for that container after a delay, with the search's results (issearch=true);
+    - a click on a promptLeafNode acts only after a mousedown on it: single replaces the chip and closes the popup, multi
+      toggles (a click on a checked option REMOVES it); a category (hassidecharm) never acts;
+    - a click outside the popup closes it; Escape does not;
+    - the DELETE_charm of a chip removes it a moment later;
+    - blur clears the text left in the search box.
+-->
+<form id="app" action="#"></form>
+<script>
+const wdlog = window.__wdlog = [];
+const CATALOGS = {
+  source: [{ l: "Example Social Media", t: "category" }, { l: "Example Job Board", t: "leaf" }, { l: "Example Careers Page", t: "leaf" }],
+  study: [{ l: "Computer Science", t: "leaf" }, { l: "Example Engineering Technology", t: "leaf" }, { l: "Example Mathematics", t: "leaf" }],
+  skills: [{ l: "Skill Alpha", t: "leaf" }, { l: "Skill Beta", t: "leaf" }, { l: "Skill Gamma", t: "leaf" }, { l: "Skill Delta", t: "leaf" }],
+  referral: [{ l: "Example Referral Programme", t: "category" }, { l: "Example Referral Event", t: "category" }],
+};
+const MODES = { source: "singleselect", study: "singleselect", skills: "multiselect", referral: "singleselect" };
+let n = 0;
+const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+function chipEl(label) {
+  return el('<li data-automation-id="menuItem" role="presentation"><div role="option" data-automation-id="selectedItem" aria-label="' + esc(label) + ', press delete to clear"><div data-automation-id="DELETE_charm" role="presentation"></div><p data-automation-id="promptOption" data-automation-label="' + esc(label) + '">' + esc(label) + '</p></div></li>');
+}
+function build(name, id, text, required, chips) {
+  const cid = "wd-" + name + "-" + (++n);
+  const f = el('<div class="field" data-automation-id="formField-' + name + '"><label for="' + id + '">' + text + '</label>' +
+    '<div data-automation-id="multiSelectContainer" id="' + cid + '" data-wd="' + name + '" data-uxi-widget-type="multiselect">' +
+    '<div data-automation-id="multiselectInputContainer"><input placeholder="Search" autocomplete="off" aria-required="' + required + '" data-uxi-widget-type="selectinput" data-uxi-multiselect-id="' + cid + '" id="' + id + '">' +
+    '<div data-automation-id="promptAriaInstruction" aria-hidden="true">0 items selected</div></div>' +
+    '<ul role="listbox" data-automation-id="selectedItemList" data-uxi-widget-type="selectinputlist"></ul>' +
+    '<span data-automation-id="promptIcon" data-uxi-widget-type="selectinputicon"></span></div></div>');
+  const ul = f.querySelector("ul");
+  for (const c of chips) ul.append(chipEl(c));
+  document.getElementById("app").append(f);
+}
+build("source", "source--source", "How Did You Hear About Us?", true, []);
+build("study", "education-1--fieldOfStudy", "Field of Study", true, []);
+build("skills", "skills--skills", "Type to Add Skills", false, ["Skill Alpha", "Skill Beta"]);
+build("referral", "referral--source", "Referral Source", false, []);
+
+const boxOf = (name) => document.querySelector('[data-wd="' + name + '"]');
+const chipsOf = (b) => [...b.querySelectorAll('[data-automation-id=selectedItem] [data-automation-id=promptOption]')].map(p => p.dataset.automationLabel);
+const popupOf = (b) => [...document.querySelectorAll('[data-automation-id=responsiveMonikerPrompt]')].find(p => p.dataset.associatedWidget === b.id);
+function closePopup(b) { const p = popupOf(b); if (p) p.parentElement.remove(); }
+
+function render(b, q) {
+  closePopup(b);
+  const name = b.dataset.wd;
+  const held = chipsOf(b);
+  const top = el('<div data-behavior-click-outside-close="topmost" style="position:absolute;left:400px;top:' + (b.getBoundingClientRect().bottom + scrollY) + 'px"></div>');
+  const multi = MODES[name] === "multiselect";
+  const prompt = el('<div data-automation-id="responsiveMonikerPrompt" data-associated-widget="' + b.id + '" data-uxi-widget-type="prompt" data-uxi-prompt-type="' + MODES[name] + '" data-automation-type="' + (multi ? "multiSelectPrompt" : "singleSelectPrompt") + '"></div>');
+  const list = el('<div data-uxi-widget-type="multiselectlist" data-uxi-multiselectlist-issearch="true"><div data-automation-id="activeListContainer" role="listbox"></div></div>');
+  prompt.append(list); top.append(prompt);
+  const lb = list.firstElementChild;
+  for (const c of CATALOGS[name]) {
+    if (!c.l.toLowerCase().includes(q.toLowerCase())) continue;
+    const on = held.includes(c.l);
+    const item = el('<div role="option" data-automation-id="menuItem" aria-selected="' + on + '" aria-label="' + esc(c.l) + (on ? " checked" : " not checked") + '"></div>');
+    if (c.t === "category") {
+      item.append(el('<div data-automation-id="promptNode" data-uxi-multiselectlistitem-hassidecharm="true"><div data-automation-id="promptOption" data-automation-label="' + esc(c.l) + '">' + esc(c.l) + '</div></div>'));
+    } else {
+      const ctl = multi ? '<input type="checkbox" data-automation-id="checkboxPanel" aria-checked="' + on + '">' : '<input type="radio" data-automation-id="radioBtn" aria-checked="' + on + '">';
+      item.append(el('<div data-automation-id="promptLeafNode" data-automation-checked="' + (on ? "Checked" : "Not Checked") + '" data-uxi-multiselectlistitem-isselected="' + on + '" data-uxi-multiselectlistitem-hassidecharm="false">' + ctl + '<div data-automation-id="promptOption" data-automation-label="' + esc(c.l) + '">' + esc(c.l) + '</div></div>'));
+    }
+    lb.append(item);
+  }
+  document.body.append(top);
+}
+window.__wdOpen = (name, q) => render(boxOf(name), q);
+
+document.addEventListener("keydown", (e) => {
+  const i = e.target;
+  if (e.key !== "Enter" || !i.matches || !i.matches("input[data-uxi-widget-type=selectinput]")) return;
+  const b = i.closest("[data-uxi-widget-type=multiselect]");
+  wdlog.push("enter:" + b.dataset.wd);
+  setTimeout(() => render(b, i.value), 150);
+});
+document.addEventListener("focusout", (e) => { if (e.target.matches && e.target.matches("input[data-uxi-widget-type=selectinput]")) e.target.value = ""; });
+document.addEventListener("mousedown", (e) => { const l = e.target.closest && e.target.closest("[data-automation-id=promptLeafNode]"); if (l) l.__down = true; });
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  const leaf = t.closest && t.closest("[data-automation-id=promptLeafNode]");
+  const prompt = t.closest && t.closest("[data-automation-id=responsiveMonikerPrompt]");
+  const charm = t.closest && t.closest("[data-automation-id=DELETE_charm]");
+  if (charm) {
+    const chip = charm.closest("li");
+    wdlog.push("delete:" + chip.querySelector("[data-automation-label]").dataset.automationLabel);
+    setTimeout(() => chip.remove(), 80);
+  }
+  if (leaf && leaf.__down) {
+    leaf.__down = false;
+    const b = document.getElementById(prompt.dataset.associatedWidget);
+    const label = leaf.querySelector("[data-automation-label]").dataset.automationLabel;
+    wdlog.push("pick:" + label);
+    const ul = b.querySelector("ul");
+    const have = chipsOf(b).includes(label);
+    if (MODES[b.dataset.wd] === "singleselect") { ul.replaceChildren(chipEl(label)); closePopup(b); }
+    else if (have) { [...ul.children].find(li => li.textContent === label).remove(); wdlog.push("removed:" + label); }
+    else ul.append(chipEl(label));
+  } else if (leaf) {
+    wdlog.push("ignored-click-without-mousedown");
+  }
+  for (const p of [...document.querySelectorAll("[data-automation-id=responsiveMonikerPrompt]")]) {
+    const b = document.getElementById(p.dataset.associatedWidget);
+    if (!p.contains(t) && !(b && b.contains(t))) { wdlog.push("outside-close:" + b.dataset.wd); p.parentElement.remove(); }
+  }
+});
+</script>
+<script src="../dist-test/workdayprompt-runner.js"></script>
+</body>
+</html>

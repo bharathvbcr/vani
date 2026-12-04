@@ -7,6 +7,7 @@
 import type { FieldInfo, FieldKind } from "./types";
 import { normalizeLabel } from "./normalize";
 import { maxLengthOf } from "./guards";
+import { PROMPT_POPUP, isPromptInput, promptBox, promptIsMulti, promptValue } from "./workdayprompt";
 import {
   type DatePart, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber,
 } from "./sections";
@@ -587,6 +588,9 @@ function selectedOptions(lb: Element): string[] {
 
 /** What a combobox/listbox/button dropdown currently shows as chosen; placeholder text is not a value. */
 export function readWidgetValue(el: HTMLElement): string[] {
+  // A Workday prompt's answer is its chips; the text in its search box is a query and is never a value.
+  const chips = promptValue(el);
+  if (chips) return chips;
   const t = el.localName;
   if (el.getAttribute("role") === "listbox") return selectedOptions(el);
   if (t === "input" || t === "textarea") {
@@ -688,12 +692,23 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   for (const el of w.cands) {
     try {
       if (claimed.has(el) || !el.isConnected) continue;
+      // The popup of a Workday prompt (its list and the radio/checkbox inside each option) is not a question; its field reads it.
+      if (el.closest(PROMPT_POPUP)) continue;
       const t = el.localName;
       const role = el.getAttribute("role") ?? "";
       if ((el as HTMLInputElement).disabled === true || el.getAttribute("aria-disabled") === "true") continue;
       // Workday's page chrome (the language menu), not a question on the form.
       if (el.closest("[data-automation-id]")?.getAttribute("data-automation-id") === "utilityMenuButton") continue;
       const combo = isCombo(el) && t !== "select";
+
+      if (t === "input" && isPromptInput(el)) {
+        if (!visible(el) || full()) continue;
+        const info = base(el, "select", labelOf(el));
+        info.value = readWidgetValue(el);
+        if (promptIsMulti(promptBox(el)!)) info.multi = true;
+        out.push({ info, els: [el], widget: "combobox", manual: "" });
+        continue;
+      }
 
       if (!combo && (t === "input" || t === "select" || t === "textarea")) {
         const i = el as HTMLInputElement;

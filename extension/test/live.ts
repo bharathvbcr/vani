@@ -364,6 +364,11 @@ async function main(): Promise<void> {
     const title = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/dom.html result");
     const results = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/dom.html", title.startsWith("PASS"), title + (title.startsWith("PASS") ? "" : `\n${results}`));
+    // 5b. Workday's search-and-pick prompts against a page that behaves as a live one was observed to (test/workdayprompt.html).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayprompt.html` }, pg);
+    const wdTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayprompt.html result");
+    const wdResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/workdayprompt.html", wdTitle.startsWith("PASS"), wdTitle + (wdTitle.startsWith("PASS") ? "" : `\n${wdResults}`));
 
     // 6. Fill's order, in the real content script. Saved answers (replacing the bank of this throwaway profile): three the page words
     // the same way, and one it words differently, which only the meaning check can settle. The check is a stand-in that answers after
