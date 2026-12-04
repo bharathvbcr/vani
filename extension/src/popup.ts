@@ -1,5 +1,5 @@
 // Popup: act on the current page and manage saved answers.
-import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, ownAnswer, parseTypeahead } from "./types";
+import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
@@ -1906,6 +1906,23 @@ if (typeaheadBox) {
       toast(on ? "Fill types into search-as-you-type fields, from the page panel and the shortcut too." : "Fill no longer types into search-as-you-type fields.");
     } catch (e) {
       typeaheadBox.checked = !on;
+      toast(`Could not save that setting: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
+// "Type my city into location search boxes" is kept the same way, and is on until turned off.
+const typeCityBox = $("#typecity") as HTMLInputElement | null;
+if (typeCityBox) {
+  void (async () => {
+    try { typeCityBox.checked = parseTypeCity((await chrome.storage.local.get(TYPE_CITY_KEY))[TYPE_CITY_KEY]); } catch { typeCityBox.checked = false; }
+  })();
+  typeCityBox.onchange = async () => {
+    const on = typeCityBox.checked;
+    try {
+      await chrome.storage.local.set({ [TYPE_CITY_KEY]: on });
+      toast(on ? "Fill types your city into location search boxes, from the page panel and the shortcut too." : "Fill no longer types your city into location search boxes.");
+    } catch (e) {
+      typeCityBox.checked = !on;
       toast(`Could not save that setting: ${e instanceof Error ? e.message : String(e)}`);
     }
   };

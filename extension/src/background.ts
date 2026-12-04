@@ -81,8 +81,14 @@ const INGEST_CALL_MS = 40_000;
  *  hop at 9 s, so this outlasts both and the host's own "did not run" reply arrives instead of a false "unreachable". */
 export const SIMILAR_MS = 10_000;
 
-/** Replies of the meaning check, kept for the same labels on the next Fill (simcache.ts). Exported for the tests to clear. */
-export const similarCache = createSimilarCache(Date.now);
+const SIMILAR_KEY = "vani.similarCache";
+/** Replies of the meaning check, kept for the same labels on the next Fill (simcache.ts), in chrome.storage.session so a stopped worker keeps them. Exported for the tests to clear. */
+export const similarCache = createSimilarCache(Date.now, undefined, undefined, chrome.storage.session
+  ? {
+      load: async () => (await chrome.storage.session!.get(SIMILAR_KEY))[SIMILAR_KEY],
+      save: entries => chrome.storage.session!.set({ [SIMILAR_KEY]: entries }),
+    }
+  : undefined);
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -669,10 +675,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The texts, the split, the privacy and the floor go to the host and nothing else, whatever else the message carried.
       if (!similarMessage(msg as unknown as Record<string, unknown>)) return { error: "bad similar request", code: "bad_request" };
       const req = { texts: msg.texts, split: msg.split, minCos: msg.minCos, private: msg.private };
-      const kept = similarCache.get(req);
+      const kept = await similarCache.get(req);
       if (kept !== undefined) return kept;
       const reply = await native({ op: "similar", texts: msg.texts, split: msg.split, private: msg.private, min_cos: msg.minCos }, SIMILAR_MS);
-      similarCache.set(req, reply);
+      await similarCache.set(req, reply);
       return reply;
     }
     case "appliedSignal": {

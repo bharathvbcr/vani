@@ -54,7 +54,7 @@ import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, s
 import { isHttpUrl } from "./joblink";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
-import { TYPEAHEAD_KEY, emptyBank, type Match, parseTypeahead } from "./types";
+import { TYPEAHEAD_KEY, TYPE_CITY_KEY, emptyBank, type Match, parseTypeCity, parseTypeahead } from "./types";
 import {
   AUTOFILL_TIMEOUT_MS, type BuiltRequest, PROVIDER_KEY, type Proposal, type Provider, type ReviewReply, type ReviewSource, buildAutofillRequest, canApply,
   parseAutofillReply, parseProvider, providerName, reasonsByLabel, retell, reviewMatch, reviewTitle, summaryLine, trimmedNote, inApplyAll,
@@ -419,6 +419,15 @@ async function readTypeahead(): Promise<boolean> {
   } catch { return false; }
 }
 
+/** The popup's stored "Type my city into location search boxes"; on when unset, off when unreadable. */
+async function readTypeCity(): Promise<boolean> {
+  try {
+    const store = chrome.storage?.local;
+    if (!store) return false;
+    return parseTypeCity((await store.get(TYPE_CITY_KEY))[TYPE_CITY_KEY]);
+  } catch { return false; }
+}
+
 async function performFill(overwrite = false, typeahead = false): Promise<FillReply> {
   const tel = createFillTelemetry(() => performance.now());
   let scanned: ReturnType<typeof scanForm> | undefined;
@@ -430,6 +439,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
   try {
     // The panel's Fill and the shortcut carry no choice of their own: the popup's stored one applies to them too.
     typeahead ||= await readTypeahead();
+    const typeCity = await readTypeCity();
     const endBank = tel.span("bank");
     b = await bank();
     endBank();
@@ -529,6 +539,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         return fillAll(refs, bk, location.hostname, {
           overwrite: overwrite && round === 1,
           typeahead,
+          typeCity,
           resume: resumeForThisJob,
           cover: coverForThisJob,
           pageKey: page,
@@ -1524,7 +1535,7 @@ async function applyProposal(p: Proposal, ref: FieldRef, provider: string, statu
   const check = canApply(ref.info, value, writeStatus(ref.els[0], value));
   if (!check.ok) { status.textContent = check.why; return false; }
   // The popup's "Type into search-as-you-type fields" applies to Apply too: a city search lists nothing until typed into.
-  const o = await fillRef(ref, reviewMatch(labelOf(ref), ref.info.kind, proposedValue(p), provider, p.reason), { overwrite: check.overwrite, typeahead: await readTypeahead() });
+  const o = await fillRef(ref, reviewMatch(labelOf(ref), ref.info.kind, proposedValue(p), provider, p.reason), { overwrite: check.overwrite, typeahead: await readTypeahead(), typeCity: await readTypeCity() });
   if (!o.filled) { status.textContent = `Not applied: ${whyNot(o)}.`; return false; }
   forgetFill(ref);
   // What the field shows now decides the save: a widget can settle on a near option, a page can rewrite the value.

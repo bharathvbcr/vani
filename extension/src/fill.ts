@@ -18,6 +18,7 @@ import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
+import { type SearchMemo, createSearchMemo } from "./searchmemo";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -195,6 +196,16 @@ function contactMatch(info: FieldInfo, key: string, text: string): Match {
 
 /** Why a contact basic filled from the answer bank is yellow: Jarvis, which holds the current one, could not be asked. */
 export const CONTACT_FROM_BANK = "Jarvis could not be asked, so this is your saved answer, which may be older than the contact Jarvis holds: check it";
+
+const SEARCH_MEMO_KEY = "vani.searchBoxes";
+
+/** Search boxes found empty-until-typed on a host, kept for the browser session where the realm may use chrome.storage.session. */
+const searchBoxes: SearchMemo = createSearchMemo(typeof chrome !== "undefined" && chrome.storage?.session
+  ? {
+      load: async () => (await chrome.storage.session!.get(SEARCH_MEMO_KEY))[SEARCH_MEMO_KEY],
+      save: keys => chrome.storage.session!.set({ [SEARCH_MEMO_KEY]: keys }),
+    }
+  : undefined);
 
 export const TYPE_TO_SEARCH = "it is a search box that shows choices only once something is typed: turn on \"Type into search-as-you-type fields\" in the Vani popup, or fill it by hand";
 
@@ -389,7 +400,7 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>): HTMLElem
  * happen; "check" when the choice was made but the widget cannot show which
  * (fill it for review); "ok" when it shows the chosen option.
  */
-async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen?: { emptyList?: boolean },
+async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen?: { emptyList?: boolean; typed?: boolean },
   late?: (options: string[]) => Promise<string | null>): Promise<false | "ok" | "check"> {
   const isInput = trigger.localName === "input";
   // Watch the page and, for a widget inside a shadow root, that root too: its list
@@ -421,6 +432,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   if (!target && isInput && typed && typeahead) {
     setText(trigger as HTMLInputElement, typed);
     typedHere = true;
+    if (seen) seen.typed = true;
     await waitFor(() => (target = choose()) !== null, 900, root);
   }
   // No option maps by its words, shown or typed for (the site's own search goes first: it can list the exact option): `late`
@@ -781,14 +793,19 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
 /** A filled outcome the page then reverted. */
 const revertedOutcome = (o: FillOutcome): FillOutcome => ({ label: o.label, filled: false, reason: "manual", detail: KEPT_NOT, ...(o.key ? { key: o.key } : {}) });
 
-async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption?: FillOptions["pickOption"]): Promise<Result> {
+/** How a combobox is typed into: `city` when only the owner's city is typed (it fills yellow), and what is remembered of search boxes. */
+interface Typing { city: boolean; memo: SearchMemo; host: string }
+
+async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: FillOptions["pickOption"], typing: Typing): Promise<Result> {
   const el = ref.els[0]!;
   switch (ref.widget) {
     case "combobox":
     {
       if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label);
+      // A search box already found to list nothing until typed into, on this host: no probe wait, and no typing was asked for.
+      if (!typeahead && el.localName === "input" && await typing.memo.has(typing.host, ref.info)) return { ok: false, reason: "manual", detail: TYPE_TO_SEARCH };
       const p = pickFrom(m.value, ref.info.label);
-      const seen: { emptyList?: boolean } = {};
+      const seen: { emptyList?: boolean; typed?: boolean } = {};
       // One saved value whose words are none of the options: the picker may name the option it means (yellow, with why).
       let picked: string | null = null;
       const value = m.value[0] ?? "";
@@ -797,7 +814,9 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption?:
         : undefined;
       const r = await driveCombo(el, p.pick, value, typeahead, seen, late);
       if (r && picked !== null) return { ok: true, review: true, meaning: true, detail: `Your saved "${value.slice(0, 60)}" read as "${String(picked).slice(0, 60)}" by meaning, on this Mac: check it` };
-      if (r) return { ok: true, review: r === "check" || p.inferred() };
+      // The owner's city typed into a search box is a guess at which place the site's list means: yellow.
+      if (r) return { ok: true, review: r === "check" || p.inferred() || (typing.city && seen.typed === true) };
+      if (seen.emptyList) await typing.memo.add(typing.host, ref.info);
       return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}) };
     }
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
@@ -838,6 +857,12 @@ export interface FillOptions {
   overwrite?: boolean;
   /** Let a search-as-you-type input be typed into when its list has no matching option. Off by default: the site may run its own query. */
   typeahead?: boolean;
+  /** Type the owner's saved city (and only that) into a search box that is a city field, where `typeahead` is off. The pick fills yellow. */
+  typeCity?: boolean;
+  /** The page's host, which a search box found empty-until-typed is remembered under. fillAll fills it from its own `host`. */
+  host?: string;
+  /** Where search boxes found empty-until-typed are remembered; the session store by default. */
+  searchBoxes?: SearchMemo;
   /**
    * The resume chosen for this job, asked for only when the form has a resume input, and at most
    * once per fill. Without it every file input is left alone ("untouchable").
@@ -1055,7 +1080,9 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     let before: string[] = [];
     let restore: (() => void) | null = null;
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
-    const r = await fillOne(ref, m, opts.typeahead === true, opts.pickOption);
+    const city = opts.typeCity === true && jarvisKeyOf(ref.info) === "city";
+    const typing: Typing = { city, memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "" };
+    const r = await fillOne(ref, m, opts.typeahead === true || city, opts.pickOption, typing);
     if (r.reason === "too_long" && r.detail) {
       // Left empty on purpose: outline it, so the person sees the field was not answered and why.
       mark(ref, true, r.detail);
@@ -1222,6 +1249,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
 }
 
 export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: FillOptions = {}): Promise<FillOutcome[]> {
+  opts = { ...opts, host: opts.host ?? host };
   const out = new Array<FillOutcome>(refs.length);
   // One request for the resume per fill, made only if a resume input is there.
   let resume: Promise<ResumeFetch> | undefined;

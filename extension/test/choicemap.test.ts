@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mapChoice, mapChoiceFor, matchField, valueChoice } from "../src/match";
-import { type Answer, type FieldInfo, emptyBank, TYPEAHEAD_KEY, parseTypeahead } from "../src/types";
+import { type Answer, type FieldInfo, emptyBank, TYPEAHEAD_KEY, TYPE_CITY_KEY, parseTypeCity, parseTypeahead } from "../src/types";
 
 // Option lists as job-boards.greenhouse.io showed them on a live posting (SpaceX, 2026-12-02). Values: test only.
 const VETERAN = ["I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran", "I don't wish to answer"];
@@ -123,6 +123,14 @@ describe("typeahead preference", () => {
     expect(TYPEAHEAD_KEY).toBe("vaniTypeahead");
     expect(parseTypeahead(true)).toBe(true);
     for (const x of [undefined, null, false, "true", 1, {}, []]) expect(parseTypeahead(x)).toBe(false);
+  });
+});
+
+describe("city typing preference", () => {
+  test("on unless a stored false turns it off", () => {
+    expect(TYPE_CITY_KEY).toBe("vaniTypeCity");
+    expect(parseTypeCity(false)).toBe(false);
+    for (const x of [undefined, null, true, "false", 0, {}, []]) expect(parseTypeCity(x)).toBe(true);
   });
 });
 
