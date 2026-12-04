@@ -592,8 +592,9 @@ function jobPageURL(ctx: SenderContext, msg: object): string | { error: string; 
 async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
   switch (msg.type) {
     case "getBank": {
-      const { bank, rev } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
-      return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }) };
+      const { bank, rev, native } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
+      // native: the time this read spent in the Mac app, only for a read this message asked for (fill report ms.bankNative).
+      return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }), ...(native ? { native } : {}) };
     }
     case "capture": {
       if (!Array.isArray(msg.fields) || msg.fields.length > 500 || typeof msg.host !== "string") return { error: "bad capture" };

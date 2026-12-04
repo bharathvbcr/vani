@@ -84,6 +84,46 @@ final class FillReportsTests: XCTestCase {
         XCTAssertNil(FillReports.validate(with("rows", Array(repeating: row, count: 7))))
     }
 
+    func testLearnedRowsAndBankReadTiming() throws {
+        let cases = try XCTUnwrap(try vectors()["cases"] as? [[String: Any]])
+        let base = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        var row = try XCTUnwrap((base["rows"] as? [[String: Any]])?.first)
+        row["reason"] = "learned"
+        row["label"] = "Reach me at jane.doe@example.com or 555 123 4567"
+        var capture = base
+        capture["trigger"] = "capture"
+        capture["rows"] = [row]
+        let kept = try XCTUnwrap(FillReports.validate(capture))
+        let keptRow = try XCTUnwrap((kept["rows"] as? [[String: Any]])?.first)
+        XCTAssertEqual(keptRow["label"] as? String, "Reach me at [email] or [number]", "a learned row is scrubbed like any other")
+        row["reason"] = "learnt"
+        capture["rows"] = [row]
+        XCTAssertNil(FillReports.validate(capture), "an unknown reason is refused")
+        capture["rows"] = [base["rows"] as Any]
+        capture["trigger"] = "captured"
+        XCTAssertNil(FillReports.validate(capture), "an unknown trigger is refused")
+
+        let ms: [String: Any] = ["total": 9400, "firstWrite": 6100, "bank": 2100, "scan": 120, "meaning": 5900, "contacts": 800, "choose": 0, "rounds": [Any]()]
+        func timed(_ extra: [String: Any]) -> [String: Any] {
+            var r = base
+            r["ms"] = ms.merging(extra) { _, new in new }
+            return r
+        }
+        XCTAssertNotNil(FillReports.validate(timed([:])), "an older build sends neither field")
+        XCTAssertNotNil(FillReports.validate(timed(["bankNative": 1900, "bankChunks": 3])))
+        XCTAssertNotNil(FillReports.validate(timed(["bankNative": 0, "bankChunks": 1])))
+        XCTAssertNil(FillReports.validate(timed(["bankNative": 1900])), "native time needs its chunk count")
+        XCTAssertNil(FillReports.validate(timed(["bankChunks": 3])), "a chunk count needs its native time")
+        XCTAssertNil(FillReports.validate(timed(["bankNative": -1, "bankChunks": 3])))
+        XCTAssertNil(FillReports.validate(timed(["bankNative": 1.5, "bankChunks": 3])))
+        XCTAssertNil(FillReports.validate(timed(["bankNative": 600_001, "bankChunks": 3])))
+        XCTAssertNil(FillReports.validate(timed(["bankNative": "1900", "bankChunks": 3])))
+        XCTAssertNil(FillReports.validate(timed(["bankNative": true, "bankChunks": 3])), "a boolean is not an integer")
+        XCTAssertNil(FillReports.validate(timed(["bankNative": 10, "bankChunks": 0])))
+        XCTAssertNil(FillReports.validate(timed(["bankNative": 10, "bankChunks": 1001])))
+        XCTAssertNil(FillReports.validate(timed(["bankNative": NSNull(), "bankChunks": 3])), "a null is not an absent field")
+    }
+
     func testCleanIsAsTheContractSays() {
         XCTAssertEqual(FillReports.clean("  a\u{200B}\u{00A0}b\t c ", max: 200), "a b c")
         XCTAssertEqual(FillReports.clean("call 555 123 4567 now, room 12-34", max: 200), "call [number] now, room 12-34")

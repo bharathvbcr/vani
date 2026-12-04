@@ -74,13 +74,16 @@ function send<T>(msg: PageToBackground): Promise<T> {
   return chrome.runtime.sendMessage<T>(msg);
 }
 
-interface BankRead { bank: Bank; rev?: number }
+interface BankRead { bank: Bank; rev?: number; native?: { ms: number; chunks: number } }
 
 /** `fresh`: the background must read the bank again rather than serve the copy it memoised in the last 2 s. */
 async function readBank(fresh = false): Promise<BankRead> {
-  const r = await send<{ bank?: Bank; rev?: number; error?: string }>(fresh ? { type: "getBank", fresh: true } : { type: "getBank" });
+  const r = await send<{ bank?: Bank; rev?: number; native?: { ms?: unknown; chunks?: unknown }; error?: string }>(fresh ? { type: "getBank", fresh: true } : { type: "getBank" });
   if (!r?.bank) throw new Error(r?.error ?? "no bank");
-  return { bank: r.bank, rev: typeof r.rev === "number" ? r.rev : undefined };
+  const n = r.native;
+  const native = n && typeof n.ms === "number" && typeof n.chunks === "number" && Number.isFinite(n.ms) && Number.isFinite(n.chunks) && n.chunks >= 1
+    ? { ms: n.ms, chunks: n.chunks } : undefined;
+  return { bank: r.bank, rev: typeof r.rev === "number" ? r.rev : undefined, ...(native ? { native } : {}) };
 }
 
 // The last bank read, kept for the 2 s a scan may reuse it (bankcache.ts). A read with the same revision
@@ -96,10 +99,15 @@ const bankMemo = createBankMemo<BankRead>({
  * answers. The memo holds the result (keeping the object when the revision is the same, so `===` works).
  */
 async function bank(): Promise<Bank | null> {
+  return (await bankTimed())?.bank ?? null;
+}
+
+/** bank(), and with it what this read spent in the Mac app (undefined when the background did not time it): Fill's report. */
+async function bankTimed(): Promise<{ bank: Bank; native?: { ms: number; chunks: number } } | null> {
   try {
     const read = await readBank(true);
     bankMemo.set(read);
-    return (bankMemo.peek() ?? read).bank;
+    return { bank: (bankMemo.peek() ?? read).bank, ...(read.native ? { native: read.native } : {}) };
   } catch { return null; }
 }
 
@@ -399,6 +407,22 @@ function learnableNow(): boolean {
   try { return learnableSubmit(auditForm(scanForm(document).refs)); } catch { return false; }
 }
 
+/**
+ * A save the capture accepted: one "learned" row for each answer it newly saved or changed, in a report of its own (trigger
+ * "capture"), so `vani autofill issues` can tell an earlier no_match, not_run or manual row on this host has since been
+ * answered. Labels and ids only, never the answer; the builder keeps MAX_ROWS rows and counts the rest in rowsDropped.
+ */
+function reportLearned(fields: readonly { info: FieldInfo; widget?: string }[]): void {
+  if (fields.length === 0) return;
+  sendReport(() => {
+    const personal = personalNow();
+    return buildFillReport({
+      trigger: "capture", exit: "done", portal: portalId(), scan: lastStats, filled: 0,
+      rows: fields.map(f => rowOf(f, "learned", {}, personal)),
+    });
+  });
+}
+
 const CORRECTION_DEBOUNCE_MS = 2000;
 const MAX_CORRECTIONS = 80;
 let corrections: FieldRef[] = [];
@@ -451,8 +475,10 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // The panel's Fill and the shortcut carry no choice of their own: the popup's stored one applies to them too.
     typeahead ||= await readTypeahead();
     const endBank = tel.span("bank");
-    b = await bank();
+    const timed = await bankTimed();
+    b = timed?.bank ?? null;
     endBank();
+    tel.onBankNative(timed?.native);
     if (!b) {
       sendReport(() => tel.toReport({ trigger: "fill", exit: "no_bank", portal: portalId(), scan: lastStats, personal: [] }));
       toast("Fill stopped: Vani could not read your saved answers.");
@@ -1638,6 +1664,7 @@ async function saveOne(ref: FieldRef): Promise<void> {
   }
   // The background accepted this value. Remember it so a later page-wide Save does not count it again.
   const stored = reply.added + reply.updated > 0;
+  if (stored && !reply.skippedFull) reportLearned([ref]);
   const alreadyHeld = reply.added + reply.updated + reply.skippedSecret + reply.skippedSelfId + reply.skippedEmpty + (reply.skippedFull ?? 0) === 0;
   if (stored || alreadyHeld) tracker.noteSent(field, lastBank?.settings.captureSelfId === true);
   void scheduleScan();
@@ -2405,6 +2432,7 @@ if (!window.__vaniApply && !coveredByParent()) {
       reportStep("step", reason === "route change");
     },
     onCorrection: noteCorrection,
+    onLearned: fields => reportLearned(fields.map(info => ({ info }))),
   });
   applied = createAppliedFlow({ send, ui: appliedUi, href: () => location.href });
   if (window.top === window) void applied.resume();

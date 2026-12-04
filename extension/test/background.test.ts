@@ -1032,6 +1032,15 @@ describe("Mac app bank round trips", () => {
     expect(ops().filter(o => o === "get").length).toBe(2);
   });
 
+  test("a fresh getBank says how long its native read took; a memoised one does not", async () => {
+    await reset();
+    const fresh = (await ask({ type: "getBank", fresh: true })).replies[0] as { native?: { ms: number; chunks: number } };
+    expect(fresh.native?.chunks).toBe(1);
+    expect(Number.isInteger(fresh.native?.ms)).toBe(true);
+    const memo = (await ask({ type: "getBank" })).replies[0] as { native?: unknown };
+    expect(memo.native).toBeUndefined();
+  });
+
   test("getBank fresh must be a boolean", async () => {
     expect(await ask({ type: "getBank", fresh: "yes" })).toEqual({ async: false, replies: [{ error: "malformed getBank message" }] });
   });

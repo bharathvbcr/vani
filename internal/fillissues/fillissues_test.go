@@ -486,3 +486,163 @@ func TestJSONV2UnknownMembersToleratedNamesCaseSensitive(t *testing.T) {
 		t.Errorf("parsed %d skipped %d: unknown members must be tolerated and a wrong-case name must not match host", len(l.Lines), l.Skipped)
 	}
 }
+
+// rowsLine is a report line of trigger with exactly these rows, each a [reason, label, name, kind] (cls standard).
+func rowsLine(t *testing.T, at, host, trigger string, rows ...[4]string) string {
+	t.Helper()
+	return variant(t, at, "b1", host, func(_, rep map[string]any) {
+		rep["trigger"] = trigger
+		out := []any{}
+		for _, r := range rows {
+			out = append(out, map[string]any{"reason": r[0], "label": r[1], "name": r[2], "kind": r[3], "widget": "native", "cls": "standard", "automationId": "", "autocomplete": "", "required": false, "options": 0})
+		}
+		rep["rows"] = out
+	})
+}
+
+func hostOf(t *testing.T, opt Options, lines ...string) Host {
+	t.Helper()
+	l, err := Read([]string{writeLog(t, "a.jsonl", lines...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return onlyHost(t, Aggregate(l, opt))
+}
+
+func TestAnsweredSinceHidesEarlierRowsOfTheSameField(t *testing.T) {
+	const host = "jobs.example"
+	for _, reason := range []string{"no_match", "not_run", "manual"} {
+		miss := rowsLine(t, "2026-12-03T20:00:00Z", host, "fill", [4]string{reason, "Notice period", "notice", "text"}, [4]string{"no_match", "Still open", "other", "text"})
+		learned := rowsLine(t, "2026-12-03T21:00:00Z", host, "capture", [4]string{"learned", "Notice period", "notice", "text"})
+		h := hostOf(t, Options{Limit: 50}, miss, learned)
+		if h.IssuesTotal != 1 || len(h.Issues) != 1 || h.Issues[0].Label != "Still open" || h.IssuesAnswered != 1 {
+			t.Errorf("%s: default view: total %d issues %+v answered %d", reason, h.IssuesTotal, h.Issues, h.IssuesAnswered)
+		}
+		all := hostOf(t, Options{Limit: 50, All: true}, miss, learned)
+		if all.IssuesTotal != 2 || all.IssuesAnswered != 0 {
+			t.Fatalf("%s: --all: total %d answered %d", reason, all.IssuesTotal, all.IssuesAnswered)
+		}
+		for _, is := range all.Issues {
+			want := ""
+			if is.Label == "Notice period" {
+				want = "2026-12-03T21:00:00Z"
+			}
+			if is.AnsweredSince != want {
+				t.Errorf("%s: %q answered since %q, want %q", reason, is.Label, is.AnsweredSince, want)
+			}
+		}
+	}
+}
+
+func TestLearnedRowsAreNeverListedAsIssues(t *testing.T) {
+	learned := rowsLine(t, "2026-12-03T21:00:00Z", "jobs.example", "capture", [4]string{"learned", "Notice period", "notice", "text"})
+	h := hostOf(t, Options{Limit: 50, All: true}, learned)
+	if h.IssuesTotal != 0 || len(h.Issues) != 0 || h.Triggers["capture"] != 1 {
+		t.Errorf("issues %+v triggers %v", h.Issues, h.Triggers)
+	}
+}
+
+func TestAnsweredOnlyByALaterCaptureOnTheSameHostAndField(t *testing.T) {
+	const host = "jobs.example"
+	miss := func(at string) string {
+		return rowsLine(t, at, host, "fill", [4]string{"no_match", "Notice period", "notice", "text"})
+	}
+	learn := func(at, h, label, name, kind string) string {
+		return rowsLine(t, at, h, "capture", [4]string{"learned", label, name, kind})
+	}
+	open := func(name string, want bool, lines ...string) {
+		t.Helper()
+		h := hostOf(t, Options{Limit: 50}, lines...)
+		if got := len(h.Issues) == 1; got != want {
+			t.Errorf("%s: still open = %v, want %v (answered %d)", name, got, want, h.IssuesAnswered)
+		}
+	}
+	// A report is one host's: the same field on another host does not answer this one.
+	l, _ := Read([]string{writeLog(t, "o.jsonl", miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", "other.example", "Notice period", "notice", "text"))})
+	for _, p := range Aggregate(l, Options{Limit: 50}).Portals {
+		for _, h := range p.Hosts {
+			if h.Host == host && (len(h.Issues) != 1 || h.IssuesAnswered != 0) {
+				t.Errorf("another host's capture answered %s: %+v", host, h)
+			}
+		}
+	}
+	open("learned before the miss", true, learn("2026-12-03T19:00:00Z", host, "Notice period", "notice", "text"), miss("2026-12-03T20:00:00Z"))
+	open("learned, then it was missed again", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Notice period", "notice", "text"), miss("2026-12-03T22:00:00Z"))
+	open("same instant is not later", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T20:00:00Z", host, "Notice period", "notice", "text"))
+	open("another label", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Start date", "notice", "text"))
+	open("another name", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Notice period", "start", "text"))
+	open("another kind", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Notice period", "notice", "select"))
+	open("answered", false, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Notice period", "notice", "text"))
+	// Of several captures the first one after the last miss is the time reported.
+	h := hostOf(t, Options{Limit: 50, All: true}, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T23:00:00Z", host, "Notice period", "notice", "text"), learn("2026-12-03T21:00:00Z", host, "Notice period", "notice", "text"))
+	if len(h.Issues) != 1 || h.Issues[0].AnsweredSince != "2026-12-03T21:00:00Z" {
+		t.Errorf("first capture after the miss: %+v", h.Issues)
+	}
+}
+
+func TestOnlyNoMatchNotRunAndManualCanBeAnswered(t *testing.T) {
+	for _, reason := range []string{"no_option", "untouchable", "empty_required", "invalid", "check", "corrected"} {
+		miss := rowsLine(t, "2026-12-03T20:00:00Z", "jobs.example", "fill", [4]string{reason, "Notice period", "notice", "text"})
+		learned := rowsLine(t, "2026-12-03T21:00:00Z", "jobs.example", "capture", [4]string{"learned", "Notice period", "notice", "text"})
+		h := hostOf(t, Options{Limit: 50}, miss, learned)
+		if len(h.Issues) != 1 || h.IssuesAnswered != 0 || h.Issues[0].AnsweredSince != "" {
+			t.Errorf("%s was answered: %+v", reason, h)
+		}
+	}
+}
+
+func TestAFieldWithNoLabelAndNoNameIsNeverAnswered(t *testing.T) {
+	anon := func(at, trigger, reason string) string {
+		return variant(t, at, "b1", "jobs.example", func(_, rep map[string]any) {
+			rep["trigger"] = trigger
+			rep["rows"] = []any{map[string]any{"reason": reason, "label": "", "name": "", "kind": "select", "widget": "native", "cls": "self_id", "automationId": "", "autocomplete": "", "required": false, "options": 0}}
+		})
+	}
+	h := hostOf(t, Options{Limit: 50}, anon("2026-12-03T20:00:00Z", "fill", "no_match"), anon("2026-12-03T21:00:00Z", "capture", "learned"))
+	if len(h.Issues) != 1 || h.IssuesAnswered != 0 {
+		t.Errorf("an unnamed self-ID field was answered by another unnamed one: %+v", h)
+	}
+}
+
+func TestBankReadTimingSplitsNativeFromQueue(t *testing.T) {
+	timed := func(at string, bank int, native, chunks *int) string {
+		return variant(t, at, "b1", "jobs.example", func(_, rep map[string]any) {
+			ms := rep["ms"].(map[string]any)
+			ms["bank"] = bank
+			if native != nil {
+				ms["bankNative"], ms["bankChunks"] = *native, *chunks
+			}
+		})
+	}
+	n := func(v int) *int { return &v }
+	h := hostOf(t, Options{Limit: 50},
+		timed("2026-12-03T20:00:01Z", 3200, n(300), n(3)),
+		timed("2026-12-03T20:00:02Z", 900, n(100), n(1)),
+		timed("2026-12-03T20:00:03Z", 40, n(30), n(1)),
+		timed("2026-12-03T20:00:04Z", 700, nil, nil), // an older build: counted in the bank wait, not in the native split
+		timed("2026-12-03T20:00:05Z", 10, n(50), n(2)), // native over the wait: overhead is never negative
+	)
+	tm := h.Timing
+	if tm == nil || tm.N != 5 || tm.BankMedianMs != 700 || tm.BankMaxMs != 3200 || tm.BankSlow != 3 {
+		t.Fatalf("bank wait: %+v", tm)
+	}
+	b := tm.BankNative
+	if b == nil || b.N != 4 || b.NativeMedianMs != 50 || b.NativeMaxMs != 300 || b.OverheadMedianMs != 10 || b.ChunksMedian != 1 {
+		t.Fatalf("native split: %+v", b)
+	}
+	none := hostOf(t, Options{Limit: 50}, timed("2026-12-03T20:00:01Z", 900, nil, nil))
+	if none.Timing == nil || none.Timing.BankNative != nil || none.Timing.BankMedianMs != 900 {
+		t.Errorf("untimed reads must not read as a zero-time native split: %+v", none.Timing)
+	}
+}
+
+func TestBankNativeFieldsMustComeTogether(t *testing.T) {
+	// A hostile or damaged log: native time without a chunk count is not a timed read.
+	line := variant(t, "2026-12-03T20:00:01Z", "b1", "jobs.example", func(_, rep map[string]any) {
+		rep["ms"].(map[string]any)["bankNative"] = 500
+	})
+	h := hostOf(t, Options{Limit: 50}, line)
+	if h.Timing == nil || h.Timing.BankNative != nil {
+		t.Errorf("half a timing was used: %+v", h.Timing)
+	}
+}

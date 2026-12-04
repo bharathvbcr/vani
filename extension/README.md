@@ -584,12 +584,14 @@ flowchart LR
   and makes no network requests. The only new channel is the local native-messaging pipe to the
   Mac app, whose activity log receives event names, the page hostname and counts, never answers
   or labels. Disk protection is the OS's (FileVault). Other extensions cannot read this storage.
-- **Fill reports (since 2026-12-03):** after a Fill, a page step, Submit, Review, Apply, a correction
-  or an undo, the page sends a report of the fields it could not finish to the Mac app, which appends
+- **Fill reports (since 2026-12-03):** after a Fill, a page step, Submit, Review, Apply, a correction,
+  an undo or a save that stored answers, the page sends a report of the fields it could not finish to the Mac app, which appends
   it to `fill-reports.jsonl` (mode 0600, 2 MiB, one older generation kept as `fill-reports.1.jsonl`)
   in the same App Group folder. A report holds the page's own text for each such field (its question
   label, name, automation id and autocomplete token), its kind and widget, why it was left, the
-  match route and a score band, timings and call counts, and a scan summary. It never holds a value:
+  match route and a score band, timings (for the saved-answers read, also the time inside the Mac app and the number of chunks) and call
+  counts, and a scan summary. A save's report holds one "learned" row per answer it stored (label, name,
+  kind, never the answer), so `vani autofill issues` can mark an earlier miss "answered since". It never holds a value:
   not your answer, not the page's value, not the saved answer that failed to match, and not Review's
   reasons. A self-ID or secret field's label is withheld (only its class is kept). Labels are scrubbed
   of your contact details (the bank's contact answers and any contact fetched during that fill),

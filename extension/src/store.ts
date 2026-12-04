@@ -146,7 +146,10 @@ function checkedChunkCount(count: unknown, totalBytes: unknown): number {
   return count;
 }
 
-interface Snapshot { rev: number; bank: Bank }
+/** What one bank read spent in the Mac app: time inside its native calls (every get and getChunk, retries included) and how many replies came back. */
+export interface BankReadTiming { ms: number; chunks: number }
+
+interface Snapshot { rev: number; bank: Bank; native?: BankReadTiming }
 
 function snapshot(r: Record<string, unknown>): Snapshot {
   if (!isRev(r.rev)) throw new NativeError("native reply has no valid rev");
@@ -226,23 +229,35 @@ export function createStore(opts: StoreOptions = {}) {
    * caller reports, not a loop.
    */
   async function getSnapshot(): Promise<Snapshot> {
+    const native: BankReadTiming = { ms: 0, chunks: 0 };
     for (let read = 0; read < MAX_SNAPSHOT_READS; read++) {
-      const snap = await readSnapshot();
-      if (snap !== "moved") return snap;
+      const snap = await readSnapshot(native);
+      if (snap !== "moved") return { ...snap, native };
     }
     throw new NativeError(`the answer bank kept changing while it was being read (${MAX_SNAPSHOT_READS} tries); try again`);
   }
 
+  /** One native call, its time and its reply added to `native` whether it answered, refused or failed. */
+  async function timedCall(msg: object, native: BankReadTiming): Promise<Record<string, unknown>> {
+    const started = now();
+    try {
+      return await call(msg);
+    } finally {
+      native.ms += Math.max(0, now() - started);
+      native.chunks++;
+    }
+  }
+
   /** One read of the bank, or "moved" when the host's revision changed under a chunked transfer. */
-  async function readSnapshot(): Promise<Snapshot | "moved"> {
-    const r = await call({ op: "get" });
+  async function readSnapshot(native: BankReadTiming): Promise<Snapshot | "moved"> {
+    const r = await timedCall({ op: "get" }, native);
     if (r.chunked === true) {
       const rev = r.rev;
       if (!isRev(rev)) throw new NativeError("chunked get reply has no valid rev");
       const chunkCount = checkedChunkCount(r.chunkCount, r.totalBytes);
       const chunks: string[] = [typeof r.chunk === "string" ? r.chunk : ""];
       for (let i = 1; i < chunkCount; i++) {
-        const next = await call({ op: "getChunk", rev, chunkIndex: i });
+        const next = await timedCall({ op: "getChunk", rev, chunkIndex: i }, native);
         if (next.conflict === true) return "moved";
         if (next.rev !== rev || typeof next.chunk !== "string") {
           throw new NativeError("chunked transfer rev mismatch or missing chunk");
@@ -442,13 +457,18 @@ export function createStore(opts: StoreOptions = {}) {
    * read from the Mac app in the last `freshMs` is served again without a native call, and concurrent
    * reads share one; `fresh` always asks (use it before a read-modify-write that sends no baseRev).
    */
-  async function loadSnapshot(o: { fresh?: boolean } = {}): Promise<{ bank: Bank; rev: number | null }> {
+  async function loadSnapshot(o: { fresh?: boolean } = {}): Promise<{ bank: Bank; rev: number | null; native?: BankReadTiming }> {
     if (!o.fresh) {
       // Held only because the Mac app answered moments ago. Not while a migration is owed: useNative() retries it.
       const held = migrated ? memo.peek() : undefined;
-      if (held) return held;
+      if (held) return { bank: held.bank, rev: held.rev };
     }
-    if (await useNative()) return o.fresh ? memo.fresh() : memo.get();
+    if (await useNative()) {
+      // The read's own timing rides only on a read this call asked for: a memoised copy was timed for someone else.
+      if (o.fresh) { const s = await memo.fresh(); return { bank: s.bank, rev: s.rev, ...(s.native ? { native: s.native } : {}) }; }
+      const s = await memo.get();
+      return { bank: s.bank, rev: s.rev };
+    }
     return { bank: await serializeWrite(async () => localLoad()), rev: null };
   }
 

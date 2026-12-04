@@ -257,3 +257,81 @@ func TestAutofillIssuesTextShowsDetailViaMedianAndTimingExtras(t *testing.T) {
 		}
 	}
 }
+
+// answeredLines is a fill that left two fields and a later capture that saved one of them.
+func answeredLines(t *testing.T) []string {
+	row := func(reason, label, name string) map[string]any {
+		return map[string]any{"reason": reason, "label": label, "name": name, "kind": "text", "widget": "native", "cls": "standard", "automationId": "", "autocomplete": "", "required": false, "options": 0}
+	}
+	return []string{
+		issuesLine(t, "2026-12-03T20:00:00.000Z", "b1", "jobs.example", func(_, rep map[string]any) {
+			rep["rows"] = []any{row("no_match", "Notice period", "notice"), row("no_match", "Still open", "open")}
+		}),
+		issuesLine(t, "2026-12-03T21:00:00.000Z", "b1", "jobs.example", func(_, rep map[string]any) {
+			rep["trigger"] = "capture"
+			rep["rows"] = []any{row("learned", "Notice period", "notice")}
+		}),
+	}
+}
+
+func TestAutofillIssuesAnsweredSinceIsHiddenUnlessAll(t *testing.T) {
+	home := issuesHome(t)
+	writeIssuesLog(t, home, answeredLines(t)...)
+	x := newIsoEnv(t)
+	plain, _ := x.mustCode(t, exitOK, "autofill", "issues")
+	if strings.Contains(plain, `label="Notice period"`) || !strings.Contains(plain, `label="Still open"`) {
+		t.Errorf("an answered issue must be hidden by default:\n%s", plain)
+	}
+	if !strings.Contains(plain, "answered since: 1 issues are hidden because a later capture saved the answer (--all lists them)") {
+		t.Errorf("the hidden count is not said:\n%s", plain)
+	}
+	all, _ := x.mustCode(t, exitOK, "autofill", "issues", "--all")
+	if !strings.Contains(all, `label="Notice period"`) || !strings.Contains(all, `[answered since "2026-12-03T21:00:00.000Z"]`) {
+		t.Errorf("--all lacks the answered issue:\n%s", all)
+	}
+	if strings.Contains(all, "issues are hidden because") {
+		t.Errorf("--all must not say issues are hidden:\n%s", all)
+	}
+	js, _ := x.mustCode(t, exitOK, "autofill", "issues", "--json")
+	if !strings.Contains(js, `"issues_answered":1`) || strings.Contains(js, `"answered_since"`) {
+		t.Errorf("default JSON:\n%s", js)
+	}
+	jsAll, _ := x.mustCode(t, exitOK, "autofill", "issues", "--json", "--all")
+	if !strings.Contains(jsAll, `"answered_since":"2026-12-03T21:00:00.000Z"`) || !strings.Contains(jsAll, `"issues_answered":0`) {
+		t.Errorf("--all JSON:\n%s", jsAll)
+	}
+}
+
+func TestAutofillIssuesTimingShowsTheBankReadSplit(t *testing.T) {
+	home := issuesHome(t)
+	timed := issuesLine(t, "2026-12-03T20:00:00.000Z", "b1", "jobs.example", func(_, rep map[string]any) {
+		ms := rep["ms"].(map[string]any)
+		ms["bank"], ms["bankNative"], ms["bankChunks"] = 2100, 300, 3
+	})
+	untimed := issuesLine(t, "2026-12-03T20:00:05.000Z", "b1", "jobs.example", nil)
+	writeIssuesLog(t, home, timed, untimed)
+	x := newIsoEnv(t)
+	plain, _ := x.mustCode(t, exitOK, "autofill", "issues")
+	if strings.Contains(plain, "bank read") {
+		t.Errorf("bank timing printed without --timing:\n%s", plain)
+	}
+	out, _ := x.mustCode(t, exitOK, "autofill", "issues", "--timing")
+	for _, want := range []string{
+		"bank read over 2 reports: median 40 ms, max 2100 ms, 1 at or over 500 ms",
+		"bank read timed in the Mac app over 1 reports: native median 300 ms (max 300 ms), queue and messaging median 1800 ms, chunks median 3",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--timing lacks %q:\n%s", want, out)
+		}
+	}
+	js, _ := x.mustCode(t, exitOK, "autofill", "issues", "--json")
+	if !strings.Contains(js, `"bank_native":{"n":1,"native_median_ms":300,`) {
+		t.Errorf("JSON lacks the native split:\n%s", js)
+	}
+	only := issuesLine(t, "2026-12-03T20:00:00.000Z", "b1", "jobs.example", nil)
+	writeIssuesLog(t, home, only)
+	none, _ := x.mustCode(t, exitOK, "autofill", "issues", "--timing")
+	if !strings.Contains(none, "bank read: no report timed it inside the Mac app") {
+		t.Errorf("an untimed log must say so, not print zeros:\n%s", none)
+	}
+}

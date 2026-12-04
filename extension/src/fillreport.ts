@@ -8,12 +8,12 @@ import type { FieldRef } from "./extract";
 import { KEPT_NOT, NO_COVER_CHOSEN, NO_PDF, NO_TEXT, PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillCalls, type FillOutcome } from "./fill";
 import type { FormAuditReport } from "./formaudit";
 import {
-  BANDS, MAX_FRAMES, MAX_LABEL, MAX_MESSAGE, MAX_COUNT, MAX_MS, MAX_REPORT_BYTES, MAX_ROUNDS, MAX_ROWS, MAX_SLOW, WIDGETS,
+  BANDS, MAX_BANK_CHUNKS, MAX_FRAMES, MAX_LABEL, MAX_MESSAGE, MAX_COUNT, MAX_MS, MAX_REPORT_BYTES, MAX_ROUNDS, MAX_ROWS, MAX_SLOW, WIDGETS,
   cleanIdent, cleanText, validateFillReport,
   type Detail, type Exit, type FillReport, type FillReportRow, type RowReason, type Trigger, type WidgetName,
 } from "./fillreportwire";
 import type { RoundStats } from "./rounds";
-import type { Bank, MatchVia } from "./types";
+import type { Bank, FieldInfo, MatchVia } from "./types";
 
 /** Values scrubbed from one label, and the longest value taken as one. */
 const MAX_PERSONAL = 200;
@@ -128,14 +128,14 @@ const clampInt = (x: unknown, min: number, max: number): number => {
 const KIND = /^[a-z-]{0,32}$/;
 
 /** One row for a field Fill, the audit or a later step could not finish. Never a value; the label is withheld for a self-ID or secret field. */
-export function rowOf(ref: FieldRef | undefined, reason: RowReason, extra: RowExtra, personal: readonly string[]): FillReportRow {
+export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, reason: RowReason, extra: RowExtra, personal: readonly string[]): FillReportRow {
   const info = ref?.info;
   const kindRaw = typeof info?.kind === "string" ? info.kind : "";
   const labelRaw = typeof (info ? info.label : extra.label) === "string" ? (info ? info.label : extra.label) as string : "";
   const name = typeof info?.name === "string" ? info.name : "";
   const autocomplete = typeof info?.autocomplete === "string" ? info.autocomplete : "";
   const cls = classify({ kind: (kindRaw || "other") as NonNullable<typeof info>["kind"], label: labelRaw, name, autocomplete });
-  const widget: WidgetName = ref && (WIDGETS as readonly string[]).includes(ref.widget) ? ref.widget : "";
+  const widget: WidgetName = ref?.widget !== undefined && (WIDGETS as readonly string[]).includes(ref.widget) ? ref.widget as WidgetName : "";
   const label = cls === "standard"
     ? cleanText(scrubPersonal(cleanText(labelRaw, SCRUB_INPUT), personal), MAX_LABEL)
     : "";
@@ -292,6 +292,10 @@ export function buildFillReport(input: BuildInput): FillReport | null {
           meaning: dur(input.ms.meaning), contacts: dur(input.ms.contacts), choose: dur(input.ms.choose),
           rounds: input.ms.rounds.slice(0, MAX_ROUNDS).map(r => ({ fill: dur(r.fill), settle: dur(r.settle) })),
         };
+        if (input.ms.bankNative !== undefined && input.ms.bankChunks !== undefined) {
+          report.ms.bankNative = dur(input.ms.bankNative);
+          report.ms.bankChunks = clampInt(input.ms.bankChunks, 1, MAX_BANK_CHUNKS);
+        }
       }
       if (input.calls) report.calls = { contacts: count(input.calls.contacts), choose: count(input.calls.choose), similar: count(input.calls.similar) };
       if (input.slow) report.slow = input.slow.slice(0, MAX_SLOW).map(s => ({ widget: s.widget, kind: s.kind, ms: dur(s.ms), reason: s.reason }));
@@ -340,6 +344,7 @@ export function createFillTelemetry(now: () => number) {
   const texts: string[] = [];
   const calls: FillCalls = { get: 0, getMs: 0, choose: 0, chooseMs: 0 };
   let similar = 0;
+  let bankNative: { ms: number; chunks: number } | undefined;
   let round = 1;
   let firstWrite: number | null = null;
   return {
@@ -350,6 +355,8 @@ export function createFillTelemetry(now: () => number) {
       const started = now();
       return () => { phase[name] += Math.max(0, now() - started); };
     },
+    /** What the bank read spent inside the Mac app's native calls (store.ts), when the background timed it. */
+    onBankNative(native: { ms: number; chunks: number } | undefined): void { bankNative = native; },
     /** One similar request was made. */
     countSimilar(): void { similar++; },
     /** The round the next onField calls belong to. */
@@ -382,6 +389,7 @@ export function createFillTelemetry(now: () => number) {
         ms: {
           total: now() - t0, firstWrite: firstWrite ?? 0, bank: phase.bank, scan: phase.scan, meaning: phase.meaning,
           contacts: calls.getMs, choose: calls.chooseMs, rounds,
+          ...(bankNative ? { bankNative: bankNative.ms, bankChunks: bankNative.chunks } : {}),
         },
         calls: { contacts: calls.get, choose: calls.choose, similar },
         slow: slowest(pairs),
