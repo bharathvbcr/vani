@@ -1050,6 +1050,7 @@ function setPart(el: HTMLElement, role: string, want: string): boolean {
 function fillSplitDate(ref: FieldRef, saved: string): { ok: boolean; partial: boolean; long?: string } {
   const p = parseDate(saved);
   if (!p) return { ok: false, partial: false };
+  if (p.m === "" && ref.parts?.includes("month")) return { ok: false, partial: false }; // a year alone is no month and year: never half a date
   let any = false, partial = false;
   let long: string | undefined;
   ref.els.forEach((el, k) => {

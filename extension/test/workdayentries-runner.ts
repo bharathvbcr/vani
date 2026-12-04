@@ -52,7 +52,8 @@ async function owner(): Promise<void> {
   save("field of study vani section 2", ["Test Science"]);
   save("major", ["Test Science"]);
   save("discipline", ["Test Science"]);
-  for (const k of ["year", "year vani section 2", "year vani section 3", "year vani section 4"]) save(k, ["2017"]);
+  // What the first live capture stored for the four "Year" controls: the part's own automation id, numbered over the page.
+  ["year", "year vani section 2", "year vani section 3", "year vani section 4"].forEach((k, i) => save(k, ["2017"], { signatures: ["myworkdayjobs.com|dateSectionYear-input" + (i === 0 ? "" : "@" + (i + 1))] }));
   save(normalizeLabel("Education From"), ["2013"]);
   save(normalizeLabel("Education From (vani section 2)"), ["2017-09"]);
   save(normalizeLabel("Education To (Actual or Expected)"), ["2017"]);
@@ -79,7 +80,11 @@ async function owner(): Promise<void> {
   check("dates: a year-only date is one split-date field of one year control", edu.filter(x => x.info.kind === "date").every(x => x.widget === "split-date" && x.els.length === 1 && J(x.parts) === J(["year"])), J(edu.map(x => [x.info.label, x.widget])));
   check("fields: Degree and Field of Study in entry 2 are numbered by entry", edu.some(x => x.info.label === "Degree (vani section 2)") && edu.some(x => x.info.label === "Field of Study (vani section 2)"), J(edu.map(x => x.info.label)));
 
+  check("dates: From and To of an entry are told apart by their form field, not by the part's own id (every part is dateSectionYear-input)", J(edu.filter(x => x.info.kind === "date").map(x => x.info.automationId)) === J(["formField-firstYearAttended", "formField-lastYearAttended", "formField-firstYearAttended@2", "formField-lastYearAttended@2"]), J(edu.filter(x => x.info.kind === "date").map(x => x.info.automationId)));
   check("ids: a name that falls back to an id drops the page's counter, so the field has one name on every visit", J(edu.filter(x => x.info.label.startsWith("Field of Study")).map(x => x.info.name)) === J(["education--fieldOfStudy", "education--fieldOfStudy@2"]), J(edu.map(x => x.info.name)));
+
+  const gradYear = scanForm(document).refs.find(x => x.els[0]!.id === "gradYear")!;
+  check("dates: a year-looking control with a neighbour in its fieldset is still its own question, not the fieldset's date", gradYear.info.kind === "text" && gradYear.widget === "native" && gradYear.info.label === "Graduation year", J([gradYear.info.kind, gradYear.widget, gradYear.info.label]));
 
   const out = await fillAll(scanForm(document).refs, owned, host, {});
   const years = (name: string): string[] => [...section(name).querySelectorAll<HTMLInputElement>("input[role=spinbutton]")].map(i => i.value);

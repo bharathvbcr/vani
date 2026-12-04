@@ -835,6 +835,23 @@ describe("a field's character limit (maxlength)", () => {
     expect([mm.value, dd.value]).toEqual(["", ""]);
   });
 
+  test("a year-only split date takes the year of any saved shape; a month and year take nothing from a year alone", async () => {
+    for (const saved of ["2019", "2019-05", "2019-05-07", "05/2019", "05/07/2019"]) {
+      fresh();
+      const doc = new FakeDoc();
+      const yy = new FakeInput(doc, () => {});
+      const r: FieldRef = { info: info("Education From", "date"), els: [yy] as unknown as HTMLElement[], widget: "split-date", manual: "", parts: ["year"] };
+      expect(await fillRef(r, match("education from", [saved]))).toMatchObject({ filled: true, review: false });
+      expect(yy.value).toBe("2019");
+    }
+    fresh();
+    const doc = new FakeDoc();
+    const [mm, yy] = [new FakeInput(doc, () => {}), new FakeInput(doc, () => {})];
+    const pair: FieldRef = { info: info("From", "date"), els: [mm, yy] as unknown as HTMLElement[], widget: "split-date", manual: "", parts: ["month", "year"] };
+    expect(await fillRef(pair, match("from", ["2019"]))).toMatchObject({ filled: false, reason: "no_option" });
+    expect([mm.value, yy.value]).toEqual(["", ""]);
+  });
+
   test("fillAll leaves the too-long field to the person and fills the others", async () => {
     fresh();
     const doc = new FakeDoc();

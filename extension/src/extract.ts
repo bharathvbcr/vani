@@ -896,9 +896,12 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
  * The name of the section a Workday entry is in, from its heading (the element whose id is the section's aria-labelledby),
  * else from that id ("Work-Experience-section" is "Work Experience").
  */
+/** Longest section name put in a label: a long heading would push the legend past normalizeLabel's cut and make From and To one key. */
+const MAX_SECTION_NAME = 40;
+
 function sectionName(section: Element): string {
   const id = sectionIdOf(section);
-  return clean(byId(section, id)?.textContent) || id.replace(/-section$/, "").replace(/-+/g, " ");
+  return clean(byId(section, id)?.textContent).slice(0, MAX_SECTION_NAME).trim() || id.replace(/-section$/, "").replace(/-+/g, " ").slice(0, MAX_SECTION_NAME).trim();
 }
 
 /**
@@ -979,13 +982,14 @@ function partValue(el: HTMLElement): string {
 }
 
 /**
- * Whether a year control is a whole date by itself (Workday's Education From / To): it sits in a fieldset, and no other part
- * of a date does. A month box that failed to pair with its year (together()) leaves the year in the same fieldset, so the
- * year is not taken alone and no month is left orphaned.
+ * Whether a year control is a whole date by itself (Workday's Education From / To): the one control of a fieldset, whose legend
+ * is the date's question. A fieldset with another control is a form section, and its year a question of its own ("Graduation
+ * year" among a school and a degree). A month box that failed to pair with its year (together()) is such a neighbour too, so
+ * the year is not taken alone and no month is left orphaned.
  */
-function yearAlone(r: FieldRef, refs: readonly FieldRef[]): boolean {
+function yearAlone(r: FieldRef): boolean {
   const set = r.els[0]!.closest("fieldset");
-  return set !== null && !refs.some(o => o !== r && datePart(o) !== "" && set.contains(o.els[0]!));
+  return set !== null && set.querySelectorAll(CANDIDATE).length === 1;
 }
 
 function mergeSplits(refs: FieldRef[]): FieldRef[] {
@@ -1007,7 +1011,7 @@ function mergeSplits(refs: FieldRef[]): FieldRef[] {
         i += run.length - 1;
         continue;
       }
-      if (role === "year" && yearAlone(r, refs)) { out.push(dateRef(run, ["year"])); continue; }
+      if (role === "year" && yearAlone(r)) { out.push(dateRef(run, ["year"])); continue; }
     }
     const next = refs[i + 1];
     if (next) {
@@ -1022,7 +1026,9 @@ function mergeSplits(refs: FieldRef[]): FieldRef[] {
 function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   const els = run.map(r => r.els[0]!);
   const avoid = ["month", "day", "year", "mm", "dd", "yyyy", "yy", ...run.flatMap(ownHints).map(normalizeLabel)];
-  const container = els[0]!.closest("[data-automation-id]");
+  // The form field around the date, never a part's own automation id: Workday's parts are all "dateSectionYear-input", which would
+  // give From and To of every entry one signature (the part's own id is what datePartRole already reads).
+  const container = els[0]!.parentElement?.closest("[data-automation-id]");
   const label = groupLabel([els[0]!], avoid, true) || "Date";
   const info = base(els[0]!, "date", label);
   delete info.maxChars; // the month box's limit says nothing about the date

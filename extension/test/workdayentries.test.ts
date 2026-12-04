@@ -9,6 +9,7 @@ import { FILL_HARD_MS, FILL_SOFT_MS, PROMPT_TIMING, newFillDeadline, newPromptBu
 import { FRAME_REPLY_MS } from "../src/frames";
 import { TRIGGERS } from "../src/fillreportwire";
 import { matchField } from "../src/match";
+import { normalizeLabel } from "../src/normalize";
 import { assignSections, entryAs } from "../src/sections";
 import { type Answer, type FieldInfo, emptyBank } from "../src/types";
 
@@ -995,5 +996,41 @@ describe("numbering by entry", () => {
     addSection(pg, WE, ["Job Title"], { entries: 2 });
     for (const n of ["a", "b"]) pg.doc.body.append(pg.doc.el("input", { "data-label": "Job Title", "data-kind": "text", name: n }));
     expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Job Title", "Job Title (vani section 2)", "Job Title", "Job Title (vani section 2)"]);
+  });
+});
+
+describe("a split date inside an entry is named for its section", () => {
+  /** A split date as scanForm reads it, in entry `n` of a section whose heading says `heading` (null: no heading element). */
+  const dated = (heading: string | null, entries = 2): { refs: FieldRef[]; labels: string[] } => {
+    const pg = newPage();
+    const group = pg.doc.body.append(pg.doc.el("div", { role: "group", "aria-labelledby": "Work-Experience-section" }));
+    if (heading !== null) group.append(pg.doc.el("h4", { id: "Work-Experience-section" }, heading));
+    group.append(pg.doc.el("button", { "data-automation-id": "add-button" }, "Add"));
+    for (let n = 1; n <= entries; n++) {
+      const id = "Work-Experience-" + n + "-panel";
+      const entry = group.insertBefore(pg.doc.el("div", { role: "group", "aria-labelledby": id }), group.children.at(-1)!);
+      entry.append(pg.doc.el("input", { "data-label": "From*", name: "f" + n }));
+      entry.append(pg.doc.el("input", { "data-label": "To*", name: "t" + n }));
+    }
+    const refs = group.querySelectorAll("input").map(el => ({ info: { kind: "date", label: el.attrs["data-label"]!, name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] }, els: [el as unknown as HTMLElement], widget: "split-date" as const, manual: "" }));
+    numberRefs(refs);
+    return { refs, labels: refs.map(r => r.info.label) };
+  };
+
+  test("the section's heading, then the legend, then the entry's number", () => {
+    expect(dated("Work Experience").labels).toEqual(["Work Experience From*", "Work Experience To*", "Work Experience From* (vani section 2)", "Work Experience To* (vani section 2)"]);
+  });
+  test("no heading element: the id of the section's label, dashes as spaces", () => {
+    expect(dated(null, 1).labels).toEqual(["Work Experience From*", "Work Experience To*"]);
+  });
+  test("a long heading is cut, so the legend and the number still tell From from To", () => {
+    const { labels } = dated("Work Experience ".repeat(40), 2);
+    expect(new Set(labels.map(l => normalizeLabel(l))).size).toBe(4);
+    expect(labels.every(l => l.length < 100)).toBe(true);
+  });
+  test("a field that is not a date is not named for the section", () => {
+    const pg = newPage();
+    const sec = addSection(pg, WE, ["From", "Job Title"], { entries: 1 });
+    expect(fieldsOf(sec).map(r => r.info.label)).toEqual(["From", "Job Title"]);
   });
 });
