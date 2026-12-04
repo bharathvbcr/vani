@@ -117,6 +117,16 @@ describe("69: at MAX_ANSWERS a new answer is refused, counted and shown, never e
     expect(r.added + r.updated).toBe(r.stored!.length);
   });
 
+  test("stored leaves out a model draft and a provider's value: saved for review, not the person's answer", () => {
+    const r = mergeCapture(emptyBank(), [
+      { ...field("Why this company", "a draft the model wrote"), drafted: true },
+      { ...field("Years of Rust", "4"), aiApplied: true },
+      field("Favourite tool", "hammer"),
+    ], "x.example", now);
+    expect(r.added).toBe(3);
+    expect(r.stored).toEqual([2]);
+  });
+
   test("isCaptureReply bounds stored: whole non-negative indexes under the 500-field cap", () => {
     const reply = { added: 1, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 };
     expect(isCaptureReply({ ...reply, stored: [0, 499] })).toBe(true);

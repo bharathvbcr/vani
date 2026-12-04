@@ -490,7 +490,8 @@ export function notice(doc: Document, text: string, primary?: NoticeAction, seco
   return el;
 }
 
-export interface NoticeButton { label: string; onClick: () => void; primary?: boolean; disabled?: boolean }
+/** `trusted`: runs for a person's click only (trustedClick), never one a page script dispatched; for a button that binds, attaches or spends. */
+export interface NoticeButton { label: string; onClick: () => void; primary?: boolean; disabled?: boolean; trusted?: boolean }
 
 /** A notice card with any number of buttons (notice() holds two): the resume offer asks with up to four. */
 export function noticeCard(doc: Document, text: string, buttons: readonly NoticeButton[] = []): HTMLElement {
@@ -498,7 +499,7 @@ export function noticeCard(doc: Document, text: string, buttons: readonly Notice
   if (buttons.length) {
     const row = make(doc, "div", "card-actions");
     for (const b of buttons) {
-      const el = button(doc, b.primary ? "primary sm" : "sm", b.label, b.onClick);
+      const el = button(doc, b.primary ? "primary sm" : "sm", b.label, b.onClick, b.trusted ? ev => ev.isTrusted === true : undefined);
       if (b.disabled) el.setAttribute("disabled", "");
       row.append(el);
     }

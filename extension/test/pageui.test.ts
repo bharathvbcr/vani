@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PAGE_CSS, mountUi, notice, panel, section, tooltip, boardCard, type PanelOptions } from "../src/pageui";
+import { PAGE_CSS, mountUi, notice, noticeCard, panel, section, tooltip, boardCard, type PanelOptions } from "../src/pageui";
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -216,6 +216,20 @@ describe("builders", () => {
     calls.length = 0;
     for (const b of [p.fill, p.undo]) asNode(b).click({ isTrusted: true });
     expect(calls).toEqual(["fill", "undo"]);
+  });
+
+  test("noticeCard: a button marked trusted (the resume offer's) runs for a person's click only; others for any click", () => {
+    const calls: string[] = [];
+    const card = asNode(noticeCard(doc, "Attach a resume?", [
+      { label: "Attach", onClick: () => calls.push("attach"), trusted: true },
+      { label: "Dismiss", onClick: () => calls.push("dismiss") },
+    ]));
+    const [attach, dismiss] = card.walk().filter(n => n.tagName === "button");
+    for (const b of [attach!, dismiss!]) { b.click({ isTrusted: false }); b.click(); }
+    expect(calls).toEqual(["dismiss", "dismiss"]);
+    calls.length = 0;
+    attach!.click({ isTrusted: true });
+    expect(calls).toEqual(["attach"]);
   });
 
   test("panel: minimise toggles and reports; busy disables the actions", () => {

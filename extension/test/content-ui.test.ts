@@ -32,6 +32,8 @@ describe("everything injected shares one host, with no inline style", () => {
     expect(between("function showResumeOverlay(", "\n}\n")).toContain("u.overlay.append(back)");
     expect(content).not.toContain("ensureAppliedBar");
     expect(content).not.toContain("ensureResumeBar");
+    // The resume offer's buttons bind, attach or build (which spends): a person's click only, never a page script's.
+    expect(between("function resumeCard(", "\n}\n")).toContain("trusted: true");
     expect(content).not.toContain("ensureTooltip");
   });
 

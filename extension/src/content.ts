@@ -1675,7 +1675,8 @@ async function saveOne(ref: FieldRef): Promise<void> {
   }
   // The background accepted this value. Remember it so a later page-wide Save does not count it again.
   const stored = reply.added + reply.updated > 0;
-  if (stored && !reply.skippedFull) reportLearned([ref]);
+  // A "learned" row only when the background names this one field (index 0) as stored as the person's answer.
+  if (reply.stored?.includes(0) === true) reportLearned([ref]);
   const alreadyHeld = reply.added + reply.updated + reply.skippedSecret + reply.skippedSelfId + reply.skippedEmpty + (reply.skippedFull ?? 0) === 0;
   if (stored || alreadyHeld) tracker.noteSent(field, lastBank?.settings.captureSelfId === true);
   void scheduleScan();
@@ -2158,7 +2159,7 @@ const RESUME_BUTTONS: Record<OfferAction, { label: string; primary: boolean; run
 let resumeRecentLabel = RESUME_BUTTONS.recent.label;
 
 function resumeCard(text: string, actions: readonly OfferAction[], disabled: boolean): HTMLElement {
-  return noticeCard(text, actions.map(a => ({ label: a === "recent" ? resumeRecentLabel : RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled })));
+  return noticeCard(text, actions.map(a => ({ label: a === "recent" ? resumeRecentLabel : RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled, trusted: true })));
 }
 
 const resumeUi: OfferUi = {

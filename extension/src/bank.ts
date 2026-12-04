@@ -105,7 +105,8 @@ export interface CaptureResult {
   skippedFull?: number;
   /**
    * The rows saved as the person's own answer (added or updated from what they typed), by index into the captured
-   * fields. Not a Fill value coming back, a basics removal, or a row the bank skipped, kept or refused. The page's
+   * fields. Not a Fill value coming back, a basics removal, a model draft, a provider's value, or a row the bank skipped
+   * or refused. The page's
    * fill report claims these as "learned"; a reply without it claims none.
    */
   stored?: number[];
@@ -425,7 +426,8 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     out.answers[target] = next;
     owners.add(next);
     if (prev) res.updated++; else res.added++;
-    res.stored!.push(i);
+    // A model draft or a provider's value is saved for review, not as the person's answer.
+    if (!ai && f.drafted !== true) res.stored!.push(i);
 
     // Review's copy took this wording for the hinted answer: no other answer keeps it, or Fill would find two holders.
     if (hinted && label) {
