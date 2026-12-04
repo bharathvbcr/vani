@@ -20,14 +20,15 @@ public enum FillReports {
     static let maxRounds = 8
     static let maxCount = 100_000
     static let maxMs = 600_000
+    static let maxBankChunks = 1000
 
-    static let triggers: Set<String> = ["fill", "step", "submit", "review", "apply", "suggest", "correction", "undo", "frames"]
+    static let triggers: Set<String> = ["fill", "step", "submit", "review", "apply", "suggest", "correction", "undo", "frames", "capture"]
     static let exits: Set<String> = ["done", "no_bank", "busy", "threw", "no_fields", "timeout"]
     static let rowReasons: Set<String> = [
         "no_match", "no_option", "untouchable", "manual", "detached", "not_run", "no_resume", "resume_unavailable", "refused",
         "no_cover", "cover_unavailable", "too_long", "check",
         "empty_required", "invalid", "unattached_file", "manual_action",
-        "rejected_value", "review_flag", "review_unused", "apply_failed", "corrected", "undone", "frame_no_answer",
+        "rejected_value", "review_flag", "review_unused", "apply_failed", "corrected", "undone", "learned", "frame_no_answer",
     ]
     static let details: Set<String> = ["kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused"]
     static let widgets: Set<String> = ["native", "combobox", "aria-radio", "aria-checkbox", "contenteditable", "split-date", "split-phone", ""]
@@ -154,7 +155,7 @@ public enum FillReports {
 
     private static func msBlock(_ x: Any) -> [String: Any]? {
         let counters = ["total", "firstWrite", "bank", "scan", "meaning", "contacts", "choose"]
-        guard let m = record(x), onlyKeys(m, counters + ["rounds"]), let rounds = m["rounds"] as? [Any],
+        guard let m = record(x), onlyKeys(m, counters + ["rounds", "bankNative", "bankChunks"]), let rounds = m["rounds"] as? [Any],
               rounds.count <= maxRounds else { return nil }
         var out: [String: Any] = [:]
         for k in counters {
@@ -168,6 +169,12 @@ public enum FillReports {
             kept.append(["fill": fill, "settle": settle])
         }
         out["rounds"] = kept
+        // The two bank-read fields come together: native time without a chunk count (or the reverse) is not a timed read.
+        if m["bankNative"] != nil || m["bankChunks"] != nil {
+            guard let native = int(m["bankNative"], maxMs), let chunks = int(m["bankChunks"], maxBankChunks), chunks != 0 else { return nil }
+            out["bankNative"] = native
+            out["bankChunks"] = chunks
+        }
         return out
     }
 

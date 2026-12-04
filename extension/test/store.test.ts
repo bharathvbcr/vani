@@ -276,6 +276,75 @@ describe("store: native mode", () => {
     expect(loaded.answers.testKey?.value).toEqual(["chunkedValue"]);
   });
 
+  describe("bank read timing", () => {
+    function timedHost(bank: Bank, steps: { moveOnce?: boolean } = {}) {
+      const full = JSON.stringify(bank);
+      const mid = Math.floor(full.length / 2);
+      let gets = 0;
+      let t = 1000;
+      const transport: Transport = async msg => {
+        const m = msg as Record<string, unknown>;
+        if (m.op === "ping") return { ok: true, protocol: 1, rev: 3 };
+        t += 40; // every native call costs 40 ms on this clock
+        if (m.op === "get") {
+          gets++;
+          return { rev: 3, chunked: true, totalBytes: new TextEncoder().encode(full).length, chunkIndex: 0, chunkCount: 2, chunk: full.slice(0, mid) };
+        }
+        if (m.op === "getChunk") {
+          if (steps.moveOnce && gets === 1) return { conflict: true, rev: 4 };
+          return { rev: 3, chunkIndex: 1, chunkCount: 2, chunk: full.slice(mid) };
+        }
+        return { error: "unexpected" };
+      };
+      return { transport, now: () => t, gets: () => gets };
+    }
+    const bank = (): Bank => ({ ...emptyBank(), answers: { city: answer("city", "v", "2026-01-01") } });
+
+    test("a fresh read reports the time spent in native calls and how many replies came back", async () => {
+      const h = timedHost(bank());
+      const store = createStore({ transport: h.transport, local: new FakeLocal(), now: h.now });
+      const s = await store.loadSnapshot({ fresh: true });
+      expect(s.native).toEqual({ ms: 80, chunks: 2 });
+    });
+
+    test("a read restarted by a moved revision adds up every call it made", async () => {
+      const h = timedHost(bank(), { moveOnce: true });
+      const store = createStore({ transport: h.transport, local: new FakeLocal(), now: h.now });
+      const s = await store.loadSnapshot({ fresh: true });
+      expect(h.gets()).toBe(2);
+      expect(s.native).toEqual({ ms: 40 * 4, chunks: 4 }); // get, getChunk (moved), get, getChunk
+    });
+
+    test("a copy served from the memo carries no timing: it was not timed for this caller", async () => {
+      const h = timedHost(bank());
+      const store = createStore({ transport: h.transport, local: new FakeLocal(), now: h.now });
+      await store.loadSnapshot({ fresh: true });
+      const again = await store.loadSnapshot();
+      expect(again.native).toBeUndefined();
+      expect(h.gets()).toBe(1);
+    });
+
+    test("an unchunked bank is one reply", async () => {
+      let t = 0;
+      const transport: Transport = async msg => {
+        const m = msg as Record<string, unknown>;
+        if (m.op === "ping") return { ok: true, protocol: 1, rev: 3 };
+        t += 7;
+        return { rev: 3, bank: bank() };
+      };
+      const store = createStore({ transport, local: new FakeLocal(), now: () => t });
+      expect((await store.loadSnapshot({ fresh: true })).native).toEqual({ ms: 7, chunks: 1 });
+    });
+
+    test("a browser-stored bank has no native time", async () => {
+      const transport: Transport = async () => { throw new Error("no host"); };
+      const store = createStore({ transport, local: new FakeLocal() });
+      const s = await store.loadSnapshot({ fresh: true });
+      expect(s.rev).toBeNull();
+      expect(s.native).toBeUndefined();
+    });
+  });
+
   describe("chunked get integrity", () => {
     // A chunked host: `declared` is the totalBytes it reports; `damage` rewrites the joined text.
     function chunkedHost(bank: Bank, declared: (actual: number) => unknown, damage: (s: string) => string = s => s) {

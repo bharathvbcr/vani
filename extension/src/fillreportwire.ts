@@ -25,8 +25,10 @@ export const MAX_SLOW = 5;
 export const MAX_ROUNDS = 8;
 export const MAX_COUNT = 100_000;
 export const MAX_MS = 600_000;
+/** Most chunks one bank read can report: a bank at its cap needs a few dozen, this is far above that. */
+export const MAX_BANK_CHUNKS = 1000;
 
-export const TRIGGERS = ["fill", "step", "submit", "review", "apply", "suggest", "correction", "undo", "frames"] as const;
+export const TRIGGERS = ["fill", "step", "submit", "review", "apply", "suggest", "correction", "undo", "frames", "capture"] as const;
 export const EXITS = ["done", "no_bank", "busy", "threw", "no_fields", "timeout"] as const;
 export const ROW_REASONS = [
   // Fill's own reasons (fill.ts FillOutcome.reason, has_value excepted: a field that already held a value is not an issue)
@@ -42,6 +44,9 @@ export const ROW_REASONS = [
   "review_flag", "review_unused", "apply_failed",
   // the person changed what Fill wrote, or undid the fill
   "corrected", "undone",
+  // the capture (Submit, Next, Save) newly saved or changed the person's own answer to this field: a field an earlier
+  // fill left as no_match, not_run or manual has since been answered (trigger "capture"; the reader hides the older rows)
+  "learned",
   // a frame that did not answer the Fill fan-out
   "frame_no_answer",
 ] as const;
@@ -94,7 +99,14 @@ export interface FillReport {
   rowsDropped: number;
   rows: FillReportRow[];
   meaning?: { state: typeof MEANING_STATES[number]; omitted: number };
-  ms?: { total: number; firstWrite: number; bank: number; scan: number; meaning: number; contacts: number; choose: number; rounds: { fill: number; settle: number }[] };
+  ms?: {
+    total: number; firstWrite: number;
+    /** The page's whole wait for the bank: queue, messaging, the native call and the transfer. */
+    bank: number;
+    /** Of that, the time inside the Mac app's native calls (every get and getChunk, retries included), and how many replies (chunks) came back. Both or neither: absent when the read was not timed (an older build, the browser's own store). */
+    bankNative?: number; bankChunks?: number;
+    scan: number; meaning: number; contacts: number; choose: number; rounds: { fill: number; settle: number }[];
+  };
   calls?: { contacts: number; choose: number; similar: number };
   slow?: { widget: WidgetName; kind: string; ms: number; reason: RowReason | "filled" }[];
   error?: { name: string; message: string; at: string[] };
@@ -187,7 +199,7 @@ function row(x: unknown): FillReportRow | null {
 
 function msBlock(x: unknown): FillReport["ms"] | null {
   const keys = ["total", "firstWrite", "bank", "scan", "meaning", "contacts", "choose", "rounds"] as const;
-  if (!isRecord(x) || !onlyKeys(x, keys) || !Array.isArray(x.rounds) || x.rounds.length > MAX_ROUNDS) return null;
+  if (!isRecord(x) || !onlyKeys(x, [...keys, "bankNative", "bankChunks"]) || !Array.isArray(x.rounds) || x.rounds.length > MAX_ROUNDS) return null;
   const n: Record<string, number> = {};
   for (const k of keys) {
     if (k === "rounds") continue;
@@ -202,7 +214,15 @@ function msBlock(x: unknown): FillReport["ms"] | null {
     if (fill === null || settle === null) return null;
     rounds.push({ fill, settle });
   }
-  return { total: n.total!, firstWrite: n.firstWrite!, bank: n.bank!, scan: n.scan!, meaning: n.meaning!, contacts: n.contacts!, choose: n.choose!, rounds };
+  const out: NonNullable<FillReport["ms"]> = { total: n.total!, firstWrite: n.firstWrite!, bank: n.bank!, scan: n.scan!, meaning: n.meaning!, contacts: n.contacts!, choose: n.choose!, rounds };
+  // The two bank-read fields come together: native time without a chunk count (or the reverse) is not a timed read.
+  if (x.bankNative !== undefined || x.bankChunks !== undefined) {
+    const native = strictInt(x.bankNative, MAX_MS), chunks = strictInt(x.bankChunks, MAX_BANK_CHUNKS);
+    if (native === null || chunks === null || chunks === 0) return null;
+    out.bankNative = native;
+    out.bankChunks = chunks;
+  }
+  return out;
 }
 
 /**

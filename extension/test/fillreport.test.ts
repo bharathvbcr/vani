@@ -27,6 +27,34 @@ const scan = { fields: 5, capped: false, nodesCapped: false, unread: 0 };
 const input = (rows: FillReportRow[], p: Partial<BuildInput> = {}): BuildInput => ({ trigger: "fill", exit: "done", portal: "workday", scan, filled: 3, rows, ...p });
 const distinct = (n: number): FillReportRow[] => Array.from({ length: n }, (_, i) => rowOf(ref({ label: `Question ${i}`, name: `q${i}` }), "no_match", {}, []));
 
+describe("learned rows", () => {
+  test("a learned row is a row of its own reason, with labels and ids and never a value", () => {
+    const f = info({ label: "Favourite colour", name: "colour", value: ["teal-green"] });
+    const row = rowOf({ info: f }, "learned", {}, []);
+    expect(row).toMatchObject({ reason: "learned", label: "Favourite colour", name: "colour", cls: "standard", widget: "" });
+    expect(JSON.stringify(row)).not.toContain("teal-green");
+    const report = buildFillReport({ trigger: "capture", exit: "done", portal: "other", scan, filled: 0, rows: [row] });
+    expect(report?.trigger).toBe("capture");
+    expect(report?.rows).toEqual([row]);
+  });
+  test("a label that carries the owner's own value is scrubbed like any other row's", () => {
+    const row = rowOf({ info: info({ label: "Is your name Ada Lovelace? ada@example.com" }) }, "learned", {}, PERSONAL);
+    expect(row.label).not.toMatch(/Ada|Lovelace|ada@/);
+    expect(row.label).toContain("[you]");
+    expect(rowOf({ info: info({ label: "Call 555 123 4567 back" }) }, "learned", {}, []).label).toBe("Call [number] back");
+  });
+  test("a self-ID or secret field's label is withheld, its class says what it was", () => {
+    expect(rowOf({ info: info({ label: "Gender", name: "gender", kind: "select" }) }, "learned", {}, [])).toMatchObject({ cls: "self_id", label: "" });
+    expect(rowOf({ info: info({ label: "Password", name: "pw", kind: "password" }) }, "learned", {}, [])).toMatchObject({ cls: "secret", label: "" });
+  });
+  test("more learned rows than MAX_ROWS are counted, not sent", () => {
+    const rows = Array.from({ length: MAX_ROWS + 20 }, (_, i) => rowOf({ info: info({ label: `Question ${i}`, name: `q${i}` }) }, "learned", {}, []));
+    const report = buildFillReport({ trigger: "capture", exit: "done", portal: "other", scan, filled: 0, rows })!;
+    expect(report.rows.length).toBe(MAX_ROWS);
+    expect(report.rowsDropped).toBe(20);
+  });
+});
+
 describe("scrubPersonal", () => {
   test("replaces whole words in any case, longest value first", () => {
     expect(scrubPersonal("Is ADA LOVELACE your name?", PERSONAL)).toBe("Is [you] your name?");

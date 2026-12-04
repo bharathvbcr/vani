@@ -50,6 +50,37 @@ describe("createFillTelemetry", () => {
     expect(validateFillReport(r)).not.toBeNull();
   });
 
+  test("the bank read's native time and chunk count ride in ms only when the read was timed", () => {
+    const c = clock();
+    const tel = createFillTelemetry(c.now);
+    const end = tel.span("bank"); c.tick(1800); end();
+    tel.onBankNative({ ms: 1500, chunks: 3 });
+    const r = tel.toReport({ trigger: "fill", exit: "done", portal: "workday", scan, personal: [] })!;
+    expect(r.ms?.bank).toBe(1800);
+    expect(r.ms?.bankNative).toBe(1500);
+    expect(r.ms?.bankChunks).toBe(3);
+    expect(validateFillReport(r)).toEqual(r);
+
+    const untimed = createFillTelemetry(clock().now);
+    untimed.onBankNative(undefined);
+    const u = untimed.toReport({ trigger: "fill", exit: "done", portal: "workday", scan, personal: [] })!;
+    expect(Object.keys(u.ms!)).not.toContain("bankNative");
+    expect(Object.keys(u.ms!)).not.toContain("bankChunks");
+  });
+
+  test("a hostile native time or chunk count is clamped into the contract, never refused", () => {
+    const tel = createFillTelemetry(clock().now);
+    tel.onBankNative({ ms: 9e12, chunks: 5e6 });
+    const r = tel.toReport({ trigger: "fill", exit: "done", portal: "other", scan, personal: [] })!;
+    expect(r.ms?.bankNative).toBe(600_000);
+    expect(r.ms?.bankChunks).toBe(1000);
+    const neg = createFillTelemetry(clock().now);
+    neg.onBankNative({ ms: -5, chunks: 0 });
+    const n = neg.toReport({ trigger: "fill", exit: "done", portal: "other", scan, personal: [] })!;
+    expect(n.ms?.bankNative).toBe(0);
+    expect(n.ms?.bankChunks).toBe(1);
+  });
+
   test("nothing written leaves firstWrite 0; an empty fill still reports", () => {
     const c = clock();
     const tel = createFillTelemetry(c.now);

@@ -67,6 +67,12 @@ export interface TrackerDeps {
    * fill was undone or cleared (its record is gone). Carries no value.
    */
   onCorrection?: (ref: FieldRef) => void;
+  /**
+   * A flush's save was accepted and stored answers (the reply counted an add or an update, and no refusal, failure or
+   * full bank): the fields it sent that hold an answer of the person's own. Carries each field's own page text, as a
+   * scan read it; the content script turns them into "learned" rows. Not called for the pagehide flush (the page is going).
+   */
+  onLearned?: (fields: readonly FieldInfo[]) => void;
   commitMs?: number;
   domMs?: number;
   domMaxWaitMs?: number;
@@ -418,8 +424,17 @@ export function createTracker(d: TrackerDeps): Tracker {
       ...(refused !== undefined ? { refused } : {}),
       unchanged: diff.unchanged + skipped, reason, failed: batch.length > 0 && reply === null, notSent: diff.send.length - batch.length,
     };
+    if (reply && !res.failed && !res.refused && !reply.skippedFull && reply.added + reply.updated > 0) learned(batch);
     d.onResult?.(res);
     return res;
+  }
+
+  /** The batch fields that hold an answer of the person's own: not a secret or withheld self-ID field (sent empty), not a model draft or a provider's value (saved for review only). */
+  function learned(batch: readonly FieldInfo[]): void {
+    if (!d.onLearned) return;
+    try {
+      d.onLearned(batch.filter(f => f.kind !== "password" && classify(f) !== "secret" && f.drafted !== true && f.aiApplied !== true && f.value.some(v => v.trim() !== "")));
+    } catch { /* a reporting failure must not stop the capture */ }
   }
 
   /**

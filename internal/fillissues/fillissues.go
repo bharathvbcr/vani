@@ -75,12 +75,17 @@ type Scan struct {
 	Fields int `json:"fields"`
 }
 
-// MS is a fill's timing in milliseconds.
+// MS is a fill's timing in milliseconds. Bank is the page's whole wait for the saved answers; BankNative is, of that, the
+// time inside the Mac app's native calls and BankChunks how many replies came back. Both are absent from a report whose
+// read was not timed (an older build, the browser's own store), so they are pointers: absent is not zero.
 type MS struct {
-	Total      int `json:"total"`
-	FirstWrite int `json:"firstWrite"`
-	Meaning    int `json:"meaning"`
-	Contacts   int `json:"contacts"`
+	Total      int  `json:"total"`
+	FirstWrite int  `json:"firstWrite"`
+	Bank       int  `json:"bank"`
+	Meaning    int  `json:"meaning"`
+	Contacts   int  `json:"contacts"`
+	BankNative *int `json:"bankNative"`
+	BankChunks *int `json:"bankChunks"`
 }
 
 // ErrInfo is the error a report carries, page-influenced text.
@@ -221,6 +226,8 @@ type Options struct {
 	Portal string
 	// Limit caps the issues and the errors listed per host; the totals stay whole. 0 lists none.
 	Limit int
+	// All also lists the issues a later capture has answered (AnsweredSince); by default they are counted, not listed.
+	All bool
 }
 
 // Issue is one kind of field a fill left on one host, counted once per report that has it.
@@ -241,6 +248,10 @@ type Issue struct {
 	FirstBuild    string `json:"first_build"`
 	LastBuild     string `json:"last_build"`
 	PossiblyFixed bool   `json:"possibly_fixed"`
+	// AnsweredSince is the time of the first capture after this issue's last report that saved the person's own answer to
+	// the same field on the same host (a "learned" row with this issue's kind, label and name); empty when none did.
+	// Only a no_match, not_run or manual issue can be answered.
+	AnsweredSince string `json:"answered_since,omitempty"`
 	// Details and Vias count the detail and the via/band the rows of this issue carried, most common first
 	// (a via reads "fuzzy/mid"); MedianMs is the median of the rows' own fill time, when any had one.
 	Details  []Tally `json:"details"`
@@ -301,6 +312,27 @@ type Timing struct {
 	MeaningMedianMs    int `json:"meaning_median_ms"`
 	ContactsMedianMs   int `json:"contacts_median_ms"`
 	FirstWriteMedianMs int `json:"first_write_median_ms"`
+	// BankMedianMs and BankMaxMs are the page's wait for the saved answers over the same reports; BankSlow of them took
+	// SlowBankMs or more.
+	BankMedianMs int `json:"bank_median_ms"`
+	BankMaxMs    int `json:"bank_max_ms"`
+	BankSlow     int `json:"bank_slow"`
+	// BankNative covers only the reports whose bank read was timed in the Mac app, and is absent when none was.
+	BankNative *BankNative `json:"bank_native,omitempty"`
+}
+
+// SlowBankMs is the bank wait from which a read counts as slow in Timing.BankSlow.
+const SlowBankMs = 500
+
+// BankNative splits the bank wait of the reports that timed it: NativeMedianMs inside the Mac app's native calls,
+// OverheadMedianMs the rest (queue wait and messaging between the page, the extension and the Mac app), and the
+// median number of replies (chunks) the transfer took.
+type BankNative struct {
+	N                int `json:"n"`
+	NativeMedianMs   int `json:"native_median_ms"`
+	NativeMaxMs      int `json:"native_max_ms"`
+	OverheadMedianMs int `json:"overhead_median_ms"`
+	ChunksMedian     int `json:"chunks_median"`
 }
 
 // ScanProblem is a fill report whose scan found no fields at all.
@@ -334,9 +366,11 @@ type Host struct {
 	Issues       []Issue       `json:"issues"`
 	IssuesTotal  int           `json:"issues_total"`
 	IssuesHidden int           `json:"issues_hidden"`
-	Errors       []ErrorGroup  `json:"errors"`
-	ErrorsTotal  int           `json:"errors_total"`
-	ErrorsHidden int           `json:"errors_hidden"`
+	// IssuesAnswered counts the issues a later capture answered that were left out of Issues (and of IssuesTotal); 0 with Options.All.
+	IssuesAnswered int          `json:"issues_answered"`
+	Errors         []ErrorGroup `json:"errors"`
+	ErrorsTotal    int          `json:"errors_total"`
+	ErrorsHidden   int          `json:"errors_hidden"`
 
 	lastWhen time.Time
 }
@@ -369,7 +403,24 @@ type repInfo struct {
 	keys                    map[issueKey]struct{}
 }
 
+// fieldKey is what ties a learned row to the issue it answers: the field's kind, label and name (as issueKey builds them).
+type fieldKey struct{ kind, label, name string }
+
+// answer is one capture that saved the person's own answer to a field: when, and the log's own text for that time.
+type answer struct {
+	when time.Time
+	at   string
+}
+
+// answerable are the reasons whose field a later saved answer settles: Fill found no answer, did not run, or could not drive it.
+var answerable = map[string]bool{"no_match": true, "not_run": true, "manual": true}
+
 type hostAcc struct {
+	learned map[fieldKey][]answer
+	bank    []int
+	native  []int
+	chunks  []int
+	over    []int
 	host    Host
 	issues  map[issueKey]*Issue
 	errs    map[errKey]*ErrorGroup
@@ -419,7 +470,7 @@ func Aggregate(l *Log, opt Options) Result {
 			p = &Portal{Portal: k[0], Hosts: []Host{}}
 			byPortal[k[0]] = p
 		}
-		h := a.finish(opt.Limit)
+		h := a.finish(opt.Limit, opt.All)
 		p.Reports += h.Reports
 		p.Hosts = append(p.Hosts, h)
 	}
@@ -482,6 +533,12 @@ func (a *hostAcc) add(ln *Line) {
 			a.meaning = append(a.meaning, r.MS.Meaning)
 			a.contact = append(a.contact, r.MS.Contacts)
 			a.first = append(a.first, r.MS.FirstWrite)
+			a.bank = append(a.bank, r.MS.Bank)
+			if r.MS.BankNative != nil && r.MS.BankChunks != nil {
+				a.native = append(a.native, *r.MS.BankNative)
+				a.chunks = append(a.chunks, *r.MS.BankChunks)
+				a.over = append(a.over, max(0, r.MS.Bank-*r.MS.BankNative))
+			}
 		}
 	}
 	if e := r.Error; e != nil {
@@ -501,6 +558,17 @@ func (a *hostAcc) add(ln *Line) {
 	}
 	rep := repInfo{trigger: r.Trigger, build: ln.Build, version: ln.Version, keys: map[issueKey]struct{}{}}
 	for _, row := range r.Rows {
+		if row.Reason == "learned" {
+			// A saved answer is not an issue: it settles earlier rows of the same field (see finish).
+			if row.Label != "" || row.Name != "" {
+				fk := fieldKey{row.Kind, row.Label, row.Name}
+				if a.learned == nil {
+					a.learned = map[fieldKey][]answer{}
+				}
+				a.learned[fk] = append(a.learned[fk], answer{ln.when, ln.At})
+			}
+			continue
+		}
 		k := issueKey{r.Trigger, row.Reason, row.Kind, row.Widget, row.Cls, row.Label, row.Name, row.AutomationID}
 		if _, dup := rep.keys[k]; dup {
 			continue
@@ -533,12 +601,37 @@ func (a *hostAcc) add(ln *Line) {
 	a.reps = append(a.reps, rep)
 }
 
-func (a *hostAcc) finish(limit int) Host {
+// answeredSince is the log time of the first capture strictly after `after` that saved an answer to the field, or "". A
+// field with no label and no name has no identity to match on and is never answered.
+func (a *hostAcc) answeredSince(k fieldKey, after time.Time) string {
+	if k.label == "" && k.name == "" {
+		return ""
+	}
+	var best answer
+	for _, an := range a.learned[k] {
+		if an.when.After(after) && (best.at == "" || an.when.Before(best.when)) {
+			best = an
+		}
+	}
+	return best.at
+}
+
+func (a *hostAcc) finish(limit int, all bool) Host {
 	h := a.host
 	if len(a.total) > 0 {
 		h.Timing = &Timing{
 			N: len(a.total), MedianMs: median(a.total), P90Ms: percentile(a.total, 90), MaxMs: slices.Max(a.total),
 			MeaningMedianMs: median(a.meaning), ContactsMedianMs: median(a.contact), FirstWriteMedianMs: median(a.first),
+			BankMedianMs: median(a.bank), BankMaxMs: slices.Max(a.bank),
+		}
+		for _, ms := range a.bank {
+			if ms >= SlowBankMs {
+				h.Timing.BankSlow++
+			}
+		}
+		if len(a.native) > 0 {
+			h.Timing.BankNative = &BankNative{N: len(a.native), NativeMedianMs: median(a.native), NativeMaxMs: slices.Max(a.native),
+				OverheadMedianMs: median(a.over), ChunksMedian: median(a.chunks)}
 		}
 	}
 	if len(a.calls[0]) > 0 {
@@ -573,6 +666,13 @@ func (a *hostAcc) finish(limit int) Host {
 				is.PossiblyFixed = true
 				break
 			}
+		}
+		if answerable[k.reason] {
+			is.AnsweredSince = a.answeredSince(fieldKey{k.kind, k.label, k.name}, is.last)
+		}
+		if is.AnsweredSince != "" && !all {
+			h.IssuesAnswered++
+			continue
 		}
 		h.Issues = append(h.Issues, *is)
 	}

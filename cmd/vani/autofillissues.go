@@ -36,6 +36,7 @@ func (e *env) cmdAutofillIssues(args []string) error {
 	host := fs.String("host", "", "only reports from this host (or whose top-level page is this host)")
 	portal := fs.String("portal", "", "only reports of this portal (workday, greenhouse, ... or other)")
 	timing := fs.Bool("timing", false, "also print how long Fill took per host")
+	all := fs.Bool("all", false, "also list issues a later capture answered (by default they are counted, not listed)")
 	limit := fs.Int("limit", defaultIssuesLimit, "issues and errors listed per host (the rest are counted, not hidden)")
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout")
 	if err := parse(fs, args); err != nil {
@@ -57,7 +58,7 @@ func (e *env) cmdAutofillIssues(args []string) error {
 	if err != nil {
 		return e.fillIssuesFail(*asJSON, fmt.Errorf("autofill issues: %w", err), codeRuntime)
 	}
-	res := fillissues.Aggregate(log, fillissues.Options{Host: strings.ToLower(*host), Portal: *portal, Limit: *limit})
+	res := fillissues.Aggregate(log, fillissues.Options{Host: strings.ToLower(*host), Portal: *portal, Limit: *limit, All: *all})
 	rep := issuesReply{Result: res, Limit: *limit}
 	return e.reply(*asJSON, rep, nil, func() {
 		printFillIssues(e.stdout, rep, *timing, *host != "" || *portal != "")
@@ -117,6 +118,12 @@ func printFillHost(w io.Writer, h fillissues.Host, timing bool) {
 		if t := h.Timing; t != nil {
 			p("    fill timing over %d reports: median %d ms, p90 %d ms, max %d ms; median meaning %d ms, contacts %d ms, first write %d ms",
 				t.N, t.MedianMs, t.P90Ms, t.MaxMs, t.MeaningMedianMs, t.ContactsMedianMs, t.FirstWriteMedianMs)
+			p("    bank read over %d reports: median %d ms, max %d ms, %d at or over %d ms", t.N, t.BankMedianMs, t.BankMaxMs, t.BankSlow, fillissues.SlowBankMs)
+			if b := t.BankNative; b != nil {
+				p("    bank read timed in the Mac app over %d reports: native median %d ms (max %d ms), queue and messaging median %d ms, chunks median %d", b.N, b.NativeMedianMs, b.NativeMaxMs, b.OverheadMedianMs, b.ChunksMedian)
+			} else {
+				p("    bank read: no report timed it inside the Mac app")
+			}
 		} else {
 			p("    fill timing: no fill report with timing")
 		}
@@ -141,12 +148,19 @@ func printFillHost(w io.Writer, h fillissues.Host, timing bool) {
 		if is.PossiblyFixed {
 			fixed = " [possibly fixed: a later build did not leave it]"
 		}
+		answered := ""
+		if is.AnsweredSince != "" {
+			answered = " [answered since " + q(is.AnsweredSince) + "]"
+		}
 		p("      %dx trigger=%s reason=%s kind=%s widget=%s cls=%s label=%s name=%s automationId=%s first=%s version=%s build=%s last=%s version=%s build=%s details=%s vias=%s%s%s",
 			is.Count, q(is.Trigger), q(is.Reason), q(is.Kind), q(is.Widget), q(is.Cls), q(is.Label), q(is.Name), q(is.AutomationID),
-			q(is.FirstAt), q(is.FirstVersion), q(is.FirstBuild), q(is.LastAt), q(is.LastVersion), q(is.LastBuild), tallyLine(is.Details), tallyLine(is.Vias), medianMsNote(is.MedianMs), fixed)
+			q(is.FirstAt), q(is.FirstVersion), q(is.FirstBuild), q(is.LastAt), q(is.LastVersion), q(is.LastBuild), tallyLine(is.Details), tallyLine(is.Vias), medianMsNote(is.MedianMs), fixed+answered)
 	}
 	if h.IssuesHidden > 0 {
 		p("      (%d more issues hidden by --limit)", h.IssuesHidden)
+	}
+	if h.IssuesAnswered > 0 {
+		p("    answered since: %d issues are hidden because a later capture saved the answer (--all lists them)", h.IssuesAnswered)
 	}
 	if h.ErrorsTotal > 0 {
 		p("    errors: showing %d of %d", len(h.Errors), h.ErrorsTotal)
