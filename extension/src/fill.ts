@@ -473,7 +473,10 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     if (showing().length === 0 && trigger.getAttribute("aria-expanded") === "false") {
       trigger.focus();
       realClick(trigger);
-      await waitFor(() => showing().length > 0, 500, root);
+      if (!(await waitFor(() => showing().length > 0, 500, root))) {
+        key(trigger, "ArrowDown");
+        await waitFor(() => showing().length > 0, 300, root);
+      }
     }
   }
   let target = choose();

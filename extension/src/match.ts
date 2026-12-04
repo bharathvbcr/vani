@@ -113,10 +113,9 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   const level = degreeLevel(value);
   if (level !== null) {
     const hits = options.flatMap((o, i) => (degreeLevel(o) === level ? [i] : []));
-    if (hits.length > 0) {
-      const only = onlyOne(options, hits);
-      return only === null ? null : { option: only, inferred: true };
-    }
+    // Two different options of one level ("Bachelor of Arts", "Bachelor of Science") are no unique hit: the rules below may still tell them apart.
+    const only = hits.length > 0 ? onlyOne(options, hits) : null;
+    if (only !== null) return { option: only, inferred: true };
   }
   // A place saved as "City, State" takes the one option that begins with those parts ("City, State, Country"),
   // checked; a bare "City" begins many such options and so takes none of them. A state's postal code is its name.

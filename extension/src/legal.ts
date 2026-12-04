@@ -40,7 +40,8 @@ const LEGAL_CASED = /\b(EAR|ITAR|OFAC)\b/;
  * may be, since its categories are worded alike across forms.
  */
 export function authorizationWording(s: string): boolean {
-  const n = normalizeLabel(s);
+  // A career section's name ("Certification", "Policy") says nothing legal: LEGAL's certify/policy words are for attestations.
+  const n = normalizeLabel(s).replace(/\b(certifications?|policy|policies)\b/g, " ");
   if (LEGAL.test(n) || LEGAL_CASED.test(s)) return true;
   return GUARD_LEGAL.some(re => re.test(s) || re.test(n));
 }

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { mapChoiceFor, matchField } from "../src/match";
 import { genericFollowUp } from "../src/intents";
+import { authorizationWording } from "../src/legal";
+import { answerExcluded, fieldExcluded } from "../src/autofilljob";
 import { similarAllowed } from "../src/similar";
 import { mayAskContactKey } from "../src/contacts";
 import { signature } from "../src/normalize";
@@ -39,8 +41,10 @@ describe("mapChoiceFor: degree levels read across wordings (inferred)", () => {
     expect(mapChoiceFor("PhD", ["Doctor of Medicine (M.D.)", "Juris Doctor (J.D.)"], "Degree")).toBe(null);
     expect(mapChoiceFor("Doctor", DEGREES, "Degree")).toBe(null);
   });
-  test("two options of one level are not a unique hit", () => {
+  test("two options of one level are not a unique hit, and the word rules below still decide", () => {
     expect(mapChoiceFor("Masters", ["Master of Science", "Master of Arts"], "Degree")).toBe(null);
+    // Two bachelor's options: the level rule gives way to the closest-words rule, as before it existed.
+    expect(mapChoiceFor("Bachelor of Science in Computer Science", ["Bachelor of Arts", "Bachelor of Science", "Master of Science"], "Degree")).toEqual({ option: "Bachelor of Science", inferred: true });
   });
   test("a yes/no question about a degree is never touched", () => {
     expect(mapChoiceFor("Bachelors", ["Yes", "No"], "Do you have a bachelor's degree?")).toBe(null);
@@ -61,6 +65,11 @@ describe("mapChoiceFor: a legal question is never settled by word overlap", () =
     expect(mapChoiceFor("U.S. Citizen or National", CITIZEN, "What is your citizenship status?")).toEqual({ option: CITIZEN[0]!, inferred: false });
     expect(mapChoiceFor("U.S. CITIZEN OR NATIONAL", CITIZEN, "What is your citizenship status?")).toEqual({ option: CITIZEN[0]!, inferred: false });
     expect(mapChoiceFor("Yes", ["Yes", "No"], "Are you a US citizen?")).toEqual({ option: "Yes", inferred: false });
+  });
+  test("a career section's name is not a legal question", () => {
+    expect(authorizationWording("Certification")).toBe(false);
+    expect(mapChoiceFor("AWS Certified Solutions Architect", ["AWS Certified Solutions Architect Associate", "AWS Certified Developer"], "Certification")).toEqual({ option: "AWS Certified Solutions Architect Associate", inferred: true });
+    expect(authorizationWording("Do you certify that the above is true?")).toBe(true);
   });
   test("a question that is not legal keeps the near pick", () => {
     expect(mapChoiceFor("U.S. Citizen", CITIZEN, "Which group fits you best?")).toEqual({ option: CITIZEN[0]!, inferred: true });
@@ -97,6 +106,12 @@ describe("generic follow-up labels", () => {
     const bank = emptyBank();
     for (const [k, v] of [["other", "Podcast"], ["explain", "x"], ["comments", "y"]] as const) bank.answers[k] = answer(k, [v]);
     for (const label of ["Other", "Explain", "Comments", "If yes, please explain"]) expect([label, matchField(field({ kind: "text", label }), bank, "h.example.test")]).toEqual([label, null]);
+  });
+  test("Review/Apply never sends such a field or such an answer wording", () => {
+    expect(fieldExcluded({ kind: "text", label: "If yes, please explain", name: "", autocomplete: "" }, false)).toBe(true);
+    expect(fieldExcluded({ kind: "text", label: "Preferred team", name: "", autocomplete: "" }, false)).toBe(false);
+    expect(answerExcluded({ key: "if yes please explain", labels: [], kind: "text", sensitivity: "standard" }, false)).toBe(true);
+    expect(answerExcluded({ key: "preferred team", labels: ["Preferred team"], kind: "text", sensitivity: "standard" }, false)).toBe(false);
   });
   test("the meaning path and the contact ask never take it", () => {
     expect(similarAllowed(field({ kind: "text", label: "Please specify" }))).toBe(false);
