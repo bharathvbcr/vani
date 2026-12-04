@@ -55,7 +55,18 @@ describe("closing the panel sticks", () => {
     expect(content.match(/panelDismissed = false/g)?.length).toBe(4);
     expect(content.match(/ensurePanel\(true\)/g)?.length).toBe(4);
     expect(between("onStep: reason", "reportStep(")).toContain("panelDismissed = false");
-    expect(between("async function fill(", "if (fillInvokedByHolder())")).toContain("panelDismissed = false");
+    // Only where the background says so (reopen): the popup's and the shortcut's Fill in every frame, a panel's own press in its own frame. A fill message that does not say so leaves a closed panel closed.
+    expect(between("async function fill(", "if (fillInvokedByHolder())")).toContain("if (reopen) panelDismissed = false;");
+  });
+
+  test("a frame with no field sends no fill report, and says so in the one it replies; the top frame reports the empty tab once", () => {
+    const perform = between("async function performFill(", "/** The panel's Undo fill button");
+    expect(perform).toContain('if (reply.exit === "done") sendReport(');
+    expect(perform).not.toContain('exit: first.refs.length === 0 ? "no_fields"');
+    expect(perform).toContain('exit: "no_bank", fields: 0');
+    expect(perform).toContain('exit: "disabled", fields: 0');
+    expect(between("function noFieldsReport(", "/** Fill has run")).toContain('exit: "no_fields"');
+    expect(content).toContain("noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); }");
   });
 
   test("the position and the minimised state live outside the panel, so a rebuilt panel keeps them", () => {
@@ -128,9 +139,10 @@ describe("the Fill's toasts: said at once, and ended on every exit", () => {
   test("every exit of performFill ends in a toast: no saved answers, turned off here, no field in this frame, done, and a throw", () => {
     expect(between("if (!b) {", "if (disabledHere(b))")).toContain('toast("Fill stopped: Vani could not read your saved answers.")');
     expect(between("if (disabledHere(b)) {", "const bk = b;")).toContain('toast("Vani is turned off on this site.")');
-    expect(perform).toContain("if (outcomes.length === 0) endFillToast();");
+    // One definition of "no field in this frame" for the reply, the report and this toast (replyOf: nothing scanned and nothing filled by any round).
+    expect(perform).toContain('if (reply.exit === "no_fields") endFillToast();');
     expect(perform).toContain("else toast(totalsText(totals)");
-    expect(between("} catch (e) {", "throw e;")).toContain('toast("Fill failed.")');
+    expect(perform.slice(perform.lastIndexOf("} catch (e) {"))).toContain('toast("Fill failed.")'); // performFill's own catch (fill() has one before it, for the panel's own result)
     // endFillToast gives the status line back; the held toast would otherwise stand for HOLD_MS.
     expect(between("function endFillToast(", "\n}\n")).toContain("heldUntil = 0");
   });

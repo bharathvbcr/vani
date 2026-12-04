@@ -284,13 +284,15 @@ describe("real content fill reentrancy", () => {
       expect(undoCount()).toBe(1);
       expect(doc.input.value).toBe("");
       openGate();
+      // Zero outcomes, and the reason: it could not read the saved answers, or Vani is off here (never "no fields").
+      const stopped = { outcomes: [], exit: mode === "missing" ? "no_bank" : "disabled", fields: 0 };
       const done = await first;
-      expect(done.replies).toEqual([{ outcomes: [] }]);
+      expect(done.replies).toEqual([stopped]);
       expect(isFillReply(done.replies[0])).toBe(true);
       expect(undoCount()).toBe(1);
       expect(doc.input.value).toBe("");
       const third = await ask({ type: "fill" });
-      expect(third.replies).toEqual([{ outcomes: [] }]);
+      expect(third.replies).toEqual([stopped]);
       expect(undoCount()).toBe(1);
       expect(await undoFill()).toMatchObject({ restored: 1 });
     }

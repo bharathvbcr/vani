@@ -893,7 +893,7 @@ export interface FillOptions {
   now?: () => number;
 }
 
-export interface ChooseBudget { chooseLeft: number; chooseMsLeft: number; down?: boolean }
+export interface ChooseBudget { chooseLeft: number; chooseMsLeft: number; down?: boolean; /** The host has no Jarvis behind it (contacts.ts absent): what is not answered is a new question. */ absent?: boolean }
 
 export interface FillCalls { get: number; getMs: number; choose: number; chooseMs: number }
 
@@ -1236,9 +1236,12 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
   const budget = opts.chooseBudget;
   const calls = opts.calls;
   const ms = new Array<number>(refs.length).fill(0);
-  const notRun = (label: string, note?: string): FillOutcome => ({
-    label, filled: false, reason: "not_run", detail: note && note.includes(NOT_RUN_NOTE) ? note : NOT_RUN_NOTE,
-  });
+  // A host with no Jarvis behind it (contacts.ts absent) skipped nothing: what the bank cannot answer is a new question.
+  let jarvisAbsent = opts.chooseBudget?.absent === true;
+  const notRun = (label: string, note?: string): FillOutcome => {
+    if (jarvisAbsent) return { label, filled: false, reason: "no_match" };
+    return { label, filled: false, reason: "not_run", detail: note && note.includes(NOT_RUN_NOTE) ? note : NOT_RUN_NOTE };
+  };
   const one = async (ref: FieldRef): Promise<FillOutcome> => {
     if (ref.info.kind === "file" && isCoverField(ref.info)) {
       if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: NO_COVER_CHOSEN };
@@ -1269,6 +1272,7 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
         return t.outcome;
       }
       if (got.status === "not_run") {
+        if (got.absent) { jarvisAbsent = true; chooseDown = true; if (budget) { budget.absent = true; budget.down = true; } }
         contactsDown = got.note ?? NOT_RUN_NOTE;
         // With no Jarvis set up the bank is the only copy, and as sure as any saved answer.
         jarvisMayBeNewer = got.owned !== false;
@@ -1289,7 +1293,11 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
       const took = Math.max(0, now() - t0);
       if (calls) { calls.choose++; calls.chooseMs += took; }
       if (budget) budget.chooseMsLeft -= took;
-      if (choice.status === "not_run") { chooseDown = true; if (budget) budget.down = true; }
+      if (choice.status === "not_run") {
+        chooseDown = true;
+        if (budget) budget.down = true;
+        if (choice.absent) { jarvisAbsent = true; if (budget) budget.absent = true; }
+      }
       if (choice.status === "filled" && choice.text && choice.key) {
         const t = await writeSupplied(ref, choice.text, true, choice.key);
         if (t.written) written.push(t.written);

@@ -129,7 +129,10 @@ export type DraftResponse = DraftReply;
 
 export type ToContent =
   | { type: "scan" }
-  | { type: "fill"; overwrite?: boolean; typeahead?: boolean }
+  /** `reopen`: bring back this frame's panel if the owner closed it (the background sets it, from who asked: see background.ts reopenFor). */
+  | { type: "fill"; overwrite?: boolean; typeahead?: boolean; reopen?: boolean }
+  /** A tab-wide fill found no form field in any frame: to the top frame only, which logs one report and says so in its panel (`shown`). */
+  | { type: "noFields" }
   /** A Fill was pressed while this tab's fill is running: a frame that is filling says so in its panel; the others stay silent (`shown`). */
   | { type: "stillFilling" }
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
@@ -404,7 +407,8 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
 
 export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>) => boolean } = {
   scan: () => true,
-  fill: m => optBool(m.overwrite) && optBool(m.typeahead),
+  fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen),
+  noFields: () => true,
   stillFilling: () => true,
   submitPage: m => m.armed === true,
   capture: () => true,
@@ -451,7 +455,15 @@ export interface ScanReply {
   portal?: PortalInfo;
   job?: JobInfo;
 }
-export interface FillReply { outcomes: FillOutcome[] }
+/**
+ * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers, or
+ * Vani is turned off on the site. Zero outcomes mean any of these, so a frame says which; a frame that does not (an older one, an
+ * attachResume reply) says nothing, and nothing is assumed about it.
+ */
+export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled"] as const;
+export type FillExit = (typeof FILL_EXITS)[number];
+/** `fields`: how many form fields the frame found (never less than its outcomes). */
+export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }
 /** `unchanged` counts answers the bank already held, which a repeat save skips. */
 /** `refused`: why a save was turned away (capture off for the site, bank unreadable), shown instead of a count of 0. */
 export type CaptureReply = Omit<CaptureResult, "bank"> & { unchanged?: number; refused?: string };
@@ -462,7 +474,9 @@ const COUNTS = ["added", "updated", "skippedSecret", "skippedSelfId", "skippedEm
 const isCount = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
 
 export function isFillReply(r: unknown): r is FillReply {
-  return isRecord(r) && Array.isArray(r.outcomes) && r.outcomes.every(o => isRecord(o) && typeof o.filled === "boolean");
+  return isRecord(r) && Array.isArray(r.outcomes) && r.outcomes.every(o => isRecord(o) && typeof o.filled === "boolean") &&
+    (r.exit === undefined || (typeof r.exit === "string" && (FILL_EXITS as readonly string[]).includes(r.exit))) &&
+    (r.fields === undefined || (typeof r.fields === "number" && Number.isInteger(r.fields) && r.fields >= 0 && r.fields <= 1_000_000));
 }
 
 export function isCaptureReply(r: unknown): r is CaptureReply {

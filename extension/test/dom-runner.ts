@@ -16,6 +16,7 @@ import { matchField } from "../src/match";
 import { carryMatches, observeRoots, runRounds, waitForQuiet } from "../src/rounds";
 import { type SimilarRequest, matchAll, settleBySimilarity } from "../src/similar";
 import type { ResumeFetch } from "../src/resume";
+import { panel } from "../src/pageui";
 
 const lines: string[] = [];
 let failed = 0;
@@ -197,6 +198,49 @@ async function workday(): Promise<void> {
   const d2 = scanForm(dstRoot).refs;
   await fillAll(d2, partial, "x.example", { overwrite: true });
   check("partial date fills month and year, flagged for review", v("[data-automation-id=dateSectionMonth-input]") === "09" && v("[data-automation-id=dateSectionYear-input]") === "2022" && document.querySelector("[data-vani-fill=review]") !== null);
+}
+
+/** The panel's Fill and Undo run for a person's click only; a click the page scripts (all this page can make) does nothing, and Save still works. */
+function panelTrust(): void {
+  const calls: string[] = [];
+  const mk = (isTrusted?: (ev: Event) => boolean) => panel(document, {
+    name: "Vani", onFill: () => calls.push("fill"), onSave: () => calls.push("save"), onClear: () => calls.push("clear"), onSuggest: () => calls.push("suggest"),
+    onReview: () => calls.push("review"), onUndo: () => calls.push("undo"), onClose: () => calls.push("close"), ...(isTrusted ? { isTrusted } : {}),
+  });
+  const press = (el: HTMLElement, label: string): void => {
+    const b = Array.from(el.querySelectorAll("button")).find(x => x.textContent?.startsWith(label));
+    b?.click();
+    if (!b) calls.push(`no ${label} button`);
+  };
+  const scripted = mk();
+  for (const l of ["Fill", "Undo", "Save", "Clear"]) press(scripted.el, l);
+  check("panel trust: a scripted click on Fill and Undo does nothing, and Save and Clear still work", calls.join() === "save,clear", calls.join());
+  calls.length = 0;
+  const person = mk(() => true);
+  for (const l of ["Fill", "Undo"]) press(person.el, l);
+  check("panel trust: a click the check accepts runs Fill and Undo", calls.join() === "fill,undo", calls.join());
+}
+
+/** A label derived from an id that carries a run of 16+ hex digits is no label: it is never matched, saved as a key or sent to the meaning check. */
+function hexIdLabels(): void {
+  const root = q<HTMLElement>(document, "#hx");
+  const refs = scanForm(root).refs;
+  const by = (id: string) => refs.find(r => r.els[0]!.id === id || r.els.some(e => e.id === id));
+  const lab = (id: string): string | undefined => by(id)?.info.label;
+  const is = (name: string, id: string, want: string): void => check(`hex id labels: ${name}`, lab(id) === want, `${id}: ${JSON.stringify(lab(id))}`);
+  const month = "primaryQuestionnaire--5be4429e4fb210015d5c0a29346c0001--dateSectionMonth-input";
+  const date = by(month);
+  check("hex id labels: the split date is still one field", date?.widget === "split-date" && date.els.length === 3, `${date?.widget} ${date?.els.length}`);
+  is("a split date with no label of its own is just Date", month, "Date");
+  is("a dropdown whose only label is a hex name has none", "hx-dd", "");
+  is("a text box whose id carries a hex run has none", "hx-5be4429e4fb210015d5c0a29346c0003", "");
+  is("a real aria-label that happens to hold hex digits is kept", "hx-real", "Order 5be4429e4fb210015d5c0a29346c0004 reference");
+  is("a short hex-looking name is kept (8 digits)", "hx-short", "ab12cd34");
+  is("15 hex digits are kept", "hx-edge15", "0123456789abcde");
+  is("16 hex digits are not", "hx-edge16", "");
+  is("upper-case hex is the same", "hx-upper", "");
+  is("a placeholder is a real label and wins over a hex name", "hx-labelled", "Nickname");
+  check("hex id labels: no scanned label holds a 16-digit hex run unless the page wrote it", refs.every(r => r.info.label === "Order 5be4429e4fb210015d5c0a29346c0004 reference" || !/[0-9a-f]{16,}/i.test(r.info.label)), refs.map(r => r.info.label).join(" | "));
 }
 
 async function workdayLabels(): Promise<void> {
@@ -1746,6 +1790,8 @@ async function main(): Promise<void> {
     ["aria", ariaWidgets],
     ["workday", workday],
     ["workday labels", workdayLabels],
+    ["hex id labels", hexIdLabels],
+    ["panel trust", panelTrust],
     ["shadow+frames", shadowAndFrames],
     ["repeated", repeated],
     ["tracking", tracking],

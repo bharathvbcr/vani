@@ -153,10 +153,18 @@ export function setHidden(e: HTMLElement, hidden: boolean): void {
   else e.removeAttribute("hidden");
 }
 
-function button(doc: Document, cls: string, label: string, onClick?: () => void): HTMLButtonElement {
+/**
+ * A click handler that runs only for a click a person made: a page script can reach the panel's buttons through the DOM events it
+ * can dispatch, but never with `isTrusted` set. The check is injectable as the tracker's is (the DOM test page can only script events).
+ */
+export function trustedClick(onClick: () => void, isTrusted: (ev: Event) => boolean = ev => ev.isTrusted === true): (ev: Event) => void {
+  return ev => { if (isTrusted(ev)) onClick(); };
+}
+
+function button(doc: Document, cls: string, label: string, onClick?: () => void, trusted?: (ev: Event) => boolean): HTMLButtonElement {
   const b = make(doc, "button", cls, label);
   b.setAttribute("type", "button");
-  if (onClick) b.addEventListener("click", () => onClick());
+  if (onClick) b.addEventListener("click", trusted ? trustedClick(onClick, trusted) : () => onClick());
   return b;
 }
 
@@ -299,6 +307,8 @@ export interface PanelOptions {
   onMinimize?: (minimized: boolean) => void;
   onClose: () => void;
   board?: BoardOptions;
+  /** Whether a click on Fill or Undo is a person's. Defaults to the browser's `isTrusted`; only the DOM test page, which can script events alone, passes another. */
+  isTrusted?: (ev: Event) => boolean;
 }
 export interface BoardHandle {
   el: HTMLElement;
@@ -370,13 +380,15 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   const main = make(doc, "p", "status-main", "");
   const sub = make(doc, "p", "status-sub", "");
   const subText = make(doc, "span", "", "");
-  const undo = button(doc, "link-btn", "Undo", o.onUndo);
+  // Fill and Undo write to the page's fields: only a person's click runs them (a page can script a click, never a trusted one).
+  const trusted = o.isTrusted ?? ((ev: Event) => ev.isTrusted === true);
+  const undo = button(doc, "link-btn", "Undo", o.onUndo, trusted);
   setHidden(undo, true);
   sub.append(subText, undo);
   status.append(main, sub);
 
   const shortcut = clip(o.shortcut ?? "", 24);
-  const fill = button(doc, "primary", "Fill", o.onFill);
+  const fill = button(doc, "primary", "Fill", o.onFill, trusted);
   if (shortcut) {
     fill.append(make(doc, "span", "kbd", shortcut));
     fill.setAttribute("aria-label", "Fill (" + shortcut + ")");

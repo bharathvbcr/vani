@@ -345,7 +345,7 @@ describe("shortcut and popup share one fill gate per tab", () => {
     await register(6, 0);
     await register(6, 2);
     const r = await askBg({ type: "fillRun", overwrite: false, typeahead: false }, page(6, 0));
-    expect(r.replies).toEqual([{ counts: { filled: 2, review: 1, left: 1, manual: 0, tooLong: 0, answered: 2, failed: 0 } }]);
+    expect(r.replies).toEqual([{ counts: { filled: 2, review: 1, left: 1, manual: 0, tooLong: 0, fields: 3, stopped: 0, answered: 2, failed: 0 } }]);
     expect(JSON.stringify(r.replies)).not.toContain("label");
     expect(fillsSent().map(s => [s.tabId, s.frameId])).toEqual([[6, 0], [6, 2]]);
     expect(tabSent.every(s => s.tabId === 6)).toBe(true);
@@ -377,7 +377,7 @@ describe("shortcut and popup share one fill gate per tab", () => {
     expect(isFillReply(second.replies[0])).toBe(false);
     expect(fillsSent().length).toBe(1);
     release({ outcomes: [] });
-    expect((await first).replies).toEqual([{ counts: { filled: 0, review: 0, left: 0, manual: 0, tooLong: 0, answered: 1, failed: 0 } }]);
+    expect((await first).replies).toEqual([{ counts: { filled: 0, review: 0, left: 0, manual: 0, tooLong: 0, fields: 0, stopped: 0, answered: 1, failed: 0 } }]);
   });
 
   test("an empty top frame and the form in a child frame: the panel's Fill reaches the child frame", async () => {
@@ -392,6 +392,9 @@ describe("shortcut and popup share one fill gate per tab", () => {
     const panel = createPanelFill({
       send: async m => (await askBg(m, page(8, 0))).replies[0],
       toast: t => { toasts.push(t); },
+      append: t => { toasts.push(t); },
+      own: () => undefined, // the top frame here has no content script: nothing of its own to keep
+      clearOwn: () => undefined,
       phase: createFillPhase(),
       claimHeld: () => false,
       busy: () => { busyReports++; },

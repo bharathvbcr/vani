@@ -3,6 +3,7 @@
 // content.ts has no DOM harness, so this is the part of the panel's Fill that is run for real in tests.
 import type { FillOutcome } from "./fill";
 import { FILL_BUSY } from "./frames";
+import type { FillExit, FillReply } from "./messages";
 
 /** How many fields Fill wrote and left, in one frame or across the tab. */
 export interface FillTotals {
@@ -15,6 +16,10 @@ export interface FillTotals {
 
 /** What the background tells a page that asked for a tab-wide fill: totals and frame counts, never an outcome or a label. */
 export interface FillCounts extends FillTotals {
+  /** Form fields found, over every frame that answered. */
+  fields: number;
+  /** Frames that stopped before filling: no saved answers to read, or Vani turned off on the site. */
+  stopped: number;
   /** Frames that answered. */
   answered: number;
   /** Frames asked that gave no usable answer. */
@@ -31,12 +36,28 @@ export function totalsOf(outcomes: readonly FillOutcome[]): FillTotals {
   };
 }
 
-/** The counts of a fan-out's merged outcomes. Takes the reply shape, not the type, so frames.ts is not a dependency of the background's reply. */
-export function countsOf(r: { answered: ReadonlyArray<{ reply: { outcomes: readonly FillOutcome[] } }>; failed: readonly unknown[] }): FillCounts {
-  return { ...totalsOf(r.answered.flatMap(a => a.reply.outcomes)), answered: r.answered.length, failed: r.failed.length };
+/** A frame's reply to a fill, as far as counting it goes. */
+type CountedReply = { outcomes: readonly FillOutcome[]; exit?: FillExit; fields?: number };
+
+/** What a frame's own fill says about the frame: the reply of `fill()`, `exit` and `fields` included. */
+export function replyOf(outcomes: FillOutcome[], scanned: number): FillReply {
+  const fields = Math.max(scanned, outcomes.length);
+  return { outcomes, exit: fields === 0 ? "no_fields" : "done", fields };
 }
 
-const COUNT_KEYS = ["filled", "review", "left", "manual", "tooLong", "answered", "failed"] as const;
+/** The counts of a fan-out's merged outcomes. Takes the reply shape, not the type, so frames.ts is not a dependency of the background's reply. */
+export function countsOf(r: { answered: ReadonlyArray<{ reply: CountedReply }>; failed: readonly unknown[] }): FillCounts {
+  return {
+    ...totalsOf(r.answered.flatMap(a => a.reply.outcomes)),
+    // A reply with no count (an older frame) has at least its outcomes.
+    fields: r.answered.reduce((n, a) => n + Math.max(a.reply.fields ?? 0, a.reply.outcomes.length), 0),
+    stopped: r.answered.filter(a => a.reply.exit === "no_bank" || a.reply.exit === "disabled").length,
+    answered: r.answered.length,
+    failed: r.failed.length,
+  };
+}
+
+const COUNT_KEYS = ["filled", "review", "left", "manual", "tooLong", "fields", "stopped", "answered", "failed"] as const;
 const isCount = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 1_000_000;
 
 /** A reply a page may show: every count present and a bounded whole number; anything else is not a result. */
@@ -51,11 +72,52 @@ export function totalsText(t: FillTotals): string {
     (t.tooLong ? `, ${t.tooLong} too long for the field (left empty, yellow: shorten by hand)` : "");
 }
 
-/** The merged result of a tab-wide fill, as the panel that asked for it shows it. */
+/** What a tab-wide fill that found no form field in any frame says: the panel's merged text and the top frame's notice are this sentence. */
+export const NO_FIELDS_TEXT = "Vani found no form fields on this page.";
+
+const STOPPED_TEXT = "Fill stopped: Vani could not read your saved answers, or is turned off on this site.";
+
+const framesText = (n: number): string => `${n} frame${n === 1 ? "" : "s"}`;
+
+/** " 2 of 3 frames did not answer; their fields are not counted." or nothing. */
+const failedText = (c: FillCounts): string =>
+  c.failed > 0 ? ` ${c.failed} of ${c.answered + c.failed} frames did not answer; their fields are not counted.` : "";
+
+/** The merged result of a tab-wide fill, as the panel that asked for it shows it when its own frame had nothing to say. */
 export function mergedText(c: FillCounts): string {
-  const asked = c.answered + c.failed;
+  // Zero fields is "no fields" only when every frame answered: a frame that did not may have had some.
+  if (c.fields === 0 && c.stopped === 0 && c.failed === 0) return NO_FIELDS_TEXT;
+  if (c.fields === 0 && c.stopped === 0) return "Vani found no form fields in the frames that answered." + failedText(c);
+  if (c.stopped > 0 && c.stopped === c.answered) return STOPPED_TEXT + failedText(c);
   return totalsText(c) + (c.answered > 1 ? ` across ${c.answered} frames` : "") + ". Check, then submit yourself." +
-    (c.failed > 0 ? ` ${c.failed} of ${asked} frames did not answer; their fields are not counted.` : "");
+    (c.stopped > 0 ? ` ${framesText(c.stopped)} stopped: Vani could not read your saved answers, or is turned off there.` : "") + failedText(c);
+}
+
+/** This frame's own result of the fill the panel started: what its toast already says. */
+export interface OwnFill {
+  exit: FillExit | "threw" | "unknown";
+  fields: number;
+  totals: FillTotals;
+}
+
+/** A frame's reply as its own result; a reply with no exit (an older frame) is "unknown", never "no fields". */
+export function ownOf(r: FillReply): OwnFill {
+  return { exit: r.exit ?? "unknown", fields: r.fields ?? r.outcomes.length, totals: totalsOf(r.outcomes) };
+}
+
+/**
+ * What the panel does with the tab's result once its own frame has had its say. A frame that found fields (or stopped, or
+ * failed) has just toasted the one thing that matters to its form: the meaning line, the resume and cover notes, "Fill stopped".
+ * That stays, with a short line for the rest of the page only when another frame did something or failed. A frame with nothing of
+ * its own to say (no field in it, or no answer) shows the tab's merged result instead.
+ */
+export function panelResult(own: OwnFill | undefined, c: FillCounts): { replace: string } | { append: string } | null {
+  const hadSay = own !== undefined && (own.exit === "threw" || own.exit === "no_bank" || own.exit === "disabled" || (own.exit === "done" && own.fields > 0));
+  if (!hadSay) return { replace: mergedText(c) };
+  const ownStopped = own.exit === "no_bank" || own.exit === "disabled" ? 1 : 0;
+  const othersDid = c.fields > own.fields || c.stopped > ownStopped || c.failed > 0;
+  if (!othersDid) return null;
+  return { append: "Whole page: " + totalsText(c) + (c.answered > 1 ? ` across ${c.answered} frames` : "") + "." + (c.stopped > 0 ? ` ${framesText(c.stopped)} stopped.` : "") + failedText(c) };
 }
 
 export const FILLING = "Filling…";
@@ -79,6 +141,12 @@ export interface PanelFillDeps {
   /** The message to the background (content.ts send): the tab-wide fill. */
   send(msg: { type: "fillRun"; overwrite: boolean; typeahead: boolean }): Promise<unknown>;
   toast(text: string): void;
+  /** Add a line after what this frame's toast already says. */
+  append(text: string): void;
+  /** This frame's own result of the fill that just ran; undefined when it gave none since `clearOwn`. */
+  own(): OwnFill | undefined;
+  /** Forget an earlier result, before a press asks: a frame that gives none this time must not be taken for the last one. */
+  clearOwn(): void;
   phase: FillPhase;
   /** A fill is already running in this frame (a message-driven one holds the frame's lock). */
   claimHeld(): boolean;
@@ -90,7 +158,8 @@ export interface PanelFillDeps {
 
 /**
  * The panel's Fill. It asks the background for the tab-wide fill (as the popup and the shortcut do), so a form in a child
- * frame is filled too; this frame's own part arrives as the usual fill message. It does not take this frame's lock: that
+ * frame is filled too; this frame's own part arrives as the usual fill message, and its toast is what the panel keeps (panelResult).
+ * It does not take this frame's lock: that
  * fill message would be refused by it. A synchronous flag refuses a second press before any await instead.
  */
 export function createPanelFill(d: PanelFillDeps) {
@@ -105,12 +174,16 @@ export function createPanelFill(d: PanelFillDeps) {
         return;
       }
       pending = true;
+      d.clearOwn();
       d.toast(FILLING);
       try {
         const r = await d.send({ type: "fillRun", overwrite, typeahead });
         const counts = typeof r === "object" && r !== null ? (r as { counts?: unknown }).counts : undefined;
         if (isFillCounts(counts)) {
-          d.toast(mergedText(counts));
+          const shown = panelResult(d.own(), counts);
+          if (shown === null) return;
+          if ("replace" in shown) d.toast(shown.replace);
+          else d.append(shown.append);
           return;
         }
         const error = typeof r === "object" && r !== null ? (r as { error?: unknown }).error : undefined;

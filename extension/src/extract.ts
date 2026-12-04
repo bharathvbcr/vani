@@ -312,6 +312,15 @@ function requiredProxy(el: HTMLElement, kind: FieldKind): boolean {
   return el.getAttribute("aria-hidden") === "true" && el.tabIndex < 0;
 }
 
+/**
+ * The last-resort label for a control: its name or id, read as words. A generated id (Workday's carry a 24-byte hex run) is
+ * not a question: such a label is empty, so it is never matched, saved as a bank key or sent to the meaning check.
+ */
+function idLabel(el: HTMLElement): string {
+  const raw = (el as HTMLInputElement).name || el.id || "";
+  return /[0-9a-f]{16}/i.test(raw) ? "" : clean(raw.replace(/[_\-[\].]+/g, " "));
+}
+
 /** The question text for a single control. */
 export function labelOf(el: HTMLElement): string {
   const lb = el.getAttribute("aria-labelledby");
@@ -322,8 +331,7 @@ export function labelOf(el: HTMLElement): string {
   if (labels && labels.length > 0) { const t = ownText(labels[0]!); if (t) return t; }
   const q = containerQuestion(el);
   if (q) return q;
-  return clean(el.getAttribute("placeholder")) || clean(el.getAttribute("title")) ||
-    clean(((el as HTMLInputElement).name || el.id || "").replace(/[_\-[\].]+/g, " "));
+  return clean(el.getAttribute("placeholder")) || clean(el.getAttribute("title")) || idLabel(el);
 }
 
 /** The text of an upload button, which names the action and not the document. */
@@ -390,7 +398,7 @@ function widgetLabel(el: HTMLElement): string {
   if (valueOnly) {
     const q = containerQuestion(el);
     if (q && !PLACEHOLDER_TEXT.test(q)) return q;
-    return clean(((el as HTMLInputElement).name || el.id || "").replace(/[_\-[\].]+/g, " "));
+    return idLabel(el);
   }
   const text = el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "switch" ? ownText(el) : "";
   return text || labelOf(el);
@@ -408,7 +416,7 @@ function groupLabel(els: HTMLElement[], avoid: string[] = []): string {
     const legend = group.querySelector(":scope > legend");
     if (legend) { const t = ownText(legend); if (t) return t; }
   }
-  return containerQuestion(first, avoid) || clean(((first as HTMLInputElement).name || first.id || "").replace(/[_\-[\].]+/g, " "));
+  return containerQuestion(first, avoid) || idLabel(first);
 }
 
 // Walk up a few levels to a question-like container and take its leading

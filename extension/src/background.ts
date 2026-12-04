@@ -85,6 +85,14 @@ export const SIMILAR_MS = 10_000;
 export const similarCache = createSimilarCache(Date.now);
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
+/** The reply of a host with no Jarvis behind it (contacts.ts noJarvisHere + "unsupported"), kept for this worker's life; undefined until one answered so. */
+let noJarvis: unknown;
+
+function hasNoJarvis(reply: unknown): boolean {
+  const r = replyRecord(reply);
+  return r !== null && r.code === "unsupported" && r.jarvis_owns_contacts === false;
+}
+
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
   try {
     return await currentNativeTransport()(msg, ms);
@@ -382,17 +390,55 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
   } catch { /* a report is never worth failing a fill */ }
 }
 
-async function dispatchFill(tabId: number, msg: { type: "fill"; overwrite?: boolean; typeahead?: boolean }, timeoutMs?: number): Promise<FanOut<FillReply>> {
+type FillMessage = Extract<ToContent, { type: "fill" }>;
+
+/**
+ * A tab with no form field: every frame that was asked answered, and each said so itself. A frame that did not answer, that
+ * stopped, or that said nothing about why (an older one) may have had fields, so this is not claimed then. The top frame says so
+ * in its panel and logs the one report (a frame with no field sends none on a tab-wide fill); the toolbar says so for a page with no panel.
+ */
+async function noticeNoFields(tabId: number, r: FanOut<FillReply>): Promise<void> {
+  try {
+    const empty = r.answered.length > 0 && r.failed.length === 0 && r.answered.every(a => a.reply.exit === "no_fields");
+    if (!empty) {
+      if (countsOf(r).fields > 0) await markNoFields(tabId, false);
+      return;
+    }
+    await markNoFields(tabId, true);
+    await fanOut([0], frameId => chrome.tabs.sendMessage(tabId, { type: "noFields" } satisfies ToContent, { frameId }), (x: unknown): x is { shown: boolean } => ACCEPT.noFields(x), STILL_FILLING_MS);
+  } catch { /* a notice is never worth failing a fill */ }
+}
+
+/** Tabs whose toolbar button says "no form fields" because of a fill here, so a later fill that finds some takes it off and nothing else's. */
+const noFieldsTabs = new Set<number>();
+
+async function markNoFields(tabId: number, on: boolean): Promise<void> {
+  if (on) {
+    // A waiting question owns the button (the "✓?" below); the page says so in its own panel anyway.
+    if (await applied.pending(tabId).catch(() => null)) return;
+    noFieldsTabs.add(tabId);
+    await badge(tabId, true, "none", "#6b7280");
+    return;
+  }
+  if (!noFieldsTabs.delete(tabId)) return;
+  await badge(tabId, false);
+  if (await applied.pending(tabId).catch(() => null)) await badge(tabId, true);
+}
+
+/** `reopenFrame`: the one frame whose closed panel this fill brings back (a panel's own press); the popup and the shortcut set `msg.reopen` for all. */
+async function dispatchFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
   try {
     const r = await toFrames<FillReply>(msg, {
       registered: id => frameRegistry.list(id),
       tabId,
       timeoutMs,
       beforeAsk: ids => armFillFrames(tabId, ids),
+      ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
     });
     for (const id of r.gone) settleFillFrame(tabId, id);
     for (const f of r.failed) if (PORT_CLOSED.test(f.error)) settleFillFrame(tabId, f.frameId);
     void reportSilentFrames(tabId, r.failed);
+    await noticeNoFields(tabId, r);
     return r;
   } catch (e) {
     // Nothing was left filling: a throw here is "could not start" or no tab, not a frame that timed out.
@@ -403,10 +449,10 @@ async function dispatchFill(tabId: number, msg: { type: "fill"; overwrite?: bool
   }
 }
 
-async function runTabFill(tabId: number, msg: { type: "fill"; overwrite?: boolean; typeahead?: boolean }, timeoutMs?: number): Promise<FanOut<FillReply> | { error: string }> {
+async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply> | { error: string }> {
   if (!claimFillGate(tabId)) return { error: FILL_BUSY };
   try {
-    return await dispatchFill(tabId, msg, timeoutMs);
+    return await dispatchFill(tabId, msg, timeoutMs, reopenFrame);
   } catch (e) {
     clearFillGate(tabId);
     return { error: e instanceof Error ? e.message : String(e) };
@@ -422,7 +468,7 @@ async function fillActiveTab(): Promise<void> {
     return;
   }
   if (tabId === undefined) return;
-  const r = await runTabFill(tabId, { type: "fill" });
+  const r = await runTabFill(tabId, { type: "fill", reopen: true });
   // The press is refused with no frame asked: the page would show nothing. Tell the frames that are filling.
   if ("error" in r && r.error === FILL_BUSY) await noticeStillFilling(tabId);
 }
@@ -443,11 +489,11 @@ function ownURL(): string {
 }
 
 /** A "✓?" on the toolbar button marks a tab that has a question waiting, for pages the content script does not run on. */
-async function badge(tabId: number | undefined, show: boolean): Promise<void> {
+async function badge(tabId: number | undefined, show: boolean, text = "✓?", color = "#2e8b57"): Promise<void> {
   if (tabId === undefined || !chrome.action) return;
   try {
-    await chrome.action.setBadgeText({ tabId, text: show ? "✓?" : "" });
-    if (show) await chrome.action.setBadgeBackgroundColor({ tabId, color: "#2e8b57" });
+    await chrome.action.setBadgeText({ tabId, text: show ? text : "" });
+    if (show) await chrome.action.setBadgeBackgroundColor({ tabId, color });
   } catch { /* the tab is gone */ }
 }
 
@@ -464,10 +510,10 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 // Navigation clears a tab's badge; put it back while the question waits, and forget a closed tab's.
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") void frameRegistry.forget(tabId);
+  if (info.status === "loading") { void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
 });
-chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
+chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); noFieldsTabs.delete(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
 
 /**
  * Count one more fill on each answer used (once per occurrence in `keys`). With the Mac app that is a
@@ -627,13 +673,17 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
+      // A host that has no Jarvis behind it answers every get and choose the same way: once it has, they are answered here.
+      if (noJarvis && (msg.op === "get" || msg.op === "choose")) return noJarvis;
       const ms = msg.op === "choose" ? 45_000 : 8_000;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
         : msg.op === "list" ? { op: "list" }
         : msg.op === "choose" ? { op: "choose", label: msg.label, kind: msg.kind }
         : { op: "import", items: msg.items };
-      return native({ op: "contacts", request }, ms);
+      const reply = await native({ op: "contacts", request }, ms);
+      if ((msg.op === "get" || msg.op === "choose") && hasNoJarvis(reply)) noJarvis = reply;
+      return reply;
     }
     case "contactsCopied": {
       const store = chrome.storage?.local;
@@ -827,7 +877,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       }
       if (tabId === undefined) return { error: "no active tab" };
       if (!Number.isSafeInteger(tabId) || tabId < 0) return { error: "no tab" };
-      const r = await runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead });
+      // The popup's Fill brings back a panel the owner closed in every frame; a panel's own press only in the frame it was pressed in (the browser's sender says which, never the message).
+      const r = fromPage
+        ? await runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead }, undefined, ctx.frameId)
+        : await runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead, reopen: true });
       // Every frame's outcomes carry its own labels, and a frame may be of another origin: the page that asked gets counts only.
       return fromPage && "answered" in r ? { counts: countsOf(r) } : r;
     }
