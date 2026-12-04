@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -137,6 +138,7 @@ func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting
 	waiting = true
 	go func() {
 		defer close(launcherDone)
+		defer gate.noteFamilyPaces(warnf)
 		defer fetchWG.Wait()
 		launchBoardFetches(ctx, watchlist, srcs, pageErr, warnf, gate, results, &fetchWG, snapshot)
 	}()
@@ -481,7 +483,7 @@ func launchBoardFetches(ctx context.Context, watchlist []sources.Board, srcs map
 					release()
 					results[i] <- listFetch{kind: fetchDone, err: fmt.Errorf("adapter %s/%s exited without returning", b.ATS, oneLine(b.Token, maxBoardNameRunes))}
 				}()
-				listed, err := listOneBoard(gate.withFamilyBudget(ctx, b), src, b)
+				listed, err := listOneBoard(gate.withFamily(ctx, b), src, b)
 				canceled := ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 				if gate.parallel > 1 && !canceled {
 					release()
@@ -518,6 +520,7 @@ type listGate struct {
 	hosts    map[string]chan struct{}
 	families map[string]chan struct{}
 	budgets  map[string]*srcutil.SharedRetryBudget
+	paces    map[string]*srcutil.FamilyPace
 }
 
 func newListGate(parallel int) *listGate {
@@ -531,6 +534,7 @@ func newListGate(parallel int) *listGate {
 		hosts:    map[string]chan struct{}{},
 		families: map[string]chan struct{}{},
 		budgets:  map[string]*srcutil.SharedRetryBudget{},
+		paces:    map[string]*srcutil.FamilyPace{},
 	}
 }
 
@@ -589,10 +593,12 @@ func (g *listGate) family(name string) chan struct{} {
 	return ch
 }
 
-// withFamilyBudget returns ctx drawing on the retry budget of b's rate-limit
-// family, made on first use under ctx's budget (the run's), so the family's
-// boards share familyRetryBudget of it. A board in no family gets ctx.
-func (g *listGate) withFamilyBudget(ctx context.Context, b sources.Board) context.Context {
+// withFamily returns ctx carrying what b's rate-limit family shares, each made
+// on first use: its retry budget, under ctx's (the run's), so the family's
+// boards share familyRetryBudget of it, and its request pace
+// (srcutil.FamilyPace), so they send as one host would. A board in no family
+// gets ctx.
+func (g *listGate) withFamily(ctx context.Context, b sources.Board) context.Context {
 	name := srcutil.RateFamily(listFetchHost(b))
 	if name == "" {
 		return ctx
@@ -603,8 +609,31 @@ func (g *listGate) withFamilyBudget(ctx context.Context, b sources.Board) contex
 		fb = srcutil.NewSharedRetryBudget(ctx, familyRetryBudget, name+" family")
 		g.budgets[name] = fb
 	}
+	fp := g.paces[name]
+	if fp == nil {
+		fp = srcutil.NewFamilyPace(name, srcutil.FamilyPaceEvery)
+		g.paces[name] = fp
+	}
 	g.mu.Unlock()
-	return fb.With(ctx)
+	return fp.With(fb.With(ctx))
+}
+
+// noteFamilyPaces says, once the run's fetches are done, which families a 429
+// slowed and to what gap, so a run whose family boards read slowly says why.
+func (g *listGate) noteFamilyPaces(warnf func(string, ...any)) {
+	g.mu.Lock()
+	names := make([]string, 0, len(g.paces))
+	for name := range g.paces {
+		names = append(names, name)
+	}
+	g.mu.Unlock()
+	slices.Sort(names)
+	for _, name := range names {
+		p := g.paces[name]
+		if n := p.Slowed(); n > 0 {
+			warnf("%s family: %d rate-limited answer(s) slowed its requests to one every %s", name, n, p.Every())
+		}
+	}
 }
 
 func (g *listGate) host(name string) chan struct{} {
