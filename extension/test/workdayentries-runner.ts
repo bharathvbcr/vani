@@ -29,7 +29,7 @@ for (const a of [
 const section = (name: string): HTMLElement => findSections(document).find(s => s.name === name)!.el;
 const count = (name: string): number => entriesOf(section(name)).length;
 const values = (name: string): string[] => entriesOf(section(name)).map(e => [...e.el.querySelectorAll("input")].map(i => i.value).join("|"));
-const ops: EntryOps = { root: document, scan: r => scanForm(r).refs, read: readRefValue, click: realClick };
+const ops: EntryOps = { root: document, host: "wd5.myworkdayjobs.com", scan: r => scanForm(r).refs, read: readRefValue, click: realClick };
 const usable = (info: Parameters<typeof matchField>[0]): boolean => matchField(info, bank, HOST, Date.now(), null) !== null;
 
 async function main(): Promise<void> {
@@ -56,11 +56,6 @@ async function main(): Promise<void> {
   check("fill: the created entries are filled in the same Fill", J(values("Work Experience")) === J(["Test Engineer|Example Corp|", "Test Lead|Sample Labs|", "Test Intern||"]) && J(values("Education")) === J(["Example University|"]) && J(values("Languages")) === J(["Test Language A", "Test Language B", "Test Language C"]), J(values("Work Experience")) + J(values("Education")) + J(out.filter(o => !o.filled).map(o => o.reason)));
   check("fill: the person's Websites entries are not written", J(values("Websites")) === J(["", ""]), J(values("Websites")));
 
-  // --- a second Fill counts what is there ---
-  const logged = log.length;
-  const again = await runEntries({ ...ops, usable, budget: newPromptBudget() }, "fill");
-  check("second fill: nothing is added or pressed twice", again.added === 0 && count("Work Experience") === 3 && count("Education") === 1 && count("Languages") === 3 && !log.slice(logged).some(l => l.startsWith("add:") && !l.includes("Certifications")), J(log.slice(logged)));
-
   // --- the step audit never presses Add ---
   const before = log.length;
   const step = await runEntries({ ...ops, usable, budget: newPromptBudget() }, "step");
@@ -77,6 +72,12 @@ async function main(): Promise<void> {
   check("undo: fields restored, the entries Fill made deleted, the person's own entry kept", u.restored >= 6 && gone.deleted === 6 && gone.kept === 0 && gone.stuck === 0 && count("Work Experience") === 1 && count("Education") === 0 && count("Languages") === 1 && count("Websites") === 2, J(u) + J(gone) + [count("Work Experience"), count("Education")].join());
   check("undo: nothing of Fill's is left to undo", entriesCount() === 0);
   check("undo: only Delete buttons were pressed", log.filter(l => l.startsWith("delete:")).every(l => /^delete:(Work-Experience|Education|Certifications|Languages)-\d-panel$/.test(l)), J(log));
+
+  // --- a second Fill counts what is there (the page after Undo has the person's entry; the first Fill's entries are no longer Fill's) ---
+  const refill = await runEntries({ ...ops, usable, budget: newPromptBudget() }, "fill");
+  const logged = log.length;
+  const again = await runEntries({ ...ops, usable, budget: newPromptBudget() }, "fill");
+  check("second fill: the first adds what is missing (the person's entry is counted), the next adds and presses nothing twice", refill.added > 0 && count("Work Experience") === 3 && again.added === 0 && !log.slice(logged).some(l => l.startsWith("add:") && !l.includes("Certifications")), J(refill) + J(log.slice(logged)));
 
   // --- an Add the page ignores leaves nothing behind (timeout) ---
   const stuckAdd = document.createElement("div");

@@ -152,7 +152,7 @@ async function main(): Promise<void> {
     delete manifest.key;
     manifest.name = EXT_NAME;
     manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
-    manifest.host_permissions = ["http://127.0.0.1/*"];
+    manifest.host_permissions = ["http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
     // --- pages: a company page on 127.0.0.1 embedding a "Greenhouse" form over https ---
@@ -185,7 +185,7 @@ async function main(): Promise<void> {
     chrome = spawn(chromePath, [
       "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
       `--user-data-dir=${join(tmp, "profile")}`, "--no-first-run", "--no-default-browser-check", "--disable-sync",
-      "--site-per-process", "--ignore-certificate-errors", "--host-resolver-rules=MAP boards.greenhouse.io 127.0.0.1",
+      "--site-per-process", "--ignore-certificate-errors", "--host-resolver-rules=MAP boards.greenhouse.io 127.0.0.1, MAP wd5.myworkdayjobs.com 127.0.0.1",
       "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
     let stderr = "";
@@ -379,6 +379,13 @@ async function main(): Promise<void> {
     const dkTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 90_000, "test/dockavoid.html result");
     const dkResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/dockavoid.html", dkTitle.startsWith("PASS"), dkTitle + (dkTitle.startsWith("PASS") ? "" : `\n${dkResults}`));
+    // 5e. The same kit against the footer as read live on a Workday page: sticky, mid-viewport, in exactly the viewport it was read in (1319x913).
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1319, height: 913, deviceScaleFactor: 1, mobile: false }, pg);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dockavoid.html?live` }, pg);
+    const dlTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 90_000, "test/dockavoid.html?live result");
+    const dlResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/dockavoid.html?live (the owner's footer geometry)", dlTitle.startsWith("PASS"), dlTitle + (dlTitle.startsWith("PASS") ? "" : `\n${dlResults}`));
+    await cdp.send("Emulation.clearDeviceMetricsOverride", {}, pg);
 
     // 6. Fill's order, in the real content script. Saved answers (replacing the bank of this throwaway profile): three the page words
     // the same way, and one it words differently, which only the meaning check can settle. The check is a stand-in that answers after
@@ -476,7 +483,8 @@ async function main(): Promise<void> {
       vaniLive.similar.enabled = false;
       return true;
     })()`);
-    const entriesUrl = `http://127.0.0.1:${site.port}/test/workdayentries.html?plain`;
+    // served under a Workday host name (the resolver rule above): Add and Delete are pressed on Workday hosts only (entries.ts isWorkdayHost)
+    const entriesUrl = `http://wd5.myworkdayjobs.com:${site.port}/test/workdayentries.html?plain`;
     await cdp.send("Page.navigate", { url: entriesUrl }, pg);
     await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(entriesUrl)} && document.readyState === "complete" && !!document.querySelector("[data-automation-id=add-button]")`), STEP_MS, "the repeatable-sections page");
     await cdp.eval(sw, `(async () => {
@@ -502,6 +510,20 @@ async function main(): Promise<void> {
     const undoClicked = await until(clickUndo, STEP_MS, "the panel's Undo fill button after the entries Fill");
     const afterUndo = await until(async () => { const v = await sectionState(); return (v["Work-Experience"] ?? []).length === 0 && v; }, STEP_MS, "Undo to delete the entries Fill made").catch(() => sectionState());
     check("one Undo deletes the entries Fill made and leaves the person's own", undoClicked && JSON.stringify(afterUndo) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterUndo);
+    // The same page and markers on a host that is not Workday's (127.0.0.1): a whole-tab Fill presses nothing and the sections stay as they were.
+    const plainUrl = `http://127.0.0.1:${site.port}/test/workdayentries.html?plain`;
+    await cdp.send("Page.navigate", { url: plainUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(plainUrl)} && document.readyState === "complete" && !!document.querySelector("[data-automation-id=add-button]")`), STEP_MS, "the repeatable-sections page on a host that is not Workday's");
+    await cdp.eval(sw, `(async () => {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(plainUrl)});
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      globalThis.__plain = { done: false, error: null };
+      (async () => { await chrome.tabs.sendMessage(tab.id, { type: "fill" }); })().catch(e => { globalThis.__plain.error = String(e); }).finally(() => { globalThis.__plain.done = true; });
+      return true;
+    })()`);
+    await until(() => cdp.eval<Json | false>(sw, `__plain.done && __plain`), 30_000, "the Fill on a host that is not Workday's");
+    const afterPlain = await sectionState();
+    check("the same markers on a host that is not Workday's: a whole-tab Fill adds no entry", JSON.stringify(afterPlain) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterPlain);
   } finally {
     if (chrome?.pid !== undefined && chrome.exitCode === null) {
       chrome.kill("SIGTERM");

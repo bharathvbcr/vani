@@ -29,6 +29,17 @@ function footprint(ui: Ui): Rect | null {
   if (rs.length === 0) return null;
   return { left: Math.min(...rs.map(r => r.left)), top: Math.min(...rs.map(r => r.top)), right: Math.max(...rs.map(r => r.right)), bottom: Math.max(...rs.map(r => r.bottom)) };
 }
+/** Wait until the dock has stopped moving (its corner moves are a 0.2 s CSS transition): a rectangle read mid-flight is no placement. */
+async function stable(ui: Ui, ms = 400): Promise<void> {
+  const end = Date.now() + 6000;
+  let last = J(footprint(ui));
+  while (Date.now() < end) {
+    await sleep(ms);
+    const now = J(footprint(ui));
+    if (now === last) return;
+    last = now;
+  }
+}
 const stackOf = (ui: Ui): Element => ui.root.querySelector(".stack")!;
 const yielded = (ui: Ui): boolean => stackOf(ui).hasAttribute("data-yield");
 const next = (): HTMLElement => document.getElementById("next")!;
@@ -48,15 +59,71 @@ function build(ui: Ui, minimized: (m: boolean) => void): PanelHandle {
   return p;
 }
 
+/**
+ * The footer as read live on the owner's page, in a viewport of exactly 1319x913 (live.ts sets it): a sticky div[data-automation-id=pageFooter]
+ * at left 148, top 616, right 1172, bottom 697, holding Back (left 882, top 633) and Save and Continue (left 994, top 633). The runner FAILs
+ * first if the fixture does not reproduce those numbers, so a green run cannot be a different geometry. The buttons' own sizes are the fixture's.
+ */
+async function liveFooter(): Promise<void> {
+  document.body.classList.add("live");
+  const spacer = document.createElement("div");
+  spacer.style.height = "1300px";
+  footer()!.before(spacer);
+  footer()!.setAttribute("data-automation-id", "pageFooter");
+  const back = document.getElementById("back")!;
+  back.setAttribute("data-automation-id", "pageFooterBackButton");
+  next().setAttribute("data-automation-id", "pageFooterNextButton");
+  next().textContent = "Save and Continue";
+  window.scrollTo(0, 0);
+  await sleep(100);
+  const f = rectOf(footer()!), b = rectOf(back), n = rectOf(next());
+  check("fixture: the viewport is the live 1319x913", window.innerWidth === 1319 && window.innerHeight === 913, J([window.innerWidth, window.innerHeight]));
+  check("fixture: the footer is sticky, at left 148 top 616 right 1172 bottom 697 (not at the viewport bottom)", getComputedStyle(footer()!).position === "sticky" && f.left === 148 && f.top === 616 && f.right === 1172 && f.bottom === 697, J(f));
+  check("fixture: Back is at left 882 top 633 and Save and Continue at left 994 top 633", b.left === 882 && b.top === 633 && n.left === 994 && n.top === 633, J({ b, n }));
+
+  const minimized: boolean[] = [];
+  const ui = mountUi(document);
+  const p = build(ui, m => minimized.push(m));
+  ui.notices.append(notice(document, "Applied to Example Co?", { label: "Yes", onClick: () => {} }, { label: "No", onClick: () => {} }));
+  const settled = await until(() => { const d = footprint(ui); return !!d && !meets(d, rectOf(next())) && !meets(d, rectOf(back)); });
+  check("live footer: the dock settles clear of both buttons", settled, J({ dock: footprint(ui), back: rectOf(back), next: rectOf(next()) }));
+  let worst = "";
+  for (let i = 0; i < 40; i++) {
+    const d = footprint(ui);
+    if (!d || meets(d, rectOf(next())) || meets(d, rectOf(back))) worst = J({ at: i * 100, dock: d });
+    await sleep(100);
+  }
+  check("live footer: over four seconds (timer, scroll and mutation rechecks included) the dock never covers Back or Save and Continue", worst === "", worst);
+  for (const e of [back, next()]) {
+    const r = rectOf(e);
+    const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    check("live footer: a click at the centre of " + (e.textContent ?? "") + " reaches it, not the Vani host", hit === e, String(hit && (hit as HTMLElement).outerHTML.slice(0, 80)));
+  }
+  check("live footer: the sticky footer was not taken for a bar (the dock is not lifted above its top)", (() => { const d = footprint(ui); return !!d && d.bottom > rectOf(footer()!).top - 1 || !!d && d.left > rectOf(footer()!).right; })(), J(footprint(ui)));
+  check("live footer: auto placement neither folds the panel nor touches the minimised state", !yielded(ui) && !p.el.hasAttribute("data-min") && minimized.length === 0);
+  ui.destroy();
+
+  // dragged to a spot (bottom 120: the panel spans y 613..793) over Save and Continue (633..673): folded, as the person's spot is never moved; the pill (743..793) covers neither button
+  const ui2 = mountUi(document, { getPos: () => ({ right: 100, bottom: 120 }), setPos: () => {} });
+  build(ui2, () => {});
+  const folded = await until(() => yielded(ui2));
+  check("live footer, dragged over Save and Continue: the panel folds", folded, J(footprint(ui2)));
+  const pill = footprint(ui2);
+  check("live footer, dragged: the pill covers neither button", !!pill && !meets(pill, rectOf(next())) && !meets(pill, rectOf(back)), J(pill));
+  ui2.destroy();
+}
+
 async function main(): Promise<void> {
+  if (location.search === "?live") { await liveFooter(); return; }
   // --- placement: the dock is not on top of Next, and Next is what a click at its centre reaches ---
   let minimizedCalls: boolean[] = [];
   const ui = mountUi(document);
   const p = build(ui, m => minimizedCalls.push(m));
   ui.notices.append(notice(document, "Applied to Example Co?", { label: "Yes", onClick: () => {} }, { label: "No", onClick: () => {} }));
   const cleared = await until(() => { const f = footprint(ui); return !!f && !meets(f, rectOf(next())) && !meets(f, rectOf(document.getElementById("back")!)); });
+  await stable(ui);
   const f1 = footprint(ui);
-  check("sticky footer: the dock (panel and notice) does not meet Next or Back", cleared, J({ dock: f1, next: rectOf(next()) }));
+  check("sticky footer: the dock (panel and notice) does not meet Next or Back", cleared && !!f1 && !meets(f1, rectOf(next())) && !meets(f1, rectOf(document.getElementById("back")!)), J({ dock: f1, next: rectOf(next()) }));
   const c = rectOf(next());
   const hit = document.elementFromPoint((c.left + c.right) / 2, (c.top + c.bottom) / 2);
   check("sticky footer: a click at the centre of Next reaches Next, not the Vani host", hit === next(), String(hit && (hit as HTMLElement).outerHTML.slice(0, 80)));

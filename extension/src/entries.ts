@@ -4,7 +4,8 @@
 //   a section  = [role=group][aria-labelledby$="-section"] holding button[data-automation-id=add-button];
 //   an entry   = a [role=group][aria-labelledby$="-<n>-panel"] inside it, its heading the element with that id;
 //   its delete = the button of that heading's row whose text is "Delete" (and no other button).
-// Nothing here applies to any other page: a generic "Add another" is never pressed.
+// Nothing here applies to any other page: a generic "Add another" is never pressed, and on a host that is not Workday's
+// (isWorkdayHost) no button is pressed at all, whatever the markup says.
 // Only a Fill the person started presses Add (runEntries takes the trigger and acts for "fill" alone); the step audit
 // and every background path never reach it. This file reads the DOM and presses buttons through injected functions;
 // content.ts wires it to the real page and fill.ts's pointer sequence.
@@ -12,7 +13,7 @@ import type { FieldRef } from "./extract";
 import type { Trigger } from "./fillreportwire";
 import { type PromptBudget, PROMPT_TIMING, waitFor } from "./fill";
 import { normalizeLabel } from "./normalize";
-import { entryAs, sectionOf } from "./sections";
+import { entryAs, sectionOf, stripEntryMark } from "./sections";
 import type { FieldInfo } from "./types";
 
 /** The limits of the phase. An object so a test can shorten the waits. */
@@ -26,10 +27,10 @@ export const ENTRY_LIMITS = {
   /** How long a pressed Delete is waited on for its entry to go. Counted in the budget, past the cap. */
   goneMs: 1500,
   /**
-   * What the phase may spend of one fill's prompt budget (fill.ts PROMPT_FILL_CAP_MS, 12 s): the entries phase and the
-   * Workday prompts draw from the same one, so together they cannot pass it. A tab-wide Fill must answer in
-   * frames.ts FRAME_REPLY_MS (20 s): 12 s of both + one overshoot each (goneMs here, a close wait there) + the
-   * 5 s left for the other fields stay under it (asserted in test/workdayentries.test.ts).
+   * What the phase may spend of one fill's prompt budget (fill.ts PROMPT_FILL_CAP_MS): the entries phase and the Workday
+   * prompts draw from the same one. Besides this share, every wait is cut at the fill's one deadline (fill.ts FILL_SOFT_MS,
+   * given as `until`), which is what keeps a tab-wide Fill inside frames.ts FRAME_REPLY_MS (asserted in
+   * test/workdayentries.test.ts from the real constants).
    */
   capMs: 6000,
 };
@@ -48,6 +49,19 @@ export interface WdSection {
 export interface WdEntry {
   el: HTMLElement;
   n: number;
+  /** The id of its heading (aria-labelledby, "<Section>-<n>-panel"): what finds it again after the page re-renders. */
+  id: string;
+}
+
+const WORKDAY_HOSTS = ["myworkdayjobs.com", "myworkdaysite.com", "workday.com"];
+/**
+ * Whether a host is Workday's: the domain itself or a subdomain of it (a suffix match on label boundaries, so
+ * "myworkdayjobs.com.example.net" is not). portal.ts tells the same pages by `host.includes`, which is looser than a page
+ * that gets buttons pressed should be.
+ */
+export function isWorkdayHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, "");
+  return WORKDAY_HOSTS.some(d => h === d || h.endsWith("." + d));
 }
 
 const GROUP = "[role=group][aria-labelledby]";
@@ -97,7 +111,7 @@ export function entriesOf(sec: Element): WdEntry[] {
   const out: WdEntry[] = [];
   for (const g of Array.from(sec.querySelectorAll<HTMLElement>(GROUP))) {
     const m = /-(\d+)-panel$/.exec(g.getAttribute("aria-labelledby") ?? "");
-    if (m && sectionGroupOf(g) === sec) out.push({ el: g, n: Number(m[1]) });
+    if (m && sectionGroupOf(g) === sec) out.push({ el: g, n: Number(m[1]), id: g.getAttribute("aria-labelledby") ?? "" });
   }
   return out;
 }
@@ -116,29 +130,80 @@ const pressable = (b: Element | null): b is HTMLButtonElement =>
 
 // --- what Fill created, for the sweep and for Undo ------------------------------------------------------------
 
-interface Created { el: HTMLElement; name: string }
+/** One field of an entry as read: its label, and what it holds (a file field: how many files it has). */
+interface FieldState { label: string; value: string; els: readonly Element[] }
+interface Snapshot { fields: FieldState[]; /** Uploaded-file items shown inside the entry, whatever input they belong to. */ items: number }
+
+/**
+ * An entry Fill pressed Add for, found again by its section's and its own heading id (never by element: the page may
+ * re-render the section on any press), with what it held right after it rendered. An entry is "untouched" while it
+ * still reads exactly that: the baseline is whatever the page itself puts in a new entry (a lone checkbox reads "no",
+ * a select its default), so an entry is never judged by being empty.
+ */
+interface Created {
+  root: ParentNode;
+  sectionId: string;
+  panelId: string;
+  n: number;
+  name: string;
+  /** null: could not be read when it was made, so it is never taken for untouched. */
+  baseline: Snapshot | null;
+}
 let created: Created[] = [];
 
-/** A new Fill starts: the entries the one before it made can no longer be undone. */
+/** The marks of an uploaded file inside an entry (formaudit.ts reads the same ones; verified live only for the input's own files). */
+const FILE_ITEM = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
+
+const filesOf = (r: FieldRef): number => r.els.reduce((n, e) => n + ((e as HTMLInputElement).files?.length ?? 0), 0);
+
+function snapshotOf(ops: Pick<EntryOps, "scan" | "read">, entry: HTMLElement): Snapshot {
+  const fields = ops.scan(entry).map((r): FieldState => ({
+    label: r.info.label,
+    value: r.info.kind === "file" ? "file:" + filesOf(r) : ops.read(r).map(v => v.trim()).join("\n"),
+    els: r.els,
+  }));
+  return { fields, items: entry.querySelectorAll(FILE_ITEM).length };
+}
+
+const findEntry = (c: Created): WdEntry | null => {
+  const sec = refind(c.root, c.sectionId);
+  return sec ? entriesOf(sec.el).find(e => e.id === c.panelId) ?? null : null;
+};
+
+/** Document order of sections, then the entry number: the last entry of a section goes first, so a renumbering page cannot shift the next one. */
+const byDeletion = (a: Created, b: Created): number => (a.sectionId === b.sectionId ? b.n - a.n : 0);
+
+/** A new Fill starts with nothing carried over (tests; the page's own Fill goes through runEntries, which keeps what the last one left untouched). */
 export function resetEntries(): void {
   created = [];
 }
 
 /** How many entries the last Fill made that are still on the page: Undo has something to do while this is above 0. */
 export function entriesCount(): number {
-  return created.filter(c => c.el.isConnected).length;
+  return created.filter(c => findEntry(c) !== null).length;
+}
+
+/** A section whose probe found no saved answer, per page and bank (see runEntries). Bounded. */
+const noAnswers = new Map<string, string>();
+const MAX_MEMO = 200;
+export function resetEntryMemo(): void {
+  noAnswers.clear();
 }
 
 // --- the page, as the phase sees it ---------------------------------------------------------------------------
 
 export interface EntryOps {
   root: ParentNode;
+  /** The page's host: Add and Delete are pressed on a Workday host only (isWorkdayHost). */
+  host: string;
   /** The fields under a node (scanForm); called with the whole page to get the page's own entry numbering. */
   scan(root: ParentNode): FieldRef[];
   /** What a control holds now (extract.readRefValue). */
   read(ref: FieldRef): string[];
   /** The page's pointer sequence on a button (fill.ts realClick). */
   click(el: HTMLElement): void;
+  /** Epoch ms after which no new Delete is started (the fill's deadline). */
+  until?: number;
 }
 
 export interface EntriesDeps extends EntryOps {
@@ -148,6 +213,9 @@ export interface EntriesDeps extends EntryOps {
   budget: PromptBudget;
   /** Wraps the phase so the caller's rounds clock leaves its time out, as it does the prompts' and the meaning wait. */
   excluding?<T>(wait: Promise<T>): Promise<T>;
+  /** The page's address and a token of the saved answers (their count and newest save): a section whose probe found nothing is not probed again for the same pair. */
+  page?: string;
+  bankKey?: string;
 }
 
 export interface EntriesResult {
@@ -158,7 +226,7 @@ export interface EntriesResult {
 }
 
 const noun = (n: number): string => (n === 1 ? "entry" : "entries");
-const label = (name: string): string => (name ? `${name}: ` : "");
+const label = (name: string): string => (name ? name + ": " : "");
 
 /** Fields of a scan that sit inside this node and could take a saved answer. */
 const inside = (refs: readonly FieldRef[], node: Element): FieldRef[] =>
@@ -173,51 +241,107 @@ function atEntry(r: FieldRef, j: number): FieldInfo {
   return j <= 1 ? r.info : entryAs(r.info, sectionOf(normalizeLabel(r.info.label)) + j - 1);
 }
 
-/** The entries the saved answers fill: the largest j (2..perSection) at which a field of the first entry reads a saved answer, else 1. */
-function wanted(first: readonly FieldRef[], usable: (i: FieldInfo) => boolean): number {
+const keyOf = (r: FieldRef): string => r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+
+/**
+ * The entries the saved answers fill: the largest j (2..perSection) such that every entry up to j has an answer. Entry j
+ * has one when a field of the section that no other part of the page asks (the page numbers a question over the whole
+ * page, so a "From" date shared with Education would count the school's entries too) reads a saved answer as entry j; a
+ * section with no such field needs two fields with one. The first j with none ends the count: a stale "...vani section 7"
+ * key does not add seven entries. Unverified: a field that is hidden while another is on ("To" under "I currently work
+ * here") makes later entries' numbers shift; the count then stops early and a second Fill continues.
+ */
+function wanted(first: readonly FieldRef[], page: readonly FieldRef[], sec: Element, usable: (i: FieldInfo) => boolean): number {
+  const outside = new Set(page.filter(r => r.els.length > 0 && !r.els.some(e => sec.contains(e))).map(keyOf));
+  const fields = first.filter(writable);
+  const unique = fields.filter(r => !outside.has(keyOf(r)));
+  const pool = unique.length > 0 ? unique : fields;
+  const need = unique.length > 0 ? 1 : 2;
   let n = 1;
   for (let j = 2; j <= ENTRY_LIMITS.perSection; j++) {
-    if (first.some(r => writable(r) && sectionOf(normalizeLabel(r.info.label)) + j - 1 <= 99 && usable(atEntry(r, j)))) n = j;
+    const hits = pool.filter(r => sectionOf(normalizeLabel(r.info.label)) + j - 1 <= 99 && usable(atEntry(r, j))).length;
+    if (hits < need) break;
+    n = j;
   }
   return n;
 }
 
-/** Press Delete on an entry and wait for it to go; false when there is no Delete or the page kept the entry. */
-async function removeEntry(ops: EntryOps, entry: HTMLElement): Promise<boolean> {
-  const del = deleteButton(entry);
+/**
+ * Press Delete on an entry and wait for it to go (found again by id, so a re-render does not read as gone or as kept); true
+ * when it is gone. False when there is no Delete, the host is not Workday's, or the page kept the entry.
+ */
+async function removeEntry(ops: EntryOps, c: Created): Promise<boolean> {
+  const e = findEntry(c);
+  if (!e) return true;
+  const del = isWorkdayHost(ops.host) ? deleteButton(e.el) : null;
   if (!pressable(del)) return false;
   ops.click(del);
-  return waitFor(() => !entry.isConnected, ENTRY_LIMITS.goneMs, ops.root as unknown as Node);
+  return waitFor(() => findEntry(c) === null, ENTRY_LIMITS.goneMs, ops.root as unknown as Node);
+}
+
+/** Delete a tracked entry; it stops being tracked only when it is gone, so a failed delete is tried again by the sweep. */
+async function dropEntry(ops: EntryOps, c: Created): Promise<boolean> {
+  if (!(await removeEntry(ops, c))) return false;
+  created = created.filter(x => x !== c);
+  return true;
+}
+
+/** The entries the last Fill left untouched stay Fill's (a cut-off sweep, a failed delete): this Fill continues with them. The rest are the person's now. */
+function adoptLeftovers(ops: EntryOps): void {
+  created = created.filter(c => {
+    const e = findEntry(c);
+    if (!e || !c.baseline) return false;
+    try { return sameAsBaseline(c, snapshotOf(ops, e.el)); } catch { return false; }
+  });
+}
+
+function sameAsBaseline(c: Created, now: Snapshot): boolean {
+  const b = c.baseline;
+  if (!b || now.items !== b.items || now.fields.length !== b.fields.length) return false;
+  return now.fields.every((f, i) => f.label === b.fields[i]!.label && f.value === b.fields[i]!.value);
 }
 
 /**
  * Bring the page's repeatable sections to the entries the saved answers fill, one section at a time, in document order.
- * Acts only for a Fill the person started (`trigger === "fill"`); any other trigger changes nothing.
+ * Acts only for a Fill the person started (`trigger === "fill"`) on a Workday host; any other trigger or host changes nothing.
  *
  * A section with no entry gets one press of Add as a probe: the new entry stays when some field of it reads a saved
- * answer, and is deleted again when none does (a Fill that found nothing to enter leaves the page as it was). A section
- * with entries is counted (the person's own, and the ones an earlier Fill made) and only topped up, never trimmed.
- * Entry n is wanted when entry 1's fields, relabelled as entry n, read a saved answer.
+ * answer, and is deleted again when none does (a Fill that found nothing to enter leaves the page as it was; the
+ * same page and saved answers are not probed again, and the note says so). A section with entries is counted (the
+ * person's own, and the ones an earlier Fill made) and only topped up, never trimmed. Entry n is wanted by wanted().
+ * Every entry pressed into existence is tracked by id from the moment it shows, whatever happens next; a press that
+ * shows more than one new entry claims all of them (they are all Fill's).
  */
 export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<EntriesResult> {
   const result: EntriesResult = { added: 0, notes: [] };
-  if (trigger !== "fill") return result;
+  if (trigger !== "fill" || !isWorkdayHost(deps.host)) return result;
+  adoptLeftovers(deps);
   const start = Date.now();
-  const end = start + Math.max(0, Math.min(ENTRY_LIMITS.capMs, PROMPT_TIMING.total - deps.budget.spent));
+  const end = start + Math.max(0, Math.min(ENTRY_LIMITS.capMs, PROMPT_TIMING.total - deps.budget.spent, (deps.until ?? Infinity) - start));
   const left = (): number => end - Date.now();
   let adds = 0;
 
-  /** Press Add once and wait for the new entry and its fields: the entry, or why there is none. */
-  const press = async (id: string): Promise<{ el: HTMLElement } | { why: string }> => {
+  /** Track the new entries with what they hold now. */
+  const claim = (sec: WdSection, fresh: readonly WdEntry[]): Created[] =>
+    fresh.map(e => {
+      let baseline: Snapshot | null = null;
+      try { baseline = snapshotOf(deps, e.el); } catch { /* unread: never taken for untouched */ }
+      const c: Created = { root: deps.root, sectionId: sec.id, panelId: e.id, n: e.n, name: sec.name, baseline };
+      created.push(c);
+      return c;
+    });
+
+  /** Press Add once and wait for the new entries and their fields: the entries (tracked), or why there are none. */
+  const press = async (id: string): Promise<{ entries: Created[] } | { why: string }> => {
     const s = refind(deps.root, id);
     const add = s ? addButton(s.el) : null;
     if (!s || !pressable(add)) return { why: "the page's Add button is not available" };
     if (adds >= ENTRY_LIMITS.adds) return { why: "stopped at the limit of entries added in one Fill: press Fill again" };
     if (left() <= 0) return { why: "ran out of time adding entries: press Fill again" };
-    const before = new Set(entriesOf(s.el).map(e => e.el));
+    const before = new Set(entriesOf(s.el).map(e => e.id));
     const fresh = (): WdEntry[] => {
       const now = refind(deps.root, id);
-      return now ? entriesOf(now.el).filter(e => !before.has(e.el)) : [];
+      return now ? entriesOf(now.el).filter(e => !before.has(e.id)) : [];
     };
     adds++;
     deps.click(add);
@@ -225,69 +349,91 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
     try {
       shown = await waitFor(() => {
         const f = fresh();
-        return f.length > 1 || (f.length === 1 && deps.scan(f[0]!.el).length > 0);
+        return f.length > 0 && f.every(e => deps.scan(e.el).length > 0);
       }, Math.min(ENTRY_LIMITS.appearMs, Math.max(0, left())), deps.root as unknown as Node);
     } catch (e) {
-      for (const x of fresh()) await removeEntry(deps, x.el); // an error must not leave the entry just made
+      for (const x of claim(s, fresh())) await dropEntry(deps, x); // an error must not leave the entry just made
       throw e;
     }
-    const f = fresh();
-    if (f.length > 1) return { why: "the page added more than one entry: left as it is, check it" };
-    if (f.length === 0) return { why: shown ? "the page did not keep the new entry" : "the page did not show a new entry: press Fill again" };
-    if (!shown) {
-      // An entry with no fields is an empty entry: take it out again, or say it stays.
-      if (!(await removeEntry(deps, f[0]!.el))) return { why: "the page showed an empty entry Vani could not remove: delete it by hand" };
-      return { why: "the page did not show the new entry's fields: press Fill again" };
-    }
-    return { el: f[0]!.el };
+    const sec = refind(deps.root, id) ?? s;
+    const got = claim(sec, fresh());
+    if (got.length === 0) return { why: "the page did not show a new entry: press Fill again" };
+    if (shown) return { entries: got };
+    // Some new entry shows no fields: an entry with none is an empty entry, taken out again, or said to stay.
+    const bare = got.filter(c => c.baseline !== null && c.baseline.fields.length === 0);
+    const kept = got.filter(c => !bare.includes(c));
+    let stuck = false;
+    for (const c of bare) if (!(await dropEntry(deps, c))) stuck = true;
+    if (stuck) return { why: "the page showed an empty entry Vani could not remove: delete it by hand" };
+    return kept.length > 0 ? { entries: kept } : { why: "the page did not show the new entry's fields: press Fill again" };
   };
 
-  /** One section; what to tell the person about it. */
-  const section = async (first: WdSection): Promise<string[]> => {
-    const parts: string[] = [];
-    let probe: HTMLElement | null = null;
-    let made = 0;
+  const parts = new Map<string, string[]>();
+  const made = new Map<string, number>();
+  const say = (id: string, text: string): void => { parts.set(id, [...(parts.get(id) ?? []), text]); };
+  const kept = (id: string, n: number): void => { made.set(id, (made.get(id) ?? 0) + n); result.added += n; };
+  const count = (id: string, fallback: Element): number => entriesOf(refind(deps.root, id)?.el ?? fallback).length;
+
+  /**
+   * First pass, one section at a time: a section with no entry gets one press of Add. Every empty section is probed before any
+   * is topped up, so the second pass sees which fields the sections share (a "From" date asked by Work Experience and by
+   * Education is numbered over both, and must not be counted for either).
+   */
+  const probe = async (first: WdSection): Promise<void> => {
+    let pending: Created[] = []; // pressed, not yet known to be wanted
     try {
       const sec = refind(deps.root, first.id);
-      if (!sec) return parts;
-      let k = entriesOf(sec.el).length;
-      let base: FieldRef[];
-      if (k === 0) {
-        const r = await press(first.id);
-        if ("why" in r) return [r.why];
-        probe = r.el;
-        base = inside(deps.scan(deps.root), probe);
-        if (!base.some(x => writable(x) && deps.usable(x.info))) {
-          const gone = await removeEntry(deps, probe);
-          probe = null;
-          return [gone ? "no saved entries" : "no saved entries, and the empty entry Vani opened could not be removed: delete it by hand"];
-        }
-        created.push({ el: probe, name: first.name });
-        probe = null;
-        made++;
-        k = 1;
-      } else {
-        base = inside(deps.scan(deps.root), entriesOf(sec.el)[0]!.el);
+      if (!sec || entriesOf(sec.el).length > 0) return;
+      const memoKey = deps.page === undefined || deps.bankKey === undefined ? "" : deps.page + "\u0000" + first.id;
+      if (memoKey && noAnswers.get(memoKey) === deps.bankKey) { say(first.id, "no saved entries (not looked for again on this page: save more answers or reload the page to check again)"); return; }
+      const r = await press(first.id);
+      if ("why" in r) { say(first.id, r.why); return; }
+      pending = r.entries;
+      const head = findEntry(pending[0]!);
+      const base = head ? inside(deps.scan(deps.root), head.el) : [];
+      if (base.some(x => writable(x) && deps.usable(x.info))) {
+        kept(first.id, pending.length);
+        pending = [];
+        return;
       }
-      const want = wanted(base, deps.usable);
-      while (k < want) {
-        const r = await press(first.id);
-        if ("why" in r) { parts.push(r.why); break; }
-        created.push({ el: r.el, name: first.name });
-        made++;
-        k++;
+      let stuck = false;
+      for (const c of pending) if (!(await dropEntry(deps, c))) stuck = true;
+      pending = [];
+      if (memoKey) {
+        if (noAnswers.size >= MAX_MEMO) noAnswers.delete(noAnswers.keys().next().value as string);
+        noAnswers.set(memoKey, deps.bankKey!);
       }
-      return made > 0 ? [`added ${made} ${noun(made)}`, ...parts] : parts;
-    } finally {
-      result.added += made;
-      if (probe && probe.isConnected && !(await removeEntry(deps, probe))) parts.push("an empty entry Vani opened could not be removed: delete it by hand");
+      say(first.id, stuck ? "no saved entries, and the empty entry Vani opened could not be removed: delete it by hand" : "no saved entries");
+    } catch (err) {
+      for (const c of pending) await dropEntry(deps, c).catch(() => false); // an error does not leave a probe it could not judge
+      throw err;
+    }
+  };
+
+  /** Second pass: a section with entries (the person's, an earlier Fill's, the probe) is brought up to the count wanted() says. */
+  const topUp = async (first: WdSection): Promise<void> => {
+    const sec = refind(deps.root, first.id);
+    if (!sec) return;
+    let k = entriesOf(sec.el).length;
+    if (k === 0) return;
+    const pageRefs = deps.scan(deps.root);
+    const want = wanted(inside(pageRefs, entriesOf(sec.el)[0]!.el), pageRefs, sec.el, deps.usable);
+    while (k < want) {
+      const r = await press(first.id);
+      if ("why" in r) { say(first.id, r.why); return; }
+      kept(first.id, r.entries.length);
+      k = count(first.id, sec.el);
     }
   };
 
   const run = async (): Promise<void> => {
-    for (const first of findSections(deps.root)) {
-      const parts = await section(first);
-      if (parts.length > 0) result.notes.push(label(first.name) + parts.join("; "));
+    const sections = findSections(deps.root);
+    for (const first of sections) await probe(first);
+    for (const first of sections) await topUp(first);
+    for (const first of sections) {
+      const n = made.get(first.id) ?? 0;
+      const said = [...(n > 0 ? ["added " + n + " " + noun(n)] : []), ...(parts.get(first.id) ?? [])];
+      if (said.length > 0) result.notes.push(label(first.name) + said.join("; "));
     }
   };
   try {
@@ -298,27 +444,39 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
   return result;
 }
 
+export interface Swept {
+  removed: number;
+  /** Entries whose Delete did nothing: still on the page, still tracked. */
+  stuck: number;
+  /** Untouched entries the fill's deadline left no time to delete: still tracked, the next Fill continues with them. */
+  left: number;
+}
+
 /**
- * After the fill: an entry Fill made whose fields are all still empty is of no use (the page kept nothing, or time ran
- * out): delete it, so a Fill never leaves an empty entry of its own behind. Returns how many were removed and how many
- * could not be.
+ * After the fill: an entry Fill made that still reads exactly as it did when it was made (nothing was written, or
+ * what was written was put back) is of no use: delete it, so a Fill never leaves an untouched entry of its own behind.
+ * An entry that cannot be read is kept (fail closed), as is one that no longer has the fields it had. Starts no
+ * Delete past `ops.until`.
  */
-export async function sweepEmptyEntries(ops: EntryOps): Promise<{ removed: number; stuck: number }> {
-  let removed = 0, stuck = 0;
-  for (const c of [...created]) {
-    if (!c.el.isConnected) continue;
-    let refs: FieldRef[];
-    try { refs = ops.scan(c.el); } catch { continue; }
-    if (refs.length > 0 && refs.some(r => r.els.some(e => !e.isConnected) || ops.read(r).some(v => v.trim() !== ""))) continue;
-    if (await removeEntry(ops, c.el)) { removed++; created = created.filter(x => x !== c); } else stuck++;
+export async function sweepEmptyEntries(ops: EntryOps): Promise<Swept> {
+  const out: Swept = { removed: 0, stuck: 0, left: 0 };
+  for (const c of [...created].sort(byDeletion)) {
+    const e = findEntry(c);
+    if (!e) { created = created.filter(x => x !== c); continue; }
+    let now: Snapshot;
+    try { now = snapshotOf(ops, e.el); } catch { continue; }
+    const untouched = c.baseline !== null && (now.fields.length === 0 ? c.baseline.fields.length === 0 && now.items === c.baseline.items : sameAsBaseline(c, now));
+    if (!untouched) continue;
+    if (ops.until !== undefined && Date.now() >= ops.until) { out.left++; continue; }
+    if (await dropEntry(ops, c)) out.removed++; else out.stuck++;
   }
-  return { removed, stuck };
+  return out;
 }
 
 export interface EntryUndo {
   /** Entries Fill made that are gone again. */
   deleted: number;
-  /** Entries the person has put something into since: left exactly as they are. */
+  /** Entries the person has put something into since (or that could not be read): left exactly as they are. */
   kept: number;
   /** Entries whose Delete did nothing: still on the page. */
   stuck: number;
@@ -326,28 +484,36 @@ export interface EntryUndo {
 
 /**
  * Undo's second half, run after the fields Fill wrote are put back: delete the entries this Fill made, those still on the
- * page and nothing else (an entry the person had or added never was in the list). An entry holding something Fill did not
- * write (`wrote` is every control Fill wrote), or a field the person changed since (`edited`), is the person's now: kept.
+ * page and nothing else (an entry the person had or added never was in the list). An entry is the person's when a field
+ * of it was changed since Fill wrote it (`edited`), or differs from what the entry held when it was made and is not
+ * a control Fill wrote (`wrote`), or when its fields cannot be read or no longer match: kept.
  */
 export async function undoEntries(ops: EntryOps, wrote: ReadonlySet<Element>, edited: ReadonlySet<Element>): Promise<EntryUndo> {
   const todo = created;
   created = [];
   const report: EntryUndo = { deleted: 0, kept: 0, stuck: 0 };
-  for (const c of todo.reverse()) {
-    if (!c.el.isConnected) continue;
-    let refs: FieldRef[];
-    try { refs = ops.scan(c.el); } catch { refs = []; }
-    const theirs = refs.some(r => r.els.some(e => edited.has(e)) || (!r.els.some(e => wrote.has(e)) && ops.read(r).some(v => v.trim() !== "")));
+  for (const c of todo.sort(byDeletion)) {
+    const e = findEntry(c);
+    if (!e) continue;
+    let now: Snapshot;
+    try { now = snapshotOf(ops, e.el); } catch { report.kept++; continue; }
+    const b = c.baseline;
+    const theirs = b === null
+      ? true
+      : now.items !== b.items || now.fields.length !== b.fields.length
+        ? true
+        : now.fields.some((f, i) => f.els.some(x => edited.has(x)) || f.label !== b.fields[i]!.label || (f.value !== b.fields[i]!.value && !f.els.some(x => wrote.has(x))));
     if (theirs) { report.kept++; continue; }
-    if (await removeEntry(ops, c.el)) report.deleted++; else { report.stuck++; created.push(c); }
+    if (await dropEntry(ops, c)) report.deleted++; else { report.stuck++; created.push(c); }
   }
   return report;
 }
 
 /** The sentence the panel's status gets after a Fill: what the entries phase did and what the sweep took out again. */
-export function entriesLine(r: EntriesResult, swept: { removed: number; stuck: number }): string {
+export function entriesLine(r: EntriesResult, swept: Swept): string {
   const notes = [...r.notes];
-  if (swept.removed > 0) notes.push(`removed ${swept.removed} empty ${noun(swept.removed)} Fill could not fill`);
-  if (swept.stuck > 0) notes.push(`${swept.stuck} empty ${noun(swept.stuck)} Fill made could not be removed: delete ${swept.stuck === 1 ? "it" : "them"} by hand`);
-  return notes.length > 0 ? `. ${notes.join(". ")}` : "";
+  if (swept.removed > 0) notes.push("removed " + swept.removed + " empty " + noun(swept.removed) + " Fill could not fill");
+  if (swept.stuck > 0) notes.push(swept.stuck + " empty " + noun(swept.stuck) + " Fill made could not be removed: delete " + (swept.stuck === 1 ? "it" : "them") + " by hand");
+  if (swept.left > 0) notes.push("ran out of time removing " + swept.left + " empty " + noun(swept.left) + " Fill made: press Fill again");
+  return notes.length > 0 ? ". " + notes.join(". ") : "";
 }

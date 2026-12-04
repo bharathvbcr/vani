@@ -599,6 +599,18 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
  * (the cleanup of the last drive), and the 5 s left for the other fields add up to under that limit.
  */
 export const PROMPT_FILL_CAP_MS = 12_000;
+/**
+ * One Fill's wall-clock deadline, started when performFill starts, which every slow phase draws from: the entries phase
+ * (its scans included), the Workday prompts, the rounds and the sweep. No new step of those starts past FILL_SOFT_MS; the
+ * sweep of untouched entries starts no Delete past FILL_HARD_MS. Each phase can still overshoot by one wait (a prompt's close
+ * wait, an entry's delete wait), so a tab-wide Fill replies by FILL_HARD_MS plus that, inside frames.ts FRAME_REPLY_MS
+ * (20 s) with room left (test/workdayentries.test.ts derives it from these constants). Not covered: the meaning wait and the
+ * contacts' asks, which have their own limits.
+ */
+export const FILL_SOFT_MS = 12_000;
+export const FILL_HARD_MS = 15_000;
+export interface FillDeadline { soft: number; hard: number }
+export const newFillDeadline = (now = Date.now()): FillDeadline => ({ soft: now + FILL_SOFT_MS, hard: now + FILL_HARD_MS });
 /** How long each step is waited for, in ms (field: one field's whole drive; total: one fill's). An object so a test can shorten them. */
 export const PROMPT_TIMING = { results: 3000, chip: 2000, close: 1000, field: 10_000, total: PROMPT_FILL_CAP_MS };
 /** The longest saved value typed into a prompt, and how many values one field is given. */
@@ -606,8 +618,12 @@ const MAX_PROMPT_VALUE = 120;
 const MAX_PROMPT_VALUES = 20;
 
 /** The prompt drive time a fill has used; one per fill (content.ts), shared by its rounds. */
-export interface PromptBudget { spent: number }
-export const newPromptBudget = (): PromptBudget => ({ spent: 0 });
+export interface PromptBudget {
+  spent: number;
+  /** Epoch ms of the fill's deadline (FILL_SOFT_MS): no prompt step starts past it. */
+  until?: number;
+}
+export const newPromptBudget = (until?: number): PromptBudget => (until === undefined ? { spent: 0 } : { spent: 0, until });
 
 /** Why a prompt was left as it was: fixed texts, never the page's own. */
 const PROMPT_WHY = {
@@ -852,7 +868,7 @@ async function drivePrompt(el: HTMLElement, values: string[], question: string, 
   if (!box || !box.getAttribute("id") || wanted.length === 0) return { ok: false, reason: "manual" };
   // One budget for this field and one for the whole fill: no step is started past either.
   const start = Date.now();
-  const room = PROMPT_TIMING.total - run.budget.spent;
+  const room = Math.min(PROMPT_TIMING.total - run.budget.spent, (run.budget.until ?? Infinity) - start);
   if (room <= 0) return { ok: false, reason: "manual", detail: PROMPT_WHY.slow };
   const d: PromptDrive = { multi: run.multi, overwrite: run.overwrite, seen: run.seen, end: start + Math.min(PROMPT_TIMING.field, room) };
   const prev = activeIn(el);

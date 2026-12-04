@@ -53,6 +53,8 @@ export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
   /** Resolve once the page has been quiet, or after `maxMs`. */
   settle(maxMs: number): Promise<void>;
   now(): number;
+  /** True once the caller's own wall-clock deadline has passed (the rounds clock leaves prompt and meaning waits out, so it cannot see it): no new round starts. */
+  pastDeadline?(): boolean;
   /** The refs of a scan the caller already made; round 1 uses them instead of calling scan() again. */
   initial?: R[];
   /** Called once per round, after its fill and the wait and rescan that follow it, with how the round went. */
@@ -120,11 +122,11 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
     if (round >= maxRounds) return end("max_rounds");
     if (filled === 0) return end("quiet");
     const left = budgetMs - (deps.now() - started);
-    if (left <= 0) return end("budget");
+    if (left <= 0 || deps.pastDeadline?.()) return end("budget");
     const settleStart = deps.now();
     await deps.settle(Math.min(quietCapMs, left));
     settleMs = Math.max(0, deps.now() - settleStart);
-    if (deps.now() - started >= budgetMs) return end("budget");
+    if (deps.now() - started >= budgetMs || deps.pastDeadline?.()) return end("budget");
     todo = untriedRefs(attempted, deps.scan());
     if (todo.length === 0) return end("nothing_new");
     deps.onRound?.({ round, fillMs, settleMs, filled });

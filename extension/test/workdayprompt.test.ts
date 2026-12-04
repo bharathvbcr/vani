@@ -689,6 +689,22 @@ describe("every wait in a drive is bounded", () => {
     } finally { Object.assign(PROMPT_TIMING, was); }
   });
 
+  test("the fill's deadline cuts a prompt: past it, the prompt is not even typed into, and the room left caps the field", async () => {
+    const past = workday(new FDoc(), { items: uni });
+    const out = await fillRef(ref(past, "School"), match("school", ["Example University"]), { promptBudget: { spent: 0, until: Date.now() - 1 } } as never);
+    expect(out).toMatchObject({ filled: false, reason: "manual" });
+    expect(past.log).toEqual([]);
+    const slow = workday(new FDoc(), { items: uni, noPrompt: true });
+    const was = { ...PROMPT_TIMING };
+    Object.assign(PROMPT_TIMING, { results: 3000 });
+    try {
+      const t0 = Date.now();
+      const cut = await fillRef(ref(slow, "School"), match("school", ["Example University"]), { promptBudget: { spent: 0, until: Date.now() + 80 } } as never);
+      expect(cut.filled).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(900);
+    } finally { Object.assign(PROMPT_TIMING, was); }
+  });
+
   test("prompt drive time is handed to the caller's clock to leave out of the rounds budget", async () => {
     const p = workday(new FDoc(), { items: uni });
     let waits = 0;

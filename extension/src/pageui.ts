@@ -247,20 +247,18 @@ const MAX_WEIGHT = 1000;
 /** A control is weighed by the share of it the dock covers; this is the weight of a primary action (Next, Submit...). */
 export const PRIMARY_WEIGHT = 50;
 export const CONTROL_WEIGHT = 3;
-/** Covering this share of a primary action counts as covering it. */
-const COVER_FRACTION = 0.1;
-/** A new corner has to beat the current one by this much weighted overlap: a clear gain, not a tie. */
-const CLEAR_MARGIN = 2;
+/** Overlap of a primary action beyond this many pixels, in width and in height, counts as covering it (rounding, not a cover). */
+const OVERLAP_SLOP_PX = 1;
+/** An element covering more of the viewport than this is a page backdrop or container, not a control, whatever its label. */
+const MAX_CONTROL_SHARE = 0.4;
 const CORNERS: readonly Corner[] = ["br", "bl", "tr", "tl"];
 const BAR_MAX_SHARE = 0.4;
 
 function validBox(b: Box | undefined | null): b is Box {
   return !!b && Number.isFinite(b.left) && Number.isFinite(b.top) && Number.isFinite(b.right) && Number.isFinite(b.bottom) && b.right > b.left && b.bottom > b.top;
 }
-function overlapArea(a: Box, b: Box): number {
-  const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-  return w > 0 && h > 0 ? w * h : 0;
+function overlapDims(a: Box, b: Box): { w: number; h: number } {
+  return { w: Math.min(a.right, b.right) - Math.max(a.left, b.left), h: Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) };
 }
 const positive = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
 
@@ -275,16 +273,20 @@ export function boundControls(controls: readonly AvoidControl[]): AvoidControl[]
   return ok.sort((a, b) => b.weight - a.weight).slice(0, MAX_AVOID_CONTROLS);
 }
 
-/** The weighted overlap of a rectangle with the controls, and whether it covers a primary action. */
-export function overlapOf(rect: Box, controls: readonly AvoidControl[]): { score: number; primary: boolean } {
+/**
+ * What a rectangle covers of the controls: `primary` is how much of the primary actions it covers (the sum of the shares, any
+ * overlap past the rounding slop counts, so a corner of Next is covered), `score` the weighted share of every control. A move is
+ * decided by `primary` alone; `score` only chooses among corners that tie on it.
+ */
+export function overlapOf(rect: Box, controls: readonly AvoidControl[]): { score: number; primary: number } {
   let score = 0;
-  let primary = false;
+  let primary = 0;
   for (const c of controls) {
-    const o = overlapArea(rect, c.box);
-    if (o <= 0) continue;
-    const share = o / Math.max(1, (c.box.right - c.box.left) * (c.box.bottom - c.box.top));
+    const { w, h } = overlapDims(rect, c.box);
+    if (w <= 0 || h <= 0) continue;
+    const share = (w * h) / Math.max(1, (c.box.right - c.box.left) * (c.box.bottom - c.box.top));
     score += c.weight * share;
-    if (c.weight >= PRIMARY_WEIGHT && share >= COVER_FRACTION) primary = true;
+    if (c.weight >= PRIMARY_WEIGHT && w > OVERLAP_SLOP_PX && h > OVERLAP_SLOP_PX) primary += share;
   }
   return { score, primary };
 }
@@ -318,13 +320,14 @@ export function decideDock(input: AvoidInput): AvoidDecision {
   const size = input.size;
   if (!positive(vw) || !positive(vh) || !size || !positive(size.width) || !positive(size.height)) return { action: "keep" };
   const stackWidth = positive(input.stackWidth) ? input.stackWidth : size.width;
-  const controls = boundControls(Array.isArray(input.controls) ? input.controls : []);
+  const maxArea = vw * vh * MAX_CONTROL_SHARE;
+  const controls = boundControls(Array.isArray(input.controls) ? input.controls : []).filter(c => (c.box.right - c.box.left) * (c.box.bottom - c.box.top) <= maxArea);
 
   if (input.dragged) {
     const d = input.dragged;
     if (!Number.isFinite(d.right) || !Number.isFinite(d.bottom)) return { action: "keep" };
     const covered = overlapOf(contentBox(vw, vh, d.right, d.bottom, d.side === "left" ? "left" : "right", size, stackWidth), controls);
-    return covered.primary ? { action: "yield" } : { action: "clear" };
+    return covered.primary > 0 ? { action: "yield" } : { action: "clear" };
   }
 
   const lifts = barLifts(vw, vh, Array.isArray(input.bars) ? input.bars : []);
@@ -337,12 +340,14 @@ export function decideDock(input: AvoidInput): AvoidDecision {
     const placement: Placement = { corner, side, right: clampInset(right, roomX), bottom: clampInset(bottom, roomY) };
     return { placement, ...overlapOf(contentBox(vw, vh, placement.right, placement.bottom, side, size, stackWidth), controls) };
   });
+  // The dock stays where it is (the default corner at first) unless it covers a primary action: buttons and fields alone never
+  // move it, so it cannot hop about while the person scrolls past them.
+  const here = options.find(o => o.placement.corner === input.current) ?? options[0]!;
+  if (here.primary <= 0) return { action: "place", placement: here.placement };
+  // It does: the corner that covers the least of the primary actions, then the least of everything else; the fold is for when none is clear.
   let best = options[0]!;
-  for (const o of options) if (o.score < best.score - 1e-9) best = o;
-  const cur = options.find(o => o.placement.corner === input.current);
-  // Staying put unless another corner is clearly better is what keeps the dock from hopping between two bad spots while scrolling.
-  const chosen = cur && best.score + CLEAR_MARGIN > cur.score ? cur : best;
-  return chosen.primary ? { action: "yield" } : { action: "place", placement: chosen.placement };
+  for (const o of options) if (o.primary < best.primary - 1e-9 || (Math.abs(o.primary - best.primary) <= 1e-9 && o.score < best.score - 1e-9)) best = o;
+  return best.primary > 0 ? { action: "yield" } : { action: "place", placement: best.placement };
 }
 
 /** Whether a control's label reads as the one that moves the application on. */
@@ -384,21 +389,26 @@ function coord(n: unknown, fallback: number): number {
   return typeof n === "number" && Number.isFinite(n) ? Math.min(MAX_COORD, Math.max(0, Math.round(n))) : fallback;
 }
 
-/** An element the kit can weigh: a rectangle and a label. */
-const PRIMARY_SELECTOR = [
+/** Workday's own markers of its bottom navigation, and submit buttons: their own selector, so they are found whatever the page holds before them. */
+export const PRIMARY_SELECTOR = [
   'button[type="submit"]', 'input[type="submit"]',
   'button[data-automation-id*="bottom-navigation" i]', '[data-automation-id*="bottom-navigation" i] button',
   '[data-automation-id*="pagefooter" i] button'
 ].join(", ");
-const BUTTON_SELECTOR = 'button, input[type="button" i], input[type="reset" i], input[type="image" i], [role="button"], a[href]';
-const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
-/** Elements examined per check (a rectangle read each), and the pace of the rechecks. */
+/** Every button-like control that could carry primary wording (Next, Continue, Submit...): read for its wording before its rectangle. */
+export const WORDED_SELECTOR = 'button, input[type="button" i], [role="button"]';
+export const BUTTON_SELECTOR = 'button, input[type="button" i], input[type="reset" i], input[type="image" i], [role="button"], a[href]';
+export const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
+/** On-screen elements weighed per check (the bound); and the most elements looked at in one pass, on screen or not. */
 const MAX_EXAMINED = 1500;
+const MAX_LOOKED_AT = 6000;
 /** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
 export const PERSON_EVENT = "vani-person";
 const MIN_MOVE_MS = 400;
 const SAFETY_MS = 1500;
 const MUTATION_DEBOUNCE_MS = 150;
+/** A scroll (a stream of events) is looked at at most once per this long, with a trailing look when it stops. */
+export const SCROLL_CHECK_MS = 250;
 
 function labelOf(el: Element): string {
   const aria = el.getAttribute("aria-label");
@@ -408,34 +418,44 @@ function labelOf(el: Element): string {
   return (el.textContent ?? "").slice(0, 80);
 }
 
+/** A link is never a primary action by its wording ("Continue reading", "Apply filters"): only buttons, role=button, submit/button inputs and Workday's footer ids. */
+const isLink = (el: Element): boolean => el.tagName === "A" && el.getAttribute("role") !== "button";
+const primaryOf = (el: Element): boolean => !isLink(el) && isPrimaryLabel(labelOf(el), el.getAttribute("type") ?? "", el.getAttribute("data-automation-id") ?? "");
+
 /**
- * The controls in view, weighed: primary actions first (their own selectors, so one that comes late in a long page is still
- * found), then buttons and links styled as buttons, then fields. Bounded by MAX_EXAMINED rectangle reads and MAX_AVOID_CONTROLS.
+ * The controls in view, weighed. Primary actions first, in two passes of their own so one that comes late in a long page is
+ * still found: the selector of submit buttons and Workday's footer ids, then every button whose wording reads as Next, Continue,
+ * Submit... (looked at by wording before its rectangle is read). Then buttons and links styled as buttons, then fields, as
+ * tie-breakers only. At most MAX_EXAMINED on-screen elements are weighed per pass and MAX_LOOKED_AT looked at; an element off
+ * screen costs a rectangle read but is never counted against the bound.
  */
 export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element): AvoidControl[] {
   const vw = doc.documentElement?.clientWidth || view.innerWidth;
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
-  let examined = 0;
-  const visit = (el: Element, base: number, primaryOnly: boolean): void => {
-    if (examined >= MAX_EXAMINED || out.length >= MAX_AVOID_CONTROLS || seen.has(el)) return;
-    seen.add(el);
-    examined++;
-    if (el === host || host.contains(el)) return;
-    const r = el.getBoundingClientRect();
-    if (!(r.width >= 4 && r.height >= 4) || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) return;
-    const type = el.getAttribute("type") ?? "";
-    const primary = isPrimaryLabel(labelOf(el), type, el.getAttribute("data-automation-id") ?? "");
-    if (primaryOnly && !primary) return;
-    if (el.tagName === "A" && !primary && el.getAttribute("role") !== "button" && !/\b(btn|button)\b/i.test(el.getAttribute("class") ?? "")) return;
-    const check = (el as Element & { checkVisibility?: () => boolean }).checkVisibility;
-    if (typeof check === "function" && !check.call(el)) return;
-    out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: primary ? PRIMARY_WEIGHT : base });
+  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean): void => {
+    let onScreen = 0;
+    const n = Math.min(list.length, MAX_LOOKED_AT);
+    for (let i = 0; i < n && onScreen < MAX_EXAMINED && out.length < MAX_AVOID_CONTROLS; i++) {
+      const el = list[i]!;
+      if (seen.has(el) || el === host || host.contains(el)) continue;
+      const primary = primaryOf(el);
+      if (wordedOnly && !primary) continue;
+      const r = el.getBoundingClientRect();
+      seen.add(el);
+      if (!(r.width >= 4 && r.height >= 4) || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
+      onScreen++;
+      if (isLink(el) && !/\b(btn|button)\b/i.test(el.getAttribute("class") ?? "")) continue;
+      const check = (el as Element & { checkVisibility?: () => boolean }).checkVisibility;
+      if (typeof check === "function" && !check.call(el)) continue;
+      out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: primary ? PRIMARY_WEIGHT : base });
+    }
   };
-  for (const el of Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)).slice(0, 300)) visit(el, CONTROL_WEIGHT, false);
-  for (const el of Array.from(doc.querySelectorAll(BUTTON_SELECTOR)).slice(0, MAX_EXAMINED)) visit(el, CONTROL_WEIGHT, false);
-  for (const el of Array.from(doc.querySelectorAll(FIELD_SELECTOR)).slice(0, MAX_EXAMINED)) visit(el, CONTROL_WEIGHT, false);
+  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false);
+  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true);
+  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false);
+  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false);
   return out;
 }
 
@@ -542,8 +562,28 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     return r > l && b > t ? { width: r - l, height: b - t } : null;
   };
 
+  /** Fold only for a keyboard user who is not in the middle of typing: a text box in the panel keeps its focus, a button does not need to. */
+  const typing = (): boolean => {
+    const a = root.activeElement as (Element & { isContentEditable?: boolean }) | null;
+    return !!a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" || a.tagName === "SELECT" || a.isContentEditable === true);
+  };
+  /** A fold hides the panel's body: a button that had focus in it hands it to the header button, so focus never falls to the page's body. */
+  const keepFocus = (): void => {
+    const a = root.activeElement;
+    const b = dock.querySelector<HTMLElement>(".panel button[aria-expanded]");
+    if (a && b && a !== b && !a.closest(".card-head")) b.focus({ preventScroll: true });
+  };
+  const applyPlacement = (p: Placement): void => {
+    corner = p.corner;
+    pos = { right: p.right, bottom: p.bottom };
+    setSide(p.side);
+    writeRules();
+  };
+
   const check = (): void => {
-    if (destroyed || dragging || !view || !host.isConnected || doc.hidden) return;
+    if (destroyed) return;
+    if (!host.isConnected) { ui.destroy(); return; } // a host the page removed: its observers and timer go with it
+    if (dragging || !view || doc.hidden) return;
     const vw = doc.documentElement.clientWidth || view.innerWidth;
     const vh = doc.documentElement.clientHeight || view.innerHeight;
     const size = footprint();
@@ -552,7 +592,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (!yielded && !folded) full = size;
     const stackWidth = stack.getBoundingClientRect().width;
     if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
-    const decision = decideDock({
+    const input: AvoidInput = {
       viewport: { width: vw, height: vh },
       size: yielded && full ? full : size,
       stackWidth,
@@ -560,7 +600,8 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       bars: scanBars(doc, view, host),
       current: corner,
       dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
-    });
+    };
+    const decision = decideDock(input);
     const now = Date.now();
     const wait = lastChange + MIN_MOVE_MS - now;
     const change = (): boolean => {
@@ -575,10 +616,16 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       return;
     }
     if (decision.action === "yield") {
-      // A folded panel is already as small as it gets; a panel being typed in keeps its focus, so it is asked again later.
+      // The pill is as small as the panel gets, but where it sits still matters: a pill over Next moves to a corner it clears
+      // (a dragged one stays: its spot is the person's, and the pill is the smallest footprint there is).
+      if (yielded && !dragged) {
+        const pill = decideDock({ ...input, size });
+        if (pill.action === "place" && (pill.placement.corner !== corner || pill.placement.right !== pos.right || pill.placement.bottom !== pos.bottom) && change()) applyPlacement(pill.placement);
+      }
       if (held || folded || yielded) return;
-      if (root.activeElement) { later(SAFETY_MS); return; }
-      if (change()) setYield(true);
+      // A panel being typed in keeps its focus, so it is asked again later; a button's focus moves to the header button.
+      if (typing()) { later(SAFETY_MS); return; }
+      if (change()) { keepFocus(); setYield(true); }
       return;
     }
     held = false;
@@ -586,18 +633,21 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (yielded && change()) setYield(false);
     if (p.right !== pos.right || p.bottom !== pos.bottom || p.corner !== corner) {
       if (!change()) return;
-      corner = p.corner;
-      pos = { right: p.right, bottom: p.bottom };
-      setSide(p.side);
-      writeRules();
+      applyPlacement(p);
     }
   };
 
   let frame = 0;
   let trailing: number | undefined;
+  let lastRun = 0;
   const schedule = (): void => {
     if (destroyed || frame || !view) return;
-    frame = view.requestAnimationFrame(() => { frame = 0; check(); });
+    frame = view.requestAnimationFrame(() => { frame = 0; lastRun = Date.now(); check(); });
+  };
+  /** A scroll or resize fires continuously: look at most once per SCROLL_CHECK_MS, and once more when it stops. */
+  const throttled = (): void => {
+    const wait = lastRun + SCROLL_CHECK_MS - Date.now();
+    if (wait <= 0) schedule(); else later(wait);
   };
   const later = (ms: number): void => {
     if (trailing !== undefined || !view) return;
@@ -606,9 +656,9 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
 
   if (live && view) {
     const opt = { capture: true, passive: true } as const;
-    view.addEventListener("scroll", schedule, opt);
-    view.addEventListener("resize", schedule, opt);
-    stops.push(() => { view.removeEventListener("scroll", schedule, opt); view.removeEventListener("resize", schedule, opt); });
+    view.addEventListener("scroll", throttled, opt);
+    view.addEventListener("resize", throttled, opt);
+    stops.push(() => { view.removeEventListener("scroll", throttled, opt); view.removeEventListener("resize", throttled, opt); });
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {
       if (debounce !== undefined) return;
@@ -623,7 +673,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const resized = new ResizeObserver(schedule);
     resized.observe(stack);
     stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
-    const safety = view.setInterval(() => { if (!doc.hidden) schedule(); }, SAFETY_MS);
+    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden) schedule(); }, SAFETY_MS);
     stops.push(() => view.clearInterval(safety));
     stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
     schedule();
@@ -826,9 +876,11 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   // Escape inside the panel puts it away, as a person's keypress only (a page script's dispatched event is not one).
   el.addEventListener("keydown", (ev: Event) => {
     if (!trusted(ev) || (ev as KeyboardEvent).key !== "Escape" || minimized) return;
+    ev.stopPropagation(); // handled here: a page's own Escape handler (closing its dialog) does not also get it
     person();
     setMinimized(true);
     o.onMinimize?.(true);
+    min.focus({ preventScroll: true }); // the body is hidden now: focus goes to the expand button, not to the page's body
   });
 
   const handle: PanelHandle = {

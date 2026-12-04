@@ -12,8 +12,8 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
-import { type EntryOps, entriesCount, entriesLine, resetEntries, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
@@ -475,6 +475,8 @@ async function readTypeCity(): Promise<boolean> {
 
 async function performFill(overwrite = false, typeahead = false): Promise<FillReply> {
   const tel = createFillTelemetry(() => performance.now());
+  // The one deadline of this Fill (fill.ts FILL_SOFT_MS): the entries phase, the prompts, the rounds and the sweep all draw from it.
+  const deadline = newFillDeadline();
   let scanned: ReturnType<typeof scanForm> | undefined;
   let meaning = emptyReport();
   let b: Bank | null = null;
@@ -502,15 +504,14 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     const bk = b;
     clearMarks(document, { forget: false }); // an earlier fill the user has not touched is still Vani's on save
     beginFill(); // the fill before this one can no longer be undone
-    resetEntries();
     // Workday's repeatable sections open empty: press Add for the entries the saved answers fill, BEFORE the scan below, so a new
-    // entry's fields are ordinary round-1 fields. It draws on the prompts' budget (fill.ts PROMPT_FILL_CAP_MS) so the whole Fill answers in time.
-    const promptBudget = newPromptBudget();
+    // entry's fields are ordinary round-1 fields. It draws on the prompts' budget (fill.ts PROMPT_FILL_CAP_MS) and the Fill's deadline so the whole Fill answers in time.
+    const promptBudget = newPromptBudget(deadline.soft);
     let entryResult: Awaited<ReturnType<typeof runEntries>> = { added: 0, notes: [] };
     fillPhase.set("adding entries");
     try {
       entryResult = await runEntries({
-        ...entryOps(), budget: promptBudget,
+        ...entryOps(deadline.soft), budget: promptBudget, page: location.href, bankKey: bankKeyOf(bk),
         usable: info => matchField(info, bk, location.hostname, Date.now(), applicationKey(location.href)) !== null,
       }, "fill");
     } catch { entryResult.notes.push("could not add entries"); }
@@ -632,12 +633,14 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       },
       settle: ms => waitForQuiet(observeDom(roots), QUIET_MS, ms),
       now: clock.now,
+      pastDeadline: () => Date.now() >= deadline.soft,
       onRound: s => {
         tel.onRound(s);
         if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
       },
     });
-    const swept = await sweepEmptyEntries(entryOps()).catch(() => ({ removed: 0, stuck: 0 })); // an entry Fill made and could not fill is not left empty
+    const cut = Date.now() >= deadline.soft; // the deadline ended some of the work above
+    const swept: Swept = await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => ({ removed: 0, stuck: 0, left: 0 })); // an entry Fill made and could not fill is not left empty
     meaning = await meaningRun; // already over when a late field waited for it; a fill with none to wait for ends it here
     await prefetch;
     // The contacts asked for are the ones sent, not the lookups fillAll counted (most of them were answered from the kept ones).
@@ -657,7 +660,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     if (reply.exit === "no_fields") endFillToast();
     else toast(totalsText(totals) +
       // What the meaning check matched, ran out of time on, or could not run for (similar.ts); each yellow outline's note says why.
-      similarLine(meaning) + entriesLine(entryResult, swept) +
+      similarLine(meaning) + entriesLine(entryResult, swept) + (cut ? ". Fill ran out of time: press Fill again" : "") +
       (resumeNote?.detail && !offered ? `. Resume not attached: ${resumeNote.detail}` : "") +
       (coverNote?.detail ? `. Cover letter not attached: ${coverNote.detail}` : "") + ". Check, then submit yourself.");
     lastContactTexts = tel.contactTexts();
@@ -671,7 +674,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     syncUndo();
     return reply;
   } catch (e) {
-    await sweepEmptyEntries(entryOps()).catch(() => undefined);
+    await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => undefined);
     toast("Fill failed.");
     const stats = scanned ? statsOf(scanned) : lastStats;
     sendReport(() => tel.toReport({
@@ -691,8 +694,16 @@ function syncUndo(): void {
 }
 
 /** The page and the pointer sequence the entries phase works through (entries.ts). */
-function entryOps(): EntryOps {
-  return { root: document, scan: root => scanForm(root).refs, read: readRefValue, click: realClick };
+function entryOps(until?: number): EntryOps {
+  return { root: document, host: location.hostname, scan: root => scanForm(root).refs, read: readRefValue, click: realClick, ...(until !== undefined ? { until } : {}) };
+}
+
+/** The saved answers as far as the entries phase can tell they changed: how many, and the newest save. */
+function bankKeyOf(b: Bank): string {
+  let newest = "";
+  let n = 0;
+  for (const a of Object.values(b.answers)) { n++; if (a.updatedAt > newest) newest = a.updatedAt; }
+  return n + "|" + newest;
 }
 
 /** Put back what the last fill wrote, keeping anything the person has changed since, and say what happened. */

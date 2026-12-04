@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, panel, section, tooltip, boardCard,
+  PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
+  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 
@@ -14,7 +15,27 @@ class FakeNode {
   parent: FakeNode | null = null;
   shadow: FakeNode | null = null;
   own = "";
+  rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  activeElement: FakeNode | null = null;
+  focused = 0;
   constructor(public tagName: string) {}
+  getBoundingClientRect() { return this.rect; }
+  focus(): void { this.focused++; }
+  contains(n: FakeNode | null): boolean { return n === this || this.children.some(c => c.contains(n)); }
+  /** ".cls" and "tag[attr]" parts, descendant-combined with a space. */
+  querySelector(sel: string): FakeNode | null {
+    const parts = sel.split(" ");
+    const has = (n: FakeNode, part: string): boolean => {
+      if (part.startsWith(".")) return (n.attrs.get("class") ?? "").split(" ").includes(part.slice(1));
+      const m = /^([a-z]+)\[([\w-]+)\]$/.exec(part);
+      return !!m && n.tagName === m[1] && n.attrs.has(m[2]!);
+    };
+    const find = (from: FakeNode, i: number): FakeNode | null => {
+      for (const n of from.children.flatMap(c => c.walk())) if (has(n, parts[i]!)) { if (i === parts.length - 1) return n; const r = find(n, i + 1); if (r) return r; }
+      return null;
+    };
+    return find(this, 0);
+  }
   get isConnected(): boolean { let n: FakeNode | null = this; while (n?.parent) n = n.parent; return n?.tagName === "#document-root"; }
   get textContent(): string { return this.own + this.children.map(c => c.textContent).join(""); }
   set textContent(v: string) { this.own = v; this.children = []; }
@@ -367,14 +388,16 @@ describe("keeping clear of the page's controls (decideDock)", () => {
     expect(placed(decideDock(base({ controls: [field, ...others] }))).corner).toBe("br");
   });
 
-  test("it stays in the current corner unless another is clearly better (no hopping while scrolling)", () => {
-    // one small field in each corner, all the same weight: a tie
+  test("it stays in the current corner, whatever the fields and buttons in it: only a primary action moves it (no hopping while scrolling)", () => {
+    // (Was: moved when another corner covered clearly less of fields and buttons. Review B11: fields alone never move the dock.)
     const each = [ctl(box(30, 700, 60, 30)), ctl(box(1100, 700, 60, 30)), ctl(box(1100, 40, 60, 30)), ctl(box(30, 40, 60, 30))];
     expect(placed(decideDock(base({ controls: each, current: "bl" }))).corner).toBe("bl");
     expect(placed(decideDock(base({ controls: each, current: null }))).corner).toBe("br");
-    // now the current corner covers four fields and the others one each: moving is clearly better
     const crowded = [ctl(box(40, 600, 100, 30)), ctl(box(40, 650, 100, 30)), ctl(box(40, 700, 100, 30))];
-    expect(placed(decideDock(base({ controls: [...each, ...crowded], current: "bl" }))).corner).toBe("br");
+    expect(placed(decideDock(base({ controls: [...each, ...crowded], current: "bl" }))).corner).toBe("bl");
+    // a primary action under the current corner is what moves it, to the corner that covers least of the rest
+    const moved = placed(decideDock(base({ controls: [...each, ...crowded, ctl(box(40, 650, 100, 30), PRIMARY_WEIGHT)], current: "bl" })));
+    expect(moved.corner).toBe("br");
   });
 
   test("the top corners are offset past a bar on the top edge", () => {
@@ -390,9 +413,9 @@ describe("keeping clear of the page's controls (decideDock)", () => {
     expect(decideDock(base({ controls: corners.map(b => ctl(b, PRIMARY_WEIGHT)) })).action).toBe("yield");
   });
 
-  test("controls everywhere that are not primary: the dock still goes to the least-covered corner, no fold", () => {
+  test("controls everywhere that are not primary: the dock stays in its corner and does not fold", () => {
     const corners = [box(900, 600, 300, 100), box(20, 600, 300, 100), box(900, 40, 300, 100), box(20, 40, 300, 100)];
-    expect(decideDock(base({ controls: corners.map(b => ctl(b)) })).action).toBe("place");
+    expect(placed(decideDock(base({ controls: corners.map(b => ctl(b)) }))).corner).toBe("br");
   });
 
   test("a dragged position is never moved: it is kept, or the panel is folded when it covers a primary action", () => {
@@ -408,9 +431,11 @@ describe("keeping clear of the page's controls (decideDock)", () => {
     expect(decideDock(base({ dragged: left, controls: [ctl(box(900, 600, 120, 40), PRIMARY_WEIGHT)] })).action).toBe("clear");
   });
 
-  test("a sliver of a huge control is not covering it", () => {
-    const page = ctl(box(0, 0, 1280, 800), PRIMARY_WEIGHT);   // a full-page element mislabelled primary
+  test("a backdrop is not a control: an element covering most of the viewport is ignored, whatever its label", () => {
+    // (Was: a sliver of a huge primary was "not covering it" by share. Any overlap of a real primary now counts, B9b, so size decides.)
+    const page = ctl(box(0, 0, 1280, 800), PRIMARY_WEIGHT);
     expect(decideDock(base({ controls: [page], dragged: { right: 16, bottom: 16, side: "right" } })).action).toBe("clear");
+    expect(placed(decideDock(base({ controls: [page] }))).corner).toBe("br");
   });
 
   test("a folded panel is smaller, so it can clear a control the open one covered", () => {
@@ -507,11 +532,27 @@ describe("the compact pill and the person's keys", () => {
     key({ key: "a", isTrusted: true });
     expect(seen).toEqual([]);
     expect(asNode(p.el).attrs.has("data-min")).toBe(false);
-    key({ key: "Escape", isTrusted: true });
+    key({ key: "Escape", isTrusted: true, stopPropagation: noop });
     expect(seen).toEqual([true]);
     expect(asNode(p.el).attrs.has("data-min")).toBe(true);
-    key({ key: "Escape", isTrusted: true });
+    key({ key: "Escape", isTrusted: true, stopPropagation: noop });
     expect(seen).toEqual([true]);
+  });
+
+  test("Escape in the panel is the panel's: it does not reach the page, and focus goes to the expand button, not the page's body", () => {
+    const { doc } = fakeDoc();
+    const p = panel(doc, opts());
+    const key = (ev: object): void => { for (const f of asNode(p.el).listeners.get("keydown") ?? []) f(ev); };
+    let stopped = 0;
+    key({ key: "Escape", isTrusted: true, stopPropagation: () => { stopped++; } });
+    expect(stopped).toBe(1);
+    expect(asNode(p.minimize).focused).toBe(1);
+    // a keypress the panel does not act on (not Escape, not trusted, already minimised) is left to the page
+    key({ key: "a", isTrusted: true, stopPropagation: () => { stopped++; } });
+    key({ key: "Escape", isTrusted: false, stopPropagation: () => { stopped++; } });
+    key({ key: "Escape", isTrusted: true, stopPropagation: () => { stopped++; } });
+    expect(stopped).toBe(1);
+    expect(asNode(p.minimize).focused).toBe(1);
   });
 
   test("while the kit has folded the panel, its button expands it without touching the remembered minimised state", () => {
@@ -535,5 +576,292 @@ describe("the compact pill and the person's keys", () => {
     p.minimize.click();
     expect(seen).toEqual([true]);
     expect(asNode(p.el).attrs.has("data-min")).toBe(true);
+  });
+});
+
+
+describe("the dock against the live Workday footer (geometry read on the owner's page, 1319x913)", () => {
+  // Read live: viewport 1319x913; div[data-automation-id=pageFooter] position:sticky, rect top 616 bottom 697 left 148 right 1172;
+  // Back at top 633 left 882, Save and Continue at top 633 left 994. The buttons' sizes below are this test's own (100x40, 166x40).
+  const footer: Box = { left: 148, top: 616, right: 1172, bottom: 697 };
+  const back: Box = { left: 882, top: 633, right: 982, bottom: 673 };
+  const next: Box = { left: 994, top: 633, right: 1160, bottom: 673 };
+  const input = (over: Partial<AvoidInput> = {}): AvoidInput => ({
+    viewport: { width: 1319, height: 913 }, size: { width: 380, height: 260 }, stackWidth: 380,
+    controls: [{ box: back, weight: PRIMARY_WEIGHT }, { box: next, weight: PRIMARY_WEIGHT }], bars: [footer], current: null, dragged: null, ...over
+  });
+  const covers = (d: ReturnType<typeof decideDock>, b: Box, size = { width: 380, height: 260 }): boolean => {
+    if (d.action !== "place") throw new Error("expected place, got " + d.action);
+    const p = d.placement;
+    const left = p.side === "right" ? 1319 - p.right - size.width : 1319 - p.right - 380;
+    const top = 913 - p.bottom - size.height;
+    return Math.min(left + size.width, b.right) - Math.max(left, b.left) > 1 && Math.min(top + size.height, b.bottom) - Math.max(top, b.top) > 1;
+  };
+
+  test("the sticky footer in the middle of the viewport is no bar: the dock is not lifted past it, and covers neither button", () => {
+    const d = decideDock(input());
+    expect(covers(d, next)).toBe(false);
+    expect(covers(d, back)).toBe(false);
+    if (d.action === "place") expect(d.placement.bottom).toBeLessThan(216); // 913 - 697: a bar lift would put the dock above the footer's top
+  });
+
+  test("whichever corner the dock is in, it leaves for one that covers neither button", () => {
+    for (const current of [null, "br", "bl", "tr", "tl"] as const) {
+      const d = decideDock(input({ current }));
+      expect(covers(d, next)).toBe(false);
+      expect(covers(d, back)).toBe(false);
+    }
+  });
+
+  test("dragged over Back or Next the answer is to fold; dragged clear of both it is left alone", () => {
+    expect(decideDock(input({ dragged: { right: 16, bottom: 16, side: "right" } })).action).toBe("yield");
+    expect(decideDock(input({ dragged: { right: 600, bottom: 16, side: "right" } })).action).toBe("clear");
+  });
+});
+
+describe("a primary action is covered by any overlap, and decides the move by itself", () => {
+  const box = (left: number, top: number, w: number, h: number): Box => ({ left, top, right: left + w, bottom: top + h });
+  const ctl = (b: Box, weight = CONTROL_WEIGHT): AvoidControl => ({ box: b, weight });
+  const base = (over: Partial<AvoidInput> = {}): AvoidInput => ({
+    viewport: { width: 1280, height: 800 }, size: { width: 380, height: 200 }, stackWidth: 380, controls: [], bars: [], current: null, dragged: null, ...over
+  });
+
+  test("a few pixels of Next under the dock count (3 px of a 40 px button), 1 px of rounding does not", () => {
+    // the dock's default corner covers y 584..784
+    expect(overlapOf(box(884, 584, 380, 200), [ctl(box(1100, 781, 120, 40), PRIMARY_WEIGHT)]).primary).toBeGreaterThan(0);
+    expect(overlapOf(box(884, 584, 380, 200), [ctl(box(1100, 783, 120, 40), PRIMARY_WEIGHT)]).primary).toBe(0);
+    const d = decideDock(base({ controls: [ctl(box(1100, 781, 120, 40), PRIMARY_WEIGHT)] }));
+    expect(d.action === "place" && d.placement.corner).not.toBe("br");
+    const rounding = decideDock(base({ controls: [ctl(box(1100, 783, 120, 40), PRIMARY_WEIGHT)] }));
+    expect(rounding.action === "place" && rounding.placement.corner).toBe("br");
+    expect(decideDock(base({ controls: [ctl(box(1100, 781, 120, 40), PRIMARY_WEIGHT)], dragged: { right: 16, bottom: 16, side: "right" } })).action).toBe("yield");
+  });
+
+  test("primary overlap is decided first, everything else only breaks ties: the dock moves to a corner clear of primary actions even when it covers more fields there", () => {
+    const fields = Array.from({ length: 10 }, (_, i) => ctl(box(20 + (i % 2) * 120, 590 + Math.floor(i / 2) * 36, 110, 30)));   // all in the bottom left
+    const controls = [
+      ctl(box(1100, 600, 120, 40), PRIMARY_WEIGHT),   // bottom right: full cover
+      ctl(box(1100, 200, 120, 40), PRIMARY_WEIGHT),   // top right: 16 of 40 px covered
+      ctl(box(30, 20, 120, 40), PRIMARY_WEIGHT),      // top left: full cover
+      ...fields,
+    ];
+    const d = decideDock(base({ controls }));
+    expect(d.action === "place" && d.placement.corner).toBe("bl");
+  });
+
+  test("when every corner covers a primary action the least covered one is the fold's place, and the pill (smaller) can be clear where the panel was not", () => {
+    const controls = [ctl(box(1150, 750, 100, 30), PRIMARY_WEIGHT), ctl(box(30, 600, 120, 40), PRIMARY_WEIGHT), ctl(box(900, 40, 120, 40), PRIMARY_WEIGHT), ctl(box(30, 40, 120, 40), PRIMARY_WEIGHT)];
+    expect(decideDock(base({ controls })).action).toBe("yield");
+    const pill = decideDock(base({ controls, size: { width: 120, height: 40 }, current: "br" }));
+    expect(pill.action === "place" && pill.placement.corner).toBe("bl");
+  });
+});
+
+// A page the kit can run against under bun: the fake nodes of the top of this file, plus the slice of the window it uses and a
+// clock that is advanced by hand. Rectangles and elements are the test's own; the real layout twin is test/dockavoid.html.
+class PageEl {
+  attrs: Record<string, string> = {};
+  constructor(public tagName: string, public text: string, public rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }, attrs: Record<string, string> = {}) { this.attrs = attrs; }
+  get textContent(): string { return this.text; }
+  getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
+  getBoundingClientRect() { return this.rect; }
+}
+const rectAt = (left: number, top: number, w: number, h: number) => ({ left, top, right: left + w, bottom: top + h, width: w, height: h });
+const btn = (text: string, left: number, top: number, w = 120, h = 40, tag = "BUTTON", attrs: Record<string, string> = {}): PageEl => new PageEl(tag, text, rectAt(left, top, w, h), attrs);
+
+function livePage(vw = 1280, vh = 800) {
+  const { doc, root } = fakeDoc();
+  const d = doc as unknown as Record<string, unknown>;
+  (root as unknown as Record<string, unknown>)["clientWidth"] = vw;
+  (root as unknown as Record<string, unknown>)["clientHeight"] = vh;
+  d["hidden"] = false;
+  const lists = { primary: [] as PageEl[], worded: [] as PageEl[], buttons: [] as PageEl[], fields: [] as PageEl[] };
+  const queries = { primary: 0 };
+  d["querySelectorAll"] = (sel: string) => {
+    if (sel === PRIMARY_SELECTOR) { queries.primary++; return lists.primary; }
+    return sel === WORDED_SELECTOR ? lists.worded : sel === BUTTON_SELECTOR ? lists.buttons : sel === FIELD_SELECTOR ? lists.fields : [];
+  };
+  d["elementsFromPoint"] = () => [];
+  let now = 10_000;
+  let nextId = 1;
+  const timeouts = new Map<number, { at: number; fn: () => void }>();
+  const intervals = new Map<number, { every: number; at: number; fn: () => void }>();
+  const frames = new Map<number, () => void>();
+  const listeners = new Map<string, Set<() => void>>();
+  const view = {
+    innerWidth: vw, innerHeight: vh,
+    requestAnimationFrame: (cb: () => void) => { const id = nextId++; frames.set(id, cb); return id; },
+    cancelAnimationFrame: (id: number) => { frames.delete(id); },
+    addEventListener: (t: string, f: () => void) => { (listeners.get(t) ?? listeners.set(t, new Set()).get(t)!).add(f); },
+    removeEventListener: (t: string, f: () => void) => { listeners.get(t)?.delete(f); },
+    setTimeout: (fn: () => void, ms: number) => { const id = nextId++; timeouts.set(id, { at: now + ms, fn }); return id; },
+    clearTimeout: (id: number) => { timeouts.delete(id); },
+    setInterval: (fn: () => void, every: number) => { const id = nextId++; intervals.set(id, { every, at: now + every, fn }); return id; },
+    clearInterval: (id: number) => { intervals.delete(id); },
+    getComputedStyle: () => ({ position: "static" }),
+  };
+  d["defaultView"] = view;
+  const realNow = Date.now;
+  const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
+  const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
+  class Obs { constructor(_cb: () => void) {} observe(): void {} disconnect(): void {} }
+  Date.now = () => now;
+  (globalThis as Record<string, unknown>)["MutationObserver"] = Obs;
+  (globalThis as Record<string, unknown>)["ResizeObserver"] = Obs;
+  const advance = (ms: number): void => {
+    for (let left = ms; left > 0;) {
+      const step = Math.min(left, 16);
+      left -= step;
+      now += step;
+      for (const [id, t] of [...timeouts]) if (t.at <= now) { timeouts.delete(id); t.fn(); }
+      for (const i of intervals.values()) while (i.at <= now) { i.at += i.every; i.fn(); }
+      for (const [id, f] of [...frames]) { frames.delete(id); f(); }
+    }
+  };
+  return {
+    doc, root, lists, queries, view, advance, listeners, timeouts, intervals,
+    scroll: (): void => { for (const f of [...(listeners.get("scroll") ?? [])]) f(); },
+    end: (): void => {
+      Date.now = realNow;
+      (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
+      (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+    },
+  };
+}
+
+/** A mounted kit with a 380x200 panel, in a page of four primary actions, one in the way of each corner. */
+function crowded(pg: ReturnType<typeof livePage>, extra: PageEl[] = []) {
+  const ui = mountUi(pg.doc);
+  const p = panel(pg.doc, opts());
+  ui.dock.append(p.el);
+  asNode(p.el).rect = rectAt(884, 584, 380, 200);
+  const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+  stack.rect = rectAt(884, 584, 380, 200);
+  pg.lists.primary.push(btn("Next", 1150, 750, 100, 30), btn("Submit", 30, 600), btn("Review", 900, 40), btn("Finish", 30, 40), ...extra);
+  return { ui, p, stack };
+}
+
+describe("the kit, running", () => {
+  test("a button's focus does not hold off the fold: it moves to the header button; a text box's focus does hold it", () => {
+    for (const typing of [true, false]) {
+      const pg = livePage();
+      try {
+        const { ui, p, stack } = crowded(pg);
+        const node = new FakeNode(typing ? "TEXTAREA" : "BUTTON");
+        asNode(ui.root).activeElement = node;
+        pg.advance(2200);
+        expect(stack.attrs.has("data-yield")).toBe(!typing);
+        expect(asNode(p.minimize).focused).toBe(typing ? 0 : 1);
+      } finally { pg.end(); }
+    }
+  });
+
+  test("with nothing focused the fold does not take focus", () => {
+    const pg = livePage();
+    try {
+      const { p, stack } = crowded(pg);
+      pg.advance(2200);
+      expect(stack.attrs.has("data-yield")).toBe(true);
+      expect(asNode(p.minimize).focused).toBe(0);
+    } finally { pg.end(); }
+  });
+
+  test("a folded pill over a primary action moves to a corner it clears", () => {
+    const pg = livePage();
+    try {
+      const { ui, p, stack } = crowded(pg);
+      pg.advance(1000);
+      expect(stack.attrs.has("data-yield")).toBe(true);
+      asNode(p.el).rect = rectAt(1144, 744, 120, 40); // what the stylesheet makes of the fold
+      pg.advance(2200);
+      const rules = asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      expect(rules).toContain("right: 884px");
+      expect(stack.attrs.has("data-yield")).toBe(true);
+    } finally { pg.end(); }
+  });
+
+  test("a scroll is looked at at most once per interval, with one more when it stops", () => {
+    const pg = livePage();
+    try {
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200); // a dock with something in it: a check with an empty dock reads nothing
+      pg.advance(100);
+      const before = pg.queries.primary;
+      expect(before).toBeGreaterThan(0); // the first look happened
+      for (let i = 0; i < 15; i++) { pg.scroll(); pg.advance(16); }
+      expect(pg.queries.primary - before).toBeLessThanOrEqual(2);
+      pg.advance(SCROLL_CHECK_MS + 100);
+      expect(pg.queries.primary - before).toBeLessThanOrEqual(3);
+    } finally { pg.end(); }
+  });
+
+  test("a host the page removes: its listeners and timer go away by themselves, and the next mount is a fresh one", () => {
+    const pg = livePage();
+    try {
+      const ui = mountUi(pg.doc);
+      pg.advance(100);
+      expect(pg.listeners.get("scroll")?.size).toBe(1);
+      expect(pg.intervals.size).toBe(1);
+      ui.host.remove();
+      pg.advance(1700);
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+      expect(pg.listeners.get("resize")?.size ?? 0).toBe(0);
+      expect(pg.intervals.size).toBe(0);
+      const again = mountUi(pg.doc);
+      expect(again).not.toBe(ui);
+      expect(again.host.isConnected).toBe(true);
+    } finally { pg.end(); }
+  });
+});
+
+describe("scanControls", () => {
+  const view = { innerWidth: 1280, innerHeight: 800 };
+  const scan = (pg: ReturnType<typeof livePage>) => scanControls(pg.doc, view, new FakeNode("div") as unknown as Element);
+
+  test("a plain button saying Next, late in a long page, is still weighed as a primary action", () => {
+    const pg = livePage();
+    try {
+      const filler = Array.from({ length: 2000 }, (_, i) => btn("Item " + i, 10, 5000 + i, 80, 20));   // off screen
+      const late = btn("Next", 1100, 700, 120, 40, "BUTTON", { type: "button" });
+      pg.lists.worded.push(...filler, late);
+      pg.lists.buttons.push(...filler, late);
+      const found = scan(pg);
+      expect(found).toEqual([{ box: { left: 1100, top: 700, right: 1220, bottom: 740 }, weight: PRIMARY_WEIGHT }]);
+    } finally { pg.end(); }
+  });
+
+  test("elements off screen are not counted against the bound on elements weighed", () => {
+    const pg = livePage();
+    try {
+      const filler = Array.from({ length: 1700 }, (_, i) => btn("Item " + i, 10, 5000 + i, 80, 20));
+      const visible = btn("Add a note", 600, 300, 100, 30);
+      pg.lists.buttons.push(...filler, visible);
+      expect(scan(pg)).toEqual([{ box: { left: 600, top: 300, right: 700, bottom: 330 }, weight: CONTROL_WEIGHT }]);
+    } finally { pg.end(); }
+  });
+
+  test("a link is never a primary action by its wording; a button styled link and a role=button are", () => {
+    const pg = livePage();
+    try {
+      const reading = btn("Continue reading", 100, 100, 150, 20, "A", { href: "/post" });
+      const styled = btn("Continue", 100, 200, 100, 30, "A", { href: "/next", class: "btn btn-lg" });
+      const roled = btn("Continue", 100, 300, 100, 30, "A", { href: "/next", role: "button" });
+      pg.lists.buttons.push(reading, styled, roled);
+      pg.lists.worded.push(roled);
+      const weights = scan(pg).map(c => [c.box.top, c.weight]);
+      expect(weights).toEqual([[300, PRIMARY_WEIGHT], [200, CONTROL_WEIGHT]]);
+    } finally { pg.end(); }
+  });
+
+  test("Workday's footer ids and a submit button are primary whatever they say", () => {
+    const pg = livePage();
+    try {
+      const back = btn("Back", 882, 633, 100, 40, "BUTTON", { "data-automation-id": "pageFooterBackButton" });
+      const sub = btn("Go", 700, 633, 100, 40, "BUTTON", { type: "submit" });
+      pg.lists.primary.push(back, sub);
+      expect(scan(pg).map(c => c.weight)).toEqual([PRIMARY_WEIGHT, PRIMARY_WEIGHT]);
+    } finally { pg.end(); }
   });
 });

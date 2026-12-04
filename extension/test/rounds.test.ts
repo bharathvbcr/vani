@@ -41,6 +41,26 @@ function page(initial: FakeRef[]) {
 }
 
 describe("runRounds", () => {
+  test("a caller's wall-clock deadline that has passed ends the rounds with the budget stop: no settle, no rescan, no round 2", async () => {
+    const { p, deps } = page([field("country"), field("name")]);
+    p.reveals.country = [field("state")];
+    const stops: Array<string | undefined> = [];
+    const out = await runRounds<FakeRef, FakeOutcome>({ ...deps, pastDeadline: () => true, onRound: s => stops.push(s.stop) } as never);
+    expect(p.rounds).toEqual([["country", "name"]]);
+    expect(p.settles).toEqual([]);
+    expect(stops).toEqual(["budget"]);
+    expect(out.length).toBe(2);
+  });
+
+  test("a deadline that passes while the page settles ends the rounds before the rescan", async () => {
+    const { p, deps } = page([field("country")]);
+    p.reveals.country = [field("state")];
+    let passed = false;
+    const out = await runRounds<FakeRef, FakeOutcome>({ ...deps, settle: async (ms: number) => { p.settles.push(ms); passed = true; }, pastDeadline: () => passed } as never);
+    expect(p.rounds).toEqual([["country"]]);
+    expect(out.length).toBe(1);
+  });
+
   test("a state list that appears only after the country is filled is filled in round 2", async () => {
     const { p, deps } = page([field("country"), field("name")]);
     p.reveals.country = [field("state")];
