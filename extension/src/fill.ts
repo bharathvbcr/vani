@@ -20,7 +20,7 @@ import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo } from "./searchmemo";
-import { chipLabel, isPromptInput, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
+import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -148,6 +148,7 @@ function assign(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
  * control held right after the write (the browser's own sanitising applied, no handler run yet).
  */
 function setText(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
+  if (isPromptInput(el)) return ""; // refused: only drivePrompt writes to a Workday prompt (its search box is not an answer)
   const held = assign(el, v);
   fire(el, "input");
   fire(el, "change");
@@ -159,6 +160,7 @@ function setText(el: HTMLInputElement | HTMLTextAreaElement, v: string): string 
  * (`inputType: insertText`), `change`, blur. Some frameworks only accept a value that arrives so.
  */
 function setTextAsTyped(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
+  if (isPromptInput(el)) return ""; // as setText
   const w = winOf(el);
   // The retry must not move the page under the person: no scroll to the field, and no blur (with the validation a
   // blur can trigger) on a field they were already in. A field that was not focused is blurred as typing would end,
@@ -404,6 +406,7 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>): HTMLElem
  */
 async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen?: { emptyList?: boolean; typed?: boolean },
   late?: (options: string[]) => Promise<string | null>): Promise<false | "ok" | "check"> {
+  if (isPromptInput(trigger)) return false; // a Workday prompt is driven by drivePrompt alone
   const isInput = trigger.localName === "input";
   // Watch the page and, for a widget inside a shadow root, that root too: its list
   // usually renders there, where a document observer hears nothing.
@@ -585,16 +588,26 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
 
 // --- Workday prompts -----------------------------------------------------------------------------
 // A search-and-pick field (workdayprompt.ts): typed into, searched with Enter, one leaf option clicked, and counted
-// filled only when this field's own chip list then shows that option. The list is virtualised, so choosing from what
+// filled only when this field's own chip list then shows the pick. The list is virtualised, so choosing from what
 // is on screen without searching is not possible: these prompts are typed by default, whatever the Vani popup's
 // "type into search-as-you-type fields" says (extension/README.md, "Workday prompts"). Everything else leaves the
 // field as it was and is "manual".
 
-/** How long each step is waited for, in ms. An object so a test can shorten them. */
-export const PROMPT_TIMING = { results: 3000, chip: 2000, close: 1000, field: 20000 };
+/**
+ * The most prompt drive time one whole fill (every round, every prompt) may spend. A tab-wide Fill must answer within
+ * frames.ts FRAME_REPLY_MS (20 s), and the rest of a form takes seconds: 12 s of prompts, one close wait past the cap
+ * (the cleanup of the last drive), and the 5 s left for the other fields add up to under that limit.
+ */
+export const PROMPT_FILL_CAP_MS = 12_000;
+/** How long each step is waited for, in ms (field: one field's whole drive; total: one fill's). An object so a test can shorten them. */
+export const PROMPT_TIMING = { results: 3000, chip: 2000, close: 1000, field: 10_000, total: PROMPT_FILL_CAP_MS };
 /** The longest saved value typed into a prompt, and how many values one field is given. */
 const MAX_PROMPT_VALUE = 120;
 const MAX_PROMPT_VALUES = 20;
+
+/** The prompt drive time a fill has used; one per fill (content.ts), shared by its rounds. */
+export interface PromptBudget { spent: number }
+export const newPromptBudget = (): PromptBudget => ({ spent: 0 });
 
 /** Why a prompt was left as it was: fixed texts, never the page's own. */
 const PROMPT_WHY = {
@@ -607,10 +620,78 @@ const PROMPT_WHY = {
   stuck: "the open choices would not close",
   value: "the saved answer is too long to search for",
   slow: "the page was too slow to take every saved value",
+  gone: "the field left the page",
+  open: "the choices stayed open after the pick: click elsewhere on the page to close them",
 } as const;
 
-/** `stop`: the page is not answering (no popup, or one that will not close): the next value would wait just as long. */
-type PromptTry = { ok: true; inferred: boolean; mode: "single" | "multi" | null } | { ok: false; detail: string; mode: "single" | "multi" | null; stop: boolean };
+type PromptKind = "failed" | "has_value" | "present";
+/** stop: the page is not answering (no popup, or one that will not close), so the next value would wait just as long. kind: why nothing was added. */
+type PromptTry =
+  | { ok: true; review: boolean; added: PromptAdded[]; open: boolean }
+  | { ok: false; detail: string; stop: boolean; kind: PromptKind; open: boolean };
+
+/** A chip Fill confirmed adding: its element and its label as read. Undo deletes these and no other. */
+interface PromptAdded { chip: HTMLElement; label: string }
+/** The chips Fill added to a field since restoreFor made its undo closure: the closure and the drive share the array. */
+const promptRecords = new WeakMap<Element, PromptAdded[]>();
+
+/** What one drive is given: the field's mode and chips as scanned, and the moment its own budget ends. */
+interface PromptDrive { multi: boolean; overwrite: boolean; seen: string[]; end: number }
+
+const chipLabelsOf = (box: Element): string[] => promptChips(box).map(chipLabel).filter(l => l !== "");
+
+/** The chips a field held at one moment: how many of each label, and the elements. */
+interface ChipSnap { counts: Map<string, number>; els: Set<HTMLElement> }
+function chipSnap(box: Element): ChipSnap {
+  const counts = new Map<string, number>();
+  for (const l of chipLabelsOf(box)) counts.set(exactLabel(l), (counts.get(exactLabel(l)) ?? 0) + 1);
+  return { counts, els: new Set(promptChips(box)) };
+}
+
+/** The chips the field holds now beyond the snapshot, newest last: by label count (a page may re-render every chip), preferring elements not in it. */
+function chipsSince(box: Element, snap: ChipSnap): PromptAdded[] {
+  const byLabel = new Map<string, HTMLElement[]>();
+  for (const c of promptChips(box)) {
+    const l = chipLabel(c);
+    if (l === "") continue;
+    byLabel.set(exactLabel(l), [...(byLabel.get(exactLabel(l)) ?? []), c]);
+  }
+  const out: PromptAdded[] = [];
+  for (const [k, cs] of byLabel) {
+    const extra = cs.length - (snap.counts.get(k) ?? 0);
+    if (extra <= 0) continue;
+    const ordered = [...cs.filter(c => snap.els.has(c)), ...cs.filter(c => !snap.els.has(c))];
+    for (const c of ordered.slice(-extra)) out.push({ chip: c, label: chipLabel(c) });
+  }
+  return out;
+}
+
+/**
+ * Is the saved value among these chips? By its own words, case and spacing only ("C#" is not "C++"); or when the
+ * option the matcher would pick for it is one of them (an earlier inferred pick), unless that pick is only a
+ * punctuation collision with it.
+ */
+function chipHolds(labels: string[], value: string, question: string): boolean {
+  const want = exactLabel(value);
+  if (labels.some(l => exactLabel(l) === want)) return true;
+  const p = pickFrom([value], question).pick(labels);
+  return p !== null && !(normalizeLabel(p) === normalizeLabel(value) && exactLabel(p) !== want);
+}
+
+/**
+ * Does this field take several values right now? Never when a popup said single; else as the popup said before. With no popup
+ * seen yet, as it was scanned, unless the chips have changed since and now read as a single-select's (exactly one): a chip the
+ * person added meanwhile is not a reason to add beside it.
+ */
+function takesSeveral(box: Element, d: PromptDrive, popupMode: "single" | "multi" | null): boolean {
+  if (!d.multi || popupMode === "single") return false;
+  const known = knownPromptMode(box);
+  if (known) return known === "multi";
+  const labels = chipLabelsOf(box).map(exactLabel);
+  return labels.length !== 1 || sameLabels(labels, d.seen);
+}
+
+const sameLabels = (a: string[], b: string[]): boolean => a.length === b.length && [...a].sort().every((l, i) => l === [...b].sort()[i]);
 
 function typeInto(el: HTMLElement, text: string): void {
   const w = winOf(el);
@@ -628,11 +709,29 @@ function pressEnter(el: HTMLElement): void {
   }
 }
 
-/** Close this prompt's popup with a click outside it (Escape does not close it); true once it is gone. */
-async function closePrompt(box: HTMLElement): Promise<boolean> {
+/** What a click to close a popup must not land on: a control or a link would act. */
+const CLICKABLE = "a, button, label, input, select, textarea, [role=button], [role=link], [role=combobox], [role=textbox], [contenteditable]";
+
+/**
+ * Where to click to close this prompt's popup (it closes on a click outside it; Escape does not): the page's job
+ * heading, else the first visible h1 to h3, when it is outside the popup and every prompt and holds or sits in no
+ * control or link; else the body.
+ */
+function closeTarget(box: HTMLElement): HTMLElement {
+  const doc = box.ownerDocument;
+  const popup = promptPopup(box);
+  const usable = (h: HTMLElement): boolean =>
+    h.getClientRects().length > 0 && !h.contains(box) && !box.contains(h) && !(popup && (popup.contains(h) || h.contains(popup)))
+    && h.closest(CLICKABLE) === null && h.closest(PROMPT_BOX) === null && h.querySelector(CLICKABLE) === null;
+  const find = (sel: string): HTMLElement | undefined => Array.from(doc.querySelectorAll<HTMLElement>(sel)).slice(0, 50).find(usable);
+  return find("[data-automation-id=jobTitleHeading]") ?? find("h1, h2, h3") ?? doc.body;
+}
+
+/** Close this prompt's popup with a click outside it, waiting at most ms; true once it is gone. */
+async function closePrompt(box: HTMLElement, ms: number): Promise<boolean> {
   if (!promptPopup(box)) return true;
-  realClick(box.ownerDocument.body, false);
-  return waitFor(() => promptPopup(box) === null, PROMPT_TIMING.close, widgetRoots(box));
+  realClick(closeTarget(box), false);
+  return waitFor(() => promptPopup(box) === null, Math.max(0, ms), widgetRoots(box));
 }
 
 /** Search text is a query, never an answer: clear what is left in the box and leave it (Workday clears it on blur too). */
@@ -645,13 +744,34 @@ function clearSearch(el: HTMLElement): void {
   if (activeIn(el) === el) el.blur();
 }
 
-/** Search for `value` in one prompt and click the option it names, once; the chip list says whether it took. */
-async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string): Promise<PromptTry> {
+/** Search for one value in a prompt and click the option it names, once; the chip list, read again after the cleanup, says what took. */
+async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string, d: PromptDrive): Promise<PromptTry> {
   const roots = widgetRoots(el);
   let mode: "single" | "multi" | null = null;
-  const fail = (detail: string, stop = false): PromptTry => ({ ok: false, detail, mode, stop });
+  const left = (): number => d.end - Date.now();
+  const gone = (): boolean => !el.isConnected || !box.isConnected;
+  const fail = (detail: string, stop = false, kind: PromptKind = "failed", open = false): PromptTry => ({ ok: false, detail, stop, kind, open });
+  if (gone()) return fail(PROMPT_WHY.gone, true);
+  if (left() <= 0) return fail(PROMPT_WHY.slow, true);
   // A popup left open by an earlier value shows that search's results: close it first, so only this search's are chosen from.
-  if (!(await closePrompt(box))) return fail(PROMPT_WHY.stuck, true);
+  if (!(await closePrompt(box, Math.min(PROMPT_TIMING.close, left())))) return fail(PROMPT_WHY.stuck, true, "failed", true);
+  // The field as it is now, not as it was scanned: a single-select that holds a chip is never driven (unless Fill was asked to
+  // overwrite the very chips it saw), and a value already held is not added again.
+  const guard = (also = ""): PromptKind | null => {
+    const labels = chipLabelsOf(box);
+    if (!takesSeveral(box, d, mode) && labels.length > 0 && (!d.overwrite || !sameLabels(labels.map(exactLabel), d.seen))) return "has_value";
+    if (chipHolds(labels, value, question) || (also !== "" && labels.some(l => exactLabel(l) === exactLabel(also)))) return "present";
+    return null;
+  };
+  const before = guard();
+  if (before) return fail("", before === "has_value", before);
+  const snap = chipSnap(box);
+  let why: string = PROMPT_WHY.idle;
+  let stop = false;
+  let kind: PromptKind = "failed";
+  let clicked: string | null = null;
+  let inferred = false;
+  let open = false;
   try {
     typeInto(el, value);
     pressEnter(el);
@@ -660,80 +780,151 @@ async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, 
       const list = popup?.querySelector("[data-uxi-widget-type=multiselectlist]");
       return popup !== null && list?.getAttribute("data-uxi-multiselectlist-issearch") === "true" && promptOptions(popup).length > 0;
     };
-    if (!(await waitFor(ready, PROMPT_TIMING.results, roots))) return promptPopup(box) ? fail(PROMPT_WHY.empty) : fail(PROMPT_WHY.idle, true);
-    const popup = promptPopup(box)!;
-    mode = notePromptMode(box, popup);
-    const options = promptOptions(popup);
-    const leaves = options.filter(o => o.isLeaf && o.label !== "");
-    const p = pickFrom([value], question);
-    const chosen = p.pick(leaves.map(o => o.label));
-    if (chosen === null) return fail(options.some(o => o.isLeaf) ? PROMPT_WHY.nomatch : PROMPT_WHY.categories);
-    const target = leaves.find(o => o.label === chosen)!;
-    // Clicking a checked option of a multi-select removes it: only an option that positively reads not selected is clicked.
-    if (target.selected || !target.leaf) return fail(PROMPT_WHY.taken);
-    const want = normalizeLabel(target.label);
-    const count = (): number => (promptValue(el) ?? []).filter(l => normalizeLabel(l) === want).length;
-    const before = count();
-    realClick(target.leaf, false);
-    if (!(await waitFor(() => count() > before, PROMPT_TIMING.chip, roots))) return fail(PROMPT_WHY.unseen);
-    return { ok: true, inferred: p.inferred(), mode };
+    const wait = Math.min(PROMPT_TIMING.results, left());
+    const up = wait > 0 && (await waitFor(() => gone() || ready(), wait, roots));
+    if (gone()) { why = PROMPT_WHY.gone; stop = true; }
+    else if (!up || !ready()) {
+      if (promptPopup(box)) why = PROMPT_WHY.empty; else { why = left() <= 0 ? PROMPT_WHY.slow : PROMPT_WHY.idle; stop = true; }
+    } else {
+      const popup = promptPopup(box)!;
+      mode = notePromptMode(box, popup);
+      const options = promptOptions(popup);
+      const leaves = options.filter(o => o.isLeaf && o.label !== "");
+      const p = pickFrom([value], question);
+      const chosen = p.pick(leaves.map(o => o.label));
+      if (chosen === null) why = options.some(o => o.isLeaf) ? PROMPT_WHY.nomatch : PROMPT_WHY.categories;
+      else {
+        const target = leaves.find(o => o.label === chosen)!;
+        const g = guard(target.label);
+        if (g) { kind = g; stop = g === "has_value"; }
+        // Clicking a checked option of a multi-select removes it: only an option that positively reads not selected is clicked.
+        else if (target.selected || !target.leaf) why = PROMPT_WHY.taken;
+        else {
+          realClick(target.leaf, false); // nothing is awaited between the last read of the field and this click
+          clicked = target.label;
+          inferred = p.inferred();
+          const want = exactLabel(target.label);
+          const had = snap.counts.get(want) ?? 0;
+          await waitFor(() => gone() || chipLabelsOf(box).filter(l => exactLabel(l) === want).length > had, Math.min(PROMPT_TIMING.chip, Math.max(0, left())), roots);
+          why = PROMPT_WHY.unseen;
+        }
+      }
+    }
   } finally {
-    // Cleanup never decides the outcome: the chip list does.
+    // Cleanup never decides the outcome: the chip list does, read again below.
     // The text goes first: clearing it can make the page refresh the list, which the click outside then closes.
-    try { clearSearch(el); } catch { /* the text is left for the page's blur */ }
-    try { await closePrompt(box); } catch { /* the popup is left for the page */ }
-    try { clearSearch(el); } catch { /* as above */ }
+    if (!gone()) {
+      try { clearSearch(el); } catch { /* the text is left for the page's blur */ }
+      try { open = !(await closePrompt(box, PROMPT_TIMING.close)); } catch { /* the popup is left for the page */ }
+      try { clearSearch(el); } catch { /* as above */ }
+    }
   }
+  if (kind !== "failed") return fail("", stop, kind, open); // the field already had it, or someone else filled it: nothing here is Fill's
+  if (gone()) return fail(PROMPT_WHY.gone, true);
+  // Every way out reads the chips again against the ones before this value: a pick that took (a sole match Enter chose, a chip
+  // that reads differently from its option, one that came late) is Fill's, recorded for undo, and never green unless it is the value.
+  const added = chipsSince(box, snap);
+  if (added.length === 0) return fail(why, stop, "failed", open);
+  const mine = clicked !== null ? added.filter(a => exactLabel(a.label) === exactLabel(clicked!)) : [];
+  const own = mine.length > 0 ? mine.slice(0, 1) : added;
+  const sure = own.some(a => exactLabel(a.label) === exactLabel(value))
+    || (clicked !== null && mine.length > 0 && !inferred && !(normalizeLabel(clicked) === normalizeLabel(value) && exactLabel(clicked) !== exactLabel(value)));
+  return { ok: true, review: !sure, added: own, open };
 }
 
-async function drivePrompt(el: HTMLElement, values: string[], question: string, multi: boolean): Promise<Result> {
+/** Put focus back on what had it, unless the person has moved it since (this field's own focus is let go). */
+function giveBackFocus(el: HTMLElement, prev: Element | null): void {
+  try {
+    const doc = el.ownerDocument;
+    if (!prev || prev === el || prev === doc.body || !prev.isConnected || typeof (prev as HTMLElement).focus !== "function") return;
+    let cur = activeIn(el);
+    if (cur === el) { el.blur(); cur = activeIn(el); }
+    if (cur !== null && cur !== doc.body) return;
+    (prev as HTMLElement).focus({ preventScroll: true });
+  } catch { /* focus is the page's */ }
+}
+
+interface PromptRun { multi: boolean; overwrite: boolean; seen: string[]; budget: PromptBudget; record: PromptAdded[] }
+
+async function drivePrompt(el: HTMLElement, values: string[], question: string, run: PromptRun): Promise<Result> {
   const box = promptBox(el);
   const wanted = [...new Set(values.map(v => v.trim()).filter(v => v !== ""))].slice(0, MAX_PROMPT_VALUES);
   if (!box || !box.getAttribute("id") || wanted.length === 0) return { ok: false, reason: "manual" };
-  let several = multi;
+  // One budget for this field and one for the whole fill: no step is started past either.
+  const start = Date.now();
+  const room = PROMPT_TIMING.total - run.budget.spent;
+  if (room <= 0) return { ok: false, reason: "manual", detail: PROMPT_WHY.slow };
+  const d: PromptDrive = { multi: run.multi, overwrite: run.overwrite, seen: run.seen, end: start + Math.min(PROMPT_TIMING.field, room) };
+  const prev = activeIn(el);
   let added = 0, present = 0, missed = 0;
-  let check = false;
+  let stoppedHas = false, review = false, open = false;
   let why = "";
-  const end = Date.now() + PROMPT_TIMING.field; // one budget for the whole field, however many values it is given
-  for (const v of wanted) {
-    if (!several && added + present > 0) break; // a single-select holds one value
-    if (Date.now() > end) { missed++; why ||= PROMPT_WHY.slow; break; }
-    if ((promptValue(el) ?? []).some(c => normalizeLabel(c) === normalizeLabel(v))) { present++; continue; }
-    if (v.length > MAX_PROMPT_VALUE) { missed++; why ||= PROMPT_WHY.value; continue; }
-    const r = await addPromptValue(el, box, v, question);
-    if (r.mode) several = r.mode === "multi";
-    if (r.ok) { added++; check ||= r.inferred; } else { missed++; why ||= r.detail; if (r.stop) break; }
+  try {
+    for (const v of wanted) {
+      if (!el.isConnected) { missed++; why ||= PROMPT_WHY.gone; break; }
+      if (!takesSeveral(box, d, null) && added + present > 0) break; // a single-select holds one value
+      if (Date.now() >= d.end) { missed++; why ||= PROMPT_WHY.slow; break; }
+      if (chipHolds(chipLabelsOf(box), v, question)) { present++; continue; }
+      if (v.length > MAX_PROMPT_VALUE) { missed++; why ||= PROMPT_WHY.value; continue; }
+      const r = await addPromptValue(el, box, v, question, d);
+      open ||= r.open;
+      if (r.ok) { added++; review ||= r.review; run.record.push(...r.added); }
+      else if (r.kind === "has_value") { stoppedHas = true; break; }
+      else if (r.kind === "present") present++;
+      else { missed++; why ||= r.detail; if (r.stop) break; }
+    }
+  } finally {
+    run.budget.spent += Math.max(0, Date.now() - start);
+    giveBackFocus(el, prev);
   }
-  if (added === 0) return present > 0 && missed === 0 ? { ok: false, reason: "has_value" } : { ok: false, reason: "manual", ...(why ? { detail: why } : {}) };
-  return { ok: true, review: missed > 0 || check };
+  if (added === 0) {
+    if ((present > 0 || stoppedHas) && missed === 0) return { ok: false, reason: "has_value" };
+    const detail = [why, open ? PROMPT_WHY.open : ""].filter(Boolean).join("; ");
+    return { ok: false, reason: "manual", ...(detail ? { detail } : {}) };
+  }
+  return { ok: true, review: missed > 0 || review, ...(open ? { detail: PROMPT_WHY.open } : {}) };
 }
 
 /** Prompts are driven one at a time: two open popups at once would each be read as the other's. */
 let promptQueue: Promise<unknown> = Promise.resolve();
-function fillPrompt(el: HTMLElement, values: string[], question: string, multi: boolean): Promise<Result> {
-  const run = promptQueue.then(() => drivePrompt(el, values, question, multi));
+function fillPrompt(el: HTMLElement, values: string[], question: string, multi: boolean, typing: Typing): Promise<Result> {
+  // Read now, before the queue: what the field held when Fill reached it. The drive reads the field again when its turn comes.
+  const seen = (promptValue(el) ?? []).map(exactLabel);
+  let record = promptRecords.get(el);
+  if (!record) promptRecords.set(el, record = []);
+  const rec = record;
+  const run = promptQueue.then(() => drivePrompt(el, values, question, { multi, overwrite: typing.overwrite, seen, budget: typing.budget, record: rec }));
   promptQueue = run.catch(() => undefined);
-  return run;
+  // The drive's time is the prompts', not the rounds': the caller's clock leaves it out of the rounds budget.
+  return typing.excluding ? typing.excluding(run) : run;
 }
 
-/** Delete the chips Fill added (those beyond what the field held before), never one that was already there. */
+/**
+ * Delete the chips Fill confirmed adding, and only those that are still there; a chip that was there before or that
+ * someone added since is never touched. A replaced chip (a single-select overwritten) cannot be put back by deleting:
+ * when something that was there is gone, nothing is deleted and undo reports it manual instead of emptying the field.
+ */
 function promptRestore(el: HTMLElement): (() => void) | null {
   const box = promptBox(el);
   if (!box) return null;
-  const had = new Map<string, number>();
-  for (const l of promptValue(el) ?? []) { const k = normalizeLabel(l); had.set(k, (had.get(k) ?? 0) + 1); }
+  const record: PromptAdded[] = [];
+  promptRecords.set(el, record);
+  const had = chipSnap(box);
   return () => {
-    // A replaced chip (a single-select overwritten) cannot be put back by deleting: when something that was there is
-    // gone, the answer is left as it is, so undo reports it manual instead of emptying the field.
-    const now = new Map<string, number>();
-    for (const l of promptValue(el) ?? []) { const k = normalizeLabel(l); now.set(k, (now.get(k) ?? 0) + 1); }
-    for (const [k, n] of had) if ((now.get(k) ?? 0) < n) return;
-    const seen = new Map<string, number>();
-    for (const chip of promptChips(box)) {
-      const k = normalizeLabel(chipLabel(chip));
-      const n = (seen.get(k) ?? 0) + 1;
-      seen.set(k, n);
-      if (n <= (had.get(k) ?? 0)) continue;
+    const now = chipSnap(box);
+    for (const [k, n] of had.counts) if ((now.counts.get(k) ?? 0) < n) return;
+    const used = new Set<HTMLElement>();
+    for (const a of record) {
+      const chips = promptChips(box);
+      let chip: HTMLElement | undefined = chips.includes(a.chip) ? a.chip : undefined;
+      if (!chip) {
+        // The page re-rendered its chips: the element is gone, but a label held more times than before is the one added.
+        const k = exactLabel(a.label);
+        const same = chips.filter(c => exactLabel(chipLabel(c)) === k && !used.has(c));
+        if (same.length > (had.counts.get(k) ?? 0)) chip = same.at(-1);
+      }
+      if (!chip || used.has(chip)) continue;
+      used.add(chip);
       const charm = chip.querySelector<HTMLElement>("[data-automation-id=DELETE_charm]");
       if (charm) realClick(charm, false);
     }
@@ -955,14 +1146,16 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
 const revertedOutcome = (o: FillOutcome): FillOutcome => ({ label: o.label, filled: false, reason: "manual", detail: KEPT_NOT, ...(o.key ? { key: o.key } : {}) });
 
 /** How a combobox is typed into: `city` when only the owner's city is typed (it fills yellow), and what is remembered of search boxes. */
-interface Typing { city: boolean; memo: SearchMemo; host: string }
+interface Typing { city: boolean; memo: SearchMemo; host: string; overwrite: boolean; budget: PromptBudget; excluding?: FillOptions["excluding"] }
 
 async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: FillOptions["pickOption"], typing: Typing): Promise<Result> {
   const el = ref.els[0]!;
+  // Only the prompt driver writes to a Workday prompt: a field made of one (a split phone's code control) is left for the person.
+  if (ref.els.some(isPromptInput) && !(ref.widget === "combobox" && ref.els.length === 1)) return { ok: false, reason: "manual" };
   switch (ref.widget) {
     case "combobox":
     {
-      if (isPromptInput(el)) return fillPrompt(el, m.value, ref.info.label, ref.info.multi === true);
+      if (isPromptInput(el)) return fillPrompt(el, m.value, ref.info.label, ref.info.multi === true, typing);
       if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label);
       // A search box already found to list nothing until typed into, on this host: no probe wait, and no typing was asked for.
       if (!typeahead && el.localName === "input" && await typing.memo.has(typing.host, ref.info)) return { ok: false, reason: "manual", detail: TYPE_TO_SEARCH };
@@ -1052,6 +1245,10 @@ export interface FillOptions {
    * Absent: such a field is left for the person, as before.
    */
   pickOption?: (value: string, options: readonly string[], field: FieldInfo) => Promise<string | null>;
+  /** The prompt drive time this fill has used (one per fill, shared by its rounds); absent: each field has its own. */
+  promptBudget?: PromptBudget;
+  /** Wraps the drive of a Workday prompt so the caller's clock can leave its time out of the rounds budget, as it does the meaning wait. */
+  excluding?: <T>(wait: Promise<T>) => Promise<T>;
   /** Called once for each field fillAll handles, after the pass, with its outcome and the milliseconds it took. Never carries a value. */
   onField?: (ref: FieldRef, outcome: FillOutcome, ms: number) => void;
   /**
@@ -1248,7 +1445,10 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     let restore: (() => void) | null = null;
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
     const city = opts.typeCity === true && isCityPicker(ref.info);
-    const typing: Typing = { city, memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "" };
+    const typing: Typing = {
+      city, memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "",
+      overwrite: opts.overwrite === true, budget: opts.promptBudget ?? newPromptBudget(), ...(opts.excluding ? { excluding: opts.excluding } : {}),
+    };
     const r = await fillOne(ref, m, opts.typeahead === true || city, opts.pickOption, typing);
     if (r.reason === "too_long" && r.detail) {
       // Left empty on purpose: outline it, so the person sees the field was not answered and why.
@@ -1418,7 +1618,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
 }
 
 export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: FillOptions = {}): Promise<FillOutcome[]> {
-  opts = { ...opts, host: opts.host ?? host };
+  opts = { ...opts, host: opts.host ?? host, promptBudget: opts.promptBudget ?? newPromptBudget() };
   const out = new Array<FillOutcome>(refs.length);
   // One request for the resume per fill, made only if a resume input is there.
   let resume: Promise<ResumeFetch> | undefined;

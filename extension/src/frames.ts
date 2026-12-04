@@ -85,7 +85,10 @@ declare global {
   }
 }
 
-/** Fill polls up to 600 ms per widget, so a whole form can take seconds; past this a frame is reported as not answering. */
+/**
+ * Fill polls up to 600 ms per widget, so a whole form can take seconds; past this a frame is reported as not answering.
+ * Workday prompts, which wait on the page much longer, are capped for the whole fill (fill.ts PROMPT_FILL_CAP_MS) so this holds.
+ */
 export const FRAME_REPLY_MS = 20_000;
 
 export interface FanOut<T> {

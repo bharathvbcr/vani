@@ -33,7 +33,8 @@ describe("section entries read through another wording of the question", () => {
     const m = read("Degree (vani section 2)", bank);
     expect(m?.value).toEqual(["Entry Two Degree"]);
     expect(m?.answer.key).toBe("degree type vani section 2");
-    expect(m?.review).toBe(false);
+    // Another wording is a borrowed reading, not the page's own: the fill is yellow, so it is looked at.
+    expect(m?.review).toBe(true);
   });
 
   test("the page's wording is the key itself: the label-only entry is found too", () => {
@@ -101,6 +102,25 @@ describe("section entries read through another wording of the question", () => {
   test("a secret answer is never reached through another wording", () => {
     const bank = bankOf(ans("degree type", "One", ["degree type", "degree"]), ans("degree type vani section 2", "Hidden", ["degree type vani section 2"], { sensitivity: "secret" }));
     expect(read("Degree (vani section 2)", bank)).toBeNull();
+  });
+
+  test("a borrowed entry that cannot map the field's options does not end the search: a later candidate can still fill (yellow)", () => {
+    const bank = bankOf(
+      ans("degree type", "One", ["degree type", "degree"]),
+      ans("degree type vani section 2", "Doctorate", ["degree type vani section 2"]),
+      ans("the degree vani section 2", "Master of Science", ["the degree vani section 2"]),
+    );
+    const f = field("Degree (vani section 2)", { kind: "select", options: ["Bachelor of Science", "Master of Science"] });
+    const m = matchField(f, bank, "x.example", NOW.getTime());
+    expect(m?.value).toEqual(["Master of Science"]);
+  });
+
+  test("a borrowed entry that maps is found and is always checked, whatever it says", () => {
+    const bank = bankOf(ans("degree type", "One", ["degree type", "degree"]), ans("degree type vani section 2", "Master of Science", ["degree type vani section 2"]));
+    const m = matchField(field("Degree (vani section 2)", { kind: "select", options: ["Bachelor of Science", "Master of Science"] }), bank, "x.example", NOW.getTime());
+    expect(m?.value).toEqual(["Master of Science"]);
+    expect(m?.review).toBe(true);
+    expect(m!.score).toBeLessThan(0.85);
   });
 
   test("an intent's wordings count as the same question", () => {

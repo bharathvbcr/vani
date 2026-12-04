@@ -413,7 +413,7 @@ function widgetLabel(el: HTMLElement): string {
 }
 
 /** The question shared by a radio/checkbox group (native or ARIA). */
-function groupLabel(els: HTMLElement[], avoid: string[] = []): string {
+function groupLabel(els: HTMLElement[], avoid: string[] = [], enclosing = false): string {
   const first = els[0]!;
   const group = first.closest("fieldset, [role=radiogroup], [role=group]");
   if (group) {
@@ -424,7 +424,7 @@ function groupLabel(els: HTMLElement[], avoid: string[] = []): string {
     const legend = group.querySelector(":scope > legend");
     if (legend) { const t = ownText(legend); if (t) return t; }
   }
-  return containerQuestion(first, avoid) || enclosingLabel(first, avoid) || idLabel(first);
+  return containerQuestion(first, avoid) || (enclosing ? enclosingLabel(first, avoid) : "") || idLabel(first);
 }
 
 /**
@@ -946,7 +946,7 @@ function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   const els = run.map(r => r.els[0]!);
   const avoid = ["month", "day", "year", "mm", "dd", "yyyy", "yy", ...run.flatMap(ownHints).map(normalizeLabel)];
   const container = els[0]!.closest("[data-automation-id]");
-  const label = groupLabel([els[0]!], avoid) || "Date";
+  const label = groupLabel([els[0]!], avoid, true) || "Date";
   const info = base(els[0]!, "date", label);
   delete info.maxChars; // the month box's limit says nothing about the date
   info.name = "";
@@ -965,7 +965,8 @@ function phonePair(a: FieldRef, b: FieldRef): FieldRef | null {
   for (const [code, num] of [[a, b], [b, a]] as const) {
     const ce = code.els[0]!, ne = num.els[0]!;
     if (code.els.length !== 1 || num.els.length !== 1) continue;
-    const codeOk = (code.widget === "native" && ["text", "select", "tel", "number"].includes(code.info.kind)) || code.widget === "combobox";
+    // A Workday prompt is a search box whose answer is its chips: never a split phone's code control (only the prompt driver writes to it).
+    const codeOk = !isPromptInput(ce) && ((code.widget === "native" && ["text", "select", "tel", "number"].includes(code.info.kind)) || code.widget === "combobox");
     if (!codeOk || num.widget !== "native" || !["tel", "text", "number"].includes(num.info.kind)) continue;
     if (!isPhoneCode({ label: ownHints(code).join(" "), autocomplete: code.info.autocomplete, ids: ids(code) })) continue;
     if (isPhoneCode({ label: ownHints(num).join(" "), autocomplete: num.info.autocomplete, ids: ids(num) })) continue;

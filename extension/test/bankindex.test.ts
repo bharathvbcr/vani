@@ -80,7 +80,7 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
       for (const a of answers) {
         if (!usable(a) || a.key === label || a.labels.includes(label)) continue;
         if (legacy && (a.key === legacy || a.labels.includes(legacy))) continue;
-        if (names.has(a.key) || a.labels.some(l => names.has(l))) candidates.push({ a, via: "label", score: 0.88 });
+        if (names.has(a.key) || a.labels.some(l => names.has(l))) candidates.push({ a, via: "label", score: 0.84 }); // the borrowed-entry score (match.ts BORROWED_ENTRY), under CONFIDENT
       }
     }
   }

@@ -130,6 +130,33 @@ async function main(): Promise<void> {
   check("scan: a form wrapped in a page-made popup is still scanned", scanForm(document).refs.length === 4, String(scanForm(document).refs.length));
   check("tracker: a form wrapped in a page-made popup does not make its field the person's own", !sent2.some(f => f.label === "Type to Add Skills"), J(sent2.map(f => [f.label, f.value])));
   t2.dispose();
+
+  // --- a prompt is never a split phone's code control ---
+  const phone = document.createElement("div");
+  phone.innerHTML = '<div data-automation-id="formField-phone"><label for="wd-cc">Country Phone Code</label>'
+    + '<div id="wd-cc-box" data-uxi-widget-type="multiselect"><div><input id="wd-cc" data-uxi-widget-type="selectinput" autocomplete="off"></div>'
+    + '<ul data-automation-id="selectedItemList"></ul></div>'
+    + '<label for="wd-pn">Phone Number</label><input id="wd-pn" type="tel"></div>';
+  document.body.append(phone);
+  const ph = scanForm(document).refs;
+  const codeRef = ph.find(r => r.els[0]!.id === "wd-cc");
+  const numRef = ph.find(r => r.els[0]!.id === "wd-pn");
+  check("scan: a prompt next to a phone number box is not paired into a split phone", !!codeRef && codeRef.widget === "combobox" && !!numRef && numRef.widget === "native" && !ph.some(r => r.widget === "split-phone"), J(ph.map(r => [r.info.label, r.widget])));
+  if (numRef) {
+    const out = await fillRef(numRef, m("phone", ["+1 555 010 0100"]));
+    check("fill: the phone number box is filled alone and the prompt is not typed into", out.filled === true && (document.getElementById("wd-cc") as HTMLInputElement).value === "", J(out));
+  }
+  phone.remove();
+
+  // --- an unlabelled role=group radio group inside a section fieldset keeps the label it had, not the section's legend ---
+  const grp = document.createElement("div");
+  // deeper than the five levels a question is looked for above a control, so only the legend of the fieldset could name it
+  grp.innerHTML = '<fieldset><legend>Section Legend Text</legend>' + "<div>".repeat(6) + '<div role="group">'
+    + '<label><input type="radio" name="wd-gx" value="a"> Option A</label><label><input type="radio" name="wd-gx" value="b"> Option B</label></div>' + "</div>".repeat(6) + '</fieldset>';
+  document.body.append(grp);
+  const gr = scanForm(document).refs.find(r => r.els[0]!.getAttribute("name") === "wd-gx");
+  check("scan: a radio group inside a section fieldset is not relabelled as the section's legend", !!gr && gr.info.label !== "Section Legend Text" && gr.info.label === "wd gx", J(gr?.info.label));
+  grp.remove();
 }
 
 main().catch(e => { check("workday prompt page ran to the end", false, String(e && (e as Error).stack || e)); }).finally(() => {

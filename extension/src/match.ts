@@ -9,6 +9,8 @@ import { intentByKey, intentOf, motivationEssay } from "./intents";
 export const MIN_FUZZY = 0.6;
 /** Matches scoring below this are filled but marked for review. */
 export const CONFIDENT = 0.85;
+/** An entry of a repeated section read through another wording of its question: just under CONFIDENT, so it is looked at. */
+const BORROWED_ENTRY = 0.84;
 
 const YES = new Set(["yes", "y", "true", "i do", "i am", "i agree", "agree", "checked"]);
 const NO = new Set(["no", "n", "false", "i do not", "i am not", "unchecked"]);
@@ -311,9 +313,10 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     }
     // Entry n>=2 reads through the other wordings of its question: when the page's wording is a key or label of an
     // answer (or is its intent), that answer's own entry n is this field's, whatever wording it was saved under.
+    // A borrowed reading, so below CONFIDENT: it fills yellow, and one that cannot map the field's options does not end the search.
     for (const i of otherWordingEntries(idx, page.base, page.n)) {
       const a = answers[i]!;
-      if (usable(a) && !exact.has(i) && !old.has(i)) candidates.push({ a, via: "label", score: 0.88 });
+      if (usable(a) && !exact.has(i) && !old.has(i)) candidates.push({ a, via: "label", score: BORROWED_ENTRY });
     }
   }
 

@@ -12,7 +12,7 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, peekLazyOptions, undoCount, undoFill } from "./fill";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, newPromptBudget, peekLazyOptions, undoCount, undoFill } from "./fill";
 import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
@@ -561,6 +561,8 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       return picker(value, options, field);
     };
     const chooseBudget: ChooseBudget = { chooseLeft: MAX_CONTACT_ASKS, chooseMsLeft: CHOOSE_BUDGET_MS };
+    // The time Workday prompts may take, for the whole fill (fill.ts PROMPT_FILL_CAP_MS keeps it inside the frame's reply limit).
+    const promptBudget = newPromptBudget();
     // Round 1 fills the page from the scan above; later rounds fill what the first made appear (rounds.ts). Only round 1 may overwrite.
     let roots: readonly Node[] = first.roots; // the roots the latest scan walked: the settle watches all of them
     // The first scan was taken before the meaning wait: round 1 fills from it only while every element is still on the page, else
@@ -595,6 +597,9 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
             choose: async (label, kind) => readChoice(await send({ type: "contacts", op: "choose", label, kind })),
           },
           chooseBudget,
+          promptBudget,
+          // A prompt's drive is off the rounds' clock, as the meaning wait is: it is bounded by its own budget, and rounds 2 and 3 live on this one.
+          excluding: clock.excluding,
           calls: tel.calls,
           onField: tel.onField,
           onWritten: tel.onWritten,

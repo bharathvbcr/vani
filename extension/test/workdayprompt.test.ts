@@ -9,6 +9,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import { type FieldRef, readRefValue, readWidgetValue } from "../src/extract";
 import { PROMPT_TIMING, beginFill, fillRef, peekLazyOptions, undoFill } from "../src/fill";
+import * as fillMod from "../src/fill";
+import { FRAME_REPLY_MS } from "../src/frames";
 
 class Evt {
   bubbles: boolean;
@@ -144,6 +146,18 @@ interface Setup {
   chipDelay?: number;
   noPrompt?: boolean;
   neverChip?: boolean;
+  /** A leaf click also adds this chip: someone else's pick landing in the same moment. */
+  alsoAdd?: string;
+  /** A page heading: a plain h3 (with a link-wrapped h2 before it for "link"), the live page's jobTitleHeading, or none. */
+  heading?: "job" | "link";
+  /** A click outside the popup does not close it. */
+  stuckOpen?: boolean;
+  /** Enter picks the one matching option at once and renders no popup (the page auto-selects a sole match). */
+  autoSelect?: boolean;
+  /** What a chip shows for an option label (a chip that reads differently from its option). */
+  chipText?: (label: string) => string;
+  /** Blur removes the chips: a page that takes the pick back. */
+  dropChipOnBlur?: boolean;
 }
 interface Prompt {
   doc: FDoc;
@@ -165,8 +179,12 @@ function workday(doc: FDoc, s: Setup = {}, log: string[] = []): Prompt {
   const list = box.append(new FEl(doc, "ul", { role: "listbox", "data-automation-id": "selectedItemList", "data-uxi-widget-type": "selectinputlist" }));
   const tag = uid;
   const label = (l: string): string => l;
+  if (s.heading === "link") { const a = doc.body.append(new FEl(doc, "a", { href: "#top" })); a.append(new FEl(doc, "h2", {}, "Linked Heading")); doc.body.append(new FEl(doc, "h3", {}, "Plain Heading")); }
+  if (s.heading === "job") doc.body.append(new FEl(doc, "h2", { "data-automation-id": "jobTitleHeading" }, "Example Job Title"));
+  const shown = (l: string): string => (s.chipText ? s.chipText(l) : l);
   const chips = (): string[] => list.querySelectorAll("[data-automation-id=selectedItem]").map(c => c.querySelector("[data-automation-id=promptOption]")!.attrs["data-automation-label"]!);
-  const addChip = (l: string): void => {
+  const addChip = (l0: string, raw = false): void => {
+    const l = raw || !s.chipText ? l0 : shown(l0);
     const li = list.append(new FEl(doc, "li", { "data-automation-id": "menuItem", role: "presentation" }));
     const chip = li.append(new FEl(doc, "div", { role: "option", "data-automation-id": "selectedItem", "aria-label": label(l) + ", press delete to clear" }));
     const charm = chip.append(new FEl(doc, "div", { "data-automation-id": "DELETE_charm" }));
@@ -208,6 +226,7 @@ function workday(doc: FDoc, s: Setup = {}, log: string[] = []): Prompt {
           if (mode === "singleselect") { for (const li of list.querySelectorAll("li")) li.remove(); addChip(it.label); closePopup(); }
           else if (have) { const li = list.querySelectorAll("li").find(l => l.textContent === it.label); li?.remove(); }
           else addChip(it.label);
+          if (s.alsoAdd) addChip(s.alsoAdd, true);
         };
         if (s.chipDelay) setTimeout(apply, s.chipDelay); else apply();
       });
@@ -218,14 +237,21 @@ function workday(doc: FDoc, s: Setup = {}, log: string[] = []): Prompt {
   input.addEventListener("keydown", e => {
     if (e.key !== "Enter") return;
     log.push("enter");
+    if (s.autoSelect) {
+      const hit = (s.items ?? []).filter(it => it.label.toLowerCase().includes(input.value.toLowerCase()));
+      if (hit.length === 1) { if (mode === "singleselect") for (const li of list.querySelectorAll("li")) li.remove(); addChip(hit[0]!.label); }
+      return;
+    }
     if (s.noPrompt) return;
     setTimeout(render, s.delay ?? 5);
   });
-  input.addEventListener("blur", () => { input.value = ""; });
+  input.addEventListener("blur", () => { input.value = ""; if (s.dropChipOnBlur) for (const li of list.querySelectorAll("li")) li.remove(); });
   doc.body.addEventListener("click", e => {
     if (popup()?.parent?.contains(e.target) || box.contains(e.target)) return;
     if (!popup()) return;
     log.push("outside-click");
+    log.push("outside-on:" + (e.target?.attrs["data-automation-id"] ?? e.target?.localName));
+    if (s.stuckOpen) return;
     closePopup();
   });
   void tag;
@@ -521,5 +547,249 @@ describe("undo and review", () => {
     const peeked = await peekLazyOptions([ref(p, "School")]);
     expect(peeked.size).toBe(0);
     expect(p.log).toEqual([]);
+  });
+});
+
+// --- review findings: undo scope, live re-reads, failure exits, budgets, matching, writers, focus, closing ---
+
+const skills = [{ label: "Skill One" }, { label: "Skill Two" }, { label: "Skill Three" }];
+const waitMs = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
+
+describe("undo deletes only the chips Fill confirmed adding", () => {
+  test("a chip someone else added in the same moment is left alone", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: skills, alsoAdd: "Person Chip" });
+    beginFill();
+    const out = await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(out.filled).toBe(true);
+    expect(p.chips()).toEqual(["Skill One", "Person Chip"]);
+    const report = await undoFill();
+    expect(p.chips()).toEqual(["Person Chip"]);
+    expect(p.log.filter(l => l.startsWith("delete:"))).toEqual(["delete:Skill One"]);
+    expect(report.restored).toBe(0); // the field does not read as it did before: reported by hand, not as restored
+    expect(report.manual).toBe(1);
+  });
+
+  test("a chip Fill added that the page already took away is not deleted again, nor another with its label", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: skills });
+    beginFill();
+    await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    for (const li of p.box.querySelectorAll("li")) li.remove();
+    p.addChip("Person Chip");
+    await undoFill();
+    expect(p.log.filter(l => l.startsWith("delete:"))).toEqual([]);
+    expect(p.chips()).toEqual(["Person Chip"]);
+  });
+});
+
+describe("the drive re-reads the field when its turn comes", () => {
+  test("a single-select scanned empty is not driven over a chip the person picked while it waited in the queue", async () => {
+    const doc = new FDoc();
+    const log: string[] = [];
+    const a = workday(doc, { items: uni, delay: 40 }, log);
+    const b = workday(doc, { mode: "singleselect", items: uni });
+    const first = fillRef(ref(a, "School", true), match("school", ["Sample College"]));
+    const second = fillRef(ref(b, "Other school", true), match("school", ["Example University"]));
+    b.addChip("Picked Meanwhile");
+    const [, out] = await Promise.all([first, second]);
+    expect(out).toMatchObject({ filled: false, reason: "has_value" });
+    expect(b.log).toEqual([]);
+    expect(b.chips()).toEqual(["Picked Meanwhile"]);
+  });
+
+  test("a chip that appears while the search is open stops a single-select before the click", async () => {
+    const p = workday(new FDoc(), { mode: "singleselect", items: uni });
+    p.input.addEventListener("keydown", e => { if (e.key === "Enter") p.addChip("Picked Meanwhile"); });
+    const out = await fillRef(ref(p, "School", true), match("school", ["Example University"]));
+    expect(out).toMatchObject({ filled: false, reason: "has_value" });
+    expect(clicks(p)).toEqual([]);
+    expect(p.chips()).toEqual(["Picked Meanwhile"]);
+  });
+
+  test("a wanted label that is already a chip when the click comes is not clicked (that would remove it)", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: skills });
+    p.input.addEventListener("keydown", e => { if (e.key === "Enter") p.addChip("Skill One"); });
+    const out = await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(clicks(p)).toEqual([]);
+    expect(p.chips()).toEqual(["Skill One"]);
+    expect(out.filled).toBe(false);
+  });
+});
+
+describe("every exit re-reads the chips", () => {
+  test("a sole match that Enter picked itself is a green fill with an undo record", async () => {
+    const p = workday(new FDoc(), { items: uni, autoSelect: true });
+    beginFill();
+    const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(out).toMatchObject({ filled: true, review: false });
+    expect(p.chips()).toEqual(["Example University"]);
+    const report = await undoFill();
+    expect(p.chips()).toEqual([]);
+    expect(report).toMatchObject({ restored: 1, manual: 0 });
+  });
+
+  test("a chip that reads differently from its option is a yellow fill, recorded for undo", async () => {
+    const p = workday(new FDoc(), { items: uni, chipText: l => l + " (US)" });
+    beginFill();
+    const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(out).toMatchObject({ filled: true, review: true });
+    expect(p.chips()).toEqual(["Example University (US)"]);
+    await undoFill();
+    expect(p.chips()).toEqual([]);
+  });
+
+  test("a pick the page takes back when the box blurs is not a fill", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: skills, dropChipOnBlur: true });
+    const out = await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(p.chips()).toEqual([]);
+    expect(out).toMatchObject({ filled: false, reason: "manual" });
+  });
+});
+
+describe("every wait in a drive is bounded", () => {
+  test("no step waits past the field's own budget", async () => {
+    const p = workday(new FDoc(), { items: uni, noPrompt: true });
+    const was = { ...PROMPT_TIMING };
+    Object.assign(PROMPT_TIMING, { results: 600, field: 60 });
+    try {
+      const t0 = Date.now();
+      const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+      expect(out.filled).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(300);
+    } finally { Object.assign(PROMPT_TIMING, was); }
+  });
+
+  test("a field taken off the page stops the drive at once", async () => {
+    const p = workday(new FDoc(), { items: uni, noPrompt: true });
+    const was = { ...PROMPT_TIMING };
+    Object.assign(PROMPT_TIMING, { results: 1500 });
+    try {
+      const t0 = Date.now();
+      const run = fillRef(ref(p, "School"), match("school", ["Example University"]));
+      await waitMs(30);
+      p.box.remove();
+      const out = await run;
+      expect(out.filled).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(600);
+      expect(clicks(p)).toEqual([]);
+    } finally { Object.assign(PROMPT_TIMING, was); }
+  });
+
+  test("one fill's prompt time is capped: once spent, the next prompt is not even typed into", async () => {
+    const doc = new FDoc();
+    const a = workday(doc, { items: uni, delay: 500 });
+    const b = workday(doc, { items: uni });
+    const budget = { spent: 0 };
+    const was = { ...PROMPT_TIMING };
+    Object.assign(PROMPT_TIMING, { total: 80 });
+    try {
+      await fillRef(ref(a, "School"), match("school", ["Example University"]), { promptBudget: budget } as never);
+      const out = await fillRef(ref(b, "Other school"), match("school", ["Sample College"]), { promptBudget: budget } as never);
+      expect(out).toMatchObject({ filled: false, reason: "manual" });
+      expect(b.log).toEqual([]);
+    } finally { Object.assign(PROMPT_TIMING, was); }
+  });
+
+  test("prompt drive time is handed to the caller's clock to leave out of the rounds budget", async () => {
+    const p = workday(new FDoc(), { items: uni });
+    let waits = 0;
+    const excluding = <T>(w: Promise<T>): Promise<T> => { waits++; return w; };
+    const out = await fillRef(ref(p, "School"), match("school", ["Example University"]), { excluding } as never);
+    expect(out.filled).toBe(true);
+    expect(waits).toBe(1);
+  });
+
+  test("the numbers: prompt time plus a close, plus room for the rest of the fill, fits the frame's reply limit", () => {
+    const cap = (fillMod as unknown as Record<string, number>)["PROMPT_FILL_CAP_MS"]!;
+    expect(cap).toBeGreaterThan(0);
+    expect(cap + 1000 + 5000).toBeLessThanOrEqual(FRAME_REPLY_MS);
+  });
+});
+
+describe("a chip is present by its own words, or by the option the matcher would pick for the value", () => {
+  const langs = [{ label: "C#" }, { label: "C++" }];
+  test("C++ held, C# saved: C# is added, not reported as there", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: langs, chips: ["C++"] });
+    const out = await fillRef(ref(p, "Skills", true), match("skills", ["C#"]));
+    expect(out.reason).not.toBe("has_value");
+    expect(p.chips()).toContain("C#");
+    expect(p.chips()).toContain("C++");
+  });
+
+  test("C# held, C# saved: has_value, nothing typed", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: langs, chips: ["C#", "Other"] });
+    const out = await fillRef(ref(p, "Skills", true), match("skills", ["C#"]));
+    expect(out).toMatchObject({ filled: false, reason: "has_value" });
+    expect(p.log).toEqual([]);
+  });
+
+  test("a chip from an earlier inferred pick makes a second Fill has_value, not manual", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: [{ label: "Example University Online" }, { label: "Unrelated Place" }], chips: ["Unrelated Place", "Example University Online"] });
+    const out = await fillRef(ref(p, "Schools", true), match("school", ["Example University"]));
+    expect(out).toMatchObject({ filled: false, reason: "has_value" });
+    expect(p.log).toEqual([]);
+  });
+});
+
+describe("only the prompt driver writes to a prompt", () => {
+  test("a prompt standing as a split phone's code control is never typed into", async () => {
+    const doc = new FDoc();
+    const p = workday(doc);
+    const num = doc.body.append(new FEl(doc, "input", { type: "tel", id: "num" }));
+    const r: FieldRef = { info: { ...info("Phone", false), kind: "tel" }, els: [p.input as unknown as HTMLElement, num as unknown as HTMLElement], widget: "split-phone", manual: "", parts: ["code", "number"] };
+    const out = await fillRef(r, match("phone", ["+1 555 010 0100"]));
+    expect(out.filled).toBe(false);
+    expect(p.input.value).toBe("");
+    expect(p.log).toEqual([]);
+    expect(num.value).toBe("");
+  });
+});
+
+describe("the person's focus", () => {
+  test("goes back to the element that had it", async () => {
+    const doc = new FDoc();
+    const p = workday(doc, { items: uni });
+    const other = doc.body.append(new FEl(doc, "input", { id: "other" }));
+    other.focus();
+    await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(doc.activeElement).toBe(other);
+  });
+
+  test("is not taken back from where the person moved it meanwhile", async () => {
+    const doc = new FDoc();
+    const p = workday(doc, { mode: "multiselect", items: skills });
+    const first = doc.body.append(new FEl(doc, "input", { id: "first" }));
+    const moved = doc.body.append(new FEl(doc, "input", { id: "moved" }));
+    first.focus();
+    p.input.addEventListener("keydown", e => { if (e.key === "Enter") moved.focus(); });
+    await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(doc.activeElement).toBe(moved);
+  });
+});
+
+describe("closing the popup", () => {
+  test("clicks the page's job heading, not the body", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: skills, heading: "job" });
+    await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(p.log).toContain("outside-on:jobTitleHeading");
+    expect(p.log).not.toContain("outside-on:body");
+  });
+
+  test("a heading inside a link is not clicked; the next plain heading is", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: skills, heading: "link" });
+    await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(p.log).toContain("outside-on:h3");
+  });
+
+  test("with no heading it falls back to the body", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: skills });
+    await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(p.log).toContain("outside-on:body");
+  });
+
+  test("a popup that stays open is said so, and the chip still decides the outcome", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: skills, stuckOpen: true });
+    const out = await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(out).toMatchObject({ filled: true, review: false });
+    expect((p.input.parent as FEl).attrs["data-vani-why"] ?? "").toContain("stayed open");
   });
 });

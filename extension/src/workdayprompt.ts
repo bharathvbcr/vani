@@ -3,9 +3,14 @@
 // the chips of that container's selectedItemList, never the text typed into the input (it is empty after a pick and
 // Workday clears leftover text on blur). The choices are a popup appended to the page, tied back to the container by
 // data-associated-widget, and virtualised (a window of a longer list), so a choice is made by searching, not scanning.
-// Observed on a live Safari page, 2026-12-03; see extension/README.md "Workday prompts". This file only reads the DOM:
-// fill.ts drives it.
+// Observed on a live Safari page, 2026-12-03; see extension/README.md "Workday prompts". Also seen live: the inputs carry
+// aria-required="false" when not required, and a leaf carries data-automation-checked, data-uxi-multiselectlistitem-isselected
+// and -hassidecharm. A click on the page's job heading (data-automation-id=jobTitleHeading) closes an open popup. This file only
+// reads the DOM: fill.ts drives it.
 const CLEAN = (s: string | null | undefined, max: number): string => (s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/** A label as compared for presence: case and spacing only. Punctuation counts ("C#" is not "C++"). */
+export const exactLabel = (s: string): string => s.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
 
 export const PROMPT_BOX = "[data-uxi-widget-type=multiselect]";
 export const PROMPT_POPUP = "[data-automation-id=responsiveMonikerPrompt]";
@@ -83,6 +88,9 @@ export function notePromptMode(box: Element, popup: Element): PromptMode | null 
   if (mode) modes.set(box, mode);
   return mode;
 }
+
+/** The mode a popup reported for this container on this page, or null when none has. */
+export const knownPromptMode = (box: Element): PromptMode | null => modes.get(box) ?? null;
 
 /**
  * Does this prompt take several values? Nothing on a closed prompt says (single and multi look alike; only the open
