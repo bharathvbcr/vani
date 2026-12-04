@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SEARCH_MEMO_ENTRIES, type SearchMemoStore, createSearchMemo, searchKey } from "../src/searchmemo";
+import { SEARCH_MEMO_ENTRIES, SEARCH_MEMO_TTL_MS, type SearchMemoStore, createSearchMemo, searchKey } from "../src/searchmemo";
 
 const f = (name: string, automationId = "") => ({ name, automationId });
 
@@ -65,8 +65,8 @@ describe("search box memo", () => {
     expect(await m.has("a.example", f("loc"))).toBe(true);
   });
 
-  test("junk in the store reads as empty, and non-string keys are ignored", async () => {
-    for (const junk of ["x", 3, { a: 1 }, null, [1, null, {}]]) {
+  test("junk in the store reads as empty, and malformed entries are ignored", async () => {
+    for (const junk of ["x", 3, { a: 1 }, null, [1, null, {}], ["k"], [["k"]], [[1, 5]], [["k", "5"]], [["k", NaN]], [["k", 1, 2]]]) {
       const s = session();
       s.poke(junk);
       const m = createSearchMemo(s.store);
@@ -74,5 +74,40 @@ describe("search box memo", () => {
       await m.add("a.example", f("loc"));
       expect(await m.has("a.example", f("loc"))).toBe(true);
     }
+  });
+
+  test("an entry expires after 14 days, measured from when it was found", async () => {
+    expect(SEARCH_MEMO_TTL_MS).toBe(14 * 24 * 3_600_000);
+    let t = 1_000_000;
+    const s = session();
+    const m = createSearchMemo(s.store, 500, SEARCH_MEMO_TTL_MS, () => t);
+    await m.add("a.example", f("loc"));
+    t += SEARCH_MEMO_TTL_MS - 1;
+    expect(await createSearchMemo(s.store, 500, SEARCH_MEMO_TTL_MS, () => t).has("a.example", f("loc"))).toBe(true);
+    t += 1;
+    expect(await createSearchMemo(s.store, 500, SEARCH_MEMO_TTL_MS, () => t).has("a.example", f("loc"))).toBe(false);
+  });
+
+  test("a write prunes expired entries from the store, and re-finding an entry renews it", async () => {
+    let t = 0;
+    const s = session();
+    const m = createSearchMemo(s.store, 500, 1000, () => t);
+    await m.add("a.example", f("old"));
+    await m.add("a.example", f("renewed"));
+    t = 900;
+    await m.add("a.example", f("renewed"));
+    t = 1500;
+    await m.add("a.example", f("new"));
+    expect((s.held() as Array<[string, number]>).map(e => JSON.parse(e[0])[1])).toEqual(["renewed", "new"]);
+  });
+
+  test("expired entries are not served from memory when the store throws", async () => {
+    let t = 0;
+    const s = session();
+    const m = createSearchMemo(s.store, 500, 1000, () => t);
+    s.fail.save = true;
+    await m.add("a.example", f("loc"));
+    t = 1000;
+    expect(await m.has("a.example", f("loc"))).toBe(false);
   });
 });

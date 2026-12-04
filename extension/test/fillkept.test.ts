@@ -1050,8 +1050,27 @@ describe("typing the owner's city into a location search box", () => {
     }
   });
 
+  test("a plain location search box (Ashby's Location, Current location, Where are you located?) is typed with the saved city", async () => {
+    for (const label of ["Location", "Current location", "Where are you located?", "Location (City)", "Current city *"]) {
+      const doc = new FakeDoc();
+      const b = typedBox(doc, "lb-c6", places);
+      const out = await fillRef(placeRef(b.trigger, label, "loc"), match("city", ["Springfield, Illinois"]), { typeCity: true, searchBoxes: createSearchMemo() });
+      expect([label, b.seen.typed]).toEqual([label, ["Springfield, Illinois"]]);
+      expect(out).toMatchObject({ filled: true, review: true });
+    }
+  });
+
+  test("a location search box about somewhere else is not typed", async () => {
+    for (const label of ["Preferred location", "Work location", "Office location", "Are you willing to relocate?", "Relocation location", "Willing to work from this location"]) {
+      const doc = new FakeDoc();
+      const b = typedBox(doc, "lb-c7", places);
+      await fillRef(placeRef(b.trigger, label, "loc"), match("office", ["Springfield, Illinois"]), { typeCity: true, searchBoxes: createSearchMemo() });
+      expect([label, b.seen.typed]).toEqual([label, []]);
+    }
+  });
+
   test("a search box that is not a city field is not typed, whatever the toggle", async () => {
-    for (const label of ["Preferred office", "Location", "Which school did you attend?"]) {
+    for (const label of ["Preferred office", "Which school did you attend?"]) {
       const doc = new FakeDoc();
       const b = typedBox(doc, "lb-c3", places);
       const out = await fillRef(placeRef(b.trigger, label, "q1"), match("office", ["Springfield, Illinois"]), { typeCity: true, searchBoxes: createSearchMemo() });

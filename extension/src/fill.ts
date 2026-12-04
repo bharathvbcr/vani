@@ -10,7 +10,7 @@ import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
-import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, mayAskContactKey } from "./contacts";
+import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, mayAskContactKey } from "./contacts";
 import { dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
@@ -199,11 +199,11 @@ export const CONTACT_FROM_BANK = "Jarvis could not be asked, so this is your sav
 
 const SEARCH_MEMO_KEY = "vani.searchBoxes";
 
-/** Search boxes found empty-until-typed on a host, kept for the browser session where the realm may use chrome.storage.session. */
-const searchBoxes: SearchMemo = createSearchMemo(typeof chrome !== "undefined" && chrome.storage?.session
+/** Search boxes found empty-until-typed, kept in chrome.storage.local (a content script cannot read storage.session): host and field id only. */
+const searchBoxes: SearchMemo = createSearchMemo(typeof chrome !== "undefined" && chrome.storage?.local
   ? {
-      load: async () => (await chrome.storage.session!.get(SEARCH_MEMO_KEY))[SEARCH_MEMO_KEY],
-      save: keys => chrome.storage.session!.set({ [SEARCH_MEMO_KEY]: keys }),
+      load: async () => (await chrome.storage.local.get(SEARCH_MEMO_KEY))[SEARCH_MEMO_KEY],
+      save: entries => chrome.storage.local.set({ [SEARCH_MEMO_KEY]: entries }),
     }
   : undefined);
 
@@ -861,7 +861,7 @@ export interface FillOptions {
   typeCity?: boolean;
   /** The page's host, which a search box found empty-until-typed is remembered under. fillAll fills it from its own `host`. */
   host?: string;
-  /** Where search boxes found empty-until-typed are remembered; the session store by default. */
+  /** Where search boxes found empty-until-typed are remembered; chrome.storage.local by default. */
   searchBoxes?: SearchMemo;
   /**
    * The resume chosen for this job, asked for only when the form has a resume input, and at most
@@ -1080,7 +1080,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     let before: string[] = [];
     let restore: (() => void) | null = null;
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
-    const city = opts.typeCity === true && jarvisKeyOf(ref.info) === "city";
+    const city = opts.typeCity === true && isCityPicker(ref.info);
     const typing: Typing = { city, memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "" };
     const r = await fillOne(ref, m, opts.typeahead === true || city, opts.pickOption, typing);
     if (r.reason === "too_long" && r.detail) {
