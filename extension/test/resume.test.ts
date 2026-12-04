@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, buildResumeJobRequest, buildResumeRequest, checkResumeName, fromBase64, isPdf,
-  isResumeField, openHeldResume, parseBuiltResume, parseResumeGet, parseResumeInfo, parseResumeOpen, resumeKey, resumeOp, runResume, toBase64,
+  isResumeField, openHeldResume, parseBuiltResume, parseResumeGet, parseResumeInfo, parseResumeOpen, parseResumeRecent, resumeKey, resumeOp, runResume, toBase64,
 } from "../src/resume";
 import type { FieldInfo } from "../src/types";
 
@@ -26,6 +26,8 @@ describe("isResumeField", () => {
     ["", "_systemfield_resume"],                // Ashby
     ["Select file", "", "resumeUpload"],
     ["Select files", "", "file-upload-resume"],
+    ["Upload your resume", ""],
+    ["Resume/CV", "resume"],
   ])("resume: %p name %p", (label, name, aid = "") => {
     expect(isResumeField(field(label, name, aid))).toBe(true);
   });
@@ -39,6 +41,12 @@ describe("isResumeField", () => {
     ["Portfolio", ""],
     ["Writing sample", ""],
     ["Resume or cover letter", ""],             // two documents in one box: never guess
+    ["Autofill from resume", ""],               // Ashby: attaching here runs its parser over the fields Vani just filled
+    ["Autofill from your resume", ""],
+    ["Prefill from resume", ""],
+    ["Parse resume", ""],
+    ["Import your CV", ""],
+    ["Upload", "autofill_resume"],
     ["Resume", "cover_letter"],                 // a label and a name that disagree
     ["Supporting documents (resume, references)", ""],
     ["CVV", ""],                                // a word that only contains "cv"
@@ -417,5 +425,60 @@ describe("parseResumeInfo", () => {
     expect(parseResumeInfo({ found: false, several: true })).toEqual({ found: false, several: true });
     expect(parseResumeInfo({ error: "x", code: "unreachable" })).toEqual({ error: "x" });
     expect(parseResumeInfo(null)).toEqual({ error: expect.any(String) });
+  });
+});
+
+describe("the most recently chosen resume (offered for a job with none)", () => {
+  const H = "https://utaustin.wd1.myworkdayjobs.com";
+  const canon = `${H}/UTstaff/job/FDE_R_1`;
+  const oldDirect = `${H}/UTstaff/job/AUSTIN-TX/FDE_R_1`;
+
+  test("resumeRecent is a native op with no key, and resumeUseRecent is keyed like resumeGet", () => {
+    expect(resumeOp({ type: "resumeRecent" })).toEqual({ op: "resumeRecent" });
+    expect(resumeOp({ type: "resumeUseRecent", url: "https://boards.greenhouse.io/acme/jobs/1" })).toEqual({ op: "resumeUseRecent", key: "https://boards.greenhouse.io/acme/jobs/1" });
+    expect(resumeOp({ type: "resumeUseRecent", url: "chrome://extensions" })).toMatchObject({ code: "bad_request" });
+    expect(resumeOp({ type: "resumeUseRecent", url: "" })).toMatchObject({ code: "bad_request" });
+  });
+
+  test("only the name and date are read from a reply, and only a checked name", () => {
+    expect(parseResumeRecent({ found: true, name: "Resume_Test.pdf", pickedAt: "2026-12-01T10:00:00Z" })).toEqual({ name: "Resume_Test.pdf", pickedAt: "2026-12-01T10:00:00Z" });
+    expect(parseResumeRecent({ found: true, name: "Resume_Test.pdf", pdf: "JVBERi0=" })).toEqual({ name: "Resume_Test.pdf", pickedAt: "" });
+    expect(parseResumeRecent({ found: true, name: "Resume_Test.pdf", pickedAt: "x".repeat(500) })!.pickedAt.length).toBe(40);
+    for (const bad of [null, undefined, 7, "x", [], {}, { found: false }, { error: "no", code: "io" }, { found: true }, { found: true, name: "notes.docx" },
+      { found: true, name: "a/b.pdf" }, { found: true, name: "x".repeat(300) + ".pdf" }, { found: true, name: "r\u202e.pdf" }, { found: "true", name: "Resume_Test.pdf" }]) {
+      expect(parseResumeRecent(bad)).toBeNull();
+    }
+  });
+
+  test("resumeRecent is one native call; an unreachable app is passed on as the failure", async () => {
+    const calls: object[] = [];
+    const ok = await runResume({ type: "resumeRecent" }, async op => { calls.push(op); return { found: true, name: "r.pdf", pickedAt: "" }; });
+    expect(calls).toEqual([{ op: "resumeRecent" }]);
+    expect(ok).toEqual({ found: true, name: "r.pdf", pickedAt: "" });
+    expect(await runResume({ type: "resumeRecent" }, async () => ({ error: "down", code: "unreachable" }))).toEqual({ error: "down", code: "unreachable" });
+  });
+
+  test("resumeUseRecent on a Workday page binds the canonical key and retires the old one, like a put", async () => {
+    const calls: { op: string; key: string }[] = [];
+    const r = await runResume({ type: "resumeUseRecent", url: oldDirect }, async op => { calls.push(op as { op: string; key: string }); return { found: true, name: "r.pdf" }; });
+    expect(calls).toEqual([{ op: "resumeUseRecent", key: canon }, { op: "resumeDelete", key: oldDirect }]);
+    expect(r).toEqual({ found: true, name: "r.pdf" });
+  });
+
+  test("a failed resumeUseRecent is returned as it is and retires nothing", async () => {
+    const calls: string[] = [];
+    const r = await runResume({ type: "resumeUseRecent", url: oldDirect }, async op => { calls.push((op as { op: string }).op); return { error: "full", code: "full" }; });
+    expect(r).toEqual({ error: "full", code: "full" });
+    expect(calls).toEqual(["resumeUseRecent"]);
+  });
+
+  test("the reply of resumeUseRecent is checked like resumeGet's: damaged, oversized and not-PDF are refused with a reason", () => {
+    const good = { found: true, name: "Resume_Test.pdf", bytes: PDF.length, pickedAt: "2026-12-01", pdf: toBase64(PDF) };
+    expect(parseResumeGet(good).ok).toBe(true);
+    expect(parseResumeGet({ ...good, pdf: toBase64(new TextEncoder().encode("<html>not a pdf</html>")), bytes: 22 })).toMatchObject({ ok: false, reason: "resume_unavailable" });
+    expect(parseResumeGet({ ...good, pdf: "!!!" })).toMatchObject({ ok: false, reason: "resume_unavailable" });
+    const big = new Uint8Array(MAX_RESUME_BYTES + 1); big.set(PDF);
+    expect(parseResumeGet({ ...good, pdf: toBase64(big), bytes: big.length })).toMatchObject({ ok: false, reason: "resume_unavailable" });
+    expect(parseResumeGet({ found: false })).toMatchObject({ ok: false, reason: "no_resume" });
   });
 });

@@ -750,7 +750,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       return runCover({ type: msg.type, url }, native);
     }
+    case "resumeRecent":
+      // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
+      return runResume({ type: "resumeRecent" }, native);
     case "resumeGet":
+    case "resumeUseRecent":
     case "resumePut":
     case "resumeDelete": {
       // The bytes go only to the content script that asked, for its own tab (resumeGet is content-only in

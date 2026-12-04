@@ -40,6 +40,10 @@ import Foundation
 //   {"op":"resumeGet","key":pageKey}      -> {"found":false} | {"found":true,"name","bytes","sha256","pickedAt","pdf":base64}
 //                                          | {"error","code"}
 //   {"op":"resumeInfo","key":pageKey}     -> resumeGet without "pdf"
+//   {"op":"resumeRecent"}                 -> {"found":false} | {"found":true,"name","pickedAt"}   the newest binding for any job, by name and date only:
+//                                          no key, no bytes, no hash (the one-click offer on a job with no resume)
+//   {"op":"resumeUseRecent","key":pageKey} -> resumeGet's reply, after binding the newest binding's PDF to this job (ResumeBinding.bind, as resumePut)
+//                                          | {"found":false} when nothing is bound anywhere | {"error","code"}
 //   {"op":"resumeDelete","key":pageKey}   -> {"ok":true,"removed":bool} | {"error","code"}
 //   {"op":"resumeOpen","key":pageKey}     -> {"ok":true,"name","bytes"} | {"found":false} | {"error","code"}
 //                                          the PDF is opened in Preview; the reply has no "pdf" and nothing is logged
@@ -248,7 +252,7 @@ public enum NativeProtocol {
             return backend.similar(request)
         case "coverGet", "coverInfo", "coverOpen":
             return coverOp(op, req, store: store, openResume: openResume)
-        case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeOpen":
+        case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeOpen", "resumeRecent", "resumeUseRecent":
             return resumeOp(op, req, store: store, source: source, openResume: openResume)
         case "resumeOpenData":
             return resumeOpenData(req, openResume: openResume)
@@ -382,6 +386,17 @@ public enum NativeProtocol {
     private static func resumeOp(_ op: String, _ req: [String: Any], store: BankStore, source: Source,
                                  openResume: (@Sendable (URL) -> Bool)?) -> [String: Any] {
         let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+        if op == "resumeRecent" {
+            // Names the newest binding and nothing else: not its key (another job's address), not its bytes or hash.
+            do {
+                guard let newest = try resumes.catalog().first else { return ["found": false] }
+                return ["found": true, "name": newest.name, "pickedAt": newest.pickedAt]
+            } catch let f as ResumeStore.Failure {
+                return ["error": f.message, "code": f.code]
+            } catch {
+                return ["error": String(describing: error), "code": "io"]
+            }
+        }
         guard let key = JobLinks.checkedURL(req["key"]) else {
             return ["error": "\(op) needs the job page's http(s) key", "code": "bad_request"]
         }
@@ -412,6 +427,18 @@ public enum NativeProtocol {
             case "resumeInfo":
                 guard let e = try resumes.info(key: key) else { return ["found": false] }
                 return described(e)
+            case "resumeUseRecent":
+                // The extension offered "the resume you chose for another job"; the owner clicked it. Bind that PDF to this
+                // job through the one bind-and-log, then answer as resumeGet does so the page can attach it.
+                guard let newest = try resumes.catalog().first else { return ["found": false] }
+                guard let (e, data) = try resumes.get(key: newest.key) else { return ["found": false] }
+                var entry = e
+                if newest.key != key {
+                    entry = try ResumeBinding.bind(data: data, name: e.name, keys: [key], resumes: resumes, store: store, source: source).bound[0].entry
+                }
+                var out = described(entry)
+                out["pdf"] = data.base64EncodedString()
+                return out
             case "resumeOpen":
                 // No opener: refuse before a copy is written. A read is not logged, and the reply has no PDF.
                 guard let openResume else {

@@ -350,7 +350,7 @@ describe("sender policy", () => {
     appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: {}, appliedDismiss: {},
     frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
-    resumeGet: { url: own }, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
+    resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     resumeDelete: { url: own }, resumePreview: {}, resumeShow: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
     fillSettled: {}, fillRun: {},
@@ -549,6 +549,41 @@ describe("resume messages", () => {
     expect(nativeSent.length).toBe(before);
     await ask({ type: "resumePut", name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toMatchObject({ op: "resumePut", key: own, name: "Resume_Test.pdf" });
+  });
+
+  test("resumeRecent asks for the newest resume's name with no key and no page URL; the page can name neither", async () => {
+    const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
+    nativeReply = () => ({ found: true, name: "Resume_Synthetic.pdf", pickedAt: "2026-12-01T10:00:00Z" });
+    try {
+      const r = await ask({ type: "resumeRecent" }, page);
+      expect(last()).toEqual({ op: "resumeRecent" });
+      expect(r.replies).toEqual([{ found: true, name: "Resume_Synthetic.pdf", pickedAt: "2026-12-01T10:00:00Z" }]);
+      const before = nativeSent.length;
+      for (const claim of [{ url: claimed }, { tabId: 9 }]) {
+        expect((await ask({ type: "resumeRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
+      }
+      expect((await ask({ type: "resumeRecent" }, {})).replies).toEqual([{ error: "resumeRecent is not accepted from the popup", code: "bad_request" }]);
+      expect(nativeSent.length).toBe(before);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("resumeUseRecent binds under the sender's own frame URL, never a URL the page names, and not from the popup", async () => {
+    const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
+    const before = nativeSent.length;
+    for (const claim of [{ url: claimed }, { tabId: 9 }]) {
+      expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
+    }
+    expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
+    expect(nativeSent.length).toBe(before);
+    const r = await ask({ type: "resumeUseRecent" }, page);
+    expect(last()).toEqual({ op: "resumeUseRecent", key: own });
+    await ask({ type: "resumeUseRecent", key: claimed }, page); // a key the page names is not read
+    expect(last()).toEqual({ op: "resumeUseRecent", key: own });
+    expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    // A form in an embedded frame binds under that frame's address, as resumePut does, so the next resumeGet finds it first.
+    const embed = "https://boards.greenhouse.io/embed/job_app?for=acme&token=123";
+    await ask({ type: "resumeUseRecent" }, { tab: { id: 3, url: "https://acme.example/careers" }, frameId: 4, url: embed });
+    expect(last()).toEqual({ op: "resumeUseRecent", key: "https://boards.greenhouse.io/acme/jobs/123" });
   });
 
   test("the popup (no tab) names the page; it can never fetch the bytes", async () => {
@@ -1189,7 +1224,7 @@ describe("sender context: no page message steers a native call", () => {
     contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, frameReady: {}, frames: {},
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
-    coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
+    coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
     fillSettled: {}, fillRun: {},
   };

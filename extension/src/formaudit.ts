@@ -23,6 +23,61 @@ export interface FormAuditReport {
   isReadyToSubmit: boolean;
 }
 
+// Uploads the page took and then cleared. A widget that sends the file itself (Ashby's submit rows) empties the input
+// once the file is away, so `input.files` says nothing was attached although the page holds the file. A change the
+// owner made (event.isTrusted: a script cannot forge it) on a file input that held a file, and Vani's own successful
+// attach, are remembered per page: by the element, and by the field's name and automation id for a widget that
+// re-renders its input. A change with no file forgets the field, as the owner removing it does.
+const MAX_UPLOAD_FIELDS = 128;
+const uploadedEls = new WeakSet<Element>();
+const uploadedFields = new Set<string>();
+const watchedDocs = new WeakSet<Document>();
+
+/** The field's identity as FieldInfo has it (extract.ts: name or id, and the automation id); null when it has neither. */
+function fieldIdentity(name: string, automationId: string): string | null {
+  return name || automationId ? `${name}\t${automationId}` : null;
+}
+
+function inputIdentity(el: Element): string | null {
+  return fieldIdentity((el as HTMLInputElement).name || el.id || "", el.getAttribute("data-automation-id") ?? el.getAttribute("data-qa") ?? el.getAttribute("data-testid") ?? "");
+}
+
+function fileInput(t: unknown): HTMLInputElement | null {
+  const el = t as HTMLInputElement | null;
+  return el && typeof el === "object" && el.tagName === "INPUT" && el.type === "file" && typeof el.getAttribute === "function" ? el : null;
+}
+
+function remember(el: Element): void {
+  uploadedEls.add(el);
+  const id = inputIdentity(el);
+  if (id === null) return;
+  uploadedFields.delete(id);
+  uploadedFields.add(id);
+  if (uploadedFields.size > MAX_UPLOAD_FIELDS) uploadedFields.delete(uploadedFields.values().next().value as string);
+}
+
+/** A 'change' on a file input: counts only when the owner made it (isTrusted) and the input holds a file at that moment. */
+export function noteFileChange(e: Event): void {
+  const el = fileInput(e?.target);
+  if (!el || e.isTrusted !== true) return;
+  if ((el.files?.length ?? 0) > 0) { remember(el); return; }
+  uploadedEls.delete(el);
+  const id = inputIdentity(el);
+  if (id !== null) uploadedFields.delete(id);
+}
+
+/** Vani put a file in this input and read it back (fill.ts attachResume / attachCover). */
+export function noteVaniAttach(el: Element): void {
+  remember(el);
+}
+
+/** Listen for the owner's uploads on this document, once. Capture phase: the page's own handlers cannot stop it. */
+export function watchUploads(doc: Document): void {
+  if (watchedDocs.has(doc)) return;
+  watchedDocs.add(doc);
+  doc.addEventListener("change", noteFileChange, true);
+}
+
 /** Check if an HTML element currently has a non-empty, valid value. */
 export function hasValue(ref: FieldRef): boolean {
   const el = ref.els[0];
@@ -58,6 +113,9 @@ export function hasValue(ref: FieldRef): boolean {
     const input = el as HTMLInputElement;
     if (input.files && input.files.length > 0) return true;
     if (el.getAttribute("data-file-attached")) return true;
+    if (uploadedEls.has(el)) return true;
+    const id = fieldIdentity(ref.info.name, ref.info.automationId);
+    if (id !== null && uploadedFields.has(id)) return true;
     // Check if immediate container shows an uploaded file pill / preview
     const container = typeof el.closest === "function"
       ? (el.closest(".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']") ?? el.parentElement)
