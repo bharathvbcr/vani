@@ -873,3 +873,49 @@ describe("A7: Add and Delete are pressed on Workday hosts only", () => {
     expect(dels(pg)).toBe(0);
   });
 });
+
+describe("records belong to the page they were made on", () => {
+  test("a Fill's entries are never swept, undone or counted from another page of the tab (an SPA move to another application)", async () => {
+    const A = "https://wd.example/apply/a", B = "https://wd.example/apply/b";
+    const pg = newPage();
+    addSection(pg, WE, ["Job Title"], { entries: 1 });
+    await runEntries(depsFor(pg, bankOf(...jobs(1, 2, 3)), { where: A }), "fill");
+    expect(entryCount(pg, WE)).toBe(3);
+    expect(entriesCount(A)).toBe(2);
+    // The tab is now on another application whose panels carry the same ids: they are the person's, not Fill's.
+    const onB = depsFor(pg, bankOf(), { where: B });
+    expect(entriesCount(B)).toBe(0);
+    expect(await sweepEmptyEntries(onB)).toEqual({ removed: 0, stuck: 0, left: 0 });
+    expect(await undoEntries(onB, new Set(), new Set())).toEqual({ deleted: 0, kept: 0, stuck: 0 });
+    expect(entryCount(pg, WE)).toBe(3);
+    expect(dels(pg)).toBe(0);
+  });
+
+  test("on the page they were made on, the same records are swept as before", async () => {
+    const A = "https://wd.example/apply/a";
+    const pg = newPage();
+    addSection(pg, WE, ["Job Title"], { entries: 1 });
+    const d = depsFor(pg, bankOf(...jobs(1, 2, 3)), { where: A });
+    await runEntries(d, "fill");
+    expect((await sweepEmptyEntries(d)).removed).toBe(2);
+    expect(entryCount(pg, WE)).toBe(1);
+  });
+});
+
+describe("the count on a bank shaped like a real one (keys as saved on Workday, iCIMS and myworkdaysite; values synthetic)", () => {
+  test("Work Experience is brought to 4 entries and Education to 2", async () => {
+    const pg = newPage();
+    addSection(pg, WE, ["Job Title", "Company", "Location", "Role Description"]);
+    addSection(pg, "Education", ["School or University", "Degree", "Field of Study"]);
+    const bank = bankOf(
+      answer("job title", ["Engineer"]), answer("company", ["Example Co"]),
+      ...[2, 3, 4].flatMap(n => [answer("job title vani section " + n, ["Engineer"]), answer("company vani section " + n, ["Example Co"])]),
+      answer("location vani section 2", ["Example City"]),
+      answer("degree type", ["Bachelor"], ["degree type", "degree"]), answer("degree type vani section 2", ["Master"]),
+      answer("field of study vani section 2", ["Example Studies"]), answer("major", ["Example Studies"]),
+    );
+    await runEntries(depsFor(pg, bank), "fill");
+    expect(entryCount(pg, WE)).toBe(4);
+    expect(entryCount(pg, "Education")).toBe(2);
+  });
+});

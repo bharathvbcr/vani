@@ -148,8 +148,15 @@ interface Created {
   name: string;
   /** null: could not be read when it was made, so it is never taken for untouched. */
   baseline: Snapshot | null;
+  /** The page it was made on (EntryOps.where). */
+  where?: string;
 }
 let created: Created[] = [];
+
+/** Forget the entries made on another page than this one (EntryOps.where): their panel ids may now name the person's own. */
+function onPage(where: string | undefined): void {
+  if (where !== undefined) created = created.filter(c => c.where === where);
+}
 
 /** The marks of an uploaded file inside an entry (formaudit.ts reads the same ones; verified live only for the input's own files). */
 const FILE_ITEM = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
@@ -188,8 +195,8 @@ export function resetEntries(): void {
 }
 
 /** How many entries the last Fill made that are still on the page: Undo has something to do while this is above 0. */
-export function entriesCount(): number {
-  return created.filter(c => findEntry(c) !== null).length;
+export function entriesCount(where?: string): number {
+  return created.filter(c => (where === undefined || c.where === where) && findEntry(c) !== null).length;
 }
 
 /** A section whose probe found no saved answer, per page and bank (see runEntries). Bounded. */
@@ -213,6 +220,11 @@ export interface EntryOps {
   click(el: HTMLElement): void;
   /** Epoch ms after which no new Delete is started (the fill's deadline). */
   until?: number;
+  /**
+   * The page these entries belong to (origin and path). A Workday tab moves between applications without a reload, and the
+   * next one reuses the same panel ids: a record made on another page is dropped, never pressed, swept or counted.
+   */
+  where?: string;
 }
 
 export interface EntriesDeps extends EntryOps {
@@ -334,6 +346,7 @@ function sameAsBaseline(c: Created, now: Snapshot): boolean {
 export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<EntriesResult> {
   const result: EntriesResult = { added: 0, notes: [] };
   if (trigger !== "fill" || !isWorkdayHost(deps.host)) return result;
+  onPage(deps.where);
   adoptLeftovers(deps);
   const start = Date.now();
   const end = start + Math.max(0, Math.min(ENTRY_LIMITS.capMs, PROMPT_TIMING.total - deps.budget.spent, (deps.until ?? Infinity) - start));
@@ -345,7 +358,7 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
     fresh.map(e => {
       let baseline: Snapshot | null = null;
       try { baseline = snapshotOf(deps, e.el); } catch { /* unread: never taken for untouched */ }
-      const c: Created = { root: deps.root, sectionId: sec.id, panelId: e.id, n: e.n, name: sec.name, baseline };
+      const c: Created = { root: deps.root, sectionId: sec.id, panelId: e.id, n: e.n, name: sec.name, baseline, ...(deps.where !== undefined ? { where: deps.where } : {}) };
       created.push(c);
       return c;
     });
@@ -499,6 +512,7 @@ export interface Swept {
  */
 export async function sweepEmptyEntries(ops: EntryOps): Promise<Swept> {
   const out: Swept = { removed: 0, stuck: 0, left: 0 };
+  onPage(ops.where);
   for (const c of inDeletionOrder(created)) {
     const e = findEntry(c);
     if (!e) { created = created.filter(x => x !== c); continue; }
@@ -528,6 +542,7 @@ export interface EntryUndo {
  * a control Fill wrote (`wrote`), or when its fields cannot be read or no longer match: kept.
  */
 export async function undoEntries(ops: EntryOps, wrote: ReadonlySet<Element>, edited: ReadonlySet<Element>): Promise<EntryUndo> {
+  onPage(ops.where);
   const todo = created;
   created = [];
   const report: EntryUndo = { deleted: 0, kept: 0, stuck: 0 };

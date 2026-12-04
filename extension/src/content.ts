@@ -691,12 +691,12 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
 
 /** The panel's Undo fill button is there while the last fill has something to put back. */
 function syncUndo(): void {
-  panelH?.setUndo(undoCount() + entriesCount() > 0);
+  panelH?.setUndo(undoCount() + entriesCount(location.origin + location.pathname) > 0);
 }
 
 /** The page and the pointer sequence the entries phase works through (entries.ts). */
 function entryOps(until?: number): EntryOps {
-  return { root: document, host: location.hostname, scan: root => scanForm(root).refs, read: readRefValue, click: realClick, ...(until !== undefined ? { until } : {}) };
+  return { root: document, host: location.hostname, where: location.origin + location.pathname, scan: root => scanForm(root).refs, read: readRefValue, click: realClick, ...(until !== undefined ? { until } : {}) };
 }
 
 /** The saved answers as far as the entries phase can tell they changed: how many, and the newest save. */
