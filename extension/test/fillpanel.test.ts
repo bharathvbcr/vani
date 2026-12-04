@@ -4,7 +4,7 @@ import { FILLING, countsOf, createFillPhase, createPanelFill, isFillCounts, merg
 import { FILL_BUSY } from "../src/frames";
 import type { FillOutcome } from "../src/fill";
 
-const counts = { filled: 3, review: 1, left: 2, manual: 1, tooLong: 0, answered: 2, failed: 0 };
+const counts = { filled: 3, review: 1, left: 2, manual: 1, tooLong: 0, fields: 7, stopped: 0, answered: 2, failed: 0 };
 
 function rig(send: (m: { type: "fillRun"; overwrite: boolean; typeahead: boolean }) => Promise<unknown>, claimHeld = false) {
   const toasts: string[] = [];
@@ -14,6 +14,10 @@ function rig(send: (m: { type: "fillRun"; overwrite: boolean; typeahead: boolean
   const panel = createPanelFill({
     send: m => { sent.push(m); return send(m); },
     toast: t => { toasts.push(t); },
+    // The merged-text tests below are a panel whose own frame had no say (no field in it): fillflow.test.ts covers one that did.
+    append: t => { toasts.push(t); },
+    own: () => undefined,
+    clearOwn: () => undefined,
     phase,
     claimHeld: () => claimHeld,
     busy: () => { log.busy++; },
@@ -106,10 +110,11 @@ describe("counts", () => {
     const outcomes = [o({ filled: true }), o({ filled: true, review: true }), o({ reason: "no_match" }), o({ reason: "manual" }), o({ reason: "too_long" }), o({ reason: "refused" })];
     expect(totalsOf(outcomes)).toEqual({ filled: 2, review: 1, left: 1, manual: 1, tooLong: 1 });
     const c = countsOf({ answered: [{ reply: { outcomes } }, { reply: { outcomes: [] } }], failed: [{ error: "frame 4 said a page-controlled thing" }] });
-    expect(c).toEqual({ filled: 2, review: 1, left: 1, manual: 1, tooLong: 1, answered: 2, failed: 1 });
+    expect(c).toEqual({ filled: 2, review: 1, left: 1, manual: 1, tooLong: 1, fields: 6, stopped: 0, answered: 2, failed: 1 });
     expect(JSON.stringify(c)).not.toContain("page-controlled");
     expect(isFillCounts(c)).toBe(true);
     expect(totalsText(totalsOf([]))).toBe("Filled 0 fields");
+    // Fields found and none filled is "Filled 0 fields"; no field found at all is a different sentence (fillflow.test.ts).
     expect(mergedText({ ...c, filled: 0, review: 0, left: 0, manual: 0, tooLong: 0, answered: 1, failed: 0 })).toBe("Filled 0 fields. Check, then submit yourself.");
   });
   test("isFillCounts refuses a missing, negative, fractional, non-finite, huge or non-number count", () => {

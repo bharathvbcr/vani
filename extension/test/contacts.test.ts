@@ -321,3 +321,86 @@ describe("with no Jarvis set up, saving basics to the answers is not reported as
     expect(out.note).toBe(null);
   });
 });
+
+describe("a host with no Jarvis behind it (unsupported, jarvis_owns_contacts false) is not a check that did not run", () => {
+  const safari = (owns: boolean) => ({ status: "not_run", note: NOT_RUN_NOTE, code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: owns });
+  const box = (): Box => new Box(new Doc());
+  const emailField = () => ref(box(), { label: "Email", autocomplete: "email", kind: "email" });
+
+  test("get and choose replies are marked absent for exactly that reply, never for owned, uncoded, unreachable or silent hosts", () => {
+    expect(readGet(safari(false))).toMatchObject({ status: "not_run", owned: false, absent: true });
+    expect(readChoice(safari(false))).toMatchObject({ status: "not_run", absent: true });
+    const notAbsent: unknown[] = [
+      safari(true),
+      { ...safari(false), code: "unreachable" },
+      { ...safari(false), code: undefined },
+      { status: "not_run", note: NOT_RUN_NOTE, jarvis_owns_contacts: false },
+      { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" },
+      { status: "not_run", note: NOT_RUN_NOTE, code: "unsupported" },
+      null, undefined, "unsupported",
+    ];
+    for (const r of notAbsent) {
+      expect((readGet(r) as { absent?: boolean }).absent, JSON.stringify(r)).toBeUndefined();
+      expect((readChoice(r) as { absent?: boolean }).absent, JSON.stringify(r)).toBeUndefined();
+    }
+  });
+
+  test("a contact field the bank cannot answer is a new question (no_match), and the choose call is not made", async () => {
+    let chose = 0;
+    const out = await fillAll([emailField()], emptyBank(), "jobs.example", {
+      contacts: { get: async () => readGet(safari(false)), choose: async () => { chose++; return readChoice(safari(false)); } },
+    });
+    expect(out[0]).toMatchObject({ filled: false, reason: "no_match" });
+    expect(out[0]?.detail).toBeUndefined();
+    expect(chose).toBe(0);
+  });
+
+  test("the same field is still a check that did not run when Jarvis owns the contacts, or the host was unreachable or silent", async () => {
+    for (const reply of [safari(true), { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }, { status: "not_run", note: NOT_RUN_NOTE }, null]) {
+      const out = await fillAll([emailField()], emptyBank(), "jobs.example", {
+        contacts: { get: async () => readGet(reply), choose: async () => ({ status: "empty" }) },
+      });
+      expect(out[0], JSON.stringify(reply)).toMatchObject({ filled: false, reason: "not_run" });
+      expect(out[0]?.detail).toContain(NOT_RUN_NOTE);
+    }
+  });
+
+  test("a non-contact field asks once; every field after that is a new question, not a check that did not run", async () => {
+    let chose = 0;
+    const refs = Array.from({ length: 4 }, (_, i) => ref(box(), { label: `Hobby ${i}` }));
+    const out = await fillAll(refs, emptyBank(), "jobs.example", {
+      contacts: { get: async () => ({ status: "missing" }), choose: async () => { chose++; return readChoice(safari(false)); } },
+    });
+    expect(chose).toBe(1);
+    expect(out.map(o => o.reason)).toEqual(["no_match", "no_match", "no_match", "no_match"]);
+  });
+
+  test("the stop outlives the fill's rounds: a shared budget that saw the absent host asks no more and still answers no_match", async () => {
+    let chose = 0;
+    const budget = { chooseLeft: MAX_CONTACT_ASKS, chooseMsLeft: 1_000_000 };
+    const contacts = { get: async () => ({ status: "missing" as const }), choose: async () => { chose++; return readChoice(safari(false)); } };
+    await fillAll([ref(box(), { label: "Hobby A" })], emptyBank(), "jobs.example", { contacts, chooseBudget: budget });
+    const second = await fillAll([ref(box(), { label: "Hobby B" })], emptyBank(), "jobs.example", { contacts, chooseBudget: budget });
+    expect(chose).toBe(1);
+    expect(second[0]).toMatchObject({ filled: false, reason: "no_match" });
+  });
+
+  test("a choose that did not run for another reason still stops the asking and still reads as not_run", async () => {
+    let chose = 0;
+    const refs = Array.from({ length: 3 }, (_, i) => ref(box(), { label: `Hobby ${i}` }));
+    const out = await fillAll(refs, emptyBank(), "jobs.example", {
+      contacts: { get: async () => ({ status: "missing" }), choose: async () => { chose++; return readChoice(safari(true)); } },
+    });
+    expect(chose).toBe(1);
+    expect(out.map(o => o.reason)).toEqual(["not_run", "not_run", "not_run"]);
+  });
+
+  test("a bank answer still fills a contact field when Jarvis is absent", async () => {
+    const el = box();
+    const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+      contacts: { get: async () => readGet(safari(false)), choose: async () => ({ status: "empty" }) },
+    });
+    expect(out[0]).toMatchObject({ filled: true, review: false });
+    expect(el.value).toBe(secret);
+  });
+});

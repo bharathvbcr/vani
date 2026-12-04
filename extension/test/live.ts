@@ -425,14 +425,17 @@ async function main(): Promise<void> {
       { ...times, filled: first.outcomes.filter(o => o.filled).map(o => o.label) });
     check("the page holds every written value", JSON.stringify(await pageValues()) === JSON.stringify(WANT), await pageValues());
 
-    /** The panel's Undo button lives in a closed shadow root: found through the protocol's pierced DOM, and clicked there. */
+    /** The panel's Undo button lives in a closed shadow root: found through the protocol's pierced DOM, and clicked there with a real mouse click (the panel runs Undo for a trusted click only; a scripted .click() is not one). */
     const clickUndo = async (): Promise<boolean> => {
       const { nodes } = await cdp.send("DOM.getFlattenedDocument", { depth: -1, pierce: true }, pg) as { nodes: Array<{ nodeType: number; nodeName: string; nodeValue: string; parentId?: number; nodeId: number; backendNodeId: number; attributes?: string[] }> };
       const text = nodes.find(n => n.nodeType === 3 && n.nodeValue === "Undo");
       const button = text && nodes.find(n => n.nodeId === text.parentId && n.nodeName === "BUTTON");
       if (!button || (button.attributes ?? []).includes("hidden")) return false;
-      const { object } = await cdp.send("DOM.resolveNode", { backendNodeId: button.backendNodeId }, pg) as { object: { objectId: string } };
-      await cdp.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { this.click(); }" }, pg);
+      await cdp.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: button.backendNodeId }, pg).catch(() => undefined);
+      const { model } = await cdp.send("DOM.getBoxModel", { backendNodeId: button.backendNodeId }, pg) as { model: { content: number[] } };
+      const q = model.content;
+      const x = (q[0]! + q[2]! + q[4]! + q[6]!) / 4, y = (q[1]! + q[3]! + q[5]! + q[7]!) / 4;
+      for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, pg);
       return true;
     };
     await cdp.send("DOM.enable", {}, pg);

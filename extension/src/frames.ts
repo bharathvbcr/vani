@@ -147,6 +147,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   scan: isScanReply,
   fill: isFillReply,
   stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
+  noFields: r => typeof r === "object" && r !== null && "shown" in r,
   submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
   capture: isCaptureReply,
   clearMarks: () => true,
@@ -163,6 +164,8 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
 };
 
 export interface ToFramesOptions {
+  /** The message for one frame, when frames are not all sent the same one (the fill's `reopen`). The type stays `msg.type`: replies are read by it. */
+  forFrame?(frameId: number): ToContent;
   /** The frames of this tab whose content script registered (FrameRegistry.list, through the background from the popup). */
   registered(tabId: number, origin?: string): Promise<number[]>;
   timeoutMs?: number;
@@ -208,6 +211,7 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   }
   const target = tabId;
   const accept = ACCEPT[msg.type] as (r: unknown) => r is T;
+  const to = (frameId: number): ToContent => opts.forFrame?.(frameId) ?? msg;
   const askIds = (ids: readonly number[]): number[] => {
     const uniq = [...new Set(ids)];
     opts.beforeAsk?.(uniq);
@@ -215,11 +219,11 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   };
   if (opts.frameId !== undefined) {
     const only = pinnedFrame(opts.frameId);
-    return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, msg, { frameId }), accept, timeoutMs);
+    return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
   }
   if (opts.origin !== undefined) {
     const ids = await bounded(opts.registered(target, opts.origin), timeoutMs, "the background's frame list");
-    const pinned = await fanOut(askIds(ids), frameId => chrome.tabs.sendMessage(target, msg, { frameId }), accept, timeoutMs);
+    const pinned = await fanOut(askIds(ids), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
     if (pinned.asked === 0) throw new Error("the page that offered this is no longer open in the tab");
     return pinned;
   }
@@ -228,7 +232,7 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
       probeFrames(target, timeoutMs).catch((): number[] => []),
       bounded(opts.registered(target), timeoutMs, "the background's frame list").catch((): number[] => []),
     ]);
-    return fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, msg, { frameId }), accept, timeoutMs);
+    return fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
   };
   const first = await ask();
   if (first.asked > 0) return first;
@@ -391,7 +395,9 @@ export function notAnswered(r: FanOut<unknown>): string {
 
 export interface ContentHandlers {
   scan(): Promise<ScanReply>;
-  fill(overwrite?: boolean, typeahead?: boolean): Promise<FillReply>;
+  fill(overwrite?: boolean, typeahead?: boolean, reopen?: boolean): Promise<FillReply>;
+  /** Say in this frame's panel that the tab-wide fill found no form field anywhere, and report it once. Only the top frame is asked. */
+  noFields?(): void;
   submitPage?(): Promise<unknown> | unknown;
   capture(): Promise<CaptureReply>;
   clearMarks?(): void | Promise<void>;
@@ -436,6 +442,12 @@ export function contentListener(h: ContentHandlers): Listener {
       if (!show) { sendResponse({ shown: false }); return false; }
       void Promise.resolve().then(show).then(() => sendResponse({ shown: true }), () => sendResponse({ shown: false }));
       return true;
+    }
+    if (msg.type === "noFields") {
+      let shown = false;
+      try { if (h.noFields) { h.noFields(); shown = true; } } catch { /* a notice is never worth an error reply */ }
+      sendResponse({ shown });
+      return false;
     }
     if (msg.type === "stillFilling") {
       let shown = false;
@@ -513,7 +525,7 @@ export function contentListener(h: ContentHandlers): Listener {
         send();
       };
       void Promise.resolve()
-        .then(() => callHeldFill(() => h.fill(msg.overwrite, msg.typeahead)))
+        .then(() => callHeldFill(() => h.fill(msg.overwrite, msg.typeahead, msg.reopen)))
         .then(
           res => finish(() => sendResponse(res)),
           (e: unknown) => finish(() => sendResponse({ error: e instanceof Error ? e.message : String(e) })),

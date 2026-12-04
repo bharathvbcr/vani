@@ -23,7 +23,7 @@ class FakeNode {
   attachShadow(): FakeNode { this.shadow = new FakeNode("#shadow-root"); this.shadow.parent = this; return this.shadow; }
   addEventListener(t: string, fn: (e: unknown) => void): void { this.listeners.set(t, [...(this.listeners.get(t) ?? []), fn]); }
   removeEventListener(): void {}
-  click(): void { for (const f of this.listeners.get("click") ?? []) f({}); }
+  click(ev: object = {}): void { for (const f of this.listeners.get("click") ?? []) f(ev); }
   walk(): FakeNode[] { return [this, ...this.children.flatMap(c => c.walk())]; }
   html(): string {
     const a = [...this.attrs].map(([k, v]) => " " + k + '="' + v.replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '"').join("");
@@ -184,7 +184,8 @@ describe("builders", () => {
     const calls: string[] = [];
     const p = panel(doc, opts({
       onFill: () => calls.push("fill"), onSave: () => calls.push("save"), onClear: () => calls.push("clear"),
-      onSuggest: () => calls.push("suggest"), onReview: () => calls.push("review"), onUndo: () => calls.push("undo"), onClose: () => calls.push("close")
+      onSuggest: () => calls.push("suggest"), onReview: () => calls.push("review"), onUndo: () => calls.push("undo"), onClose: () => calls.push("close"),
+      isTrusted: () => true, // Fill and Undo run for a person's click only (the next test); this one is about the layout
     }));
     const root = asNode(p.el);
     const status = root.walk().find(n => n.getAttribute("role") === "status")!;
@@ -204,6 +205,17 @@ describe("builders", () => {
     expect(asNode(p.undo).attrs.has("hidden")).toBe(false);
     for (const b of [p.fill, p.save, p.clear, p.suggest, p.review, p.undo, p.close]) asNode(b).click();
     expect(calls).toEqual(["fill", "save", "clear", "suggest", "review", "undo", "close"]);
+  });
+
+  test("panel: Fill and Undo run for a click the browser made for a person, and not for one a page scripted", () => {
+    const calls: string[] = [];
+    const p = panel(doc, opts({ onFill: () => calls.push("fill"), onUndo: () => calls.push("undo"), onSave: () => calls.push("save") }));
+    // The browser's own isTrusted is the default check: a scripted click carries false, and an event with no such field is not trusted either.
+    for (const b of [p.fill, p.undo, p.save]) { asNode(b).click({ isTrusted: false }); asNode(b).click(); asNode(b).click({ isTrusted: "true" }); }
+    expect(calls).toEqual(["save", "save", "save"]);
+    calls.length = 0;
+    for (const b of [p.fill, p.undo]) asNode(b).click({ isTrusted: true });
+    expect(calls).toEqual(["fill", "undo"]);
   });
 
   test("panel: minimise toggles and reports; busy disables the actions", () => {

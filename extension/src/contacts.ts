@@ -82,6 +82,11 @@ export interface ContactGet {
    * copy may be the older one. Undefined when the host did not say (an older host, a failed message): not known.
    */
   owned?: boolean;
+  /**
+   * On not_run: no Jarvis is set up behind this host at all (it answered "unsupported" with jarvis_owns_contacts false, as
+   * Safari's does), so nothing was skipped: a field the bank cannot answer is a new question, not a check that did not run.
+   */
+  absent?: boolean;
 }
 
 export interface ContactChoice {
@@ -90,6 +95,8 @@ export interface ContactChoice {
   text?: string;
   review?: boolean;
   note?: string;
+  /** On not_run: no Jarvis is set up behind this host (see ContactGet.absent). */
+  absent?: boolean;
 }
 
 function record(reply: unknown): Record<string, unknown> | null {
@@ -100,8 +107,19 @@ function notRun(note = NOT_RUN_NOTE): { status: "not_run"; note: string } {
   return { status: "not_run", note };
 }
 
+/** A contacts reply from a host with no Jarvis behind it: "unsupported", and Jarvis says it holds no contacts. Nothing else is. */
+function noJarvisBehindHost(reply: unknown): boolean {
+  const r = record(reply);
+  return r !== null && r.code === "unsupported" && r.jarvis_owns_contacts === false;
+}
+
 /** A host reply for get. Anything that is not a string value is missing or did not run, never a fill. */
 export function readGet(reply: unknown): ContactGet {
+  const got = readGetReply(reply);
+  return got.status === "not_run" && noJarvisBehindHost(reply) ? { ...got, absent: true } : got;
+}
+
+function readGetReply(reply: unknown): ContactGet {
   const r = record(reply);
   if (!r) return notRun();
   const owned = typeof r.jarvis_owns_contacts === "boolean" ? { owned: r.jarvis_owns_contacts } : {};
@@ -121,6 +139,11 @@ const CHOICES = new Set(["filled", "none", "refused", "not_run", "empty", "skipp
 
 /** A host reply for choose. A missing or unknown status did not run. */
 export function readChoice(reply: unknown): ContactChoice {
+  const choice = readChoiceReply(reply);
+  return choice.status === "not_run" && noJarvisBehindHost(reply) ? { ...choice, absent: true } : choice;
+}
+
+function readChoiceReply(reply: unknown): ContactChoice {
   const r = record(reply);
   if (!r) return notRun();
   if (typeof r.error === "string" && r.status === undefined) {

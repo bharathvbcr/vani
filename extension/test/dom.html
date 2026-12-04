@@ -119,6 +119,19 @@
   <div data-automation-id="utilityMenuButton"><div data-automation-id="formField-nearest"><label for="wl-nearest">Nearest field</label><input id="wl-nearest"></div></div>
 </div>
 
+<!-- Controls whose only label would be derived from an id carrying a run of hex digits (Workday's generated ids): no label, never the id -->
+<div id="hx">
+  <div id="hx-date"><input id="primaryQuestionnaire--5be4429e4fb210015d5c0a29346c0001--dateSectionMonth-input" value="05"><input id="primaryQuestionnaire--5be4429e4fb210015d5c0a29346c0001--dateSectionDay-input" value="01"><input id="primaryQuestionnaire--5be4429e4fb210015d5c0a29346c0001--dateSectionYear-input" value="2023"></div>
+  <div><button id="hx-dd" name="5be4429e4fb210015d5c0a29346c0002" type="button" aria-haspopup="listbox" aria-label="Select One Required">Select One</button></div>
+  <div><input id="hx-5be4429e4fb210015d5c0a29346c0003"></div>
+  <div><input id="hx-real" aria-label="Order 5be4429e4fb210015d5c0a29346c0004 reference"></div>
+  <div><input id="hx-short" name="ab12cd34"></div>
+  <div><input id="hx-edge15" name="0123456789abcde"></div>
+  <div><input id="hx-edge16" name="0123456789abcdef"></div>
+  <div><input id="hx-upper" name="5BE4429E4FB210015D5C0A29346C0005"></div>
+  <div><input id="hx-labelled" name="5be4429e4fb210015d5c0a29346c0006" placeholder="Nickname"></div>
+</div>
+
 <!-- Workday-like: button dropdown that opens a popup elsewhere in the page, a date split into month/day/year, a split phone number -->
 <div id="wd-src" data-automation-id="applyFlow">
   <div data-automation-id="formField-country"><label for="wd-c">Country</label>

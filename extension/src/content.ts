@@ -33,7 +33,7 @@ import {
 } from "./suggestjob";
 import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
-import { FILLING, createFillPhase, createPanelFill, stillFilling, totalsOf, totalsText } from "./fillpanel";
+import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { isUnsupportedSaveHost, unreadSite } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
 import { detectPortal, type PortalInfo } from "./portal";
@@ -259,12 +259,24 @@ function askSimilar(req: SimilarRequest): Promise<unknown> {
  * fillInvokedByHolder): the popup's and the shortcut's fan-out, and the panel's own press, which asks the background for
  * that same tab-wide fill. A press that is not inside the holder's call is the panel's: fillFromPanel.
  */
-async function fill(overwrite = false, typeahead = false): Promise<FillReply> {
-  panelDismissed = false; // a Fill the owner asked for (popup, shortcut, panel) brings back a panel they closed; the scan after it draws it
-  if (fillInvokedByHolder()) return performFill(overwrite, typeahead);
+async function fill(overwrite = false, typeahead = false, reopen = false): Promise<FillReply> {
+  if (reopen) panelDismissed = false; // a Fill the owner asked for brings back a panel they closed, in the frames the background names (popup, shortcut: all; a panel's press: its own); the scan after it draws it
+  if (fillInvokedByHolder()) {
+    try {
+      const reply = await performFill(overwrite, typeahead);
+      ownFill = ownOf(reply);
+      return reply;
+    } catch (e) {
+      ownFill = { exit: "threw", fields: 0, totals: totalsOf([]) };
+      throw e;
+    }
+  }
   await panelFill.run(overwrite, typeahead);
   return { outcomes: [] };
 }
+
+/** This frame's own result of its latest fill, for the panel's press to read once the tab-wide fill returns (fillpanel.ts panelResult). */
+let ownFill: OwnFill | undefined;
 
 /** The step this frame's fill is in, for a second press's message. */
 const fillPhase = createFillPhase();
@@ -279,6 +291,9 @@ const stillFillingNow = (): string => stillFilling(fillPhase.get());
 const panelFill = createPanelFill({
   send: m => send<unknown>(m),
   toast: text => (text === FILLING ? beginFillToast() : toast(text)),
+  append: text => toast(`${statusMain} ${text}`.trim()),
+  own: () => ownFill,
+  clearOwn: () => { ownFill = undefined; },
   phase: fillPhase,
   claimHeld: fillClaimHeld,
   busy: () => sendReport(busyReport),
@@ -337,6 +352,11 @@ function rowsReport(trigger: Trigger, rows: readonly FillReportRow[], scan: Scan
 /** A Fill that did not run: another one holds the claim. */
 function busyReport(): FillReport | null {
   return buildFillReport({ trigger: "fill", exit: "busy", portal: portalId(), scan: lastStats, filled: 0, rows: [] });
+}
+
+/** A tab-wide fill that found no form field in any frame, reported once by the top frame. */
+function noFieldsReport(): FillReport | null {
+  return buildFillReport({ trigger: "fill", exit: "no_fields", portal: portalId(), scan: lastStats, filled: 0, rows: [] });
 }
 
 /** Fill has run on this page, so what a later step or Submit finds still empty is what Fill left. */
@@ -436,11 +456,11 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     if (!b) {
       sendReport(() => tel.toReport({ trigger: "fill", exit: "no_bank", portal: portalId(), scan: lastStats, personal: [] }));
       toast("Fill stopped: Vani could not read your saved answers.");
-      return { outcomes: [] };
+      return { outcomes: [], exit: "no_bank", fields: 0 };
     }
     if (disabledHere(b)) {
       toast("Vani is turned off on this site.");
-      return { outcomes: [] };
+      return { outcomes: [], exit: "disabled", fields: 0 };
     }
     const bk = b;
     clearMarks(document, { forget: false }); // an earlier fill the user has not touched is still Vani's on save
@@ -579,7 +599,8 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // With no resume chosen for this job, the offer (bottom left) says so; otherwise the reason goes in the toast.
     const offered = resumeOffer.offerAfterFill(outcomes);
     // A frame with no field in it has nothing to say: the tab-wide fill's result is the panel that asked for it, and a "Filled 0" here would be taken for it.
-    if (outcomes.length === 0) endFillToast();
+    const reply = replyOf(outcomes, first.refs.length);
+    if (reply.exit === "no_fields") endFillToast();
     else toast(totalsText(totals) +
       // What the meaning check matched, ran out of time on, or could not run for (similar.ts); each yellow outline's note says why.
       similarLine(meaning) +
@@ -588,12 +609,13 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     lastContactTexts = tel.contactTexts();
     fillRan = true;
     stepsLeft = STEPS_PER_FILL;
-    sendReport(() => tel.toReport({
-      trigger: "fill", exit: first.refs.length === 0 ? "no_fields" : "done", portal: portalId(), scan: statsOf(first),
+    // A frame with no field sends no report: the background tells the top frame when no frame had one, and that frame reports it once (noFields).
+    if (reply.exit === "done") sendReport(() => tel.toReport({
+      trigger: "fill", exit: "done", portal: portalId(), scan: statsOf(first),
       meaning: { state: meaning.state, omitted: meaning.omitted }, personal: personalValues({ bank: bk, contacts: lastContactTexts }),
     }));
     syncUndo();
-    return { outcomes };
+    return reply;
   } catch (e) {
     toast("Fill failed.");
     const stats = scanned ? statsOf(scanned) : lastStats;
@@ -2395,6 +2417,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     submitPage: () => submitThisPage(),
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
+    noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },
     stillFilling: () => {
       if (!fillClaimHeld() && !panelFill.pending()) return false;
       toast(stillFillingNow());
