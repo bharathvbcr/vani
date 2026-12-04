@@ -12,7 +12,7 @@ import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
-import { uploadRoot, uploadSeen } from "./wdupload";
+import { readsAsApplicationDoc, uploadRoot, uploadSeen } from "./wdupload";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
 
@@ -277,6 +277,11 @@ function labelledControl(el: HTMLElement): HTMLLabelElement | undefined {
   return i.localName === "input" && (i.type === "checkbox" || i.type === "radio") ? i.labels?.[0] : undefined;
 }
 
+/** A file input in a Workday upload widget whose section asks for the resume or a cover letter: the only hidden uploads the scan reads. */
+function appDocUpload(el: HTMLElement): boolean {
+  return uploadRoot(el) !== null && readsAsApplicationDoc(groupLabel([el]));
+}
+
 function visibleEl(el: HTMLElement, strict: boolean): boolean {
   if (strict) {
     if (trulyVisible(el)) return true;
@@ -285,7 +290,7 @@ function visibleEl(el: HTMLElement, strict: boolean): boolean {
   }
   if (el.getClientRects().length === 0) {
     // Workday's resume input has no rects of its own: its upload widget is what the person sees and clicks.
-    if (uploadSeen(el)) return true;
+    if (uploadSeen(el) && appDocUpload(el)) return true;
     // Custom-styled radios and checkboxes often hide the native input; their
     // visible <label> is what the user clicks, so count it.
     const lab = (el as HTMLInputElement).labels?.[0];
@@ -328,7 +333,7 @@ function searchBox(el: HTMLElement): boolean {
  */
 function requiredProxy(el: HTMLElement, kind: FieldKind): boolean {
   if (el.localName === "select" || kind === "checkbox" || kind === "radio") return false;
-  if (uploadRoot(el)) return false; // a Workday upload input is the widget's own, not a mirror of another control
+  if (appDocUpload(el)) return false; // a Workday resume or cover letter input is the widget's own, not a mirror of another control
   return el.getAttribute("aria-hidden") === "true" && el.tabIndex < 0;
 }
 

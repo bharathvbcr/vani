@@ -128,13 +128,19 @@ holding one (Ashby's "Autofill from resume": attaching there would run Ashby's p
 The form check counts an upload you made yourself (a real file choice) as attached even when the page then clears the
 file input after sending the file itself, as Ashby's submit rows do; a script's fake change event does not count.
 
-**Workday's Resume/CV** (My Experience) hides its file input (no client rects) behind a visible "Select files" button inside
+**Workday's Resume/CV and Cover Letter** (My Experience) hide the file input (no client rects) behind a visible "Select files" button inside
 `attachments-FileUpload` / `file-upload-drop-zone` (read live, 2026-12-04, nothing uploaded). An input in such a widget counts as
-seen when the widget is, is labelled by its section (Resume/CV), and is filled like any other resume box, including the "Attach
-<file>" offer. Workday takes the file as a request to its server, so Fill counts it attached only once the widget shows an
-uploaded-file item (`data-automation-id="file-upload-item"`, within 8 s); a widget that shows nothing is reported as "the page did not take the
-file" and its input is emptied again. A widget that already shows a file is left alone, even for the offer's attach: it never
-adds a second one. Undo and the Workday entries code never touch this section. The item's markup and whether Workday empties
+seen only when its section's label reads as the resume/CV or a cover letter (another hidden Workday upload, such as a transcript, stays
+unseen and gets no row); it is labelled by the section and filled like any other resume or letter box, including the "Attach <file>"
+offer. Workday takes the file as a request to its server, so the input proves nothing there. The upload counts as attached when the
+widget shows the exact item (`data-automation-id="file-upload-item"`) or a looser sign (a new element with an automation id, or a new
+delete/remove button; never the file's name), within 8 s and never past the Fill's deadline; the wait is off the rounds' clock. If
+nothing shows but the input still holds the file, it was sent and is **yellow with a doubt** ("check the upload", a `check` row in
+the report): it is not emptied and not called refused. Only an input the page emptied with nothing new shown is "the page did not take
+the file". Vani remembers what it sent to a widget on this page (origin and path, per section) and never sends again while that
+stands, so a later Fill and the offer's overwrite cannot upload twice; the memory is dropped when the page changes, when the page
+refused the file, or when the widget showed the file and the person then deleted it. A widget that shows a file is left alone even
+for the offer's attach. Undo and the Workday entries code never touch these sections. The item's markup and whether Workday empties
 the input afterwards are inferred, not read, and whether attaching on My Experience starts Workday's own resume parser over the
 fields Fill wrote is unverified (an Ashby-style autofill box is refused by name, this one is not).
 

@@ -197,9 +197,11 @@ describe("rowsFromFill", () => {
       pair(f, { reason: "no_resume", detail: "no resume chosen for this job (choose one in the Vani Apply popup)" }),
       pair(f, { reason: "resume_unavailable", detail: "the Vani Apply Mac app isn't reachable" }),
       pair(f, { reason: "refused", detail: PAGE_REFUSED_FILE }),
+      pair(f, { reason: "refused", detail: "the page did not take Resume_Test.pdf" }),
       pair(f, { reason: "has_value" }),
     ], []);
-    expect(rows.map(r => r.reason)).toEqual(["no_resume", "resume_unavailable", "refused"]);
+    expect(rows.map(r => r.reason)).toEqual(["no_resume", "resume_unavailable", "refused", "refused"]);
+    expect(rows[3]!.detail).toBeUndefined(); // free text with a file name is not one of the report's codes, so it is dropped
     expect(rows.every(r => r.kind === "file" && r.label === "Resume/CV" && r.automationId === "file-upload-input-ref")).toBe(true);
     expect(rows[2]).toMatchObject({ detail: "page_refused" });
     expect(JSON.stringify(rows)).not.toContain(".pdf");
