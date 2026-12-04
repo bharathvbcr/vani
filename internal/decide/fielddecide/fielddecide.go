@@ -86,8 +86,8 @@ type InputResult struct {
 	Candidates []Candidate `json:"-"`
 }
 
-// backend is the part of *lappi.Backend the asker uses.
-type backend interface {
+// Backend is the part of *lappi.Backend the asker uses.
+type Backend interface {
 	Serves(task string) bool
 	Decide(ctx context.Context, q decide.Question) (decide.Answer, error)
 }
@@ -95,21 +95,21 @@ type backend interface {
 // Asker asks fields of a local backend. A nil Asker is a disabled one.
 type Asker struct {
 	enabled  bool
-	b        backend
+	b        Backend
 	stateDir string
 }
 
 // New returns an Asker. enabled is decide.field_decisions; b may be nil (every
 // question then reads not_asked, no_backend); stateDir holds the event log.
 func New(enabled bool, b *lappi.Backend, stateDir string) *Asker {
-	var be backend
+	var be Backend
 	if b != nil {
 		be = b
 	}
 	return newAsker(enabled, be, stateDir)
 }
 
-func newAsker(enabled bool, b backend, stateDir string) *Asker {
+func newAsker(enabled bool, b Backend, stateDir string) *Asker {
 	return &Asker{enabled: enabled, b: b, stateDir: stateDir}
 }
 
@@ -171,14 +171,10 @@ func (a *Asker) Select(ctx context.Context, f fieldtriage.Field) Proposal {
 	if sensitive(l) || sensitive(f.Options...) {
 		return notAsked(p, "sensitive")
 	}
-	seen := make(map[string]bool, len(f.Options))
-	for _, o := range f.Options {
-		if strings.TrimSpace(o) == "" || !utf8.ValidString(o) || len(o) > decide.MaxOptionBytes || seen[o] {
-			return notAsked(p, "invalid_options")
-		}
-		seen[o] = true
+	if !validOptions(f.Options) {
+		return notAsked(p, "invalid_options")
 	}
-	return a.ask(ctx, p, TaskSelect, selectPrompt, l, f.Options)
+	return a.ask(ctx, p, TaskSelect, selectPrompt, fmt.Sprintf(contextFm, l), f.Options)
 }
 
 // Input asks which saved answer from bank fits the text field f. Candidates
@@ -209,58 +205,108 @@ func (a *Asker) Input(ctx context.Context, f fieldtriage.Field, bank []autofill.
 	for i, c := range cands {
 		values[i] = c.Value
 	}
-	return InputResult{Proposal: a.ask(ctx, p, TaskInput, inputPrompt, l, values), Candidates: cands}
+	return InputResult{Proposal: a.ask(ctx, p, TaskInput, inputPrompt, fmt.Sprintf(contextFm, l), values), Candidates: cands}
 }
 
 // ask puts one single-slot question to the backend and maps its reply onto a
 // Proposal: an index into options or a reading, never text from the reply.
-func (a *Asker) ask(ctx context.Context, p Proposal, task, prompt, lbl string, options []string) Proposal {
+func (a *Asker) ask(ctx context.Context, p Proposal, task, prompt, contextText string, options []string) Proposal {
+	c := Choose(ctx, a.b, task, prompt, contextText, options)
+	p.Reading, p.Detail, p.Index, p.Options = c.Reading, c.Detail, c.Index, c.Options
+	return p
+}
+
+// Choice is the backend's reading of one single-slot question: an index into
+// the options or a reading, never text from the reply.
+type Choice struct {
+	Reading decide.Reading
+	// Detail is a closed token (see token), "" when there is none.
+	Detail string
+	// Index is the chosen option's index when Reading is Answered, else -1.
+	Index int
+	// Options is how many options were asked (0 when nothing was asked).
+	Options int
+}
+
+// Choose puts one single-slot question to b and maps the reply onto a Choice.
+// It is the one place a decision question to Lappi is asked and read: Select,
+// Input and the skills picker (internal/decide/skillpick) all go through it, so
+// the option checks, the timeout and the reply mapping are one implementation.
+// Options that are empty, duplicated, not UTF-8 or over decide.MaxOptionBytes,
+// a question decide rejects, and a task b does not serve all read not_asked
+// without a call.
+func Choose(ctx context.Context, b Backend, task, prompt, contextText string, options []string) Choice {
+	c := Choice{Index: -1}
+	if b == nil {
+		c.Reading, c.Detail = decide.NotAsked, "no_backend"
+		return c
+	}
+	if !validOptions(options) {
+		c.Reading, c.Detail = decide.NotAsked, "invalid_options"
+		return c
+	}
 	q := decide.Question{
 		Task:    task,
 		Prompt:  prompt,
-		Context: []byte(fmt.Sprintf(contextFm, lbl)),
+		Context: []byte(contextText),
 		Slots:   []decide.Slot{{Name: SlotChoice, Options: options}},
 	}
 	if decide.ValidateQuestion(q) != nil { // never surfaced: its text can echo an option
-		return notAsked(p, "invalid_question")
+		c.Reading, c.Detail = decide.NotAsked, "invalid_question"
+		return c
 	}
-	if !a.b.Serves(task) {
-		return notAsked(p, "not_served")
+	if !b.Serves(task) {
+		c.Reading, c.Detail = decide.NotAsked, "not_served"
+		return c
 	}
-	p.Options = len(options)
+	c.Options = len(options)
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
-	ans, err := a.b.Decide(ctx, q)
+	ans, err := b.Decide(ctx, q)
 	if err != nil {
 		if errors.Is(err, decide.ErrInvalidQuestion) {
-			p.Options = 0
-			return notAsked(p, "invalid_question")
+			c.Options = 0
+			c.Reading, c.Detail = decide.NotAsked, "invalid_question"
+			return c
 		}
-		return fail(p, "backend_error")
+		return failed(c, "backend_error")
 	}
 	r, ok := ans.Slots[SlotChoice]
 	if !ok {
-		return fail(p, "no_reading")
+		return failed(c, "no_reading")
 	}
 	switch r.Reading {
 	case decide.Answered:
 		for i, o := range options {
 			if o == r.Value {
-				p.Reading, p.Index = decide.Answered, i
-				return p
+				c.Reading, c.Index = decide.Answered, i
+				return c
 			}
 		}
-		return fail(p, "not_an_option")
+		return failed(c, "not_an_option")
 	case decide.Abstained, decide.Refused, decide.Failed, decide.Unavailable, decide.NotAsked:
-		p.Reading, p.Detail, p.Index = r.Reading, token(r.Detail), -1
-		return p
+		c.Reading, c.Detail = r.Reading, token(r.Detail)
+		return c
 	}
-	return fail(p, "unknown_reading")
+	return failed(c, "unknown_reading")
 }
 
-func fail(p Proposal, why string) Proposal {
-	p.Reading, p.Detail, p.Index = decide.Failed, why, -1
-	return p
+func failed(c Choice, why string) Choice {
+	c.Reading, c.Detail, c.Index = decide.Failed, why, -1
+	return c
+}
+
+// validOptions reports whether options can all be put to the backend: none
+// empty, none repeated, all UTF-8 and within decide.MaxOptionBytes.
+func validOptions(options []string) bool {
+	seen := make(map[string]bool, len(options))
+	for _, o := range options {
+		if strings.TrimSpace(o) == "" || !utf8.ValidString(o) || len(o) > decide.MaxOptionBytes || seen[o] {
+			return false
+		}
+		seen[o] = true
+	}
+	return true
 }
 
 // token returns s when it is a short identifier of [a-z0-9_.:/-] and "invalid"
