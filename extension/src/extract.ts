@@ -1042,19 +1042,34 @@ function mergeSplits(refs: FieldRef[]): FieldRef[] {
   return out;
 }
 
+/** Workday ids that structure a date rather than name its field: every date has them, so as an identity they would join all dates into one. */
+const WORKDAY_DATE_STRUCTURE = /^(dateSection(Month|Day|Year)-input|dateInputWrapper)$/;
+
+/** A Workday date part's identity: the form field around it ("formField-startDate"), else the nearest ancestor id that is not a date's own structure; "" when there is none. */
+export function workdayDateId(el: Element): string {
+  let near = "";
+  for (let n = el.parentElement; n; n = n.parentElement) {
+    const id = n.getAttribute("data-automation-id");
+    if (!id) continue;
+    if (id.startsWith("formField-")) return id;
+    if (!near && !WORKDAY_DATE_STRUCTURE.test(id)) near = id;
+  }
+  return near;
+}
+
 function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   const els = run.map(r => r.els[0]!);
   const avoid = ["month", "day", "year", "mm", "dd", "yyyy", "yy", ...run.flatMap(ownHints).map(normalizeLabel)];
-  // Workday: the form field around the date, never a part's own automation id: its parts are all "dateSectionYear-input", which would
-  // give From and To of every entry one signature (the part's own id is what datePartRole already reads).
+  // Workday: the form field around the date (workdayDateId), never a part's own automation id ("dateSectionYear-input" in every part)
+  // nor the wrapper every date has ("dateInputWrapper"): either would give From and To of every entry one signature.
   // Another site's parts keep the nearest automation id, their own included.
-  const container = workdayDatePart(els[0]!) ? els[0]!.parentElement?.closest("[data-automation-id]") : els[0]!.closest("[data-automation-id]");
+  const automationId = workdayDatePart(els[0]!) ? workdayDateId(els[0]!) : els[0]!.closest("[data-automation-id]")?.getAttribute("data-automation-id") ?? "";
   const label = groupLabel([els[0]!], avoid, true) || "Date";
   const info = base(els[0]!, "date", label);
   delete info.maxChars; // the month box's limit says nothing about the date
   info.name = "";
   info.autocomplete = "";
-  info.automationId = container?.getAttribute("data-automation-id") ?? "";
+  info.automationId = automationId;
   info.required = run.some(r => r.info.required);
   info.value = splitDateValue(els, roles);
   return { info, els, widget: "split-date", manual: "", parts: roles };

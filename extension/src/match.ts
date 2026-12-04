@@ -307,6 +307,8 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     const readsAsThis = (i: number) => worded.includes(i) || ft.size === 0 || idx.readings[i]!.some(r => jaccard(ft, r.tokens) >= MIN_FUZZY);
     for (const i of idx.bySignature.get(sig) ?? []) {
       if (!usable(answers[i]!)) continue;
+      // An id shared by several dates must not hand a From field a To answer.
+      if (direction && opposesDirection(answers[i]!, direction)) continue;
       // The id vouches on its own when no other answer has this exact wording (a reworded question keeps its id).
       if (worded.length > 0 && !readsAsThis(i)) {
         ambiguous = true;
