@@ -741,7 +741,11 @@ func (e *env) runReportOf(ref runRef, at time.Time, detail bool) runReport {
 	}
 	if nd := r.NearDup; nd != nil && (nd.Partial || nd.SimilarityErrors > 0 || nd.SimilarityOff != "") {
 		if nd.Partial || nd.SimilarityErrors > 0 {
-			detailLines = append(detailLines, fmt.Sprintf("Near-duplicates: partial=%t, %d similarity error(s)", nd.Partial, nd.SimilarityErrors))
+			line := fmt.Sprintf("Near-duplicates: partial=%t, %d similarity error(s)", nd.Partial, nd.SimilarityErrors)
+			if nd.SimilarityFirstError != "" {
+				line += "; first: " + nd.SimilarityFirstError
+			}
+			detailLines = append(detailLines, b.clean(line))
 		}
 		if nd.Note != "" {
 			detailLines = append(detailLines, b.clean("Near-duplicates: "+nd.Note))
