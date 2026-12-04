@@ -31,7 +31,7 @@ const OWNER = location.search.includes("owner");
 let counter = 7; // a per-instance counter in ids that is not the entry's number
 const labelled = (id, f, label, tag, attrs) => '<div data-automation-id="formField-' + f + '"><label for="' + id + '">' + label + '</label><' + tag + ' id="' + id + '" ' + (attrs || "") + '></' + tag + '></div>';
 const part = (id, p, aria) => '<input type="text" role="spinbutton" data-automation-id="dateSection' + p + '-input" aria-label="' + aria + '" id="' + id + '-dateSection' + p + '-input">';
-const dates = (p, which, legend, month) => el('<div data-automation-id="formField-' + which + '"><fieldset><legend>' + legend + '</legend><div>' + (month ? part(p + "--" + which, "Month", "Month") : "") + part(p + "--" + which, "Year", "Year") + '</div></fieldset></div>');
+const dates = (p, which, legend, month) => el('<div data-automation-id="formField-' + which + '"><fieldset><legend>' + legend + '</legend><div><div data-automation-id="dateInputWrapper" role="group">' + (month ? part(p + "--" + which, "Month", "Month") : "") + part(p + "--" + which, "Year", "Year") + '</div></div></fieldset></div>'); // the wrapper every real Workday date has: its id is shared by every date
 const OWNER_SECTIONS = [
   { name: "Work Experience", slug: "Work-Experience", prefix: "workExperience", start: 4, build(body, p) {
     body.append(el(labelled(p + "--jobTitle", "jobTitle", "Job Title*", "input", 'type="text" name="jobTitle"')));
