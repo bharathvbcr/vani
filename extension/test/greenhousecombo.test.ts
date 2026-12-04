@@ -3,6 +3,7 @@ import type { Answer, FieldInfo, Match } from "../src/types";
 import { emptyBank } from "../src/types";
 import type { FieldRef } from "../src/extract";
 import { PROMPT_FILL_CAP_MS, fillAll, fillRef, newPromptBudget } from "../src/fill";
+import { mapChoiceFor } from "../src/match";
 import { cityPlaces } from "../src/contacts";
 import { rowsFromFill } from "../src/fillreport";
 import { FakeDoc, FakeEl, FakeInput, later, mutate } from "./fakedom";
@@ -311,5 +312,127 @@ describe("B: a bare city is widened by the owner's state to pick among \"City, S
     const out = await fillAll([refOf(s.trigger, "City")], bankWith(["city", ["Gamma City"]]), "boards.example.test", { typeCity: true });
     expect(out[0]).toMatchObject({ filled: false });
     expect(s.clicks).toEqual([]);
+  });
+});
+
+// --- review round 2 ------------------------------------------------------------------------------------
+
+/** A button combobox that names no list: its options sit in a popup that shows when `open()` is called, and it says what aria-expanded it likes. */
+function unnamed(doc: FakeDoc, texts: string[], onClick: (open: () => void, trigger: FakeEl, clicks: number) => void) {
+  const trigger = doc.body.append(new FakeEl(doc, "button"));
+  trigger.attrs["role"] = "combobox";
+  trigger.attrs["aria-expanded"] = "false";
+  const popup = doc.body.append(new FakeEl(doc, "div"));
+  const picked: string[] = [];
+  const opts = texts.map(t => {
+    const o = popup.append(new FakeEl(doc, "div", t));
+    o.attrs["role"] = "option";
+    o.rendered = false;
+    o.on("click", () => { picked.push(t); trigger.text = t; mutate(); });
+    return o;
+  });
+  const state = { trigger, picked, clicks: 0 };
+  trigger.on("click", () => { state.clicks++; onClick(() => { for (const o of opts) o.rendered = true; mutate(); }, trigger, state.clicks); });
+  return state;
+}
+
+describe("K: strangers are not sticky, and a widget that stays closed on paper still fills", () => {
+  test("the list renders one mutation batch before aria-expanded flips: it is this widget's own", async () => {
+    const w = unnamed(new FakeDoc(), ["Alpha", "Beta"], (open, trigger) => {
+      later(50, () => { open(); setTimeout(() => { trigger.attrs["aria-expanded"] = "true"; mutate(); }, 5); });
+    });
+    const out = await fillRef(refOf(w.trigger, "Choice"), match("choice", ["Beta"]));
+    expect(out.filled).toBe(true);
+    expect(w.picked).toEqual(["Beta"]);
+  });
+
+  test("a widget whose aria-expanded stays false while its own list shows still fills, with one open click", async () => {
+    const w = unnamed(new FakeDoc(), ["Alpha", "Beta"], open => later(50, open));
+    const out = await fillRef(refOf(w.trigger, "Choice"), match("choice", ["Beta"]));
+    expect(out.filled).toBe(true);
+    expect(w.picked).toEqual(["Beta"]);
+    expect(w.clicks).toBe(1);
+  });
+
+  test("a widget that never sets aria-expanded still fills", async () => {
+    const w = unnamed(new FakeDoc(), ["Alpha", "Beta"], open => later(50, open));
+    w.trigger.removeAttribute("aria-expanded");
+    const out = await fillRef(refOf(w.trigger, "Choice"), match("choice", ["Alpha"]));
+    expect(out.filled).toBe(true);
+    expect(w.clicks).toBe(1);
+  });
+});
+
+describe("the re-open and the clear after typing draw from the Fill's budget and deadline", () => {
+  const ignoresFirst = (doc: FakeDoc) => unnamed(doc, ["Alpha"], (open, trigger, clicks) => {
+    if (clicks >= 2) later(100, () => { trigger.attrs["aria-expanded"] = "true"; open(); });
+  });
+
+  test("a spent budget skips the re-open click", async () => {
+    const w = ignoresFirst(new FakeDoc());
+    const out = await fillRef(refOf(w.trigger, "Choice"), match("choice", ["Alpha"]), { promptBudget: { ...newPromptBudget(), spent: PROMPT_FILL_CAP_MS } });
+    expect(w.clicks).toBe(1);
+    expect(out.filled).toBe(false);
+  });
+
+  test("the re-open spends from the budget; a deadline in the past skips it too", async () => {
+    const budget = newPromptBudget();
+    const w = ignoresFirst(new FakeDoc());
+    expect((await fillRef(refOf(w.trigger, "Choice"), match("choice", ["Alpha"]), { promptBudget: budget })).filled).toBe(true);
+    expect(budget.spent).toBeGreaterThan(0);
+    const w2 = ignoresFirst(new FakeDoc());
+    await fillRef(refOf(w2.trigger, "Choice"), match("choice", ["Alpha"]), { promptBudget: newPromptBudget(Date.now() - 1) });
+    expect(w2.clicks).toBe(1);
+  });
+
+  test("a budget the typed wait has used up skips the clear: the picker is not shown a list that was not restored", async () => {
+    const FULL = ["Alpha Option", "Beta Option", "Gamma Option"];
+    const s = searchBox(new FakeDoc(), "bud1", { initial: FULL, onType: typed => [{ texts: FULL.filter(o => o.toLowerCase().includes(typed.toLowerCase())), after: 0 }] });
+    const calls: string[][] = [];
+    const out = await fillRef(refOf(s.trigger, "Favourite"), match("fav", ["zzz unmatched"]), {
+      typeahead: true, promptBudget: { ...newPromptBudget(), spent: PROMPT_FILL_CAP_MS - 150 },
+      pickOption: async (_v, options) => { calls.push([...options]); return "Beta Option"; },
+    });
+    expect(calls).toEqual([]);
+    expect(out.filled).toBe(false);
+  });
+});
+
+describe("D: the typed text is cleared whenever it left no option that maps, even if some options remain", () => {
+  const FULL = ["Alpha Option", "Beta Option", "Gamma Option", "Delta Other"];
+  const picker = (calls: string[][]) => async (_v: string, options: readonly string[]): Promise<string | null> => { calls.push([...options]); return "Beta Option"; };
+
+  test("a substring that keeps some wrong options: the picker reads the whole list", async () => {
+    const s = searchBox(new FakeDoc(), "dd1", { initial: FULL, onType: typed => [{ texts: FULL.filter(o => o.toLowerCase().includes(typed.toLowerCase())), after: 0 }] });
+    const calls: string[][] = [];
+    const out = await fillRef(refOf(s.trigger, "Favourite"), match("fav", ["option"]), { typeahead: true, pickOption: picker(calls) });
+    expect(calls).toEqual([FULL]);
+    expect(out.filled).toBe(true);
+  });
+
+  test("a list that shows nothing once cleared gets the typed text back, and the picker reads that", async () => {
+    const s = searchBox(new FakeDoc(), "dd2", { initial: FULL, onType: typed => [{ texts: typed === "" ? [] : FULL.filter(o => o.toLowerCase().includes(typed.toLowerCase())), after: 0 }] });
+    const calls: string[][] = [];
+    const out = await fillRef(refOf(s.trigger, "Favourite"), match("fav", ["option"]), { typeahead: true, pickOption: picker(calls) });
+    expect(calls).toEqual([["Alpha Option", "Beta Option", "Gamma Option"]]);
+    expect(out.filled).toBe(true);
+  });
+});
+
+describe("B: the typed bare city, a list that arrives late as City, State, Country", () => {
+  const OPTIONS = ["Gamma City, Minnesota, United States", "Gamma City, Texas, United States"];
+  for (const state of ["TX", "Texas"]) {
+    test(`widened by the saved state "${state}", taken yellow`, async () => {
+      const s = searchBox(new FakeDoc(), "bb" + state, { onType: typed => (typed === "Gamma City" ? [{ texts: OPTIONS, after: 1300 }] : []) });
+      const bank = emptyBank();
+      bank.answers["city"] = answer("city", ["Gamma City"]);
+      bank.answers["state"] = answer("state", [state]);
+      const out = await fillAll([refOf(s.trigger, "City")], bank, "boards.example.test", { typeCity: true });
+      expect(out[0]).toMatchObject({ filled: true, review: true });
+      expect(s.clicks).toEqual(["Gamma City, Texas, United States"]);
+    });
+  }
+  test("a City, ST option takes the widened City, Texas (as many parts as the value)", () => {
+    expect(mapChoiceFor("Gamma City, Texas", ["Gamma City, OH", "Gamma City, TX"])).toEqual({ option: "Gamma City, TX", inferred: true });
   });
 });

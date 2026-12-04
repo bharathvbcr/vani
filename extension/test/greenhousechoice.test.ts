@@ -76,6 +76,23 @@ describe("mapChoiceFor: a legal question is never settled by word overlap", () =
   });
 });
 
+describe("mapChoiceFor: a legal question blocks only resemblance picks", () => {
+  test("a folded-equal country on a citizenship list is still taken, as the answer", () => {
+    expect(mapChoiceFor("United States", ["Canada", "United States of America"], "Country of citizenship")).toEqual({ option: "United States of America", inferred: false });
+    expect(mapChoiceFor("United States", ["Canada", "United States of America"], "Nationality")).toEqual({ option: "United States of America", inferred: false });
+  });
+  test("a resemblance on the same list is still refused", () => {
+    expect(mapChoiceFor("United States Citizen", ["Canada", "United States of America"], "Country of citizenship")).toBe(null);
+  });
+});
+
+describe("mapChoiceFor: the degree rule needs a list of degree levels", () => {
+  test("a lone degree-looking option can not take a two-letter code", () => {
+    expect(mapChoiceFor("BE", ["Alpha Team (BE)", "Beta Team"], "Which team?")).toBe(null);
+    expect(mapChoiceFor("MD", ["Clinic (MD)", "Hospital"], "Which site?")).toBe(null);
+  });
+});
+
 describe("mapChoiceFor: a place's state may be its postal code", () => {
   test("City, TX takes City, Texas, United States", () => {
     expect(mapChoiceFor("Austin, TX", ["Austin, Minnesota, United States", "Austin, Texas, United States"])).toEqual({ option: "Austin, Texas, United States", inferred: true });

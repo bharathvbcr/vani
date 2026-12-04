@@ -679,9 +679,9 @@ func TestWorkdayPromptDetailsAreTallied(t *testing.T) {
 	}
 }
 
-// A detail this reader has never heard of (a newer extension's) keeps the row: it is counted as an issue with its detail,
-// never dropped for it.
-func TestUnknownDetailKeepsTheRow(t *testing.T) {
+// Guards existing behaviour (it passes on the code before the fill report grew list_empty and fill_error): a detail this reader
+// has never heard of (a newer extension's) keeps the row, counted as an issue with its detail, never dropped for it.
+func TestUnknownDetailGuardKeepsTheRow(t *testing.T) {
 	line := variant(t, "2026-12-04T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
 		rep["rows"].([]any)[0].(map[string]any)["detail"] = "a_detail_from_a_newer_build"
 	})

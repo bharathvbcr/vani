@@ -111,7 +111,8 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   // A degree level read in another wording (Workday's "Bachelors" for Greenhouse's "Bachelor's Degree"): the one option of that
   // level, checked. Only between degree-level labels, so a yes/no question about a degree is never answered from one.
   const level = degreeLevel(value);
-  if (level !== null) {
+  // Only on a list of degree levels: a lone "(BE)" or "(MD)" in a list of anything else is no degree.
+  if (level !== null && options.filter(o => degreeLevel(o) !== null).length >= 2) {
     const hits = options.flatMap((o, i) => (degreeLevel(o) === level ? [i] : []));
     // Two different options of one level ("Bachelor of Arts", "Bachelor of Science") are no unique hit: the rules below may still tell them apart.
     const only = hits.length > 0 ? onlyOne(options, hits) : null;
@@ -124,18 +125,18 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   if (vp.length >= 2) {
     const heads = options.flatMap((o, i) => {
       const op = parts(o);
-      return op.length > vp.length && vp.every((p, j) => op[j] === p) ? [i] : [];
+      return op.length >= vp.length && vp.every((p, j) => op[j] === p) ? [i] : [];
     });
     if (heads.length === 1) return { option: options[heads[0]!]!, inferred: true };
   }
-  // Work authorization, citizenship, sponsorship and the other questions an embedding must not settle (legal.ts): shared words
-  // are not an answer to them. The exact, normalized and yes/no rules above still apply.
-  if (authorizationWording(question)) return null;
   const vNeg = negated(v);
   const vt = tokens(withoutDialCode(value));
   const scores = options.map((o, i) => (negated(norm[i]!) === vNeg ? jaccard(vt, tokens(withoutDialCode(o))) : 0));
   const bestScore = Math.max(0, ...scores);
   if (bestScore < 0.6) return null;
+  // Work authorization, citizenship, sponsorship and the other questions an embedding must not settle (legal.ts): shared words
+  // are not an answer to them. The same words once folded (score 1: "United States" for "United States of America") are.
+  if (bestScore < 1 && authorizationWording(question)) return null;
   const option = onlyOne(options, scores.flatMap((s, i) => (s === bestScore ? [i] : [])));
   // An option that only shares most of its words with the saved value is a resemblance, not the answer: checked.
   // The same words once folded ("United States" and "United States of America") are the answer.

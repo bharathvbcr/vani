@@ -741,7 +741,8 @@ async function byMeaning(): Promise<void> {
     asked2 === 0 && exact.typed[0] === "Postgrad" && exact.single.textContent === "Postgrad" && out2[0]?.filled === true, `asked ${asked2} typed ${JSON.stringify(exact.typed)} shown ${exact.single.textContent} ${JSON.stringify(out2[0])}`);
   exact.w.remove();
 
-  // The search finds nothing the words map; the embedding reads what is listed, and its option leaves the list meanwhile.
+  // The search finds nothing the words map; the typed text is cleared so the embedding reads the whole list; this list shows nothing
+  // once cleared, so the text is typed again and the embedding reads what that lists, and its option leaves the list meanwhile.
   const gone = combo("bm3", () => ["Bachelor's Degree", "Master's Degree"]);
   let asked3 = 0;
   const out3 = await fillAll(scanForm(gone.w).refs, bankOf(info("Highest degree", "select", ["Postgrad"])), "x.example", {
@@ -749,7 +750,7 @@ async function byMeaning(): Promise<void> {
     pickOption: async () => { asked3++; gone.render(["Bachelor's Degree"]); return "Master's Degree"; },
   });
   check("by meaning: an option that left the list while it was read is not chosen, nothing else is chosen for it, and the search text is cleared",
-    asked3 === 1 && out3[0]?.filled === false && gone.typed.join("|") === "Postgrad|" && gone.single.textContent === "" && gone.input.value === "",
+    asked3 === 1 && out3[0]?.filled === false && gone.typed.join("|") === "Postgrad||Postgrad|" && gone.single.textContent === "" && gone.input.value === "",
     `asked ${asked3} typed ${JSON.stringify(gone.typed)} shown ${gone.single.textContent} ${JSON.stringify(out3[0])}`);
   gone.w.remove();
 }

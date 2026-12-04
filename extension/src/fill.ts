@@ -390,22 +390,31 @@ const visibleOptions = (s: ParentNode): HTMLElement[] =>
  * not name a list (a popup appended to the page when it opens) shows the options
  * that were not already on screen before it was opened (`before`).
  */
-function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers?: Set<HTMLElement>): HTMLElement[] {
+function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers?: Map<HTMLElement, number>, trust = false): HTMLElement[] {
   const lb = trigger.getAttribute("role") === "listbox" ? trigger : ownedListbox(trigger);
   if (lb) return visibleOptions(lb);
   // A trigger that names no list and says it is collapsed (aria-expanded="false") owns no option that appears now: it is
-  // another widget's list rendering late. Remembered, so that when this one does open, those are still not its own.
-  const collapsed = trigger.getAttribute("aria-expanded") === "false";
+  // another widget's list rendering late. Remembered with when it was first seen, so that when this one does open, those are
+  // still not its own; but an option first seen within STRANGER_GRACE_MS of the flip to "true" was rendered a mutation
+  // batch before the attribute changed, which is this widget's own. `trust` (the open sequence ended with only such
+  // options and the widget still saying "false") takes them all, as a widget that never keeps aria-expanded current needs.
+  const expanded = trigger.getAttribute("aria-expanded");
+  const now = Date.now();
+  if (expanded === "true" && strangers) for (const [o, at] of strangers) if (now - at <= STRANGER_GRACE_MS) strangers.delete(o);
+  const collapsed = expanded === "false" && !trust;
   for (const s of [trigger.getRootNode() as ParentNode, trigger.ownerDocument]) {
-    const opts = visibleOptions(s).filter(o => !before.has(o) && !strangers?.has(o));
+    const opts = visibleOptions(s).filter(o => !before.has(o) && (trust || !strangers?.has(o)));
     if (opts.length) {
       if (!collapsed) return opts;
-      if (strangers) for (const o of opts) strangers.add(o);
+      if (strangers) for (const o of opts) if (!strangers.has(o)) strangers.set(o, now);
       return [];
     }
   }
   return [];
 }
+
+/** An option first seen this recently before its trigger reports aria-expanded="true" was rendered with that open, not by another widget. */
+const STRANGER_GRACE_MS = 150;
 
 /** The longest a typed search is given to list an option, and how long its list must stand unchanged before a resemblance is taken. */
 export const TYPED_SETTLE_MS = 2500;
@@ -446,8 +455,24 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   // usually renders there, where a document observer hears nothing.
   const root = widgetRoots(trigger);
   const before = new Set(visibleOptions(trigger.ownerDocument)); // options on screen before this widget is opened are not its own
-  const strangers = new Set<HTMLElement>(); // options that appeared while this widget said it was closed: another widget's
-  const showing = (): HTMLElement[] => shown(trigger, before, strangers);
+  const strangers = new Map<HTMLElement, number>(); // options that appeared while this widget said it was closed: another widget's
+  let trust = false;
+  const showing = (): HTMLElement[] => shown(trigger, before, strangers, trust);
+  // Every wait past the first open draws from the Fill's budget and deadline (Typing.budget), as the typed wait does: none starts
+  // when they are spent, and the rounds' clock leaves the time out (excluding).
+  const b = ctl?.budget;
+  const roomFor = (cap: number): number => Math.min(cap, b ? PROMPT_TIMING.total - b.spent : Infinity, (b?.until ?? Infinity) - Date.now());
+  const timed = async (cap: number, cond: () => boolean): Promise<boolean> => {
+    const start = Date.now();
+    const room = roomFor(cap);
+    const limited = (b?.until ?? Infinity) - start <= cap;
+    if (room <= 0) { if (b && limited) b.cut = true; return false; }
+    const wait = waitFor(cond, room, root);
+    let got = false;
+    try { got = await (ctl?.excluding ? ctl.excluding(wait) : wait); } finally { if (b) b.spent += Math.max(0, Date.now() - start); }
+    if (!got && b && limited) b.cut = true;
+    return got;
+  };
   const choose = (): HTMLElement | null => {
     const opts = showing();
     seen.options = Math.max(seen.options ?? 0, opts.length);
@@ -469,13 +494,16 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       key(trigger, "ArrowDown");
       await waitFor(() => showing().length > 0, 300, root);
     }
-    // One more open, for a widget that ignored the first (it was not ready for a click) and says so: it still reports itself closed.
-    if (showing().length === 0 && trigger.getAttribute("aria-expanded") === "false") {
+    // Only options another widget could own, and this one still saying "false": take them (a widget that never updates its state).
+    if (showing().length === 0 && strangers.size > 0) trust = true;
+    // One more open, for a widget that ignored the first (it was not ready for a click) and says so: it still reports itself
+    // closed and nothing at all has appeared since. Within the budget; a list that is showing is never clicked again.
+    if (showing().length === 0 && strangers.size === 0 && trigger.getAttribute("aria-expanded") === "false" && roomFor(1) > 0) {
       trigger.focus();
       realClick(trigger);
-      if (!(await waitFor(() => showing().length > 0, 500, root))) {
+      if (!(await timed(500, () => showing().length > 0)) && roomFor(1) > 0) {
         key(trigger, "ArrowDown");
-        await waitFor(() => showing().length > 0, 300, root);
+        await timed(300, () => showing().length > 0);
       }
     }
   }
@@ -485,12 +513,8 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
     // The list as it stands now is the list to restore if the typed text finds nothing: complete only when none of it is cut short.
     const listed = showing();
     complete = listed.length > 0 && completeOptionTexts(listed).length > 0;
-    const start = Date.now();
-    const b = ctl?.budget;
-    const byDeadline = (b?.until ?? Infinity) - start;
-    const room = Math.min(TYPED_SETTLE_MS, b ? PROMPT_TIMING.total - b.spent : Infinity, byDeadline);
-    if (room <= 0) {
-      if (b && byDeadline <= TYPED_SETTLE_MS) b.cut = true;
+    if (roomFor(TYPED_SETTLE_MS) <= 0) {
+      if (b && (b.until ?? Infinity) - Date.now() <= TYPED_SETTLE_MS) b.cut = true;
     } else {
       setText(trigger as HTMLInputElement, typed);
       typedHere = true;
@@ -506,17 +530,19 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
         if (k !== stableKey) { stableKey = k; stableSince = Date.now(); }
         return Date.now() - stableSince >= TYPED_STABLE_MS;
       };
-      const wait = waitFor(found, room, root);
-      let got = false;
-      try { got = await (ctl?.excluding ? ctl.excluding(wait) : wait); } finally { if (b) b.spent += Math.max(0, Date.now() - start); }
-      if (!got) { target = null; if (b && byDeadline <= TYPED_SETTLE_MS) b.cut = true; }
+      if (!(await timed(TYPED_SETTLE_MS, found))) target = null;
     }
-    // The typed text filtered the list to nothing at all: the meaning picker is to read the whole list it started from, not an
-    // empty one. A filtered list that still shows options is read as it stands (the site's own search chose them).
-    if (!target && typedHere && complete && !ctl?.city && showing().length === 0) {
+    // The typed text left no option that maps, and the list it started from was complete: a short value can be a substring of
+    // wrong options, so the text is cleared and the meaning picker reads the whole list. A list that shows nothing once cleared
+    // (it lists only for typed text) gets the text back, and is read as the site's search filtered it. Within the budget.
+    if (!target && typedHere && complete && !ctl?.city && roomFor(1) > 0) {
       setText(trigger as HTMLInputElement, "");
       typedHere = false;
-      await waitFor(() => showing().length > 0, 600, root);
+      if (!(await timed(600, () => showing().length > 0)) && roomFor(1) > 0) {
+        setText(trigger as HTMLInputElement, typed);
+        typedHere = true;
+        await timed(600, () => showing().length > 0);
+      }
     }
   }
   // No option maps by its words, shown or typed for (the site's own search goes first: it can list the exact option): `late`
