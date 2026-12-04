@@ -2,6 +2,7 @@ import { type Answer, type Bank, type FieldInfo, type FieldKind, type Sensitivit
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normalizeLabel, signature, tokens } from "./normalize";
 import { classify, untouchable } from "./classify";
 import { intentOf } from "./intents";
+import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
 
 /**
  * A host as the disabled list compares it: trimmed, lower case, no trailing dot ("Jobs.Example." is "jobs.example").
@@ -168,10 +169,29 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
       if (set) set.add(a.key); else m.set(c, new Set([a.key]));
     }
   };
-  return {
+  /** The answer saved as entry `n` under a wording of the question entry 1's owner holds, or undefined. */
+  const entryOwner = (f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity, n: number): Answer | undefined => {
+    const first = index.find({ ...f, label: stripEntryMark(f.label) }, sens);
+    if (!first) return undefined;
+    let best: Answer | undefined;
+    for (const w of [first.key, ...first.labels]) {
+      if (sectionOf(normalizeLabel(w)) !== 1) continue; // a marked wording is itself an entry, not a question
+      const a = ownAnswer(answers, normalizeLabel(sectionLabel(w, n)));
+      if (a && a !== first && a.sensitivity === sens && kindsCompatible(a.kind, f.kind) && (!best || preferred(a, best))) best = a;
+    }
+    return best;
+  };
+  const index: OwnerIndex = {
     find(f, sens) {
       const direct = ownAnswer(answers, answerKey(f));
       if (direct) return direct;
+      // Entry n of a repeated section is the entry-1 question's other wordings at n: "Degree (vani section 2)" is held by
+      // "degree type vani section 2" when entry 1's "Degree" is held by "degree type". Never entry 1's own answer.
+      const n = sectionOf(normalizeLabel(f.label));
+      if (n >= 2) {
+        const at = entryOwner(f, sens, n);
+        if (at) return at;
+      }
       computed++;
       const want = conceptKey(f.label, f.autocomplete);
       if (!want) return undefined;
@@ -188,7 +208,7 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
         // makes no owner.
         const joined = (extra: string[]): Sensitivity => classify({ kind: a.kind, label: [a.key, ...a.labels, ...extra].join(" "), name: "", autocomplete: "" });
         if (joined([f.label]) !== joined([])) continue;
-        if (!best || a.uses > best.uses || (a.uses === best.uses && (a.updatedAt > best.updatedAt || (a.updatedAt === best.updatedAt && a.key < best.key)))) best = a;
+        if (!best || preferred(a, best)) best = a;
       }
       return best;
     },
@@ -202,7 +222,12 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
       return computed;
     },
   };
+  return index;
 }
+
+/** Among answers for one question the most used wins, then the newest, then the key. */
+const preferred = (a: Answer, than: Answer): boolean =>
+  a.uses > than.uses || (a.uses === than.uses && (a.updatedAt > than.updatedAt || (a.updatedAt === than.updatedAt && a.key < than.key)));
 
 /** One-shot owner lookup; callers that look up many fields keep an ownerIndex instead. */
 export function findOwner(bank: Bank, f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity): Answer | undefined {

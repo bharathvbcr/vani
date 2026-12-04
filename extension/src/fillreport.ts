@@ -118,7 +118,7 @@ export function personalValues(input: { bank: Bank | null; contacts: readonly st
   return out;
 }
 
-export interface RowExtra { label?: string; via?: MatchVia; score?: number; detail?: string; round?: number; ms?: number }
+export interface RowExtra { label?: string; via?: MatchVia; score?: number; detail?: string; /** A Detail already named by the driver (a Workday prompt's), which the free text cannot be matched to. */ code?: Detail; round?: number; ms?: number }
 
 const bandOf = (score: number): typeof BANDS[number] => score >= 0.9 ? "high" : score >= 0.7 ? "mid" : "low";
 const clampInt = (x: unknown, min: number, max: number): number => {
@@ -153,7 +153,7 @@ export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, rea
   };
   if (extra.via !== undefined) out.via = extra.via;
   if (typeof extra.score === "number" && Number.isFinite(extra.score)) out.band = bandOf(extra.score);
-  const d = detailOf(extra.detail);
+  const d = detailOf(extra.detail) ?? extra.code;
   if (d !== undefined) out.detail = d;
   if (extra.round !== undefined) out.round = clampInt(extra.round, 1, MAX_ROUNDS);
   if (extra.ms !== undefined) out.ms = clampInt(extra.ms, 0, MAX_MS);
@@ -168,7 +168,7 @@ const reasonOf = (o: FillOutcome): RowReason | "has_value" => o.reason ?? "no_ma
 export function rowsFromFill(pairs: readonly FillPair[], personal: readonly string[]): FillReportRow[] {
   const rows: FillReportRow[] = [];
   for (const { ref, outcome, round, ms } of pairs) {
-    const extra: RowExtra = { round, ms, ...(outcome.via ? { via: outcome.via } : {}), ...(outcome.score !== undefined ? { score: outcome.score } : {}), ...(outcome.detail ? { detail: outcome.detail } : {}) };
+    const extra: RowExtra = { round, ms, ...(outcome.via ? { via: outcome.via } : {}), ...(outcome.score !== undefined ? { score: outcome.score } : {}), ...(outcome.detail ? { detail: outcome.detail } : {}), ...(outcome.code ? { code: outcome.code } : {}) };
     if (outcome.filled) {
       if (outcome.check === true) rows.push(rowOf(ref, "check", extra, personal));
       continue;

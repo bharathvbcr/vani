@@ -3,12 +3,13 @@
 // Scan, matching, numbering (sections.assignSections) and the budget are the real ones; the page and the clicks are the fake's.
 // The real-browser twin is test/workdayentries.html. Every value here is synthetic.
 import { beforeEach, describe, expect, test } from "bun:test";
-import type { FieldRef } from "../src/extract";
+import { type FieldRef, numberRefs } from "../src/extract";
 import { ENTRY_LIMITS, type EntriesDeps, entriesCount, entriesLine, entriesOf, findSections, isWorkdayHost, resetEntries, resetEntryMemo, runEntries, sweepEmptyEntries, undoEntries } from "../src/entries";
 import { FILL_HARD_MS, FILL_SOFT_MS, PROMPT_TIMING, newFillDeadline, newPromptBudget } from "../src/fill";
 import { FRAME_REPLY_MS } from "../src/frames";
 import { TRIGGERS } from "../src/fillreportwire";
 import { matchField } from "../src/match";
+import { normalizeLabel } from "../src/normalize";
 import { assignSections, entryAs } from "../src/sections";
 import { type Answer, type FieldInfo, emptyBank } from "../src/types";
 
@@ -132,7 +133,7 @@ const fieldsOf = (root: FEl | FDoc): FieldRef[] => {
     info: { kind: kindOf(el), label: el.attrs["data-label"]!, name: el.attrs["name"]!, autocomplete: "", automationId: "", options: [], required: false, value: el.value ? [el.value] : [] },
     els: [el as unknown as HTMLElement], widget: "native", manual: "",
   }));
-  assignSections(refs.map(r => r.info)); // the page's own numbering, over whatever the scan covers
+  numberRefs(refs); // the page's own numbering (extract.scanForm's): by entry for a field in a Workday entry, over the scan for the rest
   return refs;
 };
 /** What readRefValue gives: a checkbox reads "no" until checked, a file input nothing. */
@@ -368,15 +369,20 @@ describe("how many entries", () => {
     expect(r.notes.some(n => n.startsWith("Education: ") && n.includes("press Fill again"))).toBe(true);
   });
 
-  test("entries are numbered over the whole page: a question another part of the page already asked is entry 2 here", async () => {
+  test("an entry is numbered by its position in its section: a question asked elsewhere on the page does not make the first entry entry 2", async () => {
     const pg = newPage();
     const plain = pg.doc.body.append(pg.doc.el("div"));
     plain.append(pg.doc.el("input", { "data-label": "Location", name: "home" }));
     addSection(pg, "Education", ["Location"]);
     const only2 = bankOf(answer("location vani section 2", ["Example City"]));
     const r = await runEntries(depsFor(pg, only2), "fill");
-    expect(entryCount(pg, "Education")).toBe(1);
-    expect(r.added).toBe(1);
+    expect(entryCount(pg, "Education")).toBe(0); // the old page-wide numbering read this saved entry 2 as the first entry's answer
+    expect(r.added).toBe(0);
+    const pg2 = newPage();
+    pg2.doc.body.append(pg2.doc.el("div")).append(pg2.doc.el("input", { "data-label": "Location", name: "home" }));
+    addSection(pg2, "Education", ["Location"]);
+    resetEntries();
+    expect((await runEntries(depsFor(pg2, bankOf(answer("location", ["Example City"]))), "fill")).added).toBe(1); // the saved first entry is the first entry's
   });
 });
 
@@ -709,8 +715,8 @@ describe("A3: a probe is judged by the same section-unique fields", () => {
     const pg = newPage();
     pg.doc.body.append(pg.doc.el("input", { "data-label": "School", name: "elsewhere" }));
     addSection(pg, "Education", ["School"]);
-    const r = await runEntries(depsFor(pg, bankOf(answer("school vani section 2", ["Example University"]))), "fill");
-    expect(r.added).toBe(1);
+    const r = await runEntries(depsFor(pg, bankOf(answer("school", ["Example University"]))), "fill");
+    expect(r.added).toBe(1); // decided by its own entry's field: the page's other "School" does not move its number
   });
 });
 
@@ -917,5 +923,114 @@ describe("the count on a bank shaped like a real one (keys as saved on Workday, 
     await runEntries(depsFor(pg, bank), "fill");
     expect(entryCount(pg, WE)).toBe(4);
     expect(entryCount(pg, "Education")).toBe(2);
+  });
+});
+
+// --- Workday entries are numbered by their position in the section (extract.numberRefs): the owner's live page -------------
+
+describe("owner-shaped: Education is brought to the two entries saved, not four", () => {
+  /** The first live Fill's keys, as the owner's bank held them (synthetic values): its Year / Year pairs were counted over the page. */
+  const ownerBank = (): ReturnType<typeof bankOf> => bankOf(
+    answer("year", ["2017"]), ...[2, 3, 4].map(i => answer("year vani section " + i, ["2017"])),
+    answer("school or university", ["Example University"]), answer("school or university vani section 2", ["Sample College"]),
+    answer("degree type", ["Bachelors"], ["degree type", "degree"]), answer("degree type vani section 2", ["Masters"]), answer("degree vani section 2", ["Masters"]),
+    answer("field of study vani section 2", ["Test Science"]), answer("major", ["Test Science"]), answer("discipline", ["Test Science"]),
+  );
+  const eduFields = ["School or University", "Degree", "Field of Study", "Overall Result (GPA)", "Year", "Year"];
+
+  test("two 'Year' controls in each entry do not count entries 3 and 4", async () => {
+    const pg = newPage();
+    addSection(pg, "Education", eduFields);
+    await runEntries(depsFor(pg, ownerBank()), "fill");
+    expect(entryCount(pg, "Education")).toBe(2);
+  });
+
+  test("the repeated label is marked in its entry and left out of what decides", () => {
+    const pg = newPage();
+    const sec = addSection(pg, "Education", eduFields, { entries: 2 });
+    const refs = fieldsOf(sec);
+    const years = refs.filter(r => r.info.label.startsWith("Year"));
+    expect(years.map(r => r.info.label)).toEqual(["Year", "Year 2", "Year (vani section 2)", "Year 2 (vani section 2)"]);
+    expect(years.every(r => r.entry?.repeated === true)).toBe(true);
+    expect(refs.filter(r => !r.info.label.startsWith("Year")).every(r => r.entry?.repeated === undefined)).toBe(true);
+  });
+});
+
+describe("numbering by entry", () => {
+  test("an entry's number is its position in the section, not the counter in its id", () => {
+    const pg = newPage();
+    const sec = addSection(pg, WE, ["Job Title"], { entries: 3 });
+    const [, second, third] = entriesOf(sec as unknown as Element);
+    expect(fieldsOf(second!.el as unknown as FEl).map(r => [r.info.label, r.entry?.n])).toEqual([["Job Title (vani section 2)", 2]]);
+    expect(fieldsOf(third!.el as unknown as FEl).map(r => r.info.label)).toEqual(["Job Title (vani section 3)"]); // a scan of one entry numbers it as the page's does
+  });
+
+  test("a field another entry lacks does not move the numbers (a hidden 'To')", () => {
+    const pg = newPage();
+    const sec = addSection(pg, WE, ["Job Title", "To"], { entries: 3 });
+    const first = entriesOf(sec as unknown as Element)[0]!.el as unknown as FEl;
+    first.querySelectorAll("input").find(i => i.attrs["data-label"] === "To")!.remove();
+    expect(fieldsOf(pg.doc).filter(r => r.info.label.startsWith("To")).map(r => r.info.label)).toEqual(["To (vani section 2)", "To (vani section 3)"]);
+  });
+
+  test("after Delete of entry 1 the next entry reads as entry 1 and the third as entry 2", () => {
+    const pg = newPage();
+    const sec = addSection(pg, WE, ["Job Title"], { entries: 3 });
+    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Job Title", "Job Title (vani section 2)", "Job Title (vani section 3)"]);
+    entriesOf(sec as unknown as Element)[0]!.el.remove();
+    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Job Title", "Job Title (vani section 2)"]);
+  });
+
+  test("an untouched entry is still untouched after another entry's Delete renumbers it (the sweep compares what a label asks)", async () => {
+    const pg = newPage();
+    addSection(pg, WE, ["Job Title"]);
+    const d = depsFor(pg, bankOf(...jobs(1, 2, 3)));
+    await runEntries(d, "fill");
+    expect(entryCount(pg, WE)).toBe(3);
+    entriesOf(pg.sections.get(WE) as unknown as Element)[0]!.el.remove(); // the page renumbers: entry 2 is now entry 1
+    expect(await sweepEmptyEntries(d)).toEqual({ removed: 2, stuck: 0, left: 0 });
+  });
+
+  test("a field outside every entry is counted over the page, apart from the entries' numbering", () => {
+    const pg = newPage();
+    addSection(pg, WE, ["Job Title"], { entries: 2 });
+    for (const n of ["a", "b"]) pg.doc.body.append(pg.doc.el("input", { "data-label": "Job Title", "data-kind": "text", name: n }));
+    expect(fieldsOf(pg.doc).map(r => r.info.label)).toEqual(["Job Title", "Job Title (vani section 2)", "Job Title", "Job Title (vani section 2)"]);
+  });
+});
+
+describe("a split date inside an entry is named for its section", () => {
+  /** A split date as scanForm reads it, in entry `n` of a section whose heading says `heading` (null: no heading element). */
+  const dated = (heading: string | null, entries = 2): { refs: FieldRef[]; labels: string[] } => {
+    const pg = newPage();
+    const group = pg.doc.body.append(pg.doc.el("div", { role: "group", "aria-labelledby": "Work-Experience-section" }));
+    if (heading !== null) group.append(pg.doc.el("h4", { id: "Work-Experience-section" }, heading));
+    group.append(pg.doc.el("button", { "data-automation-id": "add-button" }, "Add"));
+    for (let n = 1; n <= entries; n++) {
+      const id = "Work-Experience-" + n + "-panel";
+      const entry = group.insertBefore(pg.doc.el("div", { role: "group", "aria-labelledby": id }), group.children.at(-1)!);
+      entry.append(pg.doc.el("input", { "data-label": "From*", name: "f" + n }));
+      entry.append(pg.doc.el("input", { "data-label": "To*", name: "t" + n }));
+    }
+    const refs = group.querySelectorAll("input").map(el => ({ info: { kind: "date", label: el.attrs["data-label"]!, name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] }, els: [el as unknown as HTMLElement], widget: "split-date" as const, manual: "" }));
+    numberRefs(refs);
+    return { refs, labels: refs.map(r => r.info.label) };
+  };
+
+  test("the section's heading, then the legend, then the entry's number", () => {
+    expect(dated("Work Experience").labels).toEqual(["Work Experience From*", "Work Experience To*", "Work Experience From* (vani section 2)", "Work Experience To* (vani section 2)"]);
+  });
+  test("no heading element: the id of the section's label, dashes as spaces", () => {
+    expect(dated(null, 1).labels).toEqual(["Work Experience From*", "Work Experience To*"]);
+  });
+  test("a long heading is cut, so the legend and the number still tell From from To", () => {
+    const { labels } = dated("Work Experience ".repeat(40), 2);
+    expect(new Set(labels.map(l => normalizeLabel(l))).size).toBe(4);
+    expect(labels.every(l => l.length < 100)).toBe(true);
+  });
+  test("a field that is not a date is not named for the section", () => {
+    const pg = newPage();
+    const sec = addSection(pg, WE, ["From", "Job Title"], { entries: 1 });
+    expect(fieldsOf(sec).map(r => r.info.label)).toEqual(["From", "Job Title"]);
   });
 });

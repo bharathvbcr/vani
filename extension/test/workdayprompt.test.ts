@@ -12,6 +12,7 @@ import { PROMPT_TIMING, beginFill, fillRef, peekLazyOptions, undoFill } from "..
 import * as fillMod from "../src/fill";
 import { FRAME_REPLY_MS } from "../src/frames";
 import { ROUNDS_BUDGET_MS } from "../src/rounds";
+import { DETAILS } from "../src/fillreportwire";
 
 class Evt {
   bubbles: boolean;
@@ -813,5 +814,64 @@ describe("closing the popup", () => {
     const out = await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
     expect(out).toMatchObject({ filled: true, review: false });
     expect((p.input.parent as FEl).attrs["data-vani-why"] ?? "").toContain("stayed open");
+  });
+});
+
+describe("a prompt left undone says why, as the fill report names it", () => {
+  test("only categories", async () => {
+    const p = workday(new FDoc(), { items: [{ label: "Example Referral", kind: "category" }] });
+    expect(await fillRef(ref(p, "How Did You Hear About Us?"), match("source", ["Example Referral"]))).toMatchObject({ filled: false, reason: "manual", code: "only_categories" });
+  });
+
+  test("a search with no results, and results none of which reads like the answer, are one report name", async () => {
+    const none = workday(new FDoc(), { items: [] });
+    expect(await fillRef(ref(none, "School"), match("school", ["Example University"]))).toMatchObject({ filled: false, code: "no_option_matched" });
+    const other = workday(new FDoc(), { items: [{ label: "Unrelated Place" }] });
+    expect(await fillRef(ref(other, "School"), match("school", ["Example University"]))).toMatchObject({ filled: false, code: "no_option_matched" });
+  });
+
+  test("a prompt that never opens is the page being slow", async () => {
+    const p = workday(new FDoc(), { items: uni, noPrompt: true });
+    const was = { ...PROMPT_TIMING };
+    Object.assign(PROMPT_TIMING, { results: 200, field: 300 });
+    try {
+      expect(await fillRef(ref(p, "School"), match("school", ["Example University"]))).toMatchObject({ filled: false, reason: "manual", code: "prompt_slow" });
+    } finally { Object.assign(PROMPT_TIMING, was); }
+  });
+
+  test("a prompt taken off the page, and one the fill's deadline had already passed", async () => {
+    const p = workday(new FDoc(), { items: uni, noPrompt: true });
+    const was = { ...PROMPT_TIMING };
+    Object.assign(PROMPT_TIMING, { results: 1500 });
+    try {
+      const run = fillRef(ref(p, "School"), match("school", ["Example University"]));
+      await waitMs(30);
+      p.box.remove();
+      expect(await run).toMatchObject({ filled: false, code: "prompt_gone" });
+    } finally { Object.assign(PROMPT_TIMING, was); }
+    const past = workday(new FDoc(), { items: uni });
+    const budget = { spent: 0, until: Date.now() - 1 } as { spent: number; until: number; cut?: boolean };
+    expect(await fillRef(ref(past, "School"), match("school", ["Example University"]), { promptBudget: budget } as never)).toMatchObject({ filled: false, code: "prompt_slow" });
+  });
+
+  test("a prompt box with no id is not a prompt taken off the page: no code", async () => {
+    const p = workday(new FDoc(), { items: uni });
+    delete p.box.attrs["id"];
+    const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(out).toMatchObject({ filled: false, reason: "manual" });
+    expect(out.code).toBeUndefined();
+  });
+
+  test("a pick that worked carries no code", async () => {
+    const p = workday(new FDoc(), { items: uni });
+    const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(out.filled).toBe(true);
+    expect(out.code).toBeUndefined();
+  });
+
+  test("every report name a prompt can give is a Detail the wire knows, and every new Detail is given by some reason", () => {
+    const given = new Set(Object.values(fillMod.PROMPT_CODE).filter((c): c is NonNullable<typeof c> => c !== null));
+    expect([...given].sort()).toEqual(["no_option_matched", "only_categories", "prompt_gone", "prompt_slow", "prompt_stuck"]);
+    for (const c of given) expect((DETAILS as readonly string[]).includes(c)).toBe(true);
   });
 });

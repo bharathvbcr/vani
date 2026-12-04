@@ -13,8 +13,11 @@ import type { FieldRef } from "./extract";
 import type { Trigger } from "./fillreportwire";
 import { type PromptBudget, PROMPT_TIMING, waitFor } from "./fill";
 import { normalizeLabel } from "./normalize";
-import { entryAs, sectionOf, stripEntryMark } from "./sections";
+import { entryAs, stripEntryMark } from "./sections";
+import { GROUP, type WdEntry, byId, entriesOf, sectionGroupOf, sectionIdOf } from "./wdsections";
 import type { FieldInfo } from "./types";
+
+export { type WdEntry, entriesOf };
 
 /** The limits of the phase. An object so a test can shorten the waits. */
 export const ENTRY_LIMITS = {
@@ -46,13 +49,6 @@ export interface WdSection {
   name: string;
 }
 
-export interface WdEntry {
-  el: HTMLElement;
-  n: number;
-  /** The id of its heading (aria-labelledby, "<Section>-<n>-panel"): what finds it again after the page re-renders. */
-  id: string;
-}
-
 const WORKDAY_HOSTS = ["myworkdayjobs.com", "myworkdaysite.com", "workday.com"];
 /**
  * Whether a host is Workday's: the domain itself or a subdomain of it (a suffix match on label boundaries, so
@@ -64,20 +60,6 @@ export function isWorkdayHost(host: string): boolean {
   return WORKDAY_HOSTS.some(d => h === d || h.endsWith("." + d));
 }
 
-const GROUP = "[role=group][aria-labelledby]";
-const sectionIdOf = (g: Element): string => {
-  const id = g.getAttribute("aria-labelledby") ?? "";
-  return id.endsWith("-section") ? id : "";
-};
-/** The section group an element is inside (the nearest one), or null. */
-function sectionGroupOf(el: Element | null): Element | null {
-  for (let n: Element | null = el; n; n = n.parentElement) if (n.matches(GROUP) && sectionIdOf(n)) return n;
-  return null;
-}
-function byId(scope: Element, id: string): HTMLElement | null {
-  for (const e of Array.from(scope.querySelectorAll<HTMLElement>("[id]"))) if (e.getAttribute("id") === id) return e;
-  return null;
-}
 const buttonText = (b: Element): string => (b.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 
 /** The add button of a section: its own (not a nested section's), and the page's data-automation-id. */
@@ -104,16 +86,6 @@ export function findSections(root: ParentNode): WdSection[] {
 /** The section with this heading id now on the page, or null (the page may have re-rendered it). */
 function refind(root: ParentNode, id: string): WdSection | null {
   return findSections(root).find(s => s.id === id) ?? null;
-}
-
-/** A section's entries in document order. */
-export function entriesOf(sec: Element): WdEntry[] {
-  const out: WdEntry[] = [];
-  for (const g of Array.from(sec.querySelectorAll<HTMLElement>(GROUP))) {
-    const m = /-(\d+)-panel$/.exec(g.getAttribute("aria-labelledby") ?? "");
-    if (m && sectionGroupOf(g) === sec) out.push({ el: g, n: Number(m[1]), id: g.getAttribute("aria-labelledby") ?? "" });
-  }
-  return out;
 }
 
 /** The Delete button in an entry's heading row, or null: no other button is ever pressed to remove an entry. */
@@ -212,7 +184,7 @@ export interface EntryOps {
   root: ParentNode;
   /** The page's host: Add and Delete are pressed on a Workday host only (isWorkdayHost). */
   host: string;
-  /** The fields under a node (scanForm); called with the whole page to get the page's own entry numbering. */
+  /** The fields under a node (scanForm): a scan of one entry numbers its fields as a scan of the page does (by the entry's position in its section). */
   scan(root: ParentNode): FieldRef[];
   /** What a control holds now (extract.readRefValue). */
   read(ref: FieldRef): string[];
@@ -255,27 +227,30 @@ const inside = (refs: readonly FieldRef[], node: Element): FieldRef[] =>
 const writable = (r: FieldRef): boolean => r.manual === "" && r.info.kind !== "file" && r.info.kind !== "password";
 
 /**
- * The entry number a field would have if its entry were the j-th of the section: the page numbers a question by its
- * occurrence over the whole page (sections.assignSections), so entry j is the first entry's number + j - 1.
+ * The field as the j-th entry of its section would present it. A field in an entry is numbered by its entry's position in the
+ * section (extract.numberRefs), so a question read in entry 1 is the same question in entry j with only the number changed.
  */
-function atEntry(r: FieldRef, j: number): FieldInfo {
-  return j <= 1 ? r.info : entryAs(r.info, sectionOf(normalizeLabel(r.info.label)) + j - 1);
-}
+const atEntry = (r: FieldRef, j: number): FieldInfo => entryAs(r.info, j);
+
+/** A label as the same question in any entry: the entry's mark is not part of it. */
+const sameLabel = (a: string, b: string): boolean => normalizeLabel(stripEntryMark(a)) === normalizeLabel(stripEntryMark(b));
 
 const keyOf = (r: FieldRef): string => r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+/** A label an entry has twice ("Year" and "Year 2") says nothing about how many entries are saved: it never decides. */
+const identifying = (r: FieldRef): boolean => r.entry?.repeated !== true;
 
 /** Which fields of a section decide whether an entry has a saved answer (kind|label keys), and how many of them must read one. */
 interface Deciding { keys: ReadonlySet<string>; need: number }
 
 /**
- * A field that only this section asks (no field of the same kind and label in another section group of the page: the page
- * numbers a question over the whole page, so a "From" date shared with Education would count the school's entries too) decides
- * alone; a section with no such field needs two fields. Worked out once per Fill from the page with every probe on it, and kept:
- * a probe deleted afterwards does not make its fields unshared again.
+ * A field that only this section asks (no field of the same kind and label in another section group of the page: entry 2 of
+ * Work Experience and of Education would read the same "Description (vani section 2)" question) decides alone; a section with
+ * no such field needs two fields. A label repeated inside one entry (identifying()) is left out. Worked out once per Fill from
+ * the page with every probe on it, and kept: a probe deleted afterwards does not make its fields unshared again.
  */
 function deciding(first: readonly FieldRef[], page: readonly FieldRef[], sec: Element): Deciding {
   const outside = new Set(page.filter(r => r.els.some(x => { const g = sectionGroupOf(x); return g !== null && g !== sec; })).map(keyOf));
-  const fields = first.filter(writable);
+  const fields = first.filter(r => writable(r) && identifying(r));
   const unique = fields.filter(r => !outside.has(keyOf(r)));
   return unique.length > 0 ? { keys: new Set(unique.map(keyOf)), need: 1 } : { keys: new Set(fields.map(keyOf)), need: 2 };
 }
@@ -284,13 +259,13 @@ const poolOf = (first: readonly FieldRef[], d: Deciding): FieldRef[] => first.fi
 /**
  * The entries the saved answers fill: the largest j (2..perSection) such that every entry up to j has an answer (the deciding
  * fields, read as entry j). The first j with none ends the count: a stale "...vani section 7" key does not add seven entries.
- * Unverified: a field that is hidden while another is on ("To" under "I currently work here") makes later entries' numbers
- * shift; the count then stops early and a second Fill continues.
+ * An entry's number is its position in the section, so a field hidden while another is on ("To" under "I currently work
+ * here"), another entry's Delete or the page's id counter does not move the numbers the count reads.
  */
 function wanted(pool: readonly FieldRef[], need: number, usable: (i: FieldInfo) => boolean): number {
   let n = 1;
   for (let j = 2; j <= ENTRY_LIMITS.perSection; j++) {
-    const hits = pool.filter(r => sectionOf(normalizeLabel(r.info.label)) + j - 1 <= 99 && usable(atEntry(r, j))).length;
+    const hits = pool.filter(r => usable(atEntry(r, j))).length;
     if (hits < need) break;
     n = j;
   }
@@ -329,7 +304,7 @@ function adoptLeftovers(ops: EntryOps): void {
 function sameAsBaseline(c: Created, now: Snapshot): boolean {
   const b = c.baseline;
   if (!b || now.items !== b.items || now.fields.length !== b.fields.length) return false;
-  return now.fields.every((f, i) => f.label === b.fields[i]!.label && f.value === b.fields[i]!.value);
+  return now.fields.every((f, i) => sameLabel(f.label, b.fields[i]!.label) && f.value === b.fields[i]!.value);
 }
 
 /**
@@ -414,8 +389,8 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
 
   /**
    * First pass, one section at a time: a section with no entry gets one press of Add. Every empty section is probed before any
-   * is judged or topped up, so the judgement sees which fields the sections share (a "From" date asked by Work Experience and by
-   * Education is numbered over both, and must not keep an Education entry, or count entries, for either).
+   * is judged or topped up, so the judgement sees which fields the sections share (a "Description" asked by Work Experience and by
+   * Education is the same question at the same entry number, and must not keep an Education entry, or count entries, for either).
    */
   const probe = async (first: WdSection): Promise<void> => {
     const sec = refind(deps.root, first.id);
@@ -556,7 +531,7 @@ export async function undoEntries(ops: EntryOps, wrote: ReadonlySet<Element>, ed
       ? true
       : now.items !== b.items || now.fields.length !== b.fields.length
         ? true
-        : now.fields.some((f, i) => f.els.some(x => edited.has(x)) || f.label !== b.fields[i]!.label || (f.value !== b.fields[i]!.value && !f.els.some(x => wrote.has(x))));
+        : now.fields.some((f, i) => f.els.some(x => edited.has(x)) || !sameLabel(f.label, b.fields[i]!.label) || (f.value !== b.fields[i]!.value && !f.els.some(x => wrote.has(x))));
     if (theirs) { report.kept++; continue; }
     if (await dropEntry(ops, c)) report.deleted++; else { report.stuck++; created.push(c); }
   }

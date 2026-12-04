@@ -50,7 +50,12 @@ export const ROW_REASONS = [
   // a frame that did not answer the Fill fan-out
   "frame_no_answer",
 ] as const;
-export const DETAILS = ["kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused"] as const;
+export const DETAILS = [
+  "kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused",
+  // a Workday prompt left undone (fill.ts PROMPT_CODE): the search found no choice that reads like the answer, or only categories;
+  // the page was too slow to open or take the pick, the open choices would not close, or the field left the page
+  "no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone",
+] as const;
 export const WIDGETS = ["native", "combobox", "aria-radio", "aria-checkbox", "contenteditable", "split-date", "split-phone", ""] as const;
 export const CLASSES = ["standard", "self_id", "secret"] as const;
 export const BANDS = ["high", "mid", "low"] as const;
@@ -191,7 +196,8 @@ function row(x: unknown): FillReportRow | null {
   if (cls !== "standard" && out.label !== "") return null;
   if (x.via !== undefined) { const v = oneOf(VIAS, x.via); if (v === null) return null; out.via = v; }
   if (x.band !== undefined) { const v = oneOf(BANDS, x.band); if (v === null) return null; out.band = v; }
-  if (x.detail !== undefined) { const v = oneOf(DETAILS, x.detail); if (v === null) return null; out.detail = v; }
+  // A detail this reader does not know (a newer build's) costs the row its detail, not the row or the report.
+  if (x.detail !== undefined) { const v = oneOf(DETAILS, x.detail); if (v !== null) out.detail = v; }
   if (x.round !== undefined) { const v = strictInt(x.round, MAX_ROUNDS); if (v === null || v === 0) return null; out.round = v; }
   if (x.ms !== undefined) { const v = strictInt(x.ms, MAX_MS); if (v === null) return null; out.ms = v; }
   return out;

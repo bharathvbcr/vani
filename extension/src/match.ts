@@ -1,7 +1,7 @@
 import { type Answer, type Bank, type FieldInfo, type Match, CHOICE_KINDS, ownAnswer } from "./types";
 import { autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
 import { classify, untouchable } from "./classify";
-import { entryReadings, legacyEntryKey, sectionLabel, sectionOf } from "./sections";
+import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf } from "./sections";
 import { type BankIndex, bankIndexFor, fuzzyCandidates } from "./bankindex";
 import { intentByKey, intentOf, motivationEssay } from "./intents";
 
@@ -230,6 +230,35 @@ export function heldReview(field: FieldInfo, bank: Bank, host: string, pageKey: 
 /** What a dated question is called in the message: its intent's own noun, else just "date" (today's date, a signature date). */
 const DATED_NOUN: Readonly<Record<string, string>> = { "earliest start date": "start date", "deadlines or timeline considerations": "deadline" };
 
+type Direction = "start" | "end";
+const START_WORDS = new Set(["from", "start", "starts", "starting", "begin", "begins", "beginning", "since"]);
+const END_WORDS = new Set(["to", "end", "ends", "ending", "until", "through", "expected", "completion"]);
+
+/** Which end of a period a normalized label asks for, read from its words before the stopword cut ("to" is one); null when it names neither or both. */
+function directionOf(normalized: string): Direction | null {
+  let start = false, end = false;
+  for (const w of normalized.split(" ")) {
+    if (START_WORDS.has(w)) start = true;
+    else if (END_WORDS.has(w)) end = true;
+  }
+  return start === end ? null : start ? "start" : "end";
+}
+
+/** A saved value a date control can take: a date (sections.parseDate, a bare year included) or an ISO week ("2026-W20"). */
+function readsAsDate(v: string): boolean {
+  return parseSavedDate(v) !== null || /^\d{4}-W\d{2}$/i.test(v.trim());
+}
+
+/** True when the answer is worded only for the other end of the period than `want` (a "from" answer for a "to" field). */
+function opposesDirection(a: Answer, want: Direction): boolean {
+  const dirs = new Set<Direction>();
+  for (const w of [a.key, ...a.labels]) {
+    const d = directionOf(normalizeLabel(w));
+    if (d) dirs.add(d);
+  }
+  return dirs.size > 0 && !dirs.has(want);
+}
+
 /** A saved value as the person typed it, at most 40 characters (counted in code points, so no character is cut in two). */
 function clipSaved(s: string): string {
   const chars = [...s.trim()];
@@ -253,13 +282,17 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
   // list is in bank order, so the candidate order (and so every tie) is the full scan's.
   const idx = bankIndexFor(bank);
   const answers = idx.answers;
-  const usable = (a: Answer) => a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId);
+  // A date field takes only an answer that reads as a date: a text answer that merely shares words with its label is not one.
+  const dateField = field.kind === "date";
+  const usable = (a: Answer) => a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId) && (!dateField || a.value.some(readsAsDate));
   const candidates: Array<{ a: Answer; via: Match["via"]; score: number }> = [];
 
   const label = normalizeLabel(field.label);
   // An answer saved before the entry marker was namespaced sits under "<question> section n".
   const legacy = legacyEntryKey(label);
   const [page] = entryReadings(label, false);
+  // A date's end of the period: "to" is a stopword, so "Work Experience To" and "work experience from" tokenise alike. Fuzzy and legacy matches never cross it.
+  const direction = dateField ? directionOf(label) : null;
 
   const stamp = (a: Answer) => Date.parse(a.updatedAt) || 0;
   // Set when this site's id for the field and the field's exact wording name two different answers: the site
@@ -301,6 +334,7 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
         candidates.push({ a, via: "label", score: 0.9 });
         continue;
       }
+      if (direction && opposesDirection(a, direction)) continue;
       // Just under an exact hit, so an entry re-saved under the new key outranks its old twin.
       if (old.has(i)) {
         candidates.push({ a, via: "label", score: 0.89 });

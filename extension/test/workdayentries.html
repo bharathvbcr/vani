@@ -16,12 +16,47 @@
     - Websites starts with two entries and Languages with one (the person's own, "Add Another"); the others start with none;
       Education's button says "Add more" and the others' "Add", whatever the text, the automation id is what marks it.
   The runner (test/workdayentries-runner.ts) drives the real scan, matching, fill, undo and entries code against it.
+  ?owner swaps the section list for the shapes a live NVIDIA My Experience page was read to have (2026-12-04, invented values):
+    - Work Experience: label[for] fields, a checkbox named currentlyWorkHere in every entry, and From/To as a fieldset with a
+      legend holding a Month and a Year spinbutton (type=text); To is taken out of the page while the box is ticked;
+    - Education: a schoolName input, a degree listbox button, a Field of Study prompt (selectinput) and GPA, and From / "To (Actual
+      or Expected)" as a fieldset whose one control is a Year spinbutton;
+    - the number in an id (workExperience-8--jobTitle) is a counter of the page's own, not the entry's position.
 -->
 <form id="app" action="#"></form>
 <script>
 window.__log = [];
 const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
-const SECTIONS = [
+const OWNER = location.search.includes("owner");
+let counter = 7; // a per-instance counter in ids that is not the entry's number
+const labelled = (id, f, label, tag, attrs) => '<div data-automation-id="formField-' + f + '"><label for="' + id + '">' + label + '</label><' + tag + ' id="' + id + '" ' + (attrs || "") + '></' + tag + '></div>';
+const part = (id, p, aria) => '<input type="text" role="spinbutton" data-automation-id="dateSection' + p + '-input" aria-label="' + aria + '" id="' + id + '-dateSection' + p + '-input">';
+const dates = (p, which, legend, month) => el('<div data-automation-id="formField-' + which + '"><fieldset><legend>' + legend + '</legend><div>' + (month ? part(p + "--" + which, "Month", "Month") : "") + part(p + "--" + which, "Year", "Year") + '</div></fieldset></div>');
+const OWNER_SECTIONS = [
+  { name: "Work Experience", slug: "Work-Experience", prefix: "workExperience", start: 4, build(body, p) {
+    body.append(el(labelled(p + "--jobTitle", "jobTitle", "Job Title*", "input", 'type="text" name="jobTitle"')));
+    body.append(el(labelled(p + "--companyName", "companyName", "Company*", "input", 'type="text" name="companyName"')));
+    body.append(el(labelled(p + "--location", "location", "Location", "input", 'type="text" name="location"')));
+    const box = el('<div data-automation-id="formField-currentlyWorkHere"><input type="checkbox" id="' + p + '--currentlyWorkHere" name="currentlyWorkHere"><label for="' + p + '--currentlyWorkHere">I currently work here</label></div>');
+    body.append(box);
+    const from = body.appendChild(dates(p, "startDate", "From*", true));
+    const to = body.appendChild(dates(p, "endDate", "To*", true)); // a form field of its own, as every field is (formField-<name>)
+    box.querySelector("input").addEventListener("change", (e) => { if (e.target.checked) to.remove(); else from.after(to); });
+    body.append(el(labelled(p + "--roleDescription", "roleDescription", "Role Description", "textarea")));
+  } },
+  { name: "Education", slug: "Education", prefix: "education", start: 0, addText: "Add more", build(body, p) {
+    body.append(el(labelled(p + "--schoolName", "schoolName", "School or University*", "input", 'type="text" name="schoolName"')));
+    body.append(el('<div data-automation-id="formField-degree"><button type="button" id="' + p + '--degree" aria-haspopup="listbox" aria-label="Degree Select One Required">Select One</button></div>'));
+    const cid = "wdprompt-" + p;
+    body.append(el('<div data-automation-id="formField-fieldOfStudy"><label for="' + p + '--fieldOfStudy">Field of Study</label><div data-uxi-widget-type="multiselect" id="' + cid + '"><div data-automation-id="multiselectInputContainer"><input placeholder="Search" autocomplete="off" aria-required="false" data-uxi-widget-type="selectinput" data-uxi-multiselect-id="' + cid + '" id="' + p + '--fieldOfStudy"><ul role="listbox" data-automation-id="selectedItemList" data-uxi-widget-type="selectinputlist"></ul></div></div></div>'));
+    body.append(el(labelled(p + "--gradeAverage", "gradeAverage", "Overall Result (GPA)", "input", 'type="text"')));
+    body.append(dates(p, "firstYearAttended", "From", false));
+    body.append(dates(p, "lastYearAttended", "To (Actual or Expected)", false));
+  } },
+];
+// A fieldset that is not a Workday date, whose year-looking control (a YYYY placeholder) has a neighbour: it is a question, not a date.
+const grad = el('<fieldset id="grad"><legend>Education</legend><div><label for="gradSchool">School</label><input id="gradSchool" type="text"></div><div><label for="gradYear">Graduation year</label><input id="gradYear" type="text" placeholder="YYYY"></div></fieldset>');
+const SECTIONS = OWNER ? OWNER_SECTIONS : [
   { name: "Work Experience", slug: "Work-Experience", prefix: "workExperience", start: 0, fields: [["jobTitle", "Job Title*"], ["companyName", "Company*"], ["location", "Location"]] },
   { name: "Education", slug: "Education", prefix: "education", start: 0, addText: "Add more", fields: [["schoolName", "School or University*"], ["gpa", "Overall Result (GPA)"]] },
   { name: "Certifications", slug: "Certifications", prefix: "certifications", start: 0, fields: [["certificationName", "Certification*"]] },
@@ -40,7 +75,8 @@ for (const s of SECTIONS) {
     const e = el('<div role="group" aria-labelledby="' + id + '"><div><h5 id="' + id + '">' + s.name + " " + n + '</h5><button type="button"><svg width="10" height="10"></svg>Delete</button></div><div></div></div>');
     e.querySelector("button").addEventListener("click", () => { window.__log.push("delete:" + id); setTimeout(() => e.remove(), 50); });
     const body = e.lastElementChild;
-    for (const [f, label] of s.fields) {
+    if (s.build) s.build(body, s.prefix + "-" + (counter += 3 + n)); // the id's number is the page's counter, not the entry's position
+    else for (const [f, label] of s.fields) {
       const fid = s.prefix + "-" + n + "--" + f;
       body.append(el('<div data-automation-id="formField-' + f + '"><label for="' + fid + '">' + label + '</label><input id="' + fid + '" type="text"></div>'));
     }
@@ -57,6 +93,11 @@ for (const s of SECTIONS) {
 const other = el('<div role="group" aria-labelledby="refs"><h4 id="refs">References</h4><label for="refname">Reference Name</label><input id="refname" type="text"><button type="button">Add another</button></div>');
 other.querySelector("button").addEventListener("click", () => window.__log.push("other-add"));
 app.append(other);
+// Not Workday's markup: a lone "year" box in a fieldset (its id reads as a year), and a month and year whose parts carry ids of their own.
+// Each sits three wrappers deep, so no control of one is "together" with a control of the other (extract.ts together()).
+const lone = el('<div><div><div><fieldset id="lone"><legend>Ended</legend><input id="end-year--0" name="endYear" type="text"></fieldset></div></div></div>');
+const dated = el('<div><div><div id="dated"><label>Started</label><input id="startMonth" data-automation-id="startMonth" placeholder="MM" type="text"><input id="startYear" data-automation-id="startYear" placeholder="YYYY" type="text"></div></div></div>');
+if (OWNER) app.append(grad, lone, dated);
 </script>
 <script>
   // ?plain: the page alone, for test/live.ts to drive with the real content script; without it the in-page runner runs.

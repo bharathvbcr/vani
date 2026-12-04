@@ -20,6 +20,10 @@ describe("a saved past work-history date fills", () => {
     ["End date", "end date", "workExperience-1--endDate", "formField-endDate"],
     ["From (vani section 2)", "from vani section 2", "workExperience-2--startDate@2", "formField-startDate@2"],
     ["Start Date (vani section 3)", "start date vani section 3", "education-3--startDate@3", "formField-startDate@3"],
+    // as scanForm names a split date inside a Workday entry: its section and legend, numbered by entry
+    ["Work Experience From", "work experience from", "", "formField-startDate"],
+    ["Work Experience To (vani section 2)", "work experience to vani section 2", "", "formField-endDate@2"],
+    ["Education From (vani section 2)", "education from vani section 2", "", "formField-firstYearAttended@2"],
   ];
   for (const [label, key, name, automationId] of cases) {
     test(JSON.stringify(label) + " (" + name + ")", () => {
@@ -28,6 +32,20 @@ describe("a saved past work-history date fills", () => {
       const field = info(label, name, automationId);
       expect(matchField(field, bank, "wd.example", NOW, null)).not.toBeNull();
       expect(whyNoMatch(field, bank, "wd.example", NOW)).toBeNull();
+    });
+  }
+});
+
+describe("a saved school year fills Education's year-only dates", () => {
+  for (const [label, key] of [["Education From", "education from"], ["Education To (Actual or Expected)", "education to actual or expected"], ["Education To (Actual or Expected) (vani section 2)", "education to actual or expected vani section 2"]] as const) {
+    test(JSON.stringify(label) + ": a past year, and a year still to come (expected graduation), are both filled", () => {
+      for (const year of ["2019", "2031"]) {
+        const bank = emptyBank();
+        bank.answers[key] = ans(key, [year]);
+        const field = info(label, "", "formField-lastYearAttended");
+        expect(matchField(field, bank, "wd.example", NOW, null)).not.toBeNull();
+        expect(whyNoMatch(field, bank, "wd.example", NOW)).toBeNull();
+      }
     });
   }
 });

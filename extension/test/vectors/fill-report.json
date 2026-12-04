@@ -3758,6 +3758,231 @@
         }
       },
       "out": null
+    },
+    {
+      "name": "a Workday prompt left undone names why",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "no_option_matched"
+          },
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "only_categories"
+          },
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "prompt_slow"
+          },
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "prompt_stuck"
+          },
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "prompt_gone"
+          }
+        ]
+      },
+      "out": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "no_option_matched"
+          },
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "only_categories"
+          },
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "prompt_slow"
+          },
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "prompt_stuck"
+          },
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "prompt_gone"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a prompt detail the reader does not know loses only that detail",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "prompt_unknown"
+          }
+        ]
+      },
+      "out": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "text",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Field of Study",
+            "name": "education--fieldOfStudy",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0
+          }
+        ]
+      }
     }
   ],
   "meta": [

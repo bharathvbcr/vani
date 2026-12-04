@@ -14,6 +14,7 @@ import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, is
 import { dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
+import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
@@ -45,6 +46,8 @@ export interface FillOutcome {
     | "too_long";
   /** Why, in words, for a resume or too_long reason. */
   detail?: string;
+  /** Why a Workday prompt was left undone, as the fill report names it (PROMPT_CODE): the report never carries `detail`'s text. */
+  code?: Detail;
   /**
    * Filled, but the driver itself doubts the result (a partial multi-select, a combobox that settled on a near option).
    * `review` cannot say this for a match that is already a review one, as Review's Apply always is.
@@ -643,6 +646,32 @@ const PROMPT_WHY = {
   open: "the choices stayed open after the pick: click elsewhere on the page to close them",
 } as const;
 
+/**
+ * What the fill report calls each reason above (fillreportwire DETAILS), or null when it names none: a choice already taken, a
+ * pick the page did not show as chosen, a saved answer too long to search for, and the note that the choices stayed open (a
+ * pick that worked) are no failure the report has a word for. idle (the page never opened the choices) is the page being slow.
+ * Total over PROMPT_WHY, so a reason added there must say what it is called here.
+ */
+export const PROMPT_CODE: Record<keyof typeof PROMPT_WHY, Detail | null> = {
+  idle: "prompt_slow",
+  empty: "no_option_matched",
+  categories: "only_categories",
+  nomatch: "no_option_matched",
+  taken: null,
+  unseen: null,
+  stuck: "prompt_stuck",
+  value: null,
+  slow: "prompt_slow",
+  gone: "prompt_gone",
+  open: null,
+};
+
+/** The report name of a PROMPT_WHY text, or undefined. */
+function promptCode(why: string): Detail | undefined {
+  const key = (Object.keys(PROMPT_WHY) as Array<keyof typeof PROMPT_WHY>).find(k => PROMPT_WHY[k] === why);
+  return key === undefined ? undefined : PROMPT_CODE[key] ?? undefined;
+}
+
 type PromptKind = "failed" | "has_value" | "present";
 /** stop: the page is not answering (no popup, or one that will not close), so the next value would wait just as long. kind: why nothing was added. */
 type PromptTry =
@@ -868,13 +897,15 @@ interface PromptRun { multi: boolean; overwrite: boolean; seen: string[]; budget
 async function drivePrompt(el: HTMLElement, values: string[], question: string, run: PromptRun): Promise<Result> {
   const box = promptBox(el);
   const wanted = [...new Set(values.map(v => v.trim()).filter(v => v !== ""))].slice(0, MAX_PROMPT_VALUES);
-  if (!box || !box.getAttribute("id") || wanted.length === 0) return { ok: false, reason: "manual" };
+  if (!box) return { ok: false, reason: "manual", code: PROMPT_CODE.gone! }; // no prompt left to drive: the page replaced it
+  if (!box.getAttribute("id")) return { ok: false, reason: "manual" }; // a prompt with nothing to tie its popup to: there, but not drivable, and no report name for that
+  if (wanted.length === 0) return { ok: false, reason: "manual" };
   // One budget for this field and one for the whole fill: no step is started past either.
   const start = Date.now();
   const byDeadline = (run.budget.until ?? Infinity) - start;
   const room = Math.min(PROMPT_TIMING.total - run.budget.spent, byDeadline);
   const cutBy = (): void => { if (byDeadline <= Math.min(PROMPT_TIMING.field, PROMPT_TIMING.total - run.budget.spent)) run.budget.cut = true; };
-  if (room <= 0) { cutBy(); return { ok: false, reason: "manual", detail: PROMPT_WHY.slow }; }
+  if (room <= 0) { cutBy(); return { ok: false, reason: "manual", detail: PROMPT_WHY.slow, code: PROMPT_CODE.slow! }; }
   const d: PromptDrive = { multi: run.multi, overwrite: run.overwrite, seen: run.seen, end: start + Math.min(PROMPT_TIMING.field, room) };
   const prev = activeIn(el);
   let added = 0, present = 0, missed = 0;
@@ -901,7 +932,8 @@ async function drivePrompt(el: HTMLElement, values: string[], question: string, 
   if (added === 0) {
     if ((present > 0 || stoppedHas) && missed === 0) return { ok: false, reason: "has_value" };
     const detail = [why, open ? PROMPT_WHY.open : ""].filter(Boolean).join("; ");
-    return { ok: false, reason: "manual", ...(detail ? { detail } : {}) };
+    const code = promptCode(why); // the first reason: the joined text is for the person, the report names one thing
+    return { ok: false, reason: "manual", ...(detail ? { detail } : {}), ...(code ? { code } : {}) };
   }
   return { ok: true, review: missed > 0 || review, ...(open ? { detail: PROMPT_WHY.open } : {}) };
 }
@@ -953,10 +985,10 @@ function promptRestore(el: HTMLElement): (() => void) | null {
 }
 
 /** ISO text for a native date or month input, or null when the saved value cannot be written there. */
-function isoFor(type: "date" | "month", saved: string): string | null {
+export function isoFor(type: "date" | "month", saved: string): string | null {
   const p = parseDate(saved);
   if (!p) return null;
-  if (type === "month") return `${p.y}-${p.m}`;
+  if (type === "month") return p.m ? `${p.y}-${p.m}` : null; // a year alone is not a month: "YYYY-" would be written and blanked
   return p.d ? `${p.y}-${p.m}-${p.d}` : null; // a month with no day is not a date
 }
 
@@ -1019,6 +1051,7 @@ function setPart(el: HTMLElement, role: string, want: string): boolean {
 function fillSplitDate(ref: FieldRef, saved: string): { ok: boolean; partial: boolean; long?: string } {
   const p = parseDate(saved);
   if (!p) return { ok: false, partial: false };
+  if (p.m === "" && ref.parts?.includes("month")) return { ok: false, partial: false }; // a year alone is no month and year: never half a date
   let any = false, partial = false;
   let long: string | undefined;
   ref.els.forEach((el, k) => {
@@ -1133,7 +1166,7 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   if (opts.forget !== false) forgetFills();
 }
 
-type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; recheck?: () => boolean };
+type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; recheck?: () => boolean };
 
 /** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it. */
 function keptResult(w: WriteResult): Result {
@@ -1481,7 +1514,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
       mark(ref, true, r.detail);
       return no({ label, filled: false, reason: "too_long", detail: r.detail, key });
     }
-    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), key });
+    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), key });
     const review = m.review || r.review === true;
     // Yellow only for an embedding's reading (Match.meaning, or a pick made while the list was open for a match that was
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
