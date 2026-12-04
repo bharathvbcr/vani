@@ -1122,6 +1122,18 @@ describe("Mac app bank round trips", () => {
     expect(r.added).toBe(0); // a dropped row comes off the added count first
     expect(host.answers.country).toBeDefined(); // the host kept one of the two
     expect(host.answers.city!.value).toEqual(["v"]); // and dropped the other: the old row stands
+    // Which row the app dropped is not said, so no row is claimed as stored (a "learned" fill-report row would hide an issue).
+    expect((reply as { stored?: number[] }).stored).toEqual([]);
+  });
+
+  test("a capture the app took whole names the rows it stored, by their index in the message", async () => {
+    await reset();
+    const reply = (await ask({ type: "capture", host: "jobs.example", fields: [
+      { kind: "text", label: "Favourite tool", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [""] },
+      { kind: "text", label: "Favourite tool brand", name: "", autocomplete: "", automationId: "", options: [], required: false, value: ["Acme"] },
+    ] })).replies[0] as { added: number; stored?: number[] };
+    expect(reply.added).toBe(1);
+    expect(reply.stored).toEqual([1]); // the empty row was skipped
   });
 
   test("a key the bank no longer holds is not invented", async () => {

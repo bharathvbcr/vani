@@ -486,8 +486,12 @@ export function isFillReply(r: unknown): r is FillReply {
     (r.fields === undefined || (typeof r.fields === "number" && Number.isInteger(r.fields) && r.fields >= 0 && r.fields <= 1_000_000));
 }
 
+/** A capture reply's stored rows: indexes into the message's fields, which the background caps at 500. */
+const isStoredRows = (x: unknown): x is number[] =>
+  Array.isArray(x) && x.length <= 500 && x.every(i => Number.isInteger(i) && (i as number) >= 0 && (i as number) < 500);
+
 export function isCaptureReply(r: unknown): r is CaptureReply {
-  return isRecord(r) && COUNTS.every(k => isCount(r[k])) && (r.unchanged === undefined || isCount(r.unchanged)) && (r.skippedFull === undefined || isCount(r.skippedFull)) && (r.refused === undefined || (typeof r.refused === "string" && r.refused.length <= 500));
+  return isRecord(r) && COUNTS.every(k => isCount(r[k])) && (r.unchanged === undefined || isCount(r.unchanged)) && (r.skippedFull === undefined || isCount(r.skippedFull)) && (r.stored === undefined || isStoredRows(r.stored)) && (r.refused === undefined || (typeof r.refused === "string" && r.refused.length <= 500));
 }
 
 export function isScanReply(r: unknown): r is ScanReply {

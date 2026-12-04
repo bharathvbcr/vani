@@ -32,12 +32,14 @@ function target() {
 }
 
 type Reply = Record<string, unknown>;
-async function scenario(reply: Reply | null, onLearned: (f: readonly FieldInfo[]) => void, touched: number[] = [0, 1, 2, 3]): Promise<boolean> {
+/** A reply naming the sent rows with these labels as stored (by their index in the batch the tracker sent). */
+const storing = (counts: Reply, labels: string[]) => (sent: FieldInfo[]): Reply => ({ ...counts, stored: sent.flatMap((f, i) => labels.includes(f.label) ? [i] : []) });
+async function scenario(reply: Reply | null | ((sent: FieldInfo[]) => Reply), onLearned: (f: readonly FieldInfo[]) => void, touched: number[] = [0, 1, 2, 3]): Promise<boolean> {
   const win = Object.assign(target(), { location: { href: "https://jobs.example/apply" } });
   const doc = Object.assign(target(), { nodeType: 9, defaultView: win, visibilityState: "visible" });
   const t = createTracker({
     doc: doc as unknown as Document, host: "jobs.example", getBank: async () => emptyBank(), isTrusted: () => true,
-    send: async () => reply as never, onLearned, commitMs: 10,
+    send: async fields => (typeof reply === "function" ? reply(fields) : reply) as never, onLearned, commitMs: 10,
   });
   for (const i of touched) doc.fire("change", els[i]!);
   let threw = false;
@@ -50,13 +52,22 @@ const counts = { added: 2, updated: 0, skippedSecret: 1, skippedSelfId: 0, skipp
 const out: Record<string, unknown> = {};
 const grab = (name: string) => (f: readonly FieldInfo[]) => { out[name] = f.map(x => x.label); };
 
-await scenario(counts, grab("saved"));
-await scenario({ ...counts, added: 0, updated: 1 }, grab("updated"));
-await scenario({ ...counts, added: 0, updated: 0 }, grab("nothingStored"));
+const both = ["Favourite colour", "Favourite editor"];
+await scenario(storing(counts, both), grab("saved"));
+await scenario(storing({ ...counts, added: 0, updated: 2 }, both), grab("updated"));
+await scenario(storing({ ...counts, added: 0, updated: 0 }, []), grab("nothingStored"));
+// The background stored one of the two: only that one is claimed.
+await scenario(storing({ ...counts, added: 1 }, ["Favourite editor"]), grab("oneStored"));
+// A reply that does not say which rows it stored claims none.
+await scenario(counts, grab("noStoredList"));
+// A stored index naming the model draft still never makes it the person's answer; an index past the batch names nothing.
+await scenario(storing(counts, ["Notes drafted by a model"]), grab("draftStored"));
+await scenario({ ...counts, stored: [99] }, grab("outOfRange"));
 await scenario({ error: "capture is turned off for this site" }, grab("refused"));
 await scenario(null, grab("failed"));
-await scenario({ ...counts, skippedFull: 1 }, grab("bankFull"));
-out.throwingCallbackBreaksFlush = await scenario(counts, () => { throw new Error("report failed"); });
+// The bank filled part way: the row it did store is still claimed, the refused one is not.
+await scenario(storing({ ...counts, added: 1, skippedFull: 1 }, ["Favourite colour"]), grab("bankFull"));
+out.throwingCallbackBreaksFlush = await scenario(storing(counts, both), () => { throw new Error("report failed"); });
 out.onlySecretTouched = "none";
-await scenario(counts, grab("onlySecret"), [2]);
+await scenario(storing(counts, ["Account password"]), grab("onlySecret"), [2]);
 console.log(JSON.stringify(out));

@@ -12,11 +12,16 @@ describe("tracker onLearned", () => {
     // The password (a secret, sent empty) and the model draft (saved for review only) are not the person's answers.
     expect(got.saved).toEqual(["Favourite colour", "Favourite editor"]);
     expect(got.updated).toEqual(["Favourite colour", "Favourite editor"]);
-    // Nothing was stored, the background refused, the call failed, or the bank is full: nothing is claimed.
+    // Only the rows the background says it stored: one of two, or (bank full part way) the one that fit.
+    expect(got.oneStored).toEqual(["Favourite editor"]);
+    expect(got.bankFull).toEqual(["Favourite colour"]);
+    // Nothing was stored, the background refused, the call failed, or the reply named no rows: nothing is claimed.
     expect(got.nothingStored).toBeUndefined();
     expect(got.refused).toBeUndefined();
     expect(got.failed).toBeUndefined();
-    expect(got.bankFull).toBeUndefined();
+    expect(got.noStoredList).toBeUndefined();
+    expect(got.draftStored).toBeUndefined();
+    expect(got.outOfRange).toBeUndefined();
     // A secret alone sends nothing (a non-explicit flush holds it back), so there is nothing to report.
     expect(got.onlySecret).toBeUndefined();
     // A reporting failure never stops the capture.

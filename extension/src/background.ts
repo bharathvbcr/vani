@@ -560,7 +560,8 @@ async function bumpFills(keys: string[]): Promise<void> {
 function refusedByApp(counts: Omit<CaptureResult, "bank">, dropped: number): Omit<CaptureResult, "bank"> {
   const n = Math.max(0, Math.min(dropped, counts.added + counts.updated));
   const fromAdded = Math.min(n, counts.added);
-  return { ...counts, added: counts.added - fromAdded, updated: counts.updated - (n - fromAdded), skippedSecret: counts.skippedSecret + n };
+  // Which rows the app dropped is not said, so none is claimed as stored.
+  return { ...counts, added: counts.added - fromAdded, updated: counts.updated - (n - fromAdded), skippedSecret: counts.skippedSecret + n, ...(n > 0 ? { stored: [] } : {}) };
 }
 
 /** A field an extension sender's message may carry. A page's `url` is read only through pageSentURL (appliedSignal, jobRow, jobKey); a page's `key` is refused by checkSender. */
@@ -637,7 +638,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         const where = mode === "mac-app" ? "the Mac app did not save it" : "this browser did not save it (the Mac app is not reachable)";
         throw new Error(`${where}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
       }
-      if (result) void logActivity({ event: "capture", host: msg.host, counts: { ...result } });
+      if (result) { const { stored: _, ...counts } = result; void logActivity({ event: "capture", host: msg.host, counts }); }
       return result;
     }
     case "filled": {

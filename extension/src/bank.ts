@@ -103,6 +103,12 @@ export interface CaptureResult {
   skippedEmpty: number;
   /** Rows refused because the bank already holds MAX_ANSWERS answers (see mergeCapture). Absent from a host that predates it. */
   skippedFull?: number;
+  /**
+   * The rows saved as the person's own answer (added or updated from what they typed), by index into the captured
+   * fields. Not a Fill value coming back, a basics removal, or a row the bank skipped, kept or refused. The page's
+   * fill report claims these as "learned"; a reply without it claims none.
+   */
+  stored?: number[];
 }
 
 /** The key an answer is stored under: the autocomplete meaning if any, else the label. */
@@ -322,9 +328,9 @@ function learnFromSubmit(answers: Record<string, Answer>, f: FieldInfo, host: st
 
 export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null, submitted = false): CaptureResult {
   const out: Bank = { ...bank, answers: { ...bank.answers } };
-  const res: CaptureResult = { bank: out, added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 };
+  const res: CaptureResult = { bank: out, added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: [] };
   const owners = ownerIndex(out.answers);
-  for (const f of fields) {
+  for (const [i, f] of fields.entries()) {
     if (f.kind === "password") { res.skippedSecret++; continue; }
     if (untouchable(f.kind)) continue;
     const sens = classify(f);
@@ -419,6 +425,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     out.answers[target] = next;
     owners.add(next);
     if (prev) res.updated++; else res.added++;
+    res.stored!.push(i);
 
     // Review's copy took this wording for the hinted answer: no other answer keeps it, or Fill would find two holders.
     if (hinted && label) {

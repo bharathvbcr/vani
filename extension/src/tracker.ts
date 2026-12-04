@@ -68,8 +68,8 @@ export interface TrackerDeps {
    */
   onCorrection?: (ref: FieldRef) => void;
   /**
-   * A flush's save was accepted and stored answers (the reply counted an add or an update, and no refusal, failure or
-   * full bank): the fields it sent that hold an answer of the person's own. Carries each field's own page text, as a
+   * A flush's save was accepted and stored answers: the fields the reply names as stored (CaptureResult.stored) that hold
+   * an answer of the person's own. Carries each field's own page text, as a
    * scan read it; the content script turns them into "learned" rows. Not called for the pagehide flush (the page is going).
    */
   onLearned?: (fields: readonly FieldInfo[]) => void;
@@ -424,16 +424,20 @@ export function createTracker(d: TrackerDeps): Tracker {
       ...(refused !== undefined ? { refused } : {}),
       unchanged: diff.unchanged + skipped, reason, failed: batch.length > 0 && reply === null, notSent: diff.send.length - batch.length,
     };
-    if (reply && !res.failed && !res.refused && !reply.skippedFull && reply.added + reply.updated > 0) learned(batch);
+    if (reply && !res.failed && !res.refused) learned(batch, reply.stored);
     d.onResult?.(res);
     return res;
   }
 
-  /** The batch fields that hold an answer of the person's own: not a secret or withheld self-ID field (sent empty), not a model draft or a provider's value (saved for review only). */
-  function learned(batch: readonly FieldInfo[]): void {
-    if (!d.onLearned) return;
+  /** The batch fields the background stored that hold an answer of the person's own: not a secret or withheld self-ID field (sent empty), not a model draft or a provider's value (saved for review only). */
+  function learned(batch: readonly FieldInfo[], stored: readonly number[] | undefined): void {
+    // Only the rows the background says it stored: a row it skipped, kept or refused (the bank full) was not learned.
+    if (!d.onLearned || !Array.isArray(stored) || stored.length === 0) return;
+    const rows = new Set(stored);
+    const kept = batch.filter((f, i) => rows.has(i) && f.kind !== "password" && classify(f) !== "secret" && f.drafted !== true && f.aiApplied !== true && f.value.some(v => v.trim() !== ""));
+    if (kept.length === 0) return;
     try {
-      d.onLearned(batch.filter(f => f.kind !== "password" && classify(f) !== "secret" && f.drafted !== true && f.aiApplied !== true && f.value.some(v => v.trim() !== "")));
+      d.onLearned(kept);
     } catch { /* a reporting failure must not stop the capture */ }
   }
 
