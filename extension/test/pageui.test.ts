@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PAGE_CSS, mountUi, notice, noticeCard, panel, section, tooltip, boardCard, type PanelOptions } from "../src/pageui";
+import {
+  PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, panel, section, tooltip, boardCard,
+  type AvoidControl, type AvoidInput, type Box, type PanelOptions
+} from "../src/pageui";
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -17,6 +20,8 @@ class FakeNode {
   set textContent(v: string) { this.own = v; this.children = []; }
   setAttribute(k: string, v: string): void { this.attrs.set(k, String(v)); }
   removeAttribute(k: string): void { this.attrs.delete(k); }
+  hasAttribute(k: string): boolean { return this.attrs.has(k); }
+  closest(sel: string): FakeNode | null { let n: FakeNode | null = this; while (n) { if (sel.startsWith(".") && (n.attrs.get("class") ?? "").split(" ").includes(sel.slice(1))) return n; n = n.parent; } return null; }
   getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
   append(...nodes: FakeNode[]): void { for (const n of nodes) { n.parent = this; this.children.push(n); } }
   remove(): void { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; }
@@ -324,5 +329,211 @@ describe("page text is text", () => {
   test("an unknown badge tone falls back to muted", () => {
     const p = panel(doc, opts({ portal: { text: "X", tone: "bogus" as never } }));
     expect(asNode(p.el).html()).toContain("badge badge-muted");
+  });
+});
+
+describe("keeping clear of the page's controls (decideDock)", () => {
+  const box = (left: number, top: number, w: number, h: number): Box => ({ left, top, right: left + w, bottom: top + h });
+  const ctl = (b: Box, weight = CONTROL_WEIGHT): AvoidControl => ({ box: b, weight });
+  // A 1280x800 viewport, the dock 380 wide and 200 tall; its default corner covers x 884..1264, y 584..784.
+  const base = (over: Partial<AvoidInput> = {}): AvoidInput => ({
+    viewport: { width: 1280, height: 800 }, size: { width: 380, height: 200 }, stackWidth: 380,
+    controls: [], bars: [], current: null, dragged: null, ...over
+  });
+  const placed = (d: ReturnType<typeof decideDock>) => { if (d.action !== "place") throw new Error("expected place, got " + d.action); return d.placement; };
+  const nextButton = box(1100, 600, 120, 40);
+
+  test("with nothing on the page the dock stays in the default corner", () => {
+    expect(placed(decideDock(base()))).toEqual({ corner: "br", side: "right", right: 16, bottom: 16 });
+  });
+
+  test("a sticky footer with Next at the bottom right: the dock sits just above the footer, on the right", () => {
+    const footer = box(0, 740, 1280, 60);
+    const next = box(1100, 750, 120, 40);
+    const p = placed(decideDock(base({ bars: [footer], controls: [ctl(next, PRIMARY_WEIGHT), ctl(box(900, 750, 100, 40))] })));
+    expect(p).toMatchObject({ corner: "br", side: "right", right: 16, bottom: 16 + 60 });
+  });
+
+  test("a control in the default corner moves the dock to the corner that covers least, the default winning ties", () => {
+    const p = placed(decideDock(base({ controls: [ctl(nextButton, PRIMARY_WEIGHT)] })));
+    expect(p.corner).toBe("bl");
+    expect(p).toMatchObject({ side: "left", right: 1280 - 380 - 16, bottom: 16 });
+  });
+
+  test("a primary action weighs more than a field: the dock covers the field", () => {
+    const field = ctl(box(900, 600, 300, 40));
+    // the default corner covers the field; every other corner covers a primary action or two fields
+    const others = [ctl(box(30, 600, 120, 40), PRIMARY_WEIGHT), ctl(box(900, 40, 120, 40), PRIMARY_WEIGHT), ctl(box(30, 40, 120, 40), PRIMARY_WEIGHT)];
+    expect(placed(decideDock(base({ controls: [field, ...others] }))).corner).toBe("br");
+  });
+
+  test("it stays in the current corner unless another is clearly better (no hopping while scrolling)", () => {
+    // one small field in each corner, all the same weight: a tie
+    const each = [ctl(box(30, 700, 60, 30)), ctl(box(1100, 700, 60, 30)), ctl(box(1100, 40, 60, 30)), ctl(box(30, 40, 60, 30))];
+    expect(placed(decideDock(base({ controls: each, current: "bl" }))).corner).toBe("bl");
+    expect(placed(decideDock(base({ controls: each, current: null }))).corner).toBe("br");
+    // now the current corner covers four fields and the others one each: moving is clearly better
+    const crowded = [ctl(box(40, 600, 100, 30)), ctl(box(40, 650, 100, 30)), ctl(box(40, 700, 100, 30))];
+    expect(placed(decideDock(base({ controls: [...each, ...crowded], current: "bl" }))).corner).toBe("br");
+  });
+
+  test("the top corners are offset past a bar on the top edge", () => {
+    const header = box(0, 0, 1280, 64);
+    const blocked = [ctl(box(900, 600, 300, 100), PRIMARY_WEIGHT), ctl(box(20, 600, 300, 100), PRIMARY_WEIGHT)];
+    const p = placed(decideDock(base({ bars: [header], controls: blocked })));
+    expect(p.corner).toBe("tr");
+    expect(p.bottom).toBe(800 - 200 - 16 - 64);
+  });
+
+  test("controls everywhere, primary ones in every corner: the panel is folded", () => {
+    const corners = [box(900, 600, 300, 100), box(20, 600, 300, 100), box(900, 40, 300, 100), box(20, 40, 300, 100)];
+    expect(decideDock(base({ controls: corners.map(b => ctl(b, PRIMARY_WEIGHT)) })).action).toBe("yield");
+  });
+
+  test("controls everywhere that are not primary: the dock still goes to the least-covered corner, no fold", () => {
+    const corners = [box(900, 600, 300, 100), box(20, 600, 300, 100), box(900, 40, 300, 100), box(20, 40, 300, 100)];
+    expect(decideDock(base({ controls: corners.map(b => ctl(b)) })).action).toBe("place");
+  });
+
+  test("a dragged position is never moved: it is kept, or the panel is folded when it covers a primary action", () => {
+    const dragged = { right: 100, bottom: 100, side: "right" as const };   // covers x 800..1180, y 500..700
+    expect(decideDock(base({ dragged })).action).toBe("clear");
+    expect(decideDock(base({ dragged, controls: [ctl(box(900, 600, 120, 40), PRIMARY_WEIGHT)] })).action).toBe("yield");
+    expect(decideDock(base({ dragged, controls: [ctl(box(900, 600, 120, 40))] })).action).toBe("clear");
+    // the same primary action somewhere else does not matter
+    expect(decideDock(base({ dragged, controls: [ctl(box(1100, 750, 120, 40), PRIMARY_WEIGHT)] })).action).toBe("clear");
+    // a dragged dock on the left is measured from the left of the stack
+    const left = { right: 1280 - 380 - 20, bottom: 100, side: "left" as const };
+    expect(decideDock(base({ dragged: left, controls: [ctl(box(40, 600, 120, 40), PRIMARY_WEIGHT)] })).action).toBe("yield");
+    expect(decideDock(base({ dragged: left, controls: [ctl(box(900, 600, 120, 40), PRIMARY_WEIGHT)] })).action).toBe("clear");
+  });
+
+  test("a sliver of a huge control is not covering it", () => {
+    const page = ctl(box(0, 0, 1280, 800), PRIMARY_WEIGHT);   // a full-page element mislabelled primary
+    expect(decideDock(base({ controls: [page], dragged: { right: 16, bottom: 16, side: "right" } })).action).toBe("clear");
+  });
+
+  test("a folded panel is smaller, so it can clear a control the open one covered", () => {
+    const c = [ctl(box(1100, 740, 120, 40), PRIMARY_WEIGHT)];
+    expect(decideDock(base({ controls: c, size: { width: 380, height: 200 } })).action).toBe("place");
+    // an open panel that cannot move anywhere clear still folds
+    const all = [box(900, 600, 300, 100), box(20, 600, 300, 100), box(900, 40, 300, 100), box(20, 40, 300, 100)].map(b => ctl(b, PRIMARY_WEIGHT));
+    expect(decideDock(base({ controls: all })).action).toBe("yield");
+    expect(decideDock(base({ controls: all, size: { width: 120, height: 40 } })).action).toBe("place");
+  });
+
+  test("bars: a narrow fixed element, a tall one, or one off the edge is a control, not a bar", () => {
+    const wide = placed(decideDock(base({ bars: [box(0, 740, 1280, 60)] })));
+    expect(wide.bottom).toBe(76);
+    expect(placed(decideDock(base({ bars: [box(900, 740, 300, 60)] }))).bottom).toBe(16);        // a chat bubble's strip
+    expect(placed(decideDock(base({ bars: [box(0, 300, 1280, 500)] }))).bottom).toBe(16);        // a backdrop covering most of the page
+    expect(placed(decideDock(base({ bars: [box(0, 500, 1280, 100)] }))).bottom).toBe(16);        // not on the edge
+  });
+
+  test("adversarial rectangles and weights are ignored, never thrown on", () => {
+    const bad: AvoidControl[] = [
+      { box: { left: Number.NaN, top: 0, right: 10, bottom: 10 }, weight: PRIMARY_WEIGHT },
+      { box: { left: 10, top: 10, right: 10, bottom: 30 }, weight: PRIMARY_WEIGHT },          // zero width
+      { box: { left: 30, top: 30, right: 10, bottom: 10 }, weight: PRIMARY_WEIGHT },          // negative
+      { box: box(900, 600, 300, 100), weight: Number.NaN },
+      { box: box(900, 600, 300, 100), weight: -5 },
+      { box: { left: 0, top: 0, right: Infinity, bottom: 10 }, weight: PRIMARY_WEIGHT },
+      undefined as unknown as AvoidControl,
+      { box: undefined as unknown as Box, weight: 1 }
+    ];
+    expect(boundControls(bad)).toEqual([]);
+    expect(placed(decideDock(base({ controls: bad, bars: [{ left: Number.NaN, top: 0, right: 1, bottom: 1 }] })))).toMatchObject({ corner: "br", bottom: 16 });
+  });
+
+  test("an unusable viewport or size decides nothing", () => {
+    for (const v of [{ width: 0, height: 800 }, { width: 1280, height: -1 }, { width: Number.NaN, height: 800 }]) expect(decideDock(base({ viewport: v })).action).toBe("keep");
+    for (const s of [{ width: 0, height: 10 }, { width: 10, height: Number.NaN }]) expect(decideDock(base({ size: s })).action).toBe("keep");
+    expect(decideDock(base({ dragged: { right: Number.NaN, bottom: 1, side: "right" } })).action).toBe("keep");
+    expect(decideDock(base({ controls: undefined as unknown as AvoidControl[] })).action).toBe("place");
+  });
+
+  test("a viewport smaller than the stack never puts it off-screen", () => {
+    for (const current of [null, "br", "bl", "tr", "tl"] as const) {
+      const d = decideDock(base({ viewport: { width: 300, height: 120 }, stackWidth: 380, size: { width: 380, height: 200 }, current, bars: [box(0, 60, 300, 60)] }));
+      const p = placed(d);
+      expect(p.right).toBeGreaterThanOrEqual(0);
+      expect(p.bottom).toBeGreaterThanOrEqual(0);
+      expect(p.right).toBeLessThanOrEqual(Math.max(0, 300 - 380));
+      expect(p.bottom).toBeLessThanOrEqual(Math.max(0, 120 - 200));
+    }
+  });
+
+  test("beyond the bound, the heaviest controls are the ones kept: a primary action last of 5000 is still weighed", () => {
+    const many: AvoidControl[] = Array.from({ length: 5000 }, (_, i) => ctl(box(i % 800, 10, 20, 20)));   // all along the top
+    many.push(ctl(box(1100, 600, 120, 40), PRIMARY_WEIGHT));
+    expect(boundControls(many)).toHaveLength(MAX_AVOID_CONTROLS);
+    expect(boundControls(many)[0]!.weight).toBe(PRIMARY_WEIGHT);
+    expect(placed(decideDock(base({ controls: many }))).corner).not.toBe("br");
+  });
+
+  test("an absurd control count is cut before it is sorted", () => {
+    const huge: AvoidControl[] = Array.from({ length: 200000 }, (_, i) => ctl(box(i % 1000, 5, 4, 4)));
+    const t0 = Date.now();
+    expect(boundControls(huge).length).toBe(MAX_AVOID_CONTROLS);
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+
+  test("the wording of a primary action", () => {
+    for (const t of ["Next", "Save and Continue", "Save & Continue", "Continue", "Submit Application", "Review", "Apply now", "Finish"]) expect(isPrimaryLabel(t)).toBe(true);
+    for (const t of ["Back", "Cancel", "Add another", "Upload", "Nextdoor", ""]) expect(isPrimaryLabel(t)).toBe(false);
+    expect(isPrimaryLabel("Go", "submit")).toBe(true);
+    expect(isPrimaryLabel("Go", "button", "bottom-navigation-next-button")).toBe(true);
+    expect(isPrimaryLabel("Go", "button", "pageFooter")).toBe(true);
+    expect(isPrimaryLabel("x".repeat(100000))).toBe(false);
+  });
+});
+
+describe("the compact pill and the person's keys", () => {
+  test("the stylesheet folds a minimised or yielded panel to its header, aligned to the dock's edge, and animates the corner moves", () => {
+    expect(PAGE_CSS).toContain(".dock > .panel[data-min], .stack[data-yield] .dock > .panel { width: auto; max-width: 100%; }");
+    expect(PAGE_CSS).toContain(".stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }");
+    expect(PAGE_CSS).toContain('.stack[data-side="left"] .dock { align-items: flex-start; }');
+    expect(PAGE_CSS).toContain(".stack[data-drag] { transition: none; }");
+    expect(PAGE_CSS).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^}]*\.stack \{ transition: none; \}/);
+    expect(/[^\x00-\x7f]/.test(PAGE_CSS)).toBe(false);
+  });
+
+  test("Escape inside the panel minimises it, once, and only for a trusted keypress", () => {
+    const { doc } = fakeDoc();
+    const seen: boolean[] = [];
+    const p = panel(doc, opts({ onMinimize: m => { seen.push(m); } }));
+    const key = (ev: object): void => { for (const f of asNode(p.el).listeners.get("keydown") ?? []) f(ev); };
+    key({ key: "Escape", isTrusted: false });
+    key({ key: "a", isTrusted: true });
+    expect(seen).toEqual([]);
+    expect(asNode(p.el).attrs.has("data-min")).toBe(false);
+    key({ key: "Escape", isTrusted: true });
+    expect(seen).toEqual([true]);
+    expect(asNode(p.el).attrs.has("data-min")).toBe(true);
+    key({ key: "Escape", isTrusted: true });
+    expect(seen).toEqual([true]);
+  });
+
+  test("while the kit has folded the panel, its button expands it without touching the remembered minimised state", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const seen: boolean[] = [];
+    const p = panel(doc, opts({ onMinimize: m => { seen.push(m); } }));
+    ui.dock.append(p.el);
+    const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+    stack.setAttribute("data-yield", "");
+    let persons = 0;
+    stack.addEventListener(PERSON_EVENT, () => { persons++; });
+    // the fake has no event bubbling: deliver what the panel dispatches to the stack
+    (asNode(p.el) as FakeNode & { dispatchEvent?: (e: { type: string }) => void }).dispatchEvent = (e: { type: string }) => { for (const f of stack.listeners.get(e.type) ?? []) f(e); };
+    p.minimize.click();
+    expect(persons).toBe(1);
+    expect(seen).toEqual([]);
+    expect(asNode(p.el).attrs.has("data-min")).toBe(false);
+    // without the fold, the same click minimises as it always did
+    stack.removeAttribute("data-yield");
+    p.minimize.click();
+    expect(seen).toEqual([true]);
+    expect(asNode(p.el).attrs.has("data-min")).toBe(true);
   });
 });
