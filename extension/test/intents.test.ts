@@ -212,3 +212,24 @@ describe("company-motivation essays", () => {
     expect(matchField(field({ label: "Why are you leaving your current role?", kind: "textarea" }), bank, host)?.value).toEqual(["Growth"]);
   });
 });
+
+// Education wordings are not an intent family. Intents are the popup's basics and are mirrored in Concept.swift;
+// degree and school, the sibling questions, are likewise left to the meaning check (similar.ts, yellow), and "major" and
+// "discipline" also mean something else on a form ("major achievements", an engineering discipline). So these read as none.
+describe("education wordings are not intents", () => {
+  test.each([
+    ["Field of Study"], ["Major"], ["Area of Study"], ["Discipline"], ["Degree"], ["School or University"],
+    ["Major achievements"], ["Major league experience"], ["Describe your major accomplishment"],
+  ])("reads as no intent: %s", label => {
+    expect(intentOf(label)).toBe("");
+  });
+
+  test("a saved major does not fill a Field of Study question by wording alone, and a saved entry 2 still fills its own", () => {
+    const row = (key: string, value: string) => ({ key, labels: [key], kind: "text" as const, value: [value], sensitivity: "standard" as const, signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-01T00:00:00.000Z", review: false });
+    const bank = emptyBank();
+    for (const a of [row("major", "Example Studies"), row("field of study vani section 2", "Second Studies")]) bank.answers[a.key] = a;
+    expect(matchField(field({ label: "Field of Study" }), bank, "x.example")).toBe(null);
+    expect(matchField(field({ label: "Field of Study (vani section 2)" }), bank, "x.example")?.value).toEqual(["Second Studies"]);
+    expect(matchField(field({ label: "Major achievements" }), bank, "x.example")).toBe(null);
+  });
+});
