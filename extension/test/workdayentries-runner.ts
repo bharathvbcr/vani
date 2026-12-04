@@ -71,6 +71,16 @@ async function owner(): Promise<void> {
     && J(box.map(r => r.info.label)) === J(["I currently work here", "I currently work here (vani section 2)", "I currently work here (vani section 3)", "I currently work here (vani section 4)"]), J(box.map(r => [r.info.label, r.els.length])));
   check("dates: Work Experience From/To are named for their section and numbered by entry", J(labelsIn("Work Experience", "date")) === J(N(["Work Experience From", "Work Experience To", "Work Experience From (vani section 2)", "Work Experience To (vani section 2)", "Work Experience From (vani section 3)", "Work Experience To (vani section 3)", "Work Experience From (vani section 4)", "Work Experience To (vani section 4)"])), J(labelsIn("Work Experience", "date")));
 
+  // A saved text answer whose key only shares words with a date's label ("education to" is "education actual expected" once "to" and "or" are
+  // stopwords) answers no date: the probe entry is deleted again, not kept for a date it cannot fill.
+  const wordsOnly = emptyBank();
+  wordsOnly.answers["education actual expected"] = { ...answer("education actual expected", "Education"), value: ["Education"] };
+  beginFill();
+  resetEntries();
+  const probe = await runEntries({ ...ops, host, usable: info => matchField(info, wordsOnly, host, Date.now(), null) !== null, budget: newPromptBudget() }, "fill");
+  check("entries: a section whose only saved answer is text sharing a date's words keeps no probe entry", count("Education") === 0 && probe.notes.includes("Education: no saved entries"), J(probe) + J(log));
+  log.length = 0;
+
   beginFill();
   resetEntries();
   const r = await runEntries({ ...ops, host, usable: owns, budget: newPromptBudget() }, "fill");
@@ -85,6 +95,17 @@ async function owner(): Promise<void> {
 
   const gradYear = scanForm(document).refs.find(x => x.els[0]!.id === "gradYear")!;
   check("dates: a year-looking control with a neighbour in its fieldset is still its own question, not the fieldset's date", gradYear.info.kind === "text" && gradYear.widget === "native" && gradYear.info.label === "Graduation year", J([gradYear.info.kind, gradYear.widget, gradYear.info.label]));
+
+  const lone = scanForm(document).refs.find(x => x.els[0]!.id === "end-year--0")!;
+  check("dates: another site's lone year-looking box in a fieldset stays a native text field with its name", lone.info.kind === "text" && lone.widget === "native" && lone.info.name === "endYear", J([lone.info.kind, lone.widget, lone.info.name]));
+  const started = scanForm(document).refs.find(x => x.els[0]!.id === "startMonth")!;
+  check("dates: another site's month and year keep their own automation id", started.widget === "split-date" && started.info.automationId === "startMonth", J([started.widget, started.info.automationId]));
+
+  // The old grouped capture stored the option labels, not yes/no: such an answer is not carried to a lone box.
+  const old = emptyBank();
+  old.answers["work experience 1"] = { ...answer("work experience 1", "I currently work here"), value: ["I currently work here"], kind: "checkbox", signatures: ["myworkdayjobs.com|currentlyWorkHere"] };
+  await fillAll(scanForm(document).refs, old, host, {});
+  check("checkboxes: an old grouped answer (the option label) ticks no box", J(boxes().map(b => b.checked)) === J([false, false, false, false]), J(boxes().map(b => b.checked)));
 
   const out = await fillAll(scanForm(document).refs, owned, host, {});
   const years = (name: string): string[] => [...section(name).querySelectorAll<HTMLInputElement>("input[role=spinbutton]")].map(i => i.value);

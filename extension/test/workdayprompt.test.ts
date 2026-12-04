@@ -854,6 +854,14 @@ describe("a prompt left undone says why, as the fill report names it", () => {
     expect(await fillRef(ref(past, "School"), match("school", ["Example University"]), { promptBudget: budget } as never)).toMatchObject({ filled: false, code: "prompt_slow" });
   });
 
+  test("a prompt box with no id is not a prompt taken off the page: no code", async () => {
+    const p = workday(new FDoc(), { items: uni });
+    delete p.box.attrs["id"];
+    const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(out).toMatchObject({ filled: false, reason: "manual" });
+    expect(out.code).toBeUndefined();
+  });
+
   test("a pick that worked carries no code", async () => {
     const p = workday(new FDoc(), { items: uni });
     const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));

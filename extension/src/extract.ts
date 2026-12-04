@@ -988,8 +988,16 @@ function partValue(el: HTMLElement): string {
  * the year is not taken alone and no month is left orphaned.
  */
 function yearAlone(r: FieldRef): boolean {
-  const set = r.els[0]!.closest("fieldset");
+  const el = r.els[0]!;
+  // Workday's own shape only: its year part, or any control inside one of its entry panels. Another site's lone "year" box is a question.
+  if (!workdayDatePart(el) && panelOf(el) === null) return false;
+  const set = el.closest("fieldset");
   return set !== null && set.querySelectorAll(CANDIDATE).length === 1;
+}
+
+/** Workday's date controls: every month, day and year box is "dateSection<Part>-input", whatever date it belongs to. */
+function workdayDatePart(el: Element): boolean {
+  return /^dateSection(Month|Day|Year)-input$/.test(el.getAttribute("data-automation-id") ?? "");
 }
 
 function mergeSplits(refs: FieldRef[]): FieldRef[] {
@@ -1026,9 +1034,10 @@ function mergeSplits(refs: FieldRef[]): FieldRef[] {
 function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   const els = run.map(r => r.els[0]!);
   const avoid = ["month", "day", "year", "mm", "dd", "yyyy", "yy", ...run.flatMap(ownHints).map(normalizeLabel)];
-  // The form field around the date, never a part's own automation id: Workday's parts are all "dateSectionYear-input", which would
+  // Workday: the form field around the date, never a part's own automation id: its parts are all "dateSectionYear-input", which would
   // give From and To of every entry one signature (the part's own id is what datePartRole already reads).
-  const container = els[0]!.parentElement?.closest("[data-automation-id]");
+  // Another site's parts keep the nearest automation id, their own included.
+  const container = workdayDatePart(els[0]!) ? els[0]!.parentElement?.closest("[data-automation-id]") : els[0]!.closest("[data-automation-id]");
   const label = groupLabel([els[0]!], avoid, true) || "Date";
   const info = base(els[0]!, "date", label);
   delete info.maxChars; // the month box's limit says nothing about the date

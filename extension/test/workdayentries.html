@@ -93,7 +93,11 @@ for (const s of SECTIONS) {
 const other = el('<div role="group" aria-labelledby="refs"><h4 id="refs">References</h4><label for="refname">Reference Name</label><input id="refname" type="text"><button type="button">Add another</button></div>');
 other.querySelector("button").addEventListener("click", () => window.__log.push("other-add"));
 app.append(other);
-if (OWNER) app.append(grad);
+// Not Workday's markup: a lone "year" box in a fieldset (its id reads as a year), and a month and year whose parts carry ids of their own.
+// Each sits three wrappers deep, so no control of one is "together" with a control of the other (extract.ts together()).
+const lone = el('<div><div><div><fieldset id="lone"><legend>Ended</legend><input id="end-year--0" name="endYear" type="text"></fieldset></div></div></div>');
+const dated = el('<div><div><div id="dated"><label>Started</label><input id="startMonth" data-automation-id="startMonth" placeholder="MM" type="text"><input id="startYear" data-automation-id="startYear" placeholder="YYYY" type="text"></div></div></div>');
+if (OWNER) app.append(grad, lone, dated);
 </script>
 <script>
   // ?plain: the page alone, for test/live.ts to drive with the real content script; without it the in-page runner runs.

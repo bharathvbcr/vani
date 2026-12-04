@@ -150,7 +150,8 @@ public enum FillReports {
         if cls != "standard" && out["label"] as? String != "" { return nil }
         if r["via"] != nil { guard let v = oneOf(vias, r["via"]) else { return nil }; out["via"] = v }
         if r["band"] != nil { guard let v = oneOf(bands, r["band"]) else { return nil }; out["band"] = v }
-        if r["detail"] != nil { guard let v = oneOf(details, r["detail"]) else { return nil }; out["detail"] = v }
+        // A detail this reader does not know (a newer build's) costs the row its detail, not the row or the report.
+        if r["detail"] != nil, let v = oneOf(details, r["detail"]) { out["detail"] = v }
         if r["round"] != nil { guard let v = int(r["round"], maxRounds), v != 0 else { return nil }; out["round"] = v }
         if r["ms"] != nil { guard let v = int(r["ms"], maxMs) else { return nil }; out["ms"] = v }
         return out

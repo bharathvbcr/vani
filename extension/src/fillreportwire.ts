@@ -196,7 +196,8 @@ function row(x: unknown): FillReportRow | null {
   if (cls !== "standard" && out.label !== "") return null;
   if (x.via !== undefined) { const v = oneOf(VIAS, x.via); if (v === null) return null; out.via = v; }
   if (x.band !== undefined) { const v = oneOf(BANDS, x.band); if (v === null) return null; out.band = v; }
-  if (x.detail !== undefined) { const v = oneOf(DETAILS, x.detail); if (v === null) return null; out.detail = v; }
+  // A detail this reader does not know (a newer build's) costs the row its detail, not the row or the report.
+  if (x.detail !== undefined) { const v = oneOf(DETAILS, x.detail); if (v !== null) out.detail = v; }
   if (x.round !== undefined) { const v = strictInt(x.round, MAX_ROUNDS); if (v === null || v === 0) return null; out.round = v; }
   if (x.ms !== undefined) { const v = strictInt(x.ms, MAX_MS); if (v === null) return null; out.ms = v; }
   return out;

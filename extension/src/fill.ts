@@ -897,7 +897,8 @@ interface PromptRun { multi: boolean; overwrite: boolean; seen: string[]; budget
 async function drivePrompt(el: HTMLElement, values: string[], question: string, run: PromptRun): Promise<Result> {
   const box = promptBox(el);
   const wanted = [...new Set(values.map(v => v.trim()).filter(v => v !== ""))].slice(0, MAX_PROMPT_VALUES);
-  if (!box || !box.getAttribute("id")) return { ok: false, reason: "manual", code: PROMPT_CODE.gone! }; // no prompt left to drive: the page replaced it
+  if (!box) return { ok: false, reason: "manual", code: PROMPT_CODE.gone! }; // no prompt left to drive: the page replaced it
+  if (!box.getAttribute("id")) return { ok: false, reason: "manual" }; // a prompt with nothing to tie its popup to: there, but not drivable, and no report name for that
   if (wanted.length === 0) return { ok: false, reason: "manual" };
   // One budget for this field and one for the whole fill: no step is started past either.
   const start = Date.now();
