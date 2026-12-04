@@ -374,6 +374,11 @@ async function main(): Promise<void> {
     const weTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayentries.html result");
     const weResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/workdayentries.html", weTitle.startsWith("PASS"), weTitle + (weTitle.startsWith("PASS") ? "" : `\n${weResults}`));
+    // 5c'. The same sections as a live NVIDIA My Experience step was read to be: shared-name checkboxes, Month + Year spinbuttons, year-only Education dates (test/workdayentries.html?owner).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayentries.html?owner` }, pg);
+    const owTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayentries.html?owner result");
+    const owResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/workdayentries.html?owner", owTitle.startsWith("PASS"), owTitle + (owTitle.startsWith("PASS") ? "" : `\n${owResults}`));
     // 5d. The dock keeps clear of Next behind a sticky footer, folds when dragged over it, and returns (test/dockavoid.html).
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dockavoid.html` }, pg);
     const dkTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 90_000, "test/dockavoid.html result");

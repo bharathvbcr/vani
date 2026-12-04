@@ -50,7 +50,12 @@ export const ROW_REASONS = [
   // a frame that did not answer the Fill fan-out
   "frame_no_answer",
 ] as const;
-export const DETAILS = ["kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused"] as const;
+export const DETAILS = [
+  "kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused",
+  // a Workday prompt left undone (fill.ts PROMPT_CODE): the search found no choice that reads like the answer, or only categories;
+  // the page was too slow to open or take the pick, the open choices would not close, or the field left the page
+  "no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone",
+] as const;
 export const WIDGETS = ["native", "combobox", "aria-radio", "aria-checkbox", "contenteditable", "split-date", "split-phone", ""] as const;
 export const CLASSES = ["standard", "self_id", "secret"] as const;
 export const BANDS = ["high", "mid", "low"] as const;

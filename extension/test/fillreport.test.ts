@@ -191,6 +191,21 @@ describe("rowsFromFill", () => {
     expect(rows[2]).toMatchObject({ via: "intent", band: "mid" });
   });
   test("empty", () => expect(rowsFromFill([], [])).toEqual([]));
+  test("a prompt's code is the row's detail; its joined free text, which detailOf cannot match, is never passed on", () => {
+    const f = ref({ label: "Field of Study", kind: "select" }, "combobox");
+    const rows = rowsFromFill([
+      pair(f, { reason: "manual", code: "no_option_matched", detail: "none of the choices read like the saved answer; the choices stayed open after the pick" }),
+      pair(f, { reason: "manual", code: "only_categories" }),
+      pair(f, { reason: "manual", code: "prompt_slow" }),
+      pair(f, { reason: "manual", code: "prompt_stuck" }),
+      pair(f, { reason: "manual", code: "prompt_gone" }),
+      pair(f, { reason: "manual", detail: TYPE_TO_SEARCH }),
+      pair(f, { reason: "manual" }),
+    ], []);
+    expect(rows.map(r => r.detail)).toEqual(["no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone", "type_to_search", undefined]);
+    expect(JSON.stringify(rows)).not.toContain("stayed open");
+    expect(rows.every(r => validateFillReport(buildFillReport(input([r]))) !== null)).toBe(true);
+  });
   test("scrubs labels with the personal list", () => {
     const [r] = rowsFromFill([pair(ref({ label: "Ada Lovelace's CV" }), { reason: "refused" })], PERSONAL);
     expect(r!.label).not.toMatch(/ada|lovelace/i);

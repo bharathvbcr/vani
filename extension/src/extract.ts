@@ -9,8 +9,9 @@ import { normalizeLabel } from "./normalize";
 import { maxLengthOf } from "./guards";
 import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } from "./workdayprompt";
 import {
-  type DatePart, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber,
+  type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
+import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
 
@@ -23,6 +24,20 @@ export interface FieldRef {
   manual: string;
   /** For split fields: the role of each element in `els` ("month"|"day"|"year", "code"|"number"). */
   parts?: string[];
+  /**
+   * Set when the field is inside one of Workday's repeatable-section entries (wdsections.ts): the entry's position in its
+   * section, which is the number in the field's "(vani section n)" label. Never sent anywhere: FieldInfo is the wire shape.
+   */
+  entry?: EntryOf;
+}
+
+export interface EntryOf {
+  /** The section's heading id ("Work-Experience-section"). */
+  section: string;
+  /** The entry's 1-based position among its section's entries. */
+  n: number;
+  /** The label occurs more than once in this entry (two "Year" controls): it cannot say which entry a saved answer is for. */
+  repeated?: true;
 }
 
 export interface FormScan {
@@ -470,13 +485,17 @@ function optionLabel(el: HTMLElement): string {
   return clean(el.getAttribute("aria-label")) || ownText(el) || clean((el as HTMLInputElement).value);
 }
 
+/** Workday ids carry a per-instance counter ("education-17--fieldOfStudy"): a name read from one drops it, so the field keeps one name whichever instance it is. */
+const WD_COUNTER_ID = /^([A-Za-z]+)-\d+--(.+)$/;
+const stableId = (id: string): string => id.replace(WD_COUNTER_ID, "$1--$2");
+
 function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
   const i = el as HTMLInputElement;
   const max = maxLengthOf(el); // the live limit, read where fill reads it (guards.maxLengthOf)
   return {
     kind,
     label,
-    name: i.name || el.id || "",
+    name: i.name || stableId(el.id || ""),
     autocomplete: (el.getAttribute("autocomplete") ?? "").toLowerCase(),
     automationId: el.getAttribute("data-automation-id") ?? el.getAttribute("data-qa") ?? el.getAttribute("data-testid") ?? "",
     options: [],
@@ -708,6 +727,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   const claimed = new Set<Element>();
   const scopeIds: Scopes = { ids: new WeakMap<object, number>(), next: 1 };
   const nativeGroups = new Map<string, FieldRef>();
+  const panels = new Map<Element, WdEntry[]>(); // the entries of each Workday section met so far (wdsections.panelOf)
   const ariaGroups = new Map<Element, FieldRef>();
   const finalize: Array<() => void> = [];
   let unread = 0;
@@ -742,7 +762,9 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         const kind = kindOf(el);
         if (requiredProxy(el, kind)) continue;
         if (kind === "radio" || (kind === "checkbox" && t === "input" && i.name)) {
-          const key = `${kind}|${scopeId(i.form ?? el.getRootNode(), scopeIds)}|${i.name}`;
+          // Workday gives every entry's box the same name ("currentlyWorkHere"): the entry is part of the group's identity.
+          const panel = panelOf(el, panels);
+          const key = `${kind}|${scopeId(i.form ?? el.getRootNode(), scopeIds)}|${panel ? scopeId(panel.entry, scopeIds) : 0}|${i.name}`;
           const g = nativeGroups.get(key);
           if (g) { g.els.push(el); continue; }
           if (full()) continue;
@@ -862,12 +884,56 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   for (const f of finalize) { try { f(); } catch { /* group member detached */ } }
 
   const refs = mergeSplits(out);
-  assignSections(refs.map(r => r.info));
+  numberRefs(refs, panels);
   for (const r of refs) {
     const by = filledBy(r.els[0], r.info.value);
     if (by) r.info.filledBy = by;
   }
   return { refs, roots: w.roots, capped: w.capped || unread > 0, unread, nodesCapped: w.capped };
+}
+
+/**
+ * The name of the section a Workday entry is in, from its heading (the element whose id is the section's aria-labelledby),
+ * else from that id ("Work-Experience-section" is "Work Experience").
+ */
+function sectionName(section: Element): string {
+  const id = sectionIdOf(section);
+  return clean(byId(section, id)?.textContent) || id.replace(/-section$/, "").replace(/-+/g, " ");
+}
+
+/**
+ * Number the fields of a scan by entry (sections.assignSections), given the fields in document order.
+ *
+ * A field inside one of Workday's repeatable-section entries is entry n of that section, n being the entry's position among
+ * its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of the page
+ * does). Its date is named for the section ("Work Experience From": a bare "From" or "Year" is asked by Work Experience and
+ * by Education alike), and a label that appears more than once in one entry takes its occurrence ("Description 2") and is
+ * marked `repeated`. Every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
+ */
+export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = new Map()): void {
+  const ctx: Array<PanelCtx | undefined> = [];
+  const inEntry = new Map<Element, Map<string, FieldRef[]>>();
+  for (const r of refs) {
+    const p = r.els[0] ? panelOf(r.els[0], cache) : null;
+    if (!p) { ctx.push(undefined); continue; }
+    if (r.widget === "split-date") r.info.label = `${sectionName(p.section)} ${r.info.label}`;
+    r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
+    ctx.push({ n: p.ordinal });
+    const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+    const group = inEntry.get(p.entry) ?? new Map<string, FieldRef[]>();
+    inEntry.set(p.entry, group);
+    group.set(key, [...(group.get(key) ?? []), r]);
+  }
+  for (const group of inEntry.values()) {
+    for (const [key, same] of group) {
+      if (same.length < 2 || key.endsWith("|")) continue;
+      same.forEach((r, k) => {
+        r.entry!.repeated = true;
+        if (k > 0) r.info.label = `${stripEntryMark(r.info.label)} ${k + 1}`;
+      });
+    }
+  }
+  assignSections(refs.map(r => r.info), ctx);
 }
 
 export function collectFields(root: ParentNode = document): FieldRef[] {
@@ -912,6 +978,16 @@ function partValue(el: HTMLElement): string {
   return clean((el as HTMLInputElement).value);
 }
 
+/**
+ * Whether a year control is a whole date by itself (Workday's Education From / To): it sits in a fieldset, and no other part
+ * of a date does. A month box that failed to pair with its year (together()) leaves the year in the same fieldset, so the
+ * year is not taken alone and no month is left orphaned.
+ */
+function yearAlone(r: FieldRef, refs: readonly FieldRef[]): boolean {
+  const set = r.els[0]!.closest("fieldset");
+  return set !== null && !refs.some(o => o !== r && datePart(o) !== "" && set.contains(o.els[0]!));
+}
+
 function mergeSplits(refs: FieldRef[]): FieldRef[] {
   const out: FieldRef[] = [];
   for (let i = 0; i < refs.length; i++) {
@@ -931,6 +1007,7 @@ function mergeSplits(refs: FieldRef[]): FieldRef[] {
         i += run.length - 1;
         continue;
       }
+      if (role === "year" && yearAlone(r, refs)) { out.push(dateRef(run, ["year"])); continue; }
     }
     const next = refs[i + 1];
     if (next) {
@@ -953,11 +1030,16 @@ function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   info.autocomplete = "";
   info.automationId = container?.getAttribute("data-automation-id") ?? "";
   info.required = run.some(r => r.info.required);
-  const v: { y?: string; m?: string; d?: string } = {};
-  els.forEach((el, k) => { const p = roles[k]!; v[p === "year" ? "y" : p === "month" ? "m" : "d"] = partValue(el); });
-  const iso = composeDate(v);
-  info.value = iso ? [iso] : [];
+  info.value = splitDateValue(els, roles);
   return { info, els, widget: "split-date", manual: "", parts: roles };
+}
+
+/** The saved-answer form of a split date's controls now: ISO, or "YYYY" for a date whose only control is a year; [] when incomplete. */
+function splitDateValue(els: readonly HTMLElement[], roles: ReadonlyArray<string | undefined>): string[] {
+  const v: { y?: string; m?: string; d?: string } = {};
+  els.forEach((el, k) => { const p = roles[k]; if (p === "year" || p === "month" || p === "day") v[p === "year" ? "y" : p === "month" ? "m" : "d"] = partValue(el); });
+  const iso = composeDate(v, els.length === 1 && roles[0] === "year");
+  return iso ? [iso] : [];
 }
 
 /** A country-code control next to a phone-number control is one phone answer. */
@@ -994,12 +1076,7 @@ export function readRefValue(ref: FieldRef): string[] {
   const els = ref.els;
   const first = els[0]!;
   switch (ref.widget) {
-    case "split-date": {
-      const v: { y?: string; m?: string; d?: string } = {};
-      els.forEach((el, k) => { const p = ref.parts?.[k]; if (p === "year" || p === "month" || p === "day") v[p === "year" ? "y" : p === "month" ? "m" : "d"] = partValue(el); });
-      const iso = composeDate(v);
-      return iso ? [iso] : [];
-    }
+    case "split-date": return splitDateValue(els, ref.parts ?? []);
     case "split-phone": {
       const [ce, ne] = els as [HTMLElement, HTMLElement];
       const code = isCombo(ce) && ce.localName !== "select" ? (readWidgetValue(ce)[0] ?? "") : partValue(ce);

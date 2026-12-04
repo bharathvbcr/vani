@@ -106,4 +106,31 @@ final class ConceptKeyTests: XCTestCase {
         XCTAssertEqual(saved.value, ["new"])
         XCTAssertTrue(saved.review)
     }
+
+    /// A repeated section's entry n: "Degree (vani section 2)" is held by the answer saved as entry 2 under another wording of
+    /// the question entry 1's owner holds, as bank.ts ownerIndex finds it (extension/test/workdaysections.test.ts).
+    func testEntryNIsHeldUnderAnotherWordingOfEntryOnesOwner() {
+        var first = answer("degree type"); first.labels = ["degree type", "degree"]
+        let second = answer("degree type vani section 2")
+        let held = bank(first, second)
+        XCTAssertEqual(Editing.owner(of: "Degree", kind: .text, in: held)?.key, "degree type")
+        XCTAssertEqual(Editing.owner(of: "Degree (vani section 2)", kind: .text, in: held)?.key, "degree type vani section 2")
+        // Never entry 1's own answer, and never another entry's.
+        XCTAssertNil(Editing.owner(of: "Degree (vani section 2)", kind: .text, in: bank(first)))
+        XCTAssertNil(Editing.owner(of: "Degree (vani section 3)", kind: .text, in: held))
+        // A choice answer is no owner of a text question.
+        var choice = second; choice.kind = .select
+        XCTAssertNil(Editing.owner(of: "Degree (vani section 2)", kind: .text, in: bank(first, choice)))
+        // The most used wins among several wordings held at n.
+        var third = answer("highest degree vani section 2"); third.uses = 5
+        first.labels.append("highest degree")
+        XCTAssertEqual(Editing.owner(of: "Degree (vani section 2)", kind: .text, in: bank(first, second, third))?.key, "highest degree vani section 2")
+    }
+
+    func testSectionLabelKeepsTheMarkerWhenTheQuestionIsCut() {
+        XCTAssertEqual(Editing.sectionLabel("Job title", 1), "Job title")
+        XCTAssertEqual(Editing.sectionLabel("Job title", 2), "Job title (vani section 2)")
+        let long = Editing.sectionLabel(String(repeating: "describe the project ", count: 20), 3)
+        XCTAssertEqual(Editing.entryMark(in: Classifier.normalizeLabel(long))?.n, 3)
+    }
 }

@@ -55,10 +55,24 @@ public enum Editing {
     /// wording's ("LinkedIn" for "LinkedIn profile URL"). Mirrors bank.ts ownerIndex:
     /// the concept key must be non-empty, the kinds both choice or both text, the
     /// sensitivity equal; among several the most used, then the newest, then the key.
+    ///
+    /// A question marked as entry n >= 2 of a repeated section ("Degree (vani section 2)") is also held by the answer saved
+    /// as entry n under another wording of the question entry 1's owner holds ("degree type vani section 2" when "Degree"
+    /// is held by "degree type"). Mirrors bank.ts ownerIndex's entryOwner; never entry 1's own answer.
     public static func owner(of question: String, kind: FieldKind, in bank: Bank) -> Answer? {
         let key = Classifier.normalizeLabel(question)
         if let direct = bank.answers[key] { return direct }
         let sens = Classifier.classify(kind: kind, label: question, name: "", autocomplete: "")
+        if let mark = entryMark(in: key), mark.n >= 2, let first = owner(of: mark.base, kind: kind, in: bank) {
+            var at: Answer?
+            for w in [first.key] + first.labels where entryMark(in: Classifier.normalizeLabel(w)) == nil {
+                guard let a = bank.answers[Classifier.normalizeLabel(sectionLabel(w, mark.n))], a.key != first.key,
+                      a.sensitivity == sens, a.kind.isChoice == kind.isChoice else { continue }
+                if let b = at, (a.uses, a.updatedAt, b.key) <= (b.uses, b.updatedAt, a.key) { continue }
+                at = a
+            }
+            if let at { return at }
+        }
         let want = Classifier.conceptKey(label: question, autocomplete: "")
         if want.isEmpty { return nil }
         var best: Answer?
@@ -68,6 +82,29 @@ public enum Editing {
             best = a
         }
         return best
+    }
+
+    private static let entryMarkRE = try! NSRegularExpression(pattern: #"(?:^| )vani section (\d{1,2})$"#)
+
+    /// The question and the entry number a normalized label ends in ("degree vani section 2"), or nil: extension/src/sections.ts MARK.
+    static func entryMark(in normalized: String) -> (base: String, n: Int)? {
+        let ns = normalized as NSString
+        guard let m = entryMarkRE.firstMatch(in: normalized, range: NSRange(location: 0, length: ns.length)),
+              let n = Int(ns.substring(with: m.range(at: 1))) else { return nil }
+        return (ns.substring(to: m.range.location), n)
+    }
+
+    /// "Job title" as entry n of its section reads "Job title (vani section n)": extension/src/sections.ts sectionLabel, which
+    /// shortens the question, never the marker, when the label is cut at normalizeLabel's limit.
+    static func sectionLabel(_ label: String, _ n: Int) -> String {
+        if n < 2 { return label }
+        var base = label
+        while true {
+            let out = "\(base) (vani section \(n))"
+            if entryMark(in: Classifier.normalizeLabel(out)) != nil || base.isEmpty { return out }
+            base = String(base.prefix(max(0, base.count - 20)))
+            while base.last?.isWhitespace == true { base.removeLast() }
+        }
     }
 
     /// A new answer typed into the app.

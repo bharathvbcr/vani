@@ -30,7 +30,10 @@ public enum FillReports {
         "empty_required", "invalid", "unattached_file", "manual_action",
         "rejected_value", "review_flag", "review_unused", "apply_failed", "corrected", "undone", "learned", "frame_no_answer",
     ]
-    static let details: Set<String> = ["kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused"]
+    static let details: Set<String> = [
+        "kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused",
+        "no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone",
+    ]
     static let widgets: Set<String> = ["native", "combobox", "aria-radio", "aria-checkbox", "contenteditable", "split-date", "split-phone", ""]
     static let classes: Set<String> = ["standard", "self_id", "secret"]
     static let bands: Set<String> = ["high", "mid", "low"]

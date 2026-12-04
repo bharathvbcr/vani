@@ -5,6 +5,7 @@ import { readRefValue, scanForm } from "../src/extract";
 import { ENTRY_LIMITS, type EntryOps, entriesCount, entriesOf, findSections, resetEntries, runEntries, undoEntries } from "../src/entries";
 import { beginFill, fillAll, filledElements, newPromptBudget, realClick, undoFill } from "../src/fill";
 import { matchField } from "../src/match";
+import { normalizeLabel } from "../src/normalize";
 import { type Answer, emptyBank } from "../src/types";
 
 const lines: string[] = [];
@@ -32,7 +33,70 @@ const values = (name: string): string[] => entriesOf(section(name)).map(e => [..
 const ops: EntryOps = { root: document, host: "wd5.myworkdayjobs.com", scan: r => scanForm(r).refs, read: readRefValue, click: realClick };
 const usable = (info: Parameters<typeof matchField>[0]): boolean => matchField(info, bank, HOST, Date.now(), null) !== null;
 
+/**
+ * The page as a live My Experience step was read to be (workdayentries.html?owner): four Work Experience entries whose
+ * "I currently work here" boxes all share one name, From/To as a Month + Year spinbutton pair under a legend (To leaves the
+ * page while the box is ticked), and Education with a lone Year spinbutton for each date. The bank is shaped like the
+ * owner's: keys the first live Fill made from the page's own labels, and the answers a person saved for entry 1 and 2.
+ */
+async function owner(): Promise<void> {
+  const N = (xs: string[]): string[] => xs.map(normalizeLabel); // a legend's "*" is not part of the question
+  const host = "wd5.myworkdayjobs.com";
+  const owned = emptyBank();
+  const save = (key: string, value: string[], over: Partial<Answer> = {}): void => { owned.answers[key] = { ...answer(key, value[0]!), value, ...over }; };
+  save("school or university", ["Example University"]);
+  save("school or university vani section 2", ["Sample College"]);
+  save("degree type", ["Bachelors"], { labels: ["degree type", "degree"] });
+  save("degree type vani section 2", ["Masters"]);
+  save("degree vani section 2", ["Masters"]);
+  save("field of study vani section 2", ["Test Science"]);
+  save("major", ["Test Science"]);
+  save("discipline", ["Test Science"]);
+  for (const k of ["year", "year vani section 2", "year vani section 3", "year vani section 4"]) save(k, ["2017"]);
+  save(normalizeLabel("Education From"), ["2013"]);
+  save(normalizeLabel("Education From (vani section 2)"), ["2017-09"]);
+  save(normalizeLabel("Education To (Actual or Expected)"), ["2017"]);
+  save(normalizeLabel("Education To (Actual or Expected) (vani section 2)"), ["2019"]);
+  save(normalizeLabel("Work Experience From"), ["2016-03"]);
+  save(normalizeLabel("Work Experience To"), ["2018-04"]);
+  save("work experience 1", ["yes"], { kind: "checkbox", signatures: ["myworkdayjobs.com|currentlyWorkHere"] });
+    const labelsIn = (name: string, kind: string): string[] => scanForm(document).refs.filter(r => r.info.kind === kind && section(name).contains(r.els[0]!)).map(r => normalizeLabel(r.info.label));
+  const boxes = (): HTMLInputElement[] => [...section("Work Experience").querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  const owns = (info: Parameters<typeof matchField>[0]): boolean => matchField(info, owned, host, Date.now(), null) !== null;
+
+  check("owner page: four Work Experience entries and no Education", count("Work Experience") === 4 && count("Education") === 0, [count("Work Experience"), count("Education")].join());
+  const box = scanForm(document).refs.filter(r => r.info.kind === "checkbox");
+  check("checkboxes: the four boxes that share a name are four fields, each its own label and entry number", box.length === 4 && box.every(r => r.els.length === 1 && r.info.options.length === 0)
+    && J(box.map(r => r.info.label)) === J(["I currently work here", "I currently work here (vani section 2)", "I currently work here (vani section 3)", "I currently work here (vani section 4)"]), J(box.map(r => [r.info.label, r.els.length])));
+  check("dates: Work Experience From/To are named for their section and numbered by entry", J(labelsIn("Work Experience", "date")) === J(N(["Work Experience From", "Work Experience To", "Work Experience From (vani section 2)", "Work Experience To (vani section 2)", "Work Experience From (vani section 3)", "Work Experience To (vani section 3)", "Work Experience From (vani section 4)", "Work Experience To (vani section 4)"])), J(labelsIn("Work Experience", "date")));
+
+  beginFill();
+  resetEntries();
+  const r = await runEntries({ ...ops, host, usable: owns, budget: newPromptBudget() }, "fill");
+  check("entries: Education is brought to the two entries saved, not four", count("Education") === 2 && r.added === 2 && J(log.filter(l => l.startsWith("add:"))) === J(["add:Education", "add:Education"]), J(r) + J(log));
+  check("dates: Education From / To (Actual or Expected) are year-only fields named for their section, numbered by entry", J(labelsIn("Education", "date")) === J(N(["Education From", "Education To (Actual or Expected)", "Education From (vani section 2)", "Education To (Actual or Expected) (vani section 2)"])), J(labelsIn("Education", "date")));
+  const edu = scanForm(document).refs.filter(x => section("Education").contains(x.els[0]!));
+  check("dates: a year-only date is one split-date field of one year control", edu.filter(x => x.info.kind === "date").every(x => x.widget === "split-date" && x.els.length === 1 && J(x.parts) === J(["year"])), J(edu.map(x => [x.info.label, x.widget])));
+  check("fields: Degree and Field of Study in entry 2 are numbered by entry", edu.some(x => x.info.label === "Degree (vani section 2)") && edu.some(x => x.info.label === "Field of Study (vani section 2)"), J(edu.map(x => x.info.label)));
+
+  check("ids: a name that falls back to an id drops the page's counter, so the field has one name on every visit", J(edu.filter(x => x.info.label.startsWith("Field of Study")).map(x => x.info.name)) === J(["education--fieldOfStudy", "education--fieldOfStudy@2"]), J(edu.map(x => x.info.name)));
+
+  const out = await fillAll(scanForm(document).refs, owned, host, {});
+  const years = (name: string): string[] => [...section(name).querySelectorAll<HTMLInputElement>("input[role=spinbutton]")].map(i => i.value);
+  check("checkboxes: a saved tick for entry 1 ticks entry 1 and no other", J(boxes().map(b => b.checked)) === J([true, false, false, false]), J(boxes().map(b => b.checked)) + J(out.filter(o => /currently/i.test(o.label)).map(o => [o.label, o.filled, o.reason])));
+  check("dates: the year-only controls are written with the year of each saved date, by entry", J(years("Education")) === J(["2013", "2017", "2017", "2019"]), J(years("Education")));
+  check("dates: To of entry 1 left the page with the tick, and entry 2's keeps its number", J(labelsIn("Work Experience", "date").filter(l => /to/.test(l))) === J(N(["Work Experience To (vani section 2)", "Work Experience To (vani section 3)", "Work Experience To (vani section 4)"])), J(labelsIn("Work Experience", "date")));
+  check("dates: Work Experience From of entry 1 is written as its month and year", J(years("Work Experience").slice(0, 2)) === J(["03", "2016"]), J(years("Work Experience")));
+
+  // --- Delete renumbers: the entry after the deleted one becomes entry 1 and reads as the first entry's questions ---
+  entriesOf(section("Work Experience"))[0]!.el.querySelector<HTMLElement>("button")!.click();
+  await new Promise(res => setTimeout(res, 300));
+  const after = scanForm(document).refs.filter(x => x.info.kind === "checkbox").map(x => x.info.label);
+  check("delete: after Delete of entry 1 the boxes read as entries 1..3", count("Work Experience") === 3 && J(after) === J(["I currently work here", "I currently work here (vani section 2)", "I currently work here (vani section 3)"]), J(after));
+}
+
 async function main(): Promise<void> {
+  if (location.search.includes("owner")) return owner();
   check("detection: five Workday sections, the generic one is none", J(findSections(document).map(s => s.name)) === J(["Work Experience", "Education", "Certifications", "Languages", "Websites"]), J(findSections(document).map(s => s.name)));
   check("start: Websites has the person's two entries and Languages one, the others none", count("Websites") === 2 && count("Languages") === 1 && count("Work Experience") === 0 && count("Education") === 0, [count("Websites"), count("Work Experience")].join());
 

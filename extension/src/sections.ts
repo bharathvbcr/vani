@@ -89,6 +89,9 @@ export function legacyEntryKey(normalized: string): string {
   return m && Number(m[1]) >= 2 ? `${normalized.slice(0, m.index)} section ${m[1]}`.trim() : "";
 }
 
+/** Where a field sits in a page that says so itself (Workday's entry panels): its entry's 1-based position in its section. */
+export interface PanelCtx { n: number }
+
 /**
  * Give the 2nd, 3rd... occurrence of the same question (same kind and wording)
  * its own entry number, so employer 2 does not overwrite employer 1. The first
@@ -96,13 +99,22 @@ export function legacyEntryKey(normalized: string): string {
  * readable. Entry n>=2 loses its `autocomplete` (two "address-line1" fields would
  * otherwise share one key) and gets `@n` on its name and automation id so its
  * per-site signature is its own.
+ *
+ * `panels` (index for index with `infos`) is for a page whose repeated entries are marked in the DOM: a field with a panel
+ * is entry `n` of its panel, however many of the same question came before it on the page (a hidden "To" date, a deleted
+ * entry or an id counter do not move it). A field without one is counted over the page, separately from those.
  */
-export function assignSections(infos: FieldInfo[]): void {
+export function assignSections(infos: FieldInfo[], panels: ReadonlyArray<PanelCtx | undefined> = []): void {
   const seen = new Map<string, number>();
-  for (const f of infos) {
+  for (const [i, f] of infos.entries()) {
     if (MARK.test(normalizeLabel(f.label))) f.label = stripEntryMark(f.label); // reserved words: only we write the marker
     const base = normalizeLabel(f.label);
     if (base.length < 2) continue;
+    const panel = panels[i];
+    if (panel) {
+      if (panel.n >= 2) Object.assign(f, entryAs(f, panel.n));
+      continue;
+    }
     const id = `${f.kind}|${base}`;
     const n = (seen.get(id) ?? 0) + 1;
     seen.set(id, n);
@@ -145,9 +157,13 @@ export function datePartRole(hint: { label: string; ids: string[] }): DatePart |
   return "";
 }
 
-/** ISO "YYYY-MM-DD", or "YYYY-MM" when no day; "" unless a 4-digit year and a month are present. */
-export function composeDate(p: { y?: string; m?: string; d?: string }): string {
+/**
+ * ISO "YYYY-MM-DD", or "YYYY-MM" when no day; "" unless a 4-digit year and a month are present. `yearOnly` is for a date whose
+ * only control is a year (Workday's Education From / To): its value is "YYYY", and a month or day given anyway is not read.
+ */
+export function composeDate(p: { y?: string; m?: string; d?: string }, yearOnly = false): string {
   const y = (p.y ?? "").trim();
+  if (yearOnly) return /^\d{4}$/.test(y) ? y : "";
   const m = monthIndex(p.m ?? "");
   const d = Number((p.d ?? "").trim());
   if (!/^\d{4}$/.test(y) || !m) return "";
@@ -156,9 +172,10 @@ export function composeDate(p: { y?: string; m?: string; d?: string }): string {
   return `${y}-${mm}`;
 }
 
-/** Read "2024-05-01", "2024-05", "05/01/2024", "05/2024" (US order for 3 parts). */
+/** Read "2024-05-01", "2024-05", "05/01/2024", "05/2024" (US order for 3 parts), or a year alone ("2024": no month, no day). */
 export function parseDate(v: string): { y: string; m: string; d: string } | null {
   const s = v.trim();
+  if (/^\d{4}$/.test(s)) return { y: s, m: "", d: "" };
   let m = /^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?$/.exec(s);
   if (m) return fix(m[1]!, m[2]!, m[3] ?? "");
   m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
