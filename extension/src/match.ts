@@ -1,8 +1,8 @@
 import { type Answer, type Bank, type FieldInfo, type Match, CHOICE_KINDS, ownAnswer } from "./types";
 import { autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
 import { classify, untouchable } from "./classify";
-import { entryReadings, legacyEntryKey } from "./sections";
-import { bankIndexFor, fuzzyCandidates } from "./bankindex";
+import { entryReadings, legacyEntryKey, sectionLabel, sectionOf } from "./sections";
+import { type BankIndex, bankIndexFor, fuzzyCandidates } from "./bankindex";
 import { intentByKey, intentOf, motivationEssay } from "./intents";
 
 /** Below this a fuzzy label match is not trusted at all. */
@@ -309,6 +309,12 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
       for (const r of idx.readings[i]!) if (r.n === page.n) best = Math.max(best, jaccard(ft, r.tokens));
       if (best >= MIN_FUZZY) candidates.push({ a, via: "fuzzy", score: 0.5 + 0.35 * best });
     }
+    // Entry n>=2 reads through the other wordings of its question: when the page's wording is a key or label of an
+    // answer (or is its intent), that answer's own entry n is this field's, whatever wording it was saved under.
+    for (const i of otherWordingEntries(idx, page.base, page.n)) {
+      const a = answers[i]!;
+      if (usable(a) && !exact.has(i) && !old.has(i)) candidates.push({ a, via: "label", score: 0.88 });
+    }
   }
 
   // The same question in other words (intents.ts): any answer saved under a wording of it. Below an
@@ -382,6 +388,27 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     return m;
   }
   return null;
+}
+
+/**
+ * Positions of the answers saved as entry `n` (n>=2) of a repeated section under another wording of the same question.
+ * The page's wording `base` (no marker) names the answers entry 1 would match, by key, label or intent; each of their
+ * wordings plus "vani section n" is a key or label that entry n was saved under. Never another n, never entry 1's own
+ * value, and nothing for a wording no saved answer has: the entry itself has to exist.
+ */
+function otherWordingEntries(idx: BankIndex, base: string, n: number): number[] {
+  if (n < 2 || base === "" || sectionOf(base) !== 1) return [];
+  const asked = intentOf(base);
+  const firsts = new Set([...(idx.byKeyOrLabel.get(base) ?? []), ...(asked ? idx.byIntent.get(asked) ?? [] : [])]);
+  const out = new Set<number>();
+  for (const f of firsts) {
+    const a = idx.answers[f]!;
+    for (const w of [a.key, ...(a.labels ?? [])]) {
+      if (sectionOf(w) !== 1) continue; // a marked wording is itself an entry, not a question
+      for (const i of idx.byKeyOrLabel.get(normalizeLabel(sectionLabel(w, n))) ?? []) out.add(i);
+    }
+  }
+  return [...out].sort((x, y) => x - y);
 }
 
 const DAY_MS = 86_400_000;

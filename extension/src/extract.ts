@@ -313,12 +313,19 @@ function requiredProxy(el: HTMLElement, kind: FieldKind): boolean {
 }
 
 /**
- * The last-resort label for a control: its name or id, read as words. A generated id (Workday's carry a 24-byte hex run) is
- * not a question: such a label is empty, so it is never matched, saved as a bank key or sent to the meaning check.
+ * A Workday field path: segments joined by "--", one of them an instance of a repeated section
+ * ("workExperience-16--endDate-dateSectionMonth-input"). It names a place in the form, not a question.
+ */
+const SECTION_PATH_ID = /(?:^|--)[A-Za-z][\w-]*-\d+--/;
+
+/**
+ * The last-resort label for a control: its name or id, read as words. A generated id (Workday's carry a 24-byte hex run, or
+ * a section path with an instance number) is not a question: such a label is empty, so it is never matched, saved as a bank
+ * key or sent to the meaning check.
  */
 function idLabel(el: HTMLElement): string {
   const raw = (el as HTMLInputElement).name || el.id || "";
-  return /[0-9a-f]{16}/i.test(raw) ? "" : clean(raw.replace(/[_\-[\].]+/g, " "));
+  return /[0-9a-f]{16}/i.test(raw) || SECTION_PATH_ID.test(raw) ? "" : clean(raw.replace(/[_\-[\].]+/g, " "));
 }
 
 /** The question text for a single control. */
@@ -416,7 +423,24 @@ function groupLabel(els: HTMLElement[], avoid: string[] = []): string {
     const legend = group.querySelector(":scope > legend");
     if (legend) { const t = ownText(legend); if (t) return t; }
   }
-  return containerQuestion(first, avoid) || idLabel(first);
+  return containerQuestion(first, avoid) || enclosingLabel(first, avoid) || idLabel(first);
+}
+
+/**
+ * The question of the fieldset around a control (its legend), else of the form-field block around it (Workday's
+ * formField-*): the places a label sits when it is more than five levels above the control, as a split date's is.
+ */
+function enclosingLabel(el: HTMLElement, avoid: string[]): string {
+  const legend = el.closest("fieldset")?.querySelector(":scope > legend");
+  const fromLegend = legend ? ownText(legend) : "";
+  if (fromLegend && !avoid.includes(normalizeLabel(fromLegend))) return fromLegend;
+  const block = el.closest("[data-automation-id^=formField]");
+  for (const cand of Array.from(block?.querySelectorAll("label") ?? [])) {
+    if (cand.contains(el)) continue;
+    const t = ownText(cand);
+    if (t && !avoid.includes(normalizeLabel(t))) return t;
+  }
+  return "";
 }
 
 // Walk up a few levels to a question-like container and take its leading

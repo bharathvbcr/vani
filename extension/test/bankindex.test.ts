@@ -4,7 +4,7 @@ import { CONFIDENT, MIN_FUZZY, ageOf, matchField, valueFor, whyNoMatch } from ".
 import { bankIndexBuilds, bankIndexFor, fuzzyCandidates } from "../src/bankindex";
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens } from "../src/normalize";
 import { classify, untouchable } from "../src/classify";
-import { entryReadings, legacyEntryKey } from "../src/sections";
+import { entryReadings, legacyEntryKey, sectionLabel, sectionOf } from "../src/sections";
 import { intentByKey, intentOf, motivationEssay } from "../src/intents";
 import { emptyBank } from "../src/types";
 
@@ -67,6 +67,21 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
         for (const e of entryReadings(l, true)) if (e.n === page.n) best = Math.max(best, jaccard(ft, tokens(e.base)));
       }
       if (best >= MIN_FUZZY) candidates.push({ a, via: "fuzzy", score: 0.5 + 0.35 * best });
+    }
+    // Entry n>=2 under another wording of its question: the keys entry n would have, for every wording of the answers entry 1 matches.
+    if (page.n >= 2 && page.base !== "" && sectionOf(page.base) === 1) {
+      const asked = intentOf(page.base);
+      const names = new Set<string>();
+      for (const f of answers) {
+        const words = [f.key, ...f.labels];
+        if (!(words.includes(page.base) || (asked && words.some(l => intentOf(l) === asked)))) continue;
+        for (const w of words) if (sectionOf(w) === 1) names.add(normalizeLabel(sectionLabel(w, page.n)));
+      }
+      for (const a of answers) {
+        if (!usable(a) || a.key === label || a.labels.includes(label)) continue;
+        if (legacy && (a.key === legacy || a.labels.includes(legacy))) continue;
+        if (names.has(a.key) || a.labels.some(l => names.has(l))) candidates.push({ a, via: "label", score: 0.88 });
+      }
     }
   }
 

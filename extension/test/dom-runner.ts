@@ -11,6 +11,7 @@ import { coverageLine, coverageOf } from "../src/coverage";
 import { type TrackerDeps, createTracker as createRealTracker } from "../src/tracker";
 import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import { intentOf, motivationEssay } from "../src/intents";
+import { assignSections } from "../src/sections";
 import { BASICS_HOST, basicsFields } from "../src/basics";
 import { matchField } from "../src/match";
 import { carryMatches, observeRoots, runRounds, waitForQuiet } from "../src/rounds";
@@ -241,6 +242,23 @@ function hexIdLabels(): void {
   is("upper-case hex is the same", "hx-upper", "");
   is("a placeholder is a real label and wins over a hex name", "hx-labelled", "Nickname");
   check("hex id labels: no scanned label holds a 16-digit hex run unless the page wrote it", refs.every(r => r.info.label === "Order 5be4429e4fb210015d5c0a29346c0004 reference" || !/[0-9a-f]{16,}/i.test(r.info.label)), refs.map(r => r.info.label).join(" | "));
+}
+
+/** A split date is labelled by its fieldset's legend; a Workday section path ("name-N--field") is never a label. */
+function splitDateLegends(): void {
+  const root = q<HTMLElement>(document, "#sd");
+  const refs = scanForm(root).refs;
+  const infos = refs.map(r => r.info);
+  const dates = refs.filter(r => r.widget === "split-date");
+  check("split date legends: four split dates", dates.length === 4, `${dates.length}`);
+  assignSections(infos);
+  const labels = dates.map(r => r.info.label);
+  check("split date legends: the legend is the label, never the id path, and repeats are numbered", labels.slice(0, 3).join("|") === "From|To|From (vani section 2)", labels.join("|"));
+  check("split date legends: no legend and no label is just Date", labels[3] === "Date", labels.join("|"));
+  check("split date legends: no label is the id path", refs.every(r => !/workExperience|ex 118|dateSection|nolegend/i.test(r.info.label)), refs.map(r => r.info.label).join("|"));
+  const lab = (id: string) => refs.find(r => r.els[0]!.id === id)?.info.label;
+  check("section path ids: a path with an instance number is no label", lab("sd-path-text") === "", JSON.stringify(lab("sd-path-text")));
+  check("section path ids: a name with no instance segment is still read as words", lab("sd-path-end") === "address line 2", JSON.stringify(lab("sd-path-end")));
 }
 
 async function workdayLabels(): Promise<void> {
@@ -1791,6 +1809,7 @@ async function main(): Promise<void> {
     ["workday", workday],
     ["workday labels", workdayLabels],
     ["hex id labels", hexIdLabels],
+    ["split date legends", splitDateLegends],
     ["panel trust", panelTrust],
     ["shadow+frames", shadowAndFrames],
     ["repeated", repeated],

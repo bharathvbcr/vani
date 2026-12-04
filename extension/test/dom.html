@@ -132,6 +132,20 @@
   <div><input id="hx-labelled" name="5be4429e4fb210015d5c0a29346c0006" placeholder="Nickname"></div>
 </div>
 
+<!-- Synthetic Workday-like section paths: the label of a split date is its fieldset's legend, never its id; a section path is no label -->
+<div id="sd">
+  <div data-automation-id="formField-startDate"><fieldset><legend><label id="sd-l1"><span>From<abbr aria-hidden="true">*</abbr></span></label></legend>
+    <div><div><div id="sd-ex1--startDate" aria-labelledby="sd-missing-1" role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div><input role="spinbutton" aria-label="Month" id="sd-ex-1--startDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div><input role="spinbutton" aria-label="Year" id="sd-ex-1--startDate-dateSectionYear-input" data-automation-id="dateSectionYear-input"></div></div></div></div></div></fieldset></div>
+  <div data-automation-id="formField-endDate"><fieldset><legend><label id="sd-l2"><span>To<abbr aria-hidden="true">*</abbr></span></label></legend>
+    <div><div><div id="sd-ex1--endDate" aria-labelledby="sd-missing-2" role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div><input role="spinbutton" aria-label="Month" id="sd-ex-1--endDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div><input role="spinbutton" aria-label="Year" id="sd-ex-1--endDate-dateSectionYear-input" data-automation-id="dateSectionYear-input"></div></div></div></div></div></fieldset></div>
+  <div data-automation-id="formField-startDate"><fieldset><legend><label id="sd-l3"><span>From<abbr aria-hidden="true">*</abbr></span></label></legend>
+    <div><div><div id="sd-ex2--startDate" aria-labelledby="sd-missing-3" role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div><input role="spinbutton" aria-label="Month" id="sd-ex-118--startDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div><input role="spinbutton" aria-label="Year" id="sd-ex-118--startDate-dateSectionYear-input" data-automation-id="dateSectionYear-input"></div></div></div></div></div></fieldset></div>
+  <!-- no legend, no label: the id path must not become the label -->
+  <div data-automation-id="formField-lastDate"><div><div role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div><input role="spinbutton" aria-label="Month" id="sd-nolegend-4--lastDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div><input role="spinbutton" aria-label="Year" id="sd-nolegend-4--lastDate-dateSectionYear-input" data-automation-id="dateSectionYear-input"></div></div></div></div></div>
+  <div><input id="sd-path-text" name="sdSection-7--notes--field"></div>
+  <div><input id="sd-path-end" name="address--line-2"></div>
+</div>
+
 <!-- Workday-like: button dropdown that opens a popup elsewhere in the page, a date split into month/day/year, a split phone number -->
 <div id="wd-src" data-automation-id="applyFlow">
   <div data-automation-id="formField-country"><label for="wd-c">Country</label>
