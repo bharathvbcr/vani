@@ -413,7 +413,7 @@ describe("similar", () => {
   const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
   const ok = { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 };
   // The tests below send the same request with different host answers: each starts with nothing kept from the last.
-  beforeEach(async () => { (await import("../src/background")).similarCache.clear(); });
+  beforeEach(async () => { await (await import("../src/background")).similarCache.clear(); });
 
   test("a page's request reaches the host as exactly {op, texts, split, private, min_cos}, and the reply is passed back", async () => {
     nativeReply = () => ({ available: true, split: 1, private: false, pairs: [] });

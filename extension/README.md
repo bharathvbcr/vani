@@ -56,7 +56,15 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    Fields you have already typed into are left alone, unless you tick "overwrite typed values".
    Search-as-you-type fields are left alone unless you tick "type into search fields". The setting
    is kept, and the panel's Fill, Alt+Shift+F and Review's Apply use it too. A search box Fill left
-   empty because it shows its choices only once something is typed says so in the panel.
+   empty because it shows its choices only once something is typed says so in the panel, and Fill
+   remembers that for the browser session (per site and field, up to 500) so the next Fill does not
+   wait for a list that never opens. One exception to the default: "Type my city into location
+   search boxes" (on by default, its own popup tick) types your saved city, and only that, into a
+   search box that asks where you live (Greenhouse's Location (City), Ashby's Location, "Current
+   location", "Where are you located?", "City"); the option it picks fills yellow, and the box is
+   cleared again if no option matches. Boxes about somewhere else ("Preferred location", "Work
+   location", "Office location", relocation questions) stay manual. The remembered search boxes
+   are kept in the browser's local storage (site and field id only, no answers) for 14 days.
    Questions it hasn't seen are left blank. Answer them, and they're saved for next time.
    **Your basics** in the popup (first and last name, email, phone, city, country, LinkedIn, GitHub,
    website) fills those on the very first form. They are kept in Jarvis's contact store when the
@@ -631,7 +639,7 @@ flowchart LR
 ## Limits
 
 - **Widgets & multi-select:** Native inputs, ARIA combobox/listbox/radio/checkbox/switch, button dropdowns (`aria-haspopup=listbox`), and `contenteditable` editors are read and filled by opening the widget, clicking the matching option, and verifying the widget shows it (unconfirmed fills report `"manual"`). Multi-select (`<select multiple>`, `aria-multiselectable`, react-select/MUI chip pickers) adds saved chips without clearing existing selections except under "overwrite typed values" on `<select multiple>`; unrecognised chip inputs stay `"manual"`.
-- **Search-as-you-type & dates:** Autocomplete fields are typed only when "type into search fields" is enabled in the popup (one query, cleared if nothing matches; otherwise `"manual"`). `<input type=date|month>` set ISO strings via the native setter + input/change events (never guessing a missing day); `type=week`, read-only pickers, and `aria-haspopup=dialog|grid` stay `"manual"`.
+- **Search-as-you-type & dates:** Autocomplete fields are typed only when "type into search fields" is enabled in the popup (one query, cleared if nothing matches; otherwise `"manual"`); the one exception is a where-you-live field (City, Location, Current location) with "Type my city into location search boxes" on (the default), typed with the saved city only and filled yellow. `<input type=date|month>` set ISO strings via the native setter + input/change events (never guessing a missing day); `type=week`, read-only pickers, and `aria-haspopup=dialog|grid` stay `"manual"`.
 - **Shadow roots & frames:** Scans enter open shadow roots and same-origin iframes (cross-origin unlisted embeds only when the popup grants `activeTab`). Each frame's content script registers in `chrome.storage.session`; frame scans time out after 20 s. Per-page scans cap at 500 fields / 40,000 nodes.
 - **Character limits (`maxlength`):** Before writing `.value`, Fill checks live UTF-16 length (newline = 1 in `<textarea>`, 0 in single-line inputs) and refuses over-limit answers (`too_long`, yellow outline) rather than silently truncating; pre-submit audit flags any over-limit values already on the form. Server-side limits and cleared search queries are not covered.
 - **Repeated sections & compound fields:** Entry 2+ of repeating sections saves/fills as `<question> (vani section n)` while still reading legacy `<question> section n` keys. Split dates (month/day/year) and split phones (country code + number) map to one saved answer each.

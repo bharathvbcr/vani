@@ -126,3 +126,11 @@ export function ownAnswer(answers: Record<string, Answer>, key: string): Answer 
  */
 export const TYPEAHEAD_KEY = "vaniTypeahead";
 export const parseTypeahead = (x: unknown): boolean => x === true;
+
+/**
+ * chrome.storage.local key for the popup's "Type my city into location search boxes": Fill types the owner's saved city,
+ * and only that, into a search-as-you-type field that is a city field. The reverse default of the key above: on unless
+ * it was turned off.
+ */
+export const TYPE_CITY_KEY = "vaniTypeCity";
+export const parseTypeCity = (x: unknown): boolean => x !== false;

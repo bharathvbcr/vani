@@ -38,6 +38,7 @@ describe("popup.html home page UI and UX structure", () => {
     expect(html).toContain('id="clear-marks"');
     expect(html).toContain('id="overwrite"');
     expect(html).toContain('id="typeahead"');
+    expect(html).toContain('id="typecity"');
     expect(html).toContain('⌥⇧F');
   });
 

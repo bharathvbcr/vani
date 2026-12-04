@@ -59,6 +59,19 @@ export function jarvisKeyOf(field: Pick<FieldInfo, "label" | "autocomplete">): s
   return MEANING_TO_JARVIS[meaning] ?? "";
 }
 
+/** Labels (normalized) of a search box that asks for where the person lives, and nothing narrower or about somewhere else. */
+const CITY_PICKER_LABELS = new Set(["location", "current location", "your location", "where are you located", "city", "location city", "current city"]);
+
+/**
+ * A field whose saved city may be typed into a search-as-you-type box: its label is exactly one of the plain location
+ * wordings above, or it is a city contact field. "Preferred location", "work location", "office location" and
+ * relocation questions are not: they ask about somewhere else. Used only by that decision; contact lookups still go
+ * through jarvisKeyOf.
+ */
+export function isCityPicker(field: Pick<FieldInfo, "label" | "autocomplete">): boolean {
+  return jarvisKeyOf(field) === "city" || CITY_PICKER_LABELS.has(normalizeLabel(field.label));
+}
+
 /**
  * A text field Fill may ask the model about. Known contact labels are resolved
  * in code. Work authorization, consent, self-identification and secrets are not.
