@@ -202,16 +202,21 @@ const maxStageNote = 200
 // nearDupSummary is pipeline.NearDupReport as counts. Note is set when the
 // stage returned an error, one line, and never a posting.
 type nearDupSummary struct {
-	Records           int    `json:"records,omitempty"`
-	Examined          int    `json:"examined,omitempty"`
-	Compared          int    `json:"compared,omitempty"`
-	Duplicates        int    `json:"duplicates,omitempty"`
-	Siblings          int    `json:"siblings,omitempty"`
-	Candidates        int    `json:"candidates,omitempty"`
-	Partial           bool   `json:"partial,omitempty"`
-	SimilarityErrors  int    `json:"similarity_errors,omitempty"`
-	SimilaritySkipped int    `json:"similarity_skipped,omitempty"`
-	Note              string `json:"note,omitempty"`
+	Records           int  `json:"records,omitempty"`
+	Examined          int  `json:"examined,omitempty"`
+	Compared          int  `json:"compared,omitempty"`
+	Duplicates        int  `json:"duplicates,omitempty"`
+	Siblings          int  `json:"siblings,omitempty"`
+	Candidates        int  `json:"candidates,omitempty"`
+	Partial           bool `json:"partial,omitempty"`
+	SimilarityErrors  int  `json:"similarity_errors,omitempty"`
+	SimilaritySkipped int  `json:"similarity_skipped,omitempty"`
+	// SimilarityFirstError is the first failed reading's error, one line;
+	// SimilarityNoData the pairs with nothing to compare (a blank
+	// description), which are not errors.
+	SimilarityFirstError string `json:"similarity_first_error,omitempty"`
+	SimilarityNoData     int    `json:"similarity_no_data,omitempty"`
+	Note                 string `json:"note,omitempty"`
 	// SimilarityOff is why the cosine did not run. Empty when it ran, and when
 	// semantic matching is off: a load failure is not a shingles-only pass.
 	SimilarityOff string `json:"similarity_off,omitempty"`
@@ -225,6 +230,7 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		Records: nd.Records, Examined: nd.Examined, Compared: nd.Compared,
 		Duplicates: nd.Duplicates, Siblings: nd.Siblings, Candidates: nd.Candidates,
 		Partial: nd.Partial, SimilarityErrors: nd.SimilarityErrors, SimilaritySkipped: nd.SimilaritySkipped,
+		SimilarityFirstError: oneLine(nd.SimilarityFirstError, maxStageNote), SimilarityNoData: nd.SimilarityNoData,
 	}
 	if err != nil {
 		s.Note = oneLine(err.Error(), maxStageNote)

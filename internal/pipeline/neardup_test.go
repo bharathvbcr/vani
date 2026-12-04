@@ -347,15 +347,39 @@ func TestNearDupSimilarityOnlyAnnotatesCandidates(t *testing.T) {
 		}
 	})
 	t.Run("failures are counted, never fatal", func(t *testing.T) {
-		for name, f := range map[string]func(context.Context, string, string) (float64, bool, error){
-			"error":   func(context.Context, string, string) (float64, bool, error) { return 0, false, errors.New("down") },
-			"no data": func(context.Context, string, string) (float64, bool, error) { return 0.99, false, nil },
+		for name, tc := range map[string]struct {
+			f            func(context.Context, string, string) (float64, bool, error)
+			errs, noData int
+			firstErr     string
+		}{
+			// An error is a failed reading, with its text kept.
+			"error": {func(context.Context, string, string) (float64, bool, error) { return 0, false, errors.New("down") }, 1, 0, "down"},
+			// No data (a blank description) is nothing to compare, not a failure.
+			"no data": {func(context.Context, string, string) (float64, bool, error) { return 0.99, false, nil }, 0, 1, ""},
 		} {
 			l, k := setup(t)
-			rep := annotate(t, l, t1, NearDupOptions{Similarity: f})
-			if rep.SimilarityErrors != 1 || rec(t, l, k).Annotations[AnnDupCosine] != "" || rec(t, l, k).Annotations[AnnDupCandidateOf] == "" {
+			rep := annotate(t, l, t1, NearDupOptions{Similarity: tc.f})
+			if rep.SimilarityErrors != tc.errs || rep.SimilarityNoData != tc.noData || rep.SimilarityFirstError != tc.firstErr ||
+				rec(t, l, k).Annotations[AnnDupCosine] != "" || rec(t, l, k).Annotations[AnnDupCandidateOf] == "" {
 				t.Fatalf("%s: report %+v, %v", name, rep, rec(t, l, k).Annotations)
 			}
+		}
+	})
+	t.Run("an error's text is one bounded line", func(t *testing.T) {
+		l, _ := setup(t)
+		long := "metal\ndevice\tlost " + strings.Repeat("x", 500)
+		rep := annotate(t, l, t1, NearDupOptions{Similarity: func(context.Context, string, string) (float64, bool, error) {
+			return 0, false, errors.New(long)
+		}})
+		got := rep.SimilarityFirstError
+		if !strings.HasPrefix(got, "metal device lost x") || strings.ContainsAny(got, "\n\t") || len([]rune(got)) != maxSimilarityErrorRunes || !strings.HasSuffix(got, "…") {
+			t.Fatalf("first error %q (%d runes)", got, len([]rune(got)))
+		}
+		l2, _ := setup(t)
+		if rep := annotate(t, l2, t1, NearDupOptions{Similarity: func(context.Context, string, string) (float64, bool, error) {
+			return 0, false, errors.New(" \n ")
+		}}); rep.SimilarityFirstError != "error with no text" {
+			t.Fatalf("blank error text recorded as %q", rep.SimilarityFirstError)
 		}
 	})
 }
