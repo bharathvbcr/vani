@@ -28,6 +28,7 @@ describe("isResumeField", () => {
     ["Select files", "", "file-upload-resume"],
     ["Upload your resume", ""],
     ["Resume/CV", "resume"],
+    ["Resume/CV", "", "file-upload-input-ref"],  // Workday's My Experience: the section's label, the widget's input
   ])("resume: %p name %p", (label, name, aid = "") => {
     expect(isResumeField(field(label, name, aid))).toBe(true);
   });

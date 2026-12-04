@@ -128,6 +128,22 @@ holding one (Ashby's "Autofill from resume": attaching there would run Ashby's p
 The form check counts an upload you made yourself (a real file choice) as attached even when the page then clears the
 file input after sending the file itself, as Ashby's submit rows do; a script's fake change event does not count.
 
+**Workday's Resume/CV and Cover Letter** (My Experience) hide the file input (no client rects) behind a visible "Select files" button inside
+`attachments-FileUpload` / `file-upload-drop-zone` (read live, 2026-12-04, nothing uploaded). An input in such a widget counts as
+seen only when its section's label reads as the resume/CV or a cover letter (another hidden Workday upload, such as a transcript, stays
+unseen and gets no row); it is labelled by the section and filled like any other resume or letter box, including the "Attach <file>"
+offer. Workday takes the file as a request to its server, so the input proves nothing there. The upload counts as attached when the
+widget shows the exact item (`data-automation-id="file-upload-item"`) or a looser sign (a new element with an automation id, or a new
+delete/remove button; never the file's name), within 8 s and never past the Fill's deadline; the wait is off the rounds' clock. If
+nothing shows but the input still holds the file, it was sent and is **yellow with a doubt** ("check the upload", a `check` row in
+the report): it is not emptied and not called refused. Only an input the page emptied with nothing new shown is "the page did not take
+the file". Vani remembers what it sent to a widget on this page (origin and path, per section) and never sends again while that
+stands, so a later Fill and the offer's overwrite cannot upload twice; the memory is dropped when the page changes, when the page
+refused the file, or when the widget showed the file and the person then deleted it. A widget that shows a file is left alone even
+for the offer's attach. Undo and the Workday entries code never touch these sections. The item's markup and whether Workday empties
+the input afterwards are inferred, not read, and whether attaching on My Experience starts Workday's own resume parser over the
+fields Fill wrote is unverified (an Ashby-style autofill box is refused by name, this one is not).
+
 There is no default resume. A job with none chosen gets no file, and Fill says why: no resume
 chosen for this job, the Mac app isn't reachable (the resume lives only there), the stored copy is
 missing or damaged, or the page did not take the file. The PDF goes from the Mac app to the tab
@@ -634,7 +650,7 @@ flowchart LR
 - **Opt-in:** voluntary self-identification (gender, race/ethnicity, veteran, disability,
   orientation) is saved and filled only if you turn it on in the popup. It's shown masked in the
   list.
-- **Never touched:** file uploads (attach your resume yourself), and the Submit button.
+- **Never touched:** file uploads other than the job's resume and cover letter (the Workday Resume/CV box is covered above), and the Submit button.
 - **Permissions:** `storage`, `activeTab`, `scripting` (to run on a non-ATS page when you ask) and
   `nativeMessaging` (to talk to the Vani Apply Mac app only), plus content-script access to the ATS
   hosts above. Only the background script and popup call the native host, never page content

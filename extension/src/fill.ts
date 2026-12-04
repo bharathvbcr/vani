@@ -16,6 +16,7 @@ import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
+import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
@@ -1119,7 +1120,8 @@ function hasValue(ref: FieldRef): boolean {
   const k = ref.info.kind;
   if (k === "radio" || (k === "checkbox" && ref.els.length > 1)) return ref.els.some(e => (e as HTMLInputElement).checked);
   if (k === "checkbox") return (first as HTMLInputElement).checked;
-  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0;
+  // A Workday widget shows its file as an item, and may have emptied the input once it had it.
+  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0 || uploadItems(first) > 0;
   return ((first as HTMLInputElement).value ?? "") !== "";
 }
 
@@ -1277,6 +1279,10 @@ export interface FillOptions {
    * once per fill. Without it every file input is left alone ("untouchable").
    */
   resume?: () => Promise<ResumeFetch>;
+  /** How long a file put into a Workday upload widget is waited on to show (default UPLOAD_CONFIRM_MS). */
+  uploadMs?: number;
+  /** Epoch ms the fill's deadline (FILL_SOFT_MS) comes: an upload wait ends by it. Absent: only uploadMs bounds the wait. */
+  until?: number;
   /** The used cover letter for this posting. A missing letter is not replaced with the resume. */
   cover?: () => Promise<CoverFetch>;
   /** The page's posting key. A review answer fills only when it was saved for this key. */
@@ -1568,8 +1574,41 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
 }
 
 /**
- * Put the chosen resume into a file input through DataTransfer, the way a drop does, and
- * read it back: a page that drops the file is "refused", never "filled". Outlined yellow,
+ * Put a file into an input through DataTransfer, the way a drop does, and read it back. "refused": the page dropped it.
+ * A Workday upload widget takes the file as a request to its server and may empty the input, so there the input proves nothing: the
+ * send is "taken" when the widget shows it (wdupload.uploadChanged, within the wait, which ends by opts.until and is off the rounds'
+ * clock), "refused" when the page emptied the input and showed nothing new, and otherwise "unconfirmed": it was sent, so it is for the
+ * person to check and is never sent again (wdupload.uploadWasSent).
+ */
+async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, opts: FillOptions): Promise<"taken" | "unconfirmed" | "refused"> {
+  const w = winOf(el);
+  try {
+    const dt = new w.DataTransfer();
+    dt.items.add(new w.File([bytes.slice()], name, { type: "application/pdf" }));
+    el.files = dt.files;
+  } catch {
+    return "refused";
+  }
+  const got = el.files?.[0];
+  if (el.files?.length !== 1 || !got || got.name !== name || got.size !== bytes.length) return "refused";
+  const widget = uploadRoot(el);
+  const before = widget ? uploadSnapshot(widget) : null;
+  fire(el, "input");
+  fire(el, "change");
+  if (!widget || !before) return "taken";
+  noteUploadSent(el);
+  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
+  if (await (opts.excluding ? opts.excluding(wait) : wait)) return "taken";
+  const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
+  if (kept() === 0) { forgetUploadSent(el); return "refused"; }
+  return "unconfirmed";
+}
+
+/** A Workday widget that shows a file, or was sent one, keeps it, overwrite or not: a second attach there uploads a second file. */
+const holdsFile = (ref: FieldRef, el: HTMLInputElement, opts: FillOptions): boolean => uploadWasSent(el) || uploadItems(el) > 0 || (!opts.overwrite && hasValue(ref));
+
+/**
+ * Put the chosen resume into a file input and read it back: a page that drops the file is "refused", never "filled". Outlined yellow,
  * with the file name, so the owner checks which version went in before submitting.
  */
 async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts: FillOptions): Promise<FillOutcome> {
@@ -1577,58 +1616,44 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   const el = ref.els[0] as HTMLInputElement | undefined;
   if (!el || ref.els.length !== 1) return { label, filled: false, reason: "untouchable" };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (!opts.overwrite && hasValue(ref)) return { label, filled: false, reason: "has_value" };
+  if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" };
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  const w = winOf(el);
-  try {
-    const dt = new w.DataTransfer();
-    dt.items.add(new w.File([r.bytes.slice()], r.name, { type: "application/pdf" }));
-    el.files = dt.files;
-  } catch {
-    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
-  }
-  const got = el.files?.[0];
-  if (el.files?.length !== 1 || !got || got.name !== r.name || got.size !== r.bytes.length) {
-    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
-  }
-  fire(el, "input");
-  fire(el, "change");
+  if (uploadWasSent(el) || uploadItems(el) > 0) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
+  const res = await putFile(el, r.name, r.bytes, opts);
+  if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
   noteVaniAttach(el);
   const when = r.pickedAt ? `, chosen ${r.pickedAt.slice(0, 10)}` : "";
+  if (res === "unconfirmed") {
+    mark(ref, true, `resume: ${r.name}${when}. Check the upload: the page has not shown the file yet`);
+    return { label, filled: true, review: true, check: true };
+  }
   mark(ref, true, `resume: ${r.name}${when}. Check it is the version for this job`);
   return { label, filled: true, review: true };
 }
 
-/** The used letter, read back the same way as a resume. A missing or refused file is never the resume. */
+/** The used letter, put in and confirmed the same way as a resume. A missing or refused file is never the resume. */
 async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: FillOptions): Promise<FillOutcome> {
   const label = ref.info.label;
   const el = ref.els[0] as HTMLInputElement | undefined;
   if (!el || ref.els.length !== 1) return { label, filled: false, reason: "untouchable" };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (!opts.overwrite && hasValue(ref)) return { label, filled: false, reason: "has_value" };
+  if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" };
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
   if (!r.hasPDF || r.bytes.length === 0) return { label, filled: false, reason: "no_cover", detail: NO_PDF };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  const w = winOf(el);
-  try {
-    const dt = new w.DataTransfer();
-    dt.items.add(new w.File([r.bytes.slice()], r.name, { type: "application/pdf" }));
-    el.files = dt.files;
-  } catch {
-    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
-  }
-  const got = el.files?.[0];
-  if (el.files?.length !== 1 || !got || got.name !== r.name || got.size !== r.bytes.length) {
-    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
-  }
-  fire(el, "input");
-  fire(el, "change");
+  if (uploadWasSent(el) || uploadItems(el) > 0) return { label, filled: false, reason: "has_value" };
+  const res = await putFile(el, r.name, r.bytes, opts);
+  if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
   noteVaniAttach(el);
+  if (res === "unconfirmed") {
+    mark(ref, true, `cover letter: ${r.name}. Check the upload: the page has not shown the file yet`);
+    return { label, filled: true, review: true, check: true };
+  }
   mark(ref, true, `cover letter: ${r.name}. Check it is the letter for this job`);
   return { label, filled: true, review: true };
 }

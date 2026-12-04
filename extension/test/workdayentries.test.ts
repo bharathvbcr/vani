@@ -7,6 +7,7 @@ import { type FieldRef, numberRefs } from "../src/extract";
 import { ENTRY_LIMITS, type EntriesDeps, entriesCount, entriesLine, entriesOf, findSections, isWorkdayHost, resetEntries, resetEntryMemo, runEntries, sweepEmptyEntries, undoEntries } from "../src/entries";
 import { FILL_HARD_MS, FILL_SOFT_MS, PROMPT_TIMING, newFillDeadline, newPromptBudget } from "../src/fill";
 import { FRAME_REPLY_MS } from "../src/frames";
+import { UPLOAD_CONFIRM_MS, uploadWaitMs } from "../src/wdupload";
 import { TRIGGERS } from "../src/fillreportwire";
 import { matchField } from "../src/match";
 import { normalizeLabel } from "../src/normalize";
@@ -741,7 +742,8 @@ describe("A5: one deadline for the whole Fill", () => {
     const d = newFillDeadline(0);
     expect(d).toEqual({ soft: FILL_SOFT_MS, hard: FILL_HARD_MS });
     expect(FILL_SOFT_MS).toBeLessThan(FILL_HARD_MS);
-    const overshoot = Math.max(ENTRY_LIMITS.goneMs, ENTRY_LIMITS.appearMs, PROMPT_TIMING.close);
+    // An upload wait is capped by the deadline (wdupload.uploadWaitMs), so an attach started at the deadline overshoots by none of UPLOAD_CONFIRM_MS.
+    const overshoot = Math.max(ENTRY_LIMITS.goneMs, ENTRY_LIMITS.appearMs, PROMPT_TIMING.close, uploadWaitMs(UPLOAD_CONFIRM_MS, FILL_SOFT_MS, FILL_SOFT_MS));
     expect(FILL_HARD_MS + ENTRY_LIMITS.goneMs).toBeLessThanOrEqual(FRAME_REPLY_MS - 3000);
     expect(FILL_SOFT_MS + overshoot).toBeLessThan(FILL_HARD_MS + ENTRY_LIMITS.goneMs);
   });
