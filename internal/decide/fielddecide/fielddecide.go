@@ -1,0 +1,281 @@
+// Package fielddecide asks the local decision backend (Lappi) about
+// application-form fields: which of a field's own options fits (select), and
+// which saved answer from the answer bank fits a text field (input).
+//
+// It is OFF by default (decide.field_decisions): an Asker built disabled reads
+// not_asked on every question, retrieves nothing, calls nothing and writes
+// nothing. Rule 7 holds: a reading is an index into options the caller already
+// considers valid, or an abstain; nothing here fills a field.
+//
+// This path is beside, not in place of, two standing rules it does not touch:
+// internal/decide/fieldtriage never sends a field's options to a triage model,
+// and autofill allows 200 options where decide allows MaxOptions. A field with
+// more than decide.MaxOptions options is never asked here. Both rules are
+// owner-reserved until a later registration retires or scopes them.
+//
+// The input family puts saved personal values into a question, so it takes a
+// *lappi.Backend (answers on this Mac) and never a decide.Decider or Router,
+// whose shadow and escalation fan out to cloud backends.
+package fielddecide
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/bharathvbcr/Vani/internal/autofill"
+	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/decide"
+	"github.com/bharathvbcr/decide/lappi"
+)
+
+// Provisional task names. A task is asked of Lappi only once it is configured
+// and trained; until then the backend reads not_asked (not_served).
+const (
+	TaskSelect = "career.field_select"
+	TaskInput  = "career.field_input"
+	// SlotChoice is the one slot of both questions.
+	SlotChoice = "choice"
+
+	FamilySelect = "select"
+	FamilyInput  = "input"
+
+	// MaxOptions is the per-question option cap: decide's.
+	MaxOptions = decide.MaxOptions
+	// MaxCandidates is how many bank values one input question offers.
+	MaxCandidates = MaxOptions
+
+	askTimeout = 10 * time.Second
+	// maxTokenBytes bounds a Detail.
+	maxTokenBytes = 48
+)
+
+const (
+	selectPrompt = "Which of this form field's options fits the field label? Choose one option, or abstain if none clearly fits."
+	inputPrompt  = "Which of these saved answers is the one this form field asks for? Choose one answer, or abstain if none clearly fits."
+	contextFm    = "Field label (untrusted text copied from a job site):\n%s"
+)
+
+// Proposal is what the backend said about one field, in indexes only. It holds
+// no label, option, value or field id: Detail is a closed token.
+type Proposal struct {
+	Family    string         `json:"family"`
+	FieldKind string         `json:"field_kind"`
+	Reading   decide.Reading `json:"reading"`
+	Detail    string         `json:"detail,omitempty"`
+	// Index is the chosen option's index when Reading is Answered, else -1.
+	Index int `json:"index"`
+	// Options is how many options were asked (0 when nothing was asked).
+	Options int `json:"options"`
+}
+
+// Candidate is one bank value offered to an input question. It is for the
+// caller to apply the answer; it is never marshalled, logged or recorded.
+type Candidate struct {
+	Key   string `json:"-"`
+	Value string `json:"-"`
+}
+
+// InputResult is an input question's proposal and the candidates its Index
+// points into (nil when nothing was asked).
+type InputResult struct {
+	Proposal
+	Candidates []Candidate `json:"-"`
+}
+
+// backend is the part of *lappi.Backend the asker uses.
+type backend interface {
+	Serves(task string) bool
+	Decide(ctx context.Context, q decide.Question) (decide.Answer, error)
+}
+
+// Asker asks fields of a local backend. A nil Asker is a disabled one.
+type Asker struct {
+	enabled  bool
+	b        backend
+	stateDir string
+}
+
+// New returns an Asker. enabled is decide.field_decisions; b may be nil (every
+// question then reads not_asked, no_backend); stateDir holds the event log.
+func New(enabled bool, b *lappi.Backend, stateDir string) *Asker {
+	var be backend
+	if b != nil {
+		be = b
+	}
+	return newAsker(enabled, be, stateDir)
+}
+
+func newAsker(enabled bool, b backend, stateDir string) *Asker {
+	return &Asker{enabled: enabled, b: b, stateDir: stateDir}
+}
+
+func (a *Asker) on() bool { return a != nil && a.enabled }
+
+func notAsked(p Proposal, why string) Proposal {
+	p.Reading, p.Detail, p.Index = decide.NotAsked, why, -1
+	return p
+}
+
+func kindToken(k string) string {
+	switch k {
+	case fieldtriage.KindText, fieldtriage.KindLong, fieldtriage.KindChoice:
+		return k
+	}
+	return "unknown"
+}
+
+// label returns f's label folded to single spaces, or false when it is empty,
+// not UTF-8 or over fieldtriage.MaxLabelRunes.
+func label(f fieldtriage.Field) (string, bool) {
+	l := strings.Join(strings.Fields(f.Label), " ")
+	if l == "" || !utf8.ValidString(l) || utf8.RuneCountInString(l) > fieldtriage.MaxLabelRunes {
+		return "", false
+	}
+	return l, true
+}
+
+func sensitive(texts ...string) bool {
+	for _, t := range texts {
+		if fieldtriage.Sensitive(t) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Select asks which of f's own options fits it. f must be a choice field with
+// 2..MaxOptions options; anything else, a sensitive label or option included,
+// reads not_asked without a backend call.
+func (a *Asker) Select(ctx context.Context, f fieldtriage.Field) Proposal {
+	p := Proposal{Family: FamilySelect, FieldKind: kindToken(f.Kind), Index: -1}
+	switch {
+	case !a.on():
+		return notAsked(p, "disabled")
+	case a.b == nil:
+		return notAsked(p, "no_backend")
+	case f.Kind != fieldtriage.KindChoice:
+		return notAsked(p, "not_choice_field")
+	case len(f.Options) > MaxOptions:
+		return notAsked(p, "over_option_cap")
+	case len(f.Options) < 2:
+		return notAsked(p, "too_few_options")
+	}
+	l, ok := label(f)
+	if !ok {
+		return notAsked(p, "invalid_label")
+	}
+	if sensitive(l) || sensitive(f.Options...) {
+		return notAsked(p, "sensitive")
+	}
+	seen := make(map[string]bool, len(f.Options))
+	for _, o := range f.Options {
+		if strings.TrimSpace(o) == "" || !utf8.ValidString(o) || len(o) > decide.MaxOptionBytes || seen[o] {
+			return notAsked(p, "invalid_options")
+		}
+		seen[o] = true
+	}
+	return a.ask(ctx, p, TaskSelect, selectPrompt, l, f.Options)
+}
+
+// Input asks which saved answer from bank fits the text field f. Candidates
+// come from deterministic retrieval over the bank (retrieve.go); fewer than two
+// reads not_asked without a backend call.
+func (a *Asker) Input(ctx context.Context, f fieldtriage.Field, bank []autofill.Answer) InputResult {
+	p := Proposal{Family: FamilyInput, FieldKind: kindToken(f.Kind), Index: -1}
+	switch {
+	case !a.on():
+		return InputResult{Proposal: notAsked(p, "disabled")}
+	case a.b == nil:
+		return InputResult{Proposal: notAsked(p, "no_backend")}
+	case f.Kind != fieldtriage.KindText && f.Kind != fieldtriage.KindLong:
+		return InputResult{Proposal: notAsked(p, "not_input_field")}
+	}
+	l, ok := label(f)
+	if !ok {
+		return InputResult{Proposal: notAsked(p, "invalid_label")}
+	}
+	if sensitive(l) {
+		return InputResult{Proposal: notAsked(p, "sensitive")}
+	}
+	cands := retrieve(l, bank)
+	if len(cands) < 2 {
+		return InputResult{Proposal: notAsked(p, "too_few_candidates")}
+	}
+	values := make([]string, len(cands))
+	for i, c := range cands {
+		values[i] = c.Value
+	}
+	return InputResult{Proposal: a.ask(ctx, p, TaskInput, inputPrompt, l, values), Candidates: cands}
+}
+
+// ask puts one single-slot question to the backend and maps its reply onto a
+// Proposal: an index into options or a reading, never text from the reply.
+func (a *Asker) ask(ctx context.Context, p Proposal, task, prompt, lbl string, options []string) Proposal {
+	q := decide.Question{
+		Task:    task,
+		Prompt:  prompt,
+		Context: []byte(fmt.Sprintf(contextFm, lbl)),
+		Slots:   []decide.Slot{{Name: SlotChoice, Options: options}},
+	}
+	if decide.ValidateQuestion(q) != nil { // never surfaced: its text can echo an option
+		return notAsked(p, "invalid_question")
+	}
+	if !a.b.Serves(task) {
+		return notAsked(p, "not_served")
+	}
+	p.Options = len(options)
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	ans, err := a.b.Decide(ctx, q)
+	if err != nil {
+		if errors.Is(err, decide.ErrInvalidQuestion) {
+			p.Options = 0
+			return notAsked(p, "invalid_question")
+		}
+		return fail(p, "backend_error")
+	}
+	r, ok := ans.Slots[SlotChoice]
+	if !ok {
+		return fail(p, "no_reading")
+	}
+	switch r.Reading {
+	case decide.Answered:
+		for i, o := range options {
+			if o == r.Value {
+				p.Reading, p.Index = decide.Answered, i
+				return p
+			}
+		}
+		return fail(p, "not_an_option")
+	case decide.Abstained, decide.Refused, decide.Failed, decide.Unavailable, decide.NotAsked:
+		p.Reading, p.Detail, p.Index = r.Reading, token(r.Detail), -1
+		return p
+	}
+	return fail(p, "unknown_reading")
+}
+
+func fail(p Proposal, why string) Proposal {
+	p.Reading, p.Detail, p.Index = decide.Failed, why, -1
+	return p
+}
+
+// token returns s when it is a short identifier of [a-z0-9_.:/-] and "invalid"
+// otherwise, so a Detail can only ever be an identifier.
+func token(s string) string {
+	if s == "" {
+		return ""
+	}
+	if len(s) > maxTokenBytes {
+		return "invalid"
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '-' && r != '.' && r != ':' && r != '/' {
+			return "invalid"
+		}
+	}
+	return s
+}

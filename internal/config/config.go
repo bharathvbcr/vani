@@ -359,6 +359,13 @@ type Decide struct {
 	// is exclusive with a sampled shadow; with shadow_mode drop_candidates the
 	// two read disjoint slots and coexist. Absent means off.
 	Escalate *Escalate `json:"escalate,omitempty"`
+	// FieldDecisions turns on the form-field questions asked of Lappi
+	// (internal/decide/fielddecide): which of a field's own options fits, and
+	// which saved answer fits a text field. Off (the default), every such
+	// question reads not_asked and nothing is retrieved, asked or recorded.
+	// It does not lift fieldtriage's rule that options never reach a triage
+	// model, nor the cap of decide.MaxOptions options per question.
+	FieldDecisions bool `json:"field_decisions,omitempty"`
 }
 
 // Escalate configures decide.escalate. BelowP and MaxPerRun are pointers so an
