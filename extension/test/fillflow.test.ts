@@ -131,20 +131,21 @@ describe("what the panel shows after the fan-out returns", () => {
 
 describe("the panel's Fill keeps its own frame's toast", () => {
   /** `ownResult` is what this frame's own fill sets while the background's fan-out runs (the fill message reaches it during the send). */
-  function rig(reply: unknown, ownResult: OwnFill | undefined) {
+  function rig(reply: unknown, ownResult: OwnFill | undefined, stillHolding = false) {
     const toasts: string[] = [];
     const appended: string[] = [];
     let cleared = 0;
     let current: OwnFill | undefined;
     let frameAnswers = true;
+    let held = false; // this frame's fill message arrived during the send and has not ended
     const panel = createPanelFill({
-      send: async () => { if (frameAnswers) current = ownResult; return reply; },
+      send: async () => { if (frameAnswers) current = ownResult; if (stillHolding) held = true; return reply; },
       toast: t => { toasts.push(t); },
       append: t => { appended.push(t); },
       own: () => current,
       clearOwn: () => { cleared++; current = undefined; },
       phase: createFillPhase(),
-      claimHeld: () => false,
+      claimHeld: () => held,
       busy: () => undefined,
       threw: () => undefined,
     });
@@ -179,6 +180,23 @@ describe("the panel's Fill keeps its own frame's toast", () => {
     await child.panel.run(false, false);
     expect(child.toasts.at(-1)).toBe(mergedText(counts({ answered: 2 })));
     expect(child.appended).toEqual([]);
+  });
+  test("its progress toast stays: no answer yet is not 'no fields' and not a result", async () => {
+    // The fan-out gave up on this slow frame: nothing answered, one frame failed, and this frame's own fill still holds its lock.
+    const slow = { counts: counts({ filled: 0, review: 0, left: 0, fields: 0, answered: 0, failed: 1 }) };
+    const r = rig(slow, undefined, true);
+    await r.panel.run(false, false);
+    expect(r.toasts).toEqual(["Filling…"]);
+    expect(r.appended).toEqual([]);
+  });
+
+  test("with the lock free and no answer, the merged text says no frame answered, and never claims no fields", async () => {
+    const text = mergedText(counts({ filled: 0, review: 0, left: 0, fields: 0, answered: 0, failed: 1 }));
+    expect(text).toBe("1 of 1 frames did not answer; their fields are not counted.");
+    expect(text).not.toContain("no form fields");
+    const r = rig({ counts: counts({ filled: 0, review: 0, left: 0, fields: 0, answered: 0, failed: 1 }) }, undefined, false);
+    await r.panel.run(false, false);
+    expect(r.toasts.at(-1)).toBe(text);
   });
 });
 
@@ -253,11 +271,17 @@ describe("the panel's Fill and Undo take a person's click only", () => {
 describe("a control whose only label was a generated id has no label, and an empty label is inert", () => {
   const field = (over: Partial<FieldInfo>): FieldInfo => ({ kind: "text", label: "", name: "5be4429e4fb210015d5c0a29346c0001", autocomplete: "", automationId: "", options: [], required: false, value: [], ...over });
 
-  test("it is not matched, not saved as a bank key and not sent to the meaning check", () => {
-    const f = field({ value: ["synthetic answer"] });
-    const captured = mergeCapture(emptyBank(), [f], "jobs.example", new Date());
-    expect(Object.keys(captured.bank.answers)).toEqual([]);
-    expect(matchField({ ...f, value: [] }, captured.bank, "jobs.example", Date.now(), null)).toBeNull();
-    expect(similarAllowed(f)).toBe(false);
+  test("it is not matched, not saved as a bank key and not sent to the meaning check, where the same field with a label is", () => {
+    const labelled = field({ label: "Nickname", value: ["synthetic answer"] });
+    const bare = field({ value: ["synthetic answer"] });
+    // Controls: the labelled field is saved, matched and may be read by meaning, so the bare one's absence below is the label's.
+    const bank = mergeCapture(emptyBank(), [labelled], "jobs.example", new Date()).bank;
+    expect(Object.keys(bank.answers)).toEqual(["nickname"]);
+    expect(matchField({ ...labelled, value: [] }, bank, "jobs.example", Date.now(), null)).not.toBeNull();
+    expect(similarAllowed(labelled)).toBe(true);
+    // The same field with no label: nothing is saved, nothing is matched against a bank that holds the labelled answer, nothing is asked.
+    expect(Object.keys(mergeCapture(emptyBank(), [bare], "jobs.example", new Date()).bank.answers)).toEqual([]);
+    expect(matchField({ ...bare, value: [] }, bank, "jobs.example", Date.now(), null)).toBeNull();
+    expect(similarAllowed(bare)).toBe(false);
   });
 });

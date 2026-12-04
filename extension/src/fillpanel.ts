@@ -86,6 +86,8 @@ const failedText = (c: FillCounts): string =>
 /** The merged result of a tab-wide fill, as the panel that asked for it shows it when its own frame had nothing to say. */
 export function mergedText(c: FillCounts): string {
   // Zero fields is "no fields" only when every frame answered: a frame that did not may have had some.
+  // Nothing answered (the budget ran out on every frame asked): what the frames found is not known.
+  if (c.answered === 0) return failedText(c).trim();
   if (c.fields === 0 && c.stopped === 0 && c.failed === 0) return NO_FIELDS_TEXT;
   if (c.fields === 0 && c.stopped === 0) return "Vani found no form fields in the frames that answered." + failedText(c);
   if (c.stopped > 0 && c.stopped === c.answered) return STOPPED_TEXT + failedText(c);
@@ -180,6 +182,8 @@ export function createPanelFill(d: PanelFillDeps) {
         const r = await d.send({ type: "fillRun", overwrite, typeahead });
         const counts = typeof r === "object" && r !== null ? (r as { counts?: unknown }).counts : undefined;
         if (isFillCounts(counts)) {
+          // This frame is still filling (the tab's reply budget ran out on it): its own end toast is the result, and what it is doing now stays up.
+          if (d.own() === undefined && d.claimHeld()) return;
           const shown = panelResult(d.own(), counts);
           if (shown === null) return;
           if ("replace" in shown) d.toast(shown.replace);
