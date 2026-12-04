@@ -369,6 +369,11 @@ async function main(): Promise<void> {
     const wdTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayprompt.html result");
     const wdResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/workdayprompt.html", wdTitle.startsWith("PASS"), wdTitle + (wdTitle.startsWith("PASS") ? "" : `\n${wdResults}`));
+    // 5c. Workday's repeatable sections (Work Experience, Education...): Add, fill, Undo against a page that behaves as a live one was observed to (test/workdayentries.html).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayentries.html` }, pg);
+    const weTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayentries.html result");
+    const weResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/workdayentries.html", weTitle.startsWith("PASS"), weTitle + (weTitle.startsWith("PASS") ? "" : `\n${weResults}`));
 
     // 6. Fill's order, in the real content script. Saved answers (replacing the bank of this throwaway profile): three the page words
     // the same way, and one it words differently, which only the meaning check can settle. The check is a stand-in that answers after
@@ -455,6 +460,43 @@ async function main(): Promise<void> {
     check("a second identical Fill is answered from the similar cache: no second native call, the same fields filled",
       calls2.length === 1 && JSON.stringify(after2) === JSON.stringify(WANT) && second.outcomes.filter(o => o.filled).length === 4,
       { nativeCalls: calls2.length, values: after2, filled: second.outcomes.filter(o => o.filled).length });
+
+    // 7. Workday's repeatable sections through the real content script: a whole-tab Fill presses Add for the saved entries (the page starts
+    // with no Work Experience or Education entry), fills them in the same Fill, and one Undo deletes the entries it made (test/workdayentries.html?plain).
+    const entriesBank = mergeCapture(emptyBank(), [
+      saved("Job Title", "", "Test Engineer"), saved("Job Title (vani section 2)", "", "Test Lead"), saved("Company", "", "Example Corp"),
+    ], "127.0.0.1", new Date()).bank;
+    await cdp.eval(sw, `(async () => {
+      await chrome.storage.local.set({ vaniBank: ${JSON.stringify(entriesBank)}, vaniBankMerged: "" });
+      vaniLive.similar.enabled = false;
+      return true;
+    })()`);
+    const entriesUrl = `http://127.0.0.1:${site.port}/test/workdayentries.html?plain`;
+    await cdp.send("Page.navigate", { url: entriesUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(entriesUrl)} && document.readyState === "complete" && !!document.querySelector("[data-automation-id=add-button]")`), STEP_MS, "the repeatable-sections page");
+    await cdp.eval(sw, `(async () => {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(entriesUrl)});
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      return true;
+    })()`);
+    const sectionState = () => cdp.eval<Record<string, string[]>>(pg, `Object.fromEntries(["Work-Experience", "Education", "Certifications", "Websites"].map(s => [s, [...document.querySelectorAll("[role=group][aria-labelledby]")].filter(g => new RegExp("^" + s + "-\\\\d+-panel$").test(g.getAttribute("aria-labelledby"))).map(g => [...g.querySelectorAll("input")].map(i => i.value).join("|"))]))`);
+    await cdp.eval(sw, `(() => {
+      const s = { done: false, reply: null, error: null };
+      globalThis.__entries = s;
+      (async () => {
+        const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(entriesUrl)});
+        s.reply = await chrome.tabs.sendMessage(tab.id, { type: "fill" });
+      })().catch(e => { s.error = String(e); }).finally(() => { s.done = true; });
+      return true;
+    })()`);
+    const entriesFill = await until(() => cdp.eval<Json | false>(sw, `__entries.done && __entries`), 30_000, "the repeatable-sections Fill's reply");
+    const afterFill = await sectionState();
+    check("a whole-tab Fill adds the saved entries, fills them, and leaves a section with nothing saved as it was",
+      !entriesFill.error && JSON.stringify(afterFill) === JSON.stringify({ "Work-Experience": ["Test Engineer|Example Corp|", "Test Lead||"], Education: [], Certifications: [], Websites: ["", ""] }),
+      { afterFill, error: entriesFill.error });
+    const undoClicked = await until(clickUndo, STEP_MS, "the panel's Undo fill button after the entries Fill");
+    const afterUndo = await until(async () => { const v = await sectionState(); return (v["Work-Experience"] ?? []).length === 0 && v; }, STEP_MS, "Undo to delete the entries Fill made").catch(() => sectionState());
+    check("one Undo deletes the entries Fill made and leaves the person's own", undoClicked && JSON.stringify(afterUndo) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterUndo);
   } finally {
     if (chrome?.pid !== undefined && chrome.exitCode === null) {
       chrome.kill("SIGTERM");

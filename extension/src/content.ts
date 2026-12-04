@@ -12,7 +12,8 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, newPromptBudget, peekLazyOptions, undoCount, undoFill } from "./fill";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { type EntryOps, entriesCount, entriesLine, resetEntries, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
@@ -501,6 +502,18 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     const bk = b;
     clearMarks(document, { forget: false }); // an earlier fill the user has not touched is still Vani's on save
     beginFill(); // the fill before this one can no longer be undone
+    resetEntries();
+    // Workday's repeatable sections open empty: press Add for the entries the saved answers fill, BEFORE the scan below, so a new
+    // entry's fields are ordinary round-1 fields. It draws on the prompts' budget (fill.ts PROMPT_FILL_CAP_MS) so the whole Fill answers in time.
+    const promptBudget = newPromptBudget();
+    let entryResult: Awaited<ReturnType<typeof runEntries>> = { added: 0, notes: [] };
+    fillPhase.set("adding entries");
+    try {
+      entryResult = await runEntries({
+        ...entryOps(), budget: promptBudget,
+        usable: info => matchField(info, bk, location.hostname, Date.now(), applicationKey(location.href)) !== null,
+      }, "fill");
+    } catch { entryResult.notes.push("could not add entries"); }
     // Taken now: filling fires input events, whose scans replace lastScan while this runs.
     const prior = lastScan?.bank === bk ? lastScan : undefined;
     const endScan = tel.span("scan");
@@ -561,8 +574,6 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       return picker(value, options, field);
     };
     const chooseBudget: ChooseBudget = { chooseLeft: MAX_CONTACT_ASKS, chooseMsLeft: CHOOSE_BUDGET_MS };
-    // The time Workday prompts may take, for the whole fill (fill.ts PROMPT_FILL_CAP_MS keeps it inside the frame's reply limit).
-    const promptBudget = newPromptBudget();
     // Round 1 fills the page from the scan above; later rounds fill what the first made appear (rounds.ts). Only round 1 may overwrite.
     let roots: readonly Node[] = first.roots; // the roots the latest scan walked: the settle watches all of them
     // The first scan was taken before the meaning wait: round 1 fills from it only while every element is still on the page, else
@@ -626,6 +637,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
       },
     });
+    const swept = await sweepEmptyEntries(entryOps()).catch(() => ({ removed: 0, stuck: 0 })); // an entry Fill made and could not fill is not left empty
     meaning = await meaningRun; // already over when a late field waited for it; a fill with none to wait for ends it here
     await prefetch;
     // The contacts asked for are the ones sent, not the lookups fillAll counted (most of them were answered from the kept ones).
@@ -645,7 +657,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     if (reply.exit === "no_fields") endFillToast();
     else toast(totalsText(totals) +
       // What the meaning check matched, ran out of time on, or could not run for (similar.ts); each yellow outline's note says why.
-      similarLine(meaning) +
+      similarLine(meaning) + entriesLine(entryResult, swept) +
       (resumeNote?.detail && !offered ? `. Resume not attached: ${resumeNote.detail}` : "") +
       (coverNote?.detail ? `. Cover letter not attached: ${coverNote.detail}` : "") + ". Check, then submit yourself.");
     lastContactTexts = tel.contactTexts();
@@ -659,6 +671,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     syncUndo();
     return reply;
   } catch (e) {
+    await sweepEmptyEntries(entryOps()).catch(() => undefined);
     toast("Fill failed.");
     const stats = scanned ? statsOf(scanned) : lastStats;
     sendReport(() => tel.toReport({
@@ -674,25 +687,37 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
 
 /** The panel's Undo fill button is there while the last fill has something to put back. */
 function syncUndo(): void {
-  panelH?.setUndo(undoCount() > 0);
+  panelH?.setUndo(undoCount() + entriesCount() > 0);
+}
+
+/** The page and the pointer sequence the entries phase works through (entries.ts). */
+function entryOps(): EntryOps {
+  return { root: document, scan: root => scanForm(root).refs, read: readRefValue, click: realClick };
 }
 
 /** Put back what the last fill wrote, keeping anything the person has changed since, and say what happened. */
 async function undoLastFill(): Promise<void> {
   // A field Review's Apply wrote was committed for saving (tracker.commit): put back, it is no longer the owner's answer.
   const restored: FieldRef[] = [];
+  const wrote = filledElements(); // before the undo spends the list: what Fill wrote, as against what the person typed
+  const edited = new Set<Element>();
   const r = await undoFill(ref => {
     restored.push(ref);
     if (!reviewCommitted.has(ref)) return;
     reviewCommitted.delete(ref);
     tracker.retract({ ...ref.info });
-  });
+  }, ref => { for (const e of ref.els) edited.add(e); });
+  // The entries Fill made go after their fields are put back (entries.ts undoEntries): only those still on the page, and not one the person has put something into.
+  const gone = await undoEntries(entryOps(), wrote, edited).catch(() => ({ deleted: 0, kept: 0, stuck: 0 }));
   syncUndo();
   if (restored.length > 0) sendReport(() => rowsReport("undo", restored.slice(0, MAX_CORRECTIONS).map(ref => rowOf(ref, "undone", {}, personalNow()))));
   const parts = [`Undid ${r.restored} filled field${r.restored === 1 ? "" : "s"}`];
   if (r.edited) parts.push(`${r.edited} you have changed since were kept`);
   if (r.manual) parts.push(`${r.manual} could not be put back (clear ${r.manual === 1 ? "it" : "them"} by hand)`);
   if (r.gone) parts.push(`${r.gone} no longer on the page`);
+  if (gone.deleted) parts.push(`removed ${gone.deleted} entr${gone.deleted === 1 ? "y" : "ies"} Fill added`);
+  if (gone.kept) parts.push(`${gone.kept} Fill added but you have filled in were kept`);
+  if (gone.stuck) parts.push(`${gone.stuck} Fill added could not be removed (delete ${gone.stuck === 1 ? "it" : "them"} by hand)`);
   toast(parts.join(", ") + ".");
 }
 

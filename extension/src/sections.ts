@@ -39,6 +39,22 @@ export function stripEntryMark(label: string): string {
   return s;
 }
 
+/**
+ * The field as entry `n` of its section would present it (what assignSections gives the n-th occurrence of a question):
+ * the numbered label, and for n>=2 no `autocomplete` and `@n` on the name and automation id. A field that already
+ * carries entry `from`'s numbering is renumbered, never doubled. Pure: the caller's FieldInfo is not changed.
+ */
+export function entryAs(f: FieldInfo, n: number): FieldInfo {
+  const from = sectionOf(normalizeLabel(f.label));
+  const tail = from >= 2 ? `@${from}` : "";
+  const bare = (s: string): string => (tail && s.endsWith(tail) ? s.slice(0, -tail.length) : s);
+  const out: FieldInfo = { ...f, label: sectionLabel(stripEntryMark(f.label), n) };
+  if (n >= 2) out.autocomplete = "";
+  if (f.name) out.name = n >= 2 ? `${bare(f.name)}@${n}` : bare(f.name);
+  if (f.automationId) out.automationId = n >= 2 ? `${bare(f.automationId)}@${n}` : bare(f.automationId);
+  return out;
+}
+
 /** The entry number a normalized label or answer key carries: 1 when it has no marker. */
 export function sectionOf(normalized: string): number {
   const m = MARK.exec(normalized);
@@ -91,10 +107,7 @@ export function assignSections(infos: FieldInfo[]): void {
     const n = (seen.get(id) ?? 0) + 1;
     seen.set(id, n);
     if (n < 2) continue;
-    f.label = sectionLabel(f.label, n);
-    f.autocomplete = "";
-    if (f.name) f.name = `${f.name}@${n}`;
-    if (f.automationId) f.automationId = `${f.automationId}@${n}`;
+    Object.assign(f, entryAs(f, n));
   }
 }
 

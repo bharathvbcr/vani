@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Vani Workday entries tests</title>
+<style>body{font:13px system-ui;margin:16px} .field{margin:6px 0} pre{background:#f4f4f4;padding:8px} h5{display:inline-block;margin:4px 8px 4px 0}</style>
+</head>
+<body>
+<h1>Vani Workday entries tests</h1>
+<pre id="results">running…</pre>
+<!--
+  A synthetic page that behaves the way a live Workday My Experience step was observed to (Safari, 2026-12-04), with invented
+  values. Each section is <div role="group" aria-labelledby="X-section"> with an h4 and a button[data-automation-id=add-button];
+  its entries are <div role="group" aria-labelledby="X-N-panel"> holding a heading row (an h5 with that id and a Delete button
+  with no automation id) and the fields, ids like workExperience-N--jobTitle. What the script emulates:
+    - Add renders the next entry 120 ms later, before the Add button, and its text becomes "Add Another";
+    - Delete removes its entry 50 ms later;
+    - Websites starts with two entries and Languages with one (the person's own, "Add Another"); the others start with none;
+      Education's button says "Add more" and the others' "Add", whatever the text, the automation id is what marks it.
+  The runner (test/workdayentries-runner.ts) drives the real scan, matching, fill, undo and entries code against it.
+-->
+<form id="app" action="#"></form>
+<script>
+window.__log = [];
+const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+const SECTIONS = [
+  { name: "Work Experience", slug: "Work-Experience", prefix: "workExperience", start: 0, fields: [["jobTitle", "Job Title*"], ["companyName", "Company*"], ["location", "Location"]] },
+  { name: "Education", slug: "Education", prefix: "education", start: 0, addText: "Add more", fields: [["schoolName", "School or University*"], ["gpa", "Overall Result (GPA)"]] },
+  { name: "Certifications", slug: "Certifications", prefix: "certifications", start: 0, fields: [["certificationName", "Certification*"]] },
+  { name: "Languages", slug: "Languages", prefix: "languages", start: 1, fields: [["language", "Language*"]] },
+  { name: "Websites", slug: "Websites", prefix: "websites", start: 2, fields: [["url", "URL*"]] },
+];
+const app = document.getElementById("app");
+for (const s of SECTIONS) {
+  const group = el('<div role="group" aria-labelledby="' + s.slug + '-section"><h4 id="' + s.slug + '-section">' + s.name + '</h4><button type="button" data-automation-id="add-button">Add</button></div>');
+  const add = group.querySelector("button");
+  if (s.addText) add.textContent = s.addText; // the button is found by its automation id, whatever its text
+  let n = 0;
+  const entry = () => {
+    n++;
+    const id = s.slug + "-" + n + "-panel";
+    const e = el('<div role="group" aria-labelledby="' + id + '"><div><h5 id="' + id + '">' + s.name + " " + n + '</h5><button type="button"><svg width="10" height="10"></svg>Delete</button></div><div></div></div>');
+    e.querySelector("button").addEventListener("click", () => { window.__log.push("delete:" + id); setTimeout(() => e.remove(), 50); });
+    const body = e.lastElementChild;
+    for (const [f, label] of s.fields) {
+      const fid = s.prefix + "-" + n + "--" + f;
+      body.append(el('<div data-automation-id="formField-' + f + '"><label for="' + fid + '">' + label + '</label><input id="' + fid + '" type="text"></div>'));
+    }
+    return e;
+  };
+  for (let i = 0; i < s.start; i++) { group.insertBefore(entry(), add); add.textContent = "Add Another"; }
+  add.addEventListener("click", () => {
+    window.__log.push("add:" + s.slug);
+    setTimeout(() => { group.insertBefore(entry(), add); add.textContent = "Add Another"; }, 120);
+  });
+  app.append(group);
+}
+// A generic "Add another" elsewhere on the page, which must never be pressed.
+const other = el('<div role="group" aria-labelledby="refs"><h4 id="refs">References</h4><label for="refname">Reference Name</label><input id="refname" type="text"><button type="button">Add another</button></div>');
+other.querySelector("button").addEventListener("click", () => window.__log.push("other-add"));
+app.append(other);
+</script>
+<script>
+  // ?plain: the page alone, for test/live.ts to drive with the real content script; without it the in-page runner runs.
+  if (!location.search.includes("plain")) { const s = document.createElement("script"); s.src = "../dist-test/workdayentries-runner.js"; document.body.append(s); }
+</script>
+</body>
+</html>

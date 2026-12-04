@@ -120,7 +120,7 @@ function fire(el: HTMLElement, type: string): void {
 }
 
 /** The pointer sequence real clicks produce; some libraries open on mousedown, not click. `pointer` off: mouse events only. */
-function realClick(el: HTMLElement, pointer = true): void {
+export function realClick(el: HTMLElement, pointer = true): void {
   const w = winOf(el);
   const init = { bubbles: true, cancelable: true, composed: true, view: w, button: 0 };
   for (const type of pointer ? ["pointerdown", "mousedown", "pointerup", "mouseup", "click"] : ["mousedown", "mouseup", "click"]) {
@@ -1362,6 +1362,11 @@ export function beginFill(): void {
   lastFill = [];
 }
 
+/** Every control the last fill wrote and has not yet been undone: what an entry's undo tells from a person's own typing. */
+export function filledElements(): Set<Element> {
+  return new Set(lastFill.flatMap(w => w.ref.els));
+}
+
 /** How many fields the last fill wrote and has not yet been undone. */
 export function undoCount(): number {
   return lastFill.length;
@@ -1395,7 +1400,7 @@ export interface UndoReport {
  * record. The last fill is spent afterwards: a second call undoes nothing. `onRestored` is told each field put back, so
  * a caller that committed that write for saving (Review's Apply) can take the commit back.
  */
-export async function undoFill(onRestored?: (ref: FieldRef) => void): Promise<UndoReport> {
+export async function undoFill(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: FieldRef) => void): Promise<UndoReport> {
   const todo = lastFill;
   lastFill = [];
   const report: UndoReport = { restored: 0, edited: 0, manual: 0, gone: 0 };
@@ -1403,7 +1408,7 @@ export async function undoFill(onRestored?: (ref: FieldRef) => void): Promise<Un
   for (const w of todo) {
     try {
       if (w.ref.els.some(e => !e.isConnected)) { report.gone++; continue; }
-      if (!sameValues(readRefValue(w.ref), w.after)) { report.edited++; continue; }
+      if (!sameValues(readRefValue(w.ref), w.after)) { report.edited++; onEdited?.(w.ref); continue; }
       if (!w.restore) { report.manual++; continue; }
       w.restore();
       attempted.push(w);
