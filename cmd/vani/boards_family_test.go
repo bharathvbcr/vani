@@ -55,23 +55,23 @@ func TestListGateCapsARateLimitFamily(t *testing.T) {
 	}
 }
 
-// A family's boards draw on one budget, made under the run's; a board in no
-// family keeps the context it was given.
+// A family's boards draw on one budget, made under the run's, and one pace; a
+// board in no family keeps the context it was given.
 func TestListGateFamilyBudget(t *testing.T) {
 	g := newListGate(16)
 	run := srcutil.WithRunRetryBudget(context.Background(), srcutil.RunRetryBudget)
-	a := g.withFamilyBudget(run, workdayBoard("a"))
-	b := g.withFamilyBudget(run, workdayBoard("b"))
+	a := g.withFamily(run, workdayBoard("a"))
+	b := g.withFamily(run, workdayBoard("b"))
 	if left, ok := srcutil.RetryBudgetLeft(a); !ok || left != familyRetryBudget {
 		t.Fatalf("family budget %s (%v), want %s", left, ok, familyRetryBudget)
 	}
 	if left, _ := srcutil.RunRetryBudgetLeft(b); left != srcutil.RunRetryBudget {
 		t.Fatalf("run budget %s under the family, want the run's %s", left, srcutil.RunRetryBudget)
 	}
-	if len(g.budgets) != 1 {
-		t.Fatalf("%d family budgets for one family", len(g.budgets))
+	if len(g.budgets) != 1 || len(g.paces) != 1 {
+		t.Fatalf("%d family budgets and %d paces for one family", len(g.budgets), len(g.paces))
 	}
-	if gh := g.withFamilyBudget(run, sources.Board{ATS: posting.Greenhouse, Token: "acme"}); gh != run {
+	if gh := g.withFamily(run, sources.Board{ATS: posting.Greenhouse, Token: "acme"}); gh != run {
 		t.Fatal("a board in no family got a family budget")
 	}
 }

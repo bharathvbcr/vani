@@ -565,6 +565,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		}
 		req.Header.Set("Accept", accept)
 		reqHost := strings.ToLower(req.URL.Hostname())
+		if err := paceFamily(ctx, reqHost); err != nil {
+			return Exchange{}, fmt.Errorf("sources: %s %s: waiting for the %s family's turn: %w", verb, req.URL.Redacted(), RateFamily(reqHost), err)
+		}
 		resp, err := d.Do(ctx, req)
 		if err != nil {
 			if retryTransport(ctx, reqHost, method, probeWhy, transportRetries, &waited, err) {
@@ -593,6 +596,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 			return Exchange{Status: resp.StatusCode, Header: resp.Header, Body: raw}, nil
 		}
 		code, hdr := resp.StatusCode, resp.Header
+		if code == http.StatusTooManyRequests {
+			familyLimited(ctx, reqHost)
+		}
 		// Drain a little so the connection can be reused, then let it go.
 		_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
 		resp.Body.Close()

@@ -298,7 +298,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 				continue // another board's posting is never this board's row
 			}
 			storedKeys[p.Key] = true
-			if path, ok := storedPath(p.URL, host, pagePrefix(host, tenant, site)); ok {
+			if path, ok := storedRowPath(p.URL, host, tenant, site); ok {
 				stored[path] = p
 			} else {
 				unmatched++
@@ -497,6 +497,56 @@ func storedPath(raw, host, prefix string) (string, bool) {
 }
 
 var locale = regexp.MustCompile(`^[a-z]{2}(-[A-Za-z]{2,4})?$`)
+
+// storedRowPath is storedPath for a board on host, on either of Workday's two
+// host forms for the board's tenant: a posting stored while the board read
+// "wd1.myworkdaysite.com" (pages under /recruiting/{tenant}/{site}/) is the
+// same posting under the same externalPath once the board reads
+// "{tenant}.wd1.myworkdayjobs.com" (pages under /{site}/), and the reverse.
+// A detail's externalUrl may name the other form: PayPal's board reads
+// "paypal.wd1.myworkdayjobs.com", but its details give externalUrl on
+// "wd1.myworkdaysite.com/recruiting/paypal/jobs/...", and that is the URL
+// stored. So no stored PayPal posting ever matched (Reused 0 in every run
+// logged from 2026-11-26 to 2026-12-03), each run fetched 73 to 82 details
+// again, and the board could never defer a row. Once Workday began answering
+// 429 (2026-12-02), any one of those refetches failed the board.
+func storedRowPath(raw, host, tenant, site string) (string, bool) {
+	if p, ok := storedPath(raw, host, pagePrefix(host, tenant, site)); ok {
+		return p, true
+	}
+	if alt := otherHostForm(host, tenant); alt != "" {
+		return storedPath(raw, alt, pagePrefix(alt, tenant, site))
+	}
+	return "", false
+}
+
+// otherHostForm is host's other Workday form for tenant in the same data
+// center: "wdN.myworkdaysite.com" for "{tenant}.wdN.myworkdayjobs.com" and the
+// reverse, or "" for a host with no such form (a vanity host, another tenant's
+// label). The data center must match: a tenant lives in one.
+func otherHostForm(host, tenant string) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	t := strings.ToLower(strings.TrimSpace(tenant))
+	if t == "" {
+		return ""
+	}
+	if sources.WorkdaySiteHost(h) {
+		dc, _, _ := strings.Cut(h, ".")
+		return t + "." + dc + ".myworkdayjobs.com"
+	}
+	rest, ok := strings.CutPrefix(h, t+".")
+	if !ok {
+		return ""
+	}
+	dc, domain, _ := strings.Cut(rest, ".")
+	if domain != "myworkdayjobs.com" {
+		return ""
+	}
+	if alt := dc + ".myworkdaysite.com"; sources.WorkdaySiteHost(alt) {
+		return alt
+	}
+	return ""
+}
 
 func (s *source) detail(ctx context.Context, base, host, tenant, site string, row listedJob, b sources.Board, seen time.Time) (posting.Posting, error) {
 	path, err := escapePath(row.ExternalPath)
