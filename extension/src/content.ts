@@ -44,7 +44,7 @@ import { createRepeatNote } from "./repeatapply";
 import {
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
-import { auditForm, jumpToField, type FormAuditReport } from "./formaudit";
+import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
@@ -52,7 +52,7 @@ import { decideSubmit, looksConfirmed } from "./submit";
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
 import { isHttpUrl } from "./joblink";
-import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, toBase64 } from "./resume";
+import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
 import { TYPEAHEAD_KEY, emptyBank, type Match, parseTypeahead } from "./types";
 import {
@@ -2087,20 +2087,25 @@ let resumeHide: ReturnType<typeof setTimeout> | undefined;
 let resumeActions: readonly OfferAction[] = [];
 
 const RESUME_BUTTONS: Record<OfferAction, { label: string; primary: boolean; run: () => void }> = {
-  build: { label: "Build and attach", primary: true, run: () => { void resumeOffer.build(); } },
+  recent: { label: "Attach my recent resume", primary: true, run: () => { void resumeOffer.useRecent(); } },
+  build: { label: "Build and attach", primary: false, run: () => { void resumeOffer.build(); } },
   choose: { label: "Choose PDF...", primary: false, run: () => { void resumeOffer.choose(); } },
   view: { label: "View resume", primary: true, run: () => { void resumeOffer.view(); } },
   dismiss: { label: "Not now", primary: false, run: () => resumeOffer.dismiss() },
 };
 
+/** The label of the "recent" button: it names the file and when it was chosen (resumeoffer.ts recentLabel). */
+let resumeRecentLabel = RESUME_BUTTONS.recent.label;
+
 function resumeCard(text: string, actions: readonly OfferAction[], disabled: boolean): HTMLElement {
-  return noticeCard(text, actions.map(a => ({ label: RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled })));
+  return noticeCard(text, actions.map(a => ({ label: a === "recent" ? resumeRecentLabel : RESUME_BUTTONS[a].label, primary: RESUME_BUTTONS[a].primary, onClick: RESUME_BUTTONS[a].run, disabled })));
 }
 
 const resumeUi: OfferUi = {
-  ask(text, actions) {
+  ask(text, actions, recentLabel) {
     clearTimeout(resumeHide);
     resumeActions = actions;
+    if (recentLabel) resumeRecentLabel = recentLabel;
     putNotice("resume", resumeCard(text, actions, false));
   },
   busy(text) {
@@ -2234,6 +2239,16 @@ const resumeOffer = createResumeOffer({
     return r.ok ? r.reply : { error: r.error, code: r.code };
   },
   pick: pickPdf,
+  recent: async () => {
+    try { return parseResumeRecent(await send<unknown>({ type: "resumeRecent" })); } catch { return null; }
+  },
+  useRecent: async () => {
+    try {
+      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent" }));
+    } catch {
+      return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
+    }
+  },
   save: async (name, pdf) => {
     const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", name, pdf });
     return r?.error ? { error: r.error } : {};
@@ -2263,6 +2278,8 @@ const resumeOffer = createResumeOffer({
 });
 
 // --- wiring -------------------------------------------------------------------
+
+watchUploads(document); // the owner's own uploads count as attached in the audit even when the page clears the input
 
 let submitUnconfirmed = false;
 

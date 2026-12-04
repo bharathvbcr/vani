@@ -111,7 +111,10 @@ address, is still found on that same route and moves to the new key when you cho
 on a different route than the page you are on is not found until you choose it again. On **Fill**, the file input that reads as a resume (Resume/CV, Résumé, CV, or a
 `resume` name) gets that PDF through the browser's drag-and-drop API and is outlined **yellow**,
 with the file name in its tooltip: check it is the version for this job. A cover-letter,
-"other attachments", transcript or portfolio box never gets it.
+"other attachments", transcript or portfolio box never gets it, and neither does a box that reads a resume instead of
+holding one (Ashby's "Autofill from resume": attaching there would run Ashby's parser over the fields Fill just wrote).
+The form check counts an upload you made yourself (a real file choice) as attached even when the page then clears the
+file input after sending the file itself, as Ashby's submit rows do; a script's fake change event does not count.
 
 There is no default resume. A job with none chosen gets no file, and Fill says why: no resume
 chosen for this job, the Mac app isn't reachable (the resume lives only there), the stored copy is
@@ -119,7 +122,14 @@ missing or damaged, or the page did not take the file. The PDF goes from the Mac
 being filled and nowhere else. Its name is never written to the activity log.
 
 When Fill leaves the resume box empty because none is chosen, a bar (bottom left) offers
-**Build and attach**, **Choose PDF…** or **Not now**. Nothing happens without a click.
+**Build and attach**, **Choose PDF…** or **Not now**, and, when the Mac app holds a resume you chose for
+any other job, **Attach <file name> (chosen <date>)** as the first button. Nothing happens without a click.
+- **Attach <file name> (chosen <date>)** is one click for the most recently chosen resume. The bar
+  says it was chosen for another job and was not made for this posting. The click binds that PDF to
+  this job in the Mac app (so later steps and a re-fill of the same job attach it without asking) and attaches it, outlined
+  yellow, with **View resume** to check it. The Mac app answers `resumeRecent` with the file name and date
+  only (no bytes, no job address) and `resumeUseRecent` with the same reply as `resumeGet`; the job is always
+  the page's own address from the browser, never one the page names. With nothing chosen anywhere, the bar is unchanged.
 - **Build and attach** first asks Vani whether it tracks this posting. A tracked posting is built
   as the next saved version of that job's resume (`vani jobs resume build`, then `use`: the same
   builder the Mac app's Resume Studio uses), and the bar names the version. Any other page is built
@@ -594,7 +604,7 @@ flowchart LR
   and are matched by position (no request ids; the protocol is unchanged). Up to 4 calls are in
   flight and 64 pending in all; a call that times out (5 s) or a lost connection closes the port and
   rejects everything pending, since a late reply would be matched to the wrong call, and the next
-  call reconnects. Only read-only ops (`ping`, `get`, `getChunk`, `resumeGet`, `resumeInfo`) are
+  call reconnects. Only read-only ops (`ping`, `get`, `getChunk`, `resumeGet`, `resumeInfo`, `resumeRecent`) are
   retried once, and only after a disconnect. Ops that can take seconds
   (`draft`, `jobFind`, `jobMark`, `jobsIngest`) and any unknown op still use one process per message,
   as do all calls while the port is backing off after failed connections (1 s doubling to 30 s).

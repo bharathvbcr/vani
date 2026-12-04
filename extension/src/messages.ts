@@ -73,6 +73,9 @@ export type PageToBackground =
   // resumePreview asks the Mac app to open that file in Preview for the sender's own frame.
   | { type: "coverGet" }
   | { type: "resumeGet" }
+  // The newest resume bound for any job (name and date only), and binding it to the sender's page: the one-click offer.
+  | { type: "resumeRecent" }
+  | { type: "resumeUseRecent" }
   | { type: "resumePut"; name: string; pdf: string }
   | { type: "resumePreview" }
   | { type: "resumeShow"; name: string; pdf: string }
@@ -220,6 +223,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   coverInfo: m => typeof m.url === "string",
   coverOpen: m => typeof m.url === "string",
   resumeGet: () => true,
+  resumeRecent: () => true,
+  resumeUseRecent: () => true,
   resumeInfo: m => typeof m.url === "string" && optTabId(m),
   resumePut: m => (m.url === undefined || typeof m.url === "string") && typeof m.name === "string" && typeof m.pdf === "string",
   resumeDelete: m => typeof m.url === "string",
@@ -363,6 +368,8 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   coverInfo: POPUP,
   coverOpen: POPUP,
   resumeGet: PAGE,
+  resumeRecent: PAGE,
+  resumeUseRecent: PAGE,
   resumeInfo: POPUP,
   resumePut: ANY,
   resumeDelete: POPUP,

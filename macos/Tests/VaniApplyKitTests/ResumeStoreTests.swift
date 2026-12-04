@@ -313,4 +313,128 @@ final class ResumeStoreTests: XCTestCase {
         XCTAssertNil(ResumeStore.match(urls: ["https://example.com/nope"], listed: listed))
         XCTAssertNil(ResumeStore.match(urls: [], listed: listed))
     }
+
+    // MARK: - The most recent resume, offered for a job with none
+
+    /// Bind `bytes` under `key` and make sure the next binding is strictly newer (pickedAt has millisecond resolution).
+    func putThenWait(_ key: String, _ bytes: Data, name: String, _ store: BankStore) throws {
+        XCTAssertEqual(try put(key, bytes, name: name, store)["ok"] as? Bool, true)
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+
+    func testResumeRecentOnAnEmptyStoreIsNotFoundAndUseRecentBindsNothing() throws {
+        let store = BankStore(directory: try tempDir(self))
+        XCTAssertEqual(try call(["op": "resumeRecent"], store) as NSDictionary, ["found": false])
+        XCTAssertEqual(try call(["op": "resumeUseRecent", "key": job], store) as NSDictionary, ["found": false])
+        XCTAssertEqual(try call(["op": "resumeGet", "key": job], store)["found"] as? Bool, false)
+        XCTAssertEqual(try store.recentActivity().filter { $0.event == .resume }.count, 0)
+    }
+
+    func testResumeRecentNamesTheNewestBindingAndNothingElse() throws {
+        let store = BankStore(directory: try tempDir(self))
+        try putThenWait(job, pdf(fill: 0x41), name: "Resume_Older.pdf", store)
+        try putThenWait(other, pdf(fill: 0x42), name: "Resume_Newest.pdf", store)
+        let r = try call(["op": "resumeRecent"], store)
+        XCTAssertEqual(Set(r.keys), ["found", "name", "pickedAt"], "no key, no bytes, no hash: \(r.keys)")
+        XCTAssertEqual(r["found"] as? Bool, true)
+        XCTAssertEqual(r["name"] as? String, "Resume_Newest.pdf")
+        XCTAssertNotNil(r["pickedAt"] as? String)
+        let raw = String(describing: r)
+        XCTAssertFalse(raw.contains("lever"), "another job's address is not in the reply")
+        // A request that carries a key is not read by it: the answer is still the newest binding.
+        XCTAssertEqual(try call(["op": "resumeRecent", "key": job], store)["name"] as? String, "Resume_Newest.pdf")
+        // A read writes nothing to the log.
+        XCTAssertEqual(try store.recentActivity().filter { $0.event == .resume }.count, 2, "only the two puts")
+    }
+
+    func testResumeUseRecentBindsTheNewestPDFToThisJobAndAnswersLikeResumeGet() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let a = pdf(fill: 0x41), b = pdf(fill: 0x42)
+        try putThenWait(job, a, name: "Resume_Older.pdf", store)
+        try putThenWait(other, b, name: "Resume_Newest.pdf", store)
+        let third = "https://job-boards.greenhouse.io/acme/jobs/999"
+        let r = try call(["op": "resumeUseRecent", "key": third], store)
+        XCTAssertEqual(r["found"] as? Bool, true, "\(r)")
+        XCTAssertEqual(r["name"] as? String, "Resume_Newest.pdf")
+        XCTAssertEqual(r["bytes"] as? Int, b.count)
+        XCTAssertEqual(Data(base64Encoded: r["pdf"] as? String ?? ""), b)
+        XCTAssertNotNil(r["sha256"] as? String)
+        XCTAssertNotNil(r["pickedAt"] as? String)
+        // The binding was written: this job's own resumeGet now finds it, and the other jobs keep theirs.
+        let got = try call(["op": "resumeGet", "key": third], store)
+        XCTAssertEqual(Data(base64Encoded: got["pdf"] as? String ?? ""), b)
+        XCTAssertEqual(Data(base64Encoded: try call(["op": "resumeGet", "key": job], store)["pdf"] as? String ?? ""), a)
+        XCTAssertEqual(Data(base64Encoded: try call(["op": "resumeGet", "key": other], store)["pdf"] as? String ?? ""), b)
+        // One .resume entry for the bind, with a count and never the name or the address.
+        XCTAssertEqual(try store.recentActivity().filter { $0.event == .resume }.count, 3)
+        let log = try String(contentsOf: store.directory.appendingPathComponent("activity.jsonl"), encoding: .utf8)
+        XCTAssertFalse(log.contains("Newest"))
+        XCTAssertFalse(log.contains("999"))
+        // The shared PDF is stored once.
+        let pdfs = try FileManager.default.contentsOfDirectory(atPath: store.directory.appendingPathComponent("resumes").path).filter { $0.hasSuffix(".pdf") }
+        XCTAssertEqual(pdfs.count, 2, "\(pdfs)")
+    }
+
+    func testResumeUseRecentOnTheJobThatAlreadyHoldsTheNewestRewritesNothing() throws {
+        let store = BankStore(directory: try tempDir(self))
+        try putThenWait(other, pdf(fill: 0x42), name: "Resume_Newest.pdf", store)
+        let before = try Data(contentsOf: store.directory.appendingPathComponent("resumes/index.json"))
+        let r = try call(["op": "resumeUseRecent", "key": other], store)
+        XCTAssertEqual(r["found"] as? Bool, true)
+        XCTAssertEqual(try Data(contentsOf: store.directory.appendingPathComponent("resumes/index.json")), before)
+        XCTAssertEqual(try store.recentActivity().filter { $0.event == .resume }.count, 1)
+    }
+
+    func testResumeUseRecentRefusesAKeyThatIsNotAJobPageAndBindsNothing() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        try putThenWait(other, pdf(), name: "Resume_Newest.pdf", store)
+        let long = "https://boards.greenhouse.io/acme/jobs/" + String(repeating: "9", count: 5000)
+        let cases: [[String: Any]] = [
+            ["op": "resumeUseRecent"],
+            ["op": "resumeUseRecent", "key": 7],
+            ["op": "resumeUseRecent", "key": ""],
+            ["op": "resumeUseRecent", "key": "not a url"],
+            ["op": "resumeUseRecent", "key": "file:///etc/passwd"],
+            ["op": "resumeUseRecent", "key": "javascript:alert(1)"],
+            ["op": "resumeUseRecent", "key": long],
+            ["op": "resumeUseRecent", "key": "https://boards.greenhouse.io/acme/jobs/1\n2"],
+        ]
+        for c in cases {
+            let r = try call(c, store)
+            XCTAssertEqual(r["code"] as? String, "bad_request", "\(c.keys) \(r)")
+            XCTAssertNotNil(r["error"] as? String)
+        }
+        let index = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("resumes/index.json"))) as? [String: Any]
+        XCTAssertEqual((index?["entries"] as? [String: Any])?.count, 1, "nothing was bound by a refused request")
+    }
+
+    func testResumeUseRecentWithADamagedOrMissingNewestFileIsAnErrorNeverAWrongFile() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        try putThenWait(job, pdf(fill: 0x41), name: "Resume_Older.pdf", store)
+        try putThenWait(other, pdf(fill: 0x42), name: "Resume_Newest.pdf", store)
+        let resumes = dir.appendingPathComponent("resumes")
+        let newest = try FileManager.default.contentsOfDirectory(atPath: resumes.path).filter { $0.hasSuffix(".pdf") }
+        let hash = ResumeStore.hex(pdf(fill: 0x42))
+        XCTAssertTrue(newest.contains("\(hash).pdf"))
+        try Data("%PDF-1.4\ntampered".utf8).write(to: resumes.appendingPathComponent("\(hash).pdf"))
+        let third = "https://job-boards.greenhouse.io/acme/jobs/999"
+        let r = try call(["op": "resumeUseRecent", "key": third], store)
+        XCTAssertNotNil(r["error"] as? String, "\(r)")
+        XCTAssertNil(r["pdf"])
+        XCTAssertEqual(try call(["op": "resumeGet", "key": third], store)["found"] as? Bool, false)
+        try FileManager.default.removeItem(at: resumes.appendingPathComponent("\(hash).pdf"))
+        XCTAssertNotNil(try call(["op": "resumeUseRecent", "key": third], store)["error"] as? String)
+    }
+
+    func testTheLargestResumeStillFitsInOneChromeReplyWhenUsedAsTheRecentOne() throws {
+        let store = BankStore(directory: try tempDir(self))
+        try putThenWait(other, pdf(ResumeStore.maxBytes), name: "Resume_Newest.pdf", store)
+        let reply = NativeProtocol.handle(["op": "resumeUseRecent", "key": job], store: store, source: .chrome)
+        let framed = NativeMessaging.encodeReply(reply, op: "resumeUseRecent")
+        XCTAssertLessThanOrEqual(framed.count - 4, NativeMessaging.maxReplyBytes)
+        let decoded = try JSONSerialization.jsonObject(with: framed.dropFirst(4)) as? [String: Any]
+        XCTAssertEqual(decoded?["found"] as? Bool, true)
+    }
 }

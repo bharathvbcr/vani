@@ -42,6 +42,9 @@ const RESUME_WORDS = new Set(["resume", "resumes", "cv", "cvs"]);
 const OTHER_WORDS = new Set([
   "cover", "letter", "other", "additional", "transcript", "transcripts", "portfolio", "sample", "samples",
   "supporting", "reference", "references", "certificate", "certificates", "writing", "photo", "headshot",
+  // A box that reads a resume instead of holding one (Ashby's "Autofill from resume"): attaching there runs the
+  // page's parser over the fields Vani just filled.
+  "autofill", "autofilled", "prefill", "prefilled", "parse", "parser", "parsing", "import",
 ]);
 
 function words(s: string): string[] {
@@ -142,8 +145,20 @@ export function parseResumeGet(r: unknown): ResumeFetch {
   return { ok: true, name, bytes, pickedAt: typeof r.pickedAt === "string" ? r.pickedAt.slice(0, 40) : "" };
 }
 
+/** The resume the Mac app bound most recently, for any job: its display name and date, never its bytes. */
+export interface RecentResume { name: string; pickedAt: string }
+
+/** The Mac app's resumeRecent reply: the checked name and date, or null (none, an error, or a name that is refused). Anything else in the reply is dropped. */
+export function parseResumeRecent(r: unknown): RecentResume | null {
+  if (!isRecord(r) || r.found !== true) return null;
+  const name = checkResumeName(r.name);
+  if (!name) return null;
+  return { name, pickedAt: typeof r.pickedAt === "string" ? r.pickedAt.slice(0, 40) : "" };
+}
+
 export type ResumeMessage =
-  | { type: "resumeGet" | "resumeInfo" | "resumeDelete" | "resumeOpen"; url: string }
+  | { type: "resumeGet" | "resumeInfo" | "resumeDelete" | "resumeOpen" | "resumeUseRecent"; url: string }
+  | { type: "resumeRecent" }
   | { type: "resumePut"; url: string; name: string; pdf: string };
 
 /** What opening a resume in Preview answered. The PDF itself is never in this reply.
@@ -162,6 +177,7 @@ const MAX_BASE64 = Math.ceil(MAX_RESUME_BYTES / 3) * 4 + 8;
  * reason before it crosses to the Mac app (which checks it again).
  */
 export function resumeOp(m: ResumeMessage): Record<string, unknown> | { error: string; code: "bad_request" | "too_large" } {
+  if (m.type === "resumeRecent") return { op: "resumeRecent" }; // no job: the newest resume the Mac app holds, by name only
   const key = resumeKey(m.url);
   if (!key) return { error: "this page has no job address a resume can be chosen for", code: "bad_request" };
   if (m.type !== "resumePut") return { op: m.type, key };
@@ -195,13 +211,16 @@ const isError = (r: unknown): boolean => isRecord(r) && typeof r.error === "stri
  *  - get / info: not found under the new key is looked up under the old one; a failed lookup is
  *    returned as the failure, never as "not found".
  *  - delete: removes both, or the old binding would answer the next lookup.
- *  - put: binds the new key, then retires this page's old binding so one job holds one slot.
+ *  - put / useRecent: binds the new key, then retires this page's old binding so one job holds one slot.
+ *  - recent: no job, one call.
  */
 export async function runResume(m: ResumeMessage, native: (op: object) => Promise<unknown>): Promise<unknown> {
   const op = resumeOp(m);
   if ("error" in op) return op;
+  if (m.type === "resumeRecent") return native(op);
   const legacy = legacyResumeKey(m.url);
-  const old = legacy === null ? null : { op: m.type === "resumePut" ? "resumeDelete" : m.type, key: legacy };
+  const binds = m.type === "resumePut" || m.type === "resumeUseRecent";
+  const old = legacy === null ? null : { op: binds ? "resumeDelete" : m.type, key: legacy };
   const r = await native(op);
   if (old === null || isError(r)) return r;
   switch (m.type) {

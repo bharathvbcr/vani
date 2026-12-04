@@ -127,7 +127,7 @@ public enum NativeMessaging {
         switch plainOp(op) {
         case "get"?:
             (what, advice) = ("the saved answers", "delete some answers")
-        case "resumeGet"?, "resumeInfo"?, "resumePut"?, "resumeOpenData"?:
+        case "resumeGet"?, "resumeInfo"?, "resumePut"?, "resumeOpenData"?, "resumeUseRecent"?:
             (what, advice) = ("the stored resume", "use a smaller resume file")
         case "coverGet"?, "coverInfo"?:
             (what, advice) = ("the stored cover letter", "use a smaller cover letter file")

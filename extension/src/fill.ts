@@ -14,6 +14,7 @@ import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, ja
 import { dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
+import { noteVaniAttach } from "./formaudit";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
@@ -1143,6 +1144,7 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   fire(el, "input");
   fire(el, "change");
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
+  noteVaniAttach(el);
   const when = r.pickedAt ? `, chosen ${r.pickedAt.slice(0, 10)}` : "";
   mark(ref, true, `resume: ${r.name}${when}. Check it is the version for this job`);
   return { label, filled: true, review: true };
@@ -1174,6 +1176,7 @@ async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: 
   fire(el, "input");
   fire(el, "change");
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
+  noteVaniAttach(el);
   mark(ref, true, `cover letter: ${r.name}. Check it is the letter for this job`);
   return { label, filled: true, review: true };
 }

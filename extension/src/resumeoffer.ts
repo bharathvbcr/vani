@@ -8,16 +8,16 @@
 // No DOM and no chrome.* here: content.ts draws the bar and supplies the pieces.
 import type { JobInfo } from "./draft";
 import type { FillOutcome } from "./fill";
-import { MAX_RESUME_BYTES, type ResumeFetch, buildResumeJobRequest, buildResumeRequest, checkResumeName, isPdf, parseBuiltResume, toBase64 } from "./resume";
+import { MAX_RESUME_BYTES, type RecentResume, type ResumeFetch, buildResumeJobRequest, buildResumeRequest, checkResumeName, isPdf, parseBuiltResume, toBase64 } from "./resume";
 
-export type OfferAction = "build" | "choose" | "view" | "dismiss";
+export type OfferAction = "recent" | "build" | "choose" | "view" | "dismiss";
 
 /** A picked file: bytes is null when it was over the cap and so never read. */
 export interface PickedFile { name: string; size: number; bytes: Uint8Array | null }
 
 export interface OfferUi {
-  /** Show the question (or a failure, with the same choices to try again). */
-  ask(text: string, actions: OfferAction[]): void;
+  /** Show the question (or a failure, with the same choices to try again). `recentLabel` is the label of the "recent" action when it is among them. */
+  ask(text: string, actions: OfferAction[], recentLabel?: string): void;
   /** Working: the buttons are disabled and the text says what is happening. */
   busy(text: string): void;
   /** The outcome; the bar goes away by itself. A built resume does not use this: View has to stay. */
@@ -42,6 +42,10 @@ export interface OfferDeps {
   pick(): Promise<PickedFile | null>;
   /** Bind the PDF to this job page in the Mac app. */
   save(name: string, pdf: string): Promise<{ error?: string }>;
+  /** The resume the Mac app bound most recently, for any job: name and date only. Null when there is none or it could not be asked. Never throws. */
+  recent(): Promise<RecentResume | null>;
+  /** Bind that resume to this job in the Mac app and fetch it (the same reply as this job's own resume); a reason when it could not. */
+  useRecent(): Promise<ResumeFetch>;
   /** Attach it to the page's resume box now. */
   attach(r: Extract<ResumeFetch, { ok: true }>): Promise<FillOutcome[]>;
   /**
@@ -56,41 +60,82 @@ export const OFFER_TEXT =
   "No resume is chosen for this job, so the resume box is empty. Build one now from your knowledge base " +
   "tailored to this posting in your own resume template (check it before you submit), or choose a PDF?";
 
+/** The recent resume's button: its name, and when it was chosen (a date, or "earlier" when the Mac app gave none). */
+export function recentLabel(r: RecentResume): string {
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(r.pickedAt)?.[0];
+  return `Attach ${r.name} (chosen ${day ?? "earlier"})`;
+}
+
+/** The offer's text when a recent resume exists: it says the file was made for another job. */
+export function offerTextWithRecent(r: RecentResume): string {
+  return `${OFFER_TEXT} Or attach ${r.name}, the resume you chose for another job; it was not made for this posting.`;
+}
+
 export function createResumeOffer(d: OfferDeps) {
   let dismissed = false;
   let working = false;
   let ready: Extract<ResumeFetch, { ok: true }> | null = null;
+  /** Counts what the bar has been told, so a late lookup never replaces a bar that has moved on. */
+  let shown = 0;
+  const ask = (text: string, actions: OfferAction[], label?: string): void => { shown++; d.ui.ask(text, actions, label); };
 
   /** `kept` closes the bar's line with where the build went: a saved version, or the reason none was saved. */
-  async function finish(r: ResumeFetch, what: string, kept = ""): Promise<void> {
-    if (!r.ok) { d.ui.ask(`${what} failed: ${r.detail}`, ["build", "choose", "dismiss"]); return; }
+  async function finish(r: ResumeFetch, what: string, kept = "", alreadyBound = false): Promise<void> {
+    if (!r.ok) { ask(`${what} failed: ${r.detail}`, ["build", "choose", "dismiss"]); return; }
     d.ui.busy(`Attaching ${r.name}…`);
     let saved = "";
-    try {
-      const s = await d.save(r.name, toBase64(r.bytes));
-      if (s.error) saved = ` It was not saved for this job (${s.error}), so the next Fill will ask again.`;
-    } catch (e) {
-      saved = ` It was not saved for this job (${e instanceof Error ? e.message : String(e)}).`;
+    // The recent resume was bound to this job by the Mac app in the same call that returned it: saving it again would only rewrite the binding.
+    if (!alreadyBound) {
+      try {
+        const s = await d.save(r.name, toBase64(r.bytes));
+        if (s.error) saved = ` It was not saved for this job (${s.error}), so the next Fill will ask again.`;
+      } catch (e) {
+        saved = ` It was not saved for this job (${e instanceof Error ? e.message : String(e)}).`;
+      }
     }
     const out = await d.attach(r);
     ready = r;
     const filled = out.find(o => o.filled);
     if (filled) {
-      d.ui.ask(`Attached ${r.name} (yellow).${kept} Open it and check it before you submit.${saved}`, ["view", "dismiss"]);
+      ask(`Attached ${r.name} (yellow).${kept} Open it and check it before you submit.${saved}`, ["view", "dismiss"]);
       return;
     }
     const miss = out.find(o => !o.filled);
     const why = miss?.detail ?? (miss?.reason === "has_value" ? "the resume box already holds a file"
       : miss?.reason === "detached" || !miss ? "the resume box is gone from the page" : `the resume box was left as it was (${miss.reason})`);
-    d.ui.ask(`${r.name} was not attached: ${why}.${kept}${saved}`, ["view", "choose", "dismiss"]);
+    ask(`${r.name} was not attached: ${why}.${kept}${saved}`, ["view", "choose", "dismiss"]);
   }
 
   return {
     /** After a Fill: offer when a resume box was left empty for want of a resume. */
     offerAfterFill(outcomes: FillOutcome[]): boolean {
       if (dismissed || working || !outcomes.some(o => o.reason === "no_resume")) return false;
-      d.ui.ask(OFFER_TEXT, ["build", "choose", "dismiss"]);
+      ask(OFFER_TEXT, ["build", "choose", "dismiss"]);
+      // The recent resume, when the Mac app has one, joins the same bar as its primary action. The bar is already up; a
+      // late answer replaces it only while nothing else has been shown, so it never undoes a click, a dismissal or a result.
+      const at = shown;
+      void d.recent().then(
+        r => {
+          if (r && !dismissed && !working && shown === at) ask(offerTextWithRecent(r), ["recent", "build", "choose", "dismiss"], recentLabel(r));
+        },
+        () => undefined,
+      );
       return true;
+    },
+
+    /** The primary action: this job gets the most recently chosen resume (bound by the Mac app), attached now and outlined yellow. */
+    async useRecent(): Promise<void> {
+      if (working) return;
+      working = true;
+      try {
+        d.ui.busy("Attaching your most recent resume…");
+        let r: ResumeFetch;
+        try { r = await d.useRecent(); } catch (e) { r = { ok: false, reason: "resume_unavailable", detail: e instanceof Error ? e.message : String(e) }; }
+        if (!r.ok && r.reason === "no_resume") r = { ok: false, reason: "no_resume", detail: "there is no earlier resume to reuse" };
+        await finish(r, "Attaching the recent resume", " It was chosen for another job and is now this job's resume; check it fits this posting.", true);
+      } finally {
+        working = false;
+      }
     },
 
     async build(): Promise<void> {
@@ -112,7 +157,7 @@ export function createResumeOffer(d: OfferDeps) {
           job = { kind: "resumeJob", request: buildResumeJobRequest(key) };
         } else {
           try { job = { kind: "resume", request: buildResumeRequest(d.job()) }; } catch (e) {
-            d.ui.ask(`Cannot build one here: ${e instanceof Error ? e.message : String(e)}.${notSaved}`, ["choose", "dismiss"]);
+            ask(`Cannot build one here: ${e instanceof Error ? e.message : String(e)}.${notSaved}`, ["choose", "dismiss"]);
             return;
           }
         }
@@ -152,8 +197,8 @@ export function createResumeOffer(d: OfferDeps) {
       d.ui.busy(`Opening ${file.name} in Preview…`);
       try {
         const o = await d.open(file);
-        if (o.error) d.ui.ask(`Preview did not open ${file.name} (${o.error}). It is shown on this page instead. If the preview is blank, this page blocked it. Check it before you submit.`, ["view", "dismiss"]);
-        else d.ui.ask(`Opened ${file.name} in Preview. Check it before you submit.`, ["view", "dismiss"]);
+        if (o.error) ask(`Preview did not open ${file.name} (${o.error}). It is shown on this page instead. If the preview is blank, this page blocked it. Check it before you submit.`, ["view", "dismiss"]);
+        else ask(`Opened ${file.name} in Preview. Check it before you submit.`, ["view", "dismiss"]);
       } finally {
         working = false;
       }

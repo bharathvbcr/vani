@@ -54,12 +54,12 @@ export interface PortTransportOptions {
  *  the agent returns as soon as the job is queued, and the slow part is the hop, not the model. */
 const PORT_OPS = new Set([
   "ping", "get", "getChunk", "put", "patch", "log", "fillReport",
-  "resumePut", "resumeGet", "resumeInfo", "resumeDelete",
+  "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeRecent", "resumeUseRecent",
   "coverGet", "coverInfo",
 ]);
 /** Ops that change nothing, so running one twice is harmless. resumeOpen is absent with resumeOpenData:
  *  opening Preview twice is not harmless, and resumeOpenData carries the PDF. */
-const READ_ONLY_OPS = new Set(["ping", "get", "getChunk", "resumeGet", "resumeInfo", "coverGet", "coverInfo"]);
+const READ_ONLY_OPS = new Set(["ping", "get", "getChunk", "resumeGet", "resumeInfo", "resumeRecent", "coverGet", "coverInfo"]);
 
 interface Pending {
   msg: object;
