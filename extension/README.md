@@ -106,8 +106,9 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    - Clear green/yellow field highlights once reviewed via **Clear marks**.
    - Manage site exclusions, voluntary self-ID capture, and export/import the bank as JSON.
 4. On the page:
-   - The floating panel is **draggable** to any comfortable position on screen.
-   - Click the minimize button (`—`) to collapse it into a compact badge (`⚡ Vani • 4/6`) that never blocks form buttons, and click to restore.
+   - The floating panel keeps clear of the page's own controls. It measures itself against the buttons, links and fields in view (Next, Save and Continue, Submit and Review count most, as do Workday's bottom-navigation buttons) and against fixed or sticky bars along the top and bottom edges, and sits in the corner that covers least: the bottom right by default, just above a sticky footer, else another corner. It re-checks on scroll, resize, page changes and a slow timer, moves at most about every 0.4 s, and only when another corner is clearly better. Nothing here takes keyboard focus.
+   - The floating panel is **draggable** to any comfortable position on screen. A position you dragged to is yours: it is never moved. If it sits on top of a primary action, the panel folds to its compact pill for as long as it does (a temporary fold: your minimised state is untouched); click the pill's button to expand it anyway, and it stays open.
+   - Click the minimise button (`—`) or press **Escape** inside the panel to collapse it to a compact pill (name, portal badge, expand and close) at the dock's edge, so it covers as little as possible; click again to restore the full width.
    - Hover over any outlined field to see an **in-page tooltip** explaining why it matched and its confidence.
    - Generated and suggested drafts include a **Copy** button to copy drafts to clipboard directly.
 

@@ -369,6 +369,11 @@ async function main(): Promise<void> {
     const wdTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayprompt.html result");
     const wdResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/workdayprompt.html", wdTitle.startsWith("PASS"), wdTitle + (wdTitle.startsWith("PASS") ? "" : `\n${wdResults}`));
+    // 5c. The dock keeps clear of Next behind a sticky footer, folds when dragged over it, and returns (test/dockavoid.html).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dockavoid.html` }, pg);
+    const dkTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 90_000, "test/dockavoid.html result");
+    const dkResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/dockavoid.html", dkTitle.startsWith("PASS"), dkTitle + (dkTitle.startsWith("PASS") ? "" : `\n${dkResults}`));
 
     // 6. Fill's order, in the real content script. Saved answers (replacing the bank of this throwaway profile): three the page words
     // the same way, and one it words differently, which only the meaning check can settle. The check is a stand-in that answers after

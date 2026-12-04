@@ -42,6 +42,15 @@ export const PAGE_CSS = [
   "  font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; letter-spacing: -0.005em;",
   "  color: var(--text); pointer-events: none; }",
   ".stack > * { pointer-events: auto; width: 100%; }",
+  ".stack { transition: right 0.2s cubic-bezier(0.4, 0, 0.2, 1), bottom 0.2s cubic-bezier(0.4, 0, 0.2, 1); }",
+  ".stack[data-drag] { transition: none; }",
+  // The dock holds the panel and its cards; a folded panel (the pill) is as wide as its header, at the stack's edge.
+  ".dock { display: flex; flex-direction: column; align-items: flex-end; }",
+  ".stack[data-side=\"left\"] .dock { align-items: flex-start; }",
+  ".dock > * { width: 100%; }",
+  ".dock > .panel[data-min], .stack[data-yield] .dock > .panel { width: auto; max-width: 100%; }",
+  ".stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }",
+  ".stack[data-yield] .panel .card-head { margin-bottom: 0; }",
   ".notices { display: flex; flex-direction: column; gap: var(--s2); }",
   ".notices:empty { display: none; }",
   ".overlay { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; color: var(--text); }",
@@ -101,7 +110,7 @@ export const PAGE_CSS = [
   ".tip { position: fixed; max-width: min(320px, calc(100vw - 16px)); background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius);",
   "  padding: var(--s2) var(--s3); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: var(--s1); align-items: flex-start; }",
   ".tip p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
-  "@media (prefers-reduced-motion: reduce) { button { transition: none; } }",
+  "@media (prefers-reduced-motion: reduce) { button, .stack { transition: none; } }",
   // Rules for the rows the panel's lists hold (questions, drafts, review, scraped jobs) and the overlay.
   ".extra { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }",
   ".extra > :empty { display: none; }",
@@ -195,6 +204,155 @@ export function badge(doc: Document, text: string, tone: BadgeTone = "muted"): H
   return make(doc, "span", "badge badge-" + t, text);
 }
 
+// ---- keeping clear of the page's controls ----
+// The dock sits in a corner, which is where application forms put Next, Save and Continue, Submit and Review. The kit reads the
+// rectangles of the page's controls and of its fixed or sticky bars, and this pure function (no DOM, so it can be tested with
+// numbers) says where the dock should be: a corner of the viewport, lifted past a bar, or, when nothing is clear or the person put
+// the dock somewhere themselves, that the panel should fold to its pill for the time being.
+
+export interface Box { left: number; top: number; right: number; bottom: number }
+/** A control on the page: its rectangle in viewport coordinates and how bad it is to cover it. */
+export interface AvoidControl { box: Box; weight: number }
+export type Corner = "br" | "bl" | "tr" | "tl";
+export type Side = "left" | "right";
+/** Where the stack goes: right/bottom insets, the one coordinate system every position uses (so one transition animates them all). */
+export interface Placement { corner: Corner; side: Side; right: number; bottom: number }
+export interface AvoidInput {
+  viewport: { width: number; height: number };
+  /** What the dock covers: the union of its notices and cards (the pill when folded), not the 380 px stack around it. */
+  size: { width: number; height: number };
+  /** The stack's own width, which a left corner is measured from. */
+  stackWidth: number;
+  controls: readonly AvoidControl[];
+  /** Rectangles of fixed or sticky elements; the wide ones that sit on the top or bottom edge are bars the dock stays clear of. */
+  bars: readonly Box[];
+  /** The corner the dock is in (null before the first decision). */
+  current: Corner | null;
+  /** Set when the person dragged the dock: that spot is theirs, so the answer is only to keep it or to fold the panel. */
+  dragged: { right: number; bottom: number; side: Side } | null;
+}
+export type AvoidDecision =
+  | { action: "place"; placement: Placement }
+  | { action: "yield" }
+  /** Dragged, and the spot covers no primary action. */
+  | { action: "clear" }
+  /** The input could not be used (no viewport, no size): nothing is decided, nothing changes. */
+  | { action: "keep" };
+
+export const DOCK_MARGIN = 16;
+/** The most controls one decision weighs: the heaviest ones, so a primary action is never dropped for coming late in the page. */
+export const MAX_AVOID_CONTROLS = 300;
+const MAX_AVOID_INPUT = 10000;
+const MAX_WEIGHT = 1000;
+/** A control is weighed by the share of it the dock covers; this is the weight of a primary action (Next, Submit...). */
+export const PRIMARY_WEIGHT = 50;
+export const CONTROL_WEIGHT = 3;
+/** Covering this share of a primary action counts as covering it. */
+const COVER_FRACTION = 0.1;
+/** A new corner has to beat the current one by this much weighted overlap: a clear gain, not a tie. */
+const CLEAR_MARGIN = 2;
+const CORNERS: readonly Corner[] = ["br", "bl", "tr", "tl"];
+const BAR_MAX_SHARE = 0.4;
+
+function validBox(b: Box | undefined | null): b is Box {
+  return !!b && Number.isFinite(b.left) && Number.isFinite(b.top) && Number.isFinite(b.right) && Number.isFinite(b.bottom) && b.right > b.left && b.bottom > b.top;
+}
+function overlapArea(a: Box, b: Box): number {
+  const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+const positive = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0;
+
+/** The controls a decision weighs: valid rectangles, finite weights, the heaviest first, at most MAX_AVOID_CONTROLS. */
+export function boundControls(controls: readonly AvoidControl[]): AvoidControl[] {
+  const ok: AvoidControl[] = [];
+  const n = Math.min(controls.length, MAX_AVOID_INPUT);
+  for (let i = 0; i < n; i++) {
+    const c = controls[i];
+    if (c && validBox(c.box) && Number.isFinite(c.weight) && c.weight > 0) ok.push({ box: c.box, weight: Math.min(MAX_WEIGHT, c.weight) });
+  }
+  return ok.sort((a, b) => b.weight - a.weight).slice(0, MAX_AVOID_CONTROLS);
+}
+
+/** The weighted overlap of a rectangle with the controls, and whether it covers a primary action. */
+export function overlapOf(rect: Box, controls: readonly AvoidControl[]): { score: number; primary: boolean } {
+  let score = 0;
+  let primary = false;
+  for (const c of controls) {
+    const o = overlapArea(rect, c.box);
+    if (o <= 0) continue;
+    const share = o / Math.max(1, (c.box.right - c.box.left) * (c.box.bottom - c.box.top));
+    score += c.weight * share;
+    if (c.weight >= PRIMARY_WEIGHT && share >= COVER_FRACTION) primary = true;
+  }
+  return { score, primary };
+}
+
+function barLifts(vw: number, vh: number, bars: readonly Box[]): { bottom: number; top: number } {
+  let bottom = 0;
+  let top = 0;
+  const n = Math.min(bars.length, MAX_AVOID_CONTROLS);
+  for (let i = 0; i < n; i++) {
+    const b = bars[i];
+    if (!validBox(b) || b.right - b.left < vw * 0.5) continue;
+    if (b.bottom >= vh - 2 && b.top >= vh * 0.5 && vh - b.top <= vh * BAR_MAX_SHARE) bottom = Math.max(bottom, vh - b.top);
+    else if (b.top <= 2 && b.bottom <= vh * 0.5 && b.bottom <= vh * BAR_MAX_SHARE) top = Math.max(top, b.bottom);
+  }
+  return { bottom, top };
+}
+
+function clampInset(n: number, room: number): number { return Math.min(Math.max(0, room), Math.max(0, n)); }
+
+/** The rectangle the dock's content covers for a stack with these insets. */
+function contentBox(vw: number, vh: number, right: number, bottom: number, side: Side, size: { width: number; height: number }, stackWidth: number): Box {
+  const left = side === "right" ? vw - right - size.width : vw - right - stackWidth;
+  const top = vh - bottom - size.height;
+  return { left, top, right: left + size.width, bottom: top + size.height };
+}
+
+/** Where the dock should be, given what is on the page. Never throws; an input it cannot use answers "keep". */
+export function decideDock(input: AvoidInput): AvoidDecision {
+  const vw = input.viewport?.width;
+  const vh = input.viewport?.height;
+  const size = input.size;
+  if (!positive(vw) || !positive(vh) || !size || !positive(size.width) || !positive(size.height)) return { action: "keep" };
+  const stackWidth = positive(input.stackWidth) ? input.stackWidth : size.width;
+  const controls = boundControls(Array.isArray(input.controls) ? input.controls : []);
+
+  if (input.dragged) {
+    const d = input.dragged;
+    if (!Number.isFinite(d.right) || !Number.isFinite(d.bottom)) return { action: "keep" };
+    const covered = overlapOf(contentBox(vw, vh, d.right, d.bottom, d.side === "left" ? "left" : "right", size, stackWidth), controls);
+    return covered.primary ? { action: "yield" } : { action: "clear" };
+  }
+
+  const lifts = barLifts(vw, vh, Array.isArray(input.bars) ? input.bars : []);
+  const roomX = vw - stackWidth;
+  const roomY = vh - size.height;
+  const options = CORNERS.map(corner => {
+    const side: Side = corner === "br" || corner === "tr" ? "right" : "left";
+    const bottom = corner === "br" || corner === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
+    const right = side === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
+    const placement: Placement = { corner, side, right: clampInset(right, roomX), bottom: clampInset(bottom, roomY) };
+    return { placement, ...overlapOf(contentBox(vw, vh, placement.right, placement.bottom, side, size, stackWidth), controls) };
+  });
+  let best = options[0]!;
+  for (const o of options) if (o.score < best.score - 1e-9) best = o;
+  const cur = options.find(o => o.placement.corner === input.current);
+  // Staying put unless another corner is clearly better is what keeps the dock from hopping between two bad spots while scrolling.
+  const chosen = cur && best.score + CLEAR_MARGIN > cur.score ? cur : best;
+  return chosen.primary ? { action: "yield" } : { action: "place", placement: chosen.placement };
+}
+
+/** Whether a control's label reads as the one that moves the application on. */
+export function isPrimaryLabel(label: string, type = "", automationId = ""): boolean {
+  if (type.toLowerCase() === "submit") return true;
+  if (/bottom-navigation|pagefooter/i.test(automationId.slice(0, 120))) return true;
+  const t = label.replace(/\s+/g, " ").trim().slice(0, 60);
+  return /^(next|continue|save( and| &| \/)? ?(continue|next|submit)?|submit|review|apply|finish|done|send|proceed|complete)\b/i.test(t);
+}
+
 // ---- mount ----
 
 export interface Pos { right: number; bottom: number }
@@ -226,9 +384,92 @@ function coord(n: unknown, fallback: number): number {
   return typeof n === "number" && Number.isFinite(n) ? Math.min(MAX_COORD, Math.max(0, Math.round(n))) : fallback;
 }
 
+/** An element the kit can weigh: a rectangle and a label. */
+const PRIMARY_SELECTOR = [
+  'button[type="submit"]', 'input[type="submit"]',
+  'button[data-automation-id*="bottom-navigation" i]', '[data-automation-id*="bottom-navigation" i] button',
+  '[data-automation-id*="pagefooter" i] button'
+].join(", ");
+const BUTTON_SELECTOR = 'button, input[type="button" i], input[type="reset" i], input[type="image" i], [role="button"], a[href]';
+const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
+/** Elements examined per check (a rectangle read each), and the pace of the rechecks. */
+const MAX_EXAMINED = 1500;
+/** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
+export const PERSON_EVENT = "vani-person";
+const MIN_MOVE_MS = 400;
+const SAFETY_MS = 1500;
+const MUTATION_DEBOUNCE_MS = 150;
+
+function labelOf(el: Element): string {
+  const aria = el.getAttribute("aria-label");
+  if (aria) return aria.slice(0, 80);
+  const value = (el as HTMLInputElement).value;
+  if (el.tagName === "INPUT" && typeof value === "string" && value) return value.slice(0, 80);
+  return (el.textContent ?? "").slice(0, 80);
+}
+
+/**
+ * The controls in view, weighed: primary actions first (their own selectors, so one that comes late in a long page is still
+ * found), then buttons and links styled as buttons, then fields. Bounded by MAX_EXAMINED rectangle reads and MAX_AVOID_CONTROLS.
+ */
+export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element): AvoidControl[] {
+  const vw = doc.documentElement?.clientWidth || view.innerWidth;
+  const vh = doc.documentElement?.clientHeight || view.innerHeight;
+  const out: AvoidControl[] = [];
+  const seen = new Set<Element>();
+  let examined = 0;
+  const visit = (el: Element, base: number, primaryOnly: boolean): void => {
+    if (examined >= MAX_EXAMINED || out.length >= MAX_AVOID_CONTROLS || seen.has(el)) return;
+    seen.add(el);
+    examined++;
+    if (el === host || host.contains(el)) return;
+    const r = el.getBoundingClientRect();
+    if (!(r.width >= 4 && r.height >= 4) || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) return;
+    const type = el.getAttribute("type") ?? "";
+    const primary = isPrimaryLabel(labelOf(el), type, el.getAttribute("data-automation-id") ?? "");
+    if (primaryOnly && !primary) return;
+    if (el.tagName === "A" && !primary && el.getAttribute("role") !== "button" && !/\b(btn|button)\b/i.test(el.getAttribute("class") ?? "")) return;
+    const check = (el as Element & { checkVisibility?: () => boolean }).checkVisibility;
+    if (typeof check === "function" && !check.call(el)) return;
+    out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: primary ? PRIMARY_WEIGHT : base });
+  };
+  for (const el of Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)).slice(0, 300)) visit(el, CONTROL_WEIGHT, false);
+  for (const el of Array.from(doc.querySelectorAll(BUTTON_SELECTOR)).slice(0, MAX_EXAMINED)) visit(el, CONTROL_WEIGHT, false);
+  for (const el of Array.from(doc.querySelectorAll(FIELD_SELECTOR)).slice(0, MAX_EXAMINED)) visit(el, CONTROL_WEIGHT, false);
+  return out;
+}
+
+/** Fixed or sticky elements lying along the top or bottom edge, found by what is at a few points there (bounded; no page-wide style scan). */
+export function scanBars(doc: Document, view: Window, host: Element): Box[] {
+  const vw = doc.documentElement?.clientWidth || view.innerWidth;
+  const vh = doc.documentElement?.clientHeight || view.innerHeight;
+  const bars: Box[] = [];
+  const seen = new Set<Element>();
+  for (const y of [3, vh - 4]) {
+    for (const x of [vw * 0.25, vw * 0.5, vw * 0.75]) {
+      for (const hit of doc.elementsFromPoint(x, y).slice(0, 6)) {
+        if (hit === host || host.contains(hit)) continue;
+        let el: Element | null = hit;
+        for (let depth = 0; el && el !== doc.documentElement && el !== doc.body && depth < 12; depth++, el = el.parentElement) {
+          const pos = view.getComputedStyle(el).position;
+          if (pos !== "fixed" && pos !== "sticky") continue;
+          if (!seen.has(el)) {
+            seen.add(el);
+            const r = el.getBoundingClientRect();
+            bars.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+          }
+          break;
+        }
+      }
+    }
+  }
+  return bars;
+}
+
 export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const prior = mounted.get(doc);
   if (prior && prior.host.isConnected) return prior;
+  prior?.destroy(); // a host the page removed: its observers and timers go with it
 
   const host = doc.createElement("div");
   host.setAttribute(HOST_ATTR, "");
@@ -243,25 +484,165 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   stack.append(notices, dock);
   root.append(css, rules, stack, overlay);
 
+  /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
-  const writeRules = (tip?: { x: number; y: number }): void => {
+  let tip: { x: number; y: number } | undefined;
+  const writeRules = (): void => {
     const tipRule = tip ? " .tip { left: " + tip.x + "px; top: " + tip.y + "px; }" : "";
     rules.textContent = ".stack { right: " + pos.right + "px; bottom: " + pos.bottom + "px; }" + tipRule;
   };
   const saved = opts.getPos?.();
   if (saved) pos = { right: coord(saved.right, 16), bottom: coord(saved.bottom, 16) };
+  /** A position the person chose (dragged, or remembered from a drag): the kit never moves it, it only folds the panel. */
+  let dragged = !!saved;
+  let dragging = false;
+  let corner: Corner | null = null;
+  let yielded = false;
+  /** The person expanded a folded panel on purpose: it stays open until it covers nothing important again. */
+  let held = false;
+  let full: { width: number; height: number } | null = null;
+  let lastChange = 0;
+  let destroyed = false;
   writeRules();
+
+  const setSide = (side: Side): void => {
+    if (side === "left") stack.setAttribute("data-side", "left");
+    else stack.removeAttribute("data-side");
+  };
+  const panelEl = (): HTMLElement | null => dock.querySelector<HTMLElement>(".panel");
+  const panelMin = (): boolean => !!panelEl()?.hasAttribute("data-min");
+  const setYield = (on: boolean): void => {
+    if (yielded === on) return;
+    yielded = on;
+    if (on) stack.setAttribute("data-yield", "");
+    else stack.removeAttribute("data-yield");
+    // The header button says what a click does: while folded by the kit, it expands.
+    const b = dock.querySelector<HTMLElement>(".panel button[aria-expanded]");
+    if (b) {
+      const word = on || panelMin() ? "Expand" : "Minimise";
+      b.setAttribute("aria-label", word);
+      b.setAttribute("title", word);
+      b.setAttribute("aria-expanded", on || panelMin() ? "false" : "true");
+    }
+  };
+  stack.addEventListener(PERSON_EVENT, () => { if (yielded) { setYield(false); held = true; } });
+
+  const view = doc.defaultView;
+  const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
+  const stops: Array<() => void> = [];
+
+  /** The union of what the dock shows: its notices and cards. */
+  const footprint = (): { width: number; height: number } | null => {
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    for (const el of [...Array.from(notices.children), ...Array.from(dock.children)]) {
+      const q = el.getBoundingClientRect();
+      if (!(q.width > 0 && q.height > 0)) continue;
+      l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+    }
+    return r > l && b > t ? { width: r - l, height: b - t } : null;
+  };
+
+  const check = (): void => {
+    if (destroyed || dragging || !view || !host.isConnected || doc.hidden) return;
+    const vw = doc.documentElement.clientWidth || view.innerWidth;
+    const vh = doc.documentElement.clientHeight || view.innerHeight;
+    const size = footprint();
+    if (!size) return;
+    const folded = panelMin();
+    if (!yielded && !folded) full = size;
+    const stackWidth = stack.getBoundingClientRect().width;
+    if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
+    const decision = decideDock({
+      viewport: { width: vw, height: vh },
+      size: yielded && full ? full : size,
+      stackWidth,
+      controls: scanControls(doc, view, host),
+      bars: scanBars(doc, view, host),
+      current: corner,
+      dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
+    });
+    const now = Date.now();
+    const wait = lastChange + MIN_MOVE_MS - now;
+    const change = (): boolean => {
+      if (wait > 0) { later(wait); return false; }
+      lastChange = now;
+      return true;
+    };
+    if (decision.action === "keep") return;
+    if (decision.action === "clear") {
+      held = false;
+      if (yielded && change()) setYield(false);
+      return;
+    }
+    if (decision.action === "yield") {
+      // A folded panel is already as small as it gets; a panel being typed in keeps its focus, so it is asked again later.
+      if (held || folded || yielded) return;
+      if (root.activeElement) { later(SAFETY_MS); return; }
+      if (change()) setYield(true);
+      return;
+    }
+    held = false;
+    const p = decision.placement;
+    if (yielded && change()) setYield(false);
+    if (p.right !== pos.right || p.bottom !== pos.bottom || p.corner !== corner) {
+      if (!change()) return;
+      corner = p.corner;
+      pos = { right: p.right, bottom: p.bottom };
+      setSide(p.side);
+      writeRules();
+    }
+  };
+
+  let frame = 0;
+  let trailing: number | undefined;
+  const schedule = (): void => {
+    if (destroyed || frame || !view) return;
+    frame = view.requestAnimationFrame(() => { frame = 0; check(); });
+  };
+  const later = (ms: number): void => {
+    if (trailing !== undefined || !view) return;
+    trailing = view.setTimeout(() => { trailing = undefined; schedule(); }, ms);
+  };
+
+  if (live && view) {
+    const opt = { capture: true, passive: true } as const;
+    view.addEventListener("scroll", schedule, opt);
+    view.addEventListener("resize", schedule, opt);
+    stops.push(() => { view.removeEventListener("scroll", schedule, opt); view.removeEventListener("resize", schedule, opt); });
+    let debounce: number | undefined;
+    const pageChanged = new MutationObserver(() => {
+      if (debounce !== undefined) return;
+      debounce = view.setTimeout(() => { debounce = undefined; schedule(); }, MUTATION_DEBOUNCE_MS);
+    });
+    const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
+    watch();
+    stops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
+    // The dock's own size: notices and cards come and go, and the panel folds.
+    const ownChanged = new MutationObserver(schedule);
+    ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
+    const resized = new ResizeObserver(schedule);
+    resized.observe(stack);
+    stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
+    const safety = view.setInterval(() => { if (!doc.hidden) schedule(); }, SAFETY_MS);
+    stops.push(() => view.clearInterval(safety));
+    stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
+    schedule();
+  }
 
   const ui: Ui = {
     host, root, dock, notices, overlay,
     drag(handle) {
       handle.addEventListener("pointerdown", (down: PointerEvent) => {
         if (down.button !== 0) return;
-        const view = doc.defaultView;
-        const maxX = Math.max(0, (view?.innerWidth ?? MAX_COORD) - 48);
-        const maxY = Math.max(0, (view?.innerHeight ?? MAX_COORD) - 48);
+        const win = doc.defaultView;
+        const maxX = Math.max(0, (win?.innerWidth ?? MAX_COORD) - 48);
+        const maxY = Math.max(0, (win?.innerHeight ?? MAX_COORD) - 48);
         const start = { x: down.clientX, y: down.clientY, right: pos.right, bottom: pos.bottom };
+        let moved = false;
+        dragging = true;
+        stack.setAttribute("data-drag", "");
         const move = (e: PointerEvent): void => {
+          moved = true;
           pos = {
             right: Math.min(maxX, coord(start.right - (e.clientX - start.x), start.right)),
             bottom: Math.min(maxY, coord(start.bottom - (e.clientY - start.y), start.bottom))
@@ -272,15 +653,26 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
           doc.removeEventListener("pointermove", move);
           doc.removeEventListener("pointerup", up);
           doc.removeEventListener("pointercancel", up);
+          dragging = false;
+          stack.removeAttribute("data-drag");
+          // A click on the handle is not a drag: only a move makes the spot the person's own.
+          if (!moved) return;
+          dragged = true;
+          const w = stack.getBoundingClientRect().width;
+          const vw = doc.documentElement?.clientWidth || win?.innerWidth || 0;
+          setSide(vw > 0 && pos.right + w / 2 > vw / 2 ? "left" : "right");
           opts.setPos?.({ ...pos });
+          if (view && live) schedule();
         };
         doc.addEventListener("pointermove", move);
         doc.addEventListener("pointerup", up);
         doc.addEventListener("pointercancel", up);
       });
     },
-    placeTip(x, y) { writeRules({ x: coord(x, 0), y: coord(y, 0) }); },
+    placeTip(x, y) { tip = { x: coord(x, 0), y: coord(y, 0) }; writeRules(); },
     destroy() {
+      destroyed = true;
+      for (const stop of stops.splice(0)) stop();
       host.remove();
       if (mounted.get(doc) === ui) mounted.delete(doc);
     }
@@ -418,9 +810,25 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
     min.setAttribute("aria-expanded", m ? "false" : "true");
   };
   setMinimized(false);
+  // A fold the kit made to keep clear of a control is not the person's choice: a click on its button expands it and leaves
+  // the remembered minimised state alone. Anything else the person does to it is theirs.
+  const person = (): boolean => {
+    const stack = el.closest?.(".stack");
+    if (!stack?.hasAttribute("data-yield")) return false;
+    el.dispatchEvent(new Event(PERSON_EVENT, { bubbles: true }));
+    return true;
+  };
   min.addEventListener("click", () => {
+    if (person()) return;
     setMinimized(!minimized);
     o.onMinimize?.(minimized);
+  });
+  // Escape inside the panel puts it away, as a person's keypress only (a page script's dispatched event is not one).
+  el.addEventListener("keydown", (ev: Event) => {
+    if (!trusted(ev) || (ev as KeyboardEvent).key !== "Escape" || minimized) return;
+    person();
+    setMinimized(true);
+    o.onMinimize?.(true);
   });
 
   const handle: PanelHandle = {
