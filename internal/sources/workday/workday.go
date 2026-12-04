@@ -391,7 +391,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 				// listing the stored copy would list an empty body, which
 				// reconcile takes for changed text, and leaving the row out
 				// would age the posting. Only its detail can list it.
-				return fmt.Errorf("posting %q missed (%v), and its path names stored posting %s whose text cannot be read back, so it can be neither kept nor left out",
+				return fmt.Errorf("posting %q missed (%w), and its path names stored posting %s whose text cannot be read back, so it can be neither kept nor left out",
 					rows[i].ExternalPath, err, key)
 			}
 			keptStored[i] = key

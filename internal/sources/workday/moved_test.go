@@ -2,6 +2,7 @@ package workday
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -161,5 +162,24 @@ func TestAMissedMovedRowNamingAnUnreadablePostingIsNeverListedEmpty(t *testing.T
 	}
 	if err == nil || !strings.Contains(err.Error(), "cannot be read back") {
 		t.Fatalf("err = %v, want the board to fail on the unreadable stored posting", err)
+	}
+}
+
+// The same row rate limited: the board's failure still reads as a rate limit,
+// so the run retries it first and counts its host's cooldown.
+func TestARateLimitedMovedRowNamingAnUnreadablePostingFailsAsRateLimited(t *testing.T) {
+	t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() }))
+	fb := missBoard(30)
+	stored := storedJobs(fb, append([]int{0}, rangeIdx(10, 30)...)...)
+	stored[0].Description = ""
+	moveJob(fb, 0)
+	unusable := stored[0].Key
+	s := missSource(failDetails(fb, srctest.Reply{Status: http.StatusTooManyRequests}, 0), &Options{
+		Stored:   func(sources.Board) []posting.Posting { return stored },
+		Unusable: func(k posting.Key) bool { return k == unusable },
+	})
+	_, err := s.List(missNoRetry(), board)
+	if err == nil || !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("err = %v, want a rate-limited failure", err)
 	}
 }
