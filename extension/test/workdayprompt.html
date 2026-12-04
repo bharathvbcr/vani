@@ -117,7 +117,7 @@ document.addEventListener("click", (e) => {
   }
   for (const p of [...document.querySelectorAll("[data-automation-id=responsiveMonikerPrompt]")]) {
     const b = document.getElementById(p.dataset.associatedWidget);
-    if (!p.contains(t) && !(b && b.contains(t))) { wdlog.push("outside-close:" + b.dataset.wd); p.parentElement.remove(); }
+    if (!p.contains(t) && !(b && b.contains(t))) { wdlog.push("outside-close:" + (b ? b.dataset.wd : "?")); (p.parentElement.hasAttribute("data-behavior-click-outside-close") ? p.parentElement : p).remove(); }
   }
 });
 </script>

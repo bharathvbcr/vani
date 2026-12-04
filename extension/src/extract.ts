@@ -7,7 +7,7 @@
 import type { FieldInfo, FieldKind } from "./types";
 import { normalizeLabel } from "./normalize";
 import { maxLengthOf } from "./guards";
-import { PROMPT_POPUP, isPromptInput, promptBox, promptIsMulti, promptValue } from "./workdayprompt";
+import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } from "./workdayprompt";
 import {
   type DatePart, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber,
 } from "./sections";
@@ -693,7 +693,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
     try {
       if (claimed.has(el) || !el.isConnected) continue;
       // The popup of a Workday prompt (its list and the radio/checkbox inside each option) is not a question; its field reads it.
-      if (el.closest(PROMPT_POPUP)) continue;
+      if (inPromptPopup(el)) continue;
       const t = el.localName;
       const role = el.getAttribute("role") ?? "";
       if ((el as HTMLInputElement).disabled === true || el.getAttribute("aria-disabled") === "true") continue;

@@ -104,6 +104,32 @@ async function main(): Promise<void> {
   const h = await fillRef(refOf("source"), m("source", ["Example Careers Page"]));
   check("fill: a popup tied to some other id is never this field's: its option is not clicked, the real one is", h.filled === true && J(chips("source")) === J(["Example Careers Page"]) && !strayClicked, J(h) + J(chips("source")) + strayClicked);
   stray.remove();
+
+  // A page can wrap the whole form in an element that names itself a popup for one of the fields: a real click anywhere in
+  // the form must not mark that field as one the person operated.
+  const app = document.getElementById("app")!;
+  const wrap = document.createElement("div");
+  wrap.setAttribute("data-automation-id", "responsiveMonikerPrompt");
+  wrap.setAttribute("data-associated-widget", box("skills").id);
+  app.replaceWith(wrap);
+  wrap.append(app);
+  // the page then writes a value into that field with a script; only a person's touch may make it theirs
+  const ul = box("skills").querySelector("ul")!;
+  const li = document.createElement("li");
+  li.innerHTML = '<div role="option" data-automation-id="selectedItem"><p data-automation-id="promptOption" data-automation-label="Forged Skill">Forged Skill</p></div>';
+  ul.append(li);
+  const sent2: FieldInfo[] = [];
+  const t2 = createTracker({
+    doc: document, host: "wd.example", getBank: async () => emptyBank(), commitMs: 5,
+    isTrusted: ev => (ev as Event & { user?: boolean }).user === true,
+    send: async f => { sent2.push(...f); return { added: f.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; },
+  });
+  for (const type of ["mousedown", "mouseup", "click"]) user(app, type);
+  await sleep(40);
+  await t2.flush("wrapped");
+  check("scan: a form wrapped in a page-made popup is still scanned", scanForm(document).refs.length === 4, String(scanForm(document).refs.length));
+  check("tracker: a form wrapped in a page-made popup does not make its field the person's own", !sent2.some(f => f.label === "Type to Add Skills"), J(sent2.map(f => [f.label, f.value])));
+  t2.dispose();
 }
 
 main().catch(e => { check("workday prompt page ran to the end", false, String(e && (e as Error).stack || e)); }).finally(() => {

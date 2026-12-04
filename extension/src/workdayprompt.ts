@@ -54,12 +54,21 @@ export function promptPopup(box: Element): HTMLElement | null {
   return null;
 }
 
-/** The search input of the prompt a popup belongs to (a click inside the popup stands for that field). */
+/**
+ * The search input of the prompt a popup belongs to (a click inside the popup stands for that field). A real popup is
+ * a separate tree: an element that names itself a popup but holds the field it names (a page wrapping its form) is none.
+ */
 export function popupInput(popup: Element): HTMLElement | null {
   const id = popup.getAttribute("data-associated-widget");
   const box = id ? popup.ownerDocument.getElementById(id) : null;
   const input = box?.querySelector<HTMLElement>("input[data-uxi-widget-type=selectinput]") ?? null;
-  return input && promptBox(input) === box ? input : null;
+  return input && promptBox(input) === box && !popup.contains(input) ? input : null;
+}
+
+/** Is `el` inside the popup of some prompt (its list, and the radio or checkbox in each option)? Not a question of the form. */
+export function inPromptPopup(el: Element): boolean {
+  const popup = el.closest(PROMPT_POPUP);
+  return popup !== null && popupInput(popup) !== null;
 }
 
 export type PromptMode = "single" | "multi";

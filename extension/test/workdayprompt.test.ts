@@ -311,6 +311,7 @@ describe("fill: never filled unless this field shows the chip", () => {
   test("an option that is already checked is never clicked, even when it is the answer", async () => {
     const p = workday(new FDoc(), { mode: "multiselect", items: [{ label: "Skill One", checked: true }, { label: "Skill One Advanced" }] });
     const out = await fillRef(ref(p, "Skills", true), match("skills", ["Skill One"]));
+    expect(p.log).toContain("enter");
     expect(out.filled).toBe(false);
     expect(clicks(p)).toEqual([]);
     expect(p.chips()).toEqual([]);
@@ -320,6 +321,7 @@ describe("fill: never filled unless this field shows the chip", () => {
   test("categories only: no click, manual, text cleared", async () => {
     const p = workday(new FDoc(), { items: [{ label: "Example Referral", kind: "category" }, { label: "Example Referral Two", kind: "category" }] });
     const out = await fillRef(ref(p, "How Did You Hear About Us?"), match("source", ["Example Referral"]));
+    expect(p.log).toContain("enter");
     expect(out).toMatchObject({ filled: false, reason: "manual" });
     expect(p.log.some(l => l.startsWith("mousedown") || l.startsWith("click"))).toBe(false);
     expect(p.input.value).toBe("");
@@ -337,6 +339,7 @@ describe("fill: never filled unless this field shows the chip", () => {
     const p = workday(new FDoc(), { items: uni, noPrompt: true });
     const t0 = Date.now();
     const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(p.log).toContain("enter");
     expect(out).toMatchObject({ filled: false, reason: "manual" });
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(p.input.value).toBe("");
@@ -346,6 +349,7 @@ describe("fill: never filled unless this field shows the chip", () => {
   test("a prompt with no results is manual", async () => {
     const p = workday(new FDoc(), { items: [] });
     const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(p.log).toContain("enter");
     expect(out).toMatchObject({ filled: false, reason: "manual" });
     expect(p.popup()).toBeNull();
   });
@@ -353,6 +357,7 @@ describe("fill: never filled unless this field shows the chip", () => {
   test("no result reads like the answer: nothing clicked", async () => {
     const p = workday(new FDoc(), { items: [{ label: "Unrelated Place" }] });
     const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(p.log).toContain("enter");
     expect(out.filled).toBe(false);
     expect(clicks(p)).toEqual([]);
   });
@@ -379,6 +384,7 @@ describe("fill: never filled unless this field shows the chip", () => {
     const other = workday(doc, { items: uni, chips: ["Example University"] }, log);
     const p = workday(doc, { items: uni, neverChip: true }, log);
     const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(p.log).toContain("enter");
     expect(out.filled).toBe(false);
     expect(other.chips()).toEqual(["Example University"]);
   });
@@ -394,6 +400,7 @@ describe("fill: never filled unless this field shows the chip", () => {
     const long = "Example University " + "y".repeat(5000);
     const p = workday(new FDoc(), { items: [{ label: long }] });
     const out = await fillRef(ref(p, "School"), match("school", ["Example University"]));
+    expect(p.log).toContain("enter");
     expect(out.filled).toBe(false);
     expect(clicks(p)).toEqual([]);
   });
@@ -438,6 +445,26 @@ describe("fill: multi-select prompts", () => {
     expect(p.chips()).toEqual(["Skill One"]);
   });
 
+  test("a page that never answers is asked once, not once per saved value", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: uni, noPrompt: true });
+    const out = await fillRef(ref(p, "Skills", true), match("skills", ["Example University", "Sample College", "Test Institute"]));
+    expect(out.filled).toBe(false);
+    expect(p.log.filter(l => l === "enter")).toHaveLength(1);
+  });
+
+  test("one field has one wall-clock budget, however many values it is given", async () => {
+    const p = workday(new FDoc(), { mode: "multiselect", items: [{ label: "Skill One" }, { label: "Skill Two" }, { label: "Skill Three" }], delay: 60 });
+    const was = PROMPT_TIMING.field;
+    PROMPT_TIMING.field = 100;
+    try {
+      const out = await fillRef(ref(p, "Skills", true), match("skills", ["Skill One", "Skill Two", "Skill Three"]));
+      expect(out).toMatchObject({ filled: true, review: true });
+      expect(p.chips().length).toBeLessThan(3);
+    } finally {
+      PROMPT_TIMING.field = was;
+    }
+  });
+
   test("two prompts filled at once are driven one at a time", async () => {
     const doc = new FDoc();
     const log: string[] = [];
@@ -474,6 +501,18 @@ describe("undo and review", () => {
     const report = await undoFill();
     expect(report.edited).toBe(1);
     expect(p.chips()).toEqual(["Example University", "Typed By Hand"]);
+  });
+
+  test("undo after an overwriting fill of a single-select does not empty the field: the replaced chip cannot come back, so it is manual", async () => {
+    const p = workday(new FDoc(), { items: uni, chips: ["Sample College"] });
+    beginFill();
+    const out = await fillRef(ref(p, "School"), match("school", ["Example University"]), { overwrite: true });
+    expect(out.filled).toBe(true);
+    expect(p.chips()).toEqual(["Example University"]);
+    const report = await undoFill();
+    expect(p.chips()).toEqual(["Example University"]);
+    expect(report).toMatchObject({ restored: 0, manual: 1 });
+    expect(p.log.filter(l => l.startsWith("delete:"))).toEqual([]);
   });
 
   test("Review's peek never opens a prompt by clicking its box", async () => {

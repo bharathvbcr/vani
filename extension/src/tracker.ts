@@ -221,7 +221,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   function popupOwner(first: Element): Element | undefined {
     // A Workday prompt's popup names its field by the container id it was opened for (data-associated-widget).
     const prompt = first.closest?.(PROMPT_POPUP);
-    if (prompt) return popupInput(prompt) ?? undefined;
+    if (prompt) return popupInput(prompt) ?? undefined; // null for an element that holds the field it names
     const popup = first.closest?.("[role=listbox]");
     const id = popup?.id;
     if (!popup || !id) return undefined;

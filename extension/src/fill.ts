@@ -591,7 +591,7 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
 // field as it was and is "manual".
 
 /** How long each step is waited for, in ms. An object so a test can shorten them. */
-export const PROMPT_TIMING = { results: 3000, chip: 2000, close: 1000 };
+export const PROMPT_TIMING = { results: 3000, chip: 2000, close: 1000, field: 20000 };
 /** The longest saved value typed into a prompt, and how many values one field is given. */
 const MAX_PROMPT_VALUE = 120;
 const MAX_PROMPT_VALUES = 20;
@@ -606,9 +606,11 @@ const PROMPT_WHY = {
   unseen: "the page did not show the choice as chosen",
   stuck: "the open choices would not close",
   value: "the saved answer is too long to search for",
+  slow: "the page was too slow to take every saved value",
 } as const;
 
-type PromptTry = { ok: true; inferred: boolean; mode: "single" | "multi" | null } | { ok: false; detail: string; mode: "single" | "multi" | null };
+/** `stop`: the page is not answering (no popup, or one that will not close): the next value would wait just as long. */
+type PromptTry = { ok: true; inferred: boolean; mode: "single" | "multi" | null } | { ok: false; detail: string; mode: "single" | "multi" | null; stop: boolean };
 
 function typeInto(el: HTMLElement, text: string): void {
   const w = winOf(el);
@@ -647,9 +649,9 @@ function clearSearch(el: HTMLElement): void {
 async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string): Promise<PromptTry> {
   const roots = widgetRoots(el);
   let mode: "single" | "multi" | null = null;
-  const fail = (detail: string): PromptTry => ({ ok: false, detail, mode });
+  const fail = (detail: string, stop = false): PromptTry => ({ ok: false, detail, mode, stop });
   // A popup left open by an earlier value shows that search's results: close it first, so only this search's are chosen from.
-  if (!(await closePrompt(box))) return fail(PROMPT_WHY.stuck);
+  if (!(await closePrompt(box))) return fail(PROMPT_WHY.stuck, true);
   try {
     typeInto(el, value);
     pressEnter(el);
@@ -658,7 +660,7 @@ async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, 
       const list = popup?.querySelector("[data-uxi-widget-type=multiselectlist]");
       return popup !== null && list?.getAttribute("data-uxi-multiselectlist-issearch") === "true" && promptOptions(popup).length > 0;
     };
-    if (!(await waitFor(ready, PROMPT_TIMING.results, roots))) return fail(promptPopup(box) ? PROMPT_WHY.empty : PROMPT_WHY.idle);
+    if (!(await waitFor(ready, PROMPT_TIMING.results, roots))) return promptPopup(box) ? fail(PROMPT_WHY.empty) : fail(PROMPT_WHY.idle, true);
     const popup = promptPopup(box)!;
     mode = notePromptMode(box, popup);
     const options = promptOptions(popup);
@@ -677,8 +679,10 @@ async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, 
     return { ok: true, inferred: p.inferred(), mode };
   } finally {
     // Cleanup never decides the outcome: the chip list does.
-    try { await closePrompt(box); } catch { /* the popup is left for the page */ }
+    // The text goes first: clearing it can make the page refresh the list, which the click outside then closes.
     try { clearSearch(el); } catch { /* the text is left for the page's blur */ }
+    try { await closePrompt(box); } catch { /* the popup is left for the page */ }
+    try { clearSearch(el); } catch { /* as above */ }
   }
 }
 
@@ -690,13 +694,15 @@ async function drivePrompt(el: HTMLElement, values: string[], question: string, 
   let added = 0, present = 0, missed = 0;
   let check = false;
   let why = "";
+  const end = Date.now() + PROMPT_TIMING.field; // one budget for the whole field, however many values it is given
   for (const v of wanted) {
     if (!several && added + present > 0) break; // a single-select holds one value
+    if (Date.now() > end) { missed++; why ||= PROMPT_WHY.slow; break; }
     if ((promptValue(el) ?? []).some(c => normalizeLabel(c) === normalizeLabel(v))) { present++; continue; }
     if (v.length > MAX_PROMPT_VALUE) { missed++; why ||= PROMPT_WHY.value; continue; }
     const r = await addPromptValue(el, box, v, question);
     if (r.mode) several = r.mode === "multi";
-    if (r.ok) { added++; check ||= r.inferred; } else { missed++; why ||= r.detail; }
+    if (r.ok) { added++; check ||= r.inferred; } else { missed++; why ||= r.detail; if (r.stop) break; }
   }
   if (added === 0) return present > 0 && missed === 0 ? { ok: false, reason: "has_value" } : { ok: false, reason: "manual", ...(why ? { detail: why } : {}) };
   return { ok: true, review: missed > 0 || check };
@@ -717,6 +723,11 @@ function promptRestore(el: HTMLElement): (() => void) | null {
   const had = new Map<string, number>();
   for (const l of promptValue(el) ?? []) { const k = normalizeLabel(l); had.set(k, (had.get(k) ?? 0) + 1); }
   return () => {
+    // A replaced chip (a single-select overwritten) cannot be put back by deleting: when something that was there is
+    // gone, the answer is left as it is, so undo reports it manual instead of emptying the field.
+    const now = new Map<string, number>();
+    for (const l of promptValue(el) ?? []) { const k = normalizeLabel(l); now.set(k, (now.get(k) ?? 0) + 1); }
+    for (const [k, n] of had) if ((now.get(k) ?? 0) < n) return;
     const seen = new Map<string, number>();
     for (const chip of promptChips(box)) {
       const k = normalizeLabel(chipLabel(chip));
