@@ -379,6 +379,11 @@ async function main(): Promise<void> {
     const owTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayentries.html?owner result");
     const owResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/workdayentries.html?owner", owTitle.startsWith("PASS"), owTitle + (owTitle.startsWith("PASS") ? "" : `\n${owResults}`));
+    // 5c''. Workday's Resume/CV upload: a hidden input in a visible widget is scanned, attached and confirmed by the file item (test/workdayresume.html).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayresume.html` }, pg);
+    const wrTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayresume.html result");
+    const wrResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/workdayresume.html", wrTitle.startsWith("PASS"), wrTitle + (wrTitle.startsWith("PASS") ? "" : `\n${wrResults}`));
     // 5d. The dock keeps clear of Next behind a sticky footer, folds when dragged over it, and returns (test/dockavoid.html).
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dockavoid.html` }, pg);
     const dkTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 90_000, "test/dockavoid.html result");

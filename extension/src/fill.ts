@@ -16,6 +16,7 @@ import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
+import { UPLOAD_CONFIRM_MS, UPLOAD_ITEM, uploadItems, uploadRoot } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
@@ -1119,7 +1120,8 @@ function hasValue(ref: FieldRef): boolean {
   const k = ref.info.kind;
   if (k === "radio" || (k === "checkbox" && ref.els.length > 1)) return ref.els.some(e => (e as HTMLInputElement).checked);
   if (k === "checkbox") return (first as HTMLInputElement).checked;
-  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0;
+  // A Workday widget shows its file as an item, and may have emptied the input once it had it.
+  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0 || uploadItems(first) > 0;
   return ((first as HTMLInputElement).value ?? "") !== "";
 }
 
@@ -1277,6 +1279,8 @@ export interface FillOptions {
    * once per fill. Without it every file input is left alone ("untouchable").
    */
   resume?: () => Promise<ResumeFetch>;
+  /** How long a resume put into a Workday upload widget is waited on to show as a file item (default UPLOAD_CONFIRM_MS). */
+  uploadMs?: number;
   /** The used cover letter for this posting. A missing letter is not replaced with the resume. */
   cover?: () => Promise<CoverFetch>;
   /** The page's posting key. A review answer fills only when it was saved for this key. */
@@ -1577,10 +1581,12 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   const el = ref.els[0] as HTMLInputElement | undefined;
   if (!el || ref.els.length !== 1) return { label, filled: false, reason: "untouchable" };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (!opts.overwrite && hasValue(ref)) return { label, filled: false, reason: "has_value" };
+  // A Workday widget that shows a file keeps it, overwrite or not: a second attach there adds a second file.
+  if (uploadItems(el) > 0 || (!opts.overwrite && hasValue(ref))) return { label, filled: false, reason: "has_value" };
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
+  if (uploadItems(el) > 0) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
   const w = winOf(el);
   try {
     const dt = new w.DataTransfer();
@@ -1593,8 +1599,15 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   if (el.files?.length !== 1 || !got || got.name !== r.name || got.size !== r.bytes.length) {
     return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
   }
+  const widget = uploadRoot(el);
   fire(el, "input");
   fire(el, "change");
+  // Workday's input holds the file only until the widget has taken it: it is attached when the widget shows it as an item. A widget
+  // that shows nothing within the bound did not take it, and the input is emptied so the audit never reads this file as attached.
+  if (widget && !(await waitFor(() => widget.isConnected ? widget.querySelector(UPLOAD_ITEM) !== null : uploadItems(el) > 0, opts.uploadMs ?? UPLOAD_CONFIRM_MS, el.ownerDocument))) {
+    try { el.files = new w.DataTransfer().files; } catch { /* the page keeps the file; the row still says it was not taken */ }
+    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
+  }
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
   noteVaniAttach(el);
   const when = r.pickedAt ? `, chosen ${r.pickedAt.slice(0, 10)}` : "";

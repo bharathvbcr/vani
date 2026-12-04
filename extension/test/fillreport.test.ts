@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { FieldRef } from "../src/extract";
-import { KEPT_NOT, TYPE_TO_SEARCH, type FillOutcome } from "../src/fill";
+import { KEPT_NOT, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillOutcome } from "../src/fill";
 import { NOT_RUN_NOTE } from "../src/contacts";
 import type { FormAuditReport } from "../src/formaudit";
 import { BASICS_HOST, basicsFields } from "../src/basics";
@@ -191,6 +191,19 @@ describe("rowsFromFill", () => {
     expect(rows[2]).toMatchObject({ via: "intent", band: "mid" });
   });
   test("empty", () => expect(rowsFromFill([], [])).toEqual([]));
+  test("a resume box left empty is a row for its reason, with the page-refused detail by code and never the file's name", () => {
+    const f = ref({ kind: "file", label: "Resume/CV", name: "", automationId: "file-upload-input-ref" });
+    const rows = rowsFromFill([
+      pair(f, { reason: "no_resume", detail: "no resume chosen for this job (choose one in the Vani Apply popup)" }),
+      pair(f, { reason: "resume_unavailable", detail: "the Vani Apply Mac app isn't reachable" }),
+      pair(f, { reason: "refused", detail: PAGE_REFUSED_FILE }),
+      pair(f, { reason: "has_value" }),
+    ], []);
+    expect(rows.map(r => r.reason)).toEqual(["no_resume", "resume_unavailable", "refused"]);
+    expect(rows.every(r => r.kind === "file" && r.label === "Resume/CV" && r.automationId === "file-upload-input-ref")).toBe(true);
+    expect(rows[2]).toMatchObject({ detail: "page_refused" });
+    expect(JSON.stringify(rows)).not.toContain(".pdf");
+  });
   test("a prompt's code is the row's detail; its joined free text, which detailOf cannot match, is never passed on", () => {
     const f = ref({ label: "Field of Study", kind: "select" }, "combobox");
     const rows = rowsFromFill([

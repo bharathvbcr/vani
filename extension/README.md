@@ -128,6 +128,16 @@ holding one (Ashby's "Autofill from resume": attaching there would run Ashby's p
 The form check counts an upload you made yourself (a real file choice) as attached even when the page then clears the
 file input after sending the file itself, as Ashby's submit rows do; a script's fake change event does not count.
 
+**Workday's Resume/CV** (My Experience) hides its file input (no client rects) behind a visible "Select files" button inside
+`attachments-FileUpload` / `file-upload-drop-zone` (read live, 2026-12-04, nothing uploaded). An input in such a widget counts as
+seen when the widget is, is labelled by its section (Resume/CV), and is filled like any other resume box, including the "Attach
+<file>" offer. Workday takes the file as a request to its server, so Fill counts it attached only once the widget shows an
+uploaded-file item (`data-automation-id="file-upload-item"`, within 8 s); a widget that shows nothing is reported as "the page did not take the
+file" and its input is emptied again. A widget that already shows a file is left alone, even for the offer's attach: it never
+adds a second one. Undo and the Workday entries code never touch this section. The item's markup and whether Workday empties
+the input afterwards are inferred, not read, and whether attaching on My Experience starts Workday's own resume parser over the
+fields Fill wrote is unverified (an Ashby-style autofill box is refused by name, this one is not).
+
 There is no default resume. A job with none chosen gets no file, and Fill says why: no resume
 chosen for this job, the Mac app isn't reachable (the resume lives only there), the stored copy is
 missing or damaged, or the page did not take the file. The PDF goes from the Mac app to the tab
@@ -634,7 +644,7 @@ flowchart LR
 - **Opt-in:** voluntary self-identification (gender, race/ethnicity, veteran, disability,
   orientation) is saved and filled only if you turn it on in the popup. It's shown masked in the
   list.
-- **Never touched:** file uploads (attach your resume yourself), and the Submit button.
+- **Never touched:** file uploads other than the job's resume and cover letter (the Workday Resume/CV box is covered above), and the Submit button.
 - **Permissions:** `storage`, `activeTab`, `scripting` (to run on a non-ATS page when you ask) and
   `nativeMessaging` (to talk to the Vani Apply Mac app only), plus content-script access to the ATS
   hosts above. Only the background script and popup call the native host, never page content

@@ -12,6 +12,7 @@
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
@@ -2414,6 +2415,8 @@ function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
     const mark = el.getAttribute("data-vani-file");
     if (mark !== null && ref.info.kind === "file") {
       const [name, size] = mark.split("\t");
+      // A Workday widget takes the file and may empty its input: it holds the file while the widget shows an item.
+      if (uploadRoot(el)) { out.push({ label: ref.info.label, held: uploadItems(el) > 0 }); continue; }
       const f = (el as HTMLInputElement).files?.[0];
       out.push({ label: ref.info.label, held: !!f && f.name === name && String(f.size) === size });
       continue;
