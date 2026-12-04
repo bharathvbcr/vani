@@ -595,8 +595,9 @@ async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, 
 
 /**
  * The most prompt drive time one whole fill (every round, every prompt) may spend. A tab-wide Fill must answer within
- * frames.ts FRAME_REPLY_MS (20 s), and the rest of a form takes seconds: 12 s of prompts, one close wait past the cap
- * (the cleanup of the last drive), and the 5 s left for the other fields add up to under that limit.
+ * frames.ts FRAME_REPLY_MS (20 s): 12 s of prompts plus one close wait past the cap (the cleanup of the last drive) leaves the
+ * rounds' own budget (rounds.ts ROUNDS_BUDGET_MS, which leaves prompt time out) under that limit. The whole Fill is also held
+ * to one deadline, FILL_SOFT_MS below.
  */
 export const PROMPT_FILL_CAP_MS = 12_000;
 /**
@@ -622,6 +623,8 @@ export interface PromptBudget {
   spent: number;
   /** Epoch ms of the fill's deadline (FILL_SOFT_MS): no prompt step starts past it. */
   until?: number;
+  /** Set when a prompt was left undone because that deadline came: the Fill says to press it again. */
+  cut?: boolean;
 }
 export const newPromptBudget = (until?: number): PromptBudget => (until === undefined ? { spent: 0 } : { spent: 0, until });
 
@@ -868,8 +871,10 @@ async function drivePrompt(el: HTMLElement, values: string[], question: string, 
   if (!box || !box.getAttribute("id") || wanted.length === 0) return { ok: false, reason: "manual" };
   // One budget for this field and one for the whole fill: no step is started past either.
   const start = Date.now();
-  const room = Math.min(PROMPT_TIMING.total - run.budget.spent, (run.budget.until ?? Infinity) - start);
-  if (room <= 0) return { ok: false, reason: "manual", detail: PROMPT_WHY.slow };
+  const byDeadline = (run.budget.until ?? Infinity) - start;
+  const room = Math.min(PROMPT_TIMING.total - run.budget.spent, byDeadline);
+  const cutBy = (): void => { if (byDeadline <= Math.min(PROMPT_TIMING.field, PROMPT_TIMING.total - run.budget.spent)) run.budget.cut = true; };
+  if (room <= 0) { cutBy(); return { ok: false, reason: "manual", detail: PROMPT_WHY.slow }; }
   const d: PromptDrive = { multi: run.multi, overwrite: run.overwrite, seen: run.seen, end: start + Math.min(PROMPT_TIMING.field, room) };
   const prev = activeIn(el);
   let added = 0, present = 0, missed = 0;
@@ -879,7 +884,7 @@ async function drivePrompt(el: HTMLElement, values: string[], question: string, 
     for (const v of wanted) {
       if (!el.isConnected) { missed++; why ||= PROMPT_WHY.gone; break; }
       if (!takesSeveral(box, d, null) && added + present > 0) break; // a single-select holds one value
-      if (Date.now() >= d.end) { missed++; why ||= PROMPT_WHY.slow; break; }
+      if (Date.now() >= d.end) { missed++; why ||= PROMPT_WHY.slow; cutBy(); break; }
       if (chipHolds(chipLabelsOf(box), v, question)) { present++; continue; }
       if (v.length > MAX_PROMPT_VALUE) { missed++; why ||= PROMPT_WHY.value; continue; }
       const r = await addPromptValue(el, box, v, question, d);

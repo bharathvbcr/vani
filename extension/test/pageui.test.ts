@@ -748,12 +748,26 @@ describe("the kit, running", () => {
       try {
         const { ui, p, stack } = crowded(pg);
         const node = new FakeNode(typing ? "TEXTAREA" : "BUTTON");
+        asNode(p.el).append(node); // inside the panel
         asNode(ui.root).activeElement = node;
         pg.advance(2200);
         expect(stack.attrs.has("data-yield")).toBe(!typing);
         expect(asNode(p.minimize).focused).toBe(typing ? 0 : 1);
       } finally { pg.end(); }
     }
+  });
+
+  test("a button in a notice (outside the panel) keeps its focus when the panel folds", () => {
+    const pg = livePage();
+    try {
+      const { ui, p, stack } = crowded(pg);
+      const notice = new FakeNode("BUTTON");
+      asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!.children[0]!.append(notice); // the notices layer
+      asNode(ui.root).activeElement = notice;
+      pg.advance(2200);
+      expect(stack.attrs.has("data-yield")).toBe(true);
+      expect(asNode(p.minimize).focused).toBe(0);
+    } finally { pg.end(); }
   });
 
   test("with nothing focused the fold does not take focus", () => {

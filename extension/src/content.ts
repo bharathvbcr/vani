@@ -580,6 +580,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // The first scan was taken before the meaning wait: round 1 fills from it only while every element is still on the page, else
     // the rounds scan again, and the matches carry over to the fields provably unchanged (carryMatches below).
     const fresh = initialIfFresh(first.refs);
+    let roundsCut = false;
     const outcomes = await runRounds<FieldRef, FillOutcome>({
       ...(fresh ? { initial: fresh } : {}),
       scan: () => {
@@ -633,13 +634,13 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       },
       settle: ms => waitForQuiet(observeDom(roots), QUIET_MS, ms),
       now: clock.now,
-      pastDeadline: () => Date.now() >= deadline.soft,
+      pastDeadline: () => { const past = Date.now() >= deadline.soft; if (past) roundsCut = true; return past; },
       onRound: s => {
         tel.onRound(s);
         if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
       },
     });
-    const cut = Date.now() >= deadline.soft; // the deadline ended some of the work above
+    const cut = roundsCut || promptBudget.cut === true; // the deadline ended some of the work above (the entries phase and the sweep say so themselves)
     const swept: Swept = await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => ({ removed: 0, stuck: 0, left: 0 })); // an entry Fill made and could not fill is not left empty
     meaning = await meaningRun; // already over when a late field waited for it; a fill with none to wait for ends it here
     await prefetch;

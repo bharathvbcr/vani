@@ -170,8 +170,17 @@ const findEntry = (c: Created): WdEntry | null => {
   return sec ? entriesOf(sec.el).find(e => e.id === c.panelId) ?? null : null;
 };
 
-/** Document order of sections, then the entry number: the last entry of a section goes first, so a renumbering page cannot shift the next one. */
-const byDeletion = (a: Created, b: Created): number => (a.sectionId === b.sectionId ? b.n - a.n : 0);
+/**
+ * Deletion order: sections in the order Fill first made an entry in them, and within a section the last entry first, so a
+ * page that renumbers its panels after a Delete cannot shift the next one. A total order (the two passes of runEntries make
+ * entries of different sections alternate in `created`).
+ */
+function inDeletionOrder(list: readonly Created[]): Created[] {
+  const rank = new Map<string, number>();
+  for (const c of created) if (!rank.has(c.sectionId)) rank.set(c.sectionId, rank.size);
+  for (const c of list) if (!rank.has(c.sectionId)) rank.set(c.sectionId, rank.size);
+  return [...list].sort((a, b) => (rank.get(a.sectionId)! - rank.get(b.sectionId)!) || b.n - a.n);
+}
 
 /** A new Fill starts with nothing carried over (tests; the page's own Fill goes through runEntries, which keeps what the last one left untouched). */
 export function resetEntries(): void {
@@ -243,20 +252,30 @@ function atEntry(r: FieldRef, j: number): FieldInfo {
 
 const keyOf = (r: FieldRef): string => r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
 
+/** Which fields of a section decide whether an entry has a saved answer (kind|label keys), and how many of them must read one. */
+interface Deciding { keys: ReadonlySet<string>; need: number }
+
 /**
- * The entries the saved answers fill: the largest j (2..perSection) such that every entry up to j has an answer. Entry j
- * has one when a field of the section that no other part of the page asks (the page numbers a question over the whole
- * page, so a "From" date shared with Education would count the school's entries too) reads a saved answer as entry j; a
- * section with no such field needs two fields with one. The first j with none ends the count: a stale "...vani section 7"
- * key does not add seven entries. Unverified: a field that is hidden while another is on ("To" under "I currently work
- * here") makes later entries' numbers shift; the count then stops early and a second Fill continues.
+ * A field that only this section asks (no field of the same kind and label in another section group of the page: the page
+ * numbers a question over the whole page, so a "From" date shared with Education would count the school's entries too) decides
+ * alone; a section with no such field needs two fields. Worked out once per Fill from the page with every probe on it, and kept:
+ * a probe deleted afterwards does not make its fields unshared again.
  */
-function wanted(first: readonly FieldRef[], page: readonly FieldRef[], sec: Element, usable: (i: FieldInfo) => boolean): number {
-  const outside = new Set(page.filter(r => r.els.length > 0 && !r.els.some(e => sec.contains(e))).map(keyOf));
+function deciding(first: readonly FieldRef[], page: readonly FieldRef[], sec: Element): Deciding {
+  const outside = new Set(page.filter(r => r.els.some(x => { const g = sectionGroupOf(x); return g !== null && g !== sec; })).map(keyOf));
   const fields = first.filter(writable);
   const unique = fields.filter(r => !outside.has(keyOf(r)));
-  const pool = unique.length > 0 ? unique : fields;
-  const need = unique.length > 0 ? 1 : 2;
+  return unique.length > 0 ? { keys: new Set(unique.map(keyOf)), need: 1 } : { keys: new Set(fields.map(keyOf)), need: 2 };
+}
+const poolOf = (first: readonly FieldRef[], d: Deciding): FieldRef[] => first.filter(r => writable(r) && d.keys.has(keyOf(r)));
+
+/**
+ * The entries the saved answers fill: the largest j (2..perSection) such that every entry up to j has an answer (the deciding
+ * fields, read as entry j). The first j with none ends the count: a stale "...vani section 7" key does not add seven entries.
+ * Unverified: a field that is hidden while another is on ("To" under "I currently work here") makes later entries' numbers
+ * shift; the count then stops early and a second Fill continues.
+ */
+function wanted(pool: readonly FieldRef[], need: number, usable: (i: FieldInfo) => boolean): number {
   let n = 1;
   for (let j = 2; j <= ENTRY_LIMITS.perSection; j++) {
     const hits = pool.filter(r => sectionOf(normalizeLabel(r.info.label)) + j - 1 <= 99 && usable(atEntry(r, j))).length;
@@ -374,40 +393,46 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
   const kept = (id: string, n: number): void => { made.set(id, (made.get(id) ?? 0) + n); result.added += n; };
   const count = (id: string, fallback: Element): number => entriesOf(refind(deps.root, id)?.el ?? fallback).length;
 
+  const pending = new Map<string, Created[]>(); // probes pressed, not yet judged
+  const dropPending = async (): Promise<void> => {
+    for (const cs of pending.values()) for (const c of cs) await dropEntry(deps, c).catch(() => false); // an error does not leave a probe it could not judge
+    pending.clear();
+  };
+
   /**
    * First pass, one section at a time: a section with no entry gets one press of Add. Every empty section is probed before any
-   * is topped up, so the second pass sees which fields the sections share (a "From" date asked by Work Experience and by
-   * Education is numbered over both, and must not be counted for either).
+   * is judged or topped up, so the judgement sees which fields the sections share (a "From" date asked by Work Experience and by
+   * Education is numbered over both, and must not keep an Education entry, or count entries, for either).
    */
   const probe = async (first: WdSection): Promise<void> => {
-    let pending: Created[] = []; // pressed, not yet known to be wanted
-    try {
-      const sec = refind(deps.root, first.id);
-      if (!sec || entriesOf(sec.el).length > 0) return;
-      const memoKey = deps.page === undefined || deps.bankKey === undefined ? "" : deps.page + "\u0000" + first.id;
-      if (memoKey && noAnswers.get(memoKey) === deps.bankKey) { say(first.id, "no saved entries (not looked for again on this page: save more answers or reload the page to check again)"); return; }
-      const r = await press(first.id);
-      if ("why" in r) { say(first.id, r.why); return; }
-      pending = r.entries;
-      const head = findEntry(pending[0]!);
-      const base = head ? inside(deps.scan(deps.root), head.el) : [];
-      if (base.some(x => writable(x) && deps.usable(x.info))) {
-        kept(first.id, pending.length);
-        pending = [];
-        return;
-      }
-      let stuck = false;
-      for (const c of pending) if (!(await dropEntry(deps, c))) stuck = true;
-      pending = [];
-      if (memoKey) {
-        if (noAnswers.size >= MAX_MEMO) noAnswers.delete(noAnswers.keys().next().value as string);
-        noAnswers.set(memoKey, deps.bankKey!);
-      }
-      say(first.id, stuck ? "no saved entries, and the empty entry Vani opened could not be removed: delete it by hand" : "no saved entries");
-    } catch (err) {
-      for (const c of pending) await dropEntry(deps, c).catch(() => false); // an error does not leave a probe it could not judge
-      throw err;
+    const sec = refind(deps.root, first.id);
+    if (!sec || entriesOf(sec.el).length > 0) return;
+    const memoKey = deps.page === undefined || deps.bankKey === undefined ? "" : deps.page + "\u0000" + first.id;
+    if (memoKey && noAnswers.get(memoKey) === deps.bankKey) { say(first.id, "no saved entries (not looked for again on this page: save more answers or reload the page to check again)"); return; }
+    const r = await press(first.id);
+    if ("why" in r) { say(first.id, r.why); return; }
+    pending.set(first.id, r.entries);
+  };
+
+  /** What decides each section's entries, from the page with every probe on it (see deciding()). */
+  const plan = new Map<string, Deciding>();
+
+  /** A probe stays when the section's deciding fields read a saved answer as entry 1 (the numbering the page gave it); else it is deleted again. */
+  const judge = async (first: WdSection, pageRefs: readonly FieldRef[]): Promise<void> => {
+    const probes = pending.get(first.id);
+    const d = plan.get(first.id);
+    if (!probes || !d) return;
+    const head = findEntry(probes[0]!);
+    const pool = poolOf(head ? inside(pageRefs, head.el) : [], d);
+    pending.delete(first.id);
+    if (pool.filter(x => deps.usable(x.info)).length >= d.need) { kept(first.id, probes.length); return; }
+    let stuck = false;
+    for (const c of probes) if (!(await dropEntry(deps, c))) stuck = true;
+    if (deps.page !== undefined && deps.bankKey !== undefined) {
+      if (noAnswers.size >= MAX_MEMO) noAnswers.delete(noAnswers.keys().next().value as string);
+      noAnswers.set(deps.page + "\u0000" + first.id, deps.bankKey);
     }
+    say(first.id, stuck ? "no saved entries, and the empty entry Vani opened could not be removed: delete it by hand" : "no saved entries");
   };
 
   /** Second pass: a section with entries (the person's, an earlier Fill's, the probe) is brought up to the count wanted() says. */
@@ -417,7 +442,9 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
     let k = entriesOf(sec.el).length;
     if (k === 0) return;
     const pageRefs = deps.scan(deps.root);
-    const want = wanted(inside(pageRefs, entriesOf(sec.el)[0]!.el), pageRefs, sec.el, deps.usable);
+    const first1 = inside(pageRefs, entriesOf(sec.el)[0]!.el);
+    const d = plan.get(first.id) ?? deciding(first1, pageRefs, sec.el);
+    const want = wanted(poolOf(first1, d), d.need, deps.usable);
     while (k < want) {
       const r = await press(first.id);
       if ("why" in r) { say(first.id, r.why); return; }
@@ -428,8 +455,20 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
 
   const run = async (): Promise<void> => {
     const sections = findSections(deps.root);
-    for (const first of sections) await probe(first);
-    for (const first of sections) await topUp(first);
+    try {
+      for (const first of sections) await probe(first);
+      const pageRefs = deps.scan(deps.root);
+      for (const first of sections) {
+        const sec = refind(deps.root, first.id);
+        const entries = sec ? entriesOf(sec.el) : [];
+        if (sec && entries.length > 0) plan.set(first.id, deciding(inside(pageRefs, entries[0]!.el), pageRefs, sec.el));
+      }
+      for (const first of sections) await judge(first, pageRefs);
+      for (const first of sections) await topUp(first);
+    } catch (err) {
+      await dropPending();
+      throw err;
+    }
     for (const first of sections) {
       const n = made.get(first.id) ?? 0;
       const said = [...(n > 0 ? ["added " + n + " " + noun(n)] : []), ...(parts.get(first.id) ?? [])];
@@ -460,7 +499,7 @@ export interface Swept {
  */
 export async function sweepEmptyEntries(ops: EntryOps): Promise<Swept> {
   const out: Swept = { removed: 0, stuck: 0, left: 0 };
-  for (const c of [...created].sort(byDeletion)) {
+  for (const c of inDeletionOrder(created)) {
     const e = findEntry(c);
     if (!e) { created = created.filter(x => x !== c); continue; }
     let now: Snapshot;
@@ -492,7 +531,7 @@ export async function undoEntries(ops: EntryOps, wrote: ReadonlySet<Element>, ed
   const todo = created;
   created = [];
   const report: EntryUndo = { deleted: 0, kept: 0, stuck: 0 };
-  for (const c of todo.sort(byDeletion)) {
+  for (const c of inDeletionOrder(todo)) {
     const e = findEntry(c);
     if (!e) continue;
     let now: Snapshot;

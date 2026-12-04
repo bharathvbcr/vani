@@ -677,18 +677,56 @@ describe("A3: how many entries is counted from fields only this section asks", (
 
   test("a section whose fields are all asked elsewhere needs two of them to count an entry", async () => {
     const pg = newPage();
+    // (Education keeps its probe through its own School, so its From and To stay on the page and are shared with Work Experience's.)
     addSection(pg, WE, ["From", "To"]);
-    addSection(pg, "Education", ["From", "To"]);
-    const one = await runEntries(depsFor(pg, bankOf(answer("from", ["2019-01"]), answer("to", ["2020-01"]), answer("from vani section 2", ["2019-01"]))), "fill");
+    addSection(pg, "Education", ["School", "From", "To"]);
+    const one = await runEntries(depsFor(pg, bankOf(answer("school", ["Example University"]), answer("from", ["2019-01"]), answer("to", ["2020-01"]), answer("from vani section 2", ["2019-01"]))), "fill");
     expect(entryCount(pg, WE)).toBe(1);
     expect(one.added).toBeGreaterThanOrEqual(1);
     const pg2 = newPage();
     addSection(pg2, WE, ["From", "To"]);
-    addSection(pg2, "Education", ["From", "To"]);
-    const both = bankOf(answer("from", ["2019-01"]), answer("to", ["2020-01"]), answer("from vani section 2", ["2019-01"]), answer("to vani section 2", ["2020-01"]));
+    addSection(pg2, "Education", ["School", "From", "To"]);
+    const both = bankOf(answer("school", ["Example University"]), answer("from", ["2019-01"]), answer("to", ["2020-01"]), answer("from vani section 2", ["2019-01"]), answer("to vani section 2", ["2020-01"]));
     resetEntries();
     await runEntries(depsFor(pg2, both), "fill");
     expect(entryCount(pg2, WE)).toBe(2);
+  });
+});
+
+describe("A3: a probe is judged by the same section-unique fields", () => {
+  test("an Education entry opened for a shared 'From' date alone is not kept: no job date is written into a school", async () => {
+    const pg = newPage();
+    addSection(pg, WE, ["Job Title", "From"]);
+    addSection(pg, "Education", ["School", "From"]);
+    const bank = bankOf(answer("job title", ["Engineer"]), answer("from", ["2019-01"]), answer("from vani section 2", ["2019-01"]));
+    const r = await runEntries(depsFor(pg, bank), "fill");
+    expect(entryCount(pg, WE)).toBe(1);
+    expect(entryCount(pg, "Education")).toBe(0);
+    expect(r.notes).toEqual([WE + ": added 1 entry", "Education: no saved entries"]);
+  });
+
+  test("a field outside every section group does not make a section's field shared", async () => {
+    const pg = newPage();
+    pg.doc.body.append(pg.doc.el("input", { "data-label": "School", name: "elsewhere" }));
+    addSection(pg, "Education", ["School"]);
+    const r = await runEntries(depsFor(pg, bankOf(answer("school vani section 2", ["Example University"]))), "fill");
+    expect(r.added).toBe(1);
+  });
+});
+
+describe("the sweep deletes the last entry of each section first, sections in the order they were made", () => {
+  test("three sections with three entries each, made in two passes (entries alternate between sections)", async () => {
+    const pg = newPage();
+    addSection(pg, WE, ["Job Title"]);
+    addSection(pg, "Education", ["School"]);
+    addSection(pg, "Languages", ["Language"]);
+    const bank = bankOf(...[1, 2, 3].flatMap(i => [
+      answer(i === 1 ? "job title" : "job title vani section " + i), answer(i === 1 ? "school" : "school vani section " + i), answer(i === 1 ? "language" : "language vani section " + i)]));
+    const d = depsFor(pg, bank);
+    await runEntries(d, "fill");
+    expect(entriesCount()).toBe(9);
+    expect(await sweepEmptyEntries(d)).toEqual({ removed: 9, stuck: 0, left: 0 });
+    expect(pg.log.filter(l => l.startsWith("delete:"))).toEqual([3, 2, 1].map(n => "delete:Work-Experience-" + n + "-panel").concat([3, 2, 1].map(n => "delete:Education-" + n + "-panel"), [3, 2, 1].map(n => "delete:Languages-" + n + "-panel")));
   });
 });
 
@@ -788,13 +826,19 @@ describe("A6: Undo fails closed", () => {
     expect(dels(pg)).toBe(0);
   });
 
-  test("an entry Fill made that never had fields is deleted when it still has none", async () => {
+  test("an entry Fill made that never had fields is deleted by the sweep once its Delete works", async () => {
     const pg = newPage();
     ENTRY_LIMITS.appearMs = 150;
-    addSection(pg, WE, ["Job Title"], { noFields: true, stuckDelete: true });
-    const r = await runEntries(depsFor(pg, bankOf(...jobs(1))), "fill");
+    ENTRY_LIMITS.goneMs = 100;
+    const opts = { noFields: true, stuckDelete: true };
+    addSection(pg, WE, ["Job Title"], opts);
+    const d = depsFor(pg, bankOf(...jobs(1)));
+    const r = await runEntries(d, "fill");
     expect(r.notes[0]).toContain("could not remove");
     expect(entriesCount()).toBe(1);
+    opts.stuckDelete = false;
+    expect(await sweepEmptyEntries(d)).toEqual({ removed: 1, stuck: 0, left: 0 });
+    expect(entryCount(pg, WE)).toBe(0);
   });
 });
 

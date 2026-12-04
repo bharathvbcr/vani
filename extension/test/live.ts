@@ -510,6 +510,21 @@ async function main(): Promise<void> {
     const undoClicked = await until(clickUndo, STEP_MS, "the panel's Undo fill button after the entries Fill");
     const afterUndo = await until(async () => { const v = await sectionState(); return (v["Work-Experience"] ?? []).length === 0 && v; }, STEP_MS, "Undo to delete the entries Fill made").catch(() => sectionState());
     check("one Undo deletes the entries Fill made and leaves the person's own", undoClicked && JSON.stringify(afterUndo) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterUndo);
+    // A second Fill on the same page after Undo: the empty Certifications section is not probed (and its entry deleted) again, and the status of the
+    // first Fill's entries is not repeated by pressing Add twice. The page logs every press of an Add button (window.__log).
+    await cdp.eval(sw, `(() => {
+      const s = { done: false, reply: null, error: null };
+      globalThis.__entries2 = s;
+      (async () => {
+        const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(entriesUrl)});
+        s.reply = await chrome.tabs.sendMessage(tab.id, { type: "fill" });
+      })().catch(e => { s.error = String(e); }).finally(() => { s.done = true; });
+      return true;
+    })()`);
+    const entriesSecond = await until(() => cdp.eval<Json | false>(sw, `__entries2.done && __entries2`), 30_000, "the second repeatable-sections Fill's reply");
+    const pressLog = await cdp.eval<string[]>(pg, `window.__log.filter(l => l.startsWith("add:") || l.startsWith("delete:Certifications"))`);
+    const certAdds = pressLog.filter(l => l === "add:Certifications").length;
+    check("a second Fill after Undo does not probe the empty Certifications section again (one Add press in all), and adds the saved entries once", !entriesSecond.error && certAdds === 1 && pressLog.filter(l => l === "add:Work-Experience").length === 4, { second: entriesSecond.error, pressLog });
     // The same page and markers on a host that is not Workday's (127.0.0.1): a whole-tab Fill presses nothing and the sections stay as they were.
     const plainUrl = `http://127.0.0.1:${site.port}/test/workdayentries.html?plain`;
     await cdp.send("Page.navigate", { url: plainUrl }, pg);

@@ -11,6 +11,7 @@ import { type FieldRef, readRefValue, readWidgetValue } from "../src/extract";
 import { PROMPT_TIMING, beginFill, fillRef, peekLazyOptions, undoFill } from "../src/fill";
 import * as fillMod from "../src/fill";
 import { FRAME_REPLY_MS } from "../src/frames";
+import { ROUNDS_BUDGET_MS } from "../src/rounds";
 
 class Evt {
   bubbles: boolean;
@@ -691,9 +692,14 @@ describe("every wait in a drive is bounded", () => {
 
   test("the fill's deadline cuts a prompt: past it, the prompt is not even typed into, and the room left caps the field", async () => {
     const past = workday(new FDoc(), { items: uni });
-    const out = await fillRef(ref(past, "School"), match("school", ["Example University"]), { promptBudget: { spent: 0, until: Date.now() - 1 } } as never);
+    const budget = { spent: 0, until: Date.now() - 1 } as { spent: number; until: number; cut?: boolean };
+    const out = await fillRef(ref(past, "School"), match("school", ["Example University"]), { promptBudget: budget } as never);
     expect(out).toMatchObject({ filled: false, reason: "manual" });
     expect(past.log).toEqual([]);
+    expect(budget.cut).toBe(true); // the Fill says so: press Fill again
+    const spentOut = { spent: PROMPT_TIMING.total, until: Date.now() + 5000 } as { spent: number; until: number; cut?: boolean };
+    await fillRef(ref(workday(new FDoc(), { items: uni }), "School"), match("school", ["Example University"]), { promptBudget: spentOut } as never);
+    expect(spentOut.cut).toBeUndefined(); // cut by the prompts' own cap, not the deadline: not this message
     const slow = workday(new FDoc(), { items: uni, noPrompt: true });
     const was = { ...PROMPT_TIMING };
     Object.assign(PROMPT_TIMING, { results: 3000 });
@@ -717,7 +723,7 @@ describe("every wait in a drive is bounded", () => {
   test("the numbers: prompt time plus a close, plus room for the rest of the fill, fits the frame's reply limit", () => {
     const cap = (fillMod as unknown as Record<string, number>)["PROMPT_FILL_CAP_MS"]!;
     expect(cap).toBeGreaterThan(0);
-    expect(cap + 1000 + 5000).toBeLessThanOrEqual(FRAME_REPLY_MS);
+    expect(cap + PROMPT_TIMING.close + ROUNDS_BUDGET_MS).toBeLessThanOrEqual(FRAME_REPLY_MS);
   });
 });
 

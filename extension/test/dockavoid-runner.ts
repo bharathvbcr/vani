@@ -105,9 +105,12 @@ async function liveFooter(): Promise<void> {
 
   // dragged to a spot (bottom 120: the panel spans y 613..793) over Save and Continue (633..673): folded, as the person's spot is never moved; the pill (743..793) covers neither button
   const ui2 = mountUi(document, { getPos: () => ({ right: 100, bottom: 120 }), setPos: () => {} });
-  build(ui2, () => {});
+  const p2 = build(ui2, () => {});
+  p2.fill.focus(); // a button of the panel has focus (a click on Fill, say): that must not hold the fold off
+  check("live footer, dragged: the panel's Fill button has focus inside the shadow root", ui2.root.activeElement === p2.fill, String(ui2.root.activeElement));
   const folded = await until(() => yielded(ui2));
-  check("live footer, dragged over Save and Continue: the panel folds", folded, J(footprint(ui2)));
+  check("live footer, dragged over Save and Continue: the panel folds although a button of it has focus", folded, J(footprint(ui2)));
+  check("live footer, dragged: the focus went to the panel's expand button, not to the page's body", ui2.root.activeElement === p2.minimize && document.activeElement !== document.body, String(ui2.root.activeElement) + " / " + String(document.activeElement));
   const pill = footprint(ui2);
   check("live footer, dragged: the pill covers neither button", !!pill && !meets(pill, rectOf(next())) && !meets(pill, rectOf(back)), J(pill));
   ui2.destroy();

@@ -399,9 +399,10 @@ export const PRIMARY_SELECTOR = [
 export const WORDED_SELECTOR = 'button, input[type="button" i], [role="button"]';
 export const BUTTON_SELECTOR = 'button, input[type="button" i], input[type="reset" i], input[type="image" i], [role="button"], a[href]';
 export const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
-/** On-screen elements weighed per check (the bound); and the most elements looked at in one pass, on screen or not. */
+/** On-screen elements weighed per pass (the bound); the most elements one pass walks (a wording read each); and the rectangle reads one check makes in all, on screen or not. */
 const MAX_EXAMINED = 1500;
 const MAX_LOOKED_AT = 6000;
+const MAX_RECT_READS = 2000;
 /** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
 export const PERSON_EVENT = "vani-person";
 const MIN_MOVE_MS = 400;
@@ -426,23 +427,26 @@ const primaryOf = (el: Element): boolean => !isLink(el) && isPrimaryLabel(labelO
  * The controls in view, weighed. Primary actions first, in two passes of their own so one that comes late in a long page is
  * still found: the selector of submit buttons and Workday's footer ids, then every button whose wording reads as Next, Continue,
  * Submit... (looked at by wording before its rectangle is read). Then buttons and links styled as buttons, then fields, as
- * tie-breakers only. At most MAX_EXAMINED on-screen elements are weighed per pass and MAX_LOOKED_AT looked at; an element off
- * screen costs a rectangle read but is never counted against the bound.
+ * tie-breakers only. At most MAX_EXAMINED on-screen elements are weighed per pass, MAX_LOOKED_AT walked per pass, and
+ * MAX_RECT_READS rectangles read in all (the primary passes read only the rectangles of what is worded or marked as primary, so
+ * they come first and are never starved); an element off screen costs a read but is not counted against the bound on those weighed.
  */
 export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element): AvoidControl[] {
   const vw = doc.documentElement?.clientWidth || view.innerWidth;
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
+  let reads = 0;
   const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean): void => {
     let onScreen = 0;
     const n = Math.min(list.length, MAX_LOOKED_AT);
-    for (let i = 0; i < n && onScreen < MAX_EXAMINED && out.length < MAX_AVOID_CONTROLS; i++) {
+    for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < MAX_RECT_READS && out.length < MAX_AVOID_CONTROLS; i++) {
       const el = list[i]!;
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
       if (wordedOnly && !primary) continue;
       const r = el.getBoundingClientRect();
+      reads++;
       seen.add(el);
       if (!(r.width >= 4 && r.height >= 4) || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
       onScreen++;
@@ -571,7 +575,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const keepFocus = (): void => {
     const a = root.activeElement;
     const b = dock.querySelector<HTMLElement>(".panel button[aria-expanded]");
-    if (a && b && a !== b && !a.closest(".card-head")) b.focus({ preventScroll: true });
+    if (a && b && a !== b && dock.contains(a) && !a.closest(".card-head")) b.focus({ preventScroll: true });
   };
   const applyPlacement = (p: Placement): void => {
     corner = p.corner;
@@ -662,7 +666,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {
       if (debounce !== undefined) return;
-      debounce = view.setTimeout(() => { debounce = undefined; schedule(); }, MUTATION_DEBOUNCE_MS);
+      debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
     });
     const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
     watch();
