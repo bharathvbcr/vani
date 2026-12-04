@@ -382,9 +382,19 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %q: %w", rows[i].ExternalPath, err) },
 		LeftOut: func(i int, err error) error {
-			if key, ok := repostOf(i); ok {
-				keptStored[i] = key
+			key, ok := repostOf(i)
+			if !ok {
+				return nil
 			}
+			if s.opt != nil && srcutil.Marked(s.opt.Unusable, key) {
+				// Its stored text did not read back (an empty Description):
+				// listing the stored copy would list an empty body, which
+				// reconcile takes for changed text, and leaving the row out
+				// would age the posting. Only its detail can list it.
+				return fmt.Errorf("posting %q missed (%v), and its path names stored posting %s whose text cannot be read back, so it can be neither kept nor left out",
+					rows[i].ExternalPath, err, key)
+			}
+			keptStored[i] = key
 			return nil
 		},
 		Accepted: func(n, i int, p posting.Posting) error {

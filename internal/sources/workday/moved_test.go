@@ -137,3 +137,29 @@ func TestAGoneMovedRowIsLeftOut(t *testing.T) {
 		t.Fatal("a gone moved row listed its stored posting")
 	}
 }
+
+// A moved row whose detail misses, naming a stored posting whose text could
+// not be read back (Options.Unusable, an empty stored Description): listing
+// the stored copy would list an empty body, which reconcile reads as changed
+// text and re-triages. The row is not kept that way; the board fails rather
+// than list it empty or age the posting as absent.
+func TestAMissedMovedRowNamingAnUnreadablePostingIsNeverListedEmpty(t *testing.T) {
+	fb := missBoard(30)
+	stored := storedJobs(fb, append([]int{0}, rangeIdx(10, 30)...)...)
+	stored[0].Description = ""
+	moveJob(fb, 0)
+	unusable := stored[0].Key
+	s := missSource(failDetails(fb, missTimeout, 0), &Options{
+		Stored:   func(sources.Board) []posting.Posting { return stored },
+		Unusable: func(k posting.Key) bool { return k == unusable },
+	})
+	got, err := s.List(missNoRetry(), board)
+	for _, p := range got {
+		if p.Description == "" {
+			t.Fatalf("posting %s listed with an empty body (err %v)", p.Key, err)
+		}
+	}
+	if err == nil || !strings.Contains(err.Error(), "cannot be read back") {
+		t.Fatalf("err = %v, want the board to fail on the unreadable stored posting", err)
+	}
+}
