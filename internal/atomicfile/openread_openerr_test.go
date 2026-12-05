@@ -53,13 +53,21 @@ func replaceLeaf(t *testing.T, path string, mk func(tmp string) error) {
 	}
 }
 
+// errPrivilegeNotHeld is Windows' ERROR_PRIVILEGE_NOT_HELD, which creating a
+// symlink returns without the privilege. The named constant exists only in the
+// windows syscall package and this file builds everywhere, so the number is
+// compared.
+const errPrivilegeNotHeld = syscall.Errno(1314)
+
 // symlinkEntry builds a symlink to target. It skips only where creating a
-// symlink is not supported (Windows without the privilege, or a platform that
-// reports ErrUnsupported); any other failure is fatal.
+// symlink is unsupported: errors.ErrUnsupported on any platform, or on Windows
+// the missing-privilege error. Every other failure is returned and fatal.
 func symlinkEntry(t *testing.T, target string) func(string) error {
 	return func(tmp string) error {
 		err := os.Symlink(target, tmp)
-		if err != nil && (runtime.GOOS == "windows" || errors.Is(err, errors.ErrUnsupported)) {
+		var errno syscall.Errno
+		missingPrivilege := runtime.GOOS == "windows" && errors.As(err, &errno) && errno == errPrivilegeNotHeld
+		if err != nil && (missingPrivilege || errors.Is(err, errors.ErrUnsupported)) {
 			t.Skipf("symlinks are not supported here: %v", err)
 		}
 		return err
@@ -155,11 +163,18 @@ func TestOpenReadFailedOpenOnStableLeafSurfacesTheError(t *testing.T) {
 func TestOpenReadFailedOpenLeafRemovedKeepsTheOpenError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state")
 	writeLeaf(t, path, "x")
-	attempts := failOpen(t, 1<<30, func(int) { _ = os.Remove(path) })
+	attempts := failOpen(t, 1<<30, func(int) {
+		if err := os.Remove(path); err != nil {
+			t.Errorf("remove the leaf: %v", err)
+		}
+	})
 	f, err := atomicfile.OpenRead(path)
 	if f != nil {
 		f.Close()
 		t.Fatal("got a file")
+	}
+	if _, serr := os.Lstat(path); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("the leaf was not removed (lstat: %v), so the scenario did not run", serr)
 	}
 	if !errors.Is(err, syscall.EINVAL) {
 		t.Fatalf("got %v, want the open's EINVAL", err)
@@ -180,13 +195,18 @@ func TestOpenReadFailedOpenNotExistIsNotExist(t *testing.T) {
 	var attempts int
 	t.Cleanup(atomicfile.SetOpenReadFileForTest(func(p string, flag int, perm os.FileMode) (*os.File, error) {
 		attempts++
-		_ = os.Remove(path)
+		if err := os.Remove(path); err != nil {
+			t.Errorf("remove the leaf: %v", err)
+		}
 		return nil, &os.PathError{Op: "open", Path: p, Err: syscall.ENOENT}
 	}))
 	f, err := atomicfile.OpenRead(path)
 	if f != nil {
 		f.Close()
 		t.Fatal("got a file")
+	}
+	if _, serr := os.Lstat(path); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("the leaf was not removed (lstat: %v), so the scenario did not run", serr)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("got %v, want not-exist", err)
@@ -209,15 +229,32 @@ func TestOpenReadFailedOpenLstatFailsKeepsTheOpenError(t *testing.T) {
 	path := filepath.Join(dir, "state")
 	writeLeaf(t, path, "x")
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	// Probe: a process that can search a mode-0 directory anyway (for example
+	// with CAP_DAC_OVERRIDE) cannot provoke the failed Lstat.
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, probeErr := os.Lstat(path)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if probeErr == nil {
+		t.Skip("this process can search a mode-0 directory")
+	}
+	var hookLstatErr error
 	attempts := failOpen(t, 1<<30, func(int) {
 		if err := os.Chmod(dir, 0); err != nil {
 			t.Error(err)
 		}
+		_, hookLstatErr = os.Lstat(path)
 	})
 	f, err := atomicfile.OpenRead(path)
 	if f != nil {
 		f.Close()
 		t.Fatal("got a file")
+	}
+	if hookLstatErr == nil || errors.Is(hookLstatErr, os.ErrNotExist) {
+		t.Fatalf("premise failed: the Lstat after the chmod gave %v, want a non-not-exist error", hookLstatErr)
 	}
 	if !errors.Is(err, syscall.EINVAL) {
 		t.Fatalf("got %v, want the open's EINVAL", err)
