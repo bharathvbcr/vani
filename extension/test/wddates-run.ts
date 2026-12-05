@@ -1,0 +1,759 @@
+// Helper for wddates.test.ts (not collected: no .test.). Run as its own bun process because it installs DOM globals
+// (wddom.installGlobals). Real extract.scanForm, tracker.createTracker, bank.mergeCapture, match.matchField and fill.fillRef run
+// against Workday-shaped date widgets on the fake DOM (test/wddom.ts). Prints one JSON line of observations; the test asserts.
+//
+// The widget (test/wdpage.ts) is the markup read from a saved live page, 2026-12-05, values and counters synthetic:
+// formField-startDate > fieldset > legend > label, then div > div holding the aria-hidden value announcement
+// (div#hiddenDateValueId-<prefix>, "current value is 6/2020", the wrapper's only aria-labelledby target), the role=group
+// dateInputWrapper (Month and Year role=spinbutton inputs with no type, the month held unpadded "6" under a display box showing
+// "06", the year input roving tabindex -1, the dateIcon inside the wrapper on month+year dates only), and a hidden helpText div.
+// Education dates are year-only (formField-firstYearAttended / lastYearAttended), label text straight in the label, no icon.
+// Still INFERRED, not read live, each labelled where it is modelled: the announcing tenants of the fill reports (the same markup with
+// the announcement not aria-hidden), the no-fieldset year-only shape, one wrapper per part, the input's CSS (overlay, offscreen),
+// and every event behaviour. How a person's typing reaches the page (trusted input events, or keydown handled by the widget with no
+// input event) and whether the calendar popup sets the value without one are the open hypotheses H1-H3: each has its own mode below.
+import { FDocument, FElement, FEvent, FInput, installGlobals, userEvent } from "./wddom";
+import { enter, held, page, sync, typeKey } from "./wdpage";
+import type { Behaviour, DateWidget, Layout, Page, PageOpts } from "./wdpage";
+
+installGlobals();
+const { scanForm, readRefValue, visibleForCapture } = await import("../src/extract");
+const { createTracker } = await import("../src/tracker");
+const { mergeCapture } = await import("../src/bank");
+const { matchField } = await import("../src/match");
+const { fillRef, fillAll, beginFill, undoFill } = await import("../src/fill");
+const { withoutAnnouncement, dateGroupText } = await import("../src/extract");
+const { nonWorkdayLabels, nonWorkdayCapture } = await import("./wdparity");
+const { emptyBank } = await import("../src/types");
+type FieldInfo = import("../src/types").FieldInfo;
+type Bank = import("../src/types").Bank;
+// --- capture ---------------------------------------------------------------------------------------
+
+interface Sent { label: string; kind: string; value: string[]; automationId: string }
+interface CaptureRun { sent: Sent[]; incomplete: number | null; bank: Bank }
+
+const DATES = { we: [["2019-05", "2021-06"], ["2016-01", "2019-04"]], edu: [["2012", "2016"]] } as const;
+
+/** How the step ends: the person's Save and Continue click, a route change the page makes, or the page going away. */
+type Trigger = "next" | "route" | "pagehide";
+
+async function capture(o: PageOpts, act: (p: Page) => void, trigger: Trigger = "next", settleMs = 30): Promise<CaptureRun> {
+  const p = page(o);
+  const sent: Sent[] = [];
+  let incomplete: number | null = null;
+  let bank = emptyBank();
+  const t = createTracker({
+    doc: p.doc as unknown as Document, host: o.host, getBank: async () => bank, commitMs: 10,
+    isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+    send: async (fields: FieldInfo[]) => {
+      for (const f of fields) sent.push({ label: f.label, kind: f.kind, value: f.value, automationId: f.automationId });
+      bank = mergeCapture(bank, fields, o.host, new Date("2026-12-05T12:00:00Z")).bank;
+      return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+    },
+    onResult: r => { const n = (r as { incompleteDates?: unknown }).incompleteDates; incomplete = typeof n === "number" ? n : null; },
+  });
+  act(p);
+  await new Promise(r => setTimeout(r, settleMs));
+  if (trigger === "next") { userEvent(p.next, "pointerdown"); userEvent(p.next, "mousedown"); userEvent(p.next, "click"); }
+  else if (trigger === "route") { p.doc.defaultView.location.href += "/step2"; p.doc.defaultView.run(new FEvent("popstate"), "bubble"); }
+  else p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+  await new Promise(r => setTimeout(r, 60));
+  t.dispose();
+  return { sent, incomplete, bank };
+}
+
+const A_HOST = "acme.wd5.myworkdayjobs.com";
+const B_HOST = "globex.wd1.myworkdayjobs.com";
+const base = (over: Partial<PageOpts>): PageOpts => ({ behaviour: "events", layout: "visible", naming: "legend", counters: [10, 11], eduCounters: [4], host: A_HOST, ...over });
+const enterAll = (how: "type" | "calendar", layout: Layout) => (p: Page): void => {
+  p.we.forEach((e, i) => { enter(p.doc, e.from, DATES.we[i]![0], how, layout); enter(p.doc, e.to, DATES.we[i]![1], how, layout); });
+  p.edu.forEach((e, i) => { enter(p.doc, e.from, DATES.edu[i]![0], how, layout); enter(p.doc, e.to, DATES.edu[i]![1], how, layout); });
+};
+
+const out: Record<string, unknown> = {};
+const view = (r: CaptureRun) => ({ sent: r.sent.map(s => `${s.label}|${s.kind}|${s.value.join(",")}|${s.automationId}`).sort(), incomplete: r.incomplete });
+
+// A: one row per hypothesis.
+out.plain = view(await capture(base({}), enterAll("type", "visible")));
+out.h1Overlay = view(await capture(base({ layout: "overlay" }), enterAll("type", "overlay")));
+out.h1Offscreen = view(await capture(base({ layout: "offscreen" }), enterAll("type", "offscreen")));
+out.h2Keys = view(await capture(base({ behaviour: "keys" }), enterAll("type", "visible")));
+out.h2KeysOffscreen = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), enterAll("type", "offscreen")));
+out.h3Calendar = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), enterAll("calendar", "offscreen")));
+// The other triggers: a route change and pagehide read nothing from the page, so the date must already be held. A calendar pick
+// is re-read 150 ms after the click on the day (tracker onClick), so the trigger here waits past that.
+for (const trigger of ["route", "pagehide"] as const) {
+  out[`h2Keys_${trigger}`] = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), enterAll("type", "offscreen"), trigger));
+  out[`h3Calendar_${trigger}`] = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), p => { enterAll("calendar", "offscreen")(p); }, trigger, 250));
+}
+// The capture of an announcing tenant (the label must not carry the typed value).
+out.announceKeys = view(await capture(base({ behaviour: "keys", layout: "offscreen", naming: "announce" }), enterAll("type", "offscreen")));
+// Never learned: dates the resume parser put there (no interaction), the same with the person tabbing through them, and a script's events.
+const PREFILL = { "workExperience-10--startDate": "2018-02", "workExperience-10--endDate": "2020-03", "education-4--firstYearAttended": "2011" };
+out.prefilledUntouched = view(await capture(base({ behaviour: "keys", layout: "offscreen", prefill: PREFILL }), () => undefined));
+out.prefilledTabbed = view(await capture(base({ behaviour: "keys", layout: "offscreen", prefill: PREFILL }), p => {
+  for (const w of [p.we[0]!.from, p.we[0]!.to, p.edu[0]!.from]) for (const part of w.parts) { p.doc.activeElement = part; userEvent(part, "keydown", { key: "Tab" }); userEvent(part, "keyup", { key: "Tab" }); userEvent(part, "focusout"); }
+}));
+out.prefilledEdited = view(await capture(base({ behaviour: "keys", layout: "offscreen", prefill: PREFILL }), p => {
+  const w = p.we[0]!.from; // the person retypes the month only: 02 -> 07
+  userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "click"); p.doc.activeElement = w.parts[0]!;
+  typeKey(p.doc, w.parts[0]!, "0"); typeKey(p.doc, w.parts[0]!, "7"); userEvent(w.parts[0]!, "focusout");
+}));
+out.scriptOnly = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), p => {
+  for (const w of [p.we[0]!.from]) w.parts.forEach(part => { part.value = "05"; for (const t of ["keydown", "input", "change", "focusout"]) part.dispatchEvent(new FEvent(t, { bubbles: true })); });
+}));
+// Incomplete: the month typed, the year left empty.
+out.incomplete = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), p => {
+  const w = p.we[0]!.from;
+  userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "click"); p.doc.activeElement = w.parts[0]!;
+  typeKey(p.doc, w.parts[0]!, "0"); typeKey(p.doc, w.parts[0]!, "5"); userEvent(w.parts[0]!, "focusout");
+}));
+
+// --- B: labels ---------------------------------------------------------------------------------------
+
+const dateLabels = (o: PageOpts, fill?: boolean): string[] => {
+  const p = page(o);
+  if (fill) { p.we.forEach(e => { for (const w of [e.from, e.to]) { w.parts[0]!.value = held("month", "06"); if (w.parts[1]) w.parts[1].value = "2026"; sync(w, p.doc); } }); p.edu.forEach(e => { for (const w of [e.from, e.to]) { w.parts[0]!.value = "2014"; sync(w, p.doc); } }); }
+  return scanForm(p.doc as unknown as ParentNode).refs.filter(r => r.widget === "split-date").map(r => `${r.info.label}|${r.info.automationId}`);
+};
+out.labels = {
+  legend: dateLabels(base({})),
+  legendFilled: dateLabels(base({}), true),
+  announceEmpty: dateLabels(base({ naming: "announce" })),
+  announceFilled: dateLabels(base({ naming: "announce" }), true),
+  both: dateLabels(base({ naming: "both" })),
+  bothFilled: dateLabels(base({ naming: "both" }), true),
+  none: dateLabels(base({ naming: "none" })),
+  noneFilled: dateLabels(base({ naming: "none" }), true),
+};
+// Not Workday: a question that uses the same words keeps its wording; a format hint or a bare mask is not a label.
+{
+  const doc = new FDocument();
+  const q = doc.el("div", { class: "question" }, doc.el("label", { for: "eq" }, "What is the current value of your equity? (USD)"), doc.el("input", { id: "eq", type: "text" }));
+  const cv = doc.el("div", { class: "question" }, doc.el("input", { id: "cv", type: "text", "aria-label": "Current value is required" }));
+  const mask = doc.el("div", {}, doc.el("input", { id: "dob", type: "text", name: "dob", placeholder: "MM/DD/YYYY" }));
+  const dupA = doc.el("span", { id: "dup" }, "Start date"), dupB = doc.el("span", { id: "dup" }, "current value is 05/2020");
+  const dup = doc.el("div", {}, dupA, dupB, doc.el("input", { id: "d2", type: "text", "aria-labelledby": "dup" }));
+  const emptyLb = doc.el("div", { class: "field" }, doc.el("label", {}, "Preferred name"), doc.el("input", { id: "e1", type: "text", "aria-labelledby": "" }));
+  const ann = doc.el("div", {}, doc.el("span", { id: "ann-only" }, "current value is 05/2020"), doc.el("input", { id: "a1", type: "text", name: "graduation_note", "aria-labelledby": "ann-only" }));
+  // A split date whose parts have no label of their own: each part reads the legend as its label, and the date keeps it.
+  const dob = doc.el("fieldset", {}, doc.el("legend", {}, "Date of birth"), doc.el("input", { type: "text", name: "dob_month" }), doc.el("input", { type: "text", name: "dob_year" }));
+  doc.body.append(q, cv, mask, dup, emptyLb, ann, dob);
+  out.otherLabels = scanForm(doc as unknown as ParentNode).refs.map(r => r.info.label);
+}
+
+// The visibility exception is the date's: a hidden Workday part counts only while its wrapper is on the page, and a hidden
+// input that is not a Workday date part gets nothing from sitting in one.
+{
+  const p = page(base({ layout: "offscreen" }));
+  const part = p.we[0]!.from.parts[0]!;
+  const shown = visibleForCapture(part as unknown as HTMLElement);
+  p.we[0]!.from.wrapper.css.opacity = "0";
+  const wrapperHidden = visibleForCapture(part as unknown as HTMLElement);
+  const other = p.doc.el("input", { type: "text", id: "stray" }) as FInput;
+  other.box = { x: -10000, y: 10, w: 0, h: 24 };
+  p.we[0]!.to.wrapper.append(other);
+  out.visibility = { shown, wrapperHidden, notAPart: visibleForCapture(other as unknown as HTMLElement) };
+}
+
+// --- C: the write ------------------------------------------------------------------------------------
+
+async function fillOneDate(behaviour: Behaviour, value: string, noDisplay = false, prefill?: string): Promise<Record<string, unknown>> {
+  // The legend tenant, so this checks the write alone (D fills the announcing tenant).
+  const p = page(base({ behaviour, layout: "offscreen", naming: "legend", counters: [3], eduCounters: [], host: B_HOST, ...(prefill ? { prefill: { "workExperience-3--startDate": prefill } } : {}) }));
+  // dom.html's older Workday model: the automation ids, no display box. The write and its check are then today's.
+  if (noDisplay) for (const e of p.we) for (const w of [e.from, e.to]) for (const d of w.displays) d.remove();
+  const ref = scanForm(p.doc as unknown as ParentNode).refs.find(r => r.widget === "split-date" && r.info.automationId === "formField-startDate")!;
+  const bank = emptyBank();
+  bank.answers["work experience from"] = { key: "work experience from", labels: ["Work Experience From"], kind: "date", value: [value], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+  const m = matchField(ref.info, bank, B_HOST, Date.parse("2026-12-05T00:00:00Z"), null);
+  if (!m) return { matched: false, label: ref.info.label };
+  beginFill();
+  const res = await fillRef(ref, m, { host: B_HOST, ...(prefill ? { overwrite: true } : {}) });
+  const w = p.we[0]!.from;
+  return { matched: true, filled: res.filled, reason: res.reason ?? "", values: w.parts.map(x => x.value), displays: w.displays.map(d => d.textContent), writes: w.parts.map(x => x.writes.length), read: readRefValue(ref) };
+}
+out.fill = {
+  events: await fillOneDate("events", "2019-05"), keys: await fillOneDate("keys", "2019-05"), inert: await fillOneDate("inert", "2019-05"),
+  noDisplayInert: await fillOneDate("inert", "2019-05", true),
+  // Overwrite on a date that already shows digits: typing changes nothing in this widget, so the setter still runs.
+  overwriteEvents: await fillOneDate("events", "2019-05", false, "2018-03"),
+};
+
+/**
+ * Fill with the tracker attached, as on a live page: Fill's own focus moves (trusted focusout in a browser) must not make its
+ * values the person's. The tracker's bank is empty, so anything it holds goes out at the route change. Then, on the widget
+ * that took nothing, the person types the date by hand: that is captured.
+ */
+async function fillWithTracker(behaviour: Behaviour): Promise<Record<string, string[]>> {
+  // An Education entry too: a page with fewer than MIN_FORM_FIELDS questions is not a form, and is never flushed on its own.
+  const p = page(base({ behaviour, layout: "offscreen", naming: "legend", counters: [3], eduCounters: [5], host: B_HOST }));
+  const sent: string[] = [];
+  const t = createTracker({
+    doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
+    isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+    send: async (fields: FieldInfo[]) => {
+      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+      return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+    },
+  });
+  const bank = emptyBank();
+  for (const [key, v] of [["work experience from", "2019-05"], ["work experience to", "2021-06"]] as const) {
+    bank.answers[key] = { key, labels: [], kind: "date", value: [v], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+  }
+  beginFill();
+  for (const r of scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date")) {
+    const m = matchField(r.info, bank, B_HOST, Date.parse("2026-12-05T00:00:00Z"), null);
+    if (m) await fillRef(r, m, { host: B_HOST });
+  }
+  p.doc.defaultView.location.href += "/step2"; p.doc.defaultView.run(new FEvent("popstate"), "bubble");
+  await new Promise(r => setTimeout(r, 60));
+  const afterFill = [...sent];
+  enter(p.doc, p.we[0]!.from, "2017-09", "type", "offscreen");
+  await new Promise(r => setTimeout(r, 30));
+  userEvent(p.next, "pointerdown"); userEvent(p.next, "click");
+  await new Promise(r => setTimeout(r, 60));
+  t.dispose();
+  return { afterFill, afterHand: sent.slice(afterFill.length) };
+}
+out.fillTracked = { keys: await fillWithTracker("keys"), inert: await fillWithTracker("inert") };
+
+// --- D: end to end: capture on tenant A (legend labels), Fill on tenant B (announcing labels, other counters) ------------
+
+{
+  const a = await capture(base({ behaviour: "keys", layout: "offscreen", naming: "legend", counters: [10, 11], eduCounters: [4] }), enterAll("type", "offscreen"));
+  const pb = page(base({ behaviour: "keys", layout: "offscreen", naming: "announce", counters: [37, 38], eduCounters: [21], host: B_HOST }));
+  const refs = scanForm(pb.doc as unknown as ParentNode).refs.filter(r => r.widget === "split-date");
+  beginFill();
+  const rows: string[] = [];
+  for (const r of refs) {
+    const m = matchField(r.info, a.bank, B_HOST, Date.parse("2026-12-05T00:00:00Z"), null);
+    const res = m ? await fillRef(r, m, { host: B_HOST }) : null;
+    rows.push(`${r.info.label}|${m?.answer.key ?? "-"}|${res?.filled === true ? "filled" : res?.reason ?? "no match"}|${readRefValue(r).join(",")}`);
+  }
+  out.e2e = { captured: view(a).sent, rows };
+}
+
+// --- Review findings, each as a scenario -----------------------------------------------
+
+// Forms that are not Workday's read as on main (wdparity.ts; the expected values come from main's code).
+out.parity = { labels: nonWorkdayLabels(() => new FDocument(), scanForm), capture: await nonWorkdayCapture(() => new FDocument(), createTracker as never, emptyBank, userEvent) };
+
+// The two readings of page text: any question's (anchored, date or mask only) and a split date's own group name (cut at the words).
+const WORDINGS = [
+  "Work Experience current value is MM/YYYY", "Work Experience current value is 6/2026", "Work Experience current value is June 2026",
+  "Work Experience current value is 6/2026 Required", "Work Experience current value is 5/", "From current value is 06/15/2026",
+  "What is the current value of your equity? (USD)", "Current value is required", "Notice period current value is",
+  "MM/YYYY", "2014", "DD-214", "4.0", "1-10", "Q3", "Required",
+];
+out.phrases = WORDINGS.map(s => [s, withoutAnnouncement(s), dateGroupText(s)]);
+// The four announcement wordings the date widget is known to say, bare (the aria-hidden div's own text, read from a saved live page,
+// 2026-12-05, plus the empty month+year wording from the fill reports), and after a section or legend name.
+const REAL_WORDINGS = ["current value is 6/2020", "current value is 12/2020", "current value is YYYY", "current value is MM/YYYY"];
+out.realPhrases = REAL_WORDINGS.flatMap(s => [s, `Work Experience ${s}`, `From ${s}`]).map(s => [s, withoutAnnouncement(s), dateGroupText(s)]);
+
+const mk = (o: Partial<PageOpts>): PageOpts => base({ behaviour: "keys", layout: "offscreen", naming: "legend", counters: [3], eduCounters: [5], host: B_HOST, ...o });
+function bankWith(): Bank {
+  const bank = emptyBank();
+  for (const [key, v] of [["work experience from", "2019-05"], ["work experience to", "2021-06"]] as const) {
+    bank.answers[key] = { key, labels: [], kind: "date", value: [v], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+  }
+  return bank;
+}
+function attribution(p: Page, sent: string[], commitMs = 10) {
+  return createTracker({
+    doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs,
+    isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+    send: async (fields: FieldInfo[]) => {
+      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+      return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+    },
+  });
+}
+
+// Item 4: the person clicks the empty From date (no typing), presses Fill, and the step ends by each trigger. Fill's value must never
+// go out as the person's.
+const touchFirst: Record<string, string[]> = {};
+for (const via of ["fillAll", "fillRef"] as const) {
+  for (const trigger of ["next", "route", "pagehide", "submit"] as const) {
+    const p = page(mk({}));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const w = p.we[0]!.from;
+    userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+    p.doc.activeElement = w.parts[0]!;
+    await new Promise(r => setTimeout(r, 30));
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    beginFill();
+    if (via === "fillAll") await fillAll(refs, bankWith(), B_HOST, { host: B_HOST });
+    else for (const r of refs) { const m = matchField(r.info, bankWith(), B_HOST, Date.parse("2026-12-05T00:00:00Z"), null); if (m) await fillRef(r, m, { host: B_HOST }); }
+    if (trigger === "next") { userEvent(p.next, "pointerdown"); userEvent(p.next, "click"); }
+    else if (trigger === "route") { p.doc.defaultView.location.href += "/step2"; p.doc.defaultView.run(new FEvent("popstate"), "bubble"); }
+    else if (trigger === "pagehide") p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+    else { const form = p.doc.el("form"); p.doc.body.append(form); userEvent(form, "submit"); }
+    await new Promise(r => setTimeout(r, 80));
+    touchFirst[`${via}_${trigger}`] = [...sent];
+    t.dispose();
+  }
+}
+out.touchFirst = touchFirst;
+
+/** Fill the first From date of a fresh page; then the parts and the boxes. */
+async function fillFirst(o: Partial<PageOpts>, overwrite = false, arm?: (w: DateWidget) => void): Promise<{ p: Page; res: Record<string, unknown>; values: string[]; displays: string[] }> {
+  const p = page(mk({ counters: [3], eduCounters: [], ...o }));
+  const w = p.we[0]!.from;
+  arm?.(w);
+  const ref = scanForm(p.doc as unknown as ParentNode).refs.find(r => r.widget === "split-date" && r.info.automationId === "formField-startDate")!;
+  const m = matchField(ref.info, bankWith(), B_HOST, Date.parse("2026-12-05T00:00:00Z"), null)!;
+  beginFill();
+  const res = await fillRef(ref, m, { host: B_HOST, ...(overwrite ? { overwrite: true } : {}) });
+  return { p, res: { filled: res.filled, reason: res.reason ?? "", detail: res.detail ?? "" }, values: w.parts.map(x => x.value), displays: w.displays.map(d => d.textContent) };
+}
+const shown = (p: Page): { values: string[]; displays: string[] } => ({ values: p.we[0]!.from.parts.map(x => x.value), displays: p.we[0]!.from.displays.map(d => d.textContent) });
+
+// Item 5a: the month takes keys, the year takes nothing: not filled, and the month is put back through its keys.
+{ const r = await fillFirst({ yearIgnores: true }); out.lostRestore = { res: r.res, values: r.values, displays: r.displays }; }
+// The same with a month that cannot be cleared (no Backspace, no setter): not filled, and the box still shows it; never "as it was".
+{ const r = await fillFirst({ yearIgnores: true, keysOnly: true }); out.lostStuck = { res: r.res, values: r.values, displays: r.displays }; }
+// Item 5b: Undo on the keystroke model is judged by the boxes.
+{
+  const r = await fillFirst({});
+  const rep = await undoFill();
+  out.undoKeys = { res: r.res, afterFill: { values: r.values, displays: r.displays }, rep, afterUndo: shown(r.p) };
+}
+{
+  const r = await fillFirst({ keysOnly: true });
+  const rep = await undoFill();
+  out.undoStuck = { res: r.res, afterFill: { values: r.values, displays: r.displays }, rep, afterUndo: shown(r.p) };
+}
+{ // Overwrite on the keystroke model: 03/2018 becomes 05/2019, and Undo puts 03/2018 back.
+  const r = await fillFirst({ prefill: { "workExperience-3--startDate": "2018-03" } }, true);
+  const rep = await undoFill();
+  out.overwriteKeys = { res: r.res, afterFill: { values: r.values, displays: r.displays }, rep, afterUndo: shown(r.p) };
+}
+{ // Overwrite where a full segment ignores digits until cleared: the write clears it first, never stacking digits.
+  const r = await fillFirst({ prefill: { "workExperience-3--startDate": "2018-03" }, fullIgnores: true }, true);
+  const rep = await undoFill();
+  out.overwriteFull = { res: r.res, afterFill: { values: r.values, displays: r.displays }, rep, afterUndo: shown(r.p) };
+}
+// The boxes show 03/2018 while the inputs read "": the date holds a value. Without Overwrite it is left alone (has_value);
+// with Overwrite it is replaced as before.
+for (const overwrite of [false, true]) {
+  const r = await fillFirst({}, overwrite, w => { w.displays[0]!.textContent = "03"; w.displays[1]!.textContent = "2018"; });
+  (out.shownOnly ??= {} as Record<string, unknown>);
+  (out.shownOnly as Record<string, unknown>)[overwrite ? "overwrite" : "plain"] = { res: r.res, values: r.values, displays: r.displays };
+}
+// Item 7: the year part is re-rendered away while Fill writes the month (the page's keydown handler removes it).
+{
+  const r = await fillFirst({}, false, w => {
+    w.parts[0]!.addEventListener("keydown", () => { w.parts[1]!.parentElement?.remove(); });
+  });
+  out.detached = { res: r.res, monthValue: r.values[0], monthDisplay: r.displays[0], yearConnected: r.p.we[0]!.from.parts[1]!.isConnected };
+}
+
+// Item 4 for Undo: the person clicks the empty From date, Fill writes it, Undo puts it back (its own focus moves), then the step
+// ends. keysOnly: the put-back cannot clear the widget, so the date stays Fill's value. Nothing may go out as the person's, and no
+// half date may be counted as theirs.
+const touchUndo: Record<string, { sent: string[]; incomplete: number | null }> = {};
+for (const stuck of [false, true]) {
+  for (const trigger of ["next", "route", "pagehide", "submit"] as const) {
+    const p = page(mk({ ...(stuck ? { keysOnly: true } : {}) }));
+    const sent: string[] = [];
+    let incomplete: number | null = null;
+    const t = createTracker({
+      doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
+      isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+      send: async (fields: FieldInfo[]) => {
+        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+        return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+      },
+      onResult: r => { incomplete = r.incompleteDates; },
+    });
+    const w = p.we[0]!.from;
+    userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+    p.doc.activeElement = w.parts[0]!;
+    await new Promise(r => setTimeout(r, 30));
+    beginFill();
+    await fillAll(scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date"), bankWith(), B_HOST, { host: B_HOST });
+    await undoFill();
+    if (trigger === "next") { userEvent(p.next, "pointerdown"); userEvent(p.next, "click"); }
+    else if (trigger === "route") { p.doc.defaultView.location.href += "/step2"; p.doc.defaultView.run(new FEvent("popstate"), "bubble"); }
+    else if (trigger === "pagehide") p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+    else { const form = p.doc.el("form"); p.doc.body.append(form); userEvent(form, "submit"); }
+    await new Promise(r => setTimeout(r, 80));
+    touchUndo[`${stuck ? "stuck" : "keys"}_${trigger}`] = { sent: [...sent], incomplete };
+    t.dispose();
+  }
+}
+out.touchUndo = touchUndo;
+
+
+// Year-only Education dates on a tenant with no fieldset around the date: the wrapper alone, its accessible name a value
+// announcement. INFERRED shape, not read live.
+{
+  const NOFS = (o: Partial<PageOpts>): PageOpts => base({ behaviour: "keys", layout: "offscreen", naming: "none", noFieldset: true, counters: [3], eduCounters: [5, 6], host: B_HOST, ...o });
+  const refsOf = (p: Page) => scanForm(p.doc as unknown as ParentNode).refs.filter(r => r.widget === "split-date");
+  const labels = refsOf(page(NOFS({}))).map(r => `${r.info.label}|${r.info.kind}|${r.info.automationId}`);
+  // A bank holding only the answers the old scan made of these boxes: the bare "year" text questions.
+  const oldBank = emptyBank();
+  for (const [i, key] of ["year", "year vani section 2", "year vani section 3", "year vani section 4"].entries()) {
+    oldBank.answers[key] = { key, labels: [], kind: "text", value: [String(2010 + i)], sensitivity: "standard", signatures: [`myworkdayjobs.com|dateSectionYear-input[@${i + 1}]`], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+  }
+  const po = page(NOFS({}));
+  const all = scanForm(po.doc as unknown as ParentNode).refs;
+  beginFill();
+  const oldRows = await fillAll(all, oldBank, B_HOST, { host: B_HOST });
+  const oldBankFill = { filled: oldRows.filter(x => x.filled).length, eduValues: po.edu.flatMap(e => [e.from, e.to]).map(w => w.parts[0]!.value) };
+  // Entered by hand on the fieldset tenant (two Education entries), filled on the no-fieldset tenant (other counters).
+  const a = await capture(base({ behaviour: "keys", layout: "offscreen", naming: "legend", counters: [10], eduCounters: [4, 7] }), p => {
+    enter(p.doc, p.we[0]!.from, "2019-05", "type", "offscreen"); enter(p.doc, p.we[0]!.to, "2021-06", "type", "offscreen");
+    enter(p.doc, p.edu[0]!.from, "2012", "type", "offscreen"); enter(p.doc, p.edu[0]!.to, "2016", "type", "offscreen");
+    enter(p.doc, p.edu[1]!.from, "2017", "type", "offscreen"); enter(p.doc, p.edu[1]!.to, "2019", "type", "offscreen");
+  });
+  const pb = page(NOFS({ counters: [37], eduCounters: [21, 22] }));
+  beginFill();
+  const rows: string[] = [];
+  for (const r of refsOf(pb)) {
+    const m = matchField(r.info, a.bank, B_HOST, Date.parse("2026-12-05T00:00:00Z"), null);
+    const res = m ? await fillRef(r, m, { host: B_HOST }) : null;
+    rows.push(`${r.info.label}|${res?.filled === true ? "filled" : res?.reason ?? "no match"}|${readRefValue(r).join(",")}`);
+  }
+  const shownB = { we: [pb.we[0]!.from, pb.we[0]!.to].map(w => w.displays.map(d => d.textContent).join("/")), edu: pb.edu.flatMap(e => [e.from, e.to]).map(w => w.displays[0]!.textContent) };
+  // A lone year box that is not a Workday date part stays a question.
+  const pq = page(NOFS({ counters: [3], eduCounters: [] }));
+  const stray = pq.doc.el("div", { "data-automation-id": "formField-graduationYear" }, pq.doc.el("label", { for: "gy" }, "Year"), pq.doc.el("input", { type: "text", id: "gy", "aria-label": "Year" }));
+  pq.doc.body.append(stray);
+  const strayRef = scanForm(pq.doc as unknown as ParentNode).refs.find(r => r.els[0]?.getAttribute("id") === "gy");
+  // The other direction: typed by hand on the no-fieldset tenant (the tracker's capture of a lone year), filled on the fieldset tenant.
+  const c = await capture(NOFS({ counters: [10], eduCounters: [4, 7], host: A_HOST }), p => {
+    enter(p.doc, p.edu[0]!.from, "2012", "type", "offscreen"); enter(p.doc, p.edu[0]!.to, "2016", "type", "offscreen");
+    enter(p.doc, p.edu[1]!.from, "2017", "type", "offscreen"); enter(p.doc, p.edu[1]!.to, "2019", "type", "offscreen");
+  });
+  const pf = page(base({ behaviour: "keys", layout: "offscreen", naming: "legend", counters: [], eduCounters: [21, 22], host: B_HOST }));
+  beginFill();
+  const back: string[] = [];
+  for (const r of refsOf(pf)) {
+    const m = matchField(r.info, c.bank, B_HOST, Date.parse("2026-12-05T00:00:00Z"), null);
+    const res = m ? await fillRef(r, m, { host: B_HOST }) : null;
+    back.push(`${r.info.label}|${res?.filled === true ? "filled" : res?.reason ?? "no match"}|${readRefValue(r).join(",")}`);
+  }
+  out.noFieldset = { labels, oldBankFill, captured: view(a).sent, rows, shownB, stray: strayRef ? `${strayRef.info.label}|${strayRef.info.kind}|${strayRef.widget ?? ""}` : "none",
+    capturedNoFs: view(c).sent, incompleteNoFs: c.incomplete, back };
+}
+
+// The person clicks an empty date (no typing), then a Fill or Undo pass lasts longer than the tracker's commitMs, so
+// its delayed read lands while the pass is still writing. Ended by each trigger, nothing Fill wrote may go out as the person's; an
+// edit the person makes after the pass is theirs.
+async function endStep(p: Page, trigger: "next" | "route" | "pagehide" | "submit"): Promise<void> {
+  if (trigger === "next") { userEvent(p.next, "pointerdown"); userEvent(p.next, "click"); }
+  else if (trigger === "route") { p.doc.defaultView.location.href += "/step2"; p.doc.defaultView.run(new FEvent("popstate"), "bubble"); }
+  else if (trigger === "pagehide") p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+  else { const form = p.doc.el("form"); p.doc.body.append(form); userEvent(form, "submit"); }
+  await new Promise(r => setTimeout(r, 80));
+}
+const heldPass: Record<string, { sent: string[]; passMs: number; commitMs: number; from: string; inWindow: boolean }> = {};
+for (const mode of ["fill", "undo", "editAfter"] as const) {
+  for (const trigger of ["next", "route", "pagehide", "submit"] as const) {
+    // Fill is held 400 ms against the default-like 250 ms; Undo has no hold, so its read is made due 1 ms after the click.
+    const commitMs = mode === "undo" ? 1 : 250;
+    const p = page(mk(mode === "undo" ? { prefill: { "workExperience-3--startDate": "2017-01" } } : {}));
+    const sent: string[] = [];
+    const t = attribution(p, sent, commitMs);
+    const w = p.we[0]!.from;
+    userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+    p.doc.activeElement = w.parts[0]!;
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    beginFill();
+    let t0 = performance.now();
+    let window_ = false;
+    if (mode === "undo") {
+      // Overwrite then Undo: Undo puts the year back first, so mid-pass the date reads the old year with Fill's month (2017-05), a
+      // whole date neither Fill wrote nor the person entered. The step ends inside that window, before Undo's later reads.
+      await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, overwrite: true });
+      userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+      t0 = performance.now();
+      const undoing = undoFill();
+      const mixed = (): boolean => w.parts[0]!.value === "5" && w.parts[1]!.value === "2017";
+      const until = performance.now() + 2000;
+      while (!mixed() && performance.now() < until) await new Promise(r => setTimeout(r, 0));
+      // Inside the window: give the read made due by the click (commitMs 1) its turn, then end the step.
+      const due = performance.now() + 20;
+      while (mixed() && t.pendingCount() === 0 && performance.now() < due) await new Promise(r => setTimeout(r, 0));
+      window_ = mixed();
+      await endStep(p, trigger);
+      await undoing;
+    } else {
+      const first = refs[0];
+      await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === first, hold: () => new Promise(r => setTimeout(r, 400)) });
+    }
+    const passMs = Math.round(performance.now() - t0);
+    if (mode === "editAfter") {
+      w.roles.forEach((role, i) => {
+        userEvent(w.displays[i]!, "pointerdown"); userEvent(w.displays[i]!, "mousedown"); userEvent(w.displays[i]!, "click");
+        for (const ch of role === "year" ? "2018" : "03") typeKey(p.doc, w.parts[i]!, ch);
+        userEvent(w.parts[i]!, "focusout");
+      });
+      await new Promise(r => setTimeout(r, 30));
+    }
+    if (mode !== "undo") await endStep(p, trigger);
+    heldPass[`${mode}_${trigger}`] = { sent: [...sent], passMs, commitMs, from: shown(p).values.join("-"), inWindow: window_ };
+    t.dispose();
+  }
+}
+out.heldPass = heldPass;
+
+// Residue: the person clicks the empty From date, then Fill's write is lost (the month took its keys and cannot be cleared,
+// the year took nothing), so the page is left showing 05/YYYY that Fill typed. Ended by each trigger, that residue is never the
+// person's: no own row, no half date counted as theirs.
+const residue: Record<string, { sent: string[]; incomplete: number | null; shown: string }> = {};
+for (const trigger of ["next", "route", "pagehide", "submit"] as const) {
+  const p = page(mk({ yearIgnores: true, keysOnly: true }));
+  const sent: string[] = [];
+  let incomplete: number | null = null;
+  const t = createTracker({
+    doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 250,
+    isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+    send: async (fields: FieldInfo[]) => {
+      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+      return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+    },
+    onResult: r => { incomplete = r.incompleteDates; },
+  });
+  const w = p.we[0]!.from;
+  userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+  p.doc.activeElement = w.parts[0]!;
+  const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+  beginFill();
+  const first = refs[0];
+  await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === first, hold: () => new Promise(r => setTimeout(r, 400)) });
+  await endStep(p, trigger);
+  residue[trigger] = { sent: [...sent], incomplete, shown: w.displays.map(d => d.textContent).join("/") };
+  t.dispose();
+}
+out.residue = residue;
+
+// A step whose flush sends nothing (the person only clicked into a date, then Next) still ends that step: a click in a
+// dialog on the next step is not a calendar pick for a date operated on the last one, so it reads nothing (counted as page queries).
+{
+  const p = page(mk({}));
+  const t = attribution(p, []);
+  const w = p.we[0]!.from;
+  userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+  await new Promise(r => setTimeout(r, 30));
+  userEvent(p.next, "pointerdown"); userEvent(p.next, "click");
+  await new Promise(r => setTimeout(r, 60));
+  let queries = 0;
+  const qsa = p.doc.querySelectorAll.bind(p.doc);
+  p.doc.querySelectorAll = (sel: string) => { queries++; return qsa(sel); };
+  const dialog = p.doc.el("div", { role: "dialog" }, p.doc.el("button", { type: "button" }, "15"));
+  p.doc.body.append(dialog);
+  const day = dialog.querySelector("button")!;
+  userEvent(day, "pointerdown"); userEvent(day, "mousedown"); userEvent(day, "click");
+  await new Promise(r => setTimeout(r, 250));
+  // The control: the same click while the date is touched on this step does read.
+  let queriesSameStep = 0;
+  {
+    const p2 = page(mk({}));
+    const t2 = attribution(p2, []);
+    const w2 = p2.we[0]!.from;
+    userEvent(w2.displays[0]!, "pointerdown"); userEvent(w2.displays[0]!, "mousedown"); userEvent(w2.displays[0]!, "click");
+    await new Promise(r => setTimeout(r, 30));
+    const qsa2 = p2.doc.querySelectorAll.bind(p2.doc);
+    p2.doc.querySelectorAll = (sel: string) => { queriesSameStep++; return qsa2(sel); };
+    const d2 = p2.doc.el("div", { role: "dialog" }, p2.doc.el("button", { type: "button" }, "15"));
+    p2.doc.body.append(d2);
+    const b2 = d2.querySelector("button")!;
+    userEvent(b2, "pointerdown"); userEvent(b2, "mousedown"); userEvent(b2, "click");
+    await new Promise(r => setTimeout(r, 250));
+    t2.dispose();
+  }
+  out.stepReset = { queriesNextStep: queries, queriesSameStep };
+  t.dispose();
+}
+
+// One dateInputWrapper per part (Month and Year each in its own, too far apart to pair): the year is not a year-only date,
+// so no month is orphaned; the scan is main's. With and without the formField around them (a fieldset then). INFERRED shape.
+{
+  const part = (doc: FDocument, P: string, id: string): FElement => doc.el("input", { type: "text", "aria-label": P, id, "data-automation-id": `dateSection${P}-input` });
+  const deep = (doc: FDocument, inner: FElement, n: number): FElement => { let x = inner; for (let i = 0; i < n; i++) x = doc.el("div", {}, x); return x; };
+  const shape = (withField: boolean): string[] => {
+    const doc = new FDocument();
+    const set = doc.el("fieldset", {}, doc.el("legend", {}, "From"),
+      deep(doc, doc.el("div", { "data-automation-id": "dateInputWrapper" }, part(doc, "Month", "m1")), 4),
+      deep(doc, doc.el("div", { "data-automation-id": "dateInputWrapper" }, part(doc, "Year", "y1")), 4));
+    doc.body.append(withField ? doc.el("div", { "data-automation-id": "formField-startDate" }, set) : set);
+    return scanForm(doc as unknown as ParentNode).refs.map(r => `${r.widget ?? ""}:${r.info.label}:${(r.parts ?? []).join("/")}`);
+  };
+  out.wrapperPerPart = { field: shape(true), noField: shape(false) };
+}
+
+// The page goes away (pagehide) while a Fill pass waits. A date the person typed meanwhile that the pass has not started on
+// goes out at that pagehide as theirs; the date the pass already wrote is never sent then (it may hold Fill's half-done work).
+const goneMidPass: Record<string, string[]> = {};
+for (const typed of ["other", "same"] as const) {
+  const p = page(mk({}));
+  const sent: string[] = [];
+  const t = attribution(p, sent, 250);
+  const w = p.we[0]!.from;
+  userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+  const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+  const first = refs[0];
+  let atHide: string[] = [];
+  beginFill();
+  await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === first, hold: async () => {
+    await new Promise(r => setTimeout(r, 50));
+    if (typed === "other") enter(p.doc, p.edu[0]!.to, "2016", "type", "offscreen");
+    else enter(p.doc, w, "2017-09", "type", "offscreen");
+    await new Promise(r => setTimeout(r, 300)); // past commitMs: the read lands inside the pass
+    p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+    await new Promise(r => setTimeout(r, 30));
+    atHide = [...sent];
+  } });
+  goneMidPass[typed] = atHide;
+  t.dispose();
+}
+out.goneMidPass = goneMidPass;
+
+// The person corrects a field DURING a Fill pass (after Fill wrote it, while Fill waits in hold). What Fill wrote is what
+// is recorded as Fill's, never the person's later value: their correction is theirs (and reported as a correction); typing Fill's
+// own value again is still Fill's; no typing stays Fill's.
+const duringPass: Record<string, { sent: string[]; corrections: number }> = {};
+for (const typed of ["none", "same", "other"] as const) {
+  for (const trigger of ["next", "route", "submit"] as const) {
+    const p = page(mk({}));
+    const sent: string[] = [];
+    let corrections = 0;
+    const t = createTracker({
+      doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 250,
+      isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+      send: async (fields: FieldInfo[]) => {
+        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+        return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+      },
+      onCorrection: () => { corrections++; },
+    });
+    const w = p.we[0]!.from;
+    userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    const first = refs[0];
+    beginFill();
+    await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === first, hold: async () => {
+      await new Promise(r => setTimeout(r, 50));
+      if (typed !== "none") enter(p.doc, w, typed === "same" ? "2019-05" : "2017-09", "type", "offscreen");
+      await new Promise(r => setTimeout(r, 300));
+    } });
+    await endStep(p, trigger);
+    duringPass[`${typed}_${trigger}`] = { sent: [...sent], corrections };
+    t.dispose();
+  }
+}
+out.duringPass = duringPass;
+
+// The same for a plain text box (the owner, fill.remember, is shared by every widget): the person retypes it during the hold.
+{
+  const rows: Record<string, { sent: string[]; corrections: number; undo: unknown }> = {};
+  for (const typed of ["none", "other"] as const) {
+    const doc = new FDocument();
+    doc.defaultView.location.href = "https://jobs.example.test/apply";
+    doc.defaultView.location.hostname = "jobs.example.test";
+    const box = (id: string, label: string): FInput => { const i = doc.el("input", { id, type: "text", name: id }) as FInput; doc.body.append(doc.el("div", {}, doc.el("label", { for: id }, label), i)); return i; };
+    const name = box("pn", "Preferred name"); box("city", "City"); const later = box("team", "Team");
+    const sent: string[] = [];
+    let corrections = 0;
+    const t = createTracker({
+      doc: doc as unknown as Document, host: "jobs.example.test", getBank: async () => emptyBank(), commitMs: 250,
+      isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+      send: async (fields: FieldInfo[]) => {
+        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+        return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+      },
+      onCorrection: () => { corrections++; },
+    });
+    const bank = emptyBank();
+    for (const [key, v] of [["preferred name", "Sam"], ["team", "Platform"]] as const) bank.answers[key] = { key, labels: [], kind: "text", value: [v], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+    const refs = scanForm(doc as unknown as ParentNode).refs;
+    beginFill();
+    await fillAll(refs, bank, "jobs.example.test", { host: "jobs.example.test", early: r => r.els[0] === (name as unknown as HTMLElement), hold: async () => {
+      if (typed === "other") {
+        userEvent(name, "pointerdown"); userEvent(name, "click"); doc.activeElement = name;
+        name.value = ""; userEvent(name, "input", { inputType: "deleteContentBackward" });
+        for (const ch of "Alex") typeKey(doc, name, ch);
+      }
+      await new Promise(r => setTimeout(r, 50));
+    } });
+    void later;
+    const form = doc.el("form"); doc.body.append(form); userEvent(form, "submit");
+    await new Promise(r => setTimeout(r, 80));
+    const undo = await undoFill();
+    rows[typed] = { sent: [...sent], corrections, undo: { ...undo, name: name.value } };
+    t.dispose();
+  }
+  out.duringPassText = rows;
+}
+
+// Passes overlap (a panel's fillRef starts and ends while a fillAll waits in hold). The person-input watch must outlive the
+// inner pass: the person's retyped text stays theirs. Then three overlapping passes ending in different orders leave no watcher.
+{
+  const { personWatchers } = await import("../src/fill");
+  const { filledBy } = await import("../src/extract");
+  const rows: Record<string, unknown> = {};
+  for (const overlap of [false, true]) {
+    const doc = new FDocument();
+    doc.defaultView.location.href = "https://jobs.example.test/apply";
+    doc.defaultView.location.hostname = "jobs.example.test";
+    const box = (id: string, label: string): FInput => { const i = doc.el("input", { id, type: "text", name: id }) as FInput; doc.body.append(doc.el("div", {}, doc.el("label", { for: id }, label), i)); return i; };
+    const nameIn = box("pn", "Preferred name"); box("city", "City"); box("hobby", "Hobby");
+    const sent: string[] = [];
+    const t = createTracker({
+      doc: doc as unknown as Document, host: "jobs.example.test", getBank: async () => emptyBank(), commitMs: 250,
+      isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+      send: async (fields: FieldInfo[]) => {
+        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+        return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+      },
+    });
+    const all = scanForm(doc as unknown as ParentNode).refs;
+    const nameRef = all.find(r => r.info.label === "Preferred name")!;
+    const hobbyRef = all.find(r => r.info.label === "Hobby")!;
+    const bank = emptyBank();
+    bank.answers["preferred name"] = { key: "preferred name", labels: [], kind: "text", value: ["Sam"], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+    const hobby = emptyBank();
+    hobby.answers["hobby"] = { key: "hobby", labels: [], kind: "text", value: ["chess"], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+    beginFill();
+    await fillAll(all.filter(r => r !== hobbyRef), bank, "jobs.example.test", { host: "jobs.example.test", early: r => r === nameRef, hold: async () => {
+      if (overlap) { const m = matchField(hobbyRef.info, hobby, "jobs.example.test", Date.parse("2026-12-05T00:00:00Z"), null); if (m) await fillRef(hobbyRef, m, { host: "jobs.example.test" }); }
+      userEvent(nameIn, "pointerdown"); userEvent(nameIn, "click"); doc.activeElement = nameIn;
+      nameIn.value = ""; userEvent(nameIn, "input", { inputType: "deleteContentBackward" });
+      for (const ch of "Alex") typeKey(doc, nameIn, ch);
+      await new Promise(r => setTimeout(r, 30));
+    } });
+    const fb = filledBy(nameIn as unknown as Element, readRefValue(nameRef)) ?? null;
+    userEvent(doc.body, "pointerdown");
+    const next = doc.el("button", { type: "button" }, "Next"); doc.body.append(next);
+    userEvent(next, "pointerdown"); userEvent(next, "click");
+    await new Promise(r => setTimeout(r, 80));
+    const undo = await undoFill();
+    rows[overlap ? "overlap" : "plain"] = { filledBy: fb, sent: sent.filter(s => s.startsWith("Preferred")), undo: { edited: undo.edited, name: nameIn.value }, watchers: personWatchers(doc as unknown as Document) };
+    t.dispose();
+  }
+  // Three overlapping passes on one page, ending in different orders: the watch count goes back to 0.
+  const orders: Record<string, number[]> = {};
+  for (const order of [[0, 1, 2], [2, 1, 0], [1, 0, 2]]) {
+    const doc = new FDocument();
+    for (let i = 0; i < 6; i++) { const el = doc.el("input", { id: `f${i}`, type: "text" }); doc.body.append(doc.el("div", {}, doc.el("label", { for: `f${i}` }, `Field ${i}`), el)); }
+    const refs = scanForm(doc as unknown as ParentNode).refs;
+    const releases: Array<() => void> = [];
+    const counts: number[] = [];
+    // Each pass holds two fields, the first early, so it waits in hold until released.
+    const passes = [0, 1, 2].map(i => fillAll([refs[2 * i]!, refs[2 * i + 1]!], emptyBank(), "x.example", { host: "x.example", early: r => r === refs[2 * i], hold: () => new Promise<void>(res => { releases[i] = res; }) }));
+    await new Promise(r => setTimeout(r, 10));
+    counts.push(personWatchers(doc as unknown as Document));
+    for (const i of order) { releases[i]?.(); await new Promise(r => setTimeout(r, 10)); counts.push(personWatchers(doc as unknown as Document)); }
+    await Promise.all(passes);
+    counts.push(personWatchers(doc as unknown as Document));
+    orders[order.join("")] = counts;
+  }
+  out.overlapWatch = { rows, orders };
+}
+
+console.log(JSON.stringify(out));

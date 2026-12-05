@@ -136,10 +136,13 @@ let tracker: Tracker;
 
 function announce(r: FlushResult): void {
   const saved = r.added + r.updated;
+  // A date the person left half entered (a month, no year) is never saved: say so rather than drop it without a word.
+  const halfDates = r.incompleteDates > 0 ? `${r.incompleteDates} date${r.incompleteDates === 1 ? "" : "s"} not saved: incomplete` : "";
   if (r.refused) toast(`Not saved: ${r.refused}`);
   else if (r.failed) toast("Could not save answers: the extension's storage did not accept them");
-  else if (saved > 0) toast(`Saved ${saved} answers (${r.reason})` + (r.skippedSecret ? `; ${r.skippedSecret} sensitive fields not saved` : "") + (r.skippedFull ? `; ${r.skippedFull} not saved: ${BANK_FULL}` : "") + (r.notSent ? `; ${r.notSent} more waiting for the next save` : ""));
+  else if (saved > 0) toast(`Saved ${saved} answers (${r.reason})` + (r.skippedSecret ? `; ${r.skippedSecret} sensitive fields not saved` : "") + (r.skippedFull ? `; ${r.skippedFull} not saved: ${BANK_FULL}` : "") + (r.notSent ? `; ${r.notSent} more waiting for the next save` : "") + (halfDates ? `; ${halfDates}` : ""));
   else if (r.skippedFull) toast(`Not saved: ${BANK_FULL}`);
+  else if (halfDates) toast(`Not saved: ${halfDates}`);
   else if (r.reason === "saved") toast(`Nothing new to save (${r.unchanged} answers already saved)`);
 }
 

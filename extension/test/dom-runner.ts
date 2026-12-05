@@ -11,7 +11,7 @@ import { coverageLine, coverageOf } from "../src/coverage";
 import { type TrackerDeps, createTracker as createRealTracker } from "../src/tracker";
 import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import { intentOf, motivationEssay } from "../src/intents";
-import { assignSections } from "../src/sections";
+import { assignSections, stripEntryMark } from "../src/sections";
 import { BASICS_HOST, basicsFields } from "../src/basics";
 import { matchField } from "../src/match";
 import { carryMatches, observeRoots, runRounds, waitForQuiet } from "../src/rounds";
@@ -259,6 +259,174 @@ function splitDateLegends(): void {
   const lab = (id: string) => refs.find(r => r.els[0]!.id === id)?.info.label;
   check("section path ids: a path with an instance number is no label", lab("sd-path-text") === "", JSON.stringify(lab("sd-path-text")));
   check("section path ids: a name with no instance segment is still read as words", lab("sd-path-end") === "address line 2", JSON.stringify(lab("sd-path-end")));
+}
+
+/** A split date whose group announces its value ("current value is MM/YYYY", test/dom.html #sda) is labelled by its question; with none, by its form field's end. */
+function splitDateAnnouncements(): void {
+  const refs = scanForm(q<HTMLElement>(document, "#sda")).refs;
+  const labels = refs.map(r => r.info.label);
+  // The later From/To pair is a repeated entry, so it carries the section mark (sections.ts), as in a real browser.
+  check("announced split dates: the legend, empty or filled, and the form field's end with no legend", labels.join("|") === "From|To|From (vani section 2)|To (vani section 2)|What is the current value of your equity?", labels.join("|"));
+  check("announced split dates: no label carries the announcement or a digit of the value", labels.every(l => !/current value is|\d/.test(stripEntryMark(l))), labels.join("|"));
+}
+
+/**
+ * Workday-shaped dates in a real browser. #sdr-tpl and #sdk-tpl are the markup read from a saved live page, 2026-12-05 (#sdk-tpl's
+ * keydown behaviour INFERRED); #sdh, #sdh-off and #sdy-tpl are INFERRED shapes, not read live; #sdg is a generic form.
+ * What this can show: real CSS layout (opacity, a 0 px box off screen, display:none) against the strict scan, and Fill, Undo and
+ * the tracker driving a widget that acts on keydown only, through the browser's own focus, blur and event dispatch. What it cannot
+ * show: every event a script makes here is untrusted, so the tracker is told to trust them (createTracker above), and whether
+ * Workday's real widget acts on a script's untrusted keydown at all is not known; nor are trusted focus events from Fill's
+ * focus()/blur() told apart from the person's here.
+ */
+async function workdayDateWidgets(): Promise<void> {
+  const dates = (root: string): string[] => scanForm(q<HTMLElement>(document, root), { strict: true }).refs.filter(r => r.widget === "split-date").map(r => r.info.label);
+  check("workday dates (H1, real CSS): a transparent part over its box and a 0 px part off screen are found by the strict scan", dates("#sdh").join("|") === "From|To", dates("#sdh").join("|"));
+  check("workday dates (H1, real CSS): the same date in a wrapper that is not displayed is not", dates("#sdh-off").length === 0, dates("#sdh-off").join("|"));
+  const all = scanForm(q<HTMLElement>(document, "#sdh"), { strict: true }).refs.map(r => r.info.label);
+  check("workday dates (H1, real CSS): inputs that are not date parts, with the same styles, are not found (the control)", all.join("|") === "From|To", all.join("|"));
+  const g = scanForm(q<HTMLElement>(document, "#sdg")).refs.map(r => `${r.widget}:${r.info.label}:${(r.parts ?? []).join("/")}`);
+  check("generic split date labelled MM / DD / YYYY is one date under its legend", g.join("|") === "split-date:Graduation date:month/day/year", g.join("|"));
+
+  // The markup read from a saved live page, 2026-12-05 (#sdr-tpl; values and counters synthetic): the aria-hidden announcement is the
+  // wrapper's only name, the month holds "6" under a box showing "06". Stamped in, checked, removed.
+  {
+    const holder = document.createElement("div");
+    holder.append(q<HTMLTemplateElement>(document, "#sdr-tpl").content.cloneNode(true));
+    document.body.append(holder);
+    const WANT = "Work Experience From|Work Experience To|Education From|Education To (Actual or Expected)";
+    const read = (): string[] => scanForm(holder, { strict: true }).refs.filter(r => r.widget === "split-date").map(r => `${r.info.label}=${readRefValue(r).join(",")}`);
+    // In a real browser, too, the aria-hidden announcement's own text is there to be read through aria-labelledby: aria-hidden on the
+    // element itself hides nothing from ownText, so the label must come from the legend, not from leaving the announcement out.
+    const ann = holder.querySelector<HTMLElement>("[id=hiddenDateValueId-workExperience-64--startDate]");
+    check("workday dates (saved live markup): the aria-hidden announcement still has its own text", ann !== null && ownText(ann) === "current value is 6/2020", ann ? ownText(ann) : "missing");
+    const before = read();
+    check("workday dates (saved live markup): labels are the questions, never the announcement; the unpadded month reads as an ISO month",
+      before.join("|") === "Work Experience From=2020-06|Work Experience To=|Education From=2014|Education To (Actual or Expected)=", before.join("|"));
+    const keys = Object.keys(learn(holder, "x.myworkdayjobs.com").answers).sort();
+    check("workday dates (saved live markup): one capture key per filled question (empty dates are not stored)", keys.join("|") === "education from|work experience from", keys.join("|"));
+    // Filled or empty, the labels stay the same (the announcement changes with the value).
+    for (const ann of Array.from(holder.querySelectorAll("[id^=hiddenDateValueId-]"))) ann.textContent = ann.textContent === "current value is 6/2020" ? "current value is MM/YYYY" : "current value is 12/2020";
+    const after = scanForm(holder, { strict: true }).refs.filter(r => r.widget === "split-date").map(r => r.info.label);
+    check("workday dates (saved live markup): the labels do not change with the announcement's wording", after.join("|") === WANT, after.join("|"));
+    holder.remove();
+  }
+
+  // Year-only Education dates with no fieldset (INFERRED shape, not read live): stamped in, checked, removed.
+  {
+    const stamp = (): HTMLElement => {
+      const holder = document.createElement("div");
+      holder.append(q<HTMLTemplateElement>(document, "#sdy-tpl").content.cloneNode(true));
+      document.body.append(holder);
+      // The widget: a digit or Backspace on keydown updates the input from script and its display box; nothing else does.
+      for (const input of Array.from(holder.querySelectorAll<HTMLInputElement>("[data-automation-id=dateSectionYear-input]"))) {
+        const display = input.parentElement?.querySelector<HTMLElement>("[data-automation-id=dateSectionYear-display]") ?? null;
+        input.addEventListener("keydown", e => {
+          if (e.key === "Backspace") input.value = input.value.slice(0, -1);
+          else if (/^\d$/.test(e.key)) input.value = (input.value + e.key).slice(-4);
+          else return;
+          e.preventDefault();
+          if (display) display.textContent = input.value || "YYYY";
+        });
+      }
+      return holder;
+    };
+    const years = (root: HTMLElement): string => Array.from(root.querySelectorAll("[data-automation-id=dateSectionYear-display]")).map(d => d.textContent ?? "").join("|");
+    const a = stamp();
+    const refs = scanForm(a, { strict: true }).refs;
+    const rows = refs.map(r => `${r.widget}:${r.info.kind}:${r.info.label}`).join("|");
+    check("workday year-only dates with no fieldset: each lone year is a date named From/To in its Education entry",
+      rows === "split-date:date:Education From|split-date:date:Education To|split-date:date:Education From (vani section 2)|split-date:date:Education To (vani section 2)", rows);
+    const old = emptyBank();
+    for (const [i, key] of ["year", "year vani section 2", "year vani section 3", "year vani section 4"].entries()) {
+      old.answers[key] = { key, labels: [], kind: "text", value: [String(2010 + i)], sensitivity: "standard", signatures: [`myworkdayjobs.com|dateSectionYear-input[@${i + 1}]`], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+    }
+    beginFill();
+    const oldOut = await fillAll(refs, old, "x.myworkdayjobs.com");
+    check("workday year-only dates with no fieldset: the old bare 'year' text answers fill nothing", oldOut.every(o => !o.filled) && years(a) === "YYYY|YYYY|YYYY|YYYY", `${JSON.stringify(oldOut)} ${years(a)}`);
+    const learned = mergeCapture(emptyBank(), refs.map((r, i) => ({ ...r.info, value: [["2012", "2016", "2017", "2019"][i] ?? ""] })), "x.myworkdayjobs.com", NOW()).bank;
+    a.remove();
+    const b = stamp();
+    beginFill();
+    const out = await fillAll(scanForm(b, { strict: true }).refs, learned, "y.myworkdayjobs.com");
+    check("workday year-only dates with no fieldset: learned years fill back, each in its own entry and direction", out.every(o => o.filled) && years(b) === "2012|2016|2017|2019", `${JSON.stringify(out)} ${years(b)}`);
+    b.remove();
+  }
+
+  const tpl = q<HTMLTemplateElement>(document, "#sdk-tpl");
+  const frameWith = async (): Promise<Document | null> => {
+    const frame = document.createElement("iframe");
+    frame.style.cssText = "width:480px;height:160px";
+    const loaded = frameLoaded(frame);
+    frame.srcdoc = `<!doctype html><body>${tpl.innerHTML}</body>`;
+    document.body.append(frame);
+    await loaded;
+    const doc = loadedDocument(frame);
+    if (!doc) { check("workday keydown widget: frame loaded", false); return null; }
+    // The widget (INFERRED behaviour): a digit or Backspace on keydown updates the input from script and its display box; nothing
+    // else does. As on the saved live page, the month input holds its value unpadded ("5") and its box shows it padded ("05").
+    for (const input of Array.from(doc.querySelectorAll<HTMLInputElement>("[data-automation-id$=-input]"))) {
+      const part = /^dateSection(Month|Year)-input$/.exec(input.getAttribute("data-automation-id") ?? "")?.[1] ?? "";
+      const display = input.parentElement?.querySelector<HTMLElement>(`[data-automation-id=dateSection${part}-display]`) ?? null;
+      const max = part === "Year" ? 4 : 2;
+      let typed = "";
+      input.addEventListener("keydown", e => {
+        if (e.key === "Backspace") typed = typed.slice(0, -1);
+        else if (/^\d$/.test(e.key)) typed = (typed + e.key).slice(-max);
+        else return;
+        e.preventDefault();
+        input.value = part === "Month" && typed !== "" ? String(Number(typed)) : typed;
+        if (display) display.textContent = typed === "" ? (part === "Year" ? "YYYY" : "MM") : part === "Month" ? input.value.padStart(2, "0") : input.value;
+      });
+    }
+    return doc;
+  };
+  const shown = (doc: Document): string => ["Month", "Year"].map(p => doc.querySelector(`[data-automation-id=dateSection${p}-display]`)?.textContent ?? "").join("/");
+  const inputs = (doc: Document): string => ["Month", "Year"].map(p => doc.querySelector<HTMLInputElement>(`[data-automation-id=dateSection${p}-input]`)?.value ?? "").join("/");
+
+  // Fill writes by keys (the setter alone changes nothing shown), Undo clears the boxes.
+  const fd = await frameWith();
+  if (fd) {
+    const ref = scanForm(fd).refs.find(r => r.widget === "split-date");
+    if (!ref) check("workday keydown widget: the date is scanned", false);
+    else {
+      const bank = bankOf({ ...ref.info, value: ["2019-05"] });
+      beginFill();
+      const out = await fillAll(scanForm(fd).refs, bank, "x.example");
+      const o = out.find(x => x.label === ref.info.label);
+      check("workday keydown widget: Fill writes by keystrokes and the boxes show the date", o?.filled === true && shown(fd) === "05/2019" && inputs(fd) === "5/2019", `${JSON.stringify(o)} ${shown(fd)} ${inputs(fd)}`);
+      const rep = await undoFill();
+      check("workday keydown widget: Undo clears the boxes and says restored", rep.restored === 1 && rep.manual === 0 && shown(fd) === "MM/YYYY" && inputs(fd) === "/", `${JSON.stringify(rep)} ${shown(fd)} ${inputs(fd)}`);
+    }
+  }
+
+  // The tracker holds a date typed into the widget (keydown sets it, keyup is read), and a route-change flush sends it.
+  const td = await frameWith();
+  if (td) {
+    const sent: string[] = [];
+    const t = createTracker({
+      doc: td, host: "x.example", commitMs: 20,
+      getBank: async () => emptyBank(),
+      send: async fields => { for (const f of fields) sent.push(`${f.label}|${f.value.join()}`); return mergeCapture(emptyBank(), fields, "x.example", NOW()); },
+    });
+    const w = td.defaultView!;
+    for (const [p, digits] of [["Month", "05"], ["Year", "2019"]] as const) {
+      const input = td.querySelector<HTMLInputElement>(`[data-automation-id=dateSection${p}-input]`)!;
+      const box = td.querySelector<HTMLElement>(`[data-automation-id=dateSection${p}-display]`)!;
+      box.dispatchEvent(new w.PointerEvent("pointerdown", { bubbles: true }));
+      box.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+      input.focus();
+      for (const ch of digits) {
+        input.dispatchEvent(new w.KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true }));
+        input.dispatchEvent(new w.KeyboardEvent("keyup", { key: ch, bubbles: true }));
+      }
+      input.blur();
+    }
+    await sleep(60);
+    await t.flush("route");
+    t.dispose();
+    check("workday keydown widget: a date typed by keydown only is held and sent at a route change", sent.includes("From|2019-05"), sent.join(" ; "));
+  }
 }
 
 async function workdayLabels(): Promise<void> {
@@ -1811,6 +1979,8 @@ async function main(): Promise<void> {
     ["workday labels", workdayLabels],
     ["hex id labels", hexIdLabels],
     ["split date legends", splitDateLegends],
+    ["announced split dates", splitDateAnnouncements],
+    ["workday date widgets", workdayDateWidgets],
     ["panel trust", panelTrust],
     ["shadow+frames", shadowAndFrames],
     ["repeated", repeated],
