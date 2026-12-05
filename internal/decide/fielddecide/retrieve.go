@@ -155,7 +155,9 @@ func retrieveRanked(ctx context.Context, rr *Rerank, label string, bank []autofi
 			barred = append(barred, e)
 		}
 	}
-	if len(docs) == 0 {
+	// The re-ranked list is these entries' distinct values. Fewer than two is a
+	// field that will not be asked, so nothing is embedded for it.
+	if len(docs) == 0 || distinctValues(barred, ranked) < 2 {
 		return retrieve(label, bank), ""
 	}
 	scores, tok := rr.Scores(ctx, label, docs)
@@ -197,6 +199,19 @@ func retrieveRanked(ctx context.Context, rr *Rerank, label string, bank []autofi
 		all = append(all, ranked[i])
 	}
 	return firstDistinct(all), RankEmbedding
+}
+
+// distinctValues counts the distinct candidate values across the lists, up to 2.
+func distinctValues(lists ...[]poolEntry) int {
+	seen := map[string]bool{}
+	for _, l := range lists {
+		for _, e := range l {
+			if seen[e.c.Value] = true; len(seen) >= 2 {
+				return 2
+			}
+		}
+	}
+	return len(seen)
 }
 
 // embedBarred names the wordings an Embedder never sees, following the rule in

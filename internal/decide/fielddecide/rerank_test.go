@@ -367,3 +367,23 @@ func TestEveryWordingOfAnAnswerIsCheckedBeforeItIsEmbedded(t *testing.T) {
 		}
 	}
 }
+
+// A field with fewer than two distinct allowed values is not asked, so it is
+// not ranked either: the model is not loaded and the vector cache not written
+// for a question that will never be put.
+func TestAFieldThatWillNotBeAskedIsNotRanked(t *testing.T) {
+	for name, bank := range map[string][]autofill.Answer{
+		"one answer":      {ans("degree", "Bachelor of Science")},
+		"one value twice": {ans("degree", "Bachelor of Science"), ans("highest_degree", "Bachelor of Science")},
+	} {
+		rr := newRecRanker(t.TempDir())
+		a := newAsker(true, &fake{reply: pick(0)}, t.TempDir()).WithRerank(NewRerank(true, rr))
+		res := a.Input(context.Background(), textField("Level of education"), bank)
+		if res.Proposal.Reading != decide.NotAsked || res.Proposal.Detail != "too_few_candidates" {
+			t.Errorf("%s: reading %s %q, want not_asked too_few_candidates", name, res.Proposal.Reading, res.Proposal.Detail)
+		}
+		if rr.calls != 0 {
+			t.Errorf("%s: the ranker was called %d times for a field that is not asked", name, rr.calls)
+		}
+	}
+}
