@@ -117,7 +117,11 @@ func (r *Ranker) ensure(ctx context.Context) error {
 		if e == nil {
 			return fmt.Errorf("%w: no embedder", ErrUnavailable)
 		}
-		r.e, r.closeFn = TrackEmbedder(e), closeFn
+		// The Ranker's own tracker, never TrackEmbedder's reuse: a tracker
+		// shared with other users would count their calls too, and the gate
+		// (release) must wait only for this Ranker's abandoned Embed. An
+		// inner tracker still counts the call from when it enters.
+		r.e, r.closeFn = &TrackedEmbedder{Embedder: e}, closeFn
 	}
 	if !r.cacheTried {
 		r.cacheTried = true
