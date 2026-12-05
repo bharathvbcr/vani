@@ -245,7 +245,9 @@ owner's calls.
   not be the state dir. `strata compare` opens the ledger as `vani audit` does, which can save the
   read-model checkpoint, so point `VANI_STATE_DIR` at a copy for a read-only run.
 - `vani semantic warm` embeds postings.
-- `vani answers similar` compares form-question wordings.
+- `vani answers similar` compares form-question wordings. `vani answers serve` is the Mac app's
+  long-lived copy of it (NDJSON on stdin/stdout, model kept loaded) and has no JSON form of its own:
+  run `vani answers similar` instead, which replies identically.
 - `vani jobs export`, `vani jobs ingest` and `vani jobs resume ...` (`render`, `show`, `use`,
   `diff`, `coverage`, ...) back the Mac app.
 - `vani cover` and `vani jobs cover build|use` write one cover letter with the same budget as

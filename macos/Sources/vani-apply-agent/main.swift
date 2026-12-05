@@ -105,11 +105,13 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
 
     // Safari's route to Tessl embeddings (`vani answers similar`). It spends nothing and runs at once beside a draft;
     // the request is checked again here (the agent trusts no caller), and vani's deadline is under the client's wait.
-    // Settings are re-read per call, as for the Jobs ops.
+    // Settings are re-read per call, as for the Jobs ops. The agent's resident `vani answers serve` answers first, so
+    // the model stays loaded between a Fill's checks (SimilarResident.swift; off with the app's similarResident default).
     func similar(request: Data, reply: @escaping (Data?, String?) -> Void) {
         touch()
         jobsBackends.warm()
-        let r = SimilarOp.agentReply(request: request, backend: DraftSettings.similar(loadingFrom: storeDir, vaniBinary: vaniBinary))
+        let r = SimilarOp.agentReply(request: request,
+                                     backend: DraftSettings.similar(loadingFrom: storeDir, vaniBinary: vaniBinary, resident: true))
         reply(r.reply, r.error)
     }
 
@@ -129,12 +131,16 @@ listener.resume()
 // exit(0) alone does not end serve: the kernel's closing of this process's end of serve's stdin
 // would, but only if no other process held a copy. Serve is asked to exit (stdin closed), waited
 // for, then terminated and waited for again, before the agent goes; from then on no serve starts.
+// The resident `vani answers serve` is stopped the same way (and killed if it ignores both), and
+// each check stops one whose vani binary was replaced.
 let idleLimit = 300.0
 Thread.detachNewThread { [service] in
     while true {
         Thread.sleep(forTimeInterval: 15)
+        SimilarResident.sweepShared()
         if service.idleSeconds() > idleLimit, !service.jobs.hasWork {
             AgentJobsBackends.stopServe()
+            SimilarResident.stopShared(exiting: true)
             exit(0)
         }
     }

@@ -21,6 +21,9 @@ public enum FillReports {
     static let maxCount = 100_000
     static let maxMs = 600_000
     static let maxBankChunks = 1000
+    /// ms.similar: the meaning check's calls, timed by the extension's background (fillreportwire.ts SIMILAR_VIAS).
+    static let maxSimilarCalls = 16
+    static let similarVias: Set<String> = ["oneshot", "resident", "fallback", "cache", "untimed", "pending"]
 
     static let triggers: Set<String> = ["fill", "step", "submit", "review", "apply", "suggest", "correction", "undo", "frames", "capture"]
     static let exits: Set<String> = ["done", "no_bank", "busy", "threw", "no_fields", "timeout"]
@@ -111,6 +114,7 @@ public enum FillReports {
     private static let hostRE = pattern("^[a-z0-9.-]{1,253}\\z")
     private static let versionRE = pattern("^[0-9]{1,5}(\\.[0-9]{1,5}){0,3}\\z")
     private static let buildRE = pattern("^[A-Za-z0-9._-]{0,40}\\z")
+    private static let similarViaRE = pattern("^[a-z_]{1,24}\\z")
 
     private static func record(_ x: Any?) -> [String: Any]? { x as? [String: Any] }
     private static func onlyKeys(_ o: [String: Any], _ allowed: [String]) -> Bool { o.keys.allSatisfy(allowed.contains) }
@@ -160,7 +164,7 @@ public enum FillReports {
 
     private static func msBlock(_ x: Any) -> [String: Any]? {
         let counters = ["total", "firstWrite", "bank", "scan", "meaning", "contacts", "choose"]
-        guard let m = record(x), onlyKeys(m, counters + ["rounds", "bankNative", "bankChunks"]), let rounds = m["rounds"] as? [Any],
+        guard let m = record(x), onlyKeys(m, counters + ["rounds", "bankNative", "bankChunks", "similar"]), let rounds = m["rounds"] as? [Any],
               rounds.count <= maxRounds else { return nil }
         var out: [String: Any] = [:]
         for k in counters {
@@ -180,7 +184,28 @@ public enum FillReports {
             out["bankNative"] = native
             out["bankChunks"] = chunks
         }
+        if let raw = m["similar"] {
+            guard let list = raw as? [Any], !list.isEmpty, list.count <= maxSimilarCalls else { return nil }
+            var calls: [[String: Any]] = []
+            for item in list { guard let c = similarCall(item) else { return nil }; calls.append(c) }
+            out["similar"] = calls
+        }
         return out
+    }
+
+    /// One ms.similar entry as kept, or nil (fillreportwire.ts similarCall): a native time only where the Mac app timed the
+    /// call, warm only for the resident process, and an unknown via of the right shape kept as untimed (wall only).
+    private static func similarCall(_ x: Any) -> [String: Any]? {
+        guard let c = record(x), onlyKeys(c, ["via", "wall", "native", "warm"]), let via = c["via"] as? String,
+              fits(similarViaRE, via), let wall = int(c["wall"], maxMs) else { return nil }
+        guard similarVias.contains(via) else { return ["via": "untimed", "wall": wall] }
+        guard ["oneshot", "resident", "fallback"].contains(via) else {
+            return c["native"] == nil && c["warm"] == nil ? ["via": via, "wall": wall] : nil
+        }
+        guard let native = int(c["native"], maxMs) else { return nil }
+        guard via == "resident" else { return c["warm"] == nil ? ["via": via, "wall": wall, "native": native] : nil }
+        guard BankValidator.isBool(c["warm"]) else { return nil }
+        return ["via": via, "wall": wall, "native": native, "warm": BankValidator.isTrue(c["warm"])]
     }
 
     /// The report as kept (the JSON object the TypeScript validateFillReport returns), or nil.

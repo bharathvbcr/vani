@@ -187,4 +187,51 @@ final class SimilarOpTests: XCTestCase {
         XCTAssertEqual(r["available"] as? Bool, false)
         XCTAssertNil(r["pairs"])
     }
+    // MARK: native timing (the fill report's ms.similar)
+
+    /// The op's reply says how long the vani call took in this process and what answered it, so the extension can tell
+    /// the call's own time from the hops before it. A check that did not run is timed too.
+    func testTheReplyCarriesTheVaniCallsOwnTime() throws {
+        let f = try fakeVani("sleep 0.3\n" + #"echo '{"available":true,"model":"m","split":1,"private":true,"pairs":[]}'"#)
+        let r = SimilarLabels(vaniBinary: f.vani).similar(r3)
+        XCTAssertEqual(r["available"] as? Bool, true)
+        let t = try XCTUnwrap(r["timing"] as? [String: Any], "\(r)")
+        XCTAssertEqual(t["via"] as? String, "oneshot")
+        XCTAssertNil(t["warm"], "a one-shot always loads the model: no warm flag")
+        let ms = try XCTUnwrap(t["ms"] as? Int)
+        XCTAssertGreaterThanOrEqual(ms, 250)
+        XCTAssertLessThan(ms, Int(SimilarOp.processSeconds * 1000) + 2000)
+        let down = SimilarLabels(vaniBinary: try fakeVani("exit 2").vani).similar(r3)
+        XCTAssertEqual(down["available"] as? Bool, false)
+        XCTAssertEqual((down["timing"] as? [String: Any])?["via"] as? String, "oneshot")
+    }
+
+    /// Safari's client relays the agent's reply through the same check; a well-formed timing goes with it, anything
+    /// else is dropped (the reply itself is unchanged by a bad timing).
+    func testTheRelayKeepsOnlyAWellFormedTiming() {
+        let reply: [String: Any] = ["available": true, "split": 1, "private": true, "pairs": [pair(0, 1)]]
+        for good: [String: Any] in [["ms": 960, "via": "oneshot"], ["ms": 95, "via": "resident", "warm": true],
+                                    ["ms": 0, "via": "resident", "warm": false], ["ms": 1890, "via": "fallback"]] {
+            var o = reply
+            o["timing"] = good
+            let r = SimilarOp.relayed(o, for: r3)
+            XCTAssertEqual(r["available"] as? Bool, true)
+            XCTAssertEqual(SimilarOp.Timing(r["timing"]), SimilarOp.Timing(good), "\(good)")
+        }
+        let bad: [Any] = [7, "960", [String: Any](), ["ms": -1, "via": "oneshot"], ["ms": 1.5, "via": "oneshot"],
+                          ["ms": "9", "via": "oneshot"], ["ms": 600_001, "via": "oneshot"], ["ms": 9, "via": "cache"],
+                          ["ms": 9, "via": "resident"], ["ms": 9, "via": "resident", "warm": 1], ["ms": 9, "via": "oneshot", "warm": true],
+                          ["ms": true, "via": "oneshot"], ["ms": 9, "via": "oneshot", "extra": 1]]
+        for (i, t) in bad.enumerated() {
+            var o = reply
+            o["timing"] = t
+            let r = SimilarOp.relayed(o, for: r3)
+            XCTAssertEqual(r["available"] as? Bool, true, "case \(i)")
+            XCTAssertNil(r["timing"], "case \(i): \(t)")
+        }
+        // A refused reply keeps its timing: the call still took that long.
+        let refused = SimilarOp.relayed(["available": true, "pairs": [], "timing": ["ms": 12, "via": "oneshot"]], for: r3)
+        XCTAssertEqual(refused["available"] as? Bool, false)
+        XCTAssertEqual((refused["timing"] as? [String: Any])?["ms"] as? Int, 12)
+    }
 }
