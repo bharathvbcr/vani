@@ -24,24 +24,49 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/decide"
 )
 
-type netDoer struct{ c *http.Client }
-
-func (d netDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
-	return d.c.Do(req.WithContext(ctx))
+// netDoer sends the test's requests and records each response's status, so a
+// subtest pins the status the adapter answered with and not only how the
+// client read it: the client reads a 500 as it reads a 422, and a 403 as a 401.
+type netDoer struct {
+	c        *http.Client
+	mu       sync.Mutex
+	statuses []int
 }
 
-func adapterBackend(t *testing.T, key string) *Backend {
+func (d *netDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, err := d.c.Do(req.WithContext(ctx))
+	if resp != nil {
+		d.mu.Lock()
+		d.statuses = append(d.statuses, resp.StatusCode)
+		d.mu.Unlock()
+	}
+	return resp, err
+}
+
+// first is the status of the first response, or 0 when none came back.
+func (d *netDoer) first() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.statuses) == 0 {
+		return 0
+	}
+	return d.statuses[0]
+}
+
+func adapterBackend(t *testing.T, key string) (*Backend, *netDoer) {
 	t.Helper()
 	endpoint := os.Getenv("QD_JEV_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("QD_JEV_ENDPOINT is not set: no Lappi adapter to talk to")
 	}
+	d := &netDoer{c: &http.Client{Timeout: 15 * time.Second}}
 	b, err := New(Config{
 		Endpoint:    endpoint,
 		Model:       "lappi-test",
@@ -52,11 +77,11 @@ func adapterBackend(t *testing.T, key string) *Backend {
 		State: func(q decide.Question) any {
 			return map[string]string{"task": q.Task, "text": string(q.Context)}
 		},
-	}, netDoer{&http.Client{Timeout: 15 * time.Second}})
+	}, d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b
+	return b, d
 }
 
 func adapterQuestion(task, text string, slots ...decide.Slot) decide.Question {
@@ -69,7 +94,7 @@ func TestLappiAdapter(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("Answered", func(t *testing.T) {
-		b := adapterBackend(t, token)
+		b, _ := adapterBackend(t, token)
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub role_fit=strong@0.8\nposting", roleFit))
 		if err != nil {
 			t.Fatal(err)
@@ -84,7 +109,7 @@ func TestLappiAdapter(t *testing.T) {
 	})
 
 	t.Run("Abstained", func(t *testing.T) {
-		b := adapterBackend(t, token)
+		b, _ := adapterBackend(t, token)
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub role_fit=noul\nposting", roleFit))
 		if err != nil {
 			t.Fatalf("an abstention is not a transport fault: %v", err)
@@ -99,7 +124,7 @@ func TestLappiAdapter(t *testing.T) {
 	})
 
 	t.Run("Mixed", func(t *testing.T) {
-		b := adapterBackend(t, token)
+		b, _ := adapterBackend(t, token)
 		x := decide.Slot{Name: "a", Options: []string{"x", "y"}}
 		y := decide.Slot{Name: "b", Options: []string{"x", "y"}}
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub a=y\n@stub b=noul\nposting", x, y))
@@ -115,7 +140,7 @@ func TestLappiAdapter(t *testing.T) {
 	})
 
 	t.Run("Refused", func(t *testing.T) {
-		b := adapterBackend(t, token)
+		b, d := adapterBackend(t, token)
 		// "noul" is qd's reserved abstain label, so an option of that name is a refusal of the
 		// whole request (reserved_option_name) that this client's own validation lets through.
 		reserved := decide.Slot{Name: "role_fit", Options: []string{"noul", "other"}}
@@ -125,6 +150,9 @@ func TestLappiAdapter(t *testing.T) {
 		}
 		if errors.Is(err, ErrAuth) {
 			t.Fatalf("a refusal must never read as an auth failure (it would latch the backend off): %v", err)
+		}
+		if s := d.first(); s != http.StatusUnprocessableEntity {
+			t.Fatalf("the refusal came back as HTTP %d, want 422: an adapter fault must not pass as a refusal", s)
 		}
 		rd := a.Slots["role_fit"]
 		if rd.Reading != decide.Unavailable || rd.Detail != "transport" || rd.Value != "" {
@@ -143,10 +171,13 @@ func TestLappiAdapter(t *testing.T) {
 		if token == "" {
 			t.Skip("QD_JEV_TOKEN is not set: the adapter is not asking for a token")
 		}
-		b := adapterBackend(t, token+"-wrong")
+		b, d := adapterBackend(t, token+"-wrong")
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub role_fit=strong\nposting", roleFit))
 		if !errors.Is(err, ErrAuth) {
 			t.Fatalf("want ErrAuth for a wrong token, got %v", err)
+		}
+		if s := d.first(); s != http.StatusUnauthorized {
+			t.Fatalf("a wrong token came back as HTTP %d, want 401", s)
 		}
 		if rd := a.Slots["role_fit"]; rd.Reading != decide.Unavailable || rd.Detail != "auth" {
 			t.Fatalf("got %+v", rd)
