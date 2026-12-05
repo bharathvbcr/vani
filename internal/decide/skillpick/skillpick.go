@@ -165,6 +165,12 @@ func (a *Asker) PickFrom(ctx context.Context, requirement string, el kbsync.Elig
 	if !a.on() {
 		return Result{Proposal: notAsked("disabled")}
 	}
+	// Fold the requirement once, so the shortlist reads the same text Pick
+	// asks about (its byte limit would otherwise count padding whitespace). One
+	// Pick would refuse keeps its raw form and Pick gives the reason.
+	if r, ok := requirementText(requirement); ok {
+		requirement = r
+	}
 	skills, rank := a.shortlist(ctx, requirement, EligibleSkills(el, bank))
 	p := a.Pick(ctx, requirement, skills)
 	p.Rank = rank
