@@ -143,6 +143,10 @@ type fieldRecall struct {
 	EmbeddingCosine recall `json:"embedding_rerank_gold_rows_ranked_by_cosine"`
 	EmbeddingBarred recall `json:"embedding_rerank_gold_rows_barred_from_the_embedder"`
 	EmbedFallbacks  int    `json:"embedding_fell_back_rows"`
+	// EmbedUnranked counts rows the re-rank does not rank by design: a field
+	// label that names a barred word, or fewer than two allowed values. They are
+	// scored on the word-overlap list and are not embedder failures.
+	EmbedUnranked int `json:"embedding_not_ranked_rows"`
 }
 
 // compareFields scores both retrievals on rows that the answer guard keeps.
@@ -166,7 +170,11 @@ func compareFields(ctx context.Context, rr *Rerank, rows []fieldRow, noul, skipp
 		orderLex(all)
 		out.LexicalNoFloor.add(rankOfKey(firstDistinct(all), r.goldKey))
 		got, tok := retrieveRanked(ctx, rr, r.label, r.bank)
-		if tok != RankEmbedding {
+		switch tok {
+		case RankEmbedding:
+		case "":
+			out.EmbedUnranked++
+		default:
 			out.EmbedFallbacks++
 		}
 		rank := rankOfKey(got, r.goldKey)
@@ -223,5 +231,26 @@ func TestRecallHarnessReadsRowsAndScoresBothArms(t *testing.T) {
 	}
 	if _, _, _, err := readFieldRows([]byte("{not json")); err == nil {
 		t.Fatal("a malformed row was accepted")
+	}
+}
+
+// A row the re-rank does not rank by design (a barred field label, or fewer
+// than two values) is not an embedder that failed: it is counted apart, so a
+// real run's fallback count still means the embedder broke.
+func TestRecallCountsUnrankedRowsApartFromFallbacks(t *testing.T) {
+	rows := []fieldRow{{
+		label:   "Email address",
+		goldKey: "contact email",
+		bank: []autofill.Answer{
+			{Key: "contact email", Value: []string{"someone@example.test"}},
+			{Key: "favourite colour", Value: []string{"teal"}},
+			{Key: "notice period", Value: []string{"two weeks"}},
+		},
+	}}
+	e := semantic.NewFakeEmbedder(256, nil)
+	rr := NewRerank(true, semantic.NewRanker(e, "", semantic.KindQuery, semantic.KindDocument))
+	got := compareFields(context.Background(), rr, rows, 0, 0)
+	if got.Rows != 1 || got.EmbedFallbacks != 0 || got.EmbedUnranked != 1 {
+		t.Fatalf("a barred label counted as an embedder fallback: %+v", got)
 	}
 }

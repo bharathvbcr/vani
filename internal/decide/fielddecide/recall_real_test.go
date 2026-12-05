@@ -50,7 +50,7 @@ func TestRealRecallFieldInput(t *testing.T) {
 		cancel()
 		_ = r.Close()
 		out[name] = res
-		t.Logf("%s: rows=%d noul=%d guarded=%d distinct_labels=%d distinct_pairs=%d fallbacks=%d", name, res.Rows, res.NoulRows, res.GuardedRows, res.DistinctLabels, res.DistinctPairs, res.EmbedFallbacks)
+		t.Logf("%s: rows=%d noul=%d guarded=%d distinct_labels=%d distinct_pairs=%d fallbacks=%d not_ranked=%d", name, res.Rows, res.NoulRows, res.GuardedRows, res.DistinctLabels, res.DistinctPairs, res.EmbedFallbacks, res.EmbedUnranked)
 		t.Logf("%s lexical(retrieve):   %s", name, res.Lexical)
 		t.Logf("%s lexical(no floor):   %s", name, res.LexicalNoFloor)
 		t.Logf("%s embedding(rerank):   %s", name, res.Embedding)
