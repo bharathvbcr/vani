@@ -3,9 +3,9 @@ package atomicfile_test
 import (
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 
@@ -40,15 +40,29 @@ func writeLeaf(t *testing.T, path, data string) {
 }
 
 // replaceLeaf renames a freshly made entry over path, as a writer's atomic
-// replace does.
+// replace does. Any setup failure is fatal: a test that could not build its
+// scenario must not read as a pass (see symlinkEntry for the one skip).
 func replaceLeaf(t *testing.T, path string, mk func(tmp string) error) {
 	t.Helper()
 	tmp := path + ".swap"
 	if err := mk(tmp); err != nil {
-		t.Skipf("cannot build the swap entry here: %v", err)
+		t.Fatalf("build the swap entry: %v", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := atomicfile.Rename(tmp, path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// symlinkEntry builds a symlink to target. It skips only where creating a
+// symlink is not supported (Windows without the privilege, or a platform that
+// reports ErrUnsupported); any other failure is fatal.
+func symlinkEntry(t *testing.T, target string) func(string) error {
+	return func(tmp string) error {
+		err := os.Symlink(target, tmp)
+		if err != nil && (runtime.GOOS == "windows" || errors.Is(err, errors.ErrUnsupported)) {
+			t.Skipf("symlinks are not supported here: %v", err)
+		}
+		return err
 	}
 }
 
@@ -62,7 +76,7 @@ func TestOpenReadFailedOpenLeafBecameSymlinkIsLinked(t *testing.T) {
 	writeLeaf(t, outside, "OUTSIDE")
 	writeLeaf(t, path, "inside")
 	attempts := failOpen(t, 1<<30, func(int) {
-		replaceLeaf(t, path, func(tmp string) error { return os.Symlink(outside, tmp) })
+		replaceLeaf(t, path, symlinkEntry(t, outside))
 	})
 	f, err := atomicfile.OpenRead(path)
 	if f != nil {
@@ -135,7 +149,10 @@ func TestOpenReadFailedOpenOnStableLeafSurfacesTheError(t *testing.T) {
 	}
 }
 
-func TestOpenReadFailedOpenLeafRemovedIsNotExist(t *testing.T) {
+// A failed open whose leaf then vanished is ambiguous. It must not read as
+// "no file yet": callers start from empty on not-exist and may write fresh
+// state, so the open error stands.
+func TestOpenReadFailedOpenLeafRemovedKeepsTheOpenError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state")
 	writeLeaf(t, path, "x")
 	attempts := failOpen(t, 1<<30, func(int) { _ = os.Remove(path) })
@@ -144,8 +161,69 @@ func TestOpenReadFailedOpenLeafRemovedIsNotExist(t *testing.T) {
 		f.Close()
 		t.Fatal("got a file")
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
+	if !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("got %v, want the open's EINVAL", err)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an ambiguous failure read as not-exist: %v", err)
+	}
+	if *attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", *attempts)
+	}
+}
+
+// When the open itself reports not-exist, that is the answer, whether or not
+// the leaf is still there.
+func TestOpenReadFailedOpenNotExistIsNotExist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	writeLeaf(t, path, "x")
+	var attempts int
+	t.Cleanup(atomicfile.SetOpenReadFileForTest(func(p string, flag int, perm os.FileMode) (*os.File, error) {
+		attempts++
+		_ = os.Remove(path)
+		return nil, &os.PathError{Op: "open", Path: p, Err: syscall.ENOENT}
+	}))
+	f, err := atomicfile.OpenRead(path)
+	if f != nil {
+		f.Close()
+		t.Fatal("got a file")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("got %v, want not-exist", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+}
+
+// The re-Lstat fails for a reason other than not-exist (the directory became
+// unsearchable during the open): the open error stands.
+func TestOpenReadFailedOpenLstatFailsKeepsTheOpenError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits do not make a directory unsearchable on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state")
+	writeLeaf(t, path, "x")
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	attempts := failOpen(t, 1<<30, func(int) {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Error(err)
+		}
+	})
+	f, err := atomicfile.OpenRead(path)
+	if f != nil {
+		f.Close()
+		t.Fatal("got a file")
+	}
+	if !errors.Is(err, syscall.EINVAL) {
+		t.Fatalf("got %v, want the open's EINVAL", err)
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EACCES) {
+		t.Fatalf("the Lstat's error replaced the open error: %v", err)
 	}
 	if *attempts != 1 {
 		t.Fatalf("attempts = %d, want 1", *attempts)
