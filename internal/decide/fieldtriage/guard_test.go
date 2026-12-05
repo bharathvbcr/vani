@@ -197,12 +197,17 @@ func TestPersonalReadsNameContactAndGuardedWordings(t *testing.T) {
 }
 
 func TestPersonalValueReadsContactShapes(t *testing.T) {
-	for _, v := range []string{"someone@example.test", "https://example.test/p", "www.example.test", "+1 (555) 010-0199", "5550100199", "my email is x"} {
+	for _, v := range []string{"someone@example.test", "https://example.test/p", "www.example.test", "+1 (555) 010-0199", "5550100199", "555-0100", "Visa sponsorship needed"} {
 		if !PersonalValue(v) {
 			t.Errorf("PersonalValue(%q) = false, want true", v)
 		}
 	}
-	for _, v := range []string{"two weeks", "5", "compilers", "100k-120k", "Open to it"} {
+	// A value is prose the applicant wrote: ordinary words such as "address",
+	// "state" or "link" and a year range are not personal data, and dropping
+	// them would empty long-answer fields.
+	for _, v := range []string{"two weeks", "5", "compilers", "100k-120k", "Open to it", "100000",
+		"I like to address hard problems", "state of the art", "happy to relocate to any location",
+		"see the link above", "2019-2023", "2019 - 2023"} {
 		if PersonalValue(v) {
 			t.Errorf("PersonalValue(%q) = true, want false", v)
 		}
