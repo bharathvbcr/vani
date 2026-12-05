@@ -22,7 +22,10 @@
 // and a field whose own label asks for one reads not_asked (personal_field)
 // without retrieval or a call (fieldtriage.Personal is the one classifier).
 // The select family's question holds only the page's own label and options,
-// never a saved value.
+// never a saved value; a select with an option shaped like an email address,
+// web address or phone number (fieldtriage.PersonalShape) reads not_asked
+// (personal_field). Its label is guarded by Sensitive only, so "Country" is
+// asked: the model chooses among the page's options and is not told an answer.
 package fielddecide
 
 import (
@@ -178,6 +181,14 @@ func (a *Asker) Select(ctx context.Context, f fieldtriage.Field) Proposal {
 	}
 	if sensitive(l) || sensitive(f.Options...) {
 		return notAsked(p, "sensitive")
+	}
+	// A site can render the applicant's own emails or phones as options: an
+	// option with a contact shape, or one the check cannot read, keeps the
+	// field out of a question. Options are not read for name or place words.
+	for _, o := range f.Options {
+		if fieldtriage.PersonalShape(o) {
+			return notAsked(p, "personal_field")
+		}
 	}
 	if !validOptions(f.Options) {
 		return notAsked(p, "invalid_options")

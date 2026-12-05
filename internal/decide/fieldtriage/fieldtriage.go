@@ -226,7 +226,20 @@ func Personal(text string) bool {
 // or "link" are ordinary words; what a value is about is read from its key and
 // labels (Personal).
 func PersonalValue(value string) bool {
-	return Sensitive(value) != "" || Sensitive(personalSeps.Replace(value)) != "" || emailShapeRE.MatchString(value) || urlShapeRE.MatchString(value) || phoneShapeRE.MatchString(value)
+	return PersonalShape(value) || Sensitive(value) != "" || Sensitive(personalSeps.Replace(value)) != ""
+}
+
+// PersonalShape reports whether text has the shape of a contact value (an
+// email address, a web address or a phone number: emailShapeRE, urlShapeRE,
+// phoneShapeRE), or cannot be read (not UTF-8, or over MaxLabelRunes), which is
+// reported personal so text the check cannot see never reaches a prompt. It
+// reads shape only, never words: it is the check for text that is not about
+// the applicant by its wording, such as a select's options.
+func PersonalShape(text string) bool {
+	if !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxLabelRunes {
+		return true
+	}
+	return emailShapeRE.MatchString(text) || urlShapeRE.MatchString(text) || phoneShapeRE.MatchString(text)
 }
 
 // Sensitive returns the category a label is pinned to by Guard, SelfID for a
