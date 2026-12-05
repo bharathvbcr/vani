@@ -24,8 +24,11 @@
 // The select family's question holds only the page's own label and options,
 // never a saved value; a select with an option shaped like an email address,
 // web address or phone number (fieldtriage.PersonalShape) reads not_asked
-// (personal_field). Its label is guarded by Sensitive only, so "Country" is
-// asked: the model chooses among the page's options and is not told an answer.
+// (personal_field). In both families a label shaped like a contact value
+// reads personal_field too, since the label is copied into the question. A
+// select's label is not read for names or places (Sensitive only), so
+// "Country" is asked: the model chooses among the page's options and is not
+// told an answer.
 package fielddecide
 
 import (
@@ -154,14 +157,22 @@ func kindToken(k string) string {
 	return "unknown"
 }
 
-// label returns f's label folded to single spaces, or false when it is empty,
-// not UTF-8 or over fieldtriage.MaxLabelRunes.
-func label(f fieldtriage.Field) (string, bool) {
+// label returns f's label folded to single spaces, or a not_asked reason:
+// invalid_label when it is empty, not UTF-8 or over fieldtriage.MaxLabelRunes,
+// and personal_field when it has the shape of a contact value
+// (fieldtriage.PersonalShape: an email address, web address or phone number).
+// The label is copied into the question, so a page that renders the
+// applicant's own email or phone into it must not reach the backend. Both
+// families read their label here.
+func label(f fieldtriage.Field) (string, string) {
 	l := strings.Join(strings.Fields(f.Label), " ")
 	if l == "" || !utf8.ValidString(l) || utf8.RuneCountInString(l) > fieldtriage.MaxLabelRunes {
-		return "", false
+		return "", "invalid_label"
 	}
-	return l, true
+	if fieldtriage.PersonalShape(l) {
+		return "", "personal_field"
+	}
+	return l, ""
 }
 
 func sensitive(texts ...string) bool {
@@ -190,9 +201,9 @@ func (a *Asker) Select(ctx context.Context, f fieldtriage.Field) Proposal {
 	case len(f.Options) < 2:
 		return notAsked(p, "too_few_options")
 	}
-	l, ok := label(f)
-	if !ok {
-		return notAsked(p, "invalid_label")
+	l, why := label(f)
+	if why != "" {
+		return notAsked(p, why)
 	}
 	if sensitive(l) || sensitive(f.Options...) {
 		return notAsked(p, "sensitive")
@@ -225,9 +236,9 @@ func (a *Asker) Input(ctx context.Context, f fieldtriage.Field, bank []autofill.
 	case f.Kind != fieldtriage.KindText && f.Kind != fieldtriage.KindLong:
 		return InputResult{Proposal: notAsked(p, "not_input_field")}
 	}
-	l, ok := label(f)
-	if !ok {
-		return InputResult{Proposal: notAsked(p, "invalid_label")}
+	l, why := label(f)
+	if why != "" {
+		return InputResult{Proposal: notAsked(p, why)}
 	}
 	if sensitive(l) {
 		return InputResult{Proposal: notAsked(p, "sensitive")}
