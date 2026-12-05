@@ -396,8 +396,8 @@ extension previews them; nothing is written until the person applies them.
 
 **The owner waived the personal-data rule for this command (2026-12-02):** unlike `suggest` and
 `draft`, it sends saved answers (contact details and work authorization included) to the
-provider the request names. The extension leaves out secret answers always and self-ID answers
-unless self-ID capture is on.
+review provider: the one the request names, else `autofill.provider`. The extension leaves out
+secret answers always and self-ID answers unless self-ID capture is on.
 
 Providers (`autofill.provider`, or the request's `provider`; default `claude-code`):
 
