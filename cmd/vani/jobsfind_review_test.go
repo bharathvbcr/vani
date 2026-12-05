@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,7 +238,7 @@ func TestServeFindSaysAFailedRefreshOnce(t *testing.T) {
 		if out := askServed(t, s, e, page, false); out.Job == nil {
 			t.Fatalf("a find beside a failed refresh: %+v", out)
 		}
-		settle(res)
+		settleSaid(res)
 	}
 	fail.set(errors.New("the disk went away"))
 	for range 3 {
@@ -307,14 +308,16 @@ func TestServeFindWaitsPastAViewTheReadOvertook(t *testing.T) {
 }
 
 // gateWriter blocks every Write until gate closes, saying on entered that one
-// began.
+// began and counting them.
 type gateWriter struct {
 	entered chan struct{}
 	gate    chan struct{}
+	writes  atomic.Int32
 	buf     syncBuffer
 }
 
 func (w *gateWriter) Write(p []byte) (int, error) {
+	w.writes.Add(1)
 	select {
 	case w.entered <- struct{}{}:
 	default:
@@ -323,41 +326,93 @@ func (w *gateWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-// A refresh is seen to have ended (gone from the resident, its done closed)
-// only once its warning is written: a test or a caller that waits for it
-// then reads stderr whole.
-func TestServeFindRefreshEndsAfterItsWarning(t *testing.T) {
+// settledWithin is settle bounded: a refresh in flight must end within 10 s.
+func settledWithin(t *testing.T, res *jobsResident, what string) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { settle(res); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not end while a warning was stuck", what)
+	}
+}
+
+// settleSaid is settle, then the wait for the last refresh's warning to be
+// written (its said): a refresh ends before it writes.
+func settleSaid(res *jobsResident) {
+	settle(res)
+	res.mu.Lock()
+	f := res.lastRefresh
+	res.mu.Unlock()
+	if f != nil {
+		<-f.said
+	}
+}
+
+// A failed refresh says so after it has ended, so a stderr that blocks (a
+// pipe nobody reads) holds up no find: refreshes that fail alike meanwhile
+// end without writing again, and once the ledger reads again a --fresh find
+// answers while the first warning is still stuck.
+func TestServeFindAnswersWhileAWarningIsStuck(t *testing.T) {
 	e, _ := findFixture(t)
 	w := &gateWriter{entered: make(chan struct{}, 1), gate: make(chan struct{})}
 	e.stderr = w
 	s, res, clk := keptFindServer(t, e)
+	var freed sync.Once
+	free := func() { freed.Do(func() { close(w.gate) }) }
+	defer free()
+	var fail errorBox
+	res.refreshHook = fail.get
 	const page = "https://boards.greenhouse.io/acme/jobs/1"
 	askServed(t, s, e, page, false)
-	res.refreshHook = func() error { return errors.New("the disk went away") }
+	fail.set(errors.New("the disk went away"))
 	clk.add(findRefreshAfter + time.Second)
 	askServed(t, s, e, page, false) // starts the refresh that fails
 	select {
 	case <-w.entered:
 	case <-time.After(10 * time.Second):
-		close(w.gate)
 		t.Fatal("the failed refresh wrote nothing")
 	}
-	settled := make(chan struct{})
-	go func() { settle(res); close(settled) }()
-	select {
-	case <-settled:
-		close(w.gate)
-		t.Fatal("the refresh looked ended while its warning was still being written")
-	case <-time.After(100 * time.Millisecond):
+	res.mu.Lock()
+	stuck := res.lastRefresh // the refresh whose warning is stuck
+	res.mu.Unlock()
+	answered := func(why string, flags ...string) {
+		t.Helper()
+		got := make(chan jobFindJSON, 1)
+		go func() {
+			resp := s.runOp("f", serveOps["find"], append([]string{"--url", page}, flags...))
+			var out jobFindJSON
+			if resp.OK {
+				decodeJSON(t, resp.Result, &out)
+			}
+			got <- out
+		}()
+		select {
+		case out := <-got:
+			if out.Job == nil {
+				t.Fatalf("%s: %+v", why, out)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the find waited on a refresh stuck writing its warning", why)
+		}
 	}
-	close(w.gate)
-	select {
-	case <-settled:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the refresh never ended after its warning was written")
+	clk.add(findRefreshAfter + time.Second)
+	answered("a find while the warning is stuck")
+	settledWithin(t, res, "a refresh that failed alike") // it ended
+	fail.set(errors.New("permission denied"))
+	clk.add(findRefreshAfter + time.Second)
+	answered("a find while the warning is stuck, failing differently")
+	settledWithin(t, res, "a refresh that failed differently") // not said while the first write is stuck: no second writer
+	fail.set(nil)
+	answered("a --fresh find once the ledger reads again", "--fresh")
+	if n := w.writes.Load(); n != 1 {
+		t.Fatalf("%d warnings written while the first was stuck, want 1", n)
 	}
-	if !strings.Contains(w.buf.String(), "the disk went away") {
-		t.Fatalf("the warning: %q", w.buf.String())
+	free()
+	<-stuck.said
+	if n := strings.Count(w.buf.String(), "find view was not refreshed"); n != 1 {
+		t.Fatalf("said %d times, want 1:\n%s", n, w.buf.String())
 	}
 }
 

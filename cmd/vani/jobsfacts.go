@@ -123,10 +123,14 @@ type jobsResident struct {
 	clock       func() time.Time
 	refreshHook func() error
 	closeWait   time.Duration
-	// stderr is where a failed refresh is said (logRefresh); refreshSaid is
-	// the failure said last, "" after a refresh that worked. Guarded by mu.
+	// stderr is where a failed refresh is said (noteRefresh); refreshSaid is
+	// the failure said last, "" after a refresh that worked; saying is set
+	// while a warning is being written; lastRefresh is the refresh started
+	// last (for tests, which wait on its said). Guarded by mu.
 	stderr      io.Writer
 	refreshSaid string
+	saying      bool
+	lastRefresh *findRefresh
 	// matchHook (nil: none) runs in each find just before its match, with mu
 	// released; viewHook (nil: none) in a refresh between its snapshot and
 	// its view's install, with mu released. Tests set them.
@@ -202,10 +206,12 @@ const (
 var errResidentClosed = errors.New("jobs: the server is shutting down")
 
 // findRefresh is one refresh of the find view: done closes when it ended, err
-// is why it failed.
+// is why it failed, and said closes once its failure is written to stderr
+// (at once when it says nothing), after done.
 type findRefresh struct {
 	done chan struct{}
 	err  error
+	said chan struct{}
 }
 
 // startRefresh is the refresh in flight, or a new one started in the
@@ -214,26 +220,29 @@ func (r *jobsResident) startRefresh() *findRefresh {
 	if r.refresh != nil {
 		return r.refresh
 	}
-	f := &findRefresh{done: make(chan struct{})}
-	r.refresh = f
+	f := &findRefresh{done: make(chan struct{}), said: make(chan struct{})}
+	r.refresh, r.lastRefresh = f, f
 	r.refreshes++
 	go func() {
+		defer close(f.said)
 		err := r.refreshView()
 		r.mu.Lock()
-		f.err, r.refreshErr = err, err
+		f.err, r.refreshErr, r.refresh = err, err, nil
 		say := r.noteRefresh(err)
 		r.mu.Unlock()
-		// Said before the refresh is unregistered and done closes, outside
-		// mu (a slow stderr never holds up a find): whoever sees the refresh
-		// ended (gone from r.refresh, or done closed) sees its warning
-		// written. Finds that join it meanwhile wait on done, as for any.
-		if say != "" && r.stderr != nil {
+		close(f.done)
+		// Said after the refresh ended and outside mu: a stderr that blocks
+		// (a pipe nobody reads) holds up no find and no later refresh, only
+		// this goroutine, and at most one such write is in flight (saying).
+		if say == "" {
+			return
+		}
+		if r.stderr != nil {
 			fmt.Fprintf(r.stderr, "vani: jobs serve: the find view was not refreshed, and finds answer from the one before it (at most %s old, then they fail): %s\n", findStaleMax, say)
 		}
 		r.mu.Lock()
-		r.refresh = nil
+		r.saying = false
 		r.mu.Unlock()
-		close(f.done)
 	}()
 	return f
 }
@@ -322,7 +331,12 @@ func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeTex
 			// A view's read that advanced the Reader while the refresh built
 			// its view outside mu leaves that view older than the records the
 			// read returned. Once more, then, with a refresh started now,
-			// whose advance comes after that read: two rounds at most.
+			// whose advance comes after that read: two rounds at most. A read
+			// that lands while the second round builds its view too leaves
+			// the find answering one generation behind it: a window that
+			// needs a read during each of two refreshes in a row, closes with
+			// the next find, and stays inside findStaleMax. It is kept rather
+			// than failing the find or looping while reads keep landing.
 			if round > 0 || r.closed || r.finds == nil || r.finds.gen >= r.readGen {
 				break
 			}
@@ -383,16 +397,20 @@ func (e *env) openJobsResident() (*jobsResident, error) {
 // or "": a failure is said once, not again by the refreshes that fail alike
 // after it (every find past findRefreshAfter starts one), and said again
 // only after a refresh worked or with a different error. Shutdown is not a
-// failure. r.mu is held.
+// failure. While a warning is still being written (saying) nothing more is
+// said or recorded, so writes never pile up behind a stderr that blocks, and
+// a different failure met meanwhile is said by the next refresh that fails
+// so once the write is done. The caller clears saying after its write.
+// r.mu is held.
 func (r *jobsResident) noteRefresh(err error) string {
 	switch {
 	case err == nil:
 		r.refreshSaid = ""
 		return ""
-	case errors.Is(err, errResidentClosed) || err.Error() == r.refreshSaid:
+	case errors.Is(err, errResidentClosed) || err.Error() == r.refreshSaid || r.saying:
 		return ""
 	}
-	r.refreshSaid = err.Error()
+	r.refreshSaid, r.saying = err.Error(), true
 	return r.refreshSaid
 }
 
