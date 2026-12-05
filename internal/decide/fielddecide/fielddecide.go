@@ -213,7 +213,13 @@ func (a *Asker) Input(ctx context.Context, f fieldtriage.Field, bank []autofill.
 	if sensitive(l) {
 		return InputResult{Proposal: notAsked(p, "sensitive")}
 	}
-	cands, rank := retrieveRanked(ctx, a.rerank, l, bank)
+	// Embed only for a question that will be asked: not for a task Lappi does not
+	// serve (the model would load and the cache be written for nothing).
+	rr := a.rerank
+	if !a.b.Serves(TaskInput) {
+		rr = nil
+	}
+	cands, rank := retrieveRanked(ctx, rr, l, bank)
 	p.Rank = rank
 	if len(cands) < 2 {
 		return InputResult{Proposal: notAsked(p, "too_few_candidates")}

@@ -54,6 +54,8 @@ func TestRealRecallFieldInput(t *testing.T) {
 		t.Logf("%s lexical(retrieve):   %s", name, res.Lexical)
 		t.Logf("%s lexical(no floor):   %s", name, res.LexicalNoFloor)
 		t.Logf("%s embedding(rerank):   %s", name, res.Embedding)
+		t.Logf("%s   gold ranked by cosine: %s", name, res.EmbeddingCosine)
+		t.Logf("%s   gold barred from the embedder: %s", name, res.EmbeddingBarred)
 		if res.EmbedFallbacks != 0 {
 			t.Errorf("%s: %d rows fell back to word overlap, so the embedding arm is not a measurement", name, res.EmbedFallbacks)
 		}

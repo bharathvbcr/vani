@@ -265,8 +265,12 @@ func (a *Asker) shortlist(ctx context.Context, requirement string, skills []stri
 	if len(skills) <= MaxOptions || a == nil || a.rerank == nil {
 		return Shortlist(requirement, skills), ""
 	}
+	// Embed only for a question that will be asked: not for a request Pick will
+	// refuse (no backend, an invalid or sensitive requirement) nor for a task
+	// Lappi does not serve, so the model is not loaded and the cache is not
+	// written for nothing.
 	req, ok := requirementText(requirement)
-	if !ok {
+	if !ok || a.b == nil || !a.b.Serves(Task) || fieldtriage.Sensitive(req) != "" {
 		return Shortlist(requirement, skills), ""
 	}
 	cos, tok := a.rerank.Scores(ctx, req, skills)

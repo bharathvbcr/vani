@@ -17,6 +17,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/decide/fielddecide"
 	"github.com/bharathvbcr/Vani/internal/semantic"
+	"github.com/bharathvbcr/decide"
 )
 
 // recRanker records every query and document it is given, then ranks with the
@@ -127,6 +128,52 @@ func TestRerankAtOrUnderTheCapIsNeverRankedAndOffIsTheLexicalPath(t *testing.T) 
 	}
 	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
 		t.Fatalf("%d entries written with re-rank off", len(ents))
+	}
+}
+
+// unserved is a backend whose task Lappi does not serve (not trained yet).
+type unserved struct{ *fake }
+
+func (unserved) Serves(string) bool { return false }
+
+// A question that will not be asked is not embedded for: no backend, a sensitive
+// requirement, an invalid one or an unserved task read not_asked before the
+// ranker (and so the model and the cache) is touched.
+func TestNothingIsEmbeddedForAQuestionThatWillNotBeAsked(t *testing.T) {
+	bank := bankOf(map[string]string{
+		"e1": strings.Join(names(10), ", "), "e2": strings.Join(names(20)[10:], ", "),
+	})
+	el := eligibleOnly("e1", "e2")
+	for name, c := range map[string]struct {
+		a    func(rr *recRanker) *Asker
+		req  string
+		want string
+	}{
+		"no backend": {func(rr *recRanker) *Asker {
+			return newAsker(true, nil).WithRerank(fielddecide.NewRerank(true, rr))
+		}, synReq, "no_backend"},
+		"sensitive requirement": {func(rr *recRanker) *Asker {
+			return newAsker(true, &fake{reply: pick(0)}).WithRerank(fielddecide.NewRerank(true, rr))
+		}, "Must have work authorization in the United States", "sensitive"},
+		"invalid requirement": {func(rr *recRanker) *Asker {
+			return newAsker(true, &fake{reply: pick(0)}).WithRerank(fielddecide.NewRerank(true, rr))
+		}, "  ", "invalid_requirement"},
+		"task not served": {func(rr *recRanker) *Asker {
+			return newAsker(true, unserved{&fake{reply: pick(0)}}).WithRerank(fielddecide.NewRerank(true, rr))
+		}, synReq, "not_served"},
+	} {
+		dir := t.TempDir()
+		rr := newRecRanker(dir)
+		r := c.a(rr).PickFrom(context.Background(), c.req, el, bank)
+		if r.Reading != decide.NotAsked || r.Detail != c.want {
+			t.Errorf("%s: %+v, want not_asked %s", name, r.Proposal, c.want)
+		}
+		if rr.calls != 0 {
+			t.Errorf("%s: the ranker was called %d times for a question that was not asked", name, rr.calls)
+		}
+		if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+			t.Errorf("%s: %d files written", name, len(ents))
+		}
 	}
 }
 

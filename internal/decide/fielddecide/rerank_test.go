@@ -164,6 +164,44 @@ func TestRerankedCandidatesArePermutedBankAnswersAndDeterministic(t *testing.T) 
 	}
 }
 
+// unserved is a backend whose task Lappi does not serve (not trained yet).
+type unserved struct{ *fake }
+
+func (unserved) Serves(string) bool { return false }
+
+func TestNothingIsEmbeddedForAQuestionThatWillNotBeAsked(t *testing.T) {
+	// Two answers that word overlap finds, so the question reaches the backend.
+	bank := append(standardBank(), ans("education_level", "Master", "Level of education"), ans("degree_title", "MSc", "Level of education"))
+	for name, c := range map[string]struct {
+		a     func(rr *recRanker) *Asker
+		field fieldtriage.Field
+		want  string
+	}{
+		"no backend": {func(rr *recRanker) *Asker {
+			return newAsker(true, nil, t.TempDir()).WithRerank(NewRerank(true, rr))
+		}, textField("Level of education"), "no_backend"},
+		"sensitive label": {func(rr *recRanker) *Asker {
+			return newAsker(true, &fake{reply: pick(0)}, t.TempDir()).WithRerank(NewRerank(true, rr))
+		}, textField("Are you legally authorized to work in the United States?"), "sensitive"},
+		"task not served": {func(rr *recRanker) *Asker {
+			return newAsker(true, unserved{&fake{reply: pick(0)}}, t.TempDir()).WithRerank(NewRerank(true, rr))
+		}, textField("Level of education"), "not_served"},
+	} {
+		dir := t.TempDir()
+		rr := newRecRanker(dir)
+		res := c.a(rr).Input(context.Background(), c.field, bank)
+		if res.Reading != decide.NotAsked || res.Detail != c.want {
+			t.Errorf("%s: %+v, want not_asked %s", name, res.Proposal, c.want)
+		}
+		if rr.calls != 0 {
+			t.Errorf("%s: the ranker was called %d times for a question that was not asked", name, rr.calls)
+		}
+		if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+			t.Errorf("%s: %d files written", name, len(ents))
+		}
+	}
+}
+
 func TestRerankFailureKeepsTheLexicalCandidatesAndNamesTheCause(t *testing.T) {
 	bank := []autofill.Answer{
 		ans("education_level", "Master", "Level of education"),

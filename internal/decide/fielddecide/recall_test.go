@@ -137,7 +137,12 @@ type fieldRecall struct {
 	Lexical          recall `json:"lexical_retrieve"`
 	LexicalNoFloor   recall `json:"lexical_order_over_the_whole_pool"`
 	Embedding        recall `json:"embedding_rerank"`
-	EmbedFallbacks   int    `json:"embedding_fell_back_rows"`
+	// EmbeddingCosine and EmbeddingBarred split Embedding by whether the gold
+	// answer's wording may be embedded: a barred gold (contact, place, organisation,
+	// date or identity wording) is listed by word overlap only and never by cosine.
+	EmbeddingCosine recall `json:"embedding_rerank_gold_rows_ranked_by_cosine"`
+	EmbeddingBarred recall `json:"embedding_rerank_gold_rows_barred_from_the_embedder"`
+	EmbedFallbacks  int    `json:"embedding_fell_back_rows"`
 }
 
 // compareFields scores both retrievals on rows that the answer guard keeps.
@@ -145,7 +150,7 @@ type fieldRecall struct {
 // LexicalNoFloor orders the whole allowed pool by word overlap with no floor, so
 // the embedding is also compared on ranking alone; Embedding is retrieveRanked.
 func compareFields(ctx context.Context, rr *Rerank, rows []fieldRow, noul, skipped int) fieldRecall {
-	out := fieldRecall{NoulRows: noul, Skipped: skipped, Lexical: newRecall(), LexicalNoFloor: newRecall(), Embedding: newRecall()}
+	out := fieldRecall{NoulRows: noul, Skipped: skipped, Lexical: newRecall(), LexicalNoFloor: newRecall(), Embedding: newRecall(), EmbeddingCosine: newRecall(), EmbeddingBarred: newRecall()}
 	labels, pairs := map[string]bool{}, map[string]bool{}
 	for _, r := range rows {
 		pool := answerPool(r.label, r.bank)
@@ -164,7 +169,13 @@ func compareFields(ctx context.Context, rr *Rerank, rows []fieldRow, noul, skipp
 		if tok != RankEmbedding {
 			out.EmbedFallbacks++
 		}
-		out.Embedding.add(rankOfKey(got, r.goldKey))
+		rank := rankOfKey(got, r.goldKey)
+		out.Embedding.add(rank)
+		if i := slices.IndexFunc(pool, func(e poolEntry) bool { return e.c.Key == r.goldKey }); pool[i].embed {
+			out.EmbeddingCosine.add(rank)
+		} else {
+			out.EmbeddingBarred.add(rank)
+		}
 	}
 	out.DistinctLabels, out.DistinctPairs = len(labels), len(pairs)
 	return out

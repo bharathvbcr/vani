@@ -105,26 +105,44 @@ type skillRecall struct {
 	DistinctRequests int    `json:"distinct_requirement_texts"`
 	Lexical          recall `json:"lexical_shortlist_order"`
 	Embedding        recall `json:"embedding_rerank_order"`
-	EmbedFallbacks   int    `json:"embedding_fell_back_rows"`
+	// GoldZeroOverlap counts rows whose gold skill shares no word with the
+	// requirement: the lexical order puts those among the other zero-overlap
+	// skills in catalog first-seen order, so its r@4 and r@16 on them are order
+	// luck. LexicalOnOverlap and EmbeddingOnOverlap score the rows with an overlap.
+	GoldZeroOverlap    int    `json:"gold_rows_with_zero_word_overlap"`
+	LexicalOnOverlap   recall `json:"lexical_rows_with_some_overlap"`
+	EmbeddingOnOverlap recall `json:"embedding_rows_with_some_overlap"`
+	EmbedFallbacks     int    `json:"embedding_fell_back_rows"`
 }
 
 // compareSkills ranks the whole catalog for each pick row with both orders and
 // reads where the gold skill lands. Lexical is the order Shortlist cuts from.
 func compareSkills(ctx context.Context, rr *fielddecide.Rerank, rows []skillRow, catalog []string, noul, skipped int) skillRecall {
-	out := skillRecall{NoulRows: noul, Skipped: skipped, CatalogSize: len(catalog), Lexical: newRecall(), Embedding: newRecall()}
+	out := skillRecall{NoulRows: noul, Skipped: skipped, CatalogSize: len(catalog), Lexical: newRecall(), Embedding: newRecall(), LexicalOnOverlap: newRecall(), EmbeddingOnOverlap: newRecall()}
 	reqs := map[string]bool{}
 	for _, r := range rows {
 		out.Rows++
 		reqs[r.requirement] = true
 		lex := wordOverlap(r.requirement, catalog)
-		out.Lexical.add(slices.Index(order(catalog, lex, nil), r.gold))
+		lexRank := slices.Index(order(catalog, lex, nil), r.gold)
+		out.Lexical.add(lexRank)
+		overlap := lex[slices.Index(catalog, r.gold)] > 0
+		if overlap {
+			out.LexicalOnOverlap.add(lexRank)
+		} else {
+			out.GoldZeroOverlap++
+		}
 		cos, tok := rr.Scores(ctx, r.requirement, catalog)
+		embRank := lexRank
 		if tok != "" {
 			out.EmbedFallbacks++
-			out.Embedding.add(slices.Index(order(catalog, lex, nil), r.gold))
-			continue
+		} else {
+			embRank = slices.Index(order(catalog, lex, cos), r.gold)
 		}
-		out.Embedding.add(slices.Index(order(catalog, lex, cos), r.gold))
+		out.Embedding.add(embRank)
+		if overlap {
+			out.EmbeddingOnOverlap.add(embRank)
+		}
 	}
 	out.DistinctRequests = len(reqs)
 	return out

@@ -53,6 +53,7 @@ func TestRealRecallSkillPick(t *testing.T) {
 		t.Logf("%s: rows=%d noul=%d catalog=%d distinct_requirements=%d fallbacks=%d", name, res.Rows, res.NoulRows, res.CatalogSize, res.DistinctRequests, res.EmbedFallbacks)
 		t.Logf("%s lexical:   %s", name, res.Lexical)
 		t.Logf("%s embedding: %s", name, res.Embedding)
+		t.Logf("%s gold rows with zero word overlap: %d; with some overlap, lexical: %s; embedding: %s", name, res.GoldZeroOverlap, res.LexicalOnOverlap, res.EmbeddingOnOverlap)
 		if res.EmbedFallbacks != 0 {
 			t.Errorf("%s: %d rows fell back to word overlap, so the embedding arm is not a measurement", name, res.EmbedFallbacks)
 		}
