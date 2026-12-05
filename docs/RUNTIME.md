@@ -1172,6 +1172,16 @@ disabled with `VANI_NO_IDLE_WARM=1`):
   of entries that keep an eligible bullet, at most 16, else shortlisted) meets one posting
   requirement, or abstains. Off, every question reads `not_asked`. No caller in the daemon uses it
   yet; no requirement or skill text is logged or recorded.
+- **Embedding re-rank (`decide.embed_rerank`, default off, key absent):** with it on, the field-input
+  question's candidates (`internal/decide/fielddecide`) and the skills shortlist when more than 16
+  skills are eligible (`skillpick`) are ordered by EmbeddingGemma 2 cosine, on this Mac, instead of
+  word overlap; for field input the pool is every allowed bank answer, not only those that clear the
+  word-overlap floor. It needs a `-tags tessl` build and `semantic.snapshot`; without them, or when
+  the model fails or takes over 20 s, the word-overlap list is used and the proposal's `rank` token
+  says `embed_unavailable` or `embed_failed`. Only answer-bank key and label wordings (never a saved
+  value; contact, identity, organisation, date and location wordings are barred, as in
+  `internal/semantic`) and eligible skill terms are embedded; their vectors are kept in
+  `semantic/semantic-vectors.json` (hash-keyed, no text). Off, nothing is read, embedded or written.
 
 ## Compatibility: renamed keys (2026-10-19)
 

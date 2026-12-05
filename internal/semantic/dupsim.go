@@ -154,7 +154,7 @@ func NewTitledSimilarity(e Embedder, c *VectorCache, titles *TitleIndex) func(ct
 			texts = texts[:1]
 		}
 		var rep Report
-		rows, err := embedDistinct(ctx, e, c, texts, &rep)
+		rows, err := embedDistinct(ctx, e, c, texts, KindSimilarity, &rep)
 		if err != nil {
 			return 0, false, err
 		}

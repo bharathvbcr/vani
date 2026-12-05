@@ -371,6 +371,14 @@ type Decide struct {
 	// job requirement. Off (the default), the question reads not_asked and nothing
 	// is asked or retrieved.
 	SkillPick bool `json:"skill_pick,omitempty"`
+	// EmbedRerank orders the candidates of the field-input question and the skills
+	// shortlist by EmbeddingGemma similarity of wordings (fielddecide.Rerank),
+	// instead of word overlap alone. It needs a vani built with -tags tessl and
+	// semantic.snapshot; without them the word-overlap order stands. Off (the
+	// default), nothing is read, embedded or written for it. Only answer-bank key
+	// and label wordings and eligible skill terms are embedded, on this Mac,
+	// never a saved value.
+	EmbedRerank bool `json:"embed_rerank,omitempty"`
 }
 
 // Escalate configures decide.escalate. BelowP and MaxPerRun are pointers so an
