@@ -309,7 +309,7 @@ public final class SimilarResident: @unchecked Sendable {
         reader.stackSize = 256 * 1024
         reader.start()
         guard Self.write(Data(#"{"id":"hello","op":"hello"}"#.utf8) + Data([0x0A]), to: r, until: hardLimit) else {
-            Self.end(r, grace: grace, closeFirst: false)
+            detachAndEnd(r, closeFirst: false)
             return .failure(StartError(reason: "the resident process did not take its hello"))
         }
         let reason: String
@@ -327,7 +327,9 @@ public final class SimilarResident: @unchecked Sendable {
         case .tooLong: reason = "the resident process's hello was not a line it sends"
         case .timedOut: reason = "the resident process did not say hello by the hard limit"
         }
-        Self.end(r, grace: grace, closeFirst: false)
+        // Off this thread, as a request that times out is: a process that ignores SIGTERM would otherwise hold the
+        // caller two graces past its hard limit.
+        detachAndEnd(r, closeFirst: false)
         return .failure(StartError(reason: reason))
     }
 
