@@ -52,7 +52,8 @@ public final class SimilarResident: @unchecked Sendable {
     private var running: Running?
     /// Bumped by `stop` and `stopIfReplaced`: a start that began before a bump ends its process instead of publishing it.
     private var generation = 0
-    /// The file a start in progress spawned from, so `stopIfReplaced` can tell a start from a replaced binary.
+    /// The file the request in progress would start from, set by `ask` under the lock where it reads the generation
+    /// (and cleared when it returns), so `stopIfReplaced` can tell a pending start from a replaced binary.
     private var starting: BinaryIdentity?
     private var busy = false
     /// Set when the shared registry drops this resident (`stopShared`, or `shared` for other paths): `ask` then fails
@@ -82,6 +83,7 @@ public final class SimilarResident: @unchecked Sendable {
     /// Asks the process one request, starting it if none is running (or the one running is from a replaced binary),
     /// and returns by `hardLimit` whatever happens. Blocks; call it off the main thread.
     public func ask(_ request: SimilarOp.Request, vaniSeconds: Int, until hardLimit: DispatchTime) -> Outcome {
+        let identity = BinaryIdentity(binary)
         lock.lock()
         if retired {
             lock.unlock()
@@ -93,13 +95,15 @@ public final class SimilarResident: @unchecked Sendable {
         }
         busy = true
         var r = running
-        // Read with running: a stop() after this point, however soon, is seen by the start below.
+        // Read with running: a stop() after this point, however soon, is seen by the start below; and a sweep from
+        // here on sees this request's file in `starting`, so it can stop a start from a replaced binary.
         let gen = generation
+        starting = identity
         let hook = beforeStart
         lock.unlock()
-        defer { lock.lock(); busy = false; lock.unlock() }
+        defer { lock.lock(); busy = false; starting = nil; lock.unlock() }
 
-        guard let identity = BinaryIdentity(binary) else {
+        guard let identity else {
             stop()
             return .failed("the vani binary could not be read")
         }
@@ -210,9 +214,12 @@ public final class SimilarResident: @unchecked Sendable {
         if exiting { self.exiting = true }
         let r = current?.1
         current = nil
+        // Retired before the registry lets go of it, so no ask() can slip in between. Lock order: sharedLock, then
+        // the instance lock; nothing takes sharedLock while it holds an instance lock.
+        r?.retire()
         sharedLock.unlock()
+        afterUnregister?()
         guard let r else { return }
-        r.retire()
         if wait {
             r.stop()
         } else {
@@ -227,6 +234,9 @@ public final class SimilarResident: @unchecked Sendable {
         sharedLock.unlock()
         r?.stopIfReplaced()
     }
+
+    /// Called by `stopShared` once it has let go of the registry lock, before it stops the resident. Tests only.
+    nonisolated(unsafe) static var afterUnregister: (() -> Void)?
 
     /// Undoes `stopShared(exiting: true)`. Tests only.
     static func clearExiting() {
@@ -334,10 +344,6 @@ public final class SimilarResident: @unchecked Sendable {
         p.standardError = FileHandle.nullDevice
         let exited = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in exited.signal() }
-        lock.lock()
-        starting = identity
-        lock.unlock()
-        defer { lock.lock(); starting = nil; lock.unlock() }
         do { try p.run() } catch {
             return .failure(StartError(reason: "the resident process did not start: \(error.localizedDescription)"))
         }

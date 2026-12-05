@@ -48,7 +48,8 @@ import (
 //   - a model that could not be opened, or whose open ran out of time;
 //   - a model that failed during the pass (unavailable, a bad answer, a panic): refused E_RESTART, with the model's
 //     reply in error.reply, so the caller runs its one-shot now;
-//   - a config naming another snapshot than the open model's: refused E_RESTART; the process never holds two models.
+//   - a config naming another snapshot than the open model's: refused E_RESTART; the process never holds two models;
+//   - a panic in the pass outside the model (an internal defect): answered E_INTERNAL, since the pass did not finish.
 //
 // The model is opened on the first request that needs one, kept, and closed once when the process ends: stdin
 // closing (after the request in flight is answered), a signal, answersServeIdle with no request, or one of the ends
@@ -292,7 +293,8 @@ func (s *answersServer) similar(ctx context.Context, id string, params json.RawM
 	defer func() {
 		if p := recover(); p != nil {
 			fmt.Fprintf(s.errw, "vani: answers serve: internal defect: %v\n%s\n", p, debug.Stack())
-			d.resp, d.restart = answersResponse{ID: id, Error: &serveError{Code: serveErrInternal, Message: fmt.Sprintf("internal defect: %v", p)}}, false
+			// A pass that panicked did not finish: answer, then end the process rather than keep its model.
+			d.resp, d.restart = answersResponse{ID: id, Error: &serveError{Code: serveErrInternal, Message: fmt.Sprintf("internal defect: %v", p)}}, true
 		}
 	}()
 	warm := s.isWarm()

@@ -371,6 +371,47 @@ final class SimilarResidentTests: XCTestCase {
         XCTAssertEqual(f.pids.count, 2)
     }
 
+    /// A sweep that lands after ask() took the request and before its start began sees the pending start: when the file
+    /// was replaced in that gap, the process started from it is ended, never published, and the next request starts afresh.
+    func testASweepBeforeTheStartBeginsSeesThePendingStart() throws {
+        let f = try fake()
+        let res = resident(f)
+        let swap = { [unowned self] in try self.replace(f, version: "2") }
+        res.beforeStart = { [unowned res] in
+            do { try swap() } catch { XCTFail("the binary was not replaced: \(error)") }
+            res.stopIfReplaced()
+        }
+        let outcome = res.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: .now() + SimilarOp.processSeconds)
+        res.beforeStart = nil
+        guard case .failed(let why) = outcome else { return XCTFail("a start the sweep should have stopped answered: \(outcome)") }
+        XCTAssertTrue(why.contains("stopped while it started"), why)
+        XCTAssertNil(res.pid, "a process started across the sweep was published")
+        let pid = try XCTUnwrap(f.pids.first)
+        XCTAssertTrue(gone(pid), "the process started across the sweep was left running")
+        guard case .answered = res.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: .now() + SimilarOp.processSeconds) else {
+            return XCTFail("the request after the sweep did not start afresh")
+        }
+        XCTAssertEqual(f.pids.count, 2)
+    }
+
+    /// An ask() on a resident that stopShared has dropped, landing after the registry lock is released and before the
+    /// stop, is refused as retired and starts nothing.
+    func testAnAskInStopSharedsGapStartsNothing() throws {
+        let f = try fake()
+        SimilarResident.clearExiting()
+        defer { SimilarResident.afterUnregister = nil; SimilarResident.stopShared(); SimilarResident.clearExiting() }
+        let a = try XCTUnwrap(SimilarResident.shared(binary: f.vani, configPath: nil, stateDir: "/tmp/gap"))
+        let request = r3
+        let gap = OutcomeBox()
+        SimilarResident.afterUnregister = {
+            gap.set(a.ask(request, vaniSeconds: SimilarOp.vaniSeconds, until: .now() + SimilarOp.processSeconds))
+        }
+        SimilarResident.stopShared()
+        SimilarResident.afterUnregister = nil
+        XCTAssertEqual(gap.reason?.contains("retired"), true, "an ask in the gap was not refused as retired: \(String(describing: gap.reason))")
+        XCTAssertTrue(f.pids.isEmpty, "an ask in the gap started a process")
+    }
+
     /// A resident the shared registry dropped (stopShared, or shared() for other paths) never starts a process again for
     /// a caller that still holds it; a resident only stopped does.
     func testARetiredResidentStartsNothing() throws {

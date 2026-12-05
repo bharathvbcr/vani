@@ -564,7 +564,7 @@ func TestAnswersServeEndsAfterAPassThatRanOutOfTimeWithNativeWorkBusy(t *testing
 			close(release)
 		}
 	})
-	var embeds, closes atomic.Int32
+	var embeds, closeEntered, closes atomic.Int32
 	emb.hook = func(ctx context.Context, _ []string) ([][]float32, error, bool) {
 		embeds.Add(1)
 		native := make(chan struct{})
@@ -577,7 +577,7 @@ func TestAnswersServeEndsAfterAPassThatRanOutOfTimeWithNativeWorkBusy(t *testing
 		}
 	}
 	openEmbedder = func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
-		return emb, func() error { <-release; closes.Add(1); return nil }, nil
+		return emb, func() error { closeEntered.Add(1); <-release; closes.Add(1); return nil }, nil
 	}
 	a := startAnswersServe(t, time.Second)
 	s := simReplyOf(t, a.ask("1", `{"texts":["a b","c d"],"private":true}`))
@@ -594,8 +594,35 @@ func TestAnswersServeEndsAfterAPassThatRanOutOfTimeWithNativeWorkBusy(t *testing
 	if n := embeds.Load(); n != 1 {
 		t.Fatalf("%d Embed calls, want 1: no request may queue behind the busy model", n)
 	}
+	// Entered and still blocked: the exit path ran the close, and did not wait for it.
+	if n := closeEntered.Load(); n != 1 {
+		t.Fatalf("the model's close was entered %d times by the time serve ended, want 1", n)
+	}
 	if closes.Load() != 0 {
 		t.Fatalf("the model's close returned while its native work was busy")
+	}
+}
+
+// A pass that panics is answered as an internal defect, and the process then ends rather than keep the model that pass
+// was using: the model is kept only after a pass that finished.
+func TestAnswersServeEndsAfterAPassThatPanics(t *testing.T) {
+	_, emb := similarSetup(t)
+	c := countModel(t, emb)
+	old := similarTiers
+	similarTiers = func(context.Context, []string, []semantic.Pair) ([]string, error) {
+		panic("synthetic defect")
+	}
+	t.Cleanup(func() { similarTiers = old })
+	a := startAnswersServe(t, time.Second)
+	r := a.ask("1", `{"texts":["LinkedIn URL","LinkedIn profile URL"]}`)
+	if r.OK || r.Error == nil || r.Error.Code != serveErrInternal || !strings.Contains(r.Error.Message, "synthetic defect") {
+		t.Fatalf("%+v", r)
+	}
+	if err := a.ended(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if c.opens.Load() != 1 || c.closes.Load() != 1 {
+		t.Errorf("opens %d closes %d, want 1 and 1", c.opens.Load(), c.closes.Load())
 	}
 }
 
@@ -627,7 +654,11 @@ func TestAnswersServeBackstopAnswersAPassThatIgnoresItsDeadline(t *testing.T) {
 	if err := a.ended(time.Second); err != nil {
 		t.Fatal(err)
 	}
-	<-entered
+	select { // the cleanup must not restore similarTiers before the pass has read it
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pass never read similarTiers")
+	}
 }
 
 // Bad lines are refused as values and the session answers what follows them.
