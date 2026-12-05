@@ -8,6 +8,7 @@ type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => vo
 const g = globalThis as Record<string, unknown>;
 const saved = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
+let forgetLookups: () => void = () => undefined;
 const EXT = "chrome-extension://testextensionidxxxxxxxxxxxxxxxx/";
 let ownRoot: string | (() => string) = EXT;
 let local: Record<string, unknown> = {};
@@ -53,12 +54,14 @@ beforeAll(async () => {
     scripting: { executeScript: async () => [] },
     commands: { onCommand: on },
   };
-  await import("../src/background.ts?spa-url");
+  forgetLookups = (await import("../src/background.ts?spa-url")).findCache.clear;
 });
 afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; });
 beforeEach(() => { nativeSent = []; tabSent = []; ownRoot = EXT; nativeReply = () => ({ ok: true }); tabsById = []; });
 
+// Each ask reaches the host here: what is looked up is under test, not the worker's reuse of an answer (jobfind.test.ts).
 async function ask(msg: unknown, sender: object = {}): Promise<{ async: boolean; replies: unknown[] }> {
+  forgetLookups();
   const replies: unknown[] = [];
   let done: () => void = () => undefined;
   const answered = new Promise<void>(r => { done = r; });

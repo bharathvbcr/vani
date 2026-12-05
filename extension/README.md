@@ -576,7 +576,7 @@ flowchart LR
         CS["Content Script\n(Read-only form extraction)"]
         POPUP["Extension Popup / Panel\n(User View/Edit/Export)"]
         BG["Background Service Worker\n(Encryption & Sync Engine)"]
-        LOCAL_STORE[("chrome.storage.local\n(Fallback browser storage)")]
+        LOCAL_STORE[("chrome.storage.local\n(Browser-only installs)")]
     end
 
     subgraph NativeMac["Native macOS Layer"]
@@ -592,7 +592,7 @@ flowchart LR
     POPUP <-->|Direct UI actions| BG
 
     BG -->|If Mac App Connected| PIPE
-    BG -->|If Standalone| LOCAL_STORE
+    BG -->|If the Mac app has never answered| LOCAL_STORE
 
     PIPE --> HOST --> SAN
     SAN --> APPGROUP
@@ -606,7 +606,11 @@ flowchart LR
   answers still in the browser are merged into the app's bank (the newer answer per question
   wins) and then removed from the browser; if that fails or the browser copy is unreadable it is
   left in place. If the app answers with an error, the extension reports it rather than
-  silently writing to the browser, which would split the bank. Large banks are streamed
+  silently writing to the browser, which would split the bank. From the first time the app
+  answers, the bank is the app's for good: an app that then does not answer (not running, timed
+  out) is an error too. Nothing is read from or saved to the browser in its place, Fill stops
+  with "Vani could not read your saved answers", and captures and fill reports for the page are
+  skipped, since the per-site off switch lives in the bank that could not be read. Large banks are streamed
   in 500 KB chunks so Chrome's 1 MB native-messaging reply limit is never exceeded.
   Nothing is sent over the network: the extension has no host permission for any server
   and makes no network requests. The only new channel is the local native-messaging pipe to the

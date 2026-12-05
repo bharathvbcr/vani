@@ -1706,6 +1706,31 @@ async function init(): Promise<void> {
   await rescanTab(false);
 }
 
+/** The newest rescan; a follow-up row for an older one is dropped. */
+let rescanSeq = 0;
+/** The top frame's job lookup is bounded at 10 s by the background; this outlasts it so the host's own answer arrives. */
+const ROW_FOLLOW_MS = 12_000;
+
+/**
+ * The relevance with the Mac app's row in it, for a scan that rendered from the page alone. One ask of the tab's top frame,
+ * which joins the lookup its scan started or reads the one held (never a second); the answer is drawn only while this popup
+ * is still on the same rescan, tab and URL. A row that cannot come leaves the estimate on screen.
+ */
+async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>[0], view: HomeView, tab: chrome.tabs.Tab | undefined, seq: number): Promise<void> {
+  if (!t.relevance || tab?.id === undefined) return; // no posting read from the page: nothing was rated
+  let rel: RelevanceResult | undefined;
+  try {
+    const r = await toFrames<{ relevance?: RelevanceResult }>({ type: "getRelevance" }, { registered, tabId: tab.id, frameId: 0, timeoutMs: ROW_FOLLOW_MS });
+    rel = r.answered[0]?.reply.relevance;
+  } catch { return; }
+  if (!rel || seq !== rescanSeq) return;
+  const [now] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  if (now?.id !== tab.id || now?.url !== tab.url) return;
+  renderRelevance(rel);
+  const next = homeState({ ...input, relevance: rel });
+  if (next !== view) setHomeView(next);
+}
+
 async function rescanTab(notify = false): Promise<void> {
   const rescanBtn = $("#btn-rescan");
   if (rescanBtn) rescanBtn.classList.add("spinning");
@@ -1739,8 +1764,11 @@ async function rescanTab(notify = false): Promise<void> {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { url: t?.url, tabId: t?.id };
     }, tab?.id);
+    const seq = ++rescanSeq;
     await refresh();
 
+    // The scan does not wait on the Mac app's job lookup: everything below renders from the page alone, and the row
+    // that follows updates the relevance in place (followRow).
     const t = await scanTabExtended();
     activeJob = t.job;
     renderFrames(t.tabCoverage);
@@ -1750,13 +1778,14 @@ async function rescanTab(notify = false): Promise<void> {
     renderMissedChecklist(t.audit);
     // The scan only reports "disabled" for frames that found fields; the saved setting says it for the host outright.
     const off = t.tabCoverage.disabled || (host !== "" && current !== null && current !== undefined && hostDisabled(current, host));
-    const view = homeState({
+    const homeInput = {
       found: off ? 0 : t.tabCoverage.total.found,
       disabled: off,
       portal: t.portal,
       job: t.job,
       relevance: t.relevance,
-    });
+    };
+    const view = homeState(homeInput);
     if (view === "form") {
       status(coverageLine(t.tabCoverage.total) + (t.tabCoverage.frames.length > 1 ? ` Across ${t.tabCoverage.frames.length} frames.` : ""));
       renderCoverage(t.tabCoverage.total);
@@ -1766,6 +1795,7 @@ async function rescanTab(notify = false): Promise<void> {
     }
     renderJobActions(t.job, tab?.url);
     setHomeView(view);
+    void followRow(t, homeInput, view, tab, seq);
     if (notify) toast("Tab scan refreshed!");
   } catch (e) {
     statusError(e);
