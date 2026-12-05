@@ -2,7 +2,9 @@ package jev
 
 // The real Jev client against Lappi's qd-runtime Jev HTTP adapter (Lappi-decision,
 // crates/qd-runtime/src/jev_http.rs). The adapter runs a scripted stub model there; this file
-// runs here, so it is gated on QD_JEV_ENDPOINT and SKIPs without it. The endpoint must
+// runs here, so it is gated on QD_JEV_ENDPOINT and SKIPs as a whole without it. With an endpoint
+// set, QD_JEV_TOKEN is required too (the adapter must ask for a token, or the wrong-bearer case
+// cannot run) and a missing one fails the test rather than skipping that case. The endpoint must
 // name a loopback host and no redirect is followed: the test sends QD_JEV_TOKEN there. The Lappi side
 // (cargo test -p qd-runtime --test jev_http -- --ignored) starts the adapter, sets the
 // variables, runs this test, and FAILS if any subtest skipped or did not pass: a skip is not a
@@ -110,6 +112,21 @@ func adapterBackend(t *testing.T, endpoint, key string) (*Backend, *netDoer) {
 	return b, d
 }
 
+// adapterSettings checks the two environment values the test needs once an
+// endpoint is set: a loopback endpoint, and a token. An empty token is an error,
+// not a skipped case, because a run that cannot send a wrong bearer has not
+// pinned the 401 reading and must not look like a pass.
+func adapterSettings(raw, token string) (string, error) {
+	endpoint, err := adapterEndpoint(raw)
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return "", errors.New("QD_JEV_TOKEN is not set: the adapter must ask for a token so the wrong-bearer case can run")
+	}
+	return endpoint, nil
+}
+
 func adapterQuestion(task, text string, slots ...decide.Slot) decide.Question {
 	return decide.Question{Task: task, Prompt: "Does the posting fit?", Context: []byte(text), Slots: slots}
 }
@@ -119,11 +136,11 @@ func TestLappiAdapter(t *testing.T) {
 	if raw == "" {
 		t.Skip("QD_JEV_ENDPOINT is not set: no Lappi adapter to talk to")
 	}
-	endpoint, err := adapterEndpoint(raw)
+	token := os.Getenv("QD_JEV_TOKEN")
+	endpoint, err := adapterSettings(raw, token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := os.Getenv("QD_JEV_TOKEN")
 	roleFit := decide.Slot{Name: "role_fit", Options: []string{"strong", "weak", "none"}}
 	ctx := context.Background()
 
@@ -202,9 +219,6 @@ func TestLappiAdapter(t *testing.T) {
 	})
 
 	t.Run("BadToken", func(t *testing.T) {
-		if token == "" {
-			t.Skip("QD_JEV_TOKEN is not set: the adapter is not asking for a token")
-		}
 		b, d := adapterBackend(t, endpoint, token+"-wrong")
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub role_fit=strong\nposting", roleFit))
 		if !errors.Is(err, ErrAuth) {
@@ -236,6 +250,20 @@ func TestAdapterEndpointIsLoopbackOnly(t *testing.T) {
 		if _, err := adapterEndpoint(bad); err == nil {
 			t.Errorf("%s was accepted", bad)
 		}
+	}
+}
+
+// An endpoint without a token must fail the test, never skip the wrong-bearer case.
+func TestAdapterSettingsRequireToken(t *testing.T) {
+	const ep = "http://127.0.0.1:41000/v1/decisions"
+	if _, err := adapterSettings(ep, ""); err == nil {
+		t.Error("an empty token was accepted")
+	}
+	if got, err := adapterSettings(ep, "t"); err != nil || got != ep {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if _, err := adapterSettings("https://example.com/x", "t"); err == nil {
+		t.Error("a non-loopback endpoint was accepted")
 	}
 }
 
