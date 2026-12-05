@@ -23,7 +23,10 @@ import (
 // A Ranker opens its embedder and cache on the first Rank, never at
 // construction, so one that is never asked reads and writes nothing. It is safe
 // for concurrent use: one Rank embeds at a time, and a Rank waiting for its turn
-// returns its context's error when that context ends first.
+// returns its context's error when that context ends first. That turn includes
+// an Embed a timed-out Rank left running (callEmbed does not wait for it): the
+// next Rank and Close wait for it to return, so no second Embed runs beside it
+// and the model is never closed under it.
 type Ranker struct {
 	open func(ctx context.Context) (Embedder, func() error, error)
 	dir  string
@@ -32,9 +35,14 @@ type Ranker struct {
 
 	// gate holds the embedder and cache for one caller at a time. It is a
 	// channel, not a mutex, so a caller waiting for it still sees its own
-	// context end.
-	gate       chan struct{}
-	e          Embedder
+	// context end. A Rank whose context ended may have left an Embed running;
+	// the gate is then let go only when that Embed returns (release).
+	gate chan struct{}
+	// closeWait bounds how long Close waits for the gate.
+	closeWait time.Duration
+	// e is tracked so an Embed callEmbed abandoned stays counted until it
+	// returns.
+	e          *TrackedEmbedder
 	closeFn    func() error
 	cache      *VectorCache
 	cacheTried bool
@@ -68,13 +76,23 @@ func NewTesslRanker(c TesslConfig, dir string, query, doc Kind) *Ranker {
 }
 
 func newRanker(open func(context.Context) (Embedder, func() error, error), dir string, query, doc Kind) *Ranker {
-	return &Ranker{open: open, dir: dir, qk: query, dk: doc, gate: make(chan struct{}, 1)}
+	return &Ranker{open: open, dir: dir, qk: query, dk: doc, gate: make(chan struct{}, 1), closeWait: SimilarDeadline}
 }
 
 // Close releases the embedder if Rank opened one. A Ranker that was never asked
-// closes nothing.
+// closes nothing, and a second Close closes nothing again. Close waits for a
+// running Rank and for an Embed a timed-out Rank left running, at most
+// SimilarDeadline. Past that it closes nothing and returns an error: the model
+// stays open, never closed under a running Embed, and a later Close can close
+// it.
 func (r *Ranker) Close() error {
-	r.gate <- struct{}{}
+	timer := time.NewTimer(r.closeWait)
+	defer timer.Stop()
+	select {
+	case r.gate <- struct{}{}:
+	case <-timer.C:
+		return fmt.Errorf("semantic: ranker: an embedding still ran after %v; the model was not closed", r.closeWait)
+	}
 	defer func() { <-r.gate }()
 	f := r.closeFn
 	r.e, r.closeFn = nil, nil
@@ -99,7 +117,11 @@ func (r *Ranker) ensure(ctx context.Context) error {
 		if e == nil {
 			return fmt.Errorf("%w: no embedder", ErrUnavailable)
 		}
-		r.e, r.closeFn = e, closeFn
+		// The Ranker's own tracker, never TrackEmbedder's reuse: a tracker
+		// shared with other users would count their calls too, and the gate
+		// (release) must wait only for this Ranker's abandoned Embed. An
+		// inner tracker still counts the call from when it enters.
+		r.e, r.closeFn = &TrackedEmbedder{Embedder: e}, closeFn
 	}
 	if !r.cacheTried {
 		r.cacheTried = true
@@ -110,6 +132,25 @@ func (r *Ranker) ensure(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// release lets the gate go at the end of a Rank that held it. callEmbed
+// returns before its Embed does only when ctx has ended; then the gate is let
+// go by a goroutine once that Embed returns, so the caller is not held past
+// ctx and the next Rank or Close still waits its turn. The next pin is made
+// under the gate, after the Wait here has returned, so the WaitGroup is never
+// re-armed while it is being waited on. One Ranker has at most one such
+// goroutine: no other Rank runs until it ends.
+func (r *Ranker) release(ctx context.Context) {
+	t := r.e
+	if t == nil || ctx.Err() == nil {
+		<-r.gate
+		return
+	}
+	go func() {
+		t.wg.Wait()
+		<-r.gate
+	}()
 }
 
 // Rank returns one cosine per doc, in docs' order: the query is embedded with
@@ -144,7 +185,7 @@ func (r *Ranker) Rank(ctx context.Context, query string, docs []string) ([]float
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	defer func() { <-r.gate }()
+	defer r.release(ctx)
 	if err := r.ensure(ctx); err != nil {
 		return nil, err
 	}
