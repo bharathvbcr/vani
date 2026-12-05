@@ -245,13 +245,16 @@ public struct AgentJobsBackends: Sendable {
     /// Begins starting serve for the saved settings on a thread of its own, so a find meets a serve
     /// that is already loading; returns at once. Only the first call of this value starts anything
     /// (later ones return): the agent calls it on every browser request, and a serve that died is
-    /// started again only by a find, within its starts. Unreadable settings start nothing.
+    /// started again only by a find, within its starts. Unreadable settings start nothing, and neither
+    /// does a warm-up whose settings a change has overtaken: it never replaces the serve a request
+    /// started for newer settings (`JobsServeClient.warmShared`).
     public func warm() {
         guard warmed.claim() else { return }
         let storeDir = storeDir, vaniBinary = vaniBinary
         Thread.detachNewThread {
             guard let settings = try? DraftSettings.load(from: storeDir) else { return }
-            settings.jobsClient(vaniBinary: vaniBinary, resident: true, findOnly: true).serve?.start()
+            let paths = settings.jobsPaths
+            JobsServeClient.warmShared(binary: vaniBinary, configPath: paths.config, stateDir: paths.state, findOnly: true)
         }
     }
 

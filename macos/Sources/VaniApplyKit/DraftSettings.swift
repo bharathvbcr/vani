@@ -162,6 +162,11 @@ public struct DraftSettings: Codable, Equatable, Sendable {
         }
     }
 
+    /// The config and state folder vani is run with (nil: vani's default).
+    public var jobsPaths: (config: String?, state: String?) {
+        (vaniConfig.isEmpty ? nil : vaniConfig, vaniStateDir.isEmpty ? nil : vaniStateDir)
+    }
+
     /// `vani jobs` with the same config and state folder as drafting, so the app's Jobs
     /// tab, the Chrome host and the agent all read and write one set of marks. It reads no key.
     /// `resident` asks the process's one `vani jobs serve` for these paths (JobsServeClient.shared)
@@ -172,7 +177,7 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     public func jobsClient(vaniBinary: URL, timeout: TimeInterval = JobsClient.timeout,
                            exportTimeout: TimeInterval = JobsClient.exportTimeout, resident: Bool = false,
                            findOnly: Bool = false) -> JobsClient {
-        let config = vaniConfig.isEmpty ? nil : vaniConfig, state = vaniStateDir.isEmpty ? nil : vaniStateDir
+        let (config, state) = jobsPaths
         return JobsClient(vaniBinary: vaniBinary, configPath: config, stateDir: state,
                           halfLifeDays: jobsHalfLifeDays, timeout: timeout, exportTimeout: exportTimeout,
                           serve: resident ? JobsServeClient.shared(binary: vaniBinary, configPath: config, stateDir: state, findOnly: findOnly) : nil)

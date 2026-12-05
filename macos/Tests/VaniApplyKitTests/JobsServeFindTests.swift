@@ -17,6 +17,7 @@ final class JobsServeFindTests: XCTestCase {
     /// A fake vani in a directory of its own. As `jobs serve` it appends its state folder to `starts` and its pid to `pids`,
     /// waits `helloDelay` seconds before it reads anything (or exits then, with `dieBeforeHello`), says
     /// hello offering `ops`, appends every request line to `requests`, answers finds as `onFind` says,
+    /// (with `stallAfterHello` it then never reads again: it becomes `sleep 30`, same pid),
     /// and appends "eof" to `eof` when its stdin ends (with `ignoreEOF` it then waits on, and with
     /// `ignoreTERM` it ignores SIGTERM too). As a command it appends its arguments to `ran` and prints a find reply, or for an
     /// ingest reads its stdin and exits `ingestStatus`.
@@ -39,7 +40,7 @@ final class JobsServeFindTests: XCTestCase {
 
     func fake(ops: [String] = ["find", "gaps", "hello", "list", "show", "stats"], onFind: OnFind = .reply,
               helloDelay: Double = 0, dieBeforeHello: Bool = false, ignoreEOF: Bool = false,
-              ignoreTERM: Bool = false, ingestStatus: Int32 = 0) throws -> Fake {
+              ignoreTERM: Bool = false, stallAfterHello: Bool = false, ingestStatus: Int32 = 0) throws -> Fake {
         let dir = try tempDir(self)
         let list = ops.map { "\"\($0)\"" }.joined(separator: ",")
         let reply = #"printf '{"id":"%s","ok":true,"result":%s}\n' "$id" '\#(Self.found)'"#
@@ -68,7 +69,8 @@ final class JobsServeFindTests: XCTestCase {
             printf '%s\n' "$line" >> "$d/requests"
             id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
             case "$line" in
-              *'"op":"hello"'*) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":[\#(list)]}}\n' "$id" ;;
+              *'"op":"hello"'*) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":[\#(list)]}}\n' "$id"
+                [ \#(stallAfterHello ? 1 : 0) = 1 ] && exec /bin/sleep 30 ;;
               *'"op":"find"'*) n=$((n+1)); \#(onFindScript) ;;
               *) \#(bad) ;;
             esac
@@ -443,7 +445,77 @@ final class JobsServeFindTests: XCTestCase {
         XCTAssertEqual(f.starts.count, 1, "a serve started while the agent was exiting")
     }
 
+    /// A client handed out before the agent began stopping serve to exit, that reaches its find after
+    /// the old serve was stopped, starts no serve: nothing would stop it.
+    func testAClientIssuedBeforeTheAgentStopsStartsNoServeAfter() throws {
+        let f = try fake()
+        let state = try tempDir(self).path
+        _ = try agent(f, state: state)
+        let held = JobsServeClient.shared(binary: f.vani, configPath: nil, stateDir: state, findOnly: true)
+        XCTAssertNotNil(try held.find(args: ["--url", Self.page], timeout: 4))
+        XCTAssertTrue(AgentJobsBackends.stopServe())
+        XCTAssertNil(try held.find(args: ["--url", Self.page], timeout: 4), "the stopped client asked a serve")
+        held.start()
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(f.starts.count, 1, "a client issued before the stop started a serve after it")
+        XCTAssertNotNil(held.unavailable)
+    }
+
+    /// A warm-up holding settings read before a change does not stop the serve a request already
+    /// started for the new settings, and starts none for the old ones.
+    func testAStaleWarmUpDoesNotReplaceTheCurrentServe() throws {
+        let f = try fake()
+        let old = try tempDir(self).path, new = try tempDir(self).path
+        let (a, _) = try agent(f, state: old) // the settings the warm-up reads: the old ones
+        let current = JobsServeClient.shared(binary: f.vani, configPath: nil, stateDir: new, findOnly: true)
+        XCTAssertNotNil(try current.find(args: ["--url", Self.page], timeout: 4))
+        let pid = try XCTUnwrap(current.pid)
+        a.warm()
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(f.starts, [new], "the stale warm-up started a serve for the old settings")
+        XCTAssertEqual(f.eofs, 0, "the stale warm-up stopped the current serve")
+        XCTAssertEqual(current.pid, pid)
+        XCTAssertNil(current.unavailable)
+        XCTAssertNotNil(try current.find(args: ["--url", Self.page], timeout: 4))
+
+        // With no serve current, the warm-up starts the one its settings name.
+        XCTAssertTrue(JobsServeClient.stopShared())
+        let (b, _) = try agent(f, state: old)
+        b.warm()
+        XCTAssertTrue(eventually { f.starts == [new, old] })
+    }
+
     // MARK: the serve's end
+
+    /// A request whose write is blocked on the stdin of a serve that stopped reading does not hold up a
+    /// stop: stopAndWait and stop end that serve within their bounds, and the blocked request is released.
+    func testStopIsBoundedWhileAWriteIsBlockedOnAServeThatStoppedReading() throws {
+        let big = String(repeating: "a", count: 1 << 20) // far past a pipe's buffer, under maxRequestBytes
+        for waits in [true, false] {
+            let f = try fake(stallAfterHello: true)
+            let s = serve(f)
+            s.start()
+            XCTAssertTrue(eventually { s.isReady })
+            let pid = try XCTUnwrap(s.pid)
+            let released = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                _ = try? s.find(args: ["--url", big], timeout: 60)
+                released.signal()
+            }
+            Thread.sleep(forTimeInterval: 0.5) // the write fills the pipe and blocks
+            XCTAssertEqual(released.wait(timeout: .now()), .timedOut, "the write did not block")
+            let stopped = DispatchSemaphore(value: 0)
+            let started = Date()
+            DispatchQueue.global().async {
+                if waits { _ = s.stopAndWait(grace: 0.3) } else { s.stop() }
+                stopped.signal()
+            }
+            XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "the stop (waits: \(waits)) hung behind a blocked write")
+            XCTAssertLessThanOrEqual(Date().timeIntervalSince(started), 2, "past the stop's bound")
+            XCTAssertTrue(eventually(5) { kill(pid, 0) == -1 }, "the serve outlived the stop (waits: \(waits))")
+            XCTAssertEqual(released.wait(timeout: .now() + 5), .success, "the blocked request was not released")
+        }
+    }
 
     /// What the agent runs before it exits: serve's stdin is closed and serve exits on its own, even
     /// with another child of this process (a one-shot vani) alive that could have inherited the pipe.

@@ -53,6 +53,10 @@ public final class JobsServeClient: @unchecked Sendable {
     /// Starts allowed per client: the first and one restart. Past them every request runs the
     /// command, and `unavailable` says why.
     static let maxStarts = 2
+    /// How long a stop waits for a request line being written before it stops waiting on the writer:
+    /// a write to a serve that reads lasts far less; one that lasts this long is blocked on a serve
+    /// that has stopped reading.
+    static let closeWait: TimeInterval = 0.25
     /// The longest response line read (a 5,000-job list is about 5 MB; JobsClient caps replies at 16 MB).
     static let maxLineBytes = 32 << 20
 
@@ -112,6 +116,18 @@ public final class JobsServeClient: @unchecked Sendable {
         func closeInput() {
             writeLock.lock()
             defer { writeLock.unlock() }
+            closeLocked()
+        }
+        /// Closes stdin when no write is under way within `wait`; true once it is closed. False when a
+        /// write held it that long: serve is not reading, so it would not see the close either, and
+        /// the caller signals serve instead (its end fails that write) and closes later.
+        func closeInput(within wait: TimeInterval) -> Bool {
+            guard writeLock.lock(before: Date().addingTimeInterval(wait)) else { return false }
+            defer { writeLock.unlock() }
+            closeLocked()
+            return true
+        }
+        private func closeLocked() {
             guard !closed else { return }
             closed = true
             try? stdin.close()
@@ -183,14 +199,15 @@ public final class JobsServeClient: @unchecked Sendable {
     /// Stops serve: its stdin is closed, so it exits once it has answered what it holds, and is
     /// terminated if it has not after the grace period. Waiting requests run the command.
     public func stop() {
-        guard let p = detach() else { return }
+        guard let (p, asked) = detach() else { return }
+        guard asked else { return } // already terminated
         DispatchQueue.global().asyncAfter(deadline: .now() + VaniProcess.terminationGrace) {
             if p.isRunning { p.terminate() }
         }
     }
 
     /// Stops serve as `stop` does and waits for it to exit: `grace` to act on its closed stdin, then
-    /// SIGTERM and `grace` again, so at most twice `grace`. For a process about to exit, which must not
+    /// SIGTERM and `grace` again, so at most `closeWait` and twice `grace`. For a process about to exit, which must not
     /// leave a serve holding its memory with no one to ask it anything. True when no serve of this
     /// client is left running; false when one outlived both, which is reported, not killed.
     ///
@@ -201,9 +218,11 @@ public final class JobsServeClient: @unchecked Sendable {
     /// `isRunning` still reads true may already name another process.
     @discardableResult
     public func stopAndWait(grace: TimeInterval = VaniProcess.terminationGrace) -> Bool {
-        guard let p = detach() else { return true }
-        if Self.waitExit(p, grace) { return true }
-        if p.isRunning { p.terminate() }
+        guard let (p, asked) = detach() else { return true }
+        if asked {
+            if Self.waitExit(p, grace) { return true }
+            if p.isRunning { p.terminate() }
+        }
         return Self.waitExit(p, grace)
     }
 
@@ -217,7 +236,37 @@ public final class JobsServeClient: @unchecked Sendable {
         let client = current?.1
         current = nil
         sharedLock.unlock()
+        // A caller may already hold this client: once exiting, it must not start a serve after the
+        // one stopped here, which nothing would then stop. Disabled first, so a start either lands
+        // before the detach (and is stopped with it) or is refused.
+        if exiting { client?.retire("this process is exiting; each Jobs request runs its command") }
         return client?.stopAndWait(grace: grace) ?? true
+    }
+
+    /// Begins starting the shared serve for these paths (`start`) when it is the current one or none is,
+    /// and does nothing when the current serve is another's: a warm-up holding settings read before a
+    /// change must not stop the serve a request has since started for the new ones. Nothing once exiting.
+    public static func warmShared(binary: URL, configPath: String?, stateDir: String?, findOnly: Bool = false) {
+        let id = Identity(binary: binary, configPath: configPath, stateDir: stateDir, findOnly: findOnly)
+        sharedLock.lock()
+        if exiting { sharedLock.unlock(); return }
+        let client: JobsServeClient
+        if let (have, c) = current {
+            guard have == id else { sharedLock.unlock(); return }
+            client = c
+        } else {
+            client = JobsServeClient(binary: binary, configPath: configPath, stateDir: stateDir, findOnly: findOnly)
+            current = (id, client)
+        }
+        sharedLock.unlock()
+        client.start()
+    }
+
+    /// Disables this client for good (`unavailable` says `why`): it starts no serve again.
+    private func retire(_ why: String) {
+        lock.lock()
+        if disabled == nil { disabled = why }
+        lock.unlock()
     }
 
     /// Undoes `stopShared(exiting: true)`. Tests only: an exiting process never asks again.
@@ -228,8 +277,12 @@ public final class JobsServeClient: @unchecked Sendable {
     }
 
     /// Takes the running serve out of use, closes its stdin and releases every waiting request;
-    /// returns its process, still to be waited for.
-    private func detach() -> Process? {
+    /// returns its process, still to be waited for, and whether it was asked to exit. When a request
+    /// line has been blocked on its stdin for `closeWait` (serve stopped reading), the close would wait
+    /// on that write, so serve is terminated instead (`asked` false): its end fails the write, and the
+    /// close follows on another thread. A stop is so bounded whatever a writer is doing, and stdin is
+    /// still never closed under a write.
+    private func detach() -> (process: Process, asked: Bool)? {
         lock.lock()
         let r = running
         running = nil
@@ -239,8 +292,10 @@ public final class JobsServeClient: @unchecked Sendable {
         lock.unlock()
         for w in waiting.values { w.done.signal() }
         guard let r else { return nil }
-        r.closeInput()
-        return r.process
+        if r.closeInput(within: Self.closeWait) { return (r.process, true) }
+        if r.process.isRunning { r.process.terminate() }
+        r.closeInputLater()
+        return (r.process, false)
     }
 
     /// Whether `p` exits within `seconds`.
