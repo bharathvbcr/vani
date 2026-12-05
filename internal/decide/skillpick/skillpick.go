@@ -127,8 +127,12 @@ func requirementText(req string) (string, bool) {
 
 // Pick asks which of skills meets the requirement. skills must hold 2..MaxOptions
 // distinct skills; more reads not_asked (over_option_cap), as does anything else
-// that cannot be asked, a sensitive requirement or skill included, without a
-// backend call.
+// that cannot be asked, without a backend call: a sensitive requirement or skill
+// (sensitive), or one with the shape of a contact value or that cannot be read
+// (personal_field, fieldtriage.PersonalShape: an email address, web address or
+// phone number, as fielddecide reads a field label or option). Both texts are
+// copied into the question, and the requirement is job-site text that can carry
+// the applicant's own contact details.
 func (a *Asker) Pick(ctx context.Context, requirement string, skills []string) Proposal {
 	switch {
 	case !a.on():
@@ -147,6 +151,9 @@ func (a *Asker) Pick(ctx context.Context, requirement string, skills []string) P
 	if fieldtriage.Sensitive(req) != "" || slices.ContainsFunc(skills, func(s string) bool { return fieldtriage.Sensitive(s) != "" }) {
 		return notAsked("sensitive")
 	}
+	if fieldtriage.PersonalShape(req) || slices.ContainsFunc(skills, fieldtriage.PersonalShape) {
+		return notAsked("personal_field")
+	}
 	c := fielddecide.Choose(ctx, a.b, Task, prompt, fmt.Sprintf(contextFm, req), skills)
 	return Proposal{Reading: c.Reading, Detail: c.Detail, Index: c.Index, Options: c.Options}
 }
@@ -157,6 +164,12 @@ func (a *Asker) Pick(ctx context.Context, requirement string, skills []string) P
 func (a *Asker) PickFrom(ctx context.Context, requirement string, el kbsync.Eligibility, bank kbsync.Bank) Result {
 	if !a.on() {
 		return Result{Proposal: notAsked("disabled")}
+	}
+	// Fold the requirement once, so the shortlist reads the same text Pick
+	// asks about (its byte limit would otherwise count padding whitespace). One
+	// Pick would refuse keeps its raw form and Pick gives the reason.
+	if r, ok := requirementText(requirement); ok {
+		requirement = r
 	}
 	skills, rank := a.shortlist(ctx, requirement, EligibleSkills(el, bank))
 	p := a.Pick(ctx, requirement, skills)
@@ -170,7 +183,8 @@ func (a *Asker) PickFrom(ctx context.Context, requirement string, el kbsync.Elig
 // EligibleSkills is the stack terms of the bank's entries that keep at least one
 // eligible bullet (Eligibility.Restrict), entry ids in order, each entry's terms
 // in stack order, a repeat (ignoring case) dropped, a skill that is empty, not
-// UTF-8, over decide.MaxOptionBytes or sensitive dropped. An entry with an
+// UTF-8, over decide.MaxOptionBytes, sensitive or contact-shaped
+// (fieldtriage.PersonalShape; ParseStack takes free text) dropped. An entry with an
 // unreadable stack is skipped, as in the semantic profile. It is the only
 // source the picker offers.
 func EligibleSkills(el kbsync.Eligibility, bank kbsync.Bank) []string {
@@ -185,7 +199,7 @@ func EligibleSkills(el kbsync.Eligibility, bank kbsync.Bank) []string {
 		for _, t := range terms {
 			t = strings.Join(strings.Fields(t), " ")
 			k := strings.ToLower(t)
-			if t == "" || seen[k] || !utf8.ValidString(t) || len(t) > decide.MaxOptionBytes || fieldtriage.Sensitive(t) != "" {
+			if t == "" || seen[k] || !utf8.ValidString(t) || len(t) > decide.MaxOptionBytes || fieldtriage.Sensitive(t) != "" || fieldtriage.PersonalShape(t) {
 				continue
 			}
 			seen[k] = true
@@ -268,11 +282,11 @@ func (a *Asker) shortlist(ctx context.Context, requirement string, skills []stri
 		return Shortlist(requirement, skills), ""
 	}
 	// Embed only for a question that will be asked: not for a request Pick will
-	// refuse (no backend, an invalid or sensitive requirement) nor for a task
+	// refuse (no backend, an invalid, sensitive or contact-shaped requirement) nor for a task
 	// Lappi does not serve, so the model is not loaded and the cache is not
 	// written for nothing.
 	req, ok := requirementText(requirement)
-	if !ok || a.b == nil || !a.b.Serves(Task) || fieldtriage.Sensitive(req) != "" {
+	if !ok || a.b == nil || !a.b.Serves(Task) || fieldtriage.Sensitive(req) != "" || fieldtriage.PersonalShape(req) {
 		return Shortlist(requirement, skills), ""
 	}
 	cos, tok := a.rerank.Scores(ctx, req, skills)
