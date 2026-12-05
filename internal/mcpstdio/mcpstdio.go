@@ -50,6 +50,12 @@ const (
 	stderrRingBytes = 8 << 10
 	errMessageBytes = 512
 	closeGrace      = 2 * time.Second
+	// stderrDrainWait bounds how long a gone-server error waits for cmd.Wait to
+	// finish copying the child's stderr after the process has exited. That copy
+	// takes milliseconds; it only runs long when a grandchild keeps the pipe
+	// open, and closeGrace (the stop grace) would be too long to hold the
+	// session lock for.
+	stderrDrainWait = 500 * time.Millisecond
 )
 
 var (
@@ -183,6 +189,10 @@ type proc struct {
 	once   sync.Once
 	stderr *ringBuffer
 	cancel context.CancelFunc
+	// tailWaited is set under Session.mu once goneLocked has waited for the
+	// stderr copy to finish (or for its bound to run out), so the wait happens at
+	// most once per process.
+	tailWaited bool
 }
 
 // Session is one started server. Calls are serialised: one stdio channel.
@@ -524,7 +534,7 @@ func (s *Session) writeLocked(ctx context.Context, method string, v any) error {
 	select {
 	case err := <-written:
 		if err != nil {
-			return s.goneLocked()
+			return s.goneLocked(ctx, method)
 		}
 		return nil
 	case <-ctx.Done():
@@ -532,7 +542,7 @@ func (s *Session) writeLocked(ctx context.Context, method string, v any) error {
 	select {
 	case err := <-written: // finished as ctx ended: the line is whole
 		if err != nil {
-			return s.goneLocked()
+			return s.goneLocked(ctx, method)
 		}
 		return nil
 	default:
@@ -559,15 +569,32 @@ func ctxErr(ctx context.Context, method string) error {
 // goneLocked is the one error for a server that is no longer there, whether the
 // write to its stdin failed or its stdout ended first. cmd.Wait is what
 // finishes copying the child's stderr into the ring, and it only runs after
-// stdout has ended, so the stderr tail is read after Wait returned (bounded by
-// closeGrace). Read earlier, the tail can be empty and the reason it died lost.
-func (s *Session) goneLocked() error {
+// stdout has ended, so the stderr tail is read after Wait returned. Read
+// earlier, the tail can be empty and the reason it died lost.
+//
+// The wait is bounded by stderrDrainWait and happens at most once per process:
+// s.p stays set after the server is gone, and later calls return at once with
+// whatever the ring holds. A tail written after the bound ran out is lost; that
+// is what the bound means. When ctx ends during the wait the caller gets ctx's
+// error (ErrTimeout for a deadline, as ctxErr does), not a server-gone error,
+// and the wait is not counted as done, so a later call with a live context
+// still gets it.
+func (s *Session) goneLocked(ctx context.Context, method string) error {
 	if s.p == nil {
 		return ErrServerGone
 	}
-	select {
-	case <-s.p.waited:
-	case <-time.After(closeGrace):
+	if !s.p.tailWaited {
+		t := time.NewTimer(stderrDrainWait)
+		select {
+		case <-s.p.waited:
+			s.p.tailWaited = true
+		case <-t.C:
+			s.p.tailWaited = true
+		case <-ctx.Done():
+			t.Stop()
+			return ctxErr(ctx, method)
+		}
+		t.Stop()
 	}
 	if tail := s.p.stderr.String(); tail != "" {
 		return fmt.Errorf("%w: stderr: %s", ErrServerGone, boundTail(tail))
@@ -616,7 +643,7 @@ func (s *Session) rpcLocked(ctx context.Context, method string, params any) (jso
 			}
 			return r.Result, nil
 		case <-s.p.done:
-			return nil, s.goneLocked()
+			return nil, s.goneLocked(ctx, method)
 		case <-ctx.Done():
 			return nil, ctxErr(ctx, method)
 		}

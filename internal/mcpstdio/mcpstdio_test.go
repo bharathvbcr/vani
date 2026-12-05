@@ -203,12 +203,108 @@ func TestStartFailures(t *testing.T) {
 	}
 }
 
-// A server whose stdout ends before its stderr is written: Start sees the
-// end of stdout first, and the error must still carry the stderr tail.
+// End to end with a real child: its stdout ends before its stderr is written,
+// so Start sees the end of stdout first. The tail still has to be in the error.
+// (TestGoneLockedWaitsForTheStderrCopy forces the order without a sleep.)
 func TestStartFailureKeepsLateStderr(t *testing.T) {
 	_, err := Start(context.Background(), fakeConfig(mcpfake.EnvMode+"="+mcpfake.ModeLateStderr))
 	if !errors.Is(err, ErrServerGone) || !strings.Contains(err.Error(), "before the handshake") {
 		t.Fatalf("late stderr: %v", err)
+	}
+}
+
+// goneSession is a Session whose process is already gone as far as goneLocked
+// can tell: an empty stderr ring and a waited channel the test closes itself.
+func goneSession() (*Session, *proc) {
+	p := &proc{stderr: &ringBuffer{max: stderrRingBytes}, waited: make(chan struct{})}
+	return &Session{p: p}, p
+}
+
+type goneResult struct {
+	err error
+	dur time.Duration
+}
+
+func goneAsync(ctx context.Context, s *Session) <-chan goneResult {
+	out := make(chan goneResult, 1)
+	go func() {
+		start := time.Now()
+		s.mu.Lock()
+		err := s.goneLocked(ctx, "initialize")
+		s.mu.Unlock()
+		out <- goneResult{err, time.Since(start)}
+	}()
+	return out
+}
+
+func awaitGone(t *testing.T, c <-chan goneResult) goneResult {
+	t.Helper()
+	select {
+	case r := <-c:
+		return r
+	case <-time.After(stderrDrainWait + 5*time.Second):
+		t.Fatal("goneLocked did not return within its bound")
+		return goneResult{}
+	}
+}
+
+// The tail is written, and Wait returns, only after goneLocked has started
+// waiting: the error must still carry the tail.
+func TestGoneLockedWaitsForTheStderrCopy(t *testing.T) {
+	s, p := goneSession()
+	c := goneAsync(context.Background(), s)
+	time.Sleep(50 * time.Millisecond)
+	p.stderr.Write([]byte("fake: died before the handshake\n"))
+	close(p.waited)
+	r := awaitGone(t, c)
+	if !errors.Is(r.err, ErrServerGone) || !strings.Contains(r.err.Error(), "died before the handshake") {
+		t.Fatalf("err = %v, want ErrServerGone with the tail", r.err)
+	}
+}
+
+// A process whose stderr copy never finishes: the wait ends at its bound with
+// ErrServerGone and no tail, and a second call does not wait again.
+func TestGoneLockedBoundAndOnlyOnce(t *testing.T) {
+	s, p := goneSession()
+	r := awaitGone(t, goneAsync(context.Background(), s))
+	if !errors.Is(r.err, ErrServerGone) || strings.Contains(r.err.Error(), "stderr:") {
+		t.Fatalf("err = %v, want bare ErrServerGone", r.err)
+	}
+	if r.dur > stderrDrainWait+2*time.Second {
+		t.Fatalf("waited %v, bound is %v", r.dur, stderrDrainWait)
+	}
+	p.stderr.Write([]byte("written after the bound"))
+	r = awaitGone(t, goneAsync(context.Background(), s))
+	if r.dur > stderrDrainWait/2 {
+		t.Fatalf("second call waited %v; the wait must happen once", r.dur)
+	}
+	if !errors.Is(r.err, ErrServerGone) || !strings.Contains(r.err.Error(), "written after the bound") {
+		t.Fatalf("second call: %v, want the tail that is there by then", r.err)
+	}
+}
+
+// A cancelled call does not block on the tail, gets the context's error, and
+// does not use up the wait: a later call with a live context still gets it.
+func TestGoneLockedStopsWhenTheContextEnds(t *testing.T) {
+	s, p := goneSession()
+	ctx, cancel := context.WithCancel(context.Background())
+	c := goneAsync(ctx, s)
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	r := awaitGone(t, c)
+	if !errors.Is(r.err, context.Canceled) || errors.Is(r.err, ErrServerGone) || r.dur > stderrDrainWait/2 {
+		t.Fatalf("cancelled: %v after %v, want context.Canceled promptly", r.err, r.dur)
+	}
+	dctx, dcancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer dcancel()
+	if r = awaitGone(t, goneAsync(dctx, s)); !errors.Is(r.err, ErrTimeout) {
+		t.Fatalf("deadline: %v, want ErrTimeout", r.err)
+	}
+	p.stderr.Write([]byte("late tail"))
+	close(p.waited)
+	r = awaitGone(t, goneAsync(context.Background(), s))
+	if !errors.Is(r.err, ErrServerGone) || !strings.Contains(r.err.Error(), "late tail") {
+		t.Fatalf("live context after a cancelled wait: %v", r.err)
 	}
 }
 
