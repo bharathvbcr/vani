@@ -186,10 +186,12 @@ var (
 var (
 	personalRE = regexp.MustCompile(`(?i)\b(e-?mails?|phones?|mobile|cell|cellphone|tel|telephone|fax|contact|address|street|city|town|state|province|county|country|region|location|zip|zipcode|postal|postcode|linkedin|github|gitlab|twitter|website|portfolio|url|urls|link|links|names?|surname|firstname|lastname|fullname|username|nickname|initials|signature)\b`)
 	// The shapes of a contact value whatever it is filed under: an email
-	// address, a web address, or seven or more digits (a phone number).
+	// address, a web address, or a phone number (a leading "+" and six or more
+	// digits, ten or more digits, or a 3-4 local number such as 555-0100). A
+	// year range such as 2019-2023 is not a phone number.
 	emailShapeRE = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`)
 	urlShapeRE   = regexp.MustCompile(`(?i)\b(https?://|www\.)`)
-	phoneShapeRE = regexp.MustCompile(`\d(?:[\s().+-]*\d){6,}`)
+	phoneShapeRE = regexp.MustCompile(`\+\s*\d(?:[\s().-]*\d){5,}|\d(?:[\s().-]*\d){9,}|\b\d{3}[\s.-]\d{4}\b`)
 	personalSeps = strings.NewReplacer("_", " ", "-", " ", ".", " ")
 )
 
@@ -217,11 +219,14 @@ func Personal(text string) bool {
 	return false
 }
 
-// PersonalValue reports whether a saved value is personal data by its words
-// (Personal) or by its shape: an email address, a web address or a phone
-// number, whatever key or label it is filed under.
+// PersonalValue reports whether a saved value is personal data by its shape
+// (an email address, a web address or a phone number, whatever key or label it
+// is filed under) or names a subject Sensitive pins. It does not apply
+// personalRE: a value is prose the applicant wrote, where "address", "state"
+// or "link" are ordinary words; what a value is about is read from its key and
+// labels (Personal).
 func PersonalValue(value string) bool {
-	return Personal(value) || emailShapeRE.MatchString(value) || urlShapeRE.MatchString(value) || phoneShapeRE.MatchString(value)
+	return Sensitive(value) != "" || Sensitive(personalSeps.Replace(value)) != "" || emailShapeRE.MatchString(value) || urlShapeRE.MatchString(value) || phoneShapeRE.MatchString(value)
 }
 
 // Sensitive returns the category a label is pinned to by Guard, SelfID for a

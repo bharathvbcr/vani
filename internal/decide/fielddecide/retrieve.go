@@ -91,7 +91,7 @@ func retrieve(label string, bank []autofill.Answer) []Candidate {
 // because it is personal data under the repository rule (name, contact, work
 // authorization) or a subject the guard pins: its kind is a contact kind, its
 // key or any label names one (fieldtriage.Personal, which reads separators as
-// spaces), or its value has a personal word or a contact shape
+// spaces), or its value has a contact shape or names a guarded subject
 // (fieldtriage.PersonalValue). It fails closed: an answer with no key or label
 // to read, or a key or label the classifier cannot read, is treated as personal.
 func personalAnswer(a autofill.Answer, value string) bool {
