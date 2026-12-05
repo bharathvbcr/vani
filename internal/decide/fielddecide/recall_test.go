@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -252,5 +253,48 @@ func TestRecallCountsUnrankedRowsApartFromFallbacks(t *testing.T) {
 	got := compareFields(context.Background(), rr, rows, 0, 0)
 	if got.Rows != 1 || got.EmbedFallbacks != 0 || got.EmbedUnranked != 1 {
 		t.Fatalf("a barred label counted as an embedder fallback: %+v", got)
+	}
+}
+
+// measured reports why a comparison is not a measurement, or nil: no row was
+// scored, a row could not be read (none can in a well-formed pool), or a row
+// fell back to word overlap. A check that could not run must not look like one
+// that passed.
+func (r fieldRecall) measured() error {
+	switch {
+	case r.Rows == 0:
+		return errors.New("no row was scored: the file is empty, holds another family, or every row was left out")
+	case r.Skipped != 0:
+		return fmt.Errorf("%d rows could not be read", r.Skipped)
+	case r.EmbedFallbacks != 0:
+		return fmt.Errorf("%d rows fell back to word overlap, so the embedding arm is not a measurement", r.EmbedFallbacks)
+	}
+	return nil
+}
+
+// A run that scored no row, or read a row it could not parse, is not a
+// measurement: a check that could not run must not look like one that passed.
+func TestAnEmptyOrPartlyReadRecallRunIsNotAMeasurement(t *testing.T) {
+	e := semantic.NewFakeEmbedder(256, [][]string{{"education", "degree"}})
+	rr := NewRerank(true, semantic.NewRanker(e, "", semantic.KindQuery, semantic.KindDocument))
+	for name, data := range map[string]string{
+		"empty file":     "",
+		"another family": `{"family_id":"career.skill_pick","context":"x","options":["Go","Rust"],"gold_option":"Go","gold_noul":false}` + "\n",
+		"an unread row":  `{"family_id":"form.field_input","context":"no label","options":["a","b"],"gold_option":"a","gold_noul":false}` + "\n" + inlineRows,
+	} {
+		rows, noul, skipped, err := readFieldRows([]byte(data))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if err := compareFields(context.Background(), rr, rows, noul, skipped).measured(); err == nil {
+			t.Errorf("%s: read as a measurement", name)
+		}
+	}
+	rows, noul, skipped, err := readFieldRows([]byte(inlineRows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := compareFields(context.Background(), rr, rows, noul, skipped).measured(); err != nil {
+		t.Errorf("the inline rows are a measurement: %v", err)
 	}
 }

@@ -56,9 +56,12 @@ func TestRealRecallFieldInput(t *testing.T) {
 		t.Logf("%s embedding(rerank):   %s", name, res.Embedding)
 		t.Logf("%s   gold ranked by cosine: %s", name, res.EmbeddingCosine)
 		t.Logf("%s   gold barred from the embedder: %s", name, res.EmbeddingBarred)
-		if res.EmbedFallbacks != 0 {
-			t.Errorf("%s: %d rows fell back to word overlap, so the embedding arm is not a measurement", name, res.EmbedFallbacks)
+		if err := res.measured(); err != nil {
+			t.Errorf("%s: %v", name, err)
 		}
+	}
+	if t.Failed() {
+		return // a run that is not a measurement writes no counts
 	}
 	if p := os.Getenv("VANI_RECALL_OUT"); p != "" {
 		b, err := json.Marshal(out)

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -175,5 +176,48 @@ func TestRecallHarnessReadsRowsAndScoresBothArms(t *testing.T) {
 	bad := compareSkills(context.Background(), fielddecide.NewRerank(true, semantic.NewRanker(nil, "", semantic.KindQuery, semantic.KindDocument)), rows, catalog, noul, skipped)
 	if bad.EmbedFallbacks != 2 || bad.Embedding.Hits[1] != bad.Lexical.Hits[1] {
 		t.Fatalf("fallback rows: %+v", bad)
+	}
+}
+
+// measured reports why a comparison is not a measurement, or nil: no row was
+// scored, a row could not be read (none can in a well-formed pool), or a row
+// fell back to word overlap. A check that could not run must not look like one
+// that passed.
+func (r skillRecall) measured() error {
+	switch {
+	case r.Rows == 0:
+		return errors.New("no row was scored: the file is empty, holds another family, or every row was left out")
+	case r.Skipped != 0:
+		return fmt.Errorf("%d rows could not be read", r.Skipped)
+	case r.EmbedFallbacks != 0:
+		return fmt.Errorf("%d rows fell back to word overlap, so the embedding arm is not a measurement", r.EmbedFallbacks)
+	}
+	return nil
+}
+
+// A run that scored no row, or read a row it could not parse, is not a
+// measurement: a check that could not run must not look like one that passed.
+func TestAnEmptyOrPartlyReadRecallRunIsNotAMeasurement(t *testing.T) {
+	e := semantic.NewFakeEmbedder(256, [][]string{{"kubernetes", "k8s"}})
+	rr := fielddecide.NewRerank(true, semantic.NewRanker(e, "", semantic.KindQuery, semantic.KindDocument))
+	for name, data := range map[string]string{
+		"empty file":     "",
+		"another family": `{"family_id":"form.field_input","context":"x","options":["a","b"],"gold_option":"a","gold_noul":false}` + "\n",
+		"an unread row":  `{"family_id":"career.skill_pick","context":"no blank line","options":["Go","Rust"],"gold_option":"Go","gold_noul":false}` + "\n" + inlineRows,
+	} {
+		rows, catalog, noul, skipped, err := readSkillRows([]byte(data))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if err := compareSkills(context.Background(), rr, rows, catalog, noul, skipped).measured(); err == nil {
+			t.Errorf("%s: read as a measurement", name)
+		}
+	}
+	rows, catalog, noul, skipped, err := readSkillRows([]byte(inlineRows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := compareSkills(context.Background(), rr, rows, catalog, noul, skipped).measured(); err != nil {
+		t.Errorf("the inline rows are a measurement: %v", err)
 	}
 }
