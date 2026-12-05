@@ -360,3 +360,56 @@ func TestRankerGateIgnoresASharedTrackersOtherCalls(t *testing.T) {
 		t.Fatalf("closes %d, under a call %d, at most %d at once", st.closes, st.badClos, st.maxIn)
 	}
 }
+
+// A Ranker built on a tracker another user shares never takes that user's
+// reservation: its own call reserves on the shared tracker too, so the
+// shared tracker's Wait stays false until the other user's pinned call has
+// entered and returned, and true once everything has returned.
+func TestRankerDoesNotConsumeASharedTrackersPin(t *testing.T) {
+	shared := TrackEmbedder(NewFakeEmbedder(64, nil))
+	shared.pin() // another user's call: reserved, not yet inside Embed
+	r := NewRanker(shared, "", KindQuery, KindDocument)
+	if got, err := rankBy(t, r, waitBound, "doc"); err != nil || len(got) != 1 {
+		t.Fatalf("Rank: %v %v", got, err)
+	}
+	if shared.Wait(30 * time.Millisecond) {
+		t.Fatal("the shared tracker reports idle while another user's pinned call has not entered Embed")
+	}
+	// The other user's call enters, consuming its own pin, and returns.
+	if _, err := shared.Embed(context.Background(), []string{"other user"}, KindDocument); err != nil {
+		t.Fatal(err)
+	}
+	if !shared.Wait(waitBound) {
+		t.Fatal("the shared tracker holds a reservation after every call returned")
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A pin on a wrapper whose call never enters Embed is dropped from the
+// wrapped tracker too, and an extra unpin is a no-op on both.
+func TestNestedTrackerUnpinDropsBothReservations(t *testing.T) {
+	inner := TrackEmbedder(NewFakeEmbedder(8, nil))
+	outer := &TrackedEmbedder{Embedder: inner}
+	outer.pin()
+	if inner.Wait(10*time.Millisecond) || outer.Wait(10*time.Millisecond) {
+		t.Fatal("a pin on the wrapper did not reserve on both trackers")
+	}
+	outer.unpin()
+	outer.unpin()
+	if !inner.Wait(waitBound) || !outer.Wait(waitBound) {
+		t.Fatal("unpin left a reservation behind")
+	}
+	// A pinned call through the wrapper leaves no hold on either. Fresh
+	// trackers: a WaitGroup is not re-armed after a Wait that timed out.
+	inner = TrackEmbedder(NewFakeEmbedder(8, nil))
+	outer = &TrackedEmbedder{Embedder: inner}
+	outer.pin()
+	if _, err := outer.Embed(context.Background(), []string{"x"}, KindQuery); err != nil {
+		t.Fatal(err)
+	}
+	if !inner.Wait(waitBound) || !outer.Wait(waitBound) {
+		t.Fatal("a pinned call left a reservation behind")
+	}
+}

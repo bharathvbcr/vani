@@ -290,23 +290,35 @@ func TrackEmbedder(e Embedder) *TrackedEmbedder {
 	return &TrackedEmbedder{Embedder: e}
 }
 
-// pin reserves one hold before callEmbed's goroutine enters Embed.
+// pin reserves one hold before callEmbed's goroutine enters Embed. When t
+// wraps another tracker the reservation is made there too: the call that
+// enters t.Embed then enters the inner Embed with its own pin to consume, so
+// it never takes a pin another user of the inner tracker made. Neither lock
+// is held while the other tracker is called.
 func (t *TrackedEmbedder) pin() {
+	if in, ok := t.Embedder.(*TrackedEmbedder); ok {
+		in.pin()
+	}
 	t.mu.Lock()
 	t.pins++
 	t.wg.Add(1)
 	t.mu.Unlock()
 }
 
-// unpin drops a pin whose goroutine ended without Embed.
+// unpin drops a pin whose goroutine ended without Embed, on t and on the
+// tracker t wraps, if any. With no pin left it does nothing.
 func (t *TrackedEmbedder) unpin() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.pins == 0 {
+		t.mu.Unlock()
 		return
 	}
 	t.pins--
 	t.wg.Done()
+	t.mu.Unlock()
+	if in, ok := t.Embedder.(*TrackedEmbedder); ok {
+		in.unpin()
+	}
 }
 
 // begin turns a pin into Embed's hold, or adds one when Embed was not pinned.
