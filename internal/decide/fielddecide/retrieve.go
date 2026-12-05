@@ -69,7 +69,7 @@ func answerPool(label string, bank []autofill.Answer) []poolEntry {
 				wordings = append(wordings, l)
 			}
 		}
-		out = append(out, poolEntry{c: Candidate{Key: a.Key, Value: v}, lex: s, wordings: wordings, embed: embeddable(a, wordings)})
+		out = append(out, poolEntry{c: Candidate{Key: a.Key, Value: v}, lex: s, wordings: wordings, embed: embeddable(a)})
 	}
 	return out
 }
@@ -207,18 +207,30 @@ func retrieveRanked(ctx context.Context, rr *Rerank, label string, bank []autofi
 var embedBarred = regexp.MustCompile(`(?i)\b(?:e-?mails?|phone|mobile|cell|tel|telephone|fax|contact|address|street|city|town|state|province|county|country|region|location|zip|postal|postcode|linkedin|github|gitlab|twitter|website|portfolio|url|link|links|name|names|surname|username|ssn|social|passport|licen[cs]e|birth|birthday|dob|age|gender|pronouns?|sex|ethnic\w*|race|veteran|disabilit\w*|marital|company|employer|organi[sz]ation|school|university|college|institution|date|salary|compensation)\b`)
 
 // embeddable reports whether an answer's wordings may be embedded: a text-like
-// answer whose key and labels name none of embedBarred.
-func embeddable(a autofill.Answer, wordings []string) bool {
+// answer whose key and every label (not only the ones embedded) name none of
+// embedBarred.
+func embeddable(a autofill.Answer) bool {
 	switch a.Kind {
 	case "email", "tel", "url", "date", "datetime", "file", "password", "hidden":
 		return false
 	}
-	for _, w := range wordings {
-		if embedBarred.MatchString(w) {
+	if barredWording(a.Key) {
+		return false
+	}
+	for _, l := range a.Labels {
+		if barredWording(l) {
 			return false
 		}
 	}
 	return true
+}
+
+// barredWording reports whether s names any of embedBarred, read as written
+// and with its separators as spaces: the pattern anchors on words, and an
+// underscore is a word character, so "email_address" names email only once its
+// underscore is a space.
+func barredWording(s string) bool {
+	return embedBarred.MatchString(s) || embedBarred.MatchString(keyWords.Replace(s))
 }
 
 // sensitiveAnswer reports whether an answer's key, wording or value is one a

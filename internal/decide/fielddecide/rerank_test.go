@@ -338,3 +338,25 @@ func TestRerankNoSeededTextLeavesTheAsker(t *testing.T) {
 		}
 	}
 }
+
+// Every key and label of an answer decides whether its wordings may be
+// embedded, read with its separators as spaces: a barred word in a fifth label
+// or behind an underscore keeps the whole answer away from the ranker.
+func TestEveryWordingOfAnAnswerIsCheckedBeforeItIsEmbedded(t *testing.T) {
+	bank := append(standardBank(),
+		autofill.Answer{Key: "zqxv_later", Labels: []string{"zqxv one", "zqxv two", "zqxv three", "zqxv four", "zqxv five", "Email"}, Value: []string{"VALUE-SEED-a"}},
+		autofill.Answer{Key: "zqxv_reach", Labels: []string{"zqxv_email_address"}, Value: []string{"VALUE-SEED-b"}},
+		autofill.Answer{Key: "zqxv_where", Labels: []string{"zqxv-home-city"}, Value: []string{"VALUE-SEED-c"}},
+	)
+	rr := newRecRanker("")
+	a := newAsker(true, &fake{reply: pick(0)}, t.TempDir()).WithRerank(NewRerank(true, rr))
+	a.Input(context.Background(), textField("Preferred topic"), bank)
+	if rr.calls == 0 {
+		t.Fatal("the ranker was never called: the test proves nothing")
+	}
+	for _, d := range rr.docs {
+		if strings.Contains(strings.ToLower(d), "zqxv") {
+			t.Errorf("a wording of an answer with a barred label reached the ranker: %q", d)
+		}
+	}
+}
