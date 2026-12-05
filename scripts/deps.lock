@@ -4,9 +4,12 @@
 # Move a pin only after re-running that check (docs/SETUP.md, "Moving a pin").
 # DevCouncil moved to 637b754a on 2026-11-16 (Lappi client on JSON v2): fresh-install CI on Linux and macOS
 # (bootstrap with an empty cache, vet, the Go gate, the drift check against this pin) and a -tags tessl build.
+# Manvi moved to e599aaa5 on 2026-12-04 (59 commits, no go.mod or go.sum change; the first that serves
+# gemini-4-hydrogen, which Vani offers): fresh-install CI on Linux and macOS, and locally a -tags tessl build,
+# vet and `go test ./...` against that commit.
 #
 # name        url                                         commit
-Manvi         https://github.com/bharathvbcr/Manvi        8a7bada404db9745324f0d282dd9f461caafd0f0
+Manvi         https://github.com/bharathvbcr/Manvi        e599aaa57394df48fd30ceb0939066f8978356c0
 DevCouncil    https://github.com/bharathvbcr/DevCouncil   637b754a4d609554edeeaa992768627e5fb68958
 gusset        https://github.com/bharathvbcr/gusset       f288266e41884a666def8abe0d12aecbe34ab2c1
 tessl         https://github.com/bharathvbcr/tessl        e5b4f4bf7031d7cb9617d40c516156430d739432
