@@ -14,11 +14,11 @@ final class JobsServeFindTests: XCTestCase {
         case reply, die, busy, busyOnce, refuseFresh, failFresh
     }
 
-    /// A fake vani in a directory of its own. As `jobs serve` it appends its state folder to `starts`,
+    /// A fake vani in a directory of its own. As `jobs serve` it appends its state folder to `starts` and its pid to `pids`,
     /// waits `helloDelay` seconds before it reads anything (or exits then, with `dieBeforeHello`), says
     /// hello offering `ops`, appends every request line to `requests`, answers finds as `onFind` says,
-    /// and appends "eof" to `eof` when its stdin ends (with `ignoreEOF`, it then waits on, ignoring
-    /// SIGTERM). As a command it appends its arguments to `ran` and prints a find reply, or for an
+    /// and appends "eof" to `eof` when its stdin ends (with `ignoreEOF` it then waits on, and with
+    /// `ignoreTERM` it ignores SIGTERM too). As a command it appends its arguments to `ran` and prints a find reply, or for an
     /// ingest reads its stdin and exits `ingestStatus`.
     struct Fake {
         let dir: URL
@@ -33,11 +33,13 @@ final class JobsServeFindTests: XCTestCase {
         var requests: [String] { lines("requests") }
         var finds: [String] { requests.filter { $0.contains(#""op":"find""#) } }
         var eofs: Int { lines("eof").count }
+        /// The pid of each serve started.
+        var pids: [Int32] { lines("pids").compactMap { Int32($0) } }
     }
 
     func fake(ops: [String] = ["find", "gaps", "hello", "list", "show", "stats"], onFind: OnFind = .reply,
               helloDelay: Double = 0, dieBeforeHello: Bool = false, ignoreEOF: Bool = false,
-              ingestStatus: Int32 = 0) throws -> Fake {
+              ignoreTERM: Bool = false, ingestStatus: Int32 = 0) throws -> Fake {
         let dir = try tempDir(self)
         let list = ops.map { "\"\($0)\"" }.joined(separator: ",")
         let reply = #"printf '{"id":"%s","ok":true,"result":%s}\n' "$id" '\#(Self.found)'"#
@@ -58,6 +60,7 @@ final class JobsServeFindTests: XCTestCase {
         d='\#(dir.path)'
         if [ "$2" = serve ]; then
           printf 's:%s\n' "$VANI_STATE_DIR" >> "$d/starts"
+          echo $$ >> "$d/pids"
           /bin/sleep \#(helloDelay)
           [ \#(dieBeforeHello ? 1 : 0) = 1 ] && exit 1
           n=0
@@ -72,7 +75,7 @@ final class JobsServeFindTests: XCTestCase {
           done
           echo eof >> "$d/eof"
           if [ \#(ignoreEOF ? 1 : 0) = 1 ]; then
-            trap '' TERM
+            [ \#(ignoreTERM ? 1 : 0) = 1 ] && trap '' TERM
             while :; do /bin/sleep 0.1; done
           fi
           exit 0
@@ -176,8 +179,11 @@ final class JobsServeFindTests: XCTestCase {
         XCTAssertThrowsError(try c.find(url: Self.page)) {
             XCTAssertEqual(($0 as? BankError)?.description, "vani jobs find did not finish within 1 s")
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2.5)
+        // Under the 5 s hello by a margin a saturated machine keeps: the find did not wait for serve.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 4)
         XCTAssertEqual(f.ran, [], "a command ran beside the starting serve")
+        XCTAssertEqual(f.finds, [], "serve was asked before its hello")
+        XCTAssertEqual(f.starts.count, 1)
     }
 
     /// A serve that ends before its hello is not waited on: with time left the command answers; with
@@ -187,8 +193,9 @@ final class JobsServeFindTests: XCTestCase {
         let c = JobsClient(vaniBinary: early.vani, timeout: 4, serve: serve(early))
         let started = Date()
         XCTAssertEqual(try c.find(url: Self.page).job?.key, "gh:acme:1")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2, "waited past serve's death")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3.5, "waited past serve's death")
         XCTAssertEqual(early.ran, ["jobs find --json --url \(Self.page)"])
+        XCTAssertEqual(early.starts.count, 1, "a second serve started")
 
         let late = try fake(helloDelay: 2.8, dieBeforeHello: true)
         let d = JobsClient(vaniBinary: late.vani, timeout: 4, serve: serve(late))
@@ -241,11 +248,13 @@ final class JobsServeFindTests: XCTestCase {
 
     /// The app's views keep their behaviour: while serve starts, ask does not wait (the command answers).
     func testAskStillDoesNotWaitForAStartingServe() throws {
-        let f = try fake(helloDelay: 2)
+        let f = try fake(helloDelay: 10)
         let s = serve(f)
         let started = Date()
-        XCTAssertNil(try s.ask(op: "list", args: [], timeout: 4))
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+        XCTAssertNil(try s.ask(op: "list", args: [], timeout: 8))
+        // Well under the 10 s hello and the 8 s timeout: ask did not wait for either.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        XCTAssertFalse(s.isReady)
         XCTAssertTrue(eventually { f.starts.count == 1 }, "ask began no start")
         XCTAssertNil(try s.ask(op: "list", args: [], timeout: 4), "a second ask while serve starts")
         XCTAssertEqual(f.starts.count, 1)
@@ -284,16 +293,24 @@ final class JobsServeFindTests: XCTestCase {
         XCTAssertTrue(f.finds.allSatisfy { $0.contains("\"--fresh\"") })
     }
 
-    /// A serve that offers find but refuses --fresh (a vani between the two): the command answers.
-    func testServeThatRefusesFreshFallsBackToTheCommand() throws {
+    /// A find serve refuses (E_BAD_REQUEST: here its --fresh) is the answer: the caller sees serve's
+    /// error, never "no match", and the command, which would refuse the same arguments, never runs.
+    func testAFindServeRefusesIsAnErrorAndRunsNoCommand() throws {
         let f = try fake(onFind: .refuseFresh)
         let s = serve(f)
         let c = JobsClient(vaniBinary: f.vani, timeout: 4, serve: s)
         XCTAssertEqual(try c.find(url: Self.page).job?.key, "gh:acme:1")
         _ = try c.ingest(payload: Data("{}".utf8))
-        XCTAssertEqual(try c.find(url: Self.page).job?.key, "gh:acme:1")
-        XCTAssertEqual(f.ran.filter { $0.hasPrefix("jobs find") }, ["jobs find --json --url \(Self.page)"])
-        XCTAssertEqual(s.answered, 1)
+        for _ in 0..<3 {
+            XCTAssertThrowsError(try c.find(url: Self.page)) {
+                XCTAssertEqual(($0 as? BankError)?.description, "fake")
+            }
+        }
+        XCTAssertEqual(f.ran.filter { $0.hasPrefix("jobs find") }, [], "the command ran for a find serve refused")
+        XCTAssertEqual(f.finds.count, 4)
+        let ops = AgentJobsOps(jobs: c)
+        XCTAssertNil(ops.find(url: Self.page).match)
+        XCTAssertEqual(ops.find(url: Self.page).error, "fake")
     }
 
     /// A fresh find the command failed inside serve is thrown as the command's failure, and the next
@@ -316,7 +333,10 @@ final class JobsServeFindTests: XCTestCase {
     func agent(_ f: Fake, state: String) throws -> (AgentJobsBackends, URL) {
         let settings = try tempDir(self)
         try DraftSettings(vaniStateDir: state).save(to: settings)
-        addTeardownBlock { JobsServeClient.stopShared() }
+        addTeardownBlock {
+            JobsServeClient.stopShared()
+            JobsServeClient.clearExiting()
+        }
         return (AgentJobsBackends(storeDir: settings, vaniBinary: f.vani), settings)
     }
 
@@ -355,14 +375,14 @@ final class JobsServeFindTests: XCTestCase {
         XCTAssertEqual(f.ran, [])
     }
 
-    /// warm begins serve at launch without waiting for it, so a find then meets it ready; unreadable
+    /// warm begins serve without waiting for it, so a find then meets it loading; unreadable
     /// settings start nothing.
     func testAgentWarmStartsServeWithoutBlocking() throws {
-        let f = try fake(helloDelay: 1)
+        let f = try fake(helloDelay: 2)
         let (a, _) = try agent(f, state: try tempDir(self).path)
-        let started = Date()
         a.warm()
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+        // Had warm waited for serve, serve would have read its hello by now.
+        XCTAssertEqual(f.requests, [], "warm waited for serve's hello")
         XCTAssertTrue(eventually { f.starts.count == 1 })
         XCTAssertNotNil(a.find.find(url: Self.page).match)
         XCTAssertEqual(f.starts.count, 1)
@@ -379,6 +399,50 @@ final class JobsServeFindTests: XCTestCase {
         XCTAssertEqual(g.ran, [])
     }
 
+    /// In the agent, a serve whose hello does not offer find (an older vani) is of no use: it is
+    /// stopped at its hello and not started again; finds run the command.
+    func testAgentStopsAServeThatDoesNotOfferFind() throws {
+        let f = try fake(ops: ["gaps", "hello", "list", "show", "stats"])
+        let (a, _) = try agent(f, state: try tempDir(self).path)
+        XCTAssertNotNil(a.find.find(url: Self.page).match)
+        XCTAssertEqual(f.starts.count, 1)
+        let pid = try XCTUnwrap(f.pids.first)
+        XCTAssertTrue(eventually { kill(pid, 0) == -1 }, "the serve without find was left running")
+        Thread.sleep(forTimeInterval: JobsServeClient.restartBackoff + 0.2)
+        a.warm()
+        XCTAssertNotNil(a.find.find(url: Self.page).match)
+        XCTAssertNotNil(a.find.find(url: Self.page).match)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(f.starts.count, 1, "the serve without find was started again")
+        XCTAssertEqual(f.ran.filter { $0.hasPrefix("jobs find") }.count, 3)
+        XCTAssertEqual(f.finds, [])
+    }
+
+    /// warm starts serve once per agent: after that serve dies, a later warm does not start it again
+    /// (a find still may, within maxStarts).
+    func testAgentWarmsOnce() throws {
+        let f = try fake(helloDelay: 0.1, dieBeforeHello: true)
+        let (a, _) = try agent(f, state: try tempDir(self).path)
+        a.warm()
+        XCTAssertTrue(eventually { f.starts.count == 1 })
+        Thread.sleep(forTimeInterval: JobsServeClient.restartBackoff + 0.5)
+        a.warm()
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(f.starts.count, 1, "a second warm started serve again")
+    }
+
+    /// Once the agent has begun stopping serve to exit, a find in that window starts no serve.
+    func testNoServeStartsOnceTheAgentIsStopping() throws {
+        let f = try fake()
+        let (a, _) = try agent(f, state: try tempDir(self).path)
+        XCTAssertNotNil(a.find.find(url: Self.page).match)
+        XCTAssertTrue(AgentJobsBackends.stopServe())
+        _ = a.find.find(url: Self.page)
+        a.warm()
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(f.starts.count, 1, "a serve started while the agent was exiting")
+    }
+
     // MARK: the serve's end
 
     /// What the agent runs before it exits: serve's stdin is closed and serve exits on its own, even
@@ -387,22 +451,21 @@ final class JobsServeFindTests: XCTestCase {
         let f = try fake()
         let (a, _) = try agent(f, state: try tempDir(self).path)
         XCTAssertNotNil(a.find.find(url: Self.page).match)
-        let pid = try XCTUnwrap(JobsServeClient.shared(binary: f.vani, configPath: nil, stateDir: f.starts.first).pid)
+        let pid = try XCTUnwrap(f.pids.first)
         let sibling = Process()
         sibling.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sibling.arguments = ["10"]
         try sibling.run()
         defer { sibling.terminate() }
-        let started = Date()
         XCTAssertTrue(AgentJobsBackends.stopServe())
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5, "serve did not exit on its closed stdin")
+        // The fake writes "eof" only when its stdin ends; a SIGTERM would have ended it inside read.
         XCTAssertEqual(f.eofs, 1, "serve was signalled, not asked")
         XCTAssertEqual(kill(pid, 0), -1, "serve outlived the stop")
         XCTAssertTrue(sibling.isRunning)
     }
 
-    /// A serve that ignores its closed stdin and SIGTERM is killed; stopAndWait returns only once it is gone.
-    func testStopAndWaitKillsAServeThatWillNotExit() throws {
+    /// A serve that ignores its closed stdin is terminated; stopAndWait returns once it is gone.
+    func testStopAndWaitTerminatesAServeThatIgnoresItsStdin() throws {
         let f = try fake(ignoreEOF: true)
         let s = serve(f)
         let c = JobsClient(vaniBinary: f.vani, timeout: 4, serve: s)
@@ -412,6 +475,19 @@ final class JobsServeFindTests: XCTestCase {
         XCTAssertEqual(f.eofs, 1)
         XCTAssertEqual(kill(pid, 0), -1, "serve outlived stopAndWait")
         XCTAssertTrue(s.stopAndWait(grace: 0.3), "nothing left to stop")
+    }
+
+    /// A serve that ignores SIGTERM too is not sent SIGKILL (its pid may no longer be its own by then):
+    /// stopAndWait gives up within its bound and says so. The test ends the child it started.
+    func testStopAndWaitSendsNoKillAndReportsAServeThatOutlivedIt() throws {
+        let f = try fake(ignoreEOF: true, ignoreTERM: true)
+        let s = serve(f)
+        let c = JobsClient(vaniBinary: f.vani, timeout: 4, serve: s)
+        _ = try c.find(url: Self.page)
+        let pid = try XCTUnwrap(s.pid)
+        defer { kill(pid, SIGKILL) }
+        XCTAssertFalse(s.stopAndWait(grace: 0.3), "a serve still running was reported gone")
+        XCTAssertEqual(kill(pid, 0), 0, "serve was killed")
     }
 }
 

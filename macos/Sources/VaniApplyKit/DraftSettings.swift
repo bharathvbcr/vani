@@ -166,14 +166,16 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     /// tab, the Chrome host and the agent all read and write one set of marks. It reads no key.
     /// `resident` asks the process's one `vani jobs serve` for these paths (JobsServeClient.shared)
     /// to answer the views and find; only the app and the vani agent set it, so a short-lived
-    /// process (the Chrome host) starts no serve.
+    /// process (the Chrome host) starts no serve. `findOnly` marks the vani agent's serve, which is
+    /// only ever asked find (`JobsServeClient.init`).
     /// `exportTimeout` bounds an export (`JobsClient.exportTimeout`, longer than a view's).
     public func jobsClient(vaniBinary: URL, timeout: TimeInterval = JobsClient.timeout,
-                           exportTimeout: TimeInterval = JobsClient.exportTimeout, resident: Bool = false) -> JobsClient {
+                           exportTimeout: TimeInterval = JobsClient.exportTimeout, resident: Bool = false,
+                           findOnly: Bool = false) -> JobsClient {
         let config = vaniConfig.isEmpty ? nil : vaniConfig, state = vaniStateDir.isEmpty ? nil : vaniStateDir
         return JobsClient(vaniBinary: vaniBinary, configPath: config, stateDir: state,
                           halfLifeDays: jobsHalfLifeDays, timeout: timeout, exportTimeout: exportTimeout,
-                          serve: resident ? JobsServeClient.shared(binary: vaniBinary, configPath: config, stateDir: state) : nil)
+                          serve: resident ? JobsServeClient.shared(binary: vaniBinary, configPath: config, stateDir: state, findOnly: findOnly) : nil)
     }
 
     /// A runner for `vaniBinary` with these paths and this account. By default
@@ -218,10 +220,12 @@ public struct DraftSettings: Codable, Equatable, Sendable {
 
     /// The Jobs backend for the settings saved in `directory`; with an unreadable file every call
     /// throws the `LoadError`, so no mark or find runs against the default config and state.
-    /// `resident` as for `jobsClient`.
-    public static func jobsBackend(loadingFrom directory: URL, vaniBinary: URL,
-                                   timeout: TimeInterval = JobsClient.timeout, resident: Bool = false) -> JobsBackend {
-        do { return try load(from: directory).jobsClient(vaniBinary: vaniBinary, timeout: timeout, resident: resident) } catch {
+    /// `resident` and `findOnly` as for `jobsClient`.
+    public static func jobsBackend(loadingFrom directory: URL, vaniBinary: URL, timeout: TimeInterval = JobsClient.timeout,
+                                   resident: Bool = false, findOnly: Bool = false) -> JobsBackend {
+        do {
+            return try load(from: directory).jobsClient(vaniBinary: vaniBinary, timeout: timeout, resident: resident, findOnly: findOnly)
+        } catch {
             return RefusingJobsBackend(error: BankError(String(describing: error)))
         }
     }

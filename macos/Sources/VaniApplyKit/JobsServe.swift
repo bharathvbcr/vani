@@ -21,7 +21,8 @@ import Foundation
 /// `find` (the browser's "is this page a posting Vani tracks?") is the vani agent's, and goes
 /// through `find(args:timeout:)`, not `ask`: a find that arrives while serve is starting waits for
 /// its hello instead of starting a second vani beside it (each holds a gigabyte or more), and runs
-/// the command only when serve will not answer it. After the ledger was written outside serve
+/// the command only when serve will not answer it. A find serve refuses (E_BAD_REQUEST) is answered
+/// as that failure: the command would refuse the same arguments. After the ledger was written outside serve
 /// (`ledgerWritten`), the next find serve answers is asked with `--fresh`, so serve reads the
 /// ledger before matching instead of answering from the view it keeps.
 public final class JobsServeClient: @unchecked Sendable {
@@ -30,10 +31,10 @@ public final class JobsServeClient: @unchecked Sendable {
     /// The ops serve may answer; anything else always runs the command. One past `requiredOps`
     /// is asked only of a serve whose hello offers it, so an older vani still answers the rest.
     public static let ops: Set<String> = requiredOps.union(["export", "find"])
-    /// The find flag that has serve read the ledger before it matches. Hello names ops but no flags,
-    /// and the flag is to ship in the same vani as serve's find op, so a serve that offers find is
-    /// taken to know it; one that does not refuses the request (E_BAD_REQUEST) and the command
-    /// answers, which reads the ledger anyway. The command is never given it.
+    /// The find flag that has serve read the ledger before it matches. Hello names ops but no flags;
+    /// the flag ships in the same vani as serve's find op, so a serve that offers find knows it. A
+    /// serve that refused it would answer E_BAD_REQUEST, which is that find's answer (an error).
+    /// The command is never given it: it reads the ledger every time.
     static let freshFlag = "--fresh"
     /// How long a find waits before asking a busy serve once more; a second E_BUSY runs the command.
     static let busyRetryDelay: TimeInterval = 0.25
@@ -65,8 +66,6 @@ public final class JobsServeClient: @unchecked Sendable {
     let environment: [String: String]
 
     private let lock = NSLock()
-    /// Keeps each request line whole on serve's stdin; never held with `lock`.
-    private let writeLock = NSLock()
     /// The process, from its spawn until it dies or is stopped.
     private var running: Running?
     /// Whether `running` has said hello; requests go to it only then.
@@ -90,13 +89,36 @@ public final class JobsServeClient: @unchecked Sendable {
         /// The write end of serve's stdin; closing it is how serve is asked to exit.
         let stdin: FileHandle
         let generation: Int
+        /// Keeps each request line whole on serve's stdin, and keeps the close from landing in the
+        /// middle of a write: after the close the descriptor's number may belong to another file.
+        /// Never taken while the client's `lock` is held.
+        private let writeLock = NSLock()
+        private var closed = false
         var input: Int32 { stdin.fileDescriptor }
         init(process: Process, stdin: FileHandle, generation: Int) {
             self.process = process
             self.stdin = stdin
             self.generation = generation
         }
-        func closeInput() { try? stdin.close() }
+        /// Writes one whole line; false when stdin is closed or the write failed (serve is gone).
+        func write(_ line: Data) -> Bool {
+            writeLock.lock()
+            defer { writeLock.unlock() }
+            return !closed && JobsServeClient.writeAll(line, to: input)
+        }
+        /// Closes stdin once a write under way has ended. A write blocks only while serve does not
+        /// read, so a caller holding the client's `lock` (which serve's reader needs) closes on
+        /// another thread (`closeInputLater`).
+        func closeInput() {
+            writeLock.lock()
+            defer { writeLock.unlock() }
+            guard !closed else { return }
+            closed = true
+            try? stdin.close()
+        }
+        func closeInputLater() {
+            DispatchQueue.global().async { self.closeInput() }
+        }
     }
 
     /// One request waiting for its line.
@@ -105,28 +127,46 @@ public final class JobsServeClient: @unchecked Sendable {
         var line: Data? // nil with done signalled: serve died or was stopped
     }
 
-    public init(binary: URL, configPath: String?, stateDir: String?) {
+    /// Whether this client is only ever asked `find` (the vani agent's): a serve whose hello does
+    /// not offer find is then of no use, and is stopped at its hello and not started again.
+    let findOnly: Bool
+
+    public init(binary: URL, configPath: String?, stateDir: String?, findOnly: Bool = false) {
         self.binary = binary
         self.environment = VaniProcess.environment(configPath: configPath, stateDir: stateDir)
+        self.findOnly = findOnly
+    }
+
+    /// A client that never starts serve: every request runs the command, and `unavailable` says why.
+    convenience init(binary: URL, configPath: String?, stateDir: String?, findOnly: Bool, disabled: String) {
+        self.init(binary: binary, configPath: configPath, stateDir: stateDir, findOnly: findOnly)
+        self.disabled = disabled
     }
 
     deinit { stop() }
 
     // MARK: one client per binary and paths
 
-    private struct Identity: Hashable { let binary: URL, configPath: String?, stateDir: String? }
+    private struct Identity: Hashable { let binary: URL, configPath: String?, stateDir: String?, findOnly: Bool }
     private static let sharedLock = NSLock()
     nonisolated(unsafe) private static var current: (Identity, JobsServeClient)?
+    /// Set when the process has stopped its serve to exit (`stopShared(exiting: true)`): from then on
+    /// `shared` hands out clients that never start serve, so none outlives the process.
+    nonisolated(unsafe) private static var exiting = false
 
-    /// The app's one serve for this binary, config and state folder. Asking for another set stops
-    /// the old one: its marks and state are not the ones the tab now shows.
-    public static func shared(binary: URL, configPath: String?, stateDir: String?) -> JobsServeClient {
-        let id = Identity(binary: binary, configPath: configPath, stateDir: stateDir)
+    /// The process's one serve for this binary, config and state folder. Asking for another set stops
+    /// the old one: its marks and state are not the ones now asked about. `findOnly` as for `init`.
+    public static func shared(binary: URL, configPath: String?, stateDir: String?, findOnly: Bool = false) -> JobsServeClient {
+        let id = Identity(binary: binary, configPath: configPath, stateDir: stateDir, findOnly: findOnly)
         sharedLock.lock()
         defer { sharedLock.unlock() }
+        if exiting {
+            return JobsServeClient(binary: binary, configPath: configPath, stateDir: stateDir, findOnly: findOnly,
+                                   disabled: "this process is exiting; each Jobs request runs its command")
+        }
         if let (have, client) = current, have == id { return client }
         current?.1.stop()
-        let client = JobsServeClient(binary: binary, configPath: configPath, stateDir: stateDir)
+        let client = JobsServeClient(binary: binary, configPath: configPath, stateDir: stateDir, findOnly: findOnly)
         current = (id, client)
         return client
     }
@@ -150,29 +190,41 @@ public final class JobsServeClient: @unchecked Sendable {
     }
 
     /// Stops serve as `stop` does and waits for it to exit: `grace` to act on its closed stdin, then
-    /// SIGTERM and `grace` again, then SIGKILL and `grace` once more. For a process about to exit,
-    /// which must not leave a serve holding its memory with no one to ask it anything. True when no
-    /// serve of this client is left running.
+    /// SIGTERM and `grace` again, so at most twice `grace`. For a process about to exit, which must not
+    /// leave a serve holding its memory with no one to ask it anything. True when no serve of this
+    /// client is left running; false when one outlived both, which is reported, not killed.
+    ///
+    /// There is no SIGKILL step. `vani jobs serve` exits on a closed stdin and does not catch SIGTERM
+    /// (only commands that call signalContext do, and serve does not), so TERM ends it. And a KILL by
+    /// pid is safe only while the pid is still this child's: Foundation does not say whether
+    /// `isRunning` turns false before or after it reaps the child, so a pid it has reaped while
+    /// `isRunning` still reads true may already name another process.
     @discardableResult
     public func stopAndWait(grace: TimeInterval = VaniProcess.terminationGrace) -> Bool {
         guard let p = detach() else { return true }
         if Self.waitExit(p, grace) { return true }
         if p.isRunning { p.terminate() }
-        if Self.waitExit(p, grace) { return true }
-        // Foundation reaps the child before isRunning turns false, so a running p's pid is still its own.
-        if p.isRunning { kill(p.processIdentifier, SIGKILL) }
         return Self.waitExit(p, grace)
     }
 
-    /// Stops the shared serve, if there is one, and waits for it to exit (`stopAndWait`). The vani
-    /// agent calls it before it exits.
+    /// Stops the shared serve, if there is one, and waits for it to exit (`stopAndWait`). With
+    /// `exiting`, the vani agent's call before it exits, no serve is started again in this process:
+    /// `shared` hands out clients that run the command (a find in that window runs it or fails).
     @discardableResult
-    public static func stopShared(grace: TimeInterval = VaniProcess.terminationGrace) -> Bool {
+    public static func stopShared(grace: TimeInterval = VaniProcess.terminationGrace, exiting: Bool = false) -> Bool {
         sharedLock.lock()
+        if exiting { self.exiting = true }
         let client = current?.1
         current = nil
         sharedLock.unlock()
         return client?.stopAndWait(grace: grace) ?? true
+    }
+
+    /// Undoes `stopShared(exiting: true)`. Tests only: an exiting process never asks again.
+    static func clearExiting() {
+        sharedLock.lock()
+        exiting = false
+        sharedLock.unlock()
     }
 
     /// Takes the running serve out of use, closes its stdin and releases every waiting request;
@@ -268,7 +320,7 @@ public final class JobsServeClient: @unchecked Sendable {
             exchanged = try exchangeOnce()
         }
         guard let (id, line) = exchanged else { return nil }
-        let answer = try settle(line, id: id, name: name, timeout: timeout, writes: false)
+        let answer = try settle(line, id: id, name: name, timeout: timeout, writes: false, refusalIsAnswer: true)
         if case .reply = answer, fresh {
             // Serve read the ledger and matched: the writes counted when the find was sent are
             // covered. A failed find may have failed before it read anything, so it covers none.
@@ -328,8 +380,9 @@ public final class JobsServeClient: @unchecked Sendable {
     }
 
     /// Reads serve's line for request `id` (`answer`) and counts it when serve answered.
-    private func settle(_ line: Data, id: String, name: String, timeout: TimeInterval, writes: Bool) throws -> Answer? {
-        let answer = try Self.answer(line, id: id, name: name, timeout: timeout, writes: writes)
+    private func settle(_ line: Data, id: String, name: String, timeout: TimeInterval, writes: Bool,
+                        refusalIsAnswer: Bool = false) throws -> Answer? {
+        let answer = try Self.answer(line, id: id, name: name, timeout: timeout, writes: writes, refusalIsAnswer: refusalIsAnswer)
         if answer != nil {
             lock.lock()
             answeredCount += 1
@@ -352,7 +405,12 @@ public final class JobsServeClient: @unchecked Sendable {
     /// Reads one response line for request `id`. Internal so tests can feed it lines. With `writes`,
     /// only a refusal serve makes before running the command (busy, bad request, too large) is nil;
     /// any other line that is not the command's reply or failure throws `unsettled`.
-    static func answer(_ line: Data, id: String, name: String, timeout: TimeInterval, writes: Bool = false) throws -> Answer? {
+    ///
+    /// With `refusalIsAnswer` (a find), E_BAD_REQUEST is the answer, a failure carrying serve's
+    /// message: the command parses the same arguments with the same code and would refuse them too,
+    /// seconds and a gigabyte later.
+    static func answer(_ line: Data, id: String, name: String, timeout: TimeInterval, writes: Bool = false,
+                       refusalIsAnswer: Bool = false) throws -> Answer? {
         if let result = okResult(line, id: id) { return .reply(result) }
         guard let r = try? JSONDecoder().decode(ServeResponse.self, from: line), r.id == id else {
             if writes { throw unsettled(name, "vani jobs serve sent a line this app cannot read") }
@@ -381,6 +439,8 @@ public final class JobsServeClient: @unchecked Sendable {
                 throw BankError("\(name) did not finish in vani jobs serve (\(r.error?.message ?? "its deadline passed")); nothing was written")
             }
             throw BankError("\(name) did not finish within \(Int(timeout)) s")
+        case "E_BAD_REQUEST" where refusalIsAnswer:
+            return .failed(message: r.error?.message ?? "\(name): vani jobs serve refused the request")
         case "E_BUSY", "E_BAD_REQUEST", "E_TOO_LARGE":
             return nil // refused before it ran: the command answers instead
         default:
@@ -472,9 +532,7 @@ public final class JobsServeClient: @unchecked Sendable {
     /// it can write stdout, and stdout is read by a thread that needs `lock`. A failed write means
     /// serve is gone; the request runs the command.
     private func writeRequest(_ line: Data, id: String, to r: Running) -> Bool {
-        writeLock.lock()
-        let ok = Self.writeAll(line, to: r.input)
-        writeLock.unlock()
+        let ok = r.write(line)
         if !ok {
             lock.lock()
             pending[id] = nil
@@ -560,6 +618,11 @@ public final class JobsServeClient: @unchecked Sendable {
             diedLocked(r.generation)
             return
         }
+        if findOnly, !result.ops.contains("find") {
+            disabled = "vani jobs serve does not offer find; each find runs its command. Rebuild the app."
+            diedLocked(r.generation)
+            return
+        }
         served = Set(result.ops)
         ready = true
     }
@@ -604,7 +667,7 @@ public final class JobsServeClient: @unchecked Sendable {
         let waiting = pending
         pending = [:]
         for w in waiting.values { w.done.signal() }
-        r.closeInput()
+        r.closeInputLater() // `lock` is held: a write under way may need serve's reader to finish
         if r.process.isRunning { r.process.terminate() }
     }
 

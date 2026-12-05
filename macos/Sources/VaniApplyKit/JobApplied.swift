@@ -210,10 +210,12 @@ public struct AgentJobsOps: Sendable {
 /// settings (`JobsClient.find`): it answers in well under a second where the command takes 2-3 s and
 /// over a gigabyte per page. A settings change that names another config or state folder stops the
 /// old serve (`JobsServeClient.shared`). `markApplied` and `ingest` run the command; an ingest's
-/// client carries the serve only so that it can tell serve the ledger was written.
+/// client carries the serve only so that it can tell serve the ledger was written. The serve is
+/// `findOnly`: one from a vani without find is stopped at its hello and not started again.
 public struct AgentJobsBackends: Sendable {
     public let storeDir: URL
     public let vaniBinary: URL
+    private let warmed = WarmOnce()
     /// A find's whole budget, serve's start included; under the client's XPC call timeout so a hung
     /// vani is an error, not silence.
     public let findTimeout: TimeInterval
@@ -225,7 +227,8 @@ public struct AgentJobsBackends: Sendable {
     }
 
     public var find: AgentJobsOps {
-        AgentJobsOps(jobs: DraftSettings.jobsBackend(loadingFrom: storeDir, vaniBinary: vaniBinary, timeout: findTimeout, resident: true))
+        AgentJobsOps(jobs: DraftSettings.jobsBackend(loadingFrom: storeDir, vaniBinary: vaniBinary, timeout: findTimeout,
+                                                     resident: true, findOnly: true))
     }
 
     public var markApplied: AgentJobsOps {
@@ -236,24 +239,40 @@ public struct AgentJobsBackends: Sendable {
     /// (`JobsClient.ingestTimeout`).
     public var ingest: AgentJobsOps {
         AgentJobsOps(jobs: DraftSettings.jobsBackend(loadingFrom: storeDir, vaniBinary: vaniBinary,
-                                                     timeout: JobsClient.ingestTimeout, resident: true))
+                                                     timeout: JobsClient.ingestTimeout, resident: true, findOnly: true))
     }
 
-    /// Begins starting serve for the saved settings on a thread of its own, so the first find meets a
-    /// serve that is already loading; returns at once. Unreadable settings start nothing.
+    /// Begins starting serve for the saved settings on a thread of its own, so a find meets a serve
+    /// that is already loading; returns at once. Only the first call of this value starts anything
+    /// (later ones return): the agent calls it on every browser request, and a serve that died is
+    /// started again only by a find, within its starts. Unreadable settings start nothing.
     public func warm() {
+        guard warmed.claim() else { return }
         let storeDir = storeDir, vaniBinary = vaniBinary
         Thread.detachNewThread {
             guard let settings = try? DraftSettings.load(from: storeDir) else { return }
-            settings.jobsClient(vaniBinary: vaniBinary, resident: true).serve?.start()
+            settings.jobsClient(vaniBinary: vaniBinary, resident: true, findOnly: true).serve?.start()
         }
     }
 
-    /// Stops the agent's serve and waits for it to exit (`JobsServeClient.stopShared`); the agent
-    /// calls it before it exits, so no serve outlives it.
+    /// Stops the agent's serve and waits for it to exit (`JobsServeClient.stopShared`, exiting): the
+    /// agent calls it before it exits, so no serve outlives it, and none starts after it.
     @discardableResult
     public static func stopServe(grace: TimeInterval = VaniProcess.terminationGrace) -> Bool {
-        JobsServeClient.stopShared(grace: grace)
+        JobsServeClient.stopShared(grace: grace, exiting: true)
+    }
+}
+
+/// True for the first `claim` only.
+private final class WarmOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
     }
 }
 

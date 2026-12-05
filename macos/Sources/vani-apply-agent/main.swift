@@ -59,14 +59,19 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
         return true
     }
 
+    // Every call but `identity` comes from a browser (Safari's appex, or the Chrome host for a
+    // draft); the app's own launch-time `identity` call (AppModel.registerAgent) must not make this
+    // agent hold serve's gigabyte for its 300 idle seconds, so serve is warmed only by the others.
     func start(kind: String, request: Data, reply: @escaping (String?, String?) -> Void) {
         touch()
+        jobsBackends.warm()
         let r = jobs.start(kind: kind, request: request)
         reply(r.id, r.error)
     }
 
     func result(job: String, reply: @escaping (Data?, Bool, String?) -> Void) {
         touch()
+        jobsBackends.warm()
         let r = jobs.result(job: job)
         reply(r.data, r.pending, r.error)
     }
@@ -74,7 +79,8 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
     // Safari's route to the Jobs tab's marks. `vani jobs` reads local files and spends
     // nothing, so these run at once beside a draft. Settings are re-read per call, and a find's or
     // mark's timeout stays under the client's XPC call timeout so a hung vani is an error, not
-    // silence. A find goes to this agent's resident `vani jobs serve` (AgentJobsBackends).
+    // silence. A find goes to this agent's resident `vani jobs serve` (AgentJobsBackends), starting
+    // it if no browser request has yet.
     func find(url: String, reply: @escaping (Data?, String?) -> Void) {
         touch()
         let r = jobsBackends.find.find(url: url)
@@ -83,6 +89,7 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
 
     func markApplied(key: String, reply: @escaping (String?) -> Void) {
         touch()
+        jobsBackends.warm()
         reply(jobsBackends.markApplied.markApplied(key: key))
     }
 
@@ -91,6 +98,7 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
     // command; the next find asks serve to read the ledger first.
     func ingest(payload: Data, reply: @escaping (Data?, String?) -> Void) {
         touch()
+        jobsBackends.warm()
         let r = jobsBackends.ingest.ingest(payload: payload)
         reply(r.reply, r.error)
     }
@@ -100,6 +108,7 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
     // Settings are re-read per call, as for the Jobs ops.
     func similar(request: Data, reply: @escaping (Data?, String?) -> Void) {
         touch()
+        jobsBackends.warm()
         let r = SimilarOp.agentReply(request: request, backend: DraftSettings.similar(loadingFrom: storeDir, vaniBinary: vaniBinary))
         reply(r.reply, r.error)
     }
@@ -116,13 +125,10 @@ let service = Service(jobs: jobs, jobsBackends: jobsBackends)
 let listener = NSXPCListener(machServiceName: AgentConstants.machService)
 listener.delegate = service
 listener.resume()
-// launchd starts this agent when a browser first connects, and a find usually follows: begin
-// loading serve now, off the listener's way, so that find meets a serve already starting.
-jobsBackends.warm()
 
 // exit(0) alone does not end serve: the kernel's closing of this process's end of serve's stdin
-// would, but only if no other process held a copy. Serve is asked to exit (stdin closed) and is
-// waited for, terminated, then killed, before the agent goes.
+// would, but only if no other process held a copy. Serve is asked to exit (stdin closed), waited
+// for, then terminated and waited for again, before the agent goes; from then on no serve starts.
 let idleLimit = 300.0
 Thread.detachNewThread { [service] in
     while true {
