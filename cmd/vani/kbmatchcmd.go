@@ -115,12 +115,18 @@ var (
 	// posting's closest knowledge-base lines, and what closes it. An error means
 	// the run goes on with the full digest.
 	// Its closer is openEmbedderForExit's (only `vani kbmatch run` reaches
-	// here and it replies and exits): errEmbedStillRunning means an Embed a
-	// focus call abandoned was still running, and the close is deferred to its
+	// here, and it exits when the run ends): errEmbedStillRunning means an Embed
+	// a focus call abandoned was still running, and the close is deferred to its
 	// return instead of held up; errEmbedCloseSlow means the close itself was
-	// slow and is left to finish as the process exits. When the score cache
-	// cannot be opened the close error is not reported: nothing has embedded,
-	// the caller gets the cache error, and kbmatchFocus has no writer of its own.
+	// slow and is left to finish as the process exits.
+	// When the score cache cannot be opened, nothing has embedded and the run
+	// does not exit: it goes on with the full digest. The close is started at
+	// once and waited for at most exitCloseBound; a slower close keeps running
+	// in the background while the run continues (nothing else in the process
+	// opens the model), and its eventual error goes to reportLateCloseError. A
+	// non-nil close status is appended to the returned error (closeNote), which
+	// keeps the cache error as its cause; a clean close returns the cache error
+	// as it is.
 	kbmatchFocus = func(ctx context.Context, cfg config.Config, stateDir string, prof semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
 		if !cfg.SemanticOn() {
 			return nil, nil, errors.New("semantic matching is off (no semantic.snapshot or kb.bank)")
@@ -131,7 +137,9 @@ var (
 		}
 		m, _, err := openScoreCache(emb, prof, semanticDir(stateDir))
 		if err != nil {
-			_ = closeEmb() // nothing has embedded yet, so nothing is in flight
+			if cerr := closeEmb(); cerr != nil {
+				return nil, nil, fmt.Errorf("%w; %s", err, closeNote(cerr))
+			}
 			return nil, nil, err
 		}
 		focus := func(ctx context.Context, p posting.Posting) ([]kbmatch.Focus, error) {
@@ -546,7 +554,7 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 	if retrieve {
 		focus, closeFocus, ferr := kbmatchFocus(ctx, cfg, e.stateDir, prof)
 		if ferr != nil {
-			fmt.Fprintf(e.stderr, "vani: the embedding model could not pick evidence (%s); sending the full digest\n", oneLine(ferr.Error(), 200))
+			fmt.Fprintf(e.stderr, "vani: the embedding model could not pick evidence (%s); sending the full digest\n", oneLine(ferr.Error(), 600))
 		} else {
 			defer func() {
 				if err := closeFocus(); err != nil {
