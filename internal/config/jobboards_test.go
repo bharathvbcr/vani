@@ -44,11 +44,11 @@ func TestJobBoardBoards(t *testing.T) {
 		"hm url":                       {with(hm, func(b *sources.Board) { b.URL = "https://himalayas.app/jobs" }), "url applies"},
 		"hm max_postings negative":     {with(hm, func(b *sources.Board) { b.MaxPostings = -1 }), "must be within"},
 		"hm max_postings over ceiling": {with(hm, func(b *sources.Board) { b.MaxPostings = sources.MaxPostingsCeiling + 1 }), "must be within"},
-		"ro other token":       {with(ro, func(b *sources.Board) { b.Token = "remote-ok" }), "must be remoteok"},
-		"ro search":            {with(ro, func(b *sources.Board) { b.Search = "golang" }), "search applies to"},
-		"gh search names hm":   {sources.Board{ATS: posting.Greenhouse, Token: "acme", Search: "x"}, " hm,"},
-		"ro filter":            {with(ro, func(b *sources.Board) { b.Filters = map[string][]string{"tag": {"go"}} }), "filters are not supported"},
-		"ro header injection":  {with(ro, func(b *sources.Board) { b.Token = "remoteok\r\nX-Evil" }), "unsafe characters"},
+		"ro other token":               {with(ro, func(b *sources.Board) { b.Token = "remote-ok" }), "must be remoteok"},
+		"ro search":                    {with(ro, func(b *sources.Board) { b.Search = "golang" }), "search applies to"},
+		"gh search names hm":           {sources.Board{ATS: posting.Greenhouse, Token: "acme", Search: "x"}, " hm,"},
+		"ro filter":                    {with(ro, func(b *sources.Board) { b.Filters = map[string][]string{"tag": {"go"}} }), "filters are not supported"},
+		"ro header injection":          {with(ro, func(b *sources.Board) { b.Token = "remoteok\r\nX-Evil" }), "unsafe characters"},
 	} {
 		if err := ValidBoard(bad.b); err == nil || !strings.Contains(err.Error(), bad.want) {
 			t.Errorf("%s: got %v, want an error containing %q", name, err, bad.want)

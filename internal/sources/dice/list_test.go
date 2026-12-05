@@ -423,9 +423,9 @@ func TestMalformedSearchReplies(t *testing.T) {
 
 func TestBoardChecks(t *testing.T) {
 	for name, b := range map[string]sources.Board{
-		"other token": {ATS: posting.Dice, Token: "dice2", Search: "ml"},
-		"other ats":   {ATS: posting.Himalayas, Token: Token, Search: "ml"},
-		"no search":   {ATS: posting.Dice, Token: Token},
+		"other token":      {ATS: posting.Dice, Token: "dice2", Search: "ml"},
+		"other ats":        {ATS: posting.Himalayas, Token: Token, Search: "ml"},
+		"no search":        {ATS: posting.Dice, Token: Token},
 		"host":             {ATS: posting.Dice, Token: Token, Search: "ml", Host: "mcp.dice.com"},
 		"max negative":     {ATS: posting.Dice, Token: Token, Search: "ml", MaxPostings: -1},
 		"max over ceiling": {ATS: posting.Dice, Token: Token, Search: "ml", MaxPostings: sources.MaxPostingsCeiling + 1},

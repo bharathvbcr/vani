@@ -474,10 +474,10 @@ func TestMainTextHostileAndLinearTime(t *testing.T) {
 
 	// Verify 2M literal "< ", 2M "<", and entity soup stay bounded & linear too.
 	for name, in := range map[string]string{
-		"2M literal lt":      strings.Repeat("< ", 2_000_000),
-		"2M raw angle lt":    strings.Repeat("<", 2_000_000),
-		"500k entity soup":   strings.Repeat("&amp;&lt;&#x41;&bogus;", 500_000),
-		"4M plain words":     strings.Repeat("word ", 4_000_000),
+		"2M literal lt":    strings.Repeat("< ", 2_000_000),
+		"2M raw angle lt":  strings.Repeat("<", 2_000_000),
+		"500k entity soup": strings.Repeat("&amp;&lt;&#x41;&bogus;", 500_000),
+		"4M plain words":   strings.Repeat("word ", 4_000_000),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -619,7 +619,7 @@ func TestBankReadTimingSplitsNativeFromQueue(t *testing.T) {
 		timed("2026-12-03T20:00:01Z", 3200, n(300), n(3)),
 		timed("2026-12-03T20:00:02Z", 900, n(100), n(1)),
 		timed("2026-12-03T20:00:03Z", 40, n(30), n(1)),
-		timed("2026-12-03T20:00:04Z", 700, nil, nil), // an older build: counted in the bank wait, not in the native split
+		timed("2026-12-03T20:00:04Z", 700, nil, nil),   // an older build: counted in the bank wait, not in the native split
 		timed("2026-12-03T20:00:05Z", 10, n(50), n(2)), // native over the wait: overhead is never negative
 	)
 	tm := h.Timing

@@ -90,7 +90,9 @@ const assessVMReport = `# rkb-vm-report generated=2025-01-15T12:00:00Z
 [PRIMARY ] lab.tango  ok
 `
 
-func assessBulletID(f assessFig, n int) string { return fmt.Sprintf("fig-%s-%d", strings.ToLower(f.id[3:]), n) }
+func assessBulletID(f assessFig, n int) string {
+	return fmt.Sprintf("fig-%s-%d", strings.ToLower(f.id[3:]), n)
+}
 
 func assessFixture(t *testing.T) (root string) {
 	t.Helper()
