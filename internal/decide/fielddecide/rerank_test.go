@@ -290,14 +290,14 @@ func TestRerankNoSeededTextLeavesTheAsker(t *testing.T) {
 
 	dir := t.TempDir()
 	bank := []autofill.Answer{
-		{Key: secretKey, Labels: []string{secretLabel + " degree"}, Value: []string{secretValue}},
-		{Key: secretKey + "2", Labels: []string{secretLabel + " degree"}, Value: []string{secretValue + "-b"}},
-		{Key: secretKey + "3", Labels: []string{secretLabel + " education"}, Value: []string{secretValue + "-c"}},
+		{Key: canaryKey, Labels: []string{canaryLabel + " degree"}, Value: []string{canaryValue}},
+		{Key: canaryKey + "2", Labels: []string{canaryLabel + " degree"}, Value: []string{canaryValue + "-b"}},
+		{Key: canaryKey + "3", Labels: []string{canaryLabel + " education"}, Value: []string{canaryValue + "-c"}},
 	}
-	field := fieldtriage.Field{ID: secretID, Label: secretLabel + " education", Kind: fieldtriage.KindText}
+	field := fieldtriage.Field{ID: canaryID, Label: canaryLabel + " education", Kind: fieldtriage.KindText}
 	var out [][]byte
 	var errs []string
-	for name, rr := range map[string]*recRanker{"ok": newRecRanker(filepath.Join(dir, "semantic")), "echoing error": {err: errors.New(secretValue + secretLabel + secretKey)}} {
+	for name, rr := range map[string]*recRanker{"ok": newRecRanker(filepath.Join(dir, "semantic")), "echoing error": {err: errors.New(canaryValue + canaryLabel + canaryKey)}} {
 		a := newAsker(true, &fake{reply: pick(1)}, dir).WithRerank(NewRerank(true, rr))
 		res := a.Input(context.Background(), field, bank)
 		if name == "ok" && res.Rank != RankEmbedding {
@@ -313,9 +313,9 @@ func TestRerankNoSeededTextLeavesTheAsker(t *testing.T) {
 		}
 	}
 	hay := append(out, []byte(strings.Join(errs, "\n")), logs.Bytes())
-	evs, err := ReadEvents(dir)
-	if err != nil || len(evs) == 0 {
-		t.Fatalf("events: %v %d", err, len(evs))
+	evs, skipped, err := ReadEvents(dir)
+	if err != nil || len(evs) == 0 || skipped != 0 {
+		t.Fatalf("events: %v %d (skipped %d)", err, len(evs), skipped)
 	}
 	eb, _ := json.Marshal(evs)
 	hay = append(hay, eb)
