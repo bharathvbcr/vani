@@ -18,7 +18,7 @@ import {
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
-import { createSimilarCache } from "./simcache";
+import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from "./applied";
 import { parseFindRow } from "./jobrow";
@@ -91,6 +91,15 @@ export const similarCache = createSimilarCache(Date.now, undefined, undefined, c
       save: entries => chrome.storage.session!.set({ [SIMILAR_KEY]: entries }),
     }
   : undefined);
+
+/** The meaning check's calls by frame, with what answered each and the Mac app's own time for it, until that frame's fill
+ *  report takes them (ms.similar). The page never supplies or sees these. */
+const similarTimings = createSimilarTimings(Date.now);
+
+/** A page frame's key in similarTimings, or null for a sender with no tab or frame. */
+function frameKey(ctx: SenderContext): string | null {
+  return ctx.tabId === undefined || ctx.frameId === undefined ? null : `${ctx.tabId}:${ctx.frameId}`;
+}
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
 /** The reply of a host with no Jarvis behind it (contacts.ts noJarvisHere + "unsupported"), kept for this worker's life; undefined until one answered so. */
@@ -753,9 +762,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The texts, the split, the privacy and the floor go to the host and nothing else, whatever else the message carried.
       if (!similarMessage(msg as unknown as Record<string, unknown>)) return { error: "bad similar request", code: "bad_request" };
       const req = { texts: msg.texts, split: msg.split, minCos: msg.minCos, private: msg.private };
+      const key = frameKey(ctx);
+      const ended = key === null ? null : similarTimings.start(key);
       const kept = await similarCache.get(req);
-      if (kept !== undefined) return kept;
-      const reply = await native({ op: "similar", texts: msg.texts, split: msg.split, private: msg.private, min_cos: msg.minCos }, SIMILAR_MS);
+      if (kept !== undefined) { ended?.("cache"); return kept; }
+      // The Mac app's timing is read here and taken off: the page and the cache get the reply without it.
+      const { reply, timing } = splitSimilarTiming(await native({ op: "similar", texts: msg.texts, split: msg.split, private: msg.private, min_cos: msg.minCos }, SIMILAR_MS));
+      ended?.(timing);
       await similarCache.set(req, reply);
       return reply;
     }
@@ -892,8 +905,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return withoutResumeBytes(await native({ op: "resumeOpenData", name: file.name, pdf: msg.pdf }));
     }
     case "fillReport": {
-      const report = validateFillReport(msg.report);
-      if (report === null) return { error: "bad fill report", code: "bad_request" };
+      const checked = validateFillReport(msg.report);
+      if (checked === null) return { error: "bad fill report", code: "bad_request" };
+      // The meaning check's calls are this background's to report: a page-supplied ms.similar is dropped, and a fill
+      // report with timing takes the calls its frame made during it (simcache.ts withSimilarCalls).
+      const key = frameKey(ctx);
+      const report = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
       const hosts = ctx.hosts;
       if (hosts === null) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
       const [own, tabHost] = hosts;

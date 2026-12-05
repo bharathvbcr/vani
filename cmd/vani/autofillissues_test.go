@@ -302,6 +302,43 @@ func TestAutofillIssuesAnsweredSinceIsHiddenUnlessAll(t *testing.T) {
 	}
 }
 
+func TestAutofillIssuesTimingShowsTheMeaningCheckSplit(t *testing.T) {
+	home := issuesHome(t)
+	timed := issuesLine(t, "2026-12-05T10:00:00.000Z", "b1", "jobs.example", func(_, rep map[string]any) {
+		rep["ms"].(map[string]any)["similar"] = []any{
+			map[string]any{"via": "oneshot", "wall": 2100, "native": 980},
+			map[string]any{"via": "resident", "wall": 300, "native": 90, "warm": true},
+			map[string]any{"via": "cache", "wall": 4},
+		}
+		rep["calls"].(map[string]any)["similar"] = 4
+	})
+	writeIssuesLog(t, home, timed)
+	x := newIsoEnv(t)
+	plain, _ := x.mustCode(t, exitOK, "autofill", "issues")
+	if strings.Contains(plain, "meaning check") {
+		t.Errorf("meaning-check timing printed without --timing:\n%s", plain)
+	}
+	out, _ := x.mustCode(t, exitOK, "autofill", "issues", "--timing")
+	for _, want := range []string{
+		"meaning check calls over 1 reports: 3 of 4 calls reported, 2 timed in the Mac app: native median 90 ms (max 980 ms), messaging overhead median 210 ms",
+		"answered resident 1 of 2 (1 warm), one-shot 1, fallback 0; cached 1, untimed 0, unanswered at the report 0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--timing lacks %q:\n%s", want, out)
+		}
+	}
+	js, _ := x.mustCode(t, exitOK, "autofill", "issues", "--json")
+	if !strings.Contains(js, `"similar_native":{"reports":1,"made":4,"entries":3,"n":2,`) {
+		t.Errorf("JSON lacks the meaning-check split:\n%s", js)
+	}
+	only := issuesLine(t, "2026-12-05T10:00:00.000Z", "b1", "jobs.example", nil)
+	writeIssuesLog(t, home, only)
+	none, _ := x.mustCode(t, exitOK, "autofill", "issues", "--timing")
+	if !strings.Contains(none, "meaning check calls: no report timed them (an older build, or no call was made)") {
+		t.Errorf("an untimed log must say so, not print zeros:\n%s", none)
+	}
+}
+
 func TestAutofillIssuesTimingShowsTheBankReadSplit(t *testing.T) {
 	home := issuesHome(t)
 	timed := issuesLine(t, "2026-12-03T20:00:00.000Z", "b1", "jobs.example", func(_, rep map[string]any) {

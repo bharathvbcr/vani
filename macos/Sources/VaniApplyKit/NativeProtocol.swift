@@ -54,7 +54,8 @@ import Foundation
 //                                          | {"available":false,"reason":"..."}  (never "no pairs")
 //                                          | {"error","code":"bad_request"}   (SimilarLabels.swift; Tessl embeddings via
 //                                            `vani answers similar`, pairs across the split only, ≤ 9 s, nothing logged;
-//                                            Safari reaches it through the agent, Chrome starts vani itself)
+//                                            Safari reaches it through the agent, Chrome starts vani itself; either
+//                                            reply carries "timing":{"ms","via"[,"warm"]}, SimilarOp.Timing)
 //   anything refused                      -> {"error":"..."}
 //   any op its lane has no room for       -> {"error":"...","code":"busy"}   (Safari, NativeLanes.swift: the
 //                                            request never ran; the Chrome host answers in order and has no lanes)

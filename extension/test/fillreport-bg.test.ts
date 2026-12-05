@@ -17,12 +17,15 @@ let tabsById: Array<{ id: number; url?: string }> = [];
 let disabledHosts: string[] = [];
 let reportReply: () => unknown = () => ({ ok: true });
 let tabReply: (tabId: number, frameId: number) => unknown = () => undefined;
+const SIM_OK = { available: true, split: 1, private: false, pairs: [] };
+let similarReply: () => unknown = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
 
 function host(m: Record<string, unknown>): unknown {
   switch (m.op) {
     case "ping": return { ok: true, protocol: 1, rev: 1 };
     case "get": return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts } } };
     case "fillReport": return reportReply();
+    case "similar": return similarReply();
     default: return { error: "unknown op" };
   }
 }
@@ -78,7 +81,11 @@ afterAll(async () => {
   g.chrome = saved.chrome;
   g.browser = saved.browser;
 });
-beforeEach(() => { nativeSent = []; tabsById = []; disabledHosts = []; reportReply = () => ({ ok: true }); tabReply = () => undefined; });
+beforeEach(async () => {
+  nativeSent = []; tabsById = []; disabledHosts = []; reportReply = () => ({ ok: true }); tabReply = () => undefined;
+  similarReply = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
+  await (await import("../src/background.ts?fillreport-bg")).similarCache.clear();
+});
 
 async function ask(msg: unknown, sender: object): Promise<unknown> {
   let reply: unknown;
@@ -179,6 +186,58 @@ describe("fill fan-out frames that did not answer", () => {
     await settle();
     expect(reports().length).toBeLessThanOrEqual(10);
     expect(reports().length).toBeGreaterThan(0);
+  });
+});
+
+describe("the meaning check's native timing", () => {
+  const timedReport: FillReport = { ...report, ms: { total: 5000, firstWrite: 900, bank: 100, scan: 20, meaning: 2100, contacts: 0, choose: 0, rounds: [] }, calls: { contacts: 0, choose: 0, similar: 2 } };
+  const sim = (texts = ["Notice period", "When can you start"]) => ({ type: "similar", texts, split: 1, private: false, minCos: 0.95 });
+
+  test("each call's native time joins the fill report of its frame; a cached reply is reported as cached; the page never sees timing", async () => {
+    const first = await ask(sim(), top);
+    expect(first).toEqual(SIM_OK);
+    const again = await ask(sim(), top); // the same request: answered by the background's cache
+    expect(again).toEqual(SIM_OK);
+    expect(nativeSent.filter(m => m.op === "similar")).toHaveLength(1);
+    await ask({ type: "fillReport", report: timedReport }, top);
+    await until(() => reports().length === 1);
+    const calls = reports()[0]!.report.ms.similar as Array<Record<string, unknown>>;
+    expect(calls.map(c => c.via)).toEqual(["oneshot", "cache"]);
+    expect(calls[0]).toMatchObject({ native: 420 });
+    expect(calls[1]!.native).toBeUndefined();
+    expect(validateFillReport(reports()[0]!.report)).toEqual(reports()[0]!.report);
+  });
+
+  test("a reply with no timing (an older Mac app, an error) is reported untimed, never as 0 ms", async () => {
+    similarReply = () => SIM_OK;
+    await ask(sim(["A", "B"]), top);
+    similarReply = () => ({ error: "unknown op", code: "bad_request" });
+    await ask(sim(["C", "D"]), top);
+    await ask({ type: "fillReport", report: timedReport }, top);
+    await until(() => reports().length === 1);
+    const calls = reports()[0]!.report.ms.similar as Array<Record<string, unknown>>;
+    expect(calls.map(c => c.via)).toEqual(["untimed", "untimed"]);
+    for (const c of calls) expect(c.native).toBeUndefined();
+  });
+
+  test("the page cannot supply ms.similar, and another frame's calls are not this report's", async () => {
+    await ask(sim(["E", "F"]), sub);
+    const forged = { ...timedReport, ms: { ...timedReport.ms!, similar: [{ via: "resident", wall: 1, native: 1, warm: true }] } };
+    await ask({ type: "fillReport", report: forged }, top);
+    await until(() => reports().length === 1);
+    expect(reports()[0]!.report.ms.similar).toBeUndefined();
+    await ask({ type: "fillReport", report: timedReport }, sub);
+    await until(() => reports().length === 2);
+    expect((reports()[1]!.report.ms.similar as unknown[]).length).toBe(1);
+  });
+
+  test("a step report leaves the calls for the fill report that follows", async () => {
+    await ask(sim(["G", "H"]), top);
+    await ask({ type: "fillReport", report: { ...timedReport, trigger: "step" } }, top);
+    await ask({ type: "fillReport", report: timedReport }, top);
+    await until(() => reports().length === 2);
+    expect(reports()[0]!.report.ms.similar).toBeUndefined();
+    expect((reports()[1]!.report.ms.similar as unknown[]).length).toBe(1);
   });
 });
 

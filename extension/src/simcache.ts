@@ -10,6 +10,8 @@
  * only; when there is no store or it throws, the in-memory copy serves, as the frame registry's does.
  */
 
+import { MAX_MS, MAX_REPORT_BYTES, MAX_SIMILAR_CALLS, type FillReport, type SimilarCall, validateFillReport } from "./fillreportwire";
+
 export const SIMILAR_CACHE_ENTRIES = 64;
 export const SIMILAR_CACHE_TTL_MS = 10 * 60_000;
 /** A request with more label text than this is not kept: the cache stays bounded in bytes as well as entries. */
@@ -109,4 +111,125 @@ export function createSimilarCache(now: () => number, entries = SIMILAR_CACHE_EN
     clear: () => locked(() => write(new Map())),
     size: () => locked(async () => (await read()).size),
   };
+}
+
+// MARK: the calls' native timing (the fill report's ms.similar)
+
+/** A call may begin this long before the fill's own clock started (the page's report counts from its first step) and still be the fill's. */
+export const SIMILAR_TIMING_SLACK_MS = 2000;
+/** Calls kept per frame until a report takes them, frames kept, and how long an untaken call is kept. */
+const TIMED_PER_FRAME = 32;
+const TIMED_FRAMES = 64;
+const TIMED_TTL_MS = 15 * 60_000;
+
+/** What the Mac app says about one similar call (SimilarOp.Timing): the time inside it, what answered, and for the resident process whether the model was already loaded. */
+export interface NativeSimilarTiming { ms: number; via: "oneshot" | "resident" | "fallback"; warm?: boolean }
+
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+const msOf = (x: unknown): number | null => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_MS ? x : null;
+
+/** A reply's timing field as read here, or null for any shape the Mac app does not send. */
+function nativeTiming(x: unknown): NativeSimilarTiming | null {
+  if (!isObject(x) || !Object.keys(x).every(k => k === "ms" || k === "via" || k === "warm")) return null;
+  const ms = msOf(x.ms);
+  if (ms === null) return null;
+  if (x.via === "resident") return typeof x.warm === "boolean" ? { ms, via: "resident", warm: x.warm } : null;
+  if ((x.via === "oneshot" || x.via === "fallback") && x.warm === undefined) return { ms, via: x.via };
+  return null;
+}
+
+/**
+ * The similar reply without its "timing" field, and that timing when it is well formed. The field is always taken off,
+ * so neither the page nor the cache ever holds one; a reply that is not an object passes through. The input is not changed.
+ */
+export function splitSimilarTiming(reply: unknown): { reply: unknown; timing: NativeSimilarTiming | null } {
+  if (!isObject(reply) || !("timing" in reply)) return { reply, timing: null };
+  const { timing, ...rest } = reply;
+  return { reply: rest, timing: nativeTiming(timing) };
+}
+
+type TimedCall = { at: number; done: boolean; call: SimilarCall };
+
+/**
+ * The meaning check's calls by frame ("tabId:frameId"), kept by the background until that frame's fill report takes them.
+ * `start` is called as a call begins and returns what records how it ended: a native timing, "cache" (the background's
+ * own cache answered), or null (a reply with no timing). `take` hands a fill report the calls that began inside it (its
+ * total time plus SIMILAR_TIMING_SLACK_MS), a call still running as "pending", and forgets every call of that frame, so
+ * none lands in a later report. Bounded per frame, in frames (the least recent goes first) and in age. Pure over `now`.
+ */
+export function createSimilarTimings(now: () => number) {
+  const frames = new Map<string, TimedCall[]>();
+  function prune(t: number): void {
+    for (const [k, list] of frames) {
+      const kept = list.filter(c => t - c.at < TIMED_TTL_MS);
+      if (kept.length === 0) frames.delete(k); else if (kept.length !== list.length) frames.set(k, kept);
+    }
+  }
+  return {
+    start(frame: string): (ended: NativeSimilarTiming | "cache" | null) => void {
+      const at = now();
+      prune(at);
+      const list = frames.get(frame) ?? [];
+      frames.delete(frame); // re-inserted last: the map's order is least recent first
+      const entry: TimedCall = { at, done: false, call: { via: "pending", wall: 0 } };
+      list.push(entry);
+      if (list.length > TIMED_PER_FRAME) list.splice(0, list.length - TIMED_PER_FRAME);
+      frames.set(frame, list);
+      for (const k of frames.keys()) {
+        if (frames.size <= TIMED_FRAMES) break;
+        frames.delete(k);
+      }
+      return ended => {
+        if (entry.done) return;
+        entry.done = true;
+        const wall = Math.min(MAX_MS, Math.max(0, Math.round(now() - at)));
+        if (ended === "cache") entry.call = { via: "cache", wall };
+        else if (ended === null) entry.call = { via: "untimed", wall };
+        else if (ended.via === "resident") entry.call = { via: "resident", wall, native: ended.ms, warm: ended.warm === true };
+        else entry.call = { via: ended.via, wall, native: ended.ms };
+      };
+    },
+    take(frame: string, totalMs: number): SimilarCall[] {
+      const t = now();
+      const list = frames.get(frame) ?? [];
+      frames.delete(frame);
+      const from = t - Math.max(0, totalMs) - SIMILAR_TIMING_SLACK_MS;
+      const out: SimilarCall[] = [];
+      for (const c of list) {
+        if (c.at < from) continue;
+        if (!c.done) {
+          c.done = true; // its end, when it comes, is not recorded anywhere
+          out.push({ via: "pending", wall: Math.min(MAX_MS, Math.max(0, Math.round(t - c.at))) });
+        } else out.push(c.call);
+        if (out.length === MAX_SIMILAR_CALLS) break;
+      }
+      return out;
+    },
+    /** Frames holding calls now (tests). */
+    frames: (): number => frames.size,
+  };
+}
+
+export type SimilarTimings = ReturnType<typeof createSimilarTimings>;
+
+/**
+ * The report with the background's calls as ms.similar: whatever the page put there is dropped first, on every report.
+ * They join only a fill report that has timing (ms). The calls are halved until the report fits MAX_REPORT_BYTES and
+ * dropped if it never does: the rows the page sent are never cut for them. The input is not changed.
+ */
+export function withSimilarCalls(report: FillReport, calls: readonly SimilarCall[]): FillReport {
+  if (!report.ms) return report;
+  const { similar: _page, ...ms } = report.ms;
+  const bare: FillReport = { ...report, ms };
+  if (report.trigger !== "fill" || calls.length === 0) return bare;
+  let keep = Math.min(calls.length, MAX_SIMILAR_CALLS);
+  while (keep > 0) {
+    const r: FillReport = { ...report, ms: { ...ms, similar: calls.slice(0, keep) } };
+    if (new TextEncoder().encode(JSON.stringify(r)).length <= MAX_REPORT_BYTES) {
+      const checked = validateFillReport(r);
+      if (checked !== null) return checked;
+    }
+    keep = Math.floor(keep / 2);
+  }
+  return bare;
 }

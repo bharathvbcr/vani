@@ -3760,6 +3760,1567 @@
       "out": null
     },
     {
+      "name": "ms with the meaning check's calls timed natively",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "oneshot",
+              "wall": 1480,
+              "native": 960
+            },
+            {
+              "via": "cache",
+              "wall": 3
+            },
+            {
+              "via": "resident",
+              "wall": 240,
+              "native": 95,
+              "warm": true
+            },
+            {
+              "via": "fallback",
+              "wall": 2100,
+              "native": 1890
+            },
+            {
+              "via": "untimed",
+              "wall": 12
+            },
+            {
+              "via": "pending",
+              "wall": 4100
+            },
+            {
+              "via": "resident",
+              "wall": 1300,
+              "native": 1010,
+              "warm": false
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "oneshot",
+              "wall": 1480,
+              "native": 960
+            },
+            {
+              "via": "cache",
+              "wall": 3
+            },
+            {
+              "via": "resident",
+              "wall": 240,
+              "native": 95,
+              "warm": true
+            },
+            {
+              "via": "fallback",
+              "wall": 2100,
+              "native": 1890
+            },
+            {
+              "via": "untimed",
+              "wall": 12
+            },
+            {
+              "via": "pending",
+              "wall": 4100
+            },
+            {
+              "via": "resident",
+              "wall": 1300,
+              "native": 1010,
+              "warm": false
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      }
+    },
+    {
+      "name": "a similar call with a via this reader does not know is kept as untimed",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "warp",
+              "wall": 50,
+              "native": 20,
+              "warm": true
+            },
+            {
+              "via": "oneshot",
+              "wall": 900,
+              "native": 850
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "untimed",
+              "wall": 50
+            },
+            {
+              "via": "oneshot",
+              "wall": 900,
+              "native": 850
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      }
+    },
+    {
+      "name": "16 similar calls kept",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "cache",
+              "wall": 0
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 2
+            },
+            {
+              "via": "cache",
+              "wall": 3
+            },
+            {
+              "via": "cache",
+              "wall": 4
+            },
+            {
+              "via": "cache",
+              "wall": 5
+            },
+            {
+              "via": "cache",
+              "wall": 6
+            },
+            {
+              "via": "cache",
+              "wall": 7
+            },
+            {
+              "via": "cache",
+              "wall": 8
+            },
+            {
+              "via": "cache",
+              "wall": 9
+            },
+            {
+              "via": "cache",
+              "wall": 10
+            },
+            {
+              "via": "cache",
+              "wall": 11
+            },
+            {
+              "via": "cache",
+              "wall": 12
+            },
+            {
+              "via": "cache",
+              "wall": 13
+            },
+            {
+              "via": "cache",
+              "wall": 14
+            },
+            {
+              "via": "cache",
+              "wall": 15
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "cache",
+              "wall": 0
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 2
+            },
+            {
+              "via": "cache",
+              "wall": 3
+            },
+            {
+              "via": "cache",
+              "wall": 4
+            },
+            {
+              "via": "cache",
+              "wall": 5
+            },
+            {
+              "via": "cache",
+              "wall": 6
+            },
+            {
+              "via": "cache",
+              "wall": 7
+            },
+            {
+              "via": "cache",
+              "wall": 8
+            },
+            {
+              "via": "cache",
+              "wall": 9
+            },
+            {
+              "via": "cache",
+              "wall": 10
+            },
+            {
+              "via": "cache",
+              "wall": 11
+            },
+            {
+              "via": "cache",
+              "wall": 12
+            },
+            {
+              "via": "cache",
+              "wall": 13
+            },
+            {
+              "via": "cache",
+              "wall": 14
+            },
+            {
+              "via": "cache",
+              "wall": 15
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      }
+    },
+    {
+      "name": "similar resident without warm refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "resident",
+              "wall": 200,
+              "native": 90
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar oneshot without native refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "oneshot",
+              "wall": 900
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar fallback with warm refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "fallback",
+              "wall": 900,
+              "native": 800,
+              "warm": true
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar cache with native refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "cache",
+              "wall": 3,
+              "native": 0
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar pending with native refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "pending",
+              "wall": 3000,
+              "native": 10
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar over 16 calls refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            },
+            {
+              "via": "cache",
+              "wall": 1
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "empty similar list refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": []
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "negative similar wall refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "cache",
+              "wall": -1
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "fractional similar native refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "oneshot",
+              "wall": 900,
+              "native": 1.5
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar native over the ms cap refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "oneshot",
+              "wall": 900,
+              "native": 600001
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar via not a string refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": 7,
+              "wall": 9
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar via of other characters refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "One Shot",
+              "wall": 9
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar warm not a boolean refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "resident",
+              "wall": 200,
+              "native": 90,
+              "warm": "yes"
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar call with an unknown key refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "cache",
+              "wall": 3,
+              "label": "Pronouns"
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar not a list refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": {
+            "via": "cache",
+            "wall": 3
+          }
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar call not an object refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            "cache"
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
       "name": "a Workday prompt left undone names why",
       "in": {
         "v": 1,
