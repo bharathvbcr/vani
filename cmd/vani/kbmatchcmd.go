@@ -114,8 +114,8 @@ var (
 	// kbmatchFocus opens the embedding model and returns the function that picks a
 	// posting's closest knowledge-base lines, and what closes it. An error means
 	// the run goes on with the full digest.
-	// Its closer is openJoinedEmbedder's: errEmbedStillRunning means the model
-	// was left open under an Embed a focus call abandoned.
+	// Its closer is openJoinedEmbedder's: errEmbedStillRunning means an Embed a
+	// focus call abandoned was still running, and the close waits for it.
 	kbmatchFocus = func(ctx context.Context, cfg config.Config, stateDir string, prof semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
 		if !cfg.SemanticOn() {
 			return nil, nil, errors.New("semantic matching is off (no semantic.snapshot or kb.bank)")

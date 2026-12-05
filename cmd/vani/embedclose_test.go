@@ -25,6 +25,7 @@ type joinEmbedder struct {
 	inside       atomic.Int32
 	closes       atomic.Int32
 	closedInside atomic.Int32
+	closeErr     error // what the inner close returns
 }
 
 func newJoinEmbedder(t *testing.T) *joinEmbedder {
@@ -57,7 +58,7 @@ func (j *joinEmbedder) close() error {
 		j.closedInside.Add(1)
 	}
 	j.closes.Add(1)
-	return nil
+	return j.closeErr
 }
 
 func (j *joinEmbedder) opener() func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
@@ -85,6 +86,29 @@ func (j *joinEmbedder) waitIdle(t *testing.T) {
 			t.Fatal("Embed still inside 5s after letGo")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitFor polls cond until it holds and fails, instead of hanging, past limit.
+func waitFor(t *testing.T, limit time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not happen within %v", what, limit)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitClosedOnce waits for the deferred close, leaves room for a second one,
+// and checks there was exactly one and never under an Embed.
+func (j *joinEmbedder) waitClosedOnce(t *testing.T) {
+	t.Helper()
+	waitFor(t, 5*time.Second, "the deferred close", func() bool { return j.closes.Load() > 0 })
+	time.Sleep(50 * time.Millisecond)
+	if n, in := j.closes.Load(), j.closedInside.Load(); n != 1 || in != 0 {
+		t.Fatalf("%d closes (%d under a running Embed), want 1 (0)", n, in)
 	}
 }
 
@@ -123,7 +147,8 @@ func runWarmBounded(t *testing.T, cfgPath, state string, limit time.Duration) (s
 
 // A warm whose deadline abandons an Embed that is still inside the model when
 // the join bound runs out does not close the model under it: the close is
-// skipped and the report says so. The bound is respected.
+// deferred and the report says so. The bound is respected. When the Embed
+// returns the model is closed once, with no one calling the closer again.
 func TestEmbedCloseWarmSkipsCloseUnderStuckEmbed(t *testing.T) {
 	cfgPath, state := semanticSetup(t)
 	j := newJoinEmbedder(t)
@@ -138,14 +163,15 @@ func TestEmbedCloseWarmSkipsCloseUnderStuckEmbed(t *testing.T) {
 	if n := j.closes.Load(); n != 0 {
 		t.Fatalf("closed %d time(s) with an Embed still running", n)
 	}
-	if !strings.Contains(rep.Note, "model close skipped") {
-		t.Errorf("report note %q does not say the close was skipped", rep.Note)
+	if !strings.Contains(rep.Note, "model close deferred until it returns") {
+		t.Errorf("report note %q does not say the close was deferred", rep.Note)
 	}
 	if took < 300*time.Millisecond || took > 5*time.Second {
 		t.Errorf("warm took %v, want the 100ms deadline plus about the 300ms join", took)
 	}
 	j.letGo()
 	j.waitIdle(t)
+	j.waitClosedOnce(t)
 }
 
 // An abandoned Embed that returns within the join bound is waited for, and
@@ -172,8 +198,8 @@ func TestEmbedCloseWarmClosesOnceAfterEmbedReturns(t *testing.T) {
 	if n := j.closes.Load(); n != 1 {
 		t.Fatalf("closed %d times, want 1", n)
 	}
-	if strings.Contains(rep.Note, "model close skipped") {
-		t.Errorf("note %q: the close was not skipped", rep.Note)
+	if strings.Contains(rep.Note, "model close deferred") {
+		t.Errorf("note %q: the close was not deferred", rep.Note)
 	}
 	if took > 5*time.Second {
 		t.Errorf("warm took %v: it waited past the Embed's return", took)
@@ -181,7 +207,8 @@ func TestEmbedCloseWarmClosesOnceAfterEmbedReturns(t *testing.T) {
 }
 
 // The near-duplicate stage's finish joins an Embed a timed-out pair left
-// running before it closes the model, and says so when it cannot.
+// running before it closes the model; when it cannot, it says so and the close
+// runs once that Embed returns.
 func TestEmbedCloseNearDupFinishSkipsCloseUnderStuckEmbed(t *testing.T) {
 	f := ndSetup(t)
 	j := newJoinEmbedder(t)
@@ -213,11 +240,12 @@ func TestEmbedCloseNearDupFinishSkipsCloseUnderStuckEmbed(t *testing.T) {
 	if n := j.closes.Load(); n != 0 {
 		t.Fatalf("closed %d time(s) with an Embed still running", n)
 	}
-	if !strings.Contains(f.warn.String(), "model close skipped") {
-		t.Errorf("no warning line about the skipped close: %q", f.warn.String())
+	if !strings.Contains(f.warn.String(), "model close deferred until it returns") {
+		t.Errorf("no warning line about the deferred close: %q", f.warn.String())
 	}
 	j.letGo()
 	j.waitIdle(t)
+	j.waitClosedOnce(t)
 }
 
 // openJoined opens the model through openJoinedEmbedder and fails the test on
@@ -273,7 +301,13 @@ func TestEmbedCloseNothingInFlightClosesAtOnce(t *testing.T) {
 	openEmbedder = j.opener()
 	setEmbedJoin(t, time.Hour)
 
+	lateBefore := embedLateCloses.Load()
 	emb, closeEmb := openJoined(t)
+	defer func() {
+		if n := embedLateCloses.Load() - lateBefore; n != 0 {
+			t.Errorf("%d deferred close(s) arranged with nothing in flight", n)
+		}
+	}()
 	cos, ok, err := semantic.NewSimilarity(emb, nil)(context.Background(), "one synthetic text", "another synthetic text")
 	if err != nil || !ok || cos != 1 {
 		t.Fatalf("a call with no deadline: cos %v ok %v err %v", cos, ok, err)
@@ -290,10 +324,10 @@ func TestEmbedCloseNothingInFlightClosesAtOnce(t *testing.T) {
 	}
 }
 
-// A closer that finds an abandoned Embed still inside after its bound skips
-// Close and says so, within the bound; called again once the Embed returned,
-// it closes exactly once and never under the call.
-func TestEmbedCloseSkipThenLaterCloseOnce(t *testing.T) {
+// A closer that finds an abandoned Embed still inside after its bound defers
+// Close and says so, within the bound; once the Embed returns the model is
+// closed exactly once with no second call, and later calls close nothing.
+func TestEmbedCloseDeferredThenClosesOnceOnReturn(t *testing.T) {
 	j := newJoinEmbedder(t)
 	old := openEmbedder
 	t.Cleanup(func() { openEmbedder = old })
@@ -303,7 +337,7 @@ func TestEmbedCloseSkipThenLaterCloseOnce(t *testing.T) {
 	emb, closeEmb := openJoined(t)
 	abandonOne(t, emb, j)
 	err, took := closeBounded(t, closeEmb, 5*time.Second)
-	if !errors.Is(err, errEmbedStillRunning) || !strings.Contains(err.Error(), "model close skipped") {
+	if !errors.Is(err, errEmbedStillRunning) || !strings.Contains(err.Error(), "model close deferred until it returns") {
 		t.Fatalf("close err %v, want errEmbedStillRunning", err)
 	}
 	if j.closes.Load() != 0 || j.closedInside.Load() != 0 {
@@ -315,6 +349,7 @@ func TestEmbedCloseSkipThenLaterCloseOnce(t *testing.T) {
 
 	j.letGo()
 	j.waitIdle(t)
+	j.waitClosedOnce(t)
 	for i := 0; i < 2; i++ {
 		if err, _ := closeBounded(t, closeEmb, 5*time.Second); err != nil {
 			t.Fatalf("close %d after the Embed returned: %v", i, err)
@@ -389,8 +424,8 @@ func TestEmbedCloseOpenEdges(t *testing.T) {
 
 // kbmatch's real focus (not a test double): a focus call whose context ends
 // leaves its Embed running, and the closer kbmatch defers neither closes the
-// model under it nor waits past the bound; once the Embed returns it closes
-// exactly once.
+// model under it nor waits past the bound; once the Embed returns the deferred
+// close runs exactly once.
 func TestEmbedCloseKBMatchFocusJoinsAbandonedEmbed(t *testing.T) {
 	cfgPath, state := semanticSetup(t)
 	cfg, err := config.Load(cfgPath)
@@ -425,7 +460,98 @@ func TestEmbedCloseKBMatchFocusJoinsAbandonedEmbed(t *testing.T) {
 	}
 	j.letGo()
 	j.waitIdle(t)
+	j.waitClosedOnce(t)
 	if err, _ := closeBounded(t, closeFocus, 5*time.Second); err != nil || j.closes.Load() != 1 || j.closedInside.Load() != 0 {
 		t.Fatalf("after the Embed returned: err %v, %d closes (%d under it)", err, j.closes.Load(), j.closedInside.Load())
+	}
+}
+
+// A manual closer call racing the Embed's return and the deferred close still
+// closes the model exactly once, never under the Embed. Run under -race.
+func TestEmbedCloseManualCallRacesDeferredClose(t *testing.T) {
+	j := newJoinEmbedder(t)
+	old := openEmbedder
+	t.Cleanup(func() { openEmbedder = old })
+	openEmbedder = j.opener()
+	setEmbedJoin(t, 50*time.Millisecond)
+
+	emb, closeEmb := openJoined(t)
+	abandonOne(t, emb, j)
+	if err, _ := closeBounded(t, closeEmb, 5*time.Second); !errors.Is(err, errEmbedStillRunning) {
+		t.Fatalf("first close err %v, want errEmbedStillRunning", err)
+	}
+	if j.closes.Load() != 0 {
+		t.Fatal("closed while the Embed was inside")
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); <-start; j.letGo() }()
+	var manual error
+	go func() { defer wg.Done(); <-start; manual = closeEmb() }()
+	close(start)
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the racing close did not return within 5s")
+	}
+	if manual != nil && !errors.Is(manual, errEmbedStillRunning) {
+		t.Fatalf("racing close err %v", manual)
+	}
+	j.waitIdle(t)
+	j.waitClosedOnce(t)
+}
+
+// Three closer calls while the Embed is stuck arrange one deferred close, and
+// it runs once after the Embed returns.
+func TestEmbedCloseThreeCallsWhileStuckOneDeferredClose(t *testing.T) {
+	j := newJoinEmbedder(t)
+	old := openEmbedder
+	t.Cleanup(func() { openEmbedder = old })
+	openEmbedder = j.opener()
+	setEmbedJoin(t, 30*time.Millisecond)
+
+	emb, closeEmb := openJoined(t)
+	abandonOne(t, emb, j)
+	before := embedLateCloses.Load()
+	for i := 0; i < 3; i++ {
+		if err, _ := closeBounded(t, closeEmb, 5*time.Second); !errors.Is(err, errEmbedStillRunning) {
+			t.Fatalf("close %d err %v, want errEmbedStillRunning", i, err)
+		}
+	}
+	if n := embedLateCloses.Load() - before; n != 1 {
+		t.Fatalf("%d deferred closes arranged by three calls, want 1", n)
+	}
+	if j.closes.Load() != 0 {
+		t.Fatal("closed while the Embed was inside")
+	}
+	j.letGo()
+	j.waitIdle(t)
+	j.waitClosedOnce(t)
+}
+
+// A deferred close whose inner close fails does not panic and is not tried
+// again, by itself or by a later closer call.
+func TestEmbedCloseDeferredCloseErrorIsNotRetried(t *testing.T) {
+	j := newJoinEmbedder(t)
+	j.closeErr = errors.New("synthetic close failure")
+	old := openEmbedder
+	t.Cleanup(func() { openEmbedder = old })
+	openEmbedder = j.opener()
+	setEmbedJoin(t, 30*time.Millisecond)
+
+	emb, closeEmb := openJoined(t)
+	abandonOne(t, emb, j)
+	if err, _ := closeBounded(t, closeEmb, 5*time.Second); !errors.Is(err, errEmbedStillRunning) {
+		t.Fatalf("close err %v, want errEmbedStillRunning", err)
+	}
+	j.letGo()
+	j.waitIdle(t)
+	j.waitClosedOnce(t)
+	time.Sleep(100 * time.Millisecond)
+	if err, _ := closeBounded(t, closeEmb, 5*time.Second); err != nil || j.closes.Load() != 1 {
+		t.Fatalf("a later call: err %v, %d closes, want nil and 1", err, j.closes.Load())
 	}
 }

@@ -552,8 +552,8 @@ func (w *idleWarmer) backlog(ctx context.Context, cfg config.Config) (docs []sem
 // window's time is up. It waits for an Embed that callEmbed has already
 // abandoned, then closes the embedder, and only then ends the window, so a run
 // that paused the gate finds the model and the lock both free. If that Embed
-// is still inside when the wait expires, Close is skipped and the window still
-// ends, so Pause cannot hang past idleYieldWait.
+// is still inside when the wait expires, Close is deferred until it returns and
+// the window still ends, so Pause cannot hang past idleYieldWait.
 func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semantic.Profile, docs []semantic.Doc, ranks map[string]float64, st *idleState) time.Duration {
 	wctx, end, ok := w.gate.open(ctx)
 	if !ok {
@@ -573,8 +573,9 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 		return w.stopped(ctx, wctx, st, "the embedding model could not be loaded: "+oneLine(err.Error(), 200))
 	}
 	// closeEmb waits out an abandoned Embed before Close (openJoinedEmbedder).
-	// Close must not be entered while Embed is still running; skipping it is
-	// recorded and the window still ends.
+	// Close must not be entered while Embed is still running; past the bound
+	// the close is deferred until that Embed returns, the deferral is recorded
+	// and the window still ends.
 	defer func() {
 		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
 			fmt.Fprintf(w.stderr, "vani: idle warm: %s\n", err)

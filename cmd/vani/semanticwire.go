@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -42,19 +43,27 @@ var openEmbedder = func(ctx context.Context, cfg config.Config) (semantic.Embedd
 }
 
 // errEmbedStillRunning is what a closer from openJoinedEmbedder returns when
-// an Embed was still inside the model at the end of its join bound: the model
-// was left open rather than closed under that call.
+// an Embed was still inside the model at the end of its join bound: the close
+// was deferred until that call returns, never run under it.
 var errEmbedStillRunning = errors.New("embedding still running")
+
+// embedLateCloses counts the deferred closes openJoinedEmbedder's closers have
+// arranged (one per closer at most). Tests read it.
+var embedLateCloses atomic.Int64
 
 // openJoinedEmbedder is how every caller opens the model: openEmbedder's
 // embedder wrapped in a semantic.TrackedEmbedder, and a closer that first
 // waits up to idleEmbedJoin (read when it runs) for an Embed that callEmbed
 // abandoned when its context ended, then calls the inner close. If that Embed
-// is still inside after the bound, Close is skipped (a native model must not
-// be closed under a running call) and the closer returns errEmbedStillRunning
-// for the caller to report; calling it again later closes once nothing is in
-// flight. It closes at most once. With nothing in flight it does not wait. A
-// nil embedder is returned as an untyped nil.
+// is still inside after the bound, the closer returns errEmbedStillRunning at
+// once for the caller to report, and defers the close: one goroutine per
+// closer (TrackedEmbedder.AfterDrain) runs the inner close when the last
+// Embed returns, so a native model is never closed under a running call and
+// is not left loaded either. One guard covers that late close and any later
+// call of the closer, so the inner close runs at most once and never twice at
+// the same time. A late close's error has no caller left to take it and is
+// dropped; it is not retried. With nothing in flight the closer closes at once
+// and starts no goroutine. A nil embedder is returned as an untyped nil.
 func openJoinedEmbedder(ctx context.Context, cfg config.Config) (semantic.Embedder, func() error, error) {
 	emb, closeEmb, err := openEmbedder(ctx, cfg)
 	if err != nil {
@@ -68,21 +77,36 @@ func openJoinedEmbedder(ctx context.Context, cfg config.Config) (semantic.Embedd
 	}
 	tracked := semantic.TrackEmbedder(emb)
 	var mu sync.Mutex
-	closed := false
+	closed, deferred := false, false
+	closeLocked := func() error { // mu held
+		closed = true
+		if closeEmb == nil {
+			return nil
+		}
+		return closeEmb()
+	}
 	return tracked, func() error {
 		mu.Lock()
 		defer mu.Unlock()
 		if closed {
 			return nil
 		}
-		if join := idleEmbedJoin; !tracked.Wait(join) {
-			return fmt.Errorf("%w after %s; model close skipped", errEmbedStillRunning, join)
+		join := idleEmbedJoin
+		if tracked.Wait(join) {
+			return closeLocked()
 		}
-		closed = true
-		if closeEmb == nil {
-			return nil
+		if !deferred {
+			deferred = true
+			embedLateCloses.Add(1)
+			tracked.AfterDrain(func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if !closed {
+					_ = closeLocked() // no caller is left to report it to
+				}
+			})
 		}
-		return closeEmb()
+		return fmt.Errorf("%w after %s; model close deferred until it returns", errEmbedStillRunning, join)
 	}, nil
 }
 
@@ -592,7 +616,7 @@ func warmSemanticWith(ctx context.Context, cfg config.Config, stateDir string, d
 	if err != nil {
 		return notRun(rep, "the embedding model could not be loaded", err)
 	}
-	// A close skipped under a running Embed is a fault the report carries.
+	// A close deferred past a running Embed is a fault the report carries.
 	defer func() {
 		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
 			rep.Note = strings.TrimPrefix(rep.Note+"; semantic: "+err.Error(), "; ")

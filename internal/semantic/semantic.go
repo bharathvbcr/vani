@@ -365,6 +365,18 @@ func (t *TrackedEmbedder) Wait(d time.Duration) bool {
 	}
 }
 
+// AfterDrain runs f in one new goroutine once every pinned or in-flight Embed
+// has returned; it does not wait itself. It is how a closer that gave up
+// waiting still closes the model later, never under a running Embed. As with
+// Wait, no Embed may start on t while it waits from a count of zero (its
+// callers have stopped embedding, or hold a gate that keeps the next call out).
+func (t *TrackedEmbedder) AfterDrain(f func()) {
+	go func() {
+		t.wg.Wait()
+		f()
+	}()
+}
+
 // callEmbed calls e.Embed once and checks the row count. The call runs in its
 // own goroutine so an Embedder that ignores ctx cannot hold the caller past
 // ctx; its late answer is dropped. A TrackedEmbedder stays pinned until that

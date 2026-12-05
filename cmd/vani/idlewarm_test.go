@@ -642,7 +642,7 @@ func TestIdleWarmYieldsToRun(t *testing.T) {
 
 // Cancelling a warm does not Close the model while Embed is still inside.
 // Close runs only after Embed returns. If Embed is still inside when the join
-// bound expires, Close is not called and the window still ends.
+// bound expires, Close is deferred until it returns and the window still ends.
 func TestIdleWarmCloseWaitsForEmbed(t *testing.T) {
 	f := newIdleFixture(t, 2)
 	oldJoin := idleEmbedJoin
@@ -757,24 +757,17 @@ func TestIdleWarmCloseSkippedWhenEmbedOutlastsJoin(t *testing.T) {
 	if closed.Load() || strings.Contains(strings.Join(h.seq(), ","), "close") {
 		t.Fatalf("Close ran while Embed was still inside: %v", h.seq())
 	}
-	if !strings.Contains(f.log.String(), "model close skipped") {
-		t.Errorf("close skip was not recorded:\n%s", f.log.String())
+	if !strings.Contains(f.log.String(), "model close deferred until it returns") {
+		t.Errorf("deferred close was not recorded:\n%s", f.log.String())
 	}
-	// Let Embed return after the window has ended. Close stays uncalled.
+	// Let Embed return after the window has ended. The deferred close then
+	// runs exactly once, after Embed, with no one calling the closer again.
 	releaseFn()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) && strings.Join(h.seq(), ",") != "embed-enter,embed-return" {
-		if closed.Load() {
-			t.Fatal("Close ran after the join bound expired")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if closed.Load() {
-		t.Fatal("Close ran after the join bound expired")
-	}
+	waitFor(t, 5*time.Second, "the deferred close", func() bool { return closed.Load() })
+	time.Sleep(50 * time.Millisecond) // room for a second close, which must not come
 	got := strings.Join(h.seq(), ",")
-	if got != "embed-enter,embed-return" {
-		t.Fatalf("events %s", got)
+	if got != "embed-enter,embed-return,close" {
+		t.Fatalf("events %s, want one close after Embed returned", got)
 	}
 }
 
@@ -1264,8 +1257,8 @@ func TestIdleWarmCloseDoesNotRaceEmbed(t *testing.T) {
 		if closed.Load() || strings.Contains(o.seq(), "close") {
 			t.Fatalf("Close ran after the join bound: %s", o.seq())
 		}
-		if !strings.Contains(f.log.String(), "model close skipped") {
-			t.Fatalf("skip line missing:\n%s", f.log.String())
+		if !strings.Contains(f.log.String(), "model close deferred until it returns") {
+			t.Fatalf("deferred-close line missing:\n%s", f.log.String())
 		}
 		if st := f.state_(t); st.Kind != idlePaused {
 			t.Fatalf("window end did not record the pause: %+v", st)
@@ -1276,8 +1269,10 @@ func TestIdleWarmCloseDoesNotRaceEmbed(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("Embed did not return after the window ended")
 		}
-		if closed.Load() || o.seq() != "embed-enter,embed-return" {
-			t.Fatalf("Close after skip: closed %v events %s", closed.Load(), o.seq())
+		waitFor(t, 5*time.Second, "the deferred close", func() bool { return closed.Load() })
+		time.Sleep(50 * time.Millisecond)
+		if o.seq() != "embed-enter,embed-return,close" {
+			t.Fatalf("events %s, want one close after Embed returned", o.seq())
 		}
 	})
 }
@@ -1359,8 +1354,8 @@ func TestIdleWarmJoinBoundOnStop(t *testing.T) {
 		if strings.Contains(h.seq(), "close") {
 			t.Fatalf("Close ran: %s", h.seq())
 		}
-		if !strings.Contains(f.log.String(), "model close skipped") {
-			t.Fatalf("skip line missing:\n%s", f.log.String())
+		if !strings.Contains(f.log.String(), "model close deferred until it returns") {
+			t.Fatalf("deferred-close line missing:\n%s", f.log.String())
 		}
 		if st := f.state_(t); st.Kind != idleStopped {
 			t.Fatalf("state %+v", st)
@@ -1371,8 +1366,10 @@ func TestIdleWarmJoinBoundOnStop(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("Embed did not return after the window ended")
 		}
-		if h.seq() != "embed-enter,embed-return" {
-			t.Fatalf("events %s", h.seq())
+		waitFor(t, 5*time.Second, "the deferred close", func() bool { return strings.Contains(h.seq(), "close") })
+		time.Sleep(50 * time.Millisecond)
+		if h.seq() != "embed-enter,embed-return,close" {
+			t.Fatalf("events %s, want one close after Embed returned", h.seq())
 		}
 	})
 
@@ -1391,13 +1388,18 @@ func TestIdleWarmJoinBoundOnStop(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("step did not return")
 		}
-		if strings.Contains(h.seq(), "close") || !strings.Contains(f.log.String(), "model close skipped") {
+		if strings.Contains(h.seq(), "close") || !strings.Contains(f.log.String(), "model close deferred until it returns") {
 			t.Fatalf("events %s\n%s", h.seq(), f.log.String())
 		}
 		if st := f.state_(t); st.Kind != idlePaused {
 			t.Fatalf("state %+v", st)
 		}
 		release()
+		waitFor(t, 5*time.Second, "the deferred close", func() bool { return strings.Contains(h.seq(), "close") })
+		time.Sleep(50 * time.Millisecond)
+		if h.seq() != "embed-enter,embed-return,close" {
+			t.Fatalf("events %s, want one close after Embed returned", h.seq())
+		}
 	})
 }
 
