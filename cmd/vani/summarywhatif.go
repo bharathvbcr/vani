@@ -302,8 +302,8 @@ func (e *env) whatIfSemanticArms(ctx context.Context, cfg config.Config, draft s
 		return notRun("the embedding model could not be loaded (a build without -tags tessl has none)", err)
 	}
 	defer func() {
-		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
-			fmt.Fprintf(e.stderr, "vani: summary what-if: %s\n", err)
+		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) || errors.Is(err, errEmbedCloseSlow) {
+			fmt.Fprintf(e.stderr, "vani: summary what-if: %s\n", oneLine(err.Error(), 300))
 		}
 	}()
 	mLive, err := semantic.NewMatcher(emb, profLive, tmp)
