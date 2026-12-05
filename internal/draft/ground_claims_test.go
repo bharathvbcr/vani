@@ -1,6 +1,8 @@
 package draft
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -530,33 +532,111 @@ func adversarialRun(k int) time.Duration {
 	return time.Since(start)
 }
 
+// growthError runs sample(1) and sample(4) interleaved (small, full, small,
+// full, ...) runs times and returns "" when the best full-size time is at most
+// limit times the best small-size time, else a message with every sample. A
+// burst of machine load then lands on both sizes instead of inflating only the
+// phase it happened to hit, and the minimum per size is the estimate noise
+// disturbs least. A full-size sample over ceiling is reported at once.
+func growthError(sample func(k int) time.Duration, runs int, limit float64, ceiling time.Duration) string {
+	var smalls, fulls []time.Duration
+	for i := 0; i < runs; i++ {
+		smalls = append(smalls, sample(1))
+		d := sample(4)
+		fulls = append(fulls, d)
+		if d > ceiling {
+			return fmt.Sprintf("full-size adversarial inputs took %s (ceiling %s); samples small %v full %v", d, ceiling, smalls, fulls)
+		}
+	}
+	small, full := slices.Min(smalls), slices.Min(fulls)
+	if ratio := float64(full) / float64(small); ratio > limit {
+		return fmt.Sprintf("4x the adversarial inputs took %.1fx as long (%s -> %s); linear is about 4x, quadratic 16x; samples small %v full %v", ratio, small, full, smalls, fulls)
+	}
+	return ""
+}
+
 // The guard must stay linear on adversarial text. A fixed wall-clock bound
 // measured the machine, not the code (1.2 s here, over 10 s on a loaded CI
 // runner), so the test compares growth instead: four times every input takes
-// about 4x as long when linear (measured 3.96x here), 16x when quadratic. The
-// 8x threshold leaves a factor of two either way; a 2x step did not (linear 2x
-// against quadratic 4x, and a noisy runner read 3.1x). Each size takes the best
-// of three runs; the full-size runs keep a 1-minute ceiling for a catastrophic
-// blowup.
+// about 4x as long when linear (measured 3.6x to 4.4x here, idle), 16x when
+// quadratic. The 8x threshold leaves a factor of two either way; a 2x step did
+// not (linear 2x against quadratic 4x, and a noisy runner read 3.1x). Sizes are
+// sampled interleaved, five each, and compared at their minimum (growthError):
+// the earlier three-then-three order read 9.2x once on a CI runner (inferred:
+// load that rose during the full-size phase; the guard itself measures 3.6x to
+// 4.4x idle, under GOGC=10 and under a 256 MiB memory limit). A full-size run
+// keeps a 1-minute ceiling for a catastrophic blowup.
 func TestGuardIsBoundedOnAdversarialText(t *testing.T) {
-	best := func(k int) time.Duration {
-		var m time.Duration
-		for i := 0; i < 3; i++ {
-			d := adversarialRun(k)
-			if k == 4 && d > time.Minute {
-				t.Fatalf("full-size adversarial inputs took %s", d)
-			}
-			if i == 0 || d < m {
-				m = d
-			}
-		}
-		return m
-	}
-	small, full := best(1), best(4)
-	if ratio := float64(full) / float64(small); ratio > 8 {
-		t.Errorf("4x the adversarial inputs took %.1fx as long (%s -> %s); linear is about 4x, quadratic 16x", ratio, small, full)
+	if msg := growthError(adversarialRun, 5, 8, time.Minute); msg != "" {
+		t.Error(msg)
 	}
 	if f, n := seekerOnly().ungrounded(strings.Repeat("five ", 5000)); n != 1 || f.String() != "5" {
 		t.Errorf("repeated number words: %q (%d), want the single bare figure 5", f.String(), n)
+	}
+}
+
+// sink keeps the synthetic workloads below from being optimized away.
+var sink int
+
+// spin does n iterations of cheap integer work.
+func spin(n int) {
+	x := sink
+	for i := 0; i < n; i++ {
+		x = x*31 + i
+	}
+	sink = x
+}
+
+func timed(f func()) time.Duration {
+	start := time.Now()
+	f()
+	return time.Since(start)
+}
+
+// The growth check must be able to fail: a quadratic workload (pure Go loop,
+// no sleeps) reads about 16x and is reported with its samples, a linear one
+// passes, and a ceiling overrun is reported.
+func TestGrowthCheckCanFail(t *testing.T) {
+	const unit = 6000
+	linear := func(k int) time.Duration { return timed(func() { spin(unit * unit / 4 * k) }) }
+	quadratic := func(k int) time.Duration { return timed(func() { spin(unit * k * unit * k / 16) }) }
+	if msg := growthError(linear, 5, 8, time.Minute); msg != "" {
+		t.Errorf("a linear workload failed the check: %s", msg)
+	}
+	msg := growthError(quadratic, 5, 8, time.Minute)
+	if msg == "" {
+		t.Fatal("a quadratic workload passed the check")
+	}
+	if !strings.Contains(msg, "samples small") || !strings.Contains(msg, "full [") {
+		t.Errorf("the failure does not list every sample of both sizes: %s", msg)
+	}
+	if msg := growthError(linear, 5, 8, time.Nanosecond); !strings.Contains(msg, "ceiling") {
+		t.Errorf("a full-size run over the ceiling was not reported: %q", msg)
+	}
+}
+
+// One load burst that inflates a single full-size sample does not fail the
+// check (the minimum ignores it); a slowdown on every full-size sample does.
+func TestGrowthCheckIgnoresOneOffNoise(t *testing.T) {
+	calls := 0
+	burst := func(k int) time.Duration {
+		calls++
+		d := time.Duration(k) * time.Millisecond
+		if k == 4 && calls == 4 {
+			d *= 20
+		}
+		return d
+	}
+	if msg := growthError(burst, 5, 8, time.Minute); msg != "" {
+		t.Errorf("one noisy sample failed the check: %s", msg)
+	}
+	always := func(k int) time.Duration {
+		if k == 4 {
+			return 20 * time.Millisecond
+		}
+		return time.Millisecond
+	}
+	if msg := growthError(always, 5, 8, time.Minute); msg == "" {
+		t.Error("a consistent 20x slowdown passed the check")
 	}
 }
