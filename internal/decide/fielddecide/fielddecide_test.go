@@ -341,3 +341,27 @@ func TestWireTaskNames(t *testing.T) {
 		t.Fatalf("wire task names = %q, %q; want form.field_select, form.field_input", TaskSelect, TaskInput)
 	}
 }
+
+// notServing is a backend that serves no task.
+type notServing struct{ fake }
+
+func (*notServing) Serves(string) bool { return false }
+
+// Candidates come back only with a question that was asked: a not_asked
+// reading (here, a task the backend does not serve) returns none, an
+// abstention keeps them so the owner's choice can be recorded against them.
+func TestInputReturnsCandidatesOnlyWhenItAsked(t *testing.T) {
+	bank := []autofill.Answer{
+		{Key: "years_experience", Labels: []string{"Years of experience"}, Value: []string{"5"}},
+		{Key: "years_experience_python", Labels: []string{"Years of Python experience"}, Value: []string{"3"}},
+	}
+	f := fieldtriage.Field{ID: "f1", Label: "Years of experience", Kind: fieldtriage.KindText}
+	in := newAsker(true, &notServing{}, t.TempDir()).Input(context.Background(), f, bank)
+	if in.Reading != decide.NotAsked || in.Candidates != nil {
+		t.Fatalf("not served: reading %s, %d candidates", in.Reading, len(in.Candidates))
+	}
+	in = newAsker(true, &fake{reply: pick(-1)}, t.TempDir()).Input(context.Background(), f, bank)
+	if in.Reading != decide.Abstained || len(in.Candidates) != 2 {
+		t.Fatalf("abstained: reading %s, %d candidates", in.Reading, len(in.Candidates))
+	}
+}
