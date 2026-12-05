@@ -36,7 +36,7 @@ public final class JobsServeClient: @unchecked Sendable {
     /// answers, which reads the ledger anyway. The command is never given it.
     static let freshFlag = "--fresh"
     /// How long a find waits before asking a busy serve once more; a second E_BUSY runs the command.
-    static let busyRetryDelay: TimeInterval = 0.1
+    static let busyRetryDelay: TimeInterval = 0.25
     /// How often a find waiting for serve's hello looks again.
     static let helloPoll: TimeInterval = 0.025
     /// The longest request line sent (`serveMaxLine` in jobsserve.go); a longer request runs the
@@ -269,8 +269,9 @@ public final class JobsServeClient: @unchecked Sendable {
         }
         guard let (id, line) = exchanged else { return nil }
         let answer = try settle(line, id: id, name: name, timeout: timeout, writes: false)
-        if answer != nil, fresh {
-            // Serve read the ledger for this find: the writes counted when it was sent are covered.
+        if case .reply = answer, fresh {
+            // Serve read the ledger and matched: the writes counted when the find was sent are
+            // covered. A failed find may have failed before it read anything, so it covers none.
             lock.lock()
             freshThrough = max(freshThrough, writes)
             lock.unlock()

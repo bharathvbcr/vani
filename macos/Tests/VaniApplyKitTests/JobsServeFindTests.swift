@@ -11,7 +11,7 @@ final class JobsServeFindTests: XCTestCase {
 
     /// What the fake's serve does with a find request.
     enum OnFind: String {
-        case reply, die, busy, busyOnce, refuseFresh
+        case reply, die, busy, busyOnce, refuseFresh, failFresh
     }
 
     /// A fake vani in a directory of its own. As `jobs serve` it appends its state folder to `starts`,
@@ -43,6 +43,7 @@ final class JobsServeFindTests: XCTestCase {
         let reply = #"printf '{"id":"%s","ok":true,"result":%s}\n' "$id" '\#(Self.found)'"#
         let busy = #"printf '{"id":"%s","ok":false,"error":{"code":"E_BUSY","message":"4 requests are already running","retryable":true}}\n' "$id""#
         let bad = #"printf '{"id":"%s","ok":false,"error":{"code":"E_BAD_REQUEST","message":"fake"}}\n' "$id""#
+        let failed = #"printf '{"id":"%s","ok":false,"error":{"code":"E_COMMAND","message":"jobs find: read the ledger: fake"}}\n' "$id""#
         let onFindScript: String
         switch onFind {
         case .reply: onFindScript = reply
@@ -50,6 +51,7 @@ final class JobsServeFindTests: XCTestCase {
         case .busy: onFindScript = busy
         case .busyOnce: onFindScript = "if [ $n = 1 ]; then \(busy); else \(reply); fi"
         case .refuseFresh: onFindScript = "case \"$line\" in *--fresh*) \(bad) ;; *) \(reply) ;; esac"
+        case .failFresh: onFindScript = "case \"$line\" in *--fresh*) \(failed) ;; *) \(reply) ;; esac"
         }
         let script = #"""
         #!/bin/sh
@@ -292,6 +294,20 @@ final class JobsServeFindTests: XCTestCase {
         XCTAssertEqual(try c.find(url: Self.page).job?.key, "gh:acme:1")
         XCTAssertEqual(f.ran.filter { $0.hasPrefix("jobs find") }, ["jobs find --json --url \(Self.page)"])
         XCTAssertEqual(s.answered, 1)
+    }
+
+    /// A fresh find the command failed inside serve is thrown as the command's failure, and the next
+    /// find is asked fresh again: a failure covers no write.
+    func testAFailedFreshFindLeavesTheNextOneFresh() throws {
+        let f = try fake(onFind: .failFresh)
+        let c = JobsClient(vaniBinary: f.vani, timeout: 4, serve: serve(f))
+        _ = try c.ingest(payload: Data("{}".utf8))
+        XCTAssertThrowsError(try c.find(url: Self.page)) {
+            XCTAssertEqual(($0 as? BankError)?.description, "jobs find: read the ledger: fake")
+        }
+        XCTAssertThrowsError(try c.find(url: Self.page))
+        XCTAssertEqual(f.finds.map { $0.contains("\"--fresh\"") }, [true, true])
+        XCTAssertEqual(f.ran.filter { $0.hasPrefix("jobs find") }, [], "a failure serve reported ran the command again")
     }
 
     // MARK: the agent
