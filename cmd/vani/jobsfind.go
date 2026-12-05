@@ -107,7 +107,9 @@ func (e *env) jobsFind(args []string) error {
 			// nothing, as one run once does not read it.
 			c, old, cfgErr := e.resident.config(e.configPath)
 			cfg = func() (config.Config, error) {
-				e.warnDeprecated(old)
+				// A server answers many finds: it says a deprecated key once,
+				// and again only when the set changes, not on every page.
+				e.warnDeprecatedOnceAs(e.resident, old)
 				return c, cfgErr
 			}
 			v, out, rows, tf, err = e.resident.find(page, m, cfgErr == nil && c.Exclude.ReadsDescriptions(), *fresh)
@@ -296,6 +298,9 @@ type keptConfig struct {
 // is read now and not kept, so its error is the read's own. A refused config
 // is kept too: its error is the answer until the file changes. Callers only
 // read the config they get: its slices and maps are shared between finds.
+// The key misses a replacement that keeps both the size and the modification
+// time (a copy made with its times preserved, say): that config is not seen
+// until the file changes again or the server restarts.
 func (r *jobsResident) config(path string) (config.Config, []string, error) {
 	fi, statErr := os.Stat(path)
 	r.cfgMu.Lock()

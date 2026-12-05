@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -536,4 +537,147 @@ func TestServeFindReadsTheConfigOncePerEdit(t *testing.T) {
 	askServed(t, s, e, page, true)
 	askServed(t, s, e, page, true)
 	reads(7, "a missing config, read (and refused) by every find")
+}
+
+// Finds under serve match at once: the resident's lock is held only to pick
+// the view, so two finds are inside their match together, and a view's read
+// (list, show...) does not wait for a find that is still matching.
+func TestServeFindsMatchAtOnce(t *testing.T) {
+	e, _ := findFixture(t)
+	s, res, _ := keptFindServer(t, e)
+	const page = "https://boards.greenhouse.io/acme/jobs/1"
+	want := askServed(t, s, e, page, true)
+	var inside atomic.Int32
+	both, release := make(chan struct{}), make(chan struct{})
+	var once, freed sync.Once
+	free := func() { freed.Do(func() { close(release) }) }
+	defer free()
+	res.mu.Lock()
+	res.matchHook = func() {
+		if inside.Add(1) == 2 {
+			once.Do(func() { close(both) })
+		}
+		<-release
+	}
+	res.mu.Unlock()
+	var wg sync.WaitGroup
+	got := make(chan serveResponse, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got <- s.runOp("f", serveOps["find"], []string{"--url", page})
+		}()
+	}
+	select {
+	case <-both:
+	case <-time.After(10 * time.Second):
+		free()
+		wg.Wait()
+		t.Fatalf("two finds were never inside their match at once (%d entered)", inside.Load())
+	}
+	read := make(chan error, 1)
+	go func() {
+		_, _, err := res.read()
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		free()
+		wg.Wait()
+		t.Fatal("a view's read waited for finds that were matching")
+	}
+	free()
+	wg.Wait()
+	close(got)
+	for r := range got {
+		var out jobFindJSON
+		if !r.OK || json.Unmarshal(r.Result, &out) != nil || out.Job == nil || out.Job.Key != want.Job.Key {
+			t.Errorf("a find that matched beside another: %+v %s", r.Error, r.Result)
+		}
+	}
+}
+
+// writeFindLegacyConfig rewrites the config at path with the old decide key
+// names (jev_model, jev_key_env), which load with a deprecation warning.
+func writeFindLegacyConfig(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := m["decide"].(map[string]any)
+	if d == nil {
+		d = map[string]any{}
+	}
+	delete(d, "openrouter_model")
+	delete(d, "openrouter_key_env")
+	d["jev_model"] = "openai/gpt-oss-20b"
+	d["jev_key_env"] = "OPENROUTER_API_KEY"
+	m["decide"] = d
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A server says a deprecated config key once over its finds, not on every
+// matched page; again only when the set of old keys changes (the key fixed,
+// then used again). A touch that re-reads the same set says nothing new.
+func TestServeFindWarnsOfADeprecatedKeyOnce(t *testing.T) {
+	e, _ := findFixture(t)
+	var stderr bytes.Buffer
+	e.stderr = &stderr
+	writeFindLegacyConfig(t, e.configPath)
+	s, _, _ := keptFindServer(t, e)
+	const page = "https://boards.greenhouse.io/acme/jobs/1"
+	warned := func(want int, why string) {
+		t.Helper()
+		if n := strings.Count(stderr.String(), "jev_model"); n != want {
+			t.Fatalf("%s: warned %d times, want %d:\n%s", why, n, want, stderr.String())
+		}
+	}
+	for range 4 {
+		if out := askServed(t, s, e, page, false); out.Job == nil {
+			t.Fatalf("a find under the old key names: %+v", out)
+		}
+	}
+	askServed(t, s, e, "https://example.com/not-tracked", false)
+	warned(1, "four matched finds")
+
+	fi, err := os.Stat(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := fi.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(e.configPath, later, later); err != nil {
+		t.Fatal(err)
+	}
+	askServed(t, s, e, page, false)
+	warned(1, "the same old keys read again")
+
+	cfg, err := config.Load(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(e.configPath, cfg); err != nil { // the new names
+		t.Fatal(err)
+	}
+	askServed(t, s, e, page, false)
+	warned(1, "the keys fixed")
+	writeFindLegacyConfig(t, e.configPath)
+	askServed(t, s, e, page, false)
+	askServed(t, s, e, page, false)
+	warned(2, "the old keys used again")
 }

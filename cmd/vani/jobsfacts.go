@@ -121,6 +121,9 @@ type jobsResident struct {
 	clock       func() time.Time
 	refreshHook func() error
 	closeWait   time.Duration
+	// matchHook (nil: none) runs in each find just before its match, with mu
+	// released. Tests set it.
+	matchHook func()
 
 	// cfgMu guards cfg, the config a find read last (jobsResident.config), and
 	// configReads, how many times a find read and validated the file.
@@ -226,6 +229,11 @@ func (r *jobsResident) refreshView() error {
 			return err
 		}
 	}
+	// The advance, and any checkpoint save it makes (ReaderOptions.SaveAfter,
+	// shared with the views' read), run under mu, as read() runs them: the
+	// generation must label the records it counts. A find that arrives
+	// meanwhile waits to pick its view until they end: about 1.5 s measured
+	// when a refresh folded 9 MiB of events and saved the checkpoint.
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -258,8 +266,8 @@ func (r *jobsResident) refreshView() error {
 }
 
 // find matches page against the find view, under the age rules above (fresh:
-// --fresh). The match runs under mu; the descriptions it reads back are the
-// Reader's, which a background refresh may have advanced past the view (the
+// --fresh). mu is held only to pick the view; the descriptions the match reads
+// back are the Reader's, which a refresh may have advanced past the view (the
 // view's age bounds that too). The matched company's facts come from the
 // resident's facts store (fileFacts), derived only for records it holds none
 // current for; wholeText (the config's exclusions read descriptions) reads
@@ -287,11 +295,19 @@ func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeTex
 	case now.Sub(v.at) > findRefreshAfter:
 		r.startRefresh()
 	}
-	defer r.mu.Unlock()
 	if r.finds == nil {
+		r.mu.Unlock()
 		return findView{}, jobFindJSON{}, nil, nil, errResidentClosed
 	}
-	view := *r.finds
+	view, hook := *r.finds, r.matchHook
+	r.mu.Unlock()
+	// The match needs no mu: a view's records and index are never written
+	// (a refresh installs a new view), the Reader and the facts store lock
+	// themselves, and rows and facts are this find's own. So finds match at
+	// once, and a view's read (list, show...) never waits on one.
+	if hook != nil {
+		hook()
+	}
 	out, rows, tf, err := view.match(r.rd, page, r.store, m, wholeText)
 	return view, out, rows, tf, err
 }
@@ -352,6 +368,7 @@ func (r *jobsResident) Close() error {
 		}
 		t.Stop()
 	}
+	deprecationSeen.Delete(r) // what its finds warned of (warnDeprecatedOnceAs)
 	return errors.Join(err, r.rd.Close())
 }
 
