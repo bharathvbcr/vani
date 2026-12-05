@@ -183,6 +183,25 @@ func TestServeFindReusesTheStoredFacts(t *testing.T) {
 	if res.store.Dirty() != true {
 		t.Fatal("derived facts were saved by a find: saving is the views' (listFacts)")
 	}
+
+	// A posting outside the views' text scope (unmarked and dropped) is
+	// answered from its text, and files no facts: one filed would be pruned
+	// by the next list, and put back by the next find, voiding the facts the
+	// list kept each time.
+	gone := findCase{key: "gh:acme:gone", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/gone", desc: "Dropped by a rule.", status: posting.Dropped}
+	if err := l.Append(context.Background(), findFixtureEvent(gone, jobsT0)); err != nil {
+		t.Fatal(err)
+	}
+	clk.add(findRefreshAfter)
+	c3 := res.store.Changes()
+	for range 2 {
+		if out := askServed(t, s, e, gone.url, true); out.Job == nil || out.Job.Status != posting.Dropped {
+			t.Fatalf("the dropped posting: %+v", out.Job)
+		}
+	}
+	if got := res.store.Changes() - c3; got != 0 {
+		t.Fatalf("finds of a posting outside the text scope filed %d facts, want none", got)
+	}
 }
 
 // A find under serve reads and validates the config once per edit of the

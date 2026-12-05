@@ -177,7 +177,7 @@ func (e *env) findOnce(page string) (findView, jobFindJSON, []ledger.Record, err
 // for, and only those are read whole, or every one with wholeText (the
 // exclusions read descriptions), as listFacts reads a view: the records of
 // its text scope under the marks m (jobsTextScope), which are all the row's
-// insight learns from, and the matched record. v's records are
+// insight learns from. v's records are
 // never written: a view is shared by every find of its generation. (Their
 // Annotations maps are the Reader's sorted copy, which no later fold writes
 // into, so the copies may share them.)
@@ -210,13 +210,15 @@ func (v findView) match(rd *ledger.Reader, page string, store *jobfacts.Store, m
 		return jobFindJSON{}, nil, nil, err
 	}
 	tf := &textFacts{m: make(map[posting.Key]jobfacts.Facts, len(rows)), Store: store.Info(), Saved: "skipped: a find saves no facts"}
-	scope := jobsTextScope(m)
-	keep := func(x ledger.Record) bool { return x.Key == r.Key || scope(x) }
-	if _, err := fileFacts(rd, store, voc, rows, keep, wholeText, tf); err != nil {
+	// Only the text scope: a fact filed for a record outside it (the matched
+	// row, when it is closed or dropped) would be pruned by the next view, and
+	// would void the views' kept facts (readKeep) each time a find put it back.
+	if _, err := fileFacts(rd, store, voc, rows, jobsTextScope(m), wholeText, tf); err != nil {
 		return jobFindJSON{}, nil, nil, err
 	}
 	// The row itself is read whole whatever its facts, as one run once reads
-	// it (rowRecord refuses a row without its text).
+	// it (rowRecord refuses a row without its text); outside the text scope its
+	// keywords are then read from that text.
 	if err := rd.Hydrate(rows, func(x ledger.Record) bool { return x.Key == r.Key }); err != nil {
 		return jobFindJSON{}, nil, nil, fmt.Errorf("jobs: read the ledger: %w", err)
 	}

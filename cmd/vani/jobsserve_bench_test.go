@@ -3,9 +3,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -13,9 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/kbsync"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 )
 
 // cpuTime is the user and system CPU so far of this process (self) and of the
@@ -284,6 +291,29 @@ func BenchmarkLiveServeFind(b *testing.B) {
 			rebuilt = append(rebuilt, time.Since(t))
 		}
 		b.Logf("a matched find that rebuilds the find view: %s", spread(rebuilt))
+		// The same with three callers: two wait on the one rebuilding.
+		var queued []time.Duration
+		for range 5 {
+			res.mu.Lock()
+			res.gen++
+			res.mu.Unlock()
+			var wg sync.WaitGroup
+			for range 3 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					t := time.Now()
+					askFind(b, s, pages[0].page, pages[0].want)
+					d := time.Since(t)
+					mu.Lock()
+					queued = append(queued, d)
+					mu.Unlock()
+				}()
+			}
+			wg.Wait()
+		}
+		b.Logf("three callers at once on a rebuild: %s", spread(queued))
+		benchKBProfile(b, e)
 		var ru syscall.Rusage
 		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
 			b.Fatal(err)
@@ -293,6 +323,161 @@ func BenchmarkLiveServeFind(b *testing.B) {
 		metrics.Read(live)
 		b.Logf("find views built %d; live heap after GC %d MiB; heap limit %d MiB; peak RSS %d MiB (ru_maxrss); facts store %d postings (%s), config read %d times",
 			res.findBuilds, live[0].Value.Uint64()>>20, debug.SetMemoryLimit(-1)>>20, maxRSSBytes(ru)>>20, res.store.Len(), res.store.Info(), res.configReads)
+		res.Close()
+	}
+}
+
+// benchKBProfile logs what each input of the knowledge-base profile a matched
+// find builds (semanticProfile, through eligibleBank) costs on the bench's
+// config, wall time, min/median/max of three: the bank's parse, the
+// selections', and rkb's claims (a subprocess over the code root).
+func benchKBProfile(b *testing.B, e *env) {
+	cfg, err := e.loadConfig()
+	if err != nil || cfg.KB.Bank == "" || cfg.KB.RKB == "" {
+		b.Logf("knowledge-base profile not measured: config %v, kb.bank %q, kb.rkb %q", err, cfg.KB.Bank, cfg.KB.RKB)
+		return
+	}
+	var bank, sels, claims []time.Duration
+	for range 3 {
+		t := time.Now()
+		if _, err := kbsync.Load(cfg.KB.Bank); err != nil {
+			b.Fatal(err)
+		}
+		bank = append(bank, time.Since(t))
+		t = time.Now()
+		if _, err := kbsync.LoadSelections(cfg.KB.Selections); err != nil {
+			b.Fatal(err)
+		}
+		sels = append(sels, time.Since(t))
+		ctx, cancel := boundedKBContext()
+		t = time.Now()
+		_, err := kbsync.RKB{Binary: cfg.KB.RKB, CodeRoot: cfg.KB.CodeRoot, Runner: rkbRunner}.Claims(ctx)
+		claims = append(claims, time.Since(t))
+		cancel()
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.Logf("knowledge-base profile inputs: bank parse %s; selections %s; rkb claims %s", spread(bank), spread(sels), spread(claims))
+}
+
+// BenchmarkLiveServeFindGrowing is warm serve finds on a state copy whose
+// ledger grows under them, as the daemon's appends grow the live one: a
+// synthetic posting appended every 100 ms, after 9 MiB of them appended
+// first, so the first find past the bound folds them and saves the jobs
+// checkpoint (jobsCheckpointAfter). It writes to the state's ledger, so it
+// runs only on a copy: with VANI_BENCH_APPEND=1, and an events file that is
+// a regular file outside the app's state.
+func BenchmarkLiveServeFindGrowing(b *testing.B) {
+	state, urls := os.Getenv("VANI_BENCH_STATE"), strings.Fields(os.Getenv("VANI_BENCH_FIND_URLS"))
+	if os.Getenv("VANI_BENCH_APPEND") != "1" || state == "" || len(urls) == 0 {
+		b.Skip("VANI_BENCH_APPEND=1, VANI_BENCH_STATE (a copy) and VANI_BENCH_FIND_URLS are not all set")
+	}
+	dir := filepath.Join(state, "ledger")
+	events := filepath.Join(dir, "events.jsonl")
+	for _, p := range []string{dir, events} {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			b.Fatalf("%s is a symlink: this bench appends to the ledger, so it runs only on a copy", p)
+		}
+	}
+	if real, err := filepath.EvalSymlinks(events); err != nil || strings.Contains(real, filepath.Join("Application Support", "Vani")) {
+		b.Fatalf("%s resolves to %q (%v): not a copy", events, real, err)
+	}
+	ckpt := filepath.Join(state, "readmodel", "ledger.ckpt")
+	e := &env{stateDir: state, configPath: os.Getenv("VANI_BENCH_CONFIG"), stdout: io.Discard, stderr: os.Stderr}
+	desc := strings.Repeat("Synthetic posting text for the growth bench, nothing more. ", 35)
+	for b.Loop() {
+		res, err := e.openJobsResident()
+		if err != nil {
+			b.Fatal(err)
+		}
+		s := newJobsServer(e, res, io.Discard)
+		askFind(b, s, urls[0], true)
+		s.limitAfter("find")
+		l, err := ledger.Open(dir)
+		if err != nil {
+			b.Fatal(err)
+		}
+		var n atomic.Int64
+		add := func() {
+			i := n.Add(1)
+			c := findCase{key: fmt.Sprintf("gh:benchgrow:%d", i), company: "BenchGrow", url: fmt.Sprintf("https://boards.greenhouse.io/benchgrow/jobs/%d", i), desc: desc}
+			if err := l.Append(context.Background(), findFixtureEvent(c, time.Now())); err != nil {
+				b.Error(err)
+			}
+		}
+		for w := 0; w < 9<<20; w += len(desc) + 300 {
+			add()
+		}
+		before, err := os.Stat(ckpt)
+		if err != nil {
+			b.Fatal(err)
+		}
+		stop := make(chan struct{})
+		var writer sync.WaitGroup
+		writer.Add(1)
+		go func() {
+			defer writer.Done()
+			tick := time.NewTicker(100 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-tick.C:
+					add()
+				}
+			}
+		}()
+		// paced asks the matched page every gap, for the given number of finds.
+		paced := func(callers, finds int, gap time.Duration) []time.Duration {
+			var mu sync.Mutex
+			var ds []time.Duration
+			var wg sync.WaitGroup
+			for range callers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for range finds {
+						t := time.Now()
+						askFind(b, s, urls[0], true)
+						d := time.Since(t)
+						mu.Lock()
+						ds = append(ds, d)
+						mu.Unlock()
+						time.Sleep(gap - min(d, gap))
+					}
+				}()
+			}
+			wg.Wait()
+			return ds
+		}
+		builds0 := res.findBuilds
+		first := paced(1, 1, 0)
+		after, err := os.Stat(ckpt)
+		if err != nil {
+			b.Fatal(err)
+		}
+		one := paced(1, 25, time.Second)
+		three := paced(3, 15, time.Second)
+		spaced := paced(1, 4, findRefreshAfter+time.Second)
+		close(stop)
+		writer.Wait()
+		over := 0
+		for _, d := range slices.Concat(first, one, three, spaced) {
+			if d > time.Second {
+				over++
+			}
+		}
+		b.Logf("the first find past 9 MiB appended (folds them; checkpoint saved by it: %t): %s", !after.ModTime().Equal(before.ModTime()), spread(first))
+		b.Logf("while a posting is appended every 100 ms: one caller, a find a second %s; three callers %s; a find every %s (each past the bound) %s",
+			spread(one), spread(three), findRefreshAfter+time.Second, spread(spaced))
+		b.Logf("%d finds over 1 s; %d postings appended; %d find views built", over, n.Load(), res.findBuilds-builds0)
+		l.Close()
 		res.Close()
 	}
 }
