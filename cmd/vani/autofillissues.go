@@ -124,6 +124,19 @@ func printFillHost(w io.Writer, h fillissues.Host, timing bool) {
 			} else {
 				p("    bank read: no report timed it inside the Mac app")
 			}
+			if s := t.Similar; s != nil && s.N > 0 {
+				p("    meaning check calls over %d reports: %d of %d calls reported, %d timed in the Mac app: native median %d ms (max %d ms), messaging overhead median %d ms",
+					s.Reports, s.Entries, s.Made, s.N, s.NativeMedianMs, s.NativeMaxMs, s.OverheadMedianMs)
+				p("      answered resident %d of %d (%d warm), one-shot %d, fallback %d; cached %d, untimed %d, unanswered at the report %d",
+					s.Resident, s.N, s.ResidentWarm, s.Oneshot, s.Fallback, s.Cached, s.Untimed, s.Pending)
+			} else if s != nil {
+				// No entry carried a native time: medians of nothing would print as 0 ms.
+				p("    meaning check calls over %d reports: %d of %d calls reported, none timed in the Mac app",
+					s.Reports, s.Entries, s.Made)
+				p("      cached %d, untimed %d, unanswered at the report %d", s.Cached, s.Untimed, s.Pending)
+			} else {
+				p("    meaning check calls: no report timed them (an older build, or no call was made)")
+			}
 		} else {
 			p("    fill timing: no fill report with timing")
 		}

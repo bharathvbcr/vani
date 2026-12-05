@@ -9,10 +9,12 @@ package fillissues
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -86,6 +88,104 @@ type MS struct {
 	Contacts   int  `json:"contacts"`
 	BankNative *int `json:"bankNative"`
 	BankChunks *int `json:"bankChunks"`
+	// Similar is the meaning check's calls, as the extension's background timed them (fillreportwire.ts SimilarCall).
+	// Each entry is read on its own (similarCall), so one damaged entry costs that entry, not the report.
+	Similar []jsontext.Value `json:"similar"`
+}
+
+// SimilarCall is one ms.similar entry: Via says what answered it (oneshot, resident, fallback, cache, untimed, pending),
+// Wall is the extension background's whole wait, Native the time the Mac app spent in vani (only for a timed via) and
+// Warm whether the resident process had its model loaded.
+type SimilarCall struct {
+	Via    string `json:"via"`
+	Wall   int    `json:"wall"`
+	Native *int   `json:"native"`
+	Warm   *bool  `json:"warm"`
+}
+
+// maxSimilarMs is the longest time an entry may carry (fillreportwire.ts MAX_MS).
+const maxSimilarMs = 600_000
+
+// similarCall reads one entry exactly as fillreportwire.ts similarCall keeps it: an object of only via, wall, native
+// and warm; via a string of 1 to 24 lowercase letters and underscores; wall an integer from 0 to maxSimilarMs; and,
+// for a known via, a native time of the same bounds exactly where the via is timed and warm (a boolean) exactly for
+// the resident process. A via of that shape the reader does not know is untimed with its wall, as the extension keeps
+// it. An entry the extension would refuse is an untimed call of unknown wall time here: it is counted, never timed.
+func similarCall(raw jsontext.Value) SimilarCall {
+	refused := SimilarCall{Via: "untimed"}
+	var fields map[string]jsontext.Value
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return refused
+	}
+	for k := range fields {
+		if k != "via" && k != "wall" && k != "native" && k != "warm" {
+			return refused
+		}
+	}
+	var via string
+	if v, ok := fields["via"]; !ok || v.Kind() != '"' || json.Unmarshal(v, &via) != nil || !similarViaShape(via) {
+		return refused
+	}
+	wall, ok := similarMs(fields, "wall")
+	if !ok {
+		return refused
+	}
+	_, hasNative := fields["native"]
+	warmRaw, hasWarm := fields["warm"]
+	switch via {
+	case "cache", "untimed", "pending":
+		if hasNative || hasWarm {
+			return refused
+		}
+		return SimilarCall{Via: via, Wall: wall}
+	case "oneshot", "resident", "fallback":
+	default:
+		return SimilarCall{Via: "untimed", Wall: wall}
+	}
+	native, ok := similarMs(fields, "native")
+	if !ok {
+		return refused
+	}
+	c := SimilarCall{Via: via, Wall: wall, Native: &native}
+	if via != "resident" {
+		if hasWarm {
+			return refused
+		}
+		return c
+	}
+	var warm bool
+	if !hasWarm || (warmRaw.Kind() != 't' && warmRaw.Kind() != 'f') || json.Unmarshal(warmRaw, &warm) != nil {
+		return refused
+	}
+	c.Warm = &warm
+	return c
+}
+
+// similarViaShape is fillreportwire.ts VIA_SHAPE: 1 to 24 of a-z and underscore.
+func similarViaShape(s string) bool {
+	if len(s) == 0 || len(s) > 24 {
+		return false
+	}
+	for i := range len(s) {
+		if b := s[i]; (b < 'a' || b > 'z') && b != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// similarMs is fillreportwire.ts strictInt(x, MAX_MS) on fields[key]: a JSON number that is a whole number from 0 to
+// maxSimilarMs (1.0 is one, as in JavaScript); absent, null or anything else is not.
+func similarMs(fields map[string]jsontext.Value, key string) (int, bool) {
+	v, ok := fields[key]
+	if !ok || v.Kind() != '0' {
+		return 0, false
+	}
+	var f float64
+	if json.Unmarshal(v, &f) != nil || f != math.Trunc(f) || f < 0 || f > maxSimilarMs {
+		return 0, false
+	}
+	return int(f), true
 }
 
 // ErrInfo is the error a report carries, page-influenced text.
@@ -319,6 +419,32 @@ type Timing struct {
 	BankSlow     int `json:"bank_slow"`
 	// BankNative covers only the reports whose bank read was timed in the Mac app, and is absent when none was.
 	BankNative *BankNative `json:"bank_native,omitempty"`
+	// Similar covers only the reports whose meaning-check calls the extension timed, and is absent when none was.
+	Similar *SimilarNative `json:"similar_native,omitempty"`
+}
+
+// SimilarNative splits the meaning check's calls of the reports that timed them. Made is how many calls those fills made
+// (calls.similar) and Entries how many they reported, so a list the extension capped, or lost to a restarted worker,
+// shows as fewer. Of the entries, N were timed in the Mac app: NativeMedianMs and NativeMaxMs are the time inside vani and
+// OverheadMedianMs the rest of the background's wait (native messaging, the Safari appex and agent hop, the process
+// start). Resident of N were answered by the resident process (ResidentWarm with its model already loaded), Oneshot by a
+// process of their own, Fallback by a one-shot after the resident one failed. Cached, Untimed and Pending are the entries
+// with no native time: answered by the extension's cache, a reply with no timing, and still unanswered at the report.
+type SimilarNative struct {
+	Reports          int `json:"reports"`
+	Made             int `json:"made"`
+	Entries          int `json:"entries"`
+	N                int `json:"n"`
+	NativeMedianMs   int `json:"native_median_ms"`
+	NativeMaxMs      int `json:"native_max_ms"`
+	OverheadMedianMs int `json:"overhead_median_ms"`
+	Resident         int `json:"resident"`
+	ResidentWarm     int `json:"resident_warm"`
+	Oneshot          int `json:"oneshot"`
+	Fallback         int `json:"fallback"`
+	Cached           int `json:"cached"`
+	Untimed          int `json:"untimed"`
+	Pending          int `json:"pending"`
 }
 
 // SlowBankMs is the bank wait from which a read counts as slow in Timing.BankSlow.
@@ -432,6 +558,10 @@ type hostAcc struct {
 	calls   [3][]int
 	states  map[string]int
 	slow    map[[2]string][]int
+	// sim counts the meaning check's timed calls; simNative and simOver are the native times and the waits around them.
+	sim       SimilarNative
+	simNative []int
+	simOver   []int
 }
 
 // Aggregate groups the log. Issues sort by count, then most recent, and a row is marked PossiblyFixed when its host
@@ -539,6 +669,9 @@ func (a *hostAcc) add(ln *Line) {
 				a.chunks = append(a.chunks, *r.MS.BankChunks)
 				a.over = append(a.over, max(0, r.MS.Bank-*r.MS.BankNative))
 			}
+			if len(r.MS.Similar) > 0 {
+				a.addSimilar(r)
+			}
 		}
 	}
 	if e := r.Error; e != nil {
@@ -616,6 +749,41 @@ func (a *hostAcc) answeredSince(k fieldKey, after time.Time) string {
 	return best.at
 }
 
+// addSimilar counts one fill report's meaning-check calls (ms.similar).
+func (a *hostAcc) addSimilar(r *Report) {
+	s := &a.sim
+	s.Reports++
+	s.Entries += len(r.MS.Similar)
+	if r.Calls != nil {
+		s.Made += r.Calls.Similar
+	}
+	for _, raw := range r.MS.Similar {
+		c := similarCall(raw)
+		switch c.Via {
+		case "cache":
+			s.Cached++
+			continue
+		case "untimed":
+			s.Untimed++
+			continue
+		case "pending":
+			s.Pending++
+			continue
+		case "resident":
+			s.Resident++
+			if *c.Warm {
+				s.ResidentWarm++
+			}
+		case "oneshot":
+			s.Oneshot++
+		case "fallback":
+			s.Fallback++
+		}
+		a.simNative = append(a.simNative, *c.Native)
+		a.simOver = append(a.simOver, max(0, c.Wall-*c.Native))
+	}
+}
+
 func (a *hostAcc) finish(limit int, all bool) Host {
 	h := a.host
 	if len(a.total) > 0 {
@@ -632,6 +800,13 @@ func (a *hostAcc) finish(limit int, all bool) Host {
 		if len(a.native) > 0 {
 			h.Timing.BankNative = &BankNative{N: len(a.native), NativeMedianMs: median(a.native), NativeMaxMs: slices.Max(a.native),
 				OverheadMedianMs: median(a.over), ChunksMedian: median(a.chunks)}
+		}
+		if a.sim.Reports > 0 {
+			s := a.sim
+			if s.N = len(a.simNative); s.N > 0 {
+				s.NativeMedianMs, s.NativeMaxMs, s.OverheadMedianMs = median(a.simNative), slices.Max(a.simNative), median(a.simOver)
+			}
+			h.Timing.Similar = &s
 		}
 	}
 	if len(a.calls[0]) > 0 {

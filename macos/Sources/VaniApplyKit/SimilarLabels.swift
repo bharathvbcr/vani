@@ -35,12 +35,17 @@ public struct SimilarLabels: Sendable {
     public let configPath: String?
     public let stateDir: String?
     let timeout: TimeInterval
+    /// The vani agent's resident `vani answers serve` (SimilarResident.swift), asked first by the `similar` op; nil
+    /// runs `vani answers similar` for each request (the Chrome host, the off switch, `find(in:)` always).
+    public let resident: SimilarResident?
 
-    public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil, timeout: TimeInterval = SimilarLabels.timeout) {
+    public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil, timeout: TimeInterval = SimilarLabels.timeout,
+                resident: SimilarResident? = nil) {
         self.vaniBinary = vaniBinary
         self.configPath = configPath
         self.stateDir = stateDir
         self.timeout = timeout
+        self.resident = resident
     }
 
     struct Request {
@@ -130,6 +135,7 @@ public struct SimilarLabels: Sendable {
 ///     -> {"available":true,"pairs":[{"a","b","cos","tier"}]}     every pair has a < k <= b
 ///      | {"available":false,"reason":"..."}                      the check did not run: never "no pairs"
 ///      | {"error":"...","code":"bad_request"}
+///   either reply also carries "timing":{"ms","via"[,"warm"]}, the vani call's own time (`Timing`)
 ///
 /// Only pairs across `split` are compared. A `private` request (a saved value, never a label) is embedded without the
 /// vector cache, so nothing of it is written to disk; a vani that does not say it honoured that is not trusted. The texts
@@ -240,6 +246,72 @@ public enum SimilarOp {
         guard let n = v as? NSNumber else { return false }
         return !isBool(n)
     }
+
+    /// How long one request spent in vani, as this process measured it, and what answered it. It rides on the op's reply
+    /// as `"timing":{"ms","via"[,"warm"]}`; the extension's background reads it into the fill report (ms.similar) and
+    /// strips it before the page sees the reply. Never in a log line.
+    ///   oneshot   `vani answers similar` ran as a process of its own (it loads the model every time)
+    ///   resident  the resident `vani answers serve` answered; `warm` is whether its model was already loaded
+    ///   fallback  the resident process failed and the one-shot answered within the same request's budget
+    public struct Timing: Equatable, Sendable {
+        public enum Via: String, Sendable { case oneshot, resident, fallback }
+        public var ms: Int
+        public var via: Via
+        /// Only for `resident`.
+        public var warm: Bool?
+
+        /// The longest time a timing may carry (the fill report's MAX_MS).
+        public static let maxMs = 600_000
+
+        public init(ms: Int, via: Via, warm: Bool? = nil) {
+            self.ms = min(max(0, ms), Self.maxMs)
+            self.via = via
+            self.warm = via == .resident ? (warm ?? false) : nil
+        }
+
+        /// The time from `start` to now, in whole milliseconds.
+        public init(since start: DispatchTime, via: Via, warm: Bool? = nil) {
+            let ns = DispatchTime.now().uptimeNanoseconds &- start.uptimeNanoseconds
+            self.init(ms: Int(min(ns / 1_000_000, UInt64(Self.maxMs))), via: via, warm: warm)
+        }
+
+        /// A timing as a reply carries it, or nil for any other shape: an integer ms in 0...maxMs, a known via, and a
+        /// boolean warm for the resident process only.
+        public init?(_ any: Any?) {
+            guard let o = any as? [String: Any], Set(o.keys).isSubset(of: ["ms", "via", "warm"]),
+                  let ms = SimilarOp.exactInt(o["ms"]), (0...Self.maxMs).contains(ms),
+                  let raw = o["via"] as? String, let via = Via(rawValue: raw) else { return nil }
+            switch via {
+            case .resident:
+                guard let w = o["warm"] as? Bool, SimilarOp.isBool(o["warm"]) else { return nil }
+                self.init(ms: ms, via: via, warm: w)
+            case .oneshot, .fallback:
+                guard o["warm"] == nil else { return nil }
+                self.init(ms: ms, via: via)
+            }
+        }
+
+        public var object: [String: Any] {
+            var o: [String: Any] = ["ms": ms, "via": via.rawValue]
+            if let warm { o["warm"] = warm }
+            return o
+        }
+    }
+
+    /// The reply with its timing.
+    public static func timed(_ reply: [String: Any], _ t: Timing) -> [String: Any] {
+        var r = reply
+        r["timing"] = t.object
+        return r
+    }
+
+    /// A reply relayed from the agent (Safari's route): `checked` again, with its timing kept when it is well formed and
+    /// dropped otherwise. A refused reply keeps its timing too: the call still took that long.
+    public static func relayed(_ object: [String: Any], for r: Request) -> [String: Any] {
+        let out = checked(object, for: r)
+        guard let t = Timing(object["timing"]) else { return out }
+        return timed(out, t)
+    }
 }
 
 /// Whatever answers a `similar` request: `SimilarLabels` where a process may be started (the Chrome host, the agent),
@@ -249,13 +321,47 @@ public protocol SimilarBackend: Sendable {
 }
 
 extension SimilarLabels: SimilarBackend {
-    /// Blocks until vani exits or `SimilarOp.processSeconds` pass; call it off the main thread.
+    /// Blocks until vani answers or `SimilarOp.processSeconds` pass; call it off the main thread. The reply carries the
+    /// call's own time (`SimilarOp.Timing`), whatever it says: via oneshot without a resident; resident (with warm) when
+    /// the resident process answered; fallback when it failed and the one-shot ran once in what was left of the same
+    /// budget, or could not (under `minFallbackSeconds` left: the check did not run).
     public func similar(_ request: SimilarOp.Request) -> [String: Any] {
+        let start = DispatchTime.now()
+        let budget = min(timeout, SimilarOp.processSeconds)
+        guard let resident else {
+            let reply = oneShot(request, timeout: budget, vaniSeconds: SimilarOp.vaniSeconds)
+            return SimilarOp.timed(reply, SimilarOp.Timing(since: start, via: .oneshot))
+        }
+        let hardLimit = start + budget
+        let why: String
+        switch resident.ask(request, vaniSeconds: SimilarOp.vaniSeconds, until: hardLimit) {
+        case .answered(let object, let warm):
+            return SimilarOp.timed(SimilarOp.checked(object, for: request), SimilarOp.Timing(since: start, via: .resident, warm: warm))
+        case .failed(let reason):
+            why = reason
+        }
+        let left = Double(Int64(hardLimit.uptimeNanoseconds) - Int64(DispatchTime.now().uptimeNanoseconds)) / 1e9
+        guard left >= Self.minFallbackSeconds else {
+            return SimilarOp.timed(SimilarOp.unavailable("\(why), and no time was left to run vani on its own"),
+                                   SimilarOp.Timing(since: start, via: .fallback))
+        }
+        // vani's own deadline keeps the one-shot's 2 s of slack under the kill where the budget allows it.
+        let vaniSeconds = max(1, min(SimilarOp.vaniSeconds, Int(left) - 2))
+        let reply = oneShot(request, timeout: left, vaniSeconds: vaniSeconds)
+        return SimilarOp.timed(reply, SimilarOp.Timing(since: start, via: .fallback))
+    }
+
+    /// The least time left in a request's budget for which the fallback one-shot is still started: vani's shortest
+    /// deadline (`--timeout 1s`).
+    static let minFallbackSeconds: Double = 1
+
+    /// `vani answers similar` as a process of its own: `vaniSeconds` is vani's own deadline, `timeout` when it is killed.
+    func oneShot(_ request: SimilarOp.Request, timeout: TimeInterval, vaniSeconds: Int) -> [String: Any] {
         let raw: Data
         do {
-            raw = try VaniProcess.callRaw(vaniBinary, ["answers", "similar", "--json", "--timeout", "\(SimilarOp.vaniSeconds)s"],
+            raw = try VaniProcess.callRaw(vaniBinary, ["answers", "similar", "--json", "--timeout", "\(vaniSeconds)s"],
                                           configPath: configPath, stateDir: stateDir, input: SimilarOp.data(request),
-                                          timeout: min(timeout, SimilarOp.processSeconds), maxOutputBytes: SimilarOp.maxOutputBytes,
+                                          timeout: timeout, maxOutputBytes: SimilarOp.maxOutputBytes,
                                           tooOld: "this vani predates similar-wording grouping")
         } catch {
             return SimilarOp.unavailable(String(describing: error))
@@ -286,6 +392,6 @@ extension XPCAgentClient: SimilarBackend {
         guard let data = r["reply"] as? Data, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return SimilarOp.unavailable((r["error"] as? String).map { "the Vani Apply agent: \($0)" } ?? "the Vani Apply agent did not answer")
         }
-        return SimilarOp.checked(object, for: request)
+        return SimilarOp.relayed(object, for: request)
     }
 }

@@ -532,13 +532,19 @@ func (lineTooLarge) Error() string { return "request line too large" }
 // serveMaxLine is read to its end and dropped (lineTooLarge), so the next
 // line is read whole. A last line with no newline is a line.
 func readServeLine(br *bufio.Reader) ([]byte, error) {
+	return readServeLineMax(br, serveMaxLine)
+}
+
+// readServeLineMax is readServeLine for a line cap of maxLine bytes (`vani
+// answers serve` admits a whole `answers similar` request).
+func readServeLineMax(br *bufio.Reader, maxLine int) ([]byte, error) {
 	var line []byte
 	var head []byte
 	over := false
 	for {
 		chunk, err := br.ReadSlice('\n')
 		if !over {
-			if len(line)+len(chunk) > serveMaxLine+1 {
+			if len(line)+len(chunk) > maxLine+1 {
 				over, head = true, append([]byte(nil), append(line, chunk...)[:min(len(line)+len(chunk), 4096)]...)
 				line = nil
 			} else {

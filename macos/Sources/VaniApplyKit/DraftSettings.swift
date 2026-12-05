@@ -213,11 +213,26 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     /// The `similar` backend (`vani answers similar`) for the settings saved in `directory`, with the same config and state
     /// folder as drafting, so it embeds with the configured snapshot and shares its vector cache. It reads no key. With an
     /// unreadable file every request is unavailable, with the reason: never the default config.
-    public static func similar(loadingFrom directory: URL, vaniBinary: URL) -> SimilarBackend {
+    ///
+    /// `resident` (the vani agent's) asks the agent's shared `vani answers serve` first (SimilarResident.swift) unless
+    /// `defaults` (the app's domain) turns it off, in which case a resident already running is stopped on a thread of its
+    /// own (its graces would otherwise come out of this request's budget), so its memory comes back now rather than at
+    /// its idle exit. The Chrome host passes false: it is a process per message.
+    public static func similar(loadingFrom directory: URL, vaniBinary: URL, resident: Bool = false,
+                               defaults: UserDefaults? = UserDefaults(suiteName: SimilarResident.defaultsDomain)) -> SimilarBackend {
         do {
             let s = try load(from: directory)
-            return SimilarLabels(vaniBinary: vaniBinary, configPath: s.vaniConfig.isEmpty ? nil : s.vaniConfig,
-                                 stateDir: s.vaniStateDir.isEmpty ? nil : s.vaniStateDir, timeout: SimilarOp.processSeconds)
+            let config = s.vaniConfig.isEmpty ? nil : s.vaniConfig, state = s.vaniStateDir.isEmpty ? nil : s.vaniStateDir
+            var kept: SimilarResident?
+            if resident {
+                if SimilarResident.isEnabled(defaults) {
+                    kept = SimilarResident.shared(binary: vaniBinary, configPath: config, stateDir: state)
+                } else {
+                    SimilarResident.stopShared(wait: false)
+                }
+            }
+            return SimilarLabels(vaniBinary: vaniBinary, configPath: config, stateDir: state, timeout: SimilarOp.processSeconds,
+                                 resident: kept)
         } catch {
             return RefusingSimilarBackend(reason: "the app's settings could not be read: \(String(describing: error))")
         }

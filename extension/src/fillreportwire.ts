@@ -27,6 +27,29 @@ export const MAX_COUNT = 100_000;
 export const MAX_MS = 600_000;
 /** Most chunks one bank read can report: a bank at its cap needs a few dozen, this is far above that. */
 export const MAX_BANK_CHUNKS = 1000;
+/** Most meaning-check calls one report times (ms.similar); calls.similar counts every call, so a capped list shows as fewer. */
+export const MAX_SIMILAR_CALLS = 16;
+
+/**
+ * What answered one meaning-check call, as the background saw it (simcache.ts createSimilarTimings):
+ *   oneshot   the Mac app ran `vani answers similar` as a process of its own (it loads the model each time)
+ *   resident  the agent's resident `vani answers serve` answered; warm says the model was already loaded
+ *   fallback  the resident process failed and the Mac app ran the one-shot within the same call
+ *   cache     the background's own cache answered (simcache.ts): no native call
+ *   untimed   the reply carried no timing (an older Mac app, an error, an unreachable host)
+ *   pending   still unanswered when the fill report was sent
+ * A via this reader does not know (a newer build's) is kept as untimed, with its wall time only.
+ */
+export const SIMILAR_VIAS = ["oneshot", "resident", "fallback", "cache", "untimed", "pending"] as const;
+export type SimilarVia = typeof SIMILAR_VIAS[number];
+
+/** One meaning-check call: wall is the background's whole wait for it; native the time the Mac app spent in vani. */
+export interface SimilarCall {
+  via: SimilarVia;
+  wall: number;
+  native?: number;
+  warm?: boolean;
+}
 
 export const TRIGGERS = ["fill", "step", "submit", "review", "apply", "suggest", "correction", "undo", "frames", "capture"] as const;
 export const EXITS = ["done", "no_bank", "busy", "threw", "no_fields", "timeout"] as const;
@@ -115,6 +138,8 @@ export interface FillReport {
     /** Of that, the time inside the Mac app's native calls (every get and getChunk, retries included), and how many replies (chunks) came back. Both or neither: absent when the read was not timed (an older build, the browser's own store). */
     bankNative?: number; bankChunks?: number;
     scan: number; meaning: number; contacts: number; choose: number; rounds: { fill: number; settle: number }[];
+    /** The meaning check's calls of this fill, timed by the background (never by the page), at most MAX_SIMILAR_CALLS. */
+    similar?: SimilarCall[];
   };
   calls?: { contacts: number; choose: number; similar: number };
   slow?: { widget: WidgetName; kind: string; ms: number; reason: RowReason | "filled" }[];
@@ -209,7 +234,7 @@ function row(x: unknown): FillReportRow | null {
 
 function msBlock(x: unknown): FillReport["ms"] | null {
   const keys = ["total", "firstWrite", "bank", "scan", "meaning", "contacts", "choose", "rounds"] as const;
-  if (!isRecord(x) || !onlyKeys(x, [...keys, "bankNative", "bankChunks"]) || !Array.isArray(x.rounds) || x.rounds.length > MAX_ROUNDS) return null;
+  if (!isRecord(x) || !onlyKeys(x, [...keys, "bankNative", "bankChunks", "similar"]) || !Array.isArray(x.rounds) || x.rounds.length > MAX_ROUNDS) return null;
   const n: Record<string, number> = {};
   for (const k of keys) {
     if (k === "rounds") continue;
@@ -232,7 +257,33 @@ function msBlock(x: unknown): FillReport["ms"] | null {
     out.bankNative = native;
     out.bankChunks = chunks;
   }
+  if (x.similar !== undefined) {
+    if (!Array.isArray(x.similar) || x.similar.length === 0 || x.similar.length > MAX_SIMILAR_CALLS) return null;
+    const calls: SimilarCall[] = [];
+    for (const c of x.similar) { const v = similarCall(c); if (v === null) return null; calls.push(v); }
+    out.similar = calls;
+  }
   return out;
+}
+
+const VIA_SHAPE = /^[a-z_]{1,24}$/;
+
+/**
+ * One ms.similar entry as kept, or null. The fields each via carries are fixed: a native time only where the Mac app timed
+ * the call, warm only for the resident process. An unknown via of the right shape becomes untimed (wall only).
+ */
+function similarCall(x: unknown): SimilarCall | null {
+  if (!isRecord(x) || !onlyKeys(x, ["via", "wall", "native", "warm"]) || typeof x.via !== "string" || !VIA_SHAPE.test(x.via)) return null;
+  const wall = strictInt(x.wall, MAX_MS);
+  if (wall === null) return null;
+  const via = oneOf(SIMILAR_VIAS, x.via);
+  if (via === null) return { via: "untimed", wall };
+  const timed = via === "oneshot" || via === "resident" || via === "fallback";
+  if (!timed) return x.native === undefined && x.warm === undefined ? { via, wall } : null;
+  const native = strictInt(x.native, MAX_MS);
+  if (native === null) return null;
+  if (via !== "resident") return x.warm === undefined ? { via, wall, native } : null;
+  return typeof x.warm === "boolean" ? { via, wall, native, warm: x.warm } : null;
 }
 
 /**

@@ -143,6 +143,7 @@ var jsonLeaves = []jsonLeaf{
 	{"semantic warm", jsonFlag, ""},
 	{"semantic status", jsonFlag, ""},
 	{"answers similar", jsonAlways, ""},
+	{"answers serve", jsonNone, "answers similar requests as NDJSON on stdin/stdout, one response line per request line; each result is that command's reply"},
 	{"draft", jsonAlways, ""},
 	{"suggest", jsonAlways, ""},
 	{"autofill", jsonAlways, ""},

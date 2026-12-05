@@ -636,6 +636,73 @@ func TestBankReadTimingSplitsNativeFromQueue(t *testing.T) {
 	}
 }
 
+// The meaning check's calls (ms.similar): how long vani took inside the Mac app, what the hops around it cost, and how many
+// were answered by the resident process. A cached, untimed or unanswered call is counted as such, never as a 0 ms native call.
+func TestMeaningCheckTimingSplitsNativeFromOverhead(t *testing.T) {
+	sim := func(at string, made int, calls ...map[string]any) string {
+		return variant(t, at, "b1", "jobs.example", func(_, rep map[string]any) {
+			list := make([]any, len(calls))
+			for i, c := range calls {
+				list[i] = c
+			}
+			rep["ms"].(map[string]any)["similar"] = list
+			rep["calls"].(map[string]any)["similar"] = made
+		})
+	}
+	call := func(via string, wall int, native int, warm ...bool) map[string]any {
+		c := map[string]any{"via": via, "wall": wall}
+		if native >= 0 {
+			c["native"] = native
+		}
+		if len(warm) > 0 {
+			c["warm"] = warm[0]
+		}
+		return c
+	}
+	h := hostOf(t, Options{Limit: 50},
+		sim("2026-12-05T10:00:01Z", 3, call("oneshot", 2100, 980), call("cache", 4, -1), call("resident", 300, 90, true)),
+		sim("2026-12-05T10:00:02Z", 3, call("resident", 1400, 1010, false), call("fallback", 2500, 1900), call("untimed", 20, -1)),
+		sim("2026-12-05T10:00:03Z", 2, call("pending", 4000, -1)),     // one of two calls timed at all
+		sim("2026-12-05T10:00:04Z", 1, call("oneshot", 100, 300)),     // native over the wall: overhead never negative
+		variant(t, "2026-12-05T10:00:05Z", "b1", "jobs.example", nil), // an older build: no ms.similar
+	)
+	s := h.Timing.Similar
+	if s == nil {
+		t.Fatalf("no meaning-check split: %+v", h.Timing)
+	}
+	want := SimilarNative{Reports: 4, Made: 9, Entries: 8, N: 5, NativeMedianMs: 980, NativeMaxMs: 1900, OverheadMedianMs: 390,
+		Resident: 2, ResidentWarm: 1, Oneshot: 2, Fallback: 1, Cached: 1, Untimed: 1, Pending: 1}
+	if *s != want {
+		t.Errorf("split:\n got %+v\nwant %+v", *s, want)
+	}
+	none := hostOf(t, Options{Limit: 50}, variant(t, "2026-12-05T10:00:01Z", "b1", "jobs.example", nil))
+	if none.Timing == nil || none.Timing.Similar != nil {
+		t.Errorf("a log with no timed call must not read as a zero-time split: %+v", none.Timing)
+	}
+	// Only untimed entries: counted, with no native figures to show.
+	untimed := hostOf(t, Options{Limit: 50}, sim("2026-12-05T10:00:01Z", 1, call("untimed", 30, -1)))
+	if u := untimed.Timing.Similar; u == nil || u.N != 0 || u.Untimed != 1 || u.NativeMedianMs != 0 {
+		t.Errorf("untimed only: %+v", u)
+	}
+}
+
+// A damaged or hostile entry (a native time on a cached call, a negative wall, an unknown via) is not a timed call.
+func TestMeaningCheckTimingIgnoresMalformedEntries(t *testing.T) {
+	line := variant(t, "2026-12-05T10:00:01Z", "b1", "jobs.example", func(_, rep map[string]any) {
+		rep["ms"].(map[string]any)["similar"] = []any{
+			map[string]any{"via": "cache", "wall": 3, "native": 1},
+			map[string]any{"via": "oneshot", "wall": -5, "native": 1},
+			map[string]any{"via": "resident", "wall": 10, "native": 5},
+			map[string]any{"via": "warp", "wall": 10, "native": 5},
+			"not an object",
+		}
+	})
+	h := hostOf(t, Options{Limit: 50}, line)
+	if s := h.Timing.Similar; s == nil || s.N != 0 || s.Untimed != 5 {
+		t.Errorf("malformed entries must count as untimed, not as native calls: %+v", s)
+	}
+}
+
 func TestBankNativeFieldsMustComeTogether(t *testing.T) {
 	// A hostile or damaged log: native time without a chunk count is not a timed read.
 	line := variant(t, "2026-12-03T20:00:01Z", "b1", "jobs.example", func(_, rep map[string]any) {
