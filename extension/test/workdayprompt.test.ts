@@ -20,6 +20,8 @@ import { ROUNDS_BUDGET_MS } from "../src/rounds";
 import { DETAILS } from "../src/fillreportwire";
 
 class Evt {
+  /** A browser's isTrusted: false for every event a script dispatches (the page, Fill); true only for what fire() delivers as the person. */
+  isTrusted = false;
   bubbles: boolean;
   key: string;
   target: FEl | null = null;
@@ -125,9 +127,20 @@ class FEl {
   }
   querySelector(sel: string): FEl | null { return this.querySelectorAll(sel)[0] ?? null; }
   addEventListener(type: string, h: Handler): void { this.handlers.set(type, [...(this.handlers.get(type) ?? []), h]); }
+  /**
+   * The way a browser delivers an event: the document's capture listeners, then the target's own handlers and its ancestors' (when
+   * it bubbles), then the document's bubble listeners, then the window's. An element that is off the page never reaches the document.
+   */
   dispatchEvent(e: Evt): boolean {
     e.target ??= this;
+    const doc = this.ownerDocument;
+    const onPage = this.isConnected;
+    const docLs = onPage ? doc.listeners.get(e.type) ?? [] : [];
+    doc.dispatched.push(e);
+    for (const l of docLs) if (l.capture) l.fn(e);
     for (let n: FEl | null = this; n; n = e.bubbles ? n.parent : null) for (const h of n.handlers.get(e.type) ?? []) h(e);
+    for (const l of docLs) if (!l.capture) l.fn(e);
+    if (onPage && e.bubbles) for (const h of doc.winListeners.get(e.type) ?? []) h(e);
     return true;
   }
 }
@@ -140,10 +153,18 @@ class FDoc {
   /** The document's own listeners (the tracker wires capture and bubble ones) and its window's, for fire()/fireWindow(). */
   listeners = new Map<string, { fn: Handler; capture: boolean }[]>();
   winListeners = new Map<string, Handler[]>();
+  /** Every event dispatched on an element of this document, in order (trusted or not). */
+  dispatched: Evt[] = [];
+  /** The Navigation API's target: the tracker listens to "navigate" here, where it exists (see fireNavigate). */
+  navHandlers: Handler[] = [];
   visibilityState = "visible";
   defaultView = {
     Event: Evt, InputEvent: Evt, MouseEvent: Evt, PointerEvent: Evt, KeyboardEvent: Evt, MutationObserver: FakeMO, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
     location: { href: "https://tenant.example/apply" },
+    navigation: {
+      addEventListener: (_t: string, f: Handler): void => { this.navHandlers.push(f); },
+      removeEventListener: (_t: string, f: Handler): void => { this.navHandlers = this.navHandlers.filter(h => h !== f); },
+    },
     addEventListener: (t: string, f: Handler): void => { this.winListeners.set(t, [...(this.winListeners.get(t) ?? []), f]); },
     removeEventListener: (t: string, f: Handler): void => { this.winListeners.set(t, (this.winListeners.get(t) ?? []).filter(h => h !== f)); },
   };
@@ -903,6 +924,8 @@ const HOST_A = "tenant-a.wd5.myworkdayjobs.com";
 const HOST_B = "tenant-b.wd1.myworkdayjobs.com";
 const SKILLS = "Type to Add Skills";
 const [ALPHA, BETA, GAMMA] = ["Skill Alpha", "Skill Beta", "Skill Gamma"] as const;
+/** A search typed into the box and never picked: a string no skill, label or id here contains. */
+const PARTIAL = "Zqx partial query";
 
 function skillInfo(input: FEl, label: string): FieldInfo {
   const el = input as unknown as HTMLElement;
@@ -918,18 +941,23 @@ function scanned(r: FieldRef): FieldRef {
   return by ? { ...r, info: { ...r.info, filledBy: by } } : r;
 }
 
-/** One user event the way a browser delivers it: capture listeners on the document, the target's own handlers and bubbling, then the document's bubble listeners. */
+/** One event the person causes: a trusted, bubbling event delivered through FEl.dispatchEvent like any other. Fill's and the page's events are not made here. */
 function fire(doc: FDoc, el: FEl, type: string, key = ""): void {
+  if (el.ownerDocument !== doc) throw new Error("fire: element of another document");
   const e = new Evt(type, { bubbles: true, key });
+  e.isTrusted = true;
   e.target = el;
-  const ls = doc.listeners.get(type) ?? [];
-  for (const l of ls) if (l.capture) l.fn(e);
   el.dispatchEvent(e);
-  for (const l of ls) if (!l.capture) l.fn(e);
 }
-const fireWindow = (doc: FDoc, type: string): void => { for (const h of doc.winListeners.get(type) ?? []) h(new Evt(type)); };
+/** An event the browser fires at the window (pagehide, hashchange): trusted. */
+const fireWindow = (doc: FDoc, type: string): void => { const e = new Evt(type); e.isTrusted = true; for (const h of doc.winListeners.get(type) ?? []) h(e); };
+/** The Navigation API's navigate event (a pushState or a link the SPA follows), where the browser has one. */
+const fireNavigate = (doc: FDoc): void => { const e = new Evt("navigate"); e.isTrusted = true; for (const h of [...doc.navHandlers]) h(e); };
+/** The SPA moves to another pathname (no hash), and renders the next step: the DOM changes. Which event follows is the caller's. */
+const advancePath = (doc: FDoc, path: string): void => { doc.defaultView.location.href = "https://" + HOST_A + path; };
 
 interface Session {
+  tracker: ReturnType<typeof createTracker>;
   doc: FDoc;
   p: Prompt;
   bank: Bank;
@@ -939,18 +967,19 @@ interface Session {
   pick(label: string): Promise<void>;
   /** The person types into the box and presses Enter, then closes without choosing. */
   searchOnly(text: string): Promise<void>;
+  /** The person types into the box (no Enter, no pick) and leaves the text there. */
+  typePartial(text: string): void;
   leaveField(): Promise<void>;
   click(text: string): Promise<void>;
   end(): void;
 }
 
 let mo: unknown;
-let scanSpy: ReturnType<typeof spyOn> | undefined;
 function session(host: string, label: string, setup: Setup = {}, bank: Bank = emptyBank()): Session {
   const doc = new FDoc();
   const p = workday(doc, setup);
   const others = ["Example Question One", "Example Question Two"].map(l => ({ l, el: doc.body.append(new FEl(doc, "input", { id: "q-" + l, type: "text" })) }));
-  scanSpy = spyOn(extractMod, "scanForm").mockImplementation((() => ({
+  const scanSpy = spyOn(extractMod, "scanForm").mockImplementation((() => ({
     roots: [],
     refs: [
       scanned(skillRef(p.input, label)),
@@ -959,7 +988,7 @@ function session(host: string, label: string, setup: Setup = {}, bank: Bank = em
   })) as never);
   const s = { doc, p, bank, sent: [] as FieldInfo[][], finals: [] as boolean[] } as Session;
   const tracker = createTracker({
-    doc: doc as never, host, isTrusted: () => true, getBank: async () => s.bank,
+    doc: doc as never, host, getBank: async () => s.bank,
     send: async (fields, ctx) => {
       s.sent.push(fields.map(f => ({ ...f, value: [...f.value] })));
       s.finals.push(ctx?.final === true);
@@ -984,6 +1013,12 @@ function session(host: string, label: string, setup: Setup = {}, bank: Bank = em
     const target = leaf(label).querySelector("[data-automation-id=promptOption]")!;
     for (const t of ["mousedown", "mouseup", "click"]) fire(doc, target, t);
   };
+  s.typePartial = text => {
+    p.input.focus();
+    fire(doc, p.input, "pointerdown");
+    p.input.value = text;
+    fire(doc, p.input, "input");
+  };
   s.searchOnly = async text => {
     await typeAndEnter(text);
     fire(doc, doc.body, "click"); // outside the popup: it closes
@@ -999,7 +1034,9 @@ function session(host: string, label: string, setup: Setup = {}, bank: Bank = em
     fire(doc, b, "click");
     await tick(60);
   };
-  s.end = () => { tracker.dispose(); scanSpy?.mockRestore(); scanSpy = undefined; };
+  s.tracker = tracker;
+  // The spy belongs to this session: it is restored here, so a second session never stacks on it or inherits it.
+  s.end = () => { tracker.dispose(); scanSpy.mockRestore(); };
   return s;
 }
 
@@ -1013,6 +1050,11 @@ describe("a hand-picked Type to Add Skills is saved and filled on another tenant
     ["Save and Continue (a step, not the submit)", async s => { await s.click("Save and Continue"); }, false],
     ["the final Submit click", async s => { await s.click("Submit"); }, true],
     ["a route change (the SPA moves to the next step)", async s => { s.doc.defaultView.location.href = "https://" + HOST_A + "/apply/step2"; fireWindow(s.doc, "hashchange"); await tick(60); }, false],
+    // A Workday step advances the PATHNAME with history.pushState: no hashchange and no popstate. src/tracker.ts hears it two ways only: the
+    // Navigation API's "navigate" event (tracker.ts:589-591), and, where the browser lacks it, the href check after the DOM settles
+    // (markDom -> fireDom -> checkRoute, tracker.ts:501-504, debounced by domMs = 800 ms).
+    ["a pathname change heard through the Navigation API (pushState: no hashchange, no popstate)", async s => { advancePath(s.doc, "/apply/step2"); fireNavigate(s.doc); await tick(60); }, false],
+    ["a pathname change with no event at all: the next step renders and the debounced href check sees it", async s => { advancePath(s.doc, "/apply/step2"); mutate(); await tick(1100); }, false],
     ["pagehide", async s => { fireWindow(s.doc, "pagehide"); await tick(60); }, false],
   ];
 
@@ -1026,6 +1068,9 @@ describe("a hand-picked Type to Add Skills is saved and filled on another tenant
         const before = skillsAnswers(s.bank);
         expect(before.length).toBe(1);
         expect(before[0]!.value).toEqual([ALPHA, BETA]);
+        // The person starts another search and leaves the text in the box: it is not a chip, so it is no part of any answer.
+        s.typePartial(PARTIAL);
+        expect(s.p.input.value).toBe(PARTIAL);
         await trigger(s);
         const answers = skillsAnswers(s.bank);
         expect(answers.length).toBe(1);
@@ -1034,11 +1079,27 @@ describe("a hand-picked Type to Add Skills is saved and filled on another tenant
         expect(a.key).toBe(answerKey(skillInfo(s.p.input, SKILLS)));
         expect(a.labels).toContain(a.key);
         expect(s.finals.at(-1)).toBe(final);
-        // The text typed into the box is never an answer.
-        expect(JSON.stringify(s.sent)).not.toContain("half");
+        // The text typed into the box is never an answer: nowhere in what was sent, nor in the bank.
+        expect(JSON.stringify(s.sent)).not.toContain(PARTIAL);
+        expect(JSON.stringify(s.bank)).not.toContain(PARTIAL);
       } finally { s.end(); }
     });
   }
+
+  test("steps 1 and 2: a partial search the box's blur cleared is no answer either", async () => {
+    const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA].map(label => ({ label })) });
+    try {
+      for (const k of [ALPHA, BETA]) await s.pick(k);
+      s.typePartial(PARTIAL);
+      expect(s.p.input.value).toBe(PARTIAL);
+      s.p.input.blur(); // the page clears the search text on blur
+      expect(s.p.input.value).toBe("");
+      await s.click("Save and Continue");
+      expect(skillsAnswers(s.bank)[0]!.value).toEqual([ALPHA, BETA]);
+      expect(JSON.stringify(s.sent)).not.toContain(PARTIAL);
+      expect(JSON.stringify(s.bank)).not.toContain(PARTIAL);
+    } finally { s.end(); }
+  });
 
   test("leaving the field alone saves nothing more: focusout only commits the page's pending set", async () => {
     const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA].map(label => ({ label })) });
@@ -1121,18 +1182,26 @@ describe("a hand-picked Type to Add Skills is saved and filled on another tenant
   test("4b: Vani's own fill, left alone, is not captured; touched and Saved it is not learned; only the final submit learns the site's id", async () => {
     const bank0 = await learnedBank();
     const before = JSON.stringify(skillsAnswers(bank0));
-    const run = async (touch: boolean, button: string): Promise<{ s: Session; fillOut: Awaited<ReturnType<typeof fillRef>> }> => {
+    const run = async (touch: boolean, button: string): Promise<{ s: Session; fillOut: Awaited<ReturnType<typeof fillRef>>; fired: Evt[]; pendingAfterFill: number }> => {
       const s = session(HOST_B, SKILLS, tenantB(), bank0);
       const m = matchField(skillInfo(s.p.input, SKILLS), bank0, HOST_B)!;
       const fillOut = await fillRef(skillRef(s.p.input, SKILLS), m);
+      const fired = [...s.doc.dispatched];
+      const pendingAfterFill = s.tracker.pendingCount();
       if (touch) fire(s.doc, s.p.input, "pointerdown"); // the person clicks into the field and changes nothing
       await s.click(button);
-      return { s, fillOut };
+      return { s, fillOut, fired, pendingAfterFill };
     };
     // Untouched: no trusted event ever lands on the field, so it is never in the pending set.
     const a = await run(false, "Submit");
     try {
       expect(a.fillOut).toMatchObject({ filled: true, review: true });
+      // Fill did dispatch events, they were delivered through the document's listeners (where the tracker's are), and none was trusted:
+      // the tracker's own isTrusted check (ev.isTrusted === true, no override) is what ignored them.
+      expect(a.fired.length).toBeGreaterThan(0);
+      expect(a.fired.some(e => e.type === "input" || e.type === "click")).toBe(true);
+      expect(a.fired.every(e => e.isTrusted === false)).toBe(true);
+      expect(a.pendingAfterFill).toBe(0);
       expect(a.s.sent).toEqual([]);
       expect(JSON.stringify(skillsAnswers(a.s.bank))).toBe(before);
     } finally { a.s.end(); }
@@ -1151,6 +1220,23 @@ describe("a hand-picked Type to Add Skills is saved and filled on another tenant
         expect(after!.value).toEqual([ALPHA, BETA, GAMMA]);
       } finally { b.s.end(); }
     }
+  });
+
+  test("4b: the same events, trusted, do mark the field: the tracker ignores Fill's by provenance, not by accident", async () => {
+    const bank0 = await learnedBank();
+    const s = session(HOST_B, SKILLS, tenantB(), bank0);
+    try {
+      const m = matchField(skillInfo(s.p.input, SKILLS), bank0, HOST_B)!;
+      await fillRef(skillRef(s.p.input, SKILLS), m);
+      const own = s.doc.dispatched.filter(e => e.target === s.p.input);
+      expect(own.length).toBeGreaterThan(0);
+      // Replayed as the person's: the events Fill sent to the field itself, but delivered with isTrusted true. Only the ones the tracker
+      // reads provenance from (touch/settle/commit) matter, and the field is then operated, so the Submit re-reads it.
+      for (const e of own) fire(s.doc, s.p.input, e.type, e.key);
+      await s.click("Submit");
+      expect(s.sent.length).toBe(1);
+      expect(s.finals).toEqual([true]);
+    } finally { s.end(); }
   });
 
   test("4b: a fill that was green (every saved value offered) and left alone changes nothing, and the final submit learns this site's id only if it was new", async () => {
