@@ -4,6 +4,7 @@ package atomicfile_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -77,7 +78,20 @@ func TestAttackOpenReadSymlinkFlipNeverYieldsTarget(t *testing.T) {
 		case errors.Is(err, atomicfile.ErrChanging):
 			changing++
 		default:
-			t.Errorf("unexpected error: %v", err)
+			// An unclassified error must fail the test; say what the kernel
+			// reported and what the leaf was, so a recurrence is diagnosable.
+			var errno syscall.Errno
+			raw := "none"
+			if errors.As(err, &errno) {
+				raw = fmt.Sprintf("%d (%v)", uintptr(errno), errno)
+			}
+			mode := "unknown"
+			if st, lerr := os.Lstat(path); lerr != nil {
+				mode = "lstat failed: " + lerr.Error()
+			} else {
+				mode = st.Mode().String()
+			}
+			t.Errorf("unexpected error: %v (errno %s, leaf mode now %s)", err, raw, mode)
 		}
 	}
 	close(stop)
