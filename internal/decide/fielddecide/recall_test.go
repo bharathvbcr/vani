@@ -268,6 +268,8 @@ func (r fieldRecall) measured() error {
 		return fmt.Errorf("%d rows could not be read", r.Skipped)
 	case r.EmbedFallbacks != 0:
 		return fmt.Errorf("%d rows fell back to word overlap, so the embedding arm is not a measurement", r.EmbedFallbacks)
+	case r.EmbedUnranked == r.Rows:
+		return errors.New("the embedder ranked no row (every label barred or every pool too small), so the embedding arm is not a measurement")
 	}
 	return nil
 }
@@ -296,5 +298,27 @@ func TestAnEmptyOrPartlyReadRecallRunIsNotAMeasurement(t *testing.T) {
 	}
 	if err := compareFields(context.Background(), rr, rows, noul, skipped).measured(); err != nil {
 		t.Errorf("the inline rows are a measurement: %v", err)
+	}
+}
+
+// A run in which the embedder ranked no row (every label barred, or every pool
+// too small) measured the word-overlap list only, so it is not a measurement
+// of the embedding arm.
+func TestARecallRunWithNothingRankedIsNotAMeasurement(t *testing.T) {
+	rows := []fieldRow{{
+		label:   "Email address",
+		goldKey: "contact email",
+		bank: []autofill.Answer{
+			{Key: "contact email", Value: []string{"someone@example.test"}},
+			{Key: "favourite colour", Value: []string{"teal"}},
+		},
+	}}
+	rr := NewRerank(true, semantic.NewRanker(semantic.NewFakeEmbedder(256, nil), "", semantic.KindQuery, semantic.KindDocument))
+	got := compareFields(context.Background(), rr, rows, 0, 0)
+	if got.Rows != 1 || got.EmbedUnranked != 1 {
+		t.Fatalf("setup: %+v", got)
+	}
+	if err := got.measured(); err == nil {
+		t.Fatal("a run the embedder ranked nothing in read as a measurement")
 	}
 }
