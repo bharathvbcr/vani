@@ -650,7 +650,7 @@ func TestBankNativeFieldsMustComeTogether(t *testing.T) {
 // The prompt details the extension names (fillreportwire.ts DETAILS) are read and tallied like the older ones: this reader
 // holds no list of its own, so a name the extension adds needs no change here, and this keeps it that way.
 func TestWorkdayPromptDetailsAreTallied(t *testing.T) {
-	details := []string{"no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone"}
+	details := []string{"no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone", "list_empty", "fill_error", "search_slow"}
 	var lines []string
 	for _, d := range details {
 		lines = append(lines, variant(t, "2026-12-04T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
@@ -676,5 +676,24 @@ func TestWorkdayPromptDetailsAreTallied(t *testing.T) {
 		if seen[d] != 1 {
 			t.Errorf("detail %q: tallied %d times, want 1 (%+v)", d, seen[d], is.Details)
 		}
+	}
+}
+
+// Guards existing behaviour (it passes on the code before the fill report grew list_empty and fill_error): a detail this reader
+// has never heard of (a newer extension's) keeps the row, counted as an issue with its detail, never dropped for it.
+func TestUnknownDetailGuardKeepsTheRow(t *testing.T) {
+	line := variant(t, "2026-12-04T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
+		rep["rows"].([]any)[0].(map[string]any)["detail"] = "a_detail_from_a_newer_build"
+	})
+	l, _ := Read([]string{writeLog(t, "u.jsonl", line)})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	var is Issue
+	for _, c := range h.Issues {
+		if c.Label == "How did you hear about us?" {
+			is = c
+		}
+	}
+	if is.Count != 1 || len(is.Details) != 1 || is.Details[0].Value != "a_detail_from_a_newer_build" {
+		t.Fatalf("the row must survive with its detail: count %d, details %+v", is.Count, is.Details)
 	}
 }

@@ -203,7 +203,7 @@ describe("new questions: one saved answer that reads alike fills, yellow, saying
   test("a field that is not allowed, typed into, or by hand is not compared; overwrite compares a typed one", async () => {
     const bank = bankOf(degree());
     const legal = field("l", "Are you legally authorized to work?");
-    const typed = field("t", "Degree", { value: ["MS"] });
+    const typed = field("t", "Degree", { value: ["Postgrad"] });
     const manual = field("m", "Degree", {}, "date or dialog picker");
     const seen: SimilarRequest[] = [];
     const rs = [legal, typed, manual];
@@ -246,7 +246,7 @@ describe("new questions: one saved answer that reads alike fills, yellow, saying
 describe("options: a saved choice none of the options says, by meaning", () => {
   const DEG = ["High School", "Bachelor's Degree", "Master's Degree", "Doctorate"];
   const sel = () => field("h", "Highest degree", { kind: "select", options: DEG });
-  const saved = (value = "MS", p: Partial<Answer> = {}) => answer("highest degree", [value], { kind: "select", labels: ["highest degree"], ...p });
+  const saved = (value = "Postgrad", p: Partial<Answer> = {}) => answer("highest degree", [value], { kind: "select", labels: ["highest degree"], ...p });
 
   test("the option clearly closest fills, yellow, from a private request with the value first", async () => {
     const bank = bankOf(saved());
@@ -254,11 +254,11 @@ describe("options: a saved choice none of the options says, by meaning", () => {
     const matches = matchAll([r], bank, HOST);
     expect(matches.get(r)).toBeNull();
     const seen: SimilarRequest[] = [];
-    const report = await settleBySimilarity([r], matches, host({ "MS|Master's Degree": 0.92, "MS|Bachelor's Degree": 0.84, "MS|Doctorate": 0.8 }, seen), { bank, host: HOST });
+    const report = await settleBySimilarity([r], matches, host({ "Postgrad|Master's Degree": 0.92, "Postgrad|Bachelor's Degree": 0.84, "Postgrad|Doctorate": 0.8 }, seen), { bank, host: HOST });
     expect(matches.get(r)).toMatchObject({ value: ["Master's Degree"], review: true });
     expect(matches.get(r)!.answer).toBe(bank.answers["highest degree"]!);
-    expect(matches.get(r)!.note).toContain("MS");
-    expect(seen).toEqual([{ texts: ["MS", ...DEG], split: 1, private: true, minCos: 0 }]);
+    expect(matches.get(r)!.note).toContain("Postgrad");
+    expect(seen).toEqual([{ texts: ["Postgrad", ...DEG], split: 1, private: true, minCos: 0 }]);
     expect(report).toMatchObject({ options: 1, picked: 1 });
   });
 
@@ -267,13 +267,13 @@ describe("options: a saved choice none of the options says, by meaning", () => {
     const r = field("h", "Highest degree", { kind: "select", options: ["", ...DEG, "  "] });
     const matches = matchAll([r], bank, HOST);
     const seen: SimilarRequest[] = [];
-    await settleBySimilarity([r], matches, host({ "MS|Master's Degree": 0.92, "MS|Bachelor's Degree": 0.84 }, seen), { bank, host: HOST });
-    expect(seen.map(s => s.texts)).toEqual([["MS", ...DEG]]);
+    await settleBySimilarity([r], matches, host({ "Postgrad|Master's Degree": 0.92, "Postgrad|Bachelor's Degree": 0.84 }, seen), { bank, host: HOST });
+    expect(seen.map(s => s.texts)).toEqual([["Postgrad", ...DEG]]);
     expect(matches.get(r)).toMatchObject({ value: ["Master's Degree"], review: true });
   });
 
   test("too close a second, or too low a best, picks nothing", async () => {
-    for (const scores of [{ "MS|Master's Degree": 0.92, "MS|Doctorate": 0.9 }, { "MS|Master's Degree": 0.84 }]) {
+    for (const scores of [{ "Postgrad|Master's Degree": 0.92, "Postgrad|Doctorate": 0.9 }, { "Postgrad|Master's Degree": 0.84 }]) {
       const bank = bankOf(saved());
       const r = sel();
       const matches = matchAll([r], bank, HOST);
@@ -283,7 +283,7 @@ describe("options: a saved choice none of the options says, by meaning", () => {
   });
 
   test("a multi-value, review, secret or legal answer is not asked about", async () => {
-    for (const a of [saved("MS", { value: ["MS", "BS"] }), saved("MS", { review: true }), saved("MS", { sensitivity: "secret" })]) {
+    for (const a of [saved("Postgrad", { value: ["Postgrad", "BS"] }), saved("Postgrad", { review: true }), saved("Postgrad", { sensitivity: "secret" })]) {
       const bank = bankOf(a);
       const seen: SimilarRequest[] = [];
       const r = sel();
@@ -537,9 +537,9 @@ describe("optionPicker: Fill's picks while a list is open", () => {
 
 describe("a by-meaning fill sent back untouched leaves the saved answer as it was", () => {
   test("an option picked by meaning, submitted as filled: the saved choice stays confident and is picked again next time", async () => {
-    let bank = bankOf(answer("highest degree", ["MS"], { kind: "select", labels: ["highest degree"] }));
+    let bank = bankOf(answer("highest degree", ["Postgrad"], { kind: "select", labels: ["highest degree"] }));
     const sel = () => field("h", "Highest degree", { kind: "select", options: ["Bachelor's Degree", "Master's Degree", "Doctorate"] });
-    const scores = { "MS|Master's Degree": 0.92, "MS|Bachelor's Degree": 0.8, "MS|Doctorate": 0.8 };
+    const scores = { "Postgrad|Master's Degree": 0.92, "Postgrad|Bachelor's Degree": 0.8, "Postgrad|Doctorate": 0.8 };
     const r = sel();
     const matches = matchAll([r], bank, HOST);
     await settleBySimilarity([r], matches, host(scores), { bank, host: HOST });
@@ -547,7 +547,7 @@ describe("a by-meaning fill sent back untouched leaves the saved answer as it wa
     expect(m).toMatchObject({ value: ["Master's Degree"], review: true, meaning: true });
     const back: FieldInfo = { ...r.info, value: ["Master's Degree"], filledBy: { key: m.answer.key, review: true, meaning: true } };
     bank = mergeCapture(bank, [back], HOST, new Date("2026-12-03T00:00:00Z")).bank;
-    expect(bank.answers["highest degree"]).toMatchObject({ value: ["MS"], review: false });
+    expect(bank.answers["highest degree"]).toMatchObject({ value: ["Postgrad"], review: false });
     const again = sel();
     const next = matchAll([again], bank, HOST);
     await settleBySimilarity([again], next, host(scores), { bank, host: HOST });
@@ -561,8 +561,8 @@ describe("a by-meaning fill sent back untouched leaves the saved answer as it wa
     expect(matches.get(r)!.meaning).toBe(true);
   });
   test("an ordinary review fill read back still marks its answer for review (unchanged)", () => {
-    const bank = bankOf(answer("highest degree", ["MS"], { kind: "select", labels: ["highest degree"] }));
-    const back: FieldInfo = { ...field("h", "Highest degree", { kind: "select", options: ["MS", "BS"] }).info, value: ["MS"], filledBy: { key: "highest degree", review: true } };
+    const bank = bankOf(answer("highest degree", ["Postgrad"], { kind: "select", labels: ["highest degree"] }));
+    const back: FieldInfo = { ...field("h", "Highest degree", { kind: "select", options: ["Postgrad", "BS"] }).info, value: ["Postgrad"], filledBy: { key: "highest degree", review: true } };
     expect(mergeCapture(bank, [back], HOST, new Date("2026-12-03T00:00:00Z")).bank.answers["highest degree"]!.review).toBe(true);
   });
 });

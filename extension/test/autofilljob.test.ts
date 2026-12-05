@@ -470,7 +470,7 @@ describe("answers bound to another posting", () => {
 
 describe("machine hints and lazily listed options", () => {
   test("autocomplete and name go when the page has them, clipped to vani's limits", () => {
-    const f = build([src(info("Email", { autocomplete: "email", name: "candidate[email]" })), src(info("Other", { autocomplete: "a".repeat(150), name: "n".repeat(300) })), src(info("Bare"))]).request.fields;
+    const f = build([src(info("Email", { autocomplete: "email", name: "candidate[email]" })), src(info("Preferred team", { autocomplete: "a".repeat(150), name: "n".repeat(300) })), src(info("Bare"))]).request.fields;
     expect(f[0]).toMatchObject({ autocomplete: "email", name: "candidate[email]" });
     expect(f[1]!.autocomplete!.length).toBe(100);
     expect(f[1]!.name!.length).toBe(200);

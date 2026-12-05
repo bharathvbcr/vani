@@ -829,17 +829,43 @@ func parse(fs *flag.FlagSet, args []string) error {
 // loadConfig loads the config and warns on stderr about each old key name it
 // still uses (the file keeps working; Save writes the new names).
 func (e *env) loadConfig() (config.Config, error) {
-	cfg, err := e.loadConfigUnchecked()
+	cfg, old, err := readConfig(e.configPath)
+	e.warnDeprecated(old)
+	return cfg, err
+}
+
+// readConfig is loadConfig without its warnings: the config at path, read
+// and validated, and the deprecated key names it used (old, which loadConfig
+// warns of whether or not the config was refused after it was read).
+func readConfig(path string) (cfg config.Config, old []string, err error) {
+	return checkedConfig(config.LoadWithDeprecations(path))
+}
+
+// parseConfig is readConfig of a config file's bytes already read (a find
+// under `vani jobs serve`, jobsResident.config): config.Parse and the
+// deprecated names, as config.LoadWithDeprecations returns them once it has
+// read the file, then readConfig's own check.
+func parseConfig(data []byte) (config.Config, []string, error) {
+	cfg, err := config.Parse(data)
 	if err != nil {
-		return config.Config{}, err
+		return checkedConfig(config.Config{}, nil, err)
+	}
+	return checkedConfig(cfg, config.Deprecations(data), nil)
+}
+
+// checkedConfig is the check readConfig and parseConfig make of a config
+// loaded (cfg, old) or refused (err).
+func checkedConfig(cfg config.Config, old []string, err error) (config.Config, []string, error) {
+	if err != nil {
+		return config.Config{}, nil, err
 	}
 	// motivation_notes goes to the drafter's model: a note naming a contact
 	// handle or work-authorization wording is refused with the rest of the
 	// config (config.Validate cannot see the matcher: internal/track imports it).
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
-		return config.Config{}, err
+		return config.Config{}, old, err
 	}
-	return cfg, nil
+	return cfg, old, nil
 }
 
 // loadConfigUnchecked is loadConfig without the motivation_notes check, for
