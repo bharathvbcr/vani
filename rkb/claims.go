@@ -146,21 +146,21 @@ func parseClaimsFiles(files []string, resolve func(string) string) (map[string]*
 // ---------------------------------------------------------------- log
 
 type LogEntry struct {
-	Pass         int    `json:"pass"`
-	Kind         string `json:"kind,omitempty"` // figure | statement
+	Pass         int     `json:"pass"`
+	Kind         string  `json:"kind,omitempty"` // figure | statement
 	Verdict      Verdict `json:"verdict"`
-	Method       string `json:"method"`
-	By           string `json:"by"`
-	At           string `json:"at"`
-	Value        string `json:"value,omitempty"`
-	Found        string `json:"found,omitempty"`
-	Evidence     string `json:"evidence,omitempty"`
-	SourcePath   string `json:"source_path,omitempty"`
-	Line         any    `json:"line,omitzero"`
-	SourceSHA    string `json:"source_sha256,omitempty"`
-	SentenceHash string `json:"sentence_hash,omitempty"`
-	Quote        string `json:"quote,omitempty"`
-	TextHash     string `json:"text_hash,omitempty"`
+	Method       string  `json:"method"`
+	By           string  `json:"by"`
+	At           string  `json:"at"`
+	Value        string  `json:"value,omitempty"`
+	Found        string  `json:"found,omitempty"`
+	Evidence     string  `json:"evidence,omitempty"`
+	SourcePath   string  `json:"source_path,omitempty"`
+	Line         any     `json:"line,omitzero"`
+	SourceSHA    string  `json:"source_sha256,omitempty"`
+	SentenceHash string  `json:"sentence_hash,omitempty"`
+	Quote        string  `json:"quote,omitempty"`
+	TextHash     string  `json:"text_hash,omitempty"`
 	Sources      []struct {
 		Path string `json:"path"`
 		SHA  string `json:"sha256"`
@@ -268,6 +268,7 @@ func (e LogEntry) dedupeKey() string {
 // ---------------------------------------------------------------- validator report
 
 var vmLine = regexp.MustCompile(`^\[(PRIMARY|LEDGER|SKIP|FAIL|UNBACKED)\s*\]\s+(\S+)\s+(.*)$`)
+
 type vmResult struct {
 	Verdict Verdict
 	Detail  string

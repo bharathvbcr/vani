@@ -16,7 +16,7 @@ func TestDropAgreementConsidersEveryRuleInASlot(t *testing.T) {
 		{Slot: "role_fit", Values: []string{"mismatch_domain"}, MinP: 0.9},
 		{Slot: "role_fit", Values: []string{"mismatch_level"}, MinP: 0.8},
 		{Slot: "role_fit", Values: []string{"mismatch_domain"}, MinP: 0.5}, // broader than the first, same value
-		{Slot: "role_fit", Values: []string{"mismatch_seniority"}},          // zero MinP: skipped
+		{Slot: "role_fit", Values: []string{"mismatch_seniority"}},         // zero MinP: skipped
 		{Slot: "role_fit", Values: []string{"mismatch_seniority"}, MinP: 1.5},
 	}
 	recs := []ledger.Record{

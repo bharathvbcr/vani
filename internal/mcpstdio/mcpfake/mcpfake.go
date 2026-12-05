@@ -76,11 +76,11 @@ func Run() {
 		}
 		var req struct {
 			ID     jsontext.Value `json:"id"`
-			Method string          `json:"method"`
+			Method string         `json:"method"`
 			Params struct {
-				Name      string          `json:"name"`
+				Name      string         `json:"name"`
 				Arguments jsontext.Value `json:"arguments"`
-				Cursor    string          `json:"cursor"`
+				Cursor    string         `json:"cursor"`
 			} `json:"params"`
 		}
 		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {

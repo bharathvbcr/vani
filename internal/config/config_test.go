@@ -1086,7 +1086,9 @@ func TestPageBoardHardeningOptions(t *testing.T) {
 		{"ctrl wait_selector", modPG(func(x *sources.Board) { x.WaitSelector = ".a\nb" }), "wait_selector"},
 		{"empty extract struct", modPG(func(x *sources.Board) { x.Extract = &sources.PageExtract{} }), "at least one selector"},
 		{"blank extract title", modPG(func(x *sources.Board) { x.Extract = &sources.PageExtract{Title: "  "} }), "extract.title"},
-		{"long extract desc", modPG(func(x *sources.Board) { x.Extract = &sources.PageExtract{Description: strings.Repeat("d", sources.MaxSelectorLen+1)} }), "extract.description"},
+		{"long extract desc", modPG(func(x *sources.Board) {
+			x.Extract = &sources.PageExtract{Description: strings.Repeat("d", sources.MaxSelectorLen+1)}
+		}), "extract.description"},
 		{"ctrl extract location", modPG(func(x *sources.Board) { x.Extract = &sources.PageExtract{Location: ".loc\x00"} }), "extract.location"},
 		{"ctrl extract company", modPG(func(x *sources.Board) { x.Extract = &sources.PageExtract{Company: ".co\x7f"} }), "extract.company"},
 	}
