@@ -7,6 +7,7 @@ package atomicfile
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -212,6 +213,10 @@ const openReadAttempts = 8
 // the window the check guards.
 var afterOpenHook func()
 
+// openReadFile is the open OpenRead uses; tests replace it (export_test.go) to
+// make the syscall fail in ways the filesystem will not produce on demand.
+var openReadFile = openFile
+
 // OpenRead opens path read-only without creating it. Directory components are
 // resolved; a symlink leaf is ErrLinkedLeaf and is not followed. A missing
 // leaf is os.ErrNotExist. A leaf that is not a regular file is ErrNotRegular
@@ -250,9 +255,9 @@ func openReadOnce(path string) (f *os.File, retry bool, err error) {
 	if err := refuseNonRegular(path, st); err != nil {
 		return nil, false, err
 	}
-	f, err = openFile(path, os.O_RDONLY, 0)
+	f, err = openReadFile(path, os.O_RDONLY, 0)
 	if err != nil {
-		return nil, false, err
+		return classifyOpenError(path, st, err)
 	}
 	if afterOpenHook != nil {
 		afterOpenHook()
@@ -270,6 +275,32 @@ func openReadOnce(path string) (f *os.File, retry bool, err error) {
 		return nil, false, err
 	}
 	return nil, true, nil
+}
+
+// classifyOpenError explains an open that failed. A leaf swapped while the open
+// ran can make the syscall fail with an errno that says nothing about the file
+// (a link racing a rename was seen as EINVAL on macOS), so the leaf is looked
+// at again and answered exactly as after a successful open: a link is
+// ErrLinkedLeaf, a non-regular file ErrNotRegular, a vanished leaf its
+// not-exist error, a different regular file a retry (bounded by OpenRead). Only
+// when the leaf is still the file inspected before the open is the open error
+// itself real, and it is returned unchanged. Nothing here opens or follows
+// anything, so no refusal can become a success.
+func classifyOpenError(path string, before os.FileInfo, openErr error) (*os.File, bool, error) {
+	lst, lerr := os.Lstat(path)
+	if lerr != nil {
+		if errors.Is(lerr, fs.ErrNotExist) {
+			return nil, false, lerr
+		}
+		return nil, false, openErr
+	}
+	if err := refuseNonRegular(path, lst); err != nil {
+		return nil, false, err
+	}
+	if !os.SameFile(before, lst) {
+		return nil, true, nil
+	}
+	return nil, false, openErr
 }
 
 // refuseNonRegular maps a link or a non-regular leaf to its sentinel error.
