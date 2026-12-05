@@ -198,7 +198,17 @@ func appendEvent(stateDir string, ev Event) error {
 	if err != nil {
 		return fmt.Errorf("fielddecide: event log: %w", err)
 	}
-	if st.Size() > 0 && st.Size()+int64(len(line)) > MaxEventBytes {
+	// A torn tail is repaired with a newline before the line, and that byte
+	// counts toward the bound: ReadEvents refuses a file over MaxEventBytes.
+	torn, err := atomicfile.TornTail(f)
+	if err != nil {
+		return fmt.Errorf("fielddecide: event log: %w", err)
+	}
+	need := int64(len(line))
+	if torn {
+		need++
+	}
+	if st.Size() > 0 && st.Size()+need > MaxEventBytes {
 		err = f.Close()
 		f = nil
 		if err == nil {
@@ -210,10 +220,7 @@ func appendEvent(stateDir string, ev Event) error {
 		if err != nil {
 			return fmt.Errorf("fielddecide: event log: %w", err)
 		}
-	}
-	torn, err := atomicfile.TornTail(f)
-	if err != nil {
-		return fmt.Errorf("fielddecide: event log: %w", err)
+		torn = false // the torn tail moved with the rotated generation
 	}
 	if torn {
 		line = append([]byte{'\n'}, line...)
