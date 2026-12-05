@@ -147,10 +147,7 @@ func (r *Ranker) release(ctx context.Context) {
 		<-r.gate
 		return
 	}
-	go func() {
-		t.wg.Wait()
-		<-r.gate
-	}()
+	t.AfterDrain(func() { <-r.gate })
 }
 
 // Rank returns one cosine per doc, in docs' order: the query is embedded with

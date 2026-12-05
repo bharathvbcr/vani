@@ -238,14 +238,14 @@ func TestKBMatchUsesTheEmbeddingModelForEvidence(t *testing.T) {
 	k.cfg.Semantic.Snapshot = filepath.Join(filepath.Dir(k.cfgPath), "snapshot")
 	k.save(t)
 	asked := 0
-	kbmatchFocus = func(_ context.Context, _ config.Config, _ string, prof semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func(), error) {
+	kbmatchFocus = func(_ context.Context, _ config.Config, _ string, prof semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
 		if len(prof.Chunks) == 0 {
 			t.Errorf("the focus was given no profile")
 		}
 		return func(_ context.Context, p posting.Posting) ([]kbmatch.Focus, error) {
 			asked++
 			return []kbmatch.Focus{{Label: "LLM Inference Runtime", Text: "Built a request batching scheduler in Rust"}}, nil
-		}, func() {}, nil
+		}, func() error { return nil }, nil
 	}
 	o, _ := mustCode(t, 0, "kbmatch", "run", "--dry-run")
 	if !strings.Contains(o, "compact digest of your knowledge base plus up to 8 lines of it that the embedding model finds closest") {
@@ -273,7 +273,7 @@ func TestKBMatchUsesTheEmbeddingModelForEvidence(t *testing.T) {
 	k2.save(t)
 	f2 := &fakeKB{answer: byTitle(map[string]string{"Inference Engineer": "core"})}
 	useFake(t, f2)
-	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func(), error) {
+	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
 		t.Fatal("--no-retrieve opened the embedding model")
 		return nil, nil, nil
 	}
@@ -301,8 +301,8 @@ func TestKBMatchFallsBackToTheFullDigestWhenTheEmbeddingModelFails(t *testing.T)
 	k2 := twoPostings(t)
 	k2.cfg.Semantic.Snapshot = filepath.Join(filepath.Dir(k2.cfgPath), "snapshot")
 	k2.save(t)
-	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func(), error) {
-		return func(context.Context, posting.Posting) ([]kbmatch.Focus, error) { return nil, io.ErrUnexpectedEOF }, func() {}, nil
+	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
+		return func(context.Context, posting.Posting) ([]kbmatch.Focus, error) { return nil, io.ErrUnexpectedEOF }, func() error { return nil }, nil
 	}
 	o, _ := mustCode(t, 0, "kbmatch", "run")
 	if !strings.Contains(o, "answered 2") || !strings.Contains(o, "0 of the questions carried embedding-picked evidence") {

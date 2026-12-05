@@ -296,11 +296,15 @@ func (e *env) whatIfSemanticArms(ctx context.Context, cfg config.Config, draft s
 	if copied == 0 {
 		return notRun("there is no chunk-vector log to rescore from (run `vani semantic warm`)", nil)
 	}
-	emb, closeEmb, err := openEmbedder(ctx, cfg)
+	emb, closeEmb, err := openJoinedEmbedder(ctx, cfg)
 	if err != nil {
 		return notRun("the embedding model could not be loaded (a build without -tags tessl has none)", err)
 	}
-	defer func() { _ = closeEmb() }()
+	defer func() {
+		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
+			fmt.Fprintf(e.stderr, "vani: summary what-if: %s\n", err)
+		}
+	}()
 	mLive, err := semantic.NewMatcher(emb, profLive, tmp)
 	if err != nil {
 		return notRun("the live arm's matcher could not be opened", err)

@@ -105,7 +105,7 @@ func useFake(t *testing.T, f *fakeKB) {
 	t.Cleanup(func() { kbmatchDecider, kbmatchFocus = oldD, oldF })
 	kbmatchDecider = func(context.Context, *wired, string) (decide.Decider, error) { return f, nil }
 	// No embedding model in these tests unless one asks for it.
-	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func(), error) {
+	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
 		return nil, nil, errors.New("no embedding model in this test")
 	}
 }

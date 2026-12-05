@@ -174,11 +174,15 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	emb, closeEmb, err := openEmbedder(ctx, cfg)
+	emb, closeEmb, err := openJoinedEmbedder(ctx, cfg)
 	if err != nil {
 		return unavailableSimilar("the embedding model could not be loaded", err), nil
 	}
-	defer func() { _ = closeEmb() }()
+	defer func() {
+		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
+			fmt.Fprintf(e.stderr, "vani: answers similar: %s\n", err)
+		}
+	}()
 
 	var note string
 	var cache *semantic.VectorCache

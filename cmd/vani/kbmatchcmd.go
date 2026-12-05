@@ -114,19 +114,19 @@ var (
 	// kbmatchFocus opens the embedding model and returns the function that picks a
 	// posting's closest knowledge-base lines, and what closes it. An error means
 	// the run goes on with the full digest.
-	kbmatchFocus = func(ctx context.Context, cfg config.Config, stateDir string, prof semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func(), error) {
+	// Its closer is openJoinedEmbedder's: errEmbedStillRunning means an Embed a
+	// focus call abandoned was still running, and the close waits for it.
+	kbmatchFocus = func(ctx context.Context, cfg config.Config, stateDir string, prof semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
 		if !cfg.SemanticOn() {
 			return nil, nil, errors.New("semantic matching is off (no semantic.snapshot or kb.bank)")
 		}
-		emb, closeEmb, err := openEmbedder(ctx, cfg)
+		emb, closeEmb, err := openJoinedEmbedder(ctx, cfg)
 		if err != nil {
 			return nil, nil, err
 		}
 		m, _, err := openScoreCache(emb, prof, semanticDir(stateDir))
 		if err != nil {
-			if closeEmb != nil {
-				_ = closeEmb()
-			}
+			_ = closeEmb() // nothing has embedded yet, so nothing is in flight
 			return nil, nil, err
 		}
 		focus := func(ctx context.Context, p posting.Posting) ([]kbmatch.Focus, error) {
@@ -140,11 +140,7 @@ var (
 			}
 			return out, nil
 		}
-		return focus, func() {
-			if closeEmb != nil {
-				_ = closeEmb()
-			}
-		}, nil
+		return focus, closeEmb, nil
 	}
 )
 
@@ -547,7 +543,11 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 		if ferr != nil {
 			fmt.Fprintf(e.stderr, "vani: the embedding model could not pick evidence (%s); sending the full digest\n", oneLine(ferr.Error(), 200))
 		} else {
-			defer closeFocus()
+			defer func() {
+				if err := closeFocus(); errors.Is(err, errEmbedStillRunning) {
+					fmt.Fprintf(e.stderr, "vani: kbmatch: %s\n", err)
+				}
+			}()
 			j.Focus = focus
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -39,6 +40,74 @@ var openEmbedder = func(ctx context.Context, cfg config.Config) (semantic.Embedd
 		return nil, nil, err
 	}
 	return t, t.Close, nil
+}
+
+// errEmbedStillRunning is what a closer from openJoinedEmbedder returns when
+// an Embed was still inside the model at the end of its join bound: the close
+// was deferred until that call returns, never run under it.
+var errEmbedStillRunning = errors.New("embedding still running")
+
+// embedLateCloses counts the deferred closes openJoinedEmbedder's closers have
+// arranged (one per closer at most). Tests read it.
+var embedLateCloses atomic.Int64
+
+// openJoinedEmbedder is how every caller opens the model: openEmbedder's
+// embedder wrapped in a semantic.TrackedEmbedder, and a closer that first
+// waits up to idleEmbedJoin (read when it runs) for an Embed that callEmbed
+// abandoned when its context ended, then calls the inner close. If that Embed
+// is still inside after the bound, the closer returns errEmbedStillRunning at
+// once for the caller to report, and defers the close: one goroutine per
+// closer (TrackedEmbedder.AfterDrain) runs the inner close when the last
+// Embed returns, so a native model is never closed under a running call and
+// is not left loaded either. One guard covers that late close and any later
+// call of the closer, so the inner close runs at most once and never twice at
+// the same time. A late close's error has no caller left to take it and is
+// dropped; it is not retried. With nothing in flight the closer closes at once
+// and starts no goroutine. A nil embedder is returned as an untyped nil.
+func openJoinedEmbedder(ctx context.Context, cfg config.Config) (semantic.Embedder, func() error, error) {
+	emb, closeEmb, err := openEmbedder(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if emb == nil {
+		if closeEmb == nil {
+			closeEmb = func() error { return nil }
+		}
+		return nil, closeEmb, nil
+	}
+	tracked := semantic.TrackEmbedder(emb)
+	var mu sync.Mutex
+	closed, deferred := false, false
+	closeLocked := func() error { // mu held
+		closed = true
+		if closeEmb == nil {
+			return nil
+		}
+		return closeEmb()
+	}
+	return tracked, func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed {
+			return nil
+		}
+		join := idleEmbedJoin
+		if tracked.Wait(join) {
+			return closeLocked()
+		}
+		if !deferred {
+			deferred = true
+			embedLateCloses.Add(1)
+			tracked.AfterDrain(func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if !closed {
+					_ = closeLocked() // no caller is left to report it to
+				}
+			})
+		}
+		return fmt.Errorf("%w after %s; model close deferred until it returns", errEmbedStillRunning, join)
+	}, nil
 }
 
 // semanticModelPrefix is the model id the configured snapshot's scores start
@@ -77,7 +146,7 @@ func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context
 		return nil, finish
 	}
 	lctx, cancel := context.WithTimeout(ctx, nearDupLoadTimeout)
-	emb, closeEmb, err := openEmbedder(lctx, w.cfg)
+	emb, closeEmb, err := openJoinedEmbedder(lctx, w.cfg)
 	cancel()
 	if err != nil {
 		msg := "near-duplicate cosine off, shingles only: " + oneLine(err.Error(), 200)
@@ -108,8 +177,8 @@ func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context
 				w.noteSimilarity(false, msg)
 			}
 		}
-		if closeEmb != nil {
-			_ = closeEmb()
+		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
+			w.warnf("near-duplicate cosine: %s", err)
 		}
 	}
 }
@@ -528,8 +597,7 @@ func warmSemanticDocs(ctx context.Context, cfg config.Config, stateDir string, d
 // Score of each posting still browsable, by TextHash (nil names none): a
 // compaction of the vector log evicts the vectors of the rest first, then the
 // lowest Score (semantic.Matcher.SetVectorPriority).
-func warmSemanticWith(ctx context.Context, cfg config.Config, stateDir string, docs []semantic.Doc, ranks map[string]float64, max int) semanticReport {
-	var rep semanticReport
+func warmSemanticWith(ctx context.Context, cfg config.Config, stateDir string, docs []semantic.Doc, ranks map[string]float64, max int) (rep semanticReport) {
 	if !cfg.SemanticOn() {
 		return notRun(rep, "semantic.snapshot and kb.bank are not both set", nil)
 	}
@@ -544,11 +612,16 @@ func warmSemanticWith(ctx context.Context, cfg config.Config, stateDir string, d
 	}
 	wctx, cancel := context.WithTimeout(ctx, semanticWarmTimeout)
 	defer cancel()
-	emb, closeEmb, err := openEmbedder(wctx, cfg)
+	emb, closeEmb, err := openJoinedEmbedder(wctx, cfg)
 	if err != nil {
 		return notRun(rep, "the embedding model could not be loaded", err)
 	}
-	defer func() { _ = closeEmb() }()
+	// A close deferred past a running Embed is a fault the report carries.
+	defer func() {
+		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
+			rep.Note = strings.TrimPrefix(rep.Note+"; semantic: "+err.Error(), "; ")
+		}
+	}()
 	m, rebuilt, err := openScoreCache(emb, prof, semanticDir(stateDir))
 	if err != nil {
 		return notRun(rep, "the score cache could not be opened", err)
