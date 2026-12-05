@@ -80,6 +80,7 @@ func (e *env) jobsFind(args []string) error {
 	fs := e.newFlags("jobs find")
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout")
 	rawURL := fs.String("url", "", "the page URL (http or https, at most 2048 bytes)")
+	fresh := fs.Bool("fresh", false, "read the ledger as it is now: under jobs serve, refresh the find view before matching, whatever its age (a find run once always does)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -109,7 +110,7 @@ func (e *env) jobsFind(args []string) error {
 				e.warnDeprecated(old)
 				return c, cfgErr
 			}
-			v, out, rows, tf, err = e.resident.find(page, m, cfgErr == nil && c.Exclude.ReadsDescriptions())
+			v, out, rows, tf, err = e.resident.find(page, m, cfgErr == nil && c.Exclude.ReadsDescriptions(), *fresh)
 		} else {
 			v, out, rows, err = e.findOnce(page)
 		}
@@ -140,6 +141,9 @@ type findView struct {
 	ix   *linkIndex
 	// gen is the resident Reader's generation recs were taken at; 0 without one.
 	gen uint64
+	// at is when the Reader was last found at the events file's end with
+	// these records (a find view's age is from it); zero without a resident.
+	at time.Time
 }
 
 func newFindView(snap ledger.Snapshot, gen uint64) findView {

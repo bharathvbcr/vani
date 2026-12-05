@@ -105,11 +105,22 @@ type jobsResident struct {
 	// finds.gen, guarded by mu; findBuilds counts the views built, for tests.
 	finds      *findView
 	findBuilds int
-	// advancedAt is when the Reader was last advanced (guarded by mu): a find
-	// advances it again only once findRefreshAfter has passed since. clock is
-	// the time (nil: time.Now), injected by tests.
-	advancedAt time.Time
-	clock      func() time.Time
+	// readGen is the generation the last view read (read) returned: a find
+	// view older than it is refreshed before a find answers. refresh is the
+	// find view's refresh in flight (findRefresh), refreshes how many were
+	// started and refreshErr the last one's failure (for tests). closed is set
+	// by Close. All guarded by mu.
+	readGen    uint64
+	refresh    *findRefresh
+	refreshes  int
+	refreshErr error
+	closed     bool
+	// clock is the time (nil: time.Now); refreshHook (nil: none) runs first in
+	// every refresh, failing it with its error; closeWait (0: findCloseWait)
+	// bounds Close's wait. Tests set them.
+	clock       func() time.Time
+	refreshHook func() error
+	closeWait   time.Duration
 
 	// cfgMu guards cfg, the config a find read last (jobsResident.config), and
 	// configReads, how many times a find read and validated the file.
@@ -119,19 +130,21 @@ type jobsResident struct {
 }
 
 // read advances the Reader to the events file's end and snapshots it, with the
-// generation the snapshot belongs to.
+// generation the snapshot belongs to. A find after it reads these records or
+// newer (readGen).
 func (r *jobsResident) read() (ledger.Snapshot, uint64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.advance(r.now()); err != nil {
+	if err := r.advance(); err != nil {
 		return ledger.Snapshot{}, 0, err
 	}
+	r.readGen = r.gen
 	return r.rd.Snapshot(), r.gen, nil
 }
 
 // advance advances the Reader to the events file's end, counting a change in
-// gen, at time now. r.mu is held.
-func (r *jobsResident) advance(now time.Time) error {
+// gen. r.mu is held.
+func (r *jobsResident) advance() error {
 	changed, err := r.rd.Advance()
 	if err != nil {
 		return fmt.Errorf("jobs: read the ledger: %w", err)
@@ -139,7 +152,6 @@ func (r *jobsResident) advance(now time.Time) error {
 	if changed {
 		r.gen++
 	}
-	r.advancedAt = now
 	return nil
 }
 
@@ -151,43 +163,137 @@ func (r *jobsResident) now() time.Time {
 	return time.Now()
 }
 
-// findRefreshAfter bounds how stale a find under `vani jobs serve` may be: a
-// find serves the find view as it is while the Reader was advanced less than
-// this long ago, and advances it first (rebuilding the view when the records
-// changed) once it is older. A posting appended, moved or removed a moment ago
-// is therefore missed or still found for at most this long, and the daemon's
-// appends cost at most one rebuild (about 0.4 s on a 150k-record ledger) per
-// this long, never one per find. The views (list, show, mark...) still advance
-// on every read, and a find after them reads what they read. Marks and the
-// config are read per find, whatever the view's age.
-const findRefreshAfter = 5 * time.Second
+// A find under `vani jobs serve` answers from a find view that may be stale
+// (stale-while-revalidate), so that the daemon's appends never put a rebuild
+// (about 0.4 s on a 150k-record ledger, more with a checkpoint save) in a
+// find's path:
+//   - a view taken findRefreshAfter ago or less is served as it is;
+//   - an older one, up to findStaleMax, is served as it is too, and a refresh
+//     (advance the Reader, rebuild the view when the records changed) starts
+//     in the background;
+//   - with no view, one older than findStaleMax, one older than the records a
+//     view read (list, show...) returned, or a clock that went back, the find
+//     waits for a refresh, and a refresh that failed is its error;
+//   - --fresh waits for a refresh started after the find arrived.
+//
+// One refresh runs at a time: finds that need one join it. A posting
+// appended, moved or removed is therefore found or missed as before for at
+// most findStaleMax, and usually about findRefreshAfter plus a refresh's
+// time. Marks and the config are read per find, whatever the view's age.
+const (
+	findRefreshAfter = 5 * time.Second
+	findStaleMax     = 60 * time.Second
+	// findCloseWait bounds how long Close waits for a refresh in flight.
+	findCloseWait = 30 * time.Second
+)
 
-// find matches page against the generation's find view, built once per
-// generation (a Snapshot and its link index) and kept until the records
-// change. It advances the Reader to the events file's end first when that was
-// last done findRefreshAfter ago or more, so an answer is never staler than
-// the events file was that long before the find began; marks and config are
-// read per find (finishFind). The match runs under mu, so the descriptions it
-// reads back are the generation's own: no Advance runs between the view and
-// the read. The matched company's facts come from the resident's facts store
-// (fileFacts), derived only for records it holds none current for; wholeText
-// (the config's exclusions read descriptions) reads every one of them whole.
-func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeText bool) (findView, jobFindJSON, []ledger.Record, *textFacts, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if now := r.now(); r.finds == nil || now.Sub(r.advancedAt) >= findRefreshAfter || now.Before(r.advancedAt) {
-		if err := r.advance(now); err != nil {
-			return findView{}, jobFindJSON{}, nil, nil, err
+// errResidentClosed is what a refresh after Close returns.
+var errResidentClosed = errors.New("jobs: the server is shutting down")
+
+// findRefresh is one refresh of the find view: done closes when it ended, err
+// is why it failed.
+type findRefresh struct {
+	done chan struct{}
+	err  error
+}
+
+// startRefresh is the refresh in flight, or a new one started in the
+// background. r.mu is held.
+func (r *jobsResident) startRefresh() *findRefresh {
+	if r.refresh != nil {
+		return r.refresh
+	}
+	f := &findRefresh{done: make(chan struct{})}
+	r.refresh = f
+	r.refreshes++
+	go func() {
+		err := r.refreshView()
+		r.mu.Lock()
+		f.err, r.refreshErr, r.refresh = err, err, nil
+		r.mu.Unlock()
+		close(f.done)
+	}()
+	return f
+}
+
+// refreshView advances the Reader and, when the records changed, builds the
+// find view of the new generation outside mu (finds go on reading the old one
+// meanwhile) and installs it. An unchanged ledger only renews the view's age.
+// After Close it touches nothing.
+func (r *jobsResident) refreshView() error {
+	if r.refreshHook != nil {
+		if err := r.refreshHook(); err != nil {
+			return err
 		}
 	}
-	if r.finds == nil || r.finds.gen != r.gen {
-		v := newFindView(r.rd.Snapshot(), r.gen)
-		r.finds = &v
-		r.findBuilds++
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return errResidentClosed
 	}
-	v := *r.finds
-	out, rows, tf, err := v.match(r.rd, page, r.store, m, wholeText)
-	return v, out, rows, tf, err
+	at := r.now()
+	if err := r.advance(); err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	if r.finds != nil && r.finds.gen == r.gen {
+		v := *r.finds
+		v.at = at
+		r.finds = &v
+		r.mu.Unlock()
+		return nil
+	}
+	snap, gen := r.rd.Snapshot(), r.gen
+	r.mu.Unlock()
+	v := newFindView(snap, gen)
+	v.at = at
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return errResidentClosed
+	}
+	r.finds = &v
+	r.findBuilds++
+	return nil
+}
+
+// find matches page against the find view, under the age rules above (fresh:
+// --fresh). The match runs under mu; the descriptions it reads back are the
+// Reader's, which a background refresh may have advanced past the view (the
+// view's age bounds that too). The matched company's facts come from the
+// resident's facts store (fileFacts), derived only for records it holds none
+// current for; wholeText (the config's exclusions read descriptions) reads
+// every one of them whole.
+func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeText, fresh bool) (findView, jobFindJSON, []ledger.Record, *textFacts, error) {
+	r.mu.Lock()
+	now := r.now()
+	v := r.finds
+	switch {
+	case fresh || v == nil || v.gen < r.readGen || now.Before(v.at) || now.Sub(v.at) > findStaleMax:
+		if fresh && r.refresh != nil {
+			// It may have read the events file before this find arrived.
+			prev := r.refresh
+			r.mu.Unlock()
+			<-prev.done
+			r.mu.Lock()
+		}
+		f := r.startRefresh()
+		r.mu.Unlock()
+		<-f.done
+		if f.err != nil {
+			return findView{}, jobFindJSON{}, nil, nil, f.err
+		}
+		r.mu.Lock()
+	case now.Sub(v.at) > findRefreshAfter:
+		r.startRefresh()
+	}
+	defer r.mu.Unlock()
+	if r.finds == nil {
+		return findView{}, jobFindJSON{}, nil, nil, errResidentClosed
+	}
+	view := *r.finds
+	out, rows, tf, err := view.match(r.rd, page, r.store, m, wholeText)
+	return view, out, rows, tf, err
 }
 
 // sameGroups is the company-history groups of generation gen's records under
@@ -221,8 +327,33 @@ func (e *env) openJobsResident() (*jobsResident, error) {
 	return &jobsResident{rd: rd, store: jobfacts.Open(e.jobsFactsPath(), jobfacts.Version(v)), memo: newRankMemo()}, nil
 }
 
-// Close releases the events file.
-func (r *jobsResident) Close() error { return r.rd.Close() }
+// Close stops the find view's refreshes and releases the events file. A
+// refresh in flight is waited for, at most closeWait (findCloseWait): one
+// that has not begun its work finds the resident closed and does none, and
+// one in the Reader finishes there before the Reader closes (an Advance,
+// with any checkpoint save it makes, is not interruptible), and installs
+// nothing after.
+func (r *jobsResident) Close() error {
+	r.mu.Lock()
+	r.closed = true
+	f := r.refresh
+	r.mu.Unlock()
+	var err error
+	if f != nil {
+		wait := r.closeWait
+		if wait <= 0 {
+			wait = findCloseWait
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-f.done:
+		case <-t.C:
+			err = fmt.Errorf("jobs: a find refresh still ran %s after shutdown began", wait)
+		}
+		t.Stop()
+	}
+	return errors.Join(err, r.rd.Close())
+}
 
 // jobsReader is the ledger Reader for one Jobs read, its snapshot and its
 // release: the resident one, advanced to the events file's end (with the

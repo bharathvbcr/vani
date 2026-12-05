@@ -342,7 +342,7 @@ func TestServeFindFollowsTheLedgerAndTheMarks(t *testing.T) {
 	if err := l.Append(context.Background(), findFixtureEvent(add, jobsT0)); err != nil {
 		t.Fatal(err)
 	}
-	clk.add(findRefreshAfter) // TestServeFindStaysWithinItsStalenessBound covers the finds before
+	clk.add(findStaleMax + time.Second) // TestServeFindAnswersByTheViewsAge covers the finds before
 	out := find(add.url)
 	if out.Job == nil || out.Job.Key != posting.Key(add.key) || out.Records != len(findFixtureCases)+1 {
 		t.Fatalf("a posting appended after the first find is not found: %+v", out)
@@ -356,7 +356,7 @@ func TestServeFindFollowsTheLedgerAndTheMarks(t *testing.T) {
 	if err := l.Append(context.Background(), findFixtureEvent(moved, jobsT0)); err != nil {
 		t.Fatal(err)
 	}
-	clk.add(findRefreshAfter)
+	clk.add(findStaleMax + time.Second)
 	if out := find(page); out.Job != nil || out.Matches != 0 {
 		t.Fatalf("the old link still finds the moved posting: %+v", out)
 	}
@@ -533,8 +533,10 @@ func TestServeFindWhileTheReaderAdvances(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Close()
-	// Every find sees the bound passed, so each advances, as the views do.
-	clk := &fakeClock{t: jobsT0, step: findRefreshAfter}
+	// Every reading of the clock is past findRefreshAfter, so each find starts
+	// a background refresh or finds one running, and finds arriving while one
+	// runs long enough pass findStaleMax and wait for it.
+	clk := &fakeClock{t: jobsT0, step: findRefreshAfter + time.Second}
 	res.clock = clk.now
 	s := newJobsServer(e, res, io.Discard)
 	const page = "https://boards.greenhouse.io/acme/jobs/1"
@@ -598,11 +600,11 @@ func TestServeFindWhileTheReaderAdvances(t *testing.T) {
 		t.Fatal(err)
 	default:
 	}
-	r := s.runOp("w", serveOps["find"], []string{"--url", page})
+	r := s.runOp("w", serveOps["find"], []string{"--url", page, "--fresh"})
 	if want := cliReply(t, e, (*env).jobsFind, "--url", page); !r.OK || string(r.Result) != want {
 		t.Fatalf("after the writes:\nserve: %s\nfind:  %s", r.Result, want)
 	}
-	if res.findBuilds < 2 {
+	if _, builds := counts(res); builds < 2 {
 		t.Fatalf("the find view was never rebuilt during %d finds over 40 writes", n)
 	}
 }
