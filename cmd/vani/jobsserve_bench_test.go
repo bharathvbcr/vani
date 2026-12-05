@@ -515,6 +515,11 @@ func spread(ds []time.Duration) string {
 	}
 	s := slices.Clone(ds)
 	slices.Sort(s)
-	r := func(d time.Duration) string { return d.Round(time.Millisecond).String() }
+	r := func(d time.Duration) string {
+		if d < 10*time.Millisecond {
+			return d.Round(time.Microsecond).String() // an unmatched find takes well under one
+		}
+		return d.Round(time.Millisecond).String()
+	}
 	return r(s[0]) + "/" + r(s[len(s)/2]) + "/" + r(s[len(s)-1]) + " (min/median/max, n=" + strconv.Itoa(len(s)) + ")"
 }

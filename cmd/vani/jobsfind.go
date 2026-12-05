@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/jobfacts"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -281,41 +284,64 @@ func newJobRef(j jobview.Job, on string) *jobRef {
 }
 
 // keptConfig is the config a find under `vani jobs serve` read last, under
-// the file identity it was read at.
+// the file's bytes it was read from.
 type keptConfig struct {
 	path string
-	size int64
-	mod  time.Time
+	data []byte
 	cfg  config.Config
 	old  []string
 	err  error
 }
 
+// configKeyMax bounds the bytes a find reads to compare the config with the
+// one it kept; a larger file is never kept (readConfig refuses it anyway).
+const configKeyMax = 4 << 20
+
 // config is readConfig(path) for a find under `vani jobs serve`: the config
-// read last while the file still has the path, size and modification time it
-// had just before that read, else read and validated again, and kept. One
-// config is kept (the server reads one path). A file that cannot be stat'ed
-// is read now and not kept, so its error is the read's own. A refused config
-// is kept too: its error is the answer until the file changes. Callers only
+// read last while the file still holds the bytes it was read from, else read
+// and validated again, and kept. Comparing the bytes costs a read of the file
+// per find (about 27 µs for a 150 KB config, measured alone; an unmatched
+// find takes 0.4 to 0.6 ms, and interleaved runs could not tell the two
+// keys apart), and sees every edit, a replacement that keeps the size and
+// the modification time too. One config is kept (the server reads one path).
+// It is kept only when the file held the same bytes before and after
+// readConfig read it, so a config is never kept under bytes it was not read
+// from; a file that cannot be read (missing, not a regular file, too large)
+// is read by every find, so its error is the read's own. A refused config is
+// kept too: its error is the answer until the file changes. Callers only
 // read the config they get: its slices and maps are shared between finds.
-// The key misses a replacement that keeps both the size and the modification
-// time (a copy made with its times preserved, say): that config is not seen
-// until the file changes again or the server restarts.
 func (r *jobsResident) config(path string) (config.Config, []string, error) {
-	fi, statErr := os.Stat(path)
+	data, ok := configBytes(path)
 	r.cfgMu.Lock()
 	defer r.cfgMu.Unlock()
-	if statErr == nil {
-		if k := r.cfg; k != nil && k.path == path && k.size == fi.Size() && k.mod.Equal(fi.ModTime()) {
-			return k.cfg, k.old, k.err
-		}
+	if k := r.cfg; ok && k != nil && k.path == path && bytes.Equal(k.data, data) {
+		return k.cfg, k.old, k.err
 	}
 	r.configReads++
 	cfg, old, err := readConfig(path)
-	if statErr == nil {
-		r.cfg = &keptConfig{path: path, size: fi.Size(), mod: fi.ModTime(), cfg: cfg, old: old, err: err}
-	} else {
-		r.cfg = nil
+	r.cfg = nil
+	if after, same := configBytes(path); ok && same && bytes.Equal(data, after) {
+		r.cfg = &keptConfig{path: path, data: data, cfg: cfg, old: old, err: err}
 	}
 	return cfg, old, err
+}
+
+// configBytes is the content of the regular file at path, false when it
+// cannot be read or holds more than configKeyMax bytes. It opens no FIFO or
+// device: a FIFO's open would wait for a writer.
+func configBytes(path string) ([]byte, bool) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, false
+	}
+	f, err := atomicfile.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, configKeyMax+1))
+	if err != nil || len(data) > configKeyMax {
+		return nil, false
+	}
+	return data, true
 }

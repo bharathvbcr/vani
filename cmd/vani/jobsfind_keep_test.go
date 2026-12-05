@@ -467,9 +467,9 @@ func TestServeFindReusesTheStoredFacts(t *testing.T) {
 }
 
 // A find under serve reads and validates the config once per edit of the
-// file: not while its path, size and modification time stay as they were,
-// and again on the find after any of them changes (an edit that keeps the
-// size, a refused config, and its repair), each reply the command's.
+// file: not while its bytes stay as they were (a touch changes none), and
+// again on the find after they change (an edit, a refused config, and its
+// repair), each reply the command's. A missing file is read by every find.
 func TestServeFindReadsTheConfigOncePerEdit(t *testing.T) {
 	e, _ := findFixture(t)
 	s, res, _ := keptFindServer(t, e)
@@ -511,7 +511,7 @@ func TestServeFindReadsTheConfigOncePerEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	askServed(t, s, e, page, true)
-	reads(3, "a touch that kept the size")
+	reads(2, "a touch: the same bytes")
 
 	good, err := os.ReadFile(e.configPath)
 	if err != nil {
@@ -522,21 +522,21 @@ func TestServeFindReadsTheConfigOncePerEdit(t *testing.T) {
 	}
 	askServed(t, s, e, page, true)
 	askServed(t, s, e, page, true)
-	reads(4, "a refused config, asked twice")
+	reads(3, "a refused config, asked twice")
 	if err := os.WriteFile(e.configPath, good, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out := askServed(t, s, e, page, true); out.Job == nil || out.Job.Status != posting.Dropped {
 		t.Fatalf("the repaired config does not show: %+v", out.Job)
 	}
-	reads(5, "the repair")
+	reads(4, "the repair")
 
 	if err := os.Rename(e.configPath, filepath.Join(filepath.Dir(e.configPath), "gone.json")); err != nil {
 		t.Fatal(err)
 	}
 	askServed(t, s, e, page, true)
 	askServed(t, s, e, page, true)
-	reads(7, "a missing config, read (and refused) by every find")
+	reads(6, "a missing config, read (and refused) by every find")
 }
 
 // Finds under serve match at once: the resident's lock is held only to pick
