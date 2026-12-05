@@ -136,11 +136,11 @@ func (r *Ranker) ensure(ctx context.Context) error {
 
 // release lets the gate go at the end of a Rank that held it. callEmbed
 // returns before its Embed does only when ctx has ended; then the gate is let
-// go by a goroutine once that Embed returns, so the caller is not held past
-// ctx and the next Rank or Close still waits its turn. The next pin is made
-// under the gate, after the Wait here has returned, so the WaitGroup is never
-// re-armed while it is being waited on. One Ranker has at most one such
-// goroutine: no other Rank runs until it ends.
+// go by the tracker's drain callback once that Embed returns, so the caller is
+// not held past ctx and the next Rank or Close still waits its turn. The next
+// pin is made under the gate, so the drain that lets the gate go is the one
+// this Rank's abandoned Embed ends. One Ranker has at most one such callback
+// pending: no other Rank runs until it has run.
 func (r *Ranker) release(ctx context.Context) {
 	t := r.e
 	if t == nil || ctx.Err() == nil {

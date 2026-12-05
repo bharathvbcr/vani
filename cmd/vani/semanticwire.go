@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,10 +43,6 @@ var openEmbedder = func(ctx context.Context, cfg config.Config) (semantic.Embedd
 	return t, t.Close, nil
 }
 
-// exitDrainGrace is the least a closer waits for the tracker to report it is
-// drained, even with a zero join bound (openEmbedderForExit).
-const exitDrainGrace = 20 * time.Millisecond
-
 // errEmbedStillRunning is what a closer from openJoinedEmbedder returns when
 // an Embed was still inside the model at the end of its join bound: the close
 // was deferred until that call returns, never run under it.
@@ -55,30 +52,69 @@ var errEmbedStillRunning = errors.New("embedding still running")
 // arranged (one per closer at most). Tests read it.
 var embedLateCloses atomic.Int64
 
+// embedLateCloseErrors counts the deferred closes whose inner close failed.
+// Each is also written as one line to embedLateCloseNotes. Tests read it.
+var embedLateCloseErrors atomic.Int64
+
+// embedLateCloseNotes is where a failed deferred close is reported: no caller
+// is left to take the error, so it goes where the process writes background
+// warnings. Read and written under its lock; tests swap it with
+// setEmbedLateCloseNotes.
+var embedLateCloseNotes = struct {
+	sync.Mutex
+	w io.Writer
+}{w: os.Stderr}
+
+// setEmbedLateCloseNotes points the late-close report at w and returns what
+// restores the previous writer.
+func setEmbedLateCloseNotes(w io.Writer) (restore func()) {
+	embedLateCloseNotes.Lock()
+	old := embedLateCloseNotes.w
+	embedLateCloseNotes.w = w
+	embedLateCloseNotes.Unlock()
+	return func() {
+		embedLateCloseNotes.Lock()
+		embedLateCloseNotes.w = old
+		embedLateCloseNotes.Unlock()
+	}
+}
+
+// reportLateCloseError counts a failed deferred close and writes it as one
+// bounded line: the model's own close error, nothing else.
+func reportLateCloseError(err error) {
+	embedLateCloseErrors.Add(1)
+	embedLateCloseNotes.Lock()
+	defer embedLateCloseNotes.Unlock()
+	fmt.Fprintf(embedLateCloseNotes.w, "vani: embedding model: deferred close failed: %s\n", oneLine(err.Error(), 200))
+}
+
 // openJoinedEmbedder is how every caller opens the model: openEmbedder's
 // embedder wrapped in a semantic.TrackedEmbedder, and a closer that first
 // waits up to idleEmbedJoin (read when it runs) for an Embed that callEmbed
 // abandoned when its context ended, then calls the inner close. If that Embed
-// is still inside after the bound, the closer returns errEmbedStillRunning at
-// once for the caller to report, and defers the close: one goroutine per
-// closer (TrackedEmbedder.AfterDrain) runs the inner close when the last
-// Embed returns, so a native model is never closed under a running call and
-// is not left loaded either. One guard covers that late close and any later
-// call of the closer, so the inner close runs at most once and never twice at
-// the same time. A late close's error has no caller left to take it and is
-// dropped; it is not retried. With nothing in flight the closer closes at once
-// and starts no goroutine. A nil embedder is returned as an untyped nil.
+// is still inside after the bound, the closer returns errEmbedStillRunning
+// for the caller to report and defers the close: the tracker runs it when the
+// last Embed returns (TrackedEmbedder.AfterDrain), so a native model is never
+// closed under a running call and is not left loaded either. Once the close is
+// deferred, a later call of the closer does not wait again: it returns nil if
+// the late close has run and errEmbedStillRunning if it has not. The wait
+// holds no lock, so neither another call nor the late close queues behind it;
+// the inner close runs at most once and never twice at the same time. A late
+// close that fails is counted (embedLateCloseErrors) and reported in one line
+// (embedLateCloseNotes); it is not retried. With nothing in flight the closer
+// closes at once. A nil embedder is returned as an untyped nil.
 func openJoinedEmbedder(ctx context.Context, cfg config.Config) (semantic.Embedder, func() error, error) {
 	return openEmbedderJoining(ctx, cfg, func() time.Duration { return idleEmbedJoin })
 }
 
 // openEmbedderForExit is openJoinedEmbedder for a process that replies and
 // exits right after it closes the model (a one-shot CLI command): its closer
-// does not wait for an Embed a canceled call abandoned. With one still inside
-// it defers the close at once (one goroutine, run when that Embed returns, as
-// in openJoinedEmbedder), so Close is never entered under a running Embed and
-// the reply is not held back; if the process exits first, the OS reclaims the
-// model. Do not use it where the process goes on to open the model again.
+// does not wait for an Embed a canceled call abandoned. With nothing in flight
+// it closes before it returns; with an Embed still inside it defers the close
+// at once (run when that Embed returns, as in openJoinedEmbedder), so Close is
+// never entered under a running Embed and the reply is not held back; if the
+// process exits first, the OS reclaims the model. Do not use it where the
+// process goes on to open the model again.
 func openEmbedderForExit(ctx context.Context, cfg config.Config) (semantic.Embedder, func() error, error) {
 	return openEmbedderJoining(ctx, cfg, func() time.Duration { return 0 })
 }
@@ -97,47 +133,65 @@ func openEmbedderJoining(ctx context.Context, cfg config.Config, join func() tim
 		return nil, closeEmb, nil
 	}
 	tracked := semantic.TrackEmbedder(emb)
-	var mu sync.Mutex
-	closed, deferred := false, false
-	closeLocked := func() error { // mu held
+	var (
+		mu       sync.Mutex
+		closed   bool
+		deferred error // the error every call returns once the close is deferred
+	)
+	closeLocked := func() error { // mu held, closed false
 		closed = true
 		if closeEmb == nil {
 			return nil
 		}
 		return closeEmb()
 	}
+	lateClose := func() {
+		mu.Lock()
+		var err error
+		if !closed {
+			err = closeLocked()
+		}
+		mu.Unlock()
+		if err != nil {
+			reportLateCloseError(err)
+		}
+	}
 	return tracked, func() error {
 		mu.Lock()
-		defer mu.Unlock()
-		if closed {
+		switch {
+		case closed:
+			mu.Unlock()
 			return nil
+		case deferred != nil:
+			err := deferred
+			mu.Unlock()
+			return err
 		}
+		mu.Unlock()
+
 		bound := join()
-		// A drained tracker is seen by a goroutine inside Wait, which a zero
-		// timer can beat: a zero bound still gives that observation a moment, so
-		// an idle model closes at once rather than reading as still running.
-		wait := bound
-		if wait <= 0 {
-			wait = exitDrainGrace
-		}
-		if tracked.Wait(wait) {
+		drained := tracked.Wait(bound)
+
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case closed:
+			return nil
+		case deferred != nil:
+			return deferred
+		case drained:
 			return closeLocked()
 		}
-		if !deferred {
-			deferred = true
-			embedLateCloses.Add(1)
-			tracked.AfterDrain(func() {
-				mu.Lock()
-				defer mu.Unlock()
-				if !closed {
-					_ = closeLocked() // no caller is left to report it to
-				}
-			})
-		}
 		if bound <= 0 {
-			return fmt.Errorf("%w; model close deferred until it returns", errEmbedStillRunning)
+			deferred = fmt.Errorf("%w; model close deferred until it returns", errEmbedStillRunning)
+		} else {
+			deferred = fmt.Errorf("%w after %s; model close deferred until it returns", errEmbedStillRunning, bound)
 		}
-		return fmt.Errorf("%w after %s; model close deferred until it returns", errEmbedStillRunning, bound)
+		embedLateCloses.Add(1)
+		// AfterDrain never runs lateClose inline, so registering it with mu
+		// held cannot deadlock.
+		tracked.AfterDrain(lateClose)
+		return deferred
 	}, nil
 }
 

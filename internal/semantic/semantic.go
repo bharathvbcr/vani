@@ -270,13 +270,19 @@ func validRow(v []float32, dim int) ([]float32, bool) {
 // TrackedEmbedder wraps an Embedder so a closer can wait until Embed calls
 // that have started have returned. callEmbed pins one hold before its
 // goroutine and still returns on ctx.Done without waiting; Embed keeps that
-// hold until the inner Embed returns. The only added cost on that path is
-// the WaitGroup.
+// hold until the inner Embed returns. The holds are a count under mu: when it
+// leaves zero a drain channel is made, and when it returns to zero that
+// channel is closed and the callbacks AfterDrain registered are started. So
+// Wait and AfterDrain never park a goroutine, the count may rise again at any
+// time (a later drain gets a new channel), and no lock is held while a
+// callback or another tracker is called.
 type TrackedEmbedder struct {
 	Embedder
-	mu   sync.Mutex
-	pins int // reservations not yet inside Embed
-	wg   sync.WaitGroup
+	mu      sync.Mutex
+	pins    int           // reservations not yet inside Embed
+	holds   int           // pins plus Embed calls inside; zero is drained
+	drained chan struct{} // non-nil while holds > 0; closed when it returns to zero
+	after   []func()      // run when holds next returns to zero
 }
 
 // TrackEmbedder returns a tracker around e. A tracker is returned as itself.
@@ -290,6 +296,38 @@ func TrackEmbedder(e Embedder) *TrackedEmbedder {
 	return &TrackedEmbedder{Embedder: e}
 }
 
+// hold adds one to the count; mu is held.
+func (t *TrackedEmbedder) hold() {
+	if t.holds == 0 {
+		t.drained = make(chan struct{})
+	}
+	t.holds++
+}
+
+// drop takes one from the count; mu is held. At zero it closes the drain
+// channel and hands back the callbacks to start once mu is released.
+func (t *TrackedEmbedder) drop() []func() {
+	if t.holds == 0 {
+		panic("semantic: TrackedEmbedder released more holds than it took")
+	}
+	t.holds--
+	if t.holds > 0 {
+		return nil
+	}
+	close(t.drained)
+	t.drained = nil
+	fs := t.after
+	t.after = nil
+	return fs
+}
+
+// startAll starts each callback in its own goroutine.
+func startAll(fs []func()) {
+	for _, f := range fs {
+		go f()
+	}
+}
+
 // pin reserves one hold before callEmbed's goroutine enters Embed. When t
 // wraps another tracker the reservation is made there too: the call that
 // enters t.Embed then enters the inner Embed with its own pin to consume, so
@@ -301,7 +339,7 @@ func (t *TrackedEmbedder) pin() {
 	}
 	t.mu.Lock()
 	t.pins++
-	t.wg.Add(1)
+	t.hold()
 	t.mu.Unlock()
 }
 
@@ -314,8 +352,9 @@ func (t *TrackedEmbedder) unpin() {
 		return
 	}
 	t.pins--
-	t.wg.Done()
+	fs := t.drop()
 	t.mu.Unlock()
+	startAll(fs)
 	if in, ok := t.Embedder.(*TrackedEmbedder); ok {
 		in.unpin()
 	}
@@ -329,35 +368,47 @@ func (t *TrackedEmbedder) begin() {
 		t.pins--
 		return
 	}
-	t.wg.Add(1)
+	t.hold()
 }
 
-// Embed holds the WaitGroup until the inner Embed returns.
+// end drops Embed's hold.
+func (t *TrackedEmbedder) end() {
+	t.mu.Lock()
+	fs := t.drop()
+	t.mu.Unlock()
+	startAll(fs)
+}
+
+// Embed keeps its hold until the inner Embed returns, or panics.
 func (t *TrackedEmbedder) Embed(ctx context.Context, texts []string, kind Kind) ([][]float32, error) {
 	t.begin()
-	defer t.wg.Done()
+	defer t.end()
 	return t.Embedder.Embed(ctx, texts, kind)
 }
 
 // Wait reports whether every pinned or in-flight Embed has returned within d.
-// The bound is the caller's; Wait does not call Close.
+// With none it answers true at once; with a bound of zero or less and one
+// still held it answers false at once. Otherwise it waits for the drain or
+// the bound, whichever comes first, and starts no goroutine. The bound is the
+// caller's; Wait does not call Close.
 func (t *TrackedEmbedder) Wait(d time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		t.wg.Wait()
-		close(done)
-	}()
-	if d < 0 {
-		d = 0
+	t.mu.Lock()
+	ch := t.drained
+	t.mu.Unlock()
+	if ch == nil {
+		return true
+	}
+	if d <= 0 {
+		return false
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-ch:
 		return true
 	case <-timer.C:
 		select {
-		case <-done:
+		case <-ch:
 			return true
 		default:
 			return false
@@ -365,16 +416,20 @@ func (t *TrackedEmbedder) Wait(d time.Duration) bool {
 	}
 }
 
-// AfterDrain runs f in one new goroutine once every pinned or in-flight Embed
-// has returned; it does not wait itself. It is how a closer that gave up
-// waiting still closes the model later, never under a running Embed. As with
-// Wait, no Embed may start on t while it waits from a count of zero (its
-// callers have stopped embedding, or hold a gate that keeps the next call out).
+// AfterDrain runs f exactly once, in a new goroutine, when the count of
+// pinned and in-flight Embed calls next reaches zero: at once if it is zero
+// now. Nothing waits meanwhile; f is kept in a list until that drain. It is
+// how a closer that gave up waiting still closes the model later, never under
+// a running Embed. A call that starts after the drain is not waited for.
 func (t *TrackedEmbedder) AfterDrain(f func()) {
-	go func() {
-		t.wg.Wait()
-		f()
-	}()
+	t.mu.Lock()
+	if t.holds == 0 {
+		t.mu.Unlock()
+		go f()
+		return
+	}
+	t.after = append(t.after, f)
+	t.mu.Unlock()
 }
 
 // callEmbed calls e.Embed once and checks the row count. The call runs in its

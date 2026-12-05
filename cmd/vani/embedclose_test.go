@@ -192,6 +192,9 @@ func TestEmbedCloseWarmClosesOnceAfterEmbedReturns(t *testing.T) {
 	}()
 
 	rep, took := runWarmBounded(t, cfgPath, state, 15*time.Second)
+	if !rep.Canceled {
+		t.Fatalf("warm was not canceled by its deadline (note %q): the Embed returned before the abandonment path ran", rep.Note)
+	}
 	if n := j.closedInside.Load(); n != 0 {
 		t.Fatalf("the model was closed %d time(s) while an Embed was inside", n)
 	}
