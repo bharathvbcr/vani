@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -245,6 +247,46 @@ func TestNoSocketIsSocketNotFound(t *testing.T) {
 	res := askWith(t, filepath.Join(shortDir(t), "none.sock"), time.Second)
 	if res.Reading != Unavailable || res.Kind != UnavailableSocketNotFound {
 		t.Fatalf("got %s/%q", res.Reading, res.Kind)
+	}
+}
+
+// classifyDial reads the dial error and then the socket path: a path that does
+// not exist is socket_not_found even when the error is a refusal (Windows
+// answers a connect to a missing path that way), and every other path keeps the
+// reading it had before.
+func TestClassifyDialReadsAMissingPathAsNotFound(t *testing.T) {
+	dir := shortDir(t)
+	regular := filepath.Join(dir, "plain.file")
+	if err := os.WriteFile(regular, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	live := context.Background()
+	refused := syscall.ECONNREFUSED
+	missing := filepath.Join(dir, "none.sock")
+	tooLong := filepath.Join(dir, strings.Repeat("n", 4096))
+	cases := []struct {
+		name   string
+		ctx    context.Context
+		socket string
+		err    error
+		want   string
+	}{
+		{"refusal with the path missing", live, missing, refused, UnavailableSocketNotFound},
+		{"refusal with the path present", live, dir, refused, UnavailableConnectRefused},
+		{"refusal with a regular file at the path", live, regular, refused, UnavailableConnectRefused},
+		{"refusal with an empty path", live, "", refused, UnavailableSocketNotFound},
+		{"ENOENT stays not found", live, regular, fs.ErrNotExist, UnavailableSocketNotFound},
+		{"cancelled context wins over a missing path", cancelled, missing, refused, UnavailableDeadline},
+		{"cancelled context wins over a present path", cancelled, regular, refused, UnavailableDeadline},
+		{"timeout wins over a missing path", live, missing, os.ErrDeadlineExceeded, UnavailableDeadline},
+		{"an over-long path that cannot be stat'ed keeps the refusal", live, tooLong, refused, UnavailableConnectRefused},
+	}
+	for _, tc := range cases {
+		if got := classifyDial(tc.ctx, tc.socket, tc.err); got != tc.want {
+			t.Errorf("%s: classifyDial = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
