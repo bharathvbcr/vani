@@ -849,6 +849,35 @@ out.duringPass = duringPass;
     r0doc(r.p.we[0]!.from).hidden = false;
     review.lateLost = { res: r.res, afterFill: r.displays };
   }
+  { // Voice control or a browser's own autofill: a trusted input with no key or pointer press lands on the month while Fill writes
+    // the year. It is the person's: Fill stops there, and their month is never put back or overwritten.
+    const r = await fillFirst({}, false, w => onNextScriptKey(w.parts[1]!, () => {
+      w.parts[0]!.value = held("month", "07"); w.typed[0] = "07"; sync(w, r0doc(w));
+      userEvent(w.parts[0]!, "input", { inputType: "insertText", data: "07" });
+    }));
+    const rep = await undoFill();
+    review.voiceDuringDate = { res: r.res, afterFill: r.displays, rep, afterUndo: shown(r.p).displays };
+  }
+  { // The same with no press on a plain text field, inside Fill's write: never recorded as Fill's, and Undo keeps it.
+    const { filledBy } = await import("../src/extract");
+    const doc = new FDocument();
+    const name = doc.el("input", { id: "pn", type: "text", name: "pn" }) as FInput;
+    doc.body.append(doc.el("div", {}, doc.el("label", { for: "pn" }, "Preferred name"), name));
+    const bank = emptyBank();
+    bank.answers["preferred name"] = { key: "preferred name", labels: [], kind: "text", value: ["Sam"], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+    let hooked = false;
+    name.addEventListener("input", e => {
+      if (hooked || e.trusted) return;
+      hooked = true;
+      queueMicrotask(() => { name.value = "Alex"; userEvent(name, "input", { inputType: "insertText", data: "Alex" }); });
+    });
+    const refs = scanForm(doc as unknown as ParentNode).refs;
+    beginFill();
+    const outs = await fillAll(refs, bank, "jobs.example.test", { host: "jobs.example.test" });
+    const fb = filledBy(name as unknown as Element, readRefValue(refs[0]!)) ?? null;
+    const rep = await undoFill();
+    review.voiceDuringText = { hooked, outcome: outs.map(o => `${o.filled ? "filled" : o.reason ?? ""}`), afterFill: fb, rep, afterUndo: name.value };
+  }
   { // The boxes show 03/2018 while the inputs read "": Overwrite, then Undo puts 03/2018 back on screen.
     const r = await fillFirst({}, true, w => { w.displays[0]!.textContent = "03"; w.displays[1]!.textContent = "2018"; });
     const rep = await undoFill();
@@ -947,6 +976,34 @@ out.duringPass = duringPass;
     } });
     await new Promise(r => setTimeout(r, 80));
     review.nextTouched = { atNext, afterPass: [...sent] };
+    t.dispose();
+  }
+  { // The final Submit pressed while a Fill pass holds the date it wrote (the person had clicked it first): once the pass is over the
+    // flush runs as Submit would have, re-reading the date as Fill's and sending it as a final (submitted) capture.
+    const p = page(mk({}));
+    const sends: string[] = [];
+    const t = createTracker({
+      doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
+      isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+      send: async (fields: FieldInfo[], ctx?: { final: boolean }) => {
+        for (const f of fields) sends.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}|${ctx?.final === true ? "final" : "step"}`);
+        return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+      },
+    });
+    const from = p.we[0]!.from;
+    userEvent(from.displays[0]!, "pointerdown"); userEvent(from.displays[0]!, "click"); p.doc.activeElement = from.parts[0]!;
+    const submit = p.doc.el("button", { type: "button" }, "Submit"); p.doc.body.append(submit);
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    const fromRef = refs.find(r => r.els[0] === from.parts[0]);
+    let atSubmit: string[] = [];
+    beginFill();
+    await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === fromRef, hold: async () => {
+      userEvent(submit, "pointerdown"); userEvent(submit, "click");
+      await new Promise(r => setTimeout(r, 80));
+      atSubmit = [...sends];
+    } });
+    await new Promise(r => setTimeout(r, 80));
+    review.finalDuring = { atSubmit, afterPass: [...sends] };
     t.dispose();
   }
   { // Save pressed while Fill overwrites a prefilled date, between its month and its year: the mix is never sent.

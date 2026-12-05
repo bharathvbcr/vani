@@ -480,7 +480,10 @@ describe("Undo's own focus moves are Fill's too: touch first, Fill, Undo, then e
 describe("PR review: each claim reproduced, then fixed", () => {
   type U = { res: Record<string, unknown>; afterFill: string[]; rep: Record<string, number>; afterUndo: string[] };
   const rv = (): Record<string, unknown> => got.review as Record<string, unknown>;
-  test("the person types the month while Fill still writes the year: the date is theirs, and Undo leaves it", () => {
+  // Chosen behaviour (kept on purpose): once the person types in a date Fill is writing, the date is theirs as it stands, Fill's part
+  // included. Fill stops (has_value), Undo leaves it, and it is learned as they leave it: the rule for a text field they retype
+  // mid-pass, and putting Fill's part back would move focus while they type.
+  test("chosen: the person types the month while Fill still writes the year: the date is theirs as it stands, and Undo leaves it", () => {
     const r = rv().stampDuring as U;
     // Fill stops at the person's keys and does not claim the date: it is theirs, as a date that held a value.
     expect(r.res).toEqual({ filled: false, reason: "has_value", detail: "" });
@@ -488,7 +491,7 @@ describe("PR review: each claim reproduced, then fixed", () => {
     expect(r.rep).toEqual({ restored: 0, edited: 0, manual: 0, gone: 0 });
     expect(r.afterUndo).toEqual(["07", "2019"]);
   });
-  test("the person types the year while Fill still writes the month: Fill stops and never types over their year", () => {
+  test("chosen: the person types the year while Fill still writes the month: Fill stops, keeps its month there, never types over their year", () => {
     const r = rv().stopDuring as U;
     expect(r.res).toEqual({ filled: false, reason: "has_value", detail: "" });
     // The month Fill had written stays on screen (Fill writes nothing more in a date the person is entering); the year is theirs.
@@ -540,7 +543,21 @@ describe("PR review: each claim reproduced, then fixed", () => {
   });
   test("Save between the month and the year of Fill's overwrite: the new month with the old year is never sent", () => {
     // mid proves the Save landed on the mix; Fill's finished date is its own, never the person's.
-    expect(rv().saveDuring).toEqual({ mid: "05/2018", shown: "05/2019", sent: [] });
+    // Once the pass is over the Save runs as it would have (it reads every date): Fill's dates go out tagged as Fill's.
+    expect(rv().saveDuring).toEqual({ mid: "05/2018", shown: "05/2019", sent: ["Work Experience From|2019-05|fill", "Work Experience To|2021-06|fill"] });
+  });
+  test("the final Submit pressed while a pass holds the date Fill wrote: after the pass it is re-read as Fill's and sent as a final capture", () => {
+    expect(rv().finalDuring).toEqual({ atSubmit: [], afterPass: ["Work Experience From|2019-05|fill|final"] });
+  });
+  test("a trusted input with no key or pointer press (voice control, a browser's autofill) on the month while Fill writes the year: theirs, never wiped", () => {
+    const r = rv().voiceDuringDate as U;
+    expect(r.res).toEqual({ filled: false, reason: "has_value", detail: "" });
+    expect(r.afterFill).toEqual(["07", "2019"]);
+    expect(r.rep).toEqual({ restored: 0, edited: 0, manual: 0, gone: 0 });
+    expect(r.afterUndo).toEqual(["07", "2019"]);
+  });
+  test("the same input with no press on a text field during Fill's write: not recorded as Fill's, and Undo keeps it", () => {
+    expect(rv().voiceDuringText).toEqual({ hooked: true, outcome: ["filled"], afterFill: null, rep: { restored: 0, edited: 0, manual: 0, gone: 0 }, afterUndo: "Alex" });
   });
   test("a split date whose question says \"current value is\" before \"date of birth\" is still secret (its name is cut, its sensitivity is not)", () => {
     expect(got.dobDate).toEqual(["If the current value is wrong, enter your date of birth|secret", "Date of birth|secret", "Graduation date|standard"]);

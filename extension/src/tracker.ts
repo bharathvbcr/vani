@@ -369,10 +369,13 @@ export function createTracker(d: TrackerDeps): Tracker {
    */
   const deferred = new Set<FieldRef>();
   /**
-   * A flush that ran while dates it would have read were still deferred (the pass had started on them): run again, with the same
-   * reason, once the pass is over and they are read, so the person's date is not left waiting for a second Save or Next.
+   * A flush that ran while dates it would have read were still deferred (the pass had started on them): run again once the pass is
+   * over, as that flush would have run (its reason, its page read, Save's explicit and a final Submit's final), so the person's date
+   * is not left waiting for a second Save or Next, and a date Fill wrote is re-read as Fill's for a final Submit (submitted).
+   * Two such flushes in one pass keep the wider of each: Save over Next, a final over a step.
    */
-  let owed: { reason: string; explicit: boolean } | null = null;
+  let owed: { reason: string; explicit: boolean; read: "none" | "operated" | "all"; final: boolean } | null = null;
+  const READS = ["none", "operated", "all"] as const;
   const offPass = onFillPassEnd(() => {
     const rs = [...deferred];
     deferred.clear();
@@ -383,7 +386,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     }
     const o = owed;
     owed = null;
-    if (o && !disposed) void flushWith(o.reason, o.explicit, "none");
+    if (o && !disposed) void flushWith(o.reason, o.explicit, o.read, o.final);
   });
   /**
    * Read now the deferred dates the running pass has not started on: they hold no Fill work. One it has started on stays deferred
@@ -621,7 +624,10 @@ export function createTracker(d: TrackerDeps): Tracker {
    */
   function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false): Promise<FlushResult | null> {
     fromDom(read);
-    if (readUntouched()) owed = { reason, explicit: explicit || owed?.explicit === true };
+    if (readUntouched()) {
+      const wider = owed !== null && READS.indexOf(owed.read) > READS.indexOf(read) ? owed.read : read;
+      owed = { reason, explicit: explicit || owed?.explicit === true, read: wider, final: final || owed?.final === true };
+    }
     const p = chain.then(() => run(reason, explicit, final));
     chain = p.catch(() => undefined); // flushes run one at a time, or two would both see an empty bank
     return p;

@@ -129,10 +129,25 @@ function fire(el: HTMLElement, type: string): void {
 export function realClick(el: HTMLElement, pointer = true): void {
   const w = winOf(el);
   const init = { bubbles: true, cancelable: true, composed: true, view: w, button: 0 };
-  for (const type of pointer ? ["pointerdown", "mousedown", "pointerup", "mouseup", "click"] : ["mousedown", "mouseup", "click"]) {
-    const Ctor = type.startsWith("pointer") && typeof w.PointerEvent === "function" ? w.PointerEvent : w.MouseEvent;
-    el.dispatchEvent(new Ctor(type, init));
-  }
+  // A synthetic click on a checkbox, a radio or a label that activates one makes the browser fire a trusted input and change.
+  byFill(() => {
+    for (const type of pointer ? ["pointerdown", "mousedown", "pointerup", "mouseup", "click"] : ["mousedown", "mouseup", "click"]) {
+      const Ctor = type.startsWith("pointer") && typeof w.PointerEvent === "function" ? w.PointerEvent : w.MouseEvent;
+      el.dispatchEvent(new Ctor(type, init));
+    }
+  });
+}
+
+/**
+ * How many of Fill's (or Undo's) own calls that make the browser fire TRUSTED events are running now. Each fires them synchronously,
+ * inside the call: click() or a synthetic click (realClick) on a checkbox, a radio or a label that activates one fires a trusted
+ * input and change; execCommand fires a trusted beforeinput and input. No event of the person's can land inside a synchronous call,
+ * so every trusted event heard while one runs is Fill's (notePerson). Every such call in this file goes through byFill.
+ */
+let fillActing = 0;
+function byFill<T>(fn: () => T): T {
+  fillActing++;
+  try { return fn(); } finally { fillActing--; }
 }
 
 function key(el: HTMLElement, k: string): void {
@@ -360,14 +375,14 @@ function setGroup(els: HTMLInputElement[], values: string[], single: boolean): b
     const box = els[0];
     if (!box) return false;
     const want = values[0] === "yes";
-    if (box.checked !== want) box.click();
+    if (box.checked !== want) byFill(() => box.click());
     return box.checked === want;
   }
   const want = new Set(labels);
   for (const el of els) {
     const on = want.has(optionText(el));
-    if (el.type === "radio") { if (on && !el.checked) el.click(); }
-    else if (el.checked !== on) el.click();
+    if (el.type === "radio") { if (on && !el.checked) byFill(() => el.click()); }
+    else if (el.checked !== on) byFill(() => el.click());
   }
   let matched = 0;
   for (const el of els) {
@@ -1185,8 +1200,10 @@ function setEditable(el: HTMLElement, text: string): boolean {
   const same = () => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim() === text.replace(/\s+/g, " ").trim();
   el.focus();
   try {
-    el.ownerDocument.execCommand("selectAll", false);
-    el.ownerDocument.execCommand("insertText", false, text);
+    byFill(() => {
+      el.ownerDocument.execCommand("selectAll", false);
+      el.ownerDocument.execCommand("insertText", false, text);
+    });
   } catch { /* fall through to the direct write */ }
   if (!same()) { el.textContent = text; fire(el, "input"); }
   return same();
@@ -1394,6 +1411,8 @@ async function fillSplitDate(ref: FieldRef, saved: string, edited?: () => boolea
   const shown: Array<{ display: HTMLElement; want: string }> = [];
   for (const [k, el] of ref.els.entries()) {
     // The person typed in the date while Fill waited on a part: Fill stops, and writes nothing more there, a put-back included.
+    // Chosen behaviour: a part Fill already wrote stays, and the date is the person's from here (has_value, never recorded for Undo,
+    // learned as they leave it), as a text field they retype mid-pass is; putting it back would move focus while they type.
     if (edited?.()) return { ok: false, partial, edited: true };
     // Fill waits for the widget between parts: a part the page removed meanwhile is not written, and the date is not filled.
     if (!el.isConnected) { await putBackDate(ref, before, edited); return { ok: false, partial, gone: true }; }
@@ -1794,7 +1813,7 @@ function restoreFor(ref: FieldRef): Restore | null {
     const was = members.map(m => m.checked);
     return () => members.forEach((m, i) => {
       if (m.checked === was[i]) return;
-      if (m.type === "checkbox" || was[i]) m.click(); // a click is how sites listen; a radio cannot be clicked off
+      if (m.type === "checkbox" || was[i]) byFill(() => m.click()); // a click is how sites listen; a radio cannot be clicked off
       else { m.checked = false; fire(m, "input"); fire(m, "change"); }
     });
   }
@@ -1860,12 +1879,6 @@ const personAt = new WeakMap<object, number>();
 const personEditAt = new WeakMap<object, number>();
 const PERSON_EVENTS = ["keydown", "input", "paste", "drop", "change", "pointerdown"] as const;
 /**
- * The count at the person's last press (every type but input and change). A browser fires a trusted input and change for a
- * script's own click on a radio or checkbox, so Fill's and Undo's clicks look like the person's; a value change counts as theirs
- * only after a press of theirs. Residual: a press anywhere in the page while Fill clicks a field makes that click look like theirs.
- */
-let personPressSeq = 0;
-/**
  * Known residual: an event in a popup the page put outside its field (a combobox's listbox elsewhere in the page, the calendar a
  * Workday date's icon opens) is counted on the popup only, not on the field it changes. A combobox names its listbox (aria-controls),
  * but no test here can check a fix yet: the test DOM that sends trusted events cannot drive a combobox fill, and the one that drives
@@ -1873,12 +1886,13 @@ let personPressSeq = 0;
  * field and before its pass ends is recorded as Fill's value, and Undo may put it back.
  */
 function notePerson(ev: Event): void {
-  if (!ev.isTrusted) return;
+  // A trusted event fired inside one of Fill's own calls (byFill: its click on a checkbox or radio, its execCommand) is Fill's write.
+  // Any other trusted input or change is the person's, with or without a key or pointer press (voice control, a browser's autofill).
+  if (!ev.isTrusted || fillActing > 0) return;
   const t = ev.composedPath()[0] as Element | undefined;
   if (!t?.closest) return;
   const seq = ++personSeq;
   const edit = ev.type !== "pointerdown";
-  if (ev.type !== "input" && ev.type !== "change") personPressSeq = seq;
   const at = (o: Element | null): void => { if (!o) return; personAt.set(o, seq); if (edit) personEditAt.set(o, seq); };
   at(t);
   at(t.closest(WD_DATE_WRAPPER));
@@ -1928,7 +1942,7 @@ function stampWrite(w: Written): void {
 }
 /** Whether the person's own input (`edits`: one that can change a value) reached `ref` after event count `seq`. */
 function personSince(ref: FieldRef, seq: number, edits = false): boolean {
-  if (personSeq <= seq || (edits && personPressSeq <= seq)) return false;
+  if (personSeq <= seq) return false;
   const map = edits ? personEditAt : personAt;
   const after = (o: Element | null): boolean => o !== null && (map.get(o) ?? 0) > seq;
   return ref.els.some(e => after(e) || after(e.closest(WD_DATE_WRAPPER)) || after(e.closest("[role=combobox], [contenteditable=true], [contenteditable='']")));
