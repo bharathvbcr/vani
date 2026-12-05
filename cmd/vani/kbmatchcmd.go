@@ -118,7 +118,9 @@ var (
 	// here and it replies and exits): errEmbedStillRunning means an Embed a
 	// focus call abandoned was still running, and the close is deferred to its
 	// return instead of held up; errEmbedCloseSlow means the close itself was
-	// slow and is left to finish as the process exits.
+	// slow and is left to finish as the process exits. When the score cache
+	// cannot be opened the close error is not reported: nothing has embedded,
+	// the caller gets the cache error, and kbmatchFocus has no writer of its own.
 	kbmatchFocus = func(ctx context.Context, cfg config.Config, stateDir string, prof semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
 		if !cfg.SemanticOn() {
 			return nil, nil, errors.New("semantic matching is off (no semantic.snapshot or kb.bank)")
@@ -547,8 +549,8 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 			fmt.Fprintf(e.stderr, "vani: the embedding model could not pick evidence (%s); sending the full digest\n", oneLine(ferr.Error(), 200))
 		} else {
 			defer func() {
-				if err := closeFocus(); errors.Is(err, errEmbedStillRunning) || errors.Is(err, errEmbedCloseSlow) {
-					fmt.Fprintf(e.stderr, "vani: kbmatch: %s\n", oneLine(err.Error(), 300))
+				if err := closeFocus(); err != nil {
+					fmt.Fprintf(e.stderr, "vani: kbmatch: %s\n", closeNote(err))
 				}
 			}()
 			j.Focus = focus

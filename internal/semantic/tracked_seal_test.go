@@ -126,8 +126,12 @@ func TestTrackedSealAtDrainNoEmbedAfterCallback(t *testing.T) {
 		close(began)
 	})
 	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	var refused atomic.Int32
+	var (
+		wg       sync.WaitGroup
+		stopOnce sync.Once
+		refused  atomic.Int32
+	)
+	stopWorkers := func() { stopOnce.Do(func() { close(stop); wg.Wait() }) }
 	for w := 0; w < 4; w++ {
 		wg.Add(1)
 		go func() {
@@ -146,18 +150,16 @@ func TestTrackedSealAtDrainNoEmbedAfterCallback(t *testing.T) {
 			}
 		}()
 	}
+	defer stopWorkers() // every exit path, a t.Fatal included
 	time.Sleep(20 * time.Millisecond)
 	release()
 	select {
 	case <-began:
 	case <-time.After(10 * time.Second):
-		close(stop)
-		wg.Wait()
 		t.Fatal("the seal-at-drain callback did not run within 10s")
 	}
 	time.Sleep(20 * time.Millisecond)
-	close(stop)
-	wg.Wait()
+	stopWorkers()
 	if v := o.violations.Load(); v != 0 {
 		t.Fatalf("%d Embed calls started after the callback began", v)
 	}

@@ -116,13 +116,15 @@ func reportLateCloseError(err error) {
 // tracker seals at the instant the last Embed returns and then runs it
 // (TrackedEmbedder.SealAtDrain), so a native model is never closed under a
 // running call and is not left loaded either. Once the close is deferred, a
-// later call of the closer does not wait again: it returns nil if the late
-// close has run and errEmbedStillRunning if it has not. The wait holds no
-// lock, so neither another call nor the late close queues behind it; the inner
-// close runs at most once and never twice at the same time, and an inner
-// close that panics does not leave the closer's lock held. A late close that fails is counted
-// (embedLateCloseErrors) and reported in one line (embedLateCloseNotes); it is
-// not retried. With nothing in flight the closer closes before it returns, so
+// later call of the closer does not wait out the join bound again: it returns
+// errEmbedStillRunning while the late close has not started, and nil once it
+// has run. The late close holds the closer's lock while the model's close
+// runs, so a call made during that close waits for it and then returns nil:
+// nil means closed. The join wait holds no lock, so neither another call nor
+// the late close queues behind it; the inner close runs at most once and never
+// twice at the same time, and an inner close that panics does not leave the
+// closer's lock held. A late close that fails is counted (embedLateCloseErrors)
+// and reported in one line (embedLateCloseNotes); it is not retried. With nothing in flight the closer closes before it returns, so
 // the next model is never opened beside a half-freed one. A nil embedder is
 // returned as an untyped nil.
 func openJoinedEmbedder(ctx context.Context, cfg config.Config) (semantic.Embedder, func() error, error) {
@@ -248,6 +250,17 @@ func openEmbedderClosing(ctx context.Context, cfg config.Config, join func() tim
 	}, nil
 }
 
+// closeNote is how a caller words its model closer's error in its one warning
+// line: the two sentinels say what happened themselves, and any other error is
+// the model's own close failing. The line is bounded and carries only that
+// error.
+func closeNote(err error) string {
+	if errors.Is(err, errEmbedStillRunning) || errors.Is(err, errEmbedCloseSlow) {
+		return oneLine(err.Error(), 300)
+	}
+	return "embedding model close failed: " + oneLine(err.Error(), 300)
+}
+
 // closeWithin runs closeFn on its own goroutine and returns its error if it
 // returns within bound. Otherwise it returns errEmbedCloseSlow and leaves the
 // close running; that close's error, when it comes, goes to
@@ -355,8 +368,8 @@ func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context
 				w.noteSimilarity(false, msg)
 			}
 		}
-		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
-			w.warnf("near-duplicate cosine: %s", err)
+		if err := closeEmb(); err != nil {
+			w.warnf("near-duplicate cosine: %s", closeNote(err))
 		}
 	}
 }
@@ -794,10 +807,11 @@ func warmSemanticWith(ctx context.Context, cfg config.Config, stateDir string, d
 	if err != nil {
 		return notRun(rep, "the embedding model could not be loaded", err)
 	}
-	// A close deferred past a running Embed is a fault the report carries.
+	// A close deferred past a running Embed, or a close that failed, is a
+	// fault the report carries.
 	defer func() {
-		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
-			rep.Note = strings.TrimPrefix(rep.Note+"; semantic: "+err.Error(), "; ")
+		if err := closeEmb(); err != nil {
+			rep.Note = strings.TrimPrefix(rep.Note+"; semantic: "+closeNote(err), "; ")
 		}
 	}()
 	m, rebuilt, err := openScoreCache(emb, prof, semanticDir(stateDir))

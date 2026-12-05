@@ -275,7 +275,12 @@ func TestTrackedHammerNoLostOrDoubleCallback(t *testing.T) {
 			}
 		}()
 	}
-	var waiters sync.WaitGroup
+	var (
+		waiters  sync.WaitGroup
+		stopOnce sync.Once
+	)
+	stopWaiters := func() { stopOnce.Do(func() { close(stop); waiters.Wait() }) }
+	defer stopWaiters() // every exit path, a t.Fatal included
 	for w := 0; w < 4; w++ {
 		waiters.Add(1)
 		go func() {
@@ -305,8 +310,7 @@ func TestTrackedHammerNoLostOrDoubleCallback(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	close(stop)
-	waiters.Wait()
+	stopWaiters()
 	for k, tr := range trackers {
 		if !tr.Wait(10 * time.Second) {
 			t.Fatalf("tracker %d not drained 10s after every caller returned", k)

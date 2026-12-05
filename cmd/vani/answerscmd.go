@@ -181,8 +181,8 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 		return unavailableSimilar("the embedding model could not be loaded", err), nil
 	}
 	defer func() {
-		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) || errors.Is(err, errEmbedCloseSlow) {
-			fmt.Fprintf(e.stderr, "vani: answers similar: %s\n", oneLine(err.Error(), 300))
+		if err := closeEmb(); err != nil {
+			fmt.Fprintf(e.stderr, "vani: answers similar: %s\n", closeNote(err))
 		}
 	}()
 

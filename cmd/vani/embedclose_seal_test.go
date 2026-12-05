@@ -107,7 +107,11 @@ func TestEmbedCloseNeverClosesUnderConcurrentEmbeds(t *testing.T) {
 	j.letGo()
 	emb, closeEmb := openWithJoin(t, j, func() time.Duration { return 20 * time.Millisecond })
 	stop := make(chan struct{})
-	var wg sync.WaitGroup
+	var (
+		wg       sync.WaitGroup
+		stopOnce sync.Once
+	)
+	stopWorkers := func() { stopOnce.Do(func() { close(stop); wg.Wait() }) }
 	for w := 0; w < 4; w++ {
 		wg.Add(1)
 		go func() {
@@ -125,14 +129,14 @@ func TestEmbedCloseNeverClosesUnderConcurrentEmbeds(t *testing.T) {
 			}
 		}()
 	}
+	defer stopWorkers() // every exit path, a t.Fatal included
 	time.Sleep(10 * time.Millisecond)
 	err, _ := closeBounded(t, closeEmb, 5*time.Second)
 	if err != nil && !errors.Is(err, errEmbedStillRunning) {
 		t.Fatalf("close err %v", err)
 	}
 	waitFor(t, 5*time.Second, "the close", func() bool { return j.closes.Load() > 0 })
-	close(stop)
-	wg.Wait()
+	stopWorkers()
 	if n, in := j.closes.Load(), j.closedInside.Load(); n != 1 || in != 0 {
 		t.Fatalf("%d closes (%d under a running Embed), want 1 (0)", n, in)
 	}
