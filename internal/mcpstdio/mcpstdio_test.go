@@ -203,6 +203,15 @@ func TestStartFailures(t *testing.T) {
 	}
 }
 
+// A server whose stdout ends before its stderr is written: Start sees the
+// end of stdout first, and the error must still carry the stderr tail.
+func TestStartFailureKeepsLateStderr(t *testing.T) {
+	_, err := Start(context.Background(), fakeConfig(mcpfake.EnvMode+"="+mcpfake.ModeLateStderr))
+	if !errors.Is(err, ErrServerGone) || !strings.Contains(err.Error(), "before the handshake") {
+		t.Fatalf("late stderr: %v", err)
+	}
+}
+
 func TestListingShapes(t *testing.T) {
 	ctx := context.Background()
 	s := startFake(t, fakeConfig(mcpfake.EnvMode+"="+mcpfake.ModeEmptyTools))

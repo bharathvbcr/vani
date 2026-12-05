@@ -556,9 +556,18 @@ func ctxErr(ctx context.Context, method string) error {
 	return ctx.Err()
 }
 
+// goneLocked is the one error for a server that is no longer there, whether the
+// write to its stdin failed or its stdout ended first. cmd.Wait is what
+// finishes copying the child's stderr into the ring, and it only runs after
+// stdout has ended, so the stderr tail is read after Wait returned (bounded by
+// closeGrace). Read earlier, the tail can be empty and the reason it died lost.
 func (s *Session) goneLocked() error {
 	if s.p == nil {
 		return ErrServerGone
+	}
+	select {
+	case <-s.p.waited:
+	case <-time.After(closeGrace):
 	}
 	if tail := s.p.stderr.String(); tail != "" {
 		return fmt.Errorf("%w: stderr: %s", ErrServerGone, boundTail(tail))

@@ -31,6 +31,7 @@ const (
 	ModeInitError    = "init_error"    // initialize answers a JSON-RPC error
 	ModeInitHang     = "init_hang"     // initialize is never answered
 	ModeExitEarly    = "exit_early"    // exit before reading anything
+	ModeLateStderr   = "late_stderr"   // close stdout, then write stderr and exit before the handshake
 	ModeListHang     = "list_hang"     // tools/list is never answered
 	ModeEmptyTools   = "empty_tools"   // tools/list has no tools
 	ModePaged        = "paged"         // the tools come in two pages
@@ -52,6 +53,12 @@ func Run() {
 	mode := os.Getenv(EnvMode)
 	if mode == ModeExitEarly {
 		fmt.Fprintln(os.Stderr, "fake: exiting before the handshake")
+		os.Exit(7)
+	}
+	if mode == ModeLateStderr {
+		os.Stdout.Close()
+		time.Sleep(300 * time.Millisecond)
+		fmt.Fprintln(os.Stderr, "fake: late stderr before the handshake")
 		os.Exit(7)
 	}
 	var logf *os.File
