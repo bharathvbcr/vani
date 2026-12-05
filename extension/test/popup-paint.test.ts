@@ -433,3 +433,38 @@ describe("the bank is not exposed before its contacts are read", () => {
     expect(e.el("#add-btn").disabled).toBe(false);
   });
 });
+
+describe("a superseded read that rejects", () => {
+  test("is quiet: the newer refresh's view is not replaced by the older read's error", async () => {
+    const e = await boot(undefined, 0);
+    e.reads[0]!.resolve({ bank: bankOf("city"), mode: "mac-app" });
+    await settle();
+    e.el("#btn-rescan").onclick(); // a rescan whose read (reads[1]) is held
+    await settle();
+    void e.el("#selfid").onchange(); // a save-like action: setSettings, then a newer refresh (reads[2])
+    await settle();
+    expect(e.reads.length).toBe(3);
+    e.reads[2]!.resolve({ bank: bankOf("city", "email"), mode: "mac-app" });
+    await settle();
+    expect(text(e, "#count")).toBe("2 saved answers");
+    const view = e.el("#tab-page").dataset.view;
+    e.reads[1]!.reject(new Error("Mac app unreachable: timed out")); // the older read fails afterwards
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe(view);
+    expect(view).not.toBe("error");
+    expect(e.el("#status").dataset.tone).not.toBe("error");
+    expect(text(e, "#count")).toBe("2 saved answers");
+  });
+
+  test("a current refresh that rejects still reaches the error state", async () => {
+    const e = await boot(undefined, 0);
+    e.reads[0]!.resolve({ bank: bankOf("city"), mode: "mac-app" });
+    await settle();
+    e.el("#btn-rescan").onclick();
+    await settle();
+    e.reads[1]!.reject(new Error("Mac app unreachable: timed out"));
+    await settle();
+    expect(e.el("#tab-page").dataset.view).toBe("error");
+    expect(e.el("#status").dataset.tone).toBe("error");
+  });
+});

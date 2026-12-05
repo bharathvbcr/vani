@@ -626,7 +626,13 @@ async function refresh(): Promise<void> {
   const mine = ++refreshSeq;
   // An older read that settles after a newer one started, or after the popup went away, draws nothing.
   const stale = (): boolean => closed || mine !== refreshSeq;
-  const r = await bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  let r: { bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string };
+  try {
+    r = await bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  } catch (e) {
+    if (stale()) return; // a read that was superseded fails quietly; the current one's failure propagates
+    throw e;
+  }
   if (stale()) return;
   if (r.error || !r.bank) {
     status("Could not read your saved answers.", "error", r.error ?? "no reply from the extension");
