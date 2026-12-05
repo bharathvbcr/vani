@@ -769,8 +769,9 @@ export const PROMPT_FILL_CAP_MS = 12_000;
  * (its scans included), the Workday prompts, the rounds and the sweep. No new step of those starts past FILL_SOFT_MS; the
  * sweep of untouched entries starts no Delete past FILL_HARD_MS. Each phase can still overshoot by one wait (a prompt's close
  * wait, an entry's delete wait), so a tab-wide Fill replies by FILL_HARD_MS plus that, inside frames.ts FRAME_REPLY_MS
- * (20 s) with room left (test/workdayentries.test.ts derives it from these constants). Not covered: the meaning wait and the
- * contacts' asks, which have their own limits.
+ * (20 s) with room left (test/workdayentries.test.ts derives it from these constants). The native waits made for the fields (the
+ * resume and cover letter fetches, the contacts' get and choose) end by FILL_HARD_MS and no call starts past it (nativewait.ts), so they
+ * add nothing to that overshoot. Not covered: the opening read of the bank and the meaning wait, which have their own limits.
  */
 export const FILL_SOFT_MS = 12_000;
 export const FILL_HARD_MS = 15_000;
