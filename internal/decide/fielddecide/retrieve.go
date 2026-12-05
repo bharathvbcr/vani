@@ -132,9 +132,11 @@ func retrieve(label string, bank []autofill.Answer) []Candidate {
 // that clear minScore, so the re-rank can offer an answer word overlap cannot
 // see ("degree" for "Level of education"); the list is that pool re-ordered
 // and cut, never anything outside it. Only the key and label wordings of
-// answers embeddable() allows reach the Ranker, never a saved value. An answer
-// that may not be embedded (contact, identity, organisation, date, location)
-// is still found by word overlap and listed ahead of the ranked ones. A field
+// answers embeddable() allows reach the Ranker, never a saved value. Personal
+// answers (name, contact, work authorization) are not in the pool at all. An
+// answer that may be offered but not embedded (organisation, date, identity
+// wording: embedOnly) is still found by word overlap and listed ahead of the
+// ranked ones. A field
 // label that names a barred word is never embedded either: that field gets the
 // word-overlap list and no re-rank. When the embedder cannot rank, the
 // word-overlap list is returned with the reason.

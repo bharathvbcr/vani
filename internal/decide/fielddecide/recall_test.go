@@ -139,8 +139,9 @@ type fieldRecall struct {
 	LexicalNoFloor   recall `json:"lexical_order_over_the_whole_pool"`
 	Embedding        recall `json:"embedding_rerank"`
 	// EmbeddingCosine and EmbeddingBarred split Embedding by whether the gold
-	// answer's wording may be embedded: a barred gold (contact, place, organisation,
-	// date or identity wording) is listed by word overlap only and never by cosine.
+	// answer's wording may be embedded: a barred gold (organisation, date or
+	// identity wording) is listed by word overlap only and never by cosine. A
+	// personal gold never reaches either arm (GuardedRows).
 	EmbeddingCosine recall `json:"embedding_rerank_gold_rows_ranked_by_cosine"`
 	EmbeddingBarred recall `json:"embedding_rerank_gold_rows_barred_from_the_embedder"`
 	EmbedFallbacks  int    `json:"embedding_fell_back_rows"`
