@@ -36,21 +36,26 @@ import (
 // request while one is running is refused E_BUSY (retryable) rather than queued, so a caller never waits behind a
 // stuck one. Each request has --timeout, as the one-shot has, and is answered by it: a pass still running then is
 // the one-shot's "ran out of time" reply. A pass that ignores its deadline is answered answersServeBackstop later
-// with that reply anyway; the process takes no other request until it returns (E_BUSY).
+// with that reply anyway.
 //
-// A pass that ran out of time can leave an Embed running: semantic's callEmbed returns at the deadline and leaves the
-// model's call to finish on its own goroutine (semantic.go callEmbed), and the model takes no context once loaded. A
-// second call into that model would run beside it, so the process does not take another request after one: the
-// request's answer is written, the model's close is deferred until that Embed returns (openEmbedderJoining with no
-// join wait) and the process ends, so the caller starts a fresh one.
+// The process keeps its model only after a pass that finished (embedSimilar's similarFinished: pairs, or a request
+// refused for its own input), or a request answered before any pass (checkSimilar's and similarConfig's early
+// replies). Every other request is answered and then the process ends, so the caller's next request starts a fresh
+// process with a fresh model:
+//   - a pass that ran out of time, or one the backstop answered: a loaded model finishes a call it has begun whatever
+//     its caller's context says (the Tessl binding releases its caller at the deadline and keeps its worker busy until
+//     the work stops), so a next request would queue behind that work, invisible to the embedder's tracker;
+//   - a model that could not be opened, or whose open ran out of time;
+//   - a model that failed during the pass (unavailable, a bad answer, a panic): refused E_RESTART, with the model's
+//     reply in error.reply, so the caller runs its one-shot now;
+//   - a config naming another snapshot than the open model's: refused E_RESTART; the process never holds two models;
+//   - a panic in the pass outside the model (an internal defect): answered E_INTERNAL, since the pass did not finish.
 //
-// The model is opened on the first request that needs one (openJoinedEmbedder), kept, and closed once, by its
-// joined closer, when the process ends: stdin closing (after the request in flight is answered), a signal, or
-// answersServeIdle with no request. A request whose config names another snapshot than the open model's is refused
-// E_RESTART and the process ends, so a caller starts a fresh one; it never holds two models. So is a request whose
-// pass the model failed (unavailable, a bad answer, a panic: embedSimilar's modelFailed), with the model's reply in
-// error.reply: the one-shot loads a fresh model each run, and the next process does too. A pass that ran out of
-// time, or a request refused for its own input, is answered as the one-shot answers it and the model is kept.
+// The model is opened on the first request that needs one, kept, and closed once when the process ends: stdin
+// closing (after the request in flight is answered), a signal, answersServeIdle with no request, or one of the ends
+// above. That close never holds the exit (openEmbedderForExit): with an Embed still inside it is deferred until that
+// Embed returns, and otherwise it runs for at most exitCloseBound, so native work the tracker cannot see does not keep
+// the process (and its 1.1 GB) alive.
 //
 // A private request leaves nothing behind it: no vector cache read or write (embedSimilar), no log line, and the
 // server keeps nothing of a request once it is answered. The only lines on stderr are a failed model close and an
@@ -74,11 +79,6 @@ const answersServeMaxLine = maxSimilarInput + 64<<10
 // reply comes at 5 + 1 = 6 s, a second before the caller's hard limit, and the caller still has that second for
 // its one-shot fallback's floor (SimilarLabels.minFallbackSeconds).
 const answersServeBackstop = 1 * time.Second
-
-// answersServeAbandonWait is how long a request that ran out of time waits for an Embed it left running to return
-// before the process treats the model as busy for good and ends after answering. It is inside the backstop
-// (0.5 s < answersServeBackstop), so the answer is still the worker's.
-const answersServeAbandonWait = 500 * time.Millisecond
 
 // serveErrRestart refuses a request this process cannot answer with its open model (another snapshot configured, or
 // the model failed during the pass: unavailable, a bad answer, a panic); the process ends after it, and the caller
@@ -120,7 +120,9 @@ and one response line per request:
   {"id":"1","ok":true,"result":{...},"warm":false}     result: the reply answers similar prints
   {"id":"1","ok":false,"error":{"code":"E_BUSY","message":"...","retryable":true}}
 One request runs at a time (another is E_BUSY); each is answered by --timeout. The model loads on
-the first request and the process exits when stdin closes or after %v with no request.
+the first request and the process exits when stdin closes, after %v with no request, and
+after answering a request whose pass did not finish (out of time, a model that failed or did
+not load): the next request needs a fresh process.
 `, answersServeIdle)
 	}
 	if err := parse(fs, args); err != nil {
@@ -152,8 +154,6 @@ type answersServer struct {
 	closeEmb func() error
 	snapshot string
 	closed   bool // the model is closed for good; a model opened after this is closed at once
-	// ending is set when an Embed was left running: the close then defers to its return instead of waiting for it.
-	ending bool
 }
 
 func newAnswersServer(e *env, timeout time.Duration, out io.Writer) *answersServer {
@@ -171,7 +171,8 @@ type answersLine struct {
 type answersDone struct {
 	id   string
 	resp answersResponse
-	// restart ends the process once resp is written: another snapshot is configured, or an Embed was left running.
+	// restart ends the process once resp is written: the pass did not finish (similarOutcome), the model did not
+	// open, or another snapshot is configured.
 	restart bool
 }
 
@@ -233,10 +234,10 @@ func (s *answersServer) serve(ctx context.Context, r io.Reader) error {
 			}
 			idle = s.after(s.idle)
 		case <-backstop:
+			// The pass is still running: answer as the one-shot would, then end with it unjoined.
 			r := unavailableSimilar(fmt.Sprintf("the similarity pass ran out of time (%v)", s.timeout), nil)
 			s.write(s.similarResult(inFlight, r, warm))
-			inFlight, backstop = "", nil
-			idle = s.after(s.idle)
+			return nil
 		case l, ok := <-lines:
 			if !ok {
 				eof, lines = true, nil
@@ -292,7 +293,8 @@ func (s *answersServer) similar(ctx context.Context, id string, params json.RawM
 	defer func() {
 		if p := recover(); p != nil {
 			fmt.Fprintf(s.errw, "vani: answers serve: internal defect: %v\n%s\n", p, debug.Stack())
-			d.resp, d.restart = answersResponse{ID: id, Error: &serveError{Code: serveErrInternal, Message: fmt.Sprintf("internal defect: %v", p)}}, false
+			// A pass that panicked did not finish: answer, then end the process rather than keep its model.
+			d.resp, d.restart = answersResponse{ID: id, Error: &serveError{Code: serveErrInternal, Message: fmt.Sprintf("internal defect: %v", p)}}, true
 		}
 	}()
 	warm := s.isWarm()
@@ -313,7 +315,7 @@ func (s *answersServer) similar(ctx context.Context, id string, params json.RawM
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	emb, err := s.model(ctx, cfg.Semantic.Snapshot, func(ctx context.Context) (semantic.Embedder, func() error, error) {
-		return openEmbedderJoining(ctx, cfg, s.joinBound)
+		return openEmbedderForExit(ctx, cfg)
 	})
 	switch {
 	case errors.Is(err, errOtherSnapshot):
@@ -323,11 +325,13 @@ func (s *answersServer) similar(ctx context.Context, id string, params json.RawM
 		return d
 	case err != nil:
 		d.resp = s.similarResult(id, unavailableSimilar("the embedding model could not be loaded", err), warm)
+		d.restart = true
 		return d
 	}
-	reply, modelFailed := s.base.embedSimilar(ctx, s.timeout, emb, job)
+	reply, outcome := s.base.embedSimilar(ctx, s.timeout, emb, job)
 	d.resp = s.similarResult(id, reply, warm)
-	if modelFailed {
+	d.restart = outcome != similarFinished
+	if outcome == similarModelFailed {
 		// The one-shot would load a fresh model next time; so does the caller's next process. This request is
 		// E_RESTART, so the caller runs its one-shot now; error.reply is what this model answered.
 		se := &serveError{Code: serveErrRestart, Retryable: true,
@@ -336,40 +340,14 @@ func (s *answersServer) similar(ctx context.Context, id string, params json.RawM
 			se.Reply = d.resp.Result
 		}
 		d.resp = answersResponse{ID: id, Error: se}
-		d.restart = true
-	}
-	if embedLeftRunning(emb, answersServeAbandonWait) {
-		s.mu.Lock()
-		s.ending = true
-		s.mu.Unlock()
-		d.restart = true
 	}
 	return d
-}
-
-// embedLeftRunning reports whether an Embed is still inside emb after waiting up to wait for it: one that callEmbed
-// left behind at its deadline. emb is the tracker openEmbedderJoining returns; any other embedder has no record of
-// its calls, and reads as none running.
-func embedLeftRunning(emb semantic.Embedder, wait time.Duration) bool {
-	t, ok := emb.(*semantic.TrackedEmbedder)
-	return ok && !t.Wait(wait)
-}
-
-// joinBound is how long the model's close waits for an Embed still inside it: idleEmbedJoin, or nothing once one was
-// left running (the close then runs when it returns, and the process does not wait).
-func (s *answersServer) joinBound() time.Duration {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ending {
-		return 0
-	}
-	return idleEmbedJoin
 }
 
 // errOtherSnapshot is model's answer for a snapshot other than the open model's.
 var errOtherSnapshot = errors.New("another snapshot is configured")
 
-// model is the open model, opened by open on the first call. A failed open is not kept: the next call tries again.
+// model is the open model, opened by open on the first call. A failed open is not kept (serve then ends the process).
 // The model of another snapshot is never opened beside it (errOtherSnapshot).
 func (s *answersServer) model(ctx context.Context, snapshot string, open func(context.Context) (semantic.Embedder, func() error, error)) (semantic.Embedder, error) {
 	s.mu.Lock()
