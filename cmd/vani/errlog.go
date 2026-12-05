@@ -31,16 +31,21 @@ var deprecationSeen sync.Map
 // over: it prints the warnings again only when the set of deprecated keys
 // differs from the last one printed (a key renamed away and used again counts
 // as a change). A config with none forgets the last set.
-func (e *env) warnDeprecatedOnce(old []string) {
+func (e *env) warnDeprecatedOnce(old []string) { e.warnDeprecatedOnceAs(e, old) }
+
+// warnDeprecatedOnceAs is warnDeprecatedOnce remembering the set last printed
+// under key, for a caller whose env is made per request: a find under
+// `vani jobs serve` remembers it under its resident, which forgets it on Close.
+func (e *env) warnDeprecatedOnceAs(key any, old []string) {
 	sig := e.configPath + "\n" + strings.Join(old, "\n")
 	if len(old) == 0 {
-		deprecationSeen.Delete(e)
+		deprecationSeen.Delete(key)
 		return
 	}
-	if prev, ok := deprecationSeen.Load(e); ok && prev == sig {
+	if prev, ok := deprecationSeen.Load(key); ok && prev == sig {
 		return
 	}
-	deprecationSeen.Store(e, sig)
+	deprecationSeen.Store(key, sig)
 	e.warnDeprecated(old)
 }
 

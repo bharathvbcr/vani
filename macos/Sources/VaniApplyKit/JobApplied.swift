@@ -146,8 +146,28 @@ struct RefusingJobsBackend: JobsBackend {
 }
 
 extension JobsClient: JobsBackend {
+    /// The least time left in which a find still runs the command when serve will not answer it:
+    /// the one-shot `vani jobs find` takes 2-3 s, so with less it would only be cut off, having
+    /// loaded the ledger beside serve for nothing.
+    public static let findCommandReserve: TimeInterval = 2
+
+    /// `vani jobs find --json --url URL`. With a resident serve, the whole find, serve's start
+    /// included, shares this client's one timeout: it waits for a serve that is starting rather than
+    /// start the command beside it (`JobsServeClient.find`), and runs the command in the time left
+    /// only when serve will not answer and at least `findCommandReserve` is left; otherwise it fails
+    /// as the command's own timeout does. The command is never given serve's `--fresh`: it reads the
+    /// ledger every time.
     public func find(url: String) throws -> JobMatch {
-        try call(["jobs", "find", "--json", "--url", url])
+        let args = ["jobs", "find", "--json", "--url", url]
+        guard let serve else { return try call(args) }
+        let name = "vani jobs find"
+        let deadline = Date().addingTimeInterval(timeout)
+        if let answer = try serve.find(args: ["--url", url], timeout: timeout) {
+            return try Self.decode(answer, name: name, maxOutputBytes: Self.maxOutputBytes)
+        }
+        let left = deadline.timeIntervalSinceNow
+        guard left >= Self.findCommandReserve else { throw BankError("\(name) did not finish within \(Int(timeout)) s") }
+        return try command(args, timeout: left)
     }
 
     public func markApplied(key: String) throws {
@@ -182,6 +202,80 @@ public struct AgentJobsOps: Sendable {
             }
             return (try jobs.ingest(payload: try JobIngest.payload(from: req)), nil)
         } catch { return (nil, String(describing: error)) }
+    }
+}
+
+/// The vani agent's Jobs backends, built per call from the settings saved in `storeDir` (a change in
+/// the app applies to the next call). `find` goes to the agent's resident `vani jobs serve` for those
+/// settings (`JobsClient.find`): it answers in well under a second where the command takes 2-3 s and
+/// over a gigabyte per page. A settings change that names another config or state folder stops the
+/// old serve (`JobsServeClient.shared`). `markApplied` and `ingest` run the command; an ingest's
+/// client carries the serve only so that it can tell serve the ledger was written. The serve is
+/// `findOnly`: one from a vani without find is stopped at its hello and not started again.
+public struct AgentJobsBackends: Sendable {
+    public let storeDir: URL
+    public let vaniBinary: URL
+    private let warmed = WarmOnce()
+    /// A find's whole budget, serve's start included; under the client's XPC call timeout so a hung
+    /// vani is an error, not silence.
+    public let findTimeout: TimeInterval
+
+    public init(storeDir: URL, vaniBinary: URL, findTimeout: TimeInterval = XPCAgentClient.callTimeout - 1) {
+        self.storeDir = storeDir
+        self.vaniBinary = vaniBinary
+        self.findTimeout = findTimeout
+    }
+
+    public var find: AgentJobsOps {
+        AgentJobsOps(jobs: DraftSettings.jobsBackend(loadingFrom: storeDir, vaniBinary: vaniBinary, timeout: findTimeout,
+                                                     resident: true, findOnly: true))
+    }
+
+    public var markApplied: AgentJobsOps {
+        AgentJobsOps(jobs: DraftSettings.jobsBackend(loadingFrom: storeDir, vaniBinary: vaniBinary, timeout: findTimeout))
+    }
+
+    /// Queueing scraped jobs may drain the inbox into the ledger, so it gets its own ceiling
+    /// (`JobsClient.ingestTimeout`).
+    public var ingest: AgentJobsOps {
+        AgentJobsOps(jobs: DraftSettings.jobsBackend(loadingFrom: storeDir, vaniBinary: vaniBinary,
+                                                     timeout: JobsClient.ingestTimeout, resident: true, findOnly: true))
+    }
+
+    /// Begins starting serve for the saved settings on a thread of its own, so a find meets a serve
+    /// that is already loading; returns at once. Only the first call of this value starts anything
+    /// (later ones return): the agent calls it on every browser request, and a serve that died is
+    /// started again only by a find, within its starts. Unreadable settings start nothing, and neither
+    /// does a warm-up whose settings a change has overtaken: it never replaces the serve a request
+    /// started for newer settings (`JobsServeClient.warmShared`).
+    public func warm() {
+        guard warmed.claim() else { return }
+        let storeDir = storeDir, vaniBinary = vaniBinary
+        Thread.detachNewThread {
+            guard let settings = try? DraftSettings.load(from: storeDir) else { return }
+            let paths = settings.jobsPaths
+            JobsServeClient.warmShared(binary: vaniBinary, configPath: paths.config, stateDir: paths.state, findOnly: true)
+        }
+    }
+
+    /// Stops the agent's serve and waits for it to exit (`JobsServeClient.stopShared`, exiting): the
+    /// agent calls it before it exits, so no serve outlives it, and none starts after it.
+    @discardableResult
+    public static func stopServe(grace: TimeInterval = VaniProcess.terminationGrace) -> Bool {
+        JobsServeClient.stopShared(grace: grace, exiting: true)
+    }
+}
+
+/// True for the first `claim` only.
+private final class WarmOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
     }
 }
 

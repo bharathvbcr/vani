@@ -461,23 +461,27 @@ func newInsightFor(cfg config.Config, err error, stateDir string, halfLife float
 // newInsightScoped is newInsightFor learning only the company only names (see
 // learn); "" learns every company.
 func newInsightScoped(cfg config.Config, err error, stateDir string, halfLife float64, snap ledger.Snapshot, m map[posting.Key]marks.Entry, only string) (*insight, error) {
-	return newInsightWith(cfg, err, stateDir, halfLife, snap, m, only, nil, nil, 0)
+	return newInsightWith(cfg, err, stateDir, halfLife, snap, nil, m, only, nil, nil, 0)
 }
 
 // newListInsight is newInsight over a Jobs view read (jobsListRead): every
 // posting's keywords, pay and text hashes come from the read's facts, and its
 // config is the one the read loaded.
 func (e *env) newListInsight(halfLife float64, rd jobsRead) (*insight, error) {
-	return newInsightWith(rd.cfg, rd.cfgErr, e.stateDir, halfLife, rd.snap, rd.m, "", rd.facts, e.resident, rd.gen)
+	return newInsightWith(rd.cfg, rd.cfgErr, e.stateDir, halfLife, rd.snap, nil, rd.m, "", rd.facts, e.resident, rd.gen)
 }
 
 // newInsightWith is newInsightScoped over facts (nil: derive from the text).
+// learn, when not nil, is the records the keywords and blurbs are learned from
+// in place of snap's (jobs find: the row's company read whole, its exclusions
+// applied, while snap's records are lean); it must hold every record of the
+// company only names (every record when only is "").
 // With a resident reader (res, and gen, the generation snap was taken at) it
 // reuses what res kept: the company-history groups of gen's records, the
 // opened semantic scores, and the per-title and per-place answers (rankMemo).
 // Everything computed from the marks, the clock and the rest of the config is
 // computed here, for this read.
-func newInsightWith(cfg config.Config, err error, stateDir string, halfLife float64, snap ledger.Snapshot, m map[posting.Key]marks.Entry, only string, facts *textFacts, res *jobsResident, gen uint64) (*insight, error) {
+func newInsightWith(cfg config.Config, err error, stateDir string, halfLife float64, snap ledger.Snapshot, learn []ledger.Record, m map[posting.Key]marks.Entry, only string, facts *textFacts, res *jobsResident, gen uint64) (*insight, error) {
 	v, verr := jobinsight.Default()
 	if verr != nil {
 		return nil, verr
@@ -499,7 +503,11 @@ func newInsightWith(cfg config.Config, err error, stateDir string, halfLife floa
 		in.target = v.Terms(cfg.TargetSummary)
 		in.info.Target, in.info.TargetTerms = true, len(in.target)
 	}
-	in.learn(snap, m, only)
+	if learn != nil {
+		in.learn(ledger.Snapshot{Records: learn}, m, only)
+	} else {
+		in.learn(snap, m, only)
+	}
 	marked := make(map[posting.Key]marks.Mark, len(m))
 	for k, e := range m {
 		marked[k] = e.Mark
@@ -556,7 +564,11 @@ func newInsightWith(cfg config.Config, err error, stateDir string, halfLife floa
 	if in.manual != nil {
 		in.manual.facts = in.storedFacts
 	}
-	in.keepBlends(cfg, err == nil, kb, kbOK, len(snap.Records))
+	// A find (learn set) enriches its one row at index -1, which reads no kept
+	// Blend: it keeps none, so it neither allocates nor replaces a view's.
+	if learn == nil {
+		in.keepBlends(cfg, err == nil, kb, kbOK, len(snap.Records))
+	}
 	// One walk of the resume store, not a probe per job. An unusable store shows
 	// per job (jobview.ResumeOf), so it can never look like "no resume".
 	rs, rerr := resumestore.Open(stateDir)
