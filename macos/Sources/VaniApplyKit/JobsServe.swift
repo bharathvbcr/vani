@@ -104,11 +104,22 @@ public final class JobsServeClient: @unchecked Sendable {
             self.stdin = stdin
             self.generation = generation
         }
-        /// Writes one whole line; false when stdin is closed or the write failed (serve is gone).
-        func write(_ line: Data) -> Bool {
-            writeLock.lock()
+        /// Writes one whole line by `deadline`: `.failed` when stdin is closed or the write failed
+        /// (serve is gone), `.timedOut` when another write held stdin until `deadline` or this one was
+        /// still under way then. A write lasts that long only while serve does not read its stdin, so
+        /// at `deadline` a write still under way calls `stalled`, which ends serve and so fails the write.
+        func write(_ line: Data, until deadline: Date, stalled: @escaping @Sendable () -> Void) -> WriteOutcome {
+            guard writeLock.lock(before: deadline) else { return .timedOut }
             defer { writeLock.unlock() }
-            return !closed && JobsServeClient.writeAll(line, to: input)
+            if closed { return .failed }
+            let watch = WriteWatch()
+            DispatchQueue.global().asyncAfter(deadline: .now() + max(0, deadline.timeIntervalSinceNow)) {
+                if watch.expire() { stalled() }
+            }
+            let ok = JobsServeClient.writeAll(line, to: input)
+            let expired = !watch.finish()
+            if ok { return .written }
+            return expired ? .timedOut : .failed
         }
         /// Closes stdin once a write under way has ended. A write blocks only while serve does not
         /// read, so a caller holding the client's `lock` (which serve's reader needs) closes on
@@ -135,6 +146,18 @@ public final class JobsServeClient: @unchecked Sendable {
         func closeInputLater() {
             DispatchQueue.global().async { self.closeInput() }
         }
+    }
+
+    enum WriteOutcome { case written, failed, timedOut }
+
+    /// Which of a write's end and its deadline came first.
+    private final class WriteWatch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var settled = false
+        /// True when the deadline came first (the write is still under way).
+        func expire() -> Bool { lock.lock(); defer { lock.unlock() }; if settled { return false }; settled = true; return true }
+        /// True when the write ended first.
+        func finish() -> Bool { lock.lock(); defer { lock.unlock() }; if settled { return false }; settled = true; return true }
     }
 
     /// One request waiting for its line.
@@ -181,6 +204,9 @@ public final class JobsServeClient: @unchecked Sendable {
                                    disabled: "this process is exiting; each Jobs request runs its command")
         }
         if let (have, client) = current, have == id { return client }
+        // A caller (or a warm-up) may still hold the replaced client: it must not start a serve that
+        // nothing would track or stop. Its requests run the command from now on.
+        current?.1.retire("replaced by a serve for other settings; each Jobs request runs its command")
         current?.1.stop()
         let client = JobsServeClient(binary: binary, configPath: configPath, stateDir: stateDir, findOnly: findOnly)
         current = (id, client)
@@ -352,8 +378,8 @@ public final class JobsServeClient: @unchecked Sendable {
     /// waits for its hello. Nil means serve will not answer this find and the caller runs the command
     /// in the time left: serve is disabled, backing off after a death, could not start, died or was
     /// stopped before its hello or with the request open, does not offer find, was busy twice, or
-    /// refused the request. Throws the command's timeout when the time runs out while serve starts or
-    /// computes, `VaniCallCancelled` when `cancellation` is set, and as `ask` for serve's answers.
+    /// refused the request. Throws the command's timeout when the time runs out while serve starts,
+    /// computes, or does not read the request (a serve that stopped reading is then ended as hung), `VaniCallCancelled` when `cancellation` is set, and as `ask` for serve's answers.
     public func find(args: [String], timeout: TimeInterval, cancellation: CancelFlag? = nil) throws -> Answer? {
         let name = "vani jobs find"
         let deadline = Date().addingTimeInterval(timeout)
@@ -415,7 +441,14 @@ public final class JobsServeClient: @unchecked Sendable {
     /// the call's own, named in its timeout error.
     private func exchange(op: String, params: [String: Any], name: String, writes: Bool, deadline: Date,
                           timeout: TimeInterval, cancellation: CancelFlag?) throws -> (String, Data)? {
-        guard let (id, waiter) = send(op: op, params: params) else { return nil }
+        let id: String, waiter: Waiter
+        switch send(op: op, params: params, deadline: deadline) {
+        case .notAsked: return nil
+        case .timedOut:
+            // The line was not written whole (serve was not reading), so serve never ran it.
+            throw BankError("\(name) did not finish within \(Int(timeout)) s")
+        case let .sent(i, w): (id, waiter) = (i, w)
+        }
         while waiter.done.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
             if cancellation?.isSet == true {
                 forget(id)
@@ -555,22 +588,28 @@ public final class JobsServeClient: @unchecked Sendable {
     /// serve is not to be asked now: disabled, backing off after a death, not ready (in which
     /// case a start is begun in the background if none is under way), not offering `op`, or the
     /// request is longer than serve reads.
-    private func send(op: String, params: [String: Any]) -> (String, Waiter)? {
+    private enum Sent { case sent(String, Waiter), notAsked, timedOut }
+
+    private func send(op: String, params: [String: Any], deadline: Date) -> Sent {
         lock.lock()
-        guard disabled == nil else { lock.unlock(); return nil }
+        guard disabled == nil else { lock.unlock(); return .notAsked }
         guard let r = running else {
             startLocked()
             lock.unlock()
-            return nil
+            return .notAsked
         }
-        guard ready, served.contains(op), let (id, w, line) = registerLocked(op: op, params: params) else { lock.unlock(); return nil }
+        guard ready, served.contains(op), let (id, w, line) = registerLocked(op: op, params: params) else { lock.unlock(); return .notAsked }
         guard line.count <= Self.maxRequestBytes else {
             pending[id] = nil
             lock.unlock()
-            return nil
+            return .notAsked
         }
         lock.unlock()
-        return writeRequest(line, id: id, to: r) ? (id, w) : nil
+        switch writeRequest(line, id: id, to: r, deadline: deadline) {
+        case .written: return .sent(id, w)
+        case .failed: return .notAsked
+        case .timedOut: return .timedOut
+        }
     }
 
     /// Registers a waiter for a new request and returns its line. Called with `lock` held.
@@ -585,16 +624,24 @@ public final class JobsServeClient: @unchecked Sendable {
 
     /// Writes a request line to serve, whole, without holding `lock`: serve reads stdin only while
     /// it can write stdout, and stdout is read by a thread that needs `lock`. A failed write means
-    /// serve is gone; the request runs the command.
-    private func writeRequest(_ line: Data, id: String, to r: Running) -> Bool {
-        let ok = r.write(line)
-        if !ok {
+    /// serve is gone; the request runs the command. A write still under way at `deadline` means serve
+    /// has stopped reading: it is taken as hung and ended as a death is (`diedLocked`, so a restart
+    /// counts against `maxStarts`), which fails the write. A serve that reads but answers late is not
+    /// ended: its write is long done, and the wait for its line runs out as a timeout.
+    private func writeRequest(_ line: Data, id: String, to r: Running, deadline: Date) -> WriteOutcome {
+        let outcome = r.write(line, until: deadline) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.diedLocked(r.generation)
+            self.lock.unlock()
+        }
+        if outcome != .written {
             lock.lock()
             pending[id] = nil
-            diedLocked(r.generation)
+            if outcome == .failed { diedLocked(r.generation) }
             lock.unlock()
         }
-        return ok
+        return outcome
     }
 
     private func forget(_ id: String) {
@@ -647,7 +694,8 @@ public final class JobsServeClient: @unchecked Sendable {
             return
         }
         let greeter = Thread { [weak self] in
-            guard let self, self.writeRequest(line, id: id, to: r) else { return }
+            guard let self,
+                  self.writeRequest(line, id: id, to: r, deadline: Date().addingTimeInterval(Self.helloTimeout)) == .written else { return }
             self.greet(r, id: id, waiter: w)
         }
         greeter.stackSize = 128 * 1024

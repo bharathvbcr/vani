@@ -12,6 +12,8 @@ final class JobsServeFindTests: XCTestCase {
     /// What the fake's serve does with a find request.
     enum OnFind: String {
         case reply, die, busy, busyOnce, refuseFresh, failFresh
+        /// Answers each find after 2 s, reading nothing meanwhile.
+        case slow
     }
 
     /// A fake vani in a directory of its own. As `jobs serve` it appends its state folder to `starts` and its pid to `pids`,
@@ -55,6 +57,7 @@ final class JobsServeFindTests: XCTestCase {
         case .busyOnce: onFindScript = "if [ $n = 1 ]; then \(busy); else \(reply); fi"
         case .refuseFresh: onFindScript = "case \"$line\" in *--fresh*) \(bad) ;; *) \(reply) ;; esac"
         case .failFresh: onFindScript = "case \"$line\" in *--fresh*) \(failed) ;; *) \(reply) ;; esac"
+        case .slow: onFindScript = "/bin/sleep 2; \(reply)"
         }
         let script = #"""
         #!/bin/sh
@@ -483,6 +486,82 @@ final class JobsServeFindTests: XCTestCase {
         let (b, _) = try agent(f, state: old)
         b.warm()
         XCTAssertTrue(eventually { f.starts == [new, old] })
+    }
+
+    /// A client that `shared` replaced (other settings) is stopped for good: one a caller still holds,
+    /// or a warm-up picked before the replacement, starts no serve that nothing would track.
+    func testAReplacedClientStartsNoServe() throws {
+        let f = try fake()
+        let one = try tempDir(self).path, two = try tempDir(self).path
+        _ = try agent(f, state: one) // the teardown stops the shared serve
+        let old = JobsServeClient.shared(binary: f.vani, configPath: nil, stateDir: one, findOnly: true)
+        XCTAssertNotNil(try old.find(args: ["--url", Self.page], timeout: 4))
+        let new = JobsServeClient.shared(binary: f.vani, configPath: nil, stateDir: two, findOnly: true)
+        old.start()
+        XCTAssertNil(try old.find(args: ["--url", Self.page], timeout: 4), "the replaced client asked a serve")
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(f.starts, [one], "the replaced client started a serve nothing tracks")
+        XCTAssertNotNil(old.unavailable)
+        XCTAssertNotNil(try new.find(args: ["--url", Self.page], timeout: 4))
+        XCTAssertEqual(f.starts, [one, two])
+    }
+
+    /// A find whose request cannot be written (serve stopped reading and its stdin is full) ends by its
+    /// deadline, as does one queued behind that write: serve is taken as hung and terminated, and
+    /// later finds follow the rules for a serve that died.
+    func testAFindAgainstAServeThatStoppedReadingEndsByItsDeadline() throws {
+        let f = try fake(stallAfterHello: true)
+        let s = serve(f)
+        s.start()
+        XCTAssertTrue(eventually { s.isReady })
+        let pid = try XCTUnwrap(s.pid)
+        let big = String(repeating: "a", count: 1 << 20) // far past a pipe's buffer
+        let margin = 1.0
+        let first = Locked<(Double, String)?>(nil), second = Locked<(Double, String)?>(nil)
+        let done = DispatchGroup()
+        func run(_ args: [String], _ timeout: Double, into box: Locked<(Double, String)?>) {
+            done.enter()
+            DispatchQueue.global().async {
+                let t = Date()
+                var outcome: String
+                do { outcome = "returned \(String(describing: try s.find(args: args, timeout: timeout)))" } catch { outcome = "\(error)" }
+                box.mutate { $0 = (Date().timeIntervalSince(t), outcome) }
+                done.leave()
+            }
+        }
+        run(["--url", big], 2, into: first)
+        Thread.sleep(forTimeInterval: 0.3) // the first write fills the pipe and blocks
+        run(["--url", Self.page], 0.5, into: second) // waits behind that write
+        XCTAssertEqual(done.wait(timeout: .now() + 2 + margin + 1), .success, "a find outlived its deadline")
+        let (t1, o1) = try XCTUnwrap(first.value), (t2, o2) = try XCTUnwrap(second.value)
+        XCTAssertLessThanOrEqual(t1, 2 + margin, o1)
+        XCTAssertLessThanOrEqual(t2, 0.5 + margin, o2)
+        XCTAssertTrue(o1.contains("did not finish within 2 s"), o1)
+        XCTAssertTrue(o2.contains("did not finish within 0 s"), o2)
+        XCTAssertTrue(eventually(5) { kill(pid, 0) == -1 }, "the serve that stopped reading was left running")
+        // As after a death: within the backoff a find runs the command; after it, serve starts again.
+        XCTAssertNil(try s.find(args: ["--url", Self.page], timeout: 1))
+        XCTAssertEqual(f.starts.count, 1)
+        Thread.sleep(forTimeInterval: JobsServeClient.restartBackoff + 0.2)
+        _ = try? s.find(args: ["--url", Self.page], timeout: 0.5)
+        XCTAssertEqual(f.starts.count, 2)
+    }
+
+    /// A serve that is slow to answer but still reads its stdin is not taken as hung: a find that
+    /// runs out of time is a timeout, as before, and the same serve answers the next one.
+    func testASlowServeThatStillReadsIsNotStopped() throws {
+        let f = try fake(onFind: .slow)
+        let s = serve(f)
+        s.start()
+        XCTAssertTrue(eventually { s.isReady })
+        let pid = try XCTUnwrap(s.pid)
+        XCTAssertThrowsError(try s.find(args: ["--url", Self.page], timeout: 0.5)) { error in
+            XCTAssertTrue("\(error)".contains("did not finish within"), "\(error)")
+        }
+        XCTAssertNotNil(try s.find(args: ["--url", Self.page], timeout: 6))
+        XCTAssertEqual(s.pid, pid, "the slow serve was stopped")
+        XCTAssertEqual(f.starts.count, 1)
+        XCTAssertNil(s.unavailable)
     }
 
     // MARK: the serve's end
