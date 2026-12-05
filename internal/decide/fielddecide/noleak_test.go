@@ -251,3 +251,51 @@ func TestPersonalShapedOptionsNeverReachTheSelectQuestion(t *testing.T) {
 		}
 	}
 }
+
+// The field label is copied into the question's context, so a page that
+// renders the applicant's own email or phone into a label must not reach the
+// backend: a contact-shaped label reads personal_field in both families, and
+// no request is built. "Country" (select) and a label with a year range are
+// still asked.
+func TestPersonalShapedLabelsNeverReachEitherQuestion(t *testing.T) {
+	bank := []autofill.Answer{
+		{Key: "notice", Labels: []string{"Send the code to"}, Value: []string{"two weeks"}},
+		{Key: "notice_2", Labels: []string{"Send the code to"}, Value: []string{"one month"}},
+	}
+	for _, l := range []string{
+		"Send the code to 555-0100?",
+		"Send the code to +1 (555) 010-0199",
+		"Is pers-1@example.test still where we send the code?",
+		"Send the code to WWW.Example.Test/pers",
+	} {
+		f := &fake{reply: pick(0)}
+		a := newAsker(true, f, t.TempDir())
+		sel := a.Select(context.Background(), choiceField(l, []string{"Yes", "No"}))
+		in := a.Input(context.Background(), fieldtriage.Field{ID: "f", Label: l, Kind: fieldtriage.KindText}, bank)
+		for name, p := range map[string]Proposal{"select": sel, "input": in.Proposal} {
+			if p.Reading != decide.NotAsked || p.Detail != "personal_field" {
+				t.Errorf("%s %q: %+v", name, l, p)
+			}
+		}
+		if f.calls() != 0 || in.Candidates != nil {
+			t.Errorf("%q: %d calls, candidates %v", l, f.calls(), in.Candidates)
+		}
+		for _, q := range f.asked {
+			t.Errorf("%q: a request was built: %s", l, q.Context)
+		}
+	}
+	f := &fake{reply: pick(0)}
+	a := newAsker(true, f, t.TempDir())
+	if p := a.Select(context.Background(), choiceField("Country", []string{"Canada", "Mexico"})); p.Reading != decide.Answered {
+		t.Errorf("Country select: %+v", p)
+	}
+	if p := a.Select(context.Background(), choiceField("Employment 2019-2023: send the code?", []string{"Yes", "No"})); p.Reading != decide.Answered {
+		t.Errorf("year-range select: %+v", p)
+	}
+	if r := a.Input(context.Background(), fieldtriage.Field{ID: "f", Label: "Send the code to 2019-2023", Kind: fieldtriage.KindText}, bank); r.Reading != decide.Answered {
+		t.Errorf("year-range input: %+v", r.Proposal)
+	}
+	if f.calls() != 3 {
+		t.Errorf("%d calls, want 3", f.calls())
+	}
+}
