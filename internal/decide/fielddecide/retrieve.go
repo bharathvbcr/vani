@@ -132,10 +132,12 @@ func retrieve(label string, bank []autofill.Answer) []Candidate {
 // and cut, never anything outside it. Only the key and label wordings of
 // answers embeddable() allows reach the Ranker, never a saved value. An answer
 // that may not be embedded (contact, identity, organisation, date, location)
-// is still found by word overlap and listed ahead of the ranked ones. When the
-// embedder cannot rank, the word-overlap list is returned with the reason.
+// is still found by word overlap and listed ahead of the ranked ones. A field
+// label that names a barred word is never embedded either: that field gets the
+// word-overlap list and no re-rank. When the embedder cannot rank, the
+// word-overlap list is returned with the reason.
 func retrieveRanked(ctx context.Context, rr *Rerank, label string, bank []autofill.Answer) ([]Candidate, string) {
-	if rr == nil || len(textsim.TokenSet(textsim.Words(label, maxWordBytes))) == 0 {
+	if rr == nil || len(textsim.TokenSet(textsim.Words(label, maxWordBytes))) == 0 || barredWording(label) {
 		return retrieve(label, bank), ""
 	}
 	var barred, ranked []poolEntry

@@ -274,9 +274,16 @@ func TestOnlyAllowedWordingsReachTheRanker(t *testing.T) {
 	if got := values(res.Candidates); len(got) == 0 || got[0] != "VALUE-SEED-mail@example.test" {
 		t.Fatalf("the lexical match for an email field is not first: %v", got)
 	}
-	for _, d := range rr.docs {
+	for _, d := range append(rr.docs, rr.queries...) {
 		if strings.Contains(d, "ZQXV") {
 			t.Errorf("a barred wording reached the ranker on the email field: %q", d)
+		}
+	}
+	// A field label is read with its separators as spaces too.
+	a.Input(context.Background(), textField("ZQXV_home_city"), bank)
+	for _, q := range rr.queries {
+		if strings.Contains(q, "ZQXV") {
+			t.Errorf("a barred field label reached the ranker: %q", q)
 		}
 	}
 }
