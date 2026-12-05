@@ -51,7 +51,7 @@ func NewRanker(e Embedder, dir string, query, doc Kind) *Ranker {
 
 // NewTesslRanker ranks with the EmbeddingGemma 2 embedder, loaded on the first
 // Rank. In a build without -tags tessl every Rank is ErrUnavailable. Pass
-// KindQuery and KindDocument: on lane E's synthetic rows they ordered field
+// KindQuery and KindDocument: on synthetic upstream rows they ordered field
 // answers and skills at least as well as KindSimilarity for both, and clearly
 // better for skills (internal/decide/skillpick recall_real_test.go).
 func NewTesslRanker(c TesslConfig, dir string, query, doc Kind) *Ranker {

@@ -14,8 +14,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/semantic"
 )
 
-// This file is the recall@k comparison between word-overlap retrieval (lane D)
-// and the embedding re-rank, over lane E's synthetic-persona field-input rows
+// This file is the recall@k comparison between word-overlap retrieval (retrieve.go)
+// and the embedding re-rank, over synthetic-persona field-input rows
 // (Lappi-decision qd-prep synth_form.rs, family form.field_input). The rows are
 // synthetic: no owner text is read. recallRows and recallField are plain code so
 // the offline test below can check them with the fake embedder; the real-model

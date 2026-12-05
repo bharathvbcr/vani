@@ -20,14 +20,14 @@ var recallVariants = map[string][2]semantic.Kind{
 	"sts_sts":        {semantic.KindSimilarity, semantic.KindSimilarity},
 }
 
-// TestRealRecallFieldInput runs the comparison with EmbeddingGemma 2 on lane E's
-// synthetic rows. Set VANI_TESSL_SNAPSHOT, LANE_R_ROWS (the pool's
-// examples.jsonl) and optionally LANE_R_OUT (a file for the counts as JSON). It
+// TestRealRecallFieldInput runs the comparison with EmbeddingGemma 2 on the
+// synthetic form.field_input rows. Set VANI_TESSL_SNAPSHOT, VANI_RECALL_ROWS (the
+// pool's examples.jsonl) and optionally VANI_RECALL_OUT (a file for the counts as JSON). It
 // logs and writes counts only, and uses a temporary vector cache.
 func TestRealRecallFieldInput(t *testing.T) {
-	snap, rowsPath := os.Getenv("VANI_TESSL_SNAPSHOT"), os.Getenv("LANE_R_ROWS")
+	snap, rowsPath := os.Getenv("VANI_TESSL_SNAPSHOT"), os.Getenv("VANI_RECALL_ROWS")
 	if snap == "" || rowsPath == "" {
-		t.Skip("set VANI_TESSL_SNAPSHOT and LANE_R_ROWS")
+		t.Skip("set VANI_TESSL_SNAPSHOT and VANI_RECALL_ROWS")
 	}
 	data, err := os.ReadFile(rowsPath)
 	if err != nil {
@@ -60,7 +60,7 @@ func TestRealRecallFieldInput(t *testing.T) {
 			t.Errorf("%s: %d rows fell back to word overlap, so the embedding arm is not a measurement", name, res.EmbedFallbacks)
 		}
 	}
-	if p := os.Getenv("LANE_R_OUT"); p != "" {
+	if p := os.Getenv("VANI_RECALL_OUT"); p != "" {
 		b, err := json.Marshal(out)
 		if err != nil {
 			t.Fatal(err)

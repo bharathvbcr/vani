@@ -1196,7 +1196,7 @@ disabled with `VANI_NO_IDLE_WARM=1`):
   value; contact, identity, organisation, date and location wordings are barred, as in
   `internal/semantic`) and eligible skill terms are embedded; their vectors are kept in
   `semantic/semantic-vectors.json` (hash-keyed, no text). Off, nothing is read, embedded or written.
-  Measured 2026-12-05 on lane E's synthetic persona rows (EmbeddingGemma 2, query and document
+  Measured 2026-12-05 on synthetic persona rows (EmbeddingGemma 2, query and document
   prompts; `recall_real_test.go` in both packages). Field input, 288 rows, 24 distinct label and
   key pairs, banks of 5 to 9 answers (so recall@16 is 1.0 for any arm that keeps the pool): recall@1
   is 0.333 for the shipped word-overlap retrieval (with its 0.3 floor), 0.729 for the same word

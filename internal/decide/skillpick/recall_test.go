@@ -15,7 +15,7 @@ import (
 )
 
 // The recall@k comparison between the word-overlap shortlist and the embedding
-// re-rank on lane E's synthetic skills-picker rows (Lappi-decision qd-prep
+// re-rank on synthetic skills-picker rows (Lappi-decision qd-prep
 // synth_form.rs, family career.skill_pick). A row's own list is 3 to 16 skills,
 // which Shortlist keeps whole, so the rows are scored against the whole skill
 // catalog the rows draw from: the union of every row's options, the pool a
