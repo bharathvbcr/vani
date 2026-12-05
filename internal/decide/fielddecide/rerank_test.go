@@ -254,6 +254,7 @@ func TestOnlyAllowedWordingsReachTheRanker(t *testing.T) {
 		{Key: "ZQXV_secret", Value: []string{"VALUE-SEED-12"}, Kind: "password"},
 		{Key: "ZQXV_multi", Value: []string{"VALUE-SEED-13", "VALUE-SEED-14"}},
 		{Key: "ZQXV_birth", Labels: []string{"ZQXV date of birth"}, Value: []string{"VALUE-SEED-15"}},
+		{Key: "ZQXV_role", Labels: []string{"Current role employer"}, Value: []string{"VALUE-SEED-16"}},
 	}
 	rr := newRecRanker("")
 	a := newAsker(true, &fake{reply: pick(0)}, t.TempDir()).WithRerank(NewRerank(true, rr))
@@ -269,14 +270,22 @@ func TestOnlyAllowedWordingsReachTheRanker(t *testing.T) {
 	if got := values(res.Candidates); len(got) < 2 || got[0] != "VALUE-SEED-ok" {
 		t.Fatalf("candidates = %v", got)
 	}
-	// A contact answer is still found by word overlap, ahead of the ranked ones.
+	// An answer barred from the embedder but not personal (an employer) is still
+	// found by word overlap, ahead of the ranked ones.
+	res = a.Input(context.Background(), textField("Current role"), bank)
+	if got := values(res.Candidates); res.Rank != RankEmbedding || len(got) < 2 || got[0] != "VALUE-SEED-16" {
+		t.Fatalf("the lexical match for a barred answer is not first: rank %q, %v", res.Rank, got)
+	}
+	// A personal field (email) is not asked: nothing is retrieved, ranked or
+	// offered for it.
+	calls := rr.calls
 	res = a.Input(context.Background(), textField("ZQXV Email address"), bank)
-	if got := values(res.Candidates); len(got) == 0 || got[0] != "VALUE-SEED-mail@example.test" {
-		t.Fatalf("the lexical match for an email field is not first: %v", got)
+	if res.Reading != decide.NotAsked || res.Detail != "personal_field" || res.Candidates != nil || rr.calls != calls {
+		t.Fatalf("an email field: %+v, candidates %v, %d ranker calls", res.Proposal, values(res.Candidates), rr.calls-calls)
 	}
 	for _, d := range append(rr.docs, rr.queries...) {
-		if strings.Contains(d, "ZQXV") {
-			t.Errorf("a barred wording reached the ranker on the email field: %q", d)
+		if strings.Contains(d, "ZQXV") || strings.Contains(d, "VALUE-SEED") {
+			t.Errorf("a barred wording or a value reached the ranker: %q", d)
 		}
 	}
 	// A field label is read with its separators as spaces too.

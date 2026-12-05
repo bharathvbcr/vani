@@ -45,7 +45,9 @@ const maxLabelWordings = 4
 // answerPool returns every answer of bank that may be offered for label, in bank
 // order, each with its word-overlap score and no minimum on it. An answer is
 // left out when it is multi-valued, a file or password, flagged for review,
-// empty or too long to be an option, or sensitive by key, wording or value.
+// empty or too long to be an option, or personal data by key, wording or value
+// (personalAnswer): a personal answer is dropped here, before anything is
+// scored, embedded or built for a question.
 func answerPool(label string, bank []autofill.Answer) []poolEntry {
 	want := textsim.TokenSet(textsim.Words(label, maxWordBytes))
 	var out []poolEntry
@@ -57,7 +59,7 @@ func answerPool(label string, bank []autofill.Answer) []poolEntry {
 			continue
 		}
 		v := strings.TrimSpace(a.Value[0])
-		if v == "" || len(v) > decide.MaxOptionBytes || !utf8.ValidString(v) || sensitiveAnswer(a, v) {
+		if v == "" || len(v) > decide.MaxOptionBytes || !utf8.ValidString(v) || personalAnswer(a, v) {
 			continue
 		}
 		key := keyWords.Replace(a.Key)
@@ -214,18 +216,20 @@ func distinctValues(lists ...[]poolEntry) int {
 	return len(seen)
 }
 
-// embedBarred names the wordings an Embedder never sees, following the rule in
-// internal/semantic (semantic.go: org names, dates, locations and every contact
-// field never reach an Embedder; profile.go reads only role titles, stack terms
-// and bullet text): contact details and links, names, addresses and places,
-// organisations, dates, and identity or demographic facts. It is a denylist
-// over the words of a key or label, so it can miss a wording; the structural
-// guard is that no saved value is ever embedded.
-var embedBarred = regexp.MustCompile(`(?i)\b(?:e-?mails?|phone|mobile|cell|tel|telephone|fax|contact|address|street|city|town|state|province|county|country|region|location|zip|postal|postcode|linkedin|github|gitlab|twitter|website|portfolio|url|link|links|name|names|surname|username|ssn|social|passport|licen[cs]e|birth|birthday|dob|age|gender|pronouns?|sex|ethnic\w*|race|veteran|disabilit\w*|marital|company|employer|organi[sz]ation|school|university|college|institution|date|salary|compensation)\b`)
+// embedOnly names the wordings an Embedder never sees beyond personal data,
+// following the rule in internal/semantic (semantic.go: org names, dates,
+// locations and every contact field never reach an Embedder; profile.go reads
+// only role titles, stack terms and bullet text): organisations, dates, pay,
+// and identity or demographic words read alone. Names, contact details, links,
+// addresses and places are fieldtriage.Personal's, the one classifier, and are
+// not repeated here. It is a denylist over the words of a key or label, so it
+// can miss a wording; the structural guard is that no saved value is ever
+// embedded.
+var embedOnly = regexp.MustCompile(`(?i)\b(?:ssn|social|passport|licen[cs]e|birth|birthday|dob|age|gender|pronouns?|sex|ethnic\w*|race|veteran|disabilit\w*|marital|company|employer|organi[sz]ation|school|university|college|institution|date|salary|compensation)\b`)
 
 // embeddable reports whether an answer's wordings may be embedded: a text-like
 // answer whose key and every label (not only the ones embedded) name none of
-// embedBarred.
+// barredWording.
 func embeddable(a autofill.Answer) bool {
 	switch a.Kind {
 	case "email", "tel", "url", "date", "datetime", "file", "password", "hidden":
@@ -242,27 +246,35 @@ func embeddable(a autofill.Answer) bool {
 	return true
 }
 
-// barredWording reports whether s names any of embedBarred, read as written
-// and with its separators as spaces: the pattern anchors on words, and an
-// underscore is a word character, so "email_address" names email only once its
-// underscore is a space.
+// barredWording reports whether s is personal data (fieldtriage.Personal,
+// which also reads separators as spaces and fails closed on text it cannot
+// read) or names any of embedOnly, read as written and with its separators as
+// spaces: the pattern anchors on words, and an underscore is a word character.
 func barredWording(s string) bool {
-	return embedBarred.MatchString(s) || embedBarred.MatchString(keyWords.Replace(s))
+	return fieldtriage.Personal(s) || embedOnly.MatchString(s) || embedOnly.MatchString(keyWords.Replace(s))
 }
 
-// sensitiveAnswer reports whether an answer's key, wording or value is one a
-// guard pattern pins (work authorization, self-identification, consent). The
-// key and each wording are read as written and with their separators as
-// spaces: the patterns anchor on words, so "work_authorization" is pinned only
-// once its underscore is a space.
-func sensitiveAnswer(a autofill.Answer, value string) bool {
-	if fieldtriage.Sensitive(keyWords.Replace(a.Key)) != "" || fieldtriage.Sensitive(value) != "" {
+// personalAnswer reports whether an answer may never be offered to a model
+// because it is personal data under the repository rule (name, contact, work
+// authorization) or a subject the guard pins: its kind is a contact kind, its
+// key or any label names one (fieldtriage.Personal, which reads separators as
+// spaces), or its value has a personal word or a contact shape
+// (fieldtriage.PersonalValue). It fails closed: an answer with no key or label
+// to read, or a key or label the classifier cannot read, is treated as personal.
+func personalAnswer(a autofill.Answer, value string) bool {
+	switch a.Kind {
+	case "email", "tel", "url":
+		return true
+	}
+	named := strings.TrimSpace(a.Key) != ""
+	if fieldtriage.Personal(a.Key) || fieldtriage.PersonalValue(value) {
 		return true
 	}
 	for _, l := range a.Labels {
-		if fieldtriage.Sensitive(l) != "" || fieldtriage.Sensitive(keyWords.Replace(l)) != "" {
+		if fieldtriage.Personal(l) {
 			return true
 		}
+		named = named || strings.TrimSpace(l) != ""
 	}
-	return false
+	return !named
 }

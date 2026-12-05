@@ -166,3 +166,45 @@ func TestSensitiveCoversGuardAndBroaderPattern(t *testing.T) {
 		}
 	}
 }
+
+// Personal is the one reading of "personal data" (name, contact, work
+// authorization and the subjects Sensitive pins) for wordings that may reach
+// a model: keys and labels with separators folded, in any case, and it fails
+// closed on text it cannot read.
+func TestPersonalReadsNameContactAndGuardedWordings(t *testing.T) {
+	for _, s := range []string{
+		"First name", "first_name", "FIRST-NAME", "Last.Name", "Full Name", "Preferred_Name",
+		"Email", "E-mail address", "EMAIL_ADDRESS", "e-mails", "Phone", "phone_number", "Mobile-Number", "Cell",
+		"Home address", "street_address", "City", "Postal code", "zip", "Country of residence", "Current location",
+		"LinkedIn", "linkedin_url", "GitHub profile", "Portfolio website", "Personal URL",
+		"work_authorization", "Work-Authorization", "visa status", "date_of_birth", "Gender",
+		"pre\xffferred",                      // not UTF-8
+		strings.Repeat("x", MaxLabelRunes+1), // over the label cap
+		"\uff25mail",                         // fullwidth E
+	} {
+		if !Personal(s) {
+			t.Errorf("Personal(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{
+		"", "Preferred topic", "preferred_topic", "Notice period", "Years of experience",
+		"Why do you want to work here?", "Favourite programming language", "Salary expectations",
+	} {
+		if Personal(s) {
+			t.Errorf("Personal(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestPersonalValueReadsContactShapes(t *testing.T) {
+	for _, v := range []string{"someone@example.test", "https://example.test/p", "www.example.test", "+1 (555) 010-0199", "5550100199", "my email is x"} {
+		if !PersonalValue(v) {
+			t.Errorf("PersonalValue(%q) = false, want true", v)
+		}
+	}
+	for _, v := range []string{"two weeks", "5", "compilers", "100k-120k", "Open to it"} {
+		if PersonalValue(v) {
+			t.Errorf("PersonalValue(%q) = true, want false", v)
+		}
+	}
+}

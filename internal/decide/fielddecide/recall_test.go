@@ -131,7 +131,7 @@ type fieldRecall struct {
 	Rows             int    `json:"rows"`
 	NoulRows         int    `json:"noul_rows"`
 	Skipped          int    `json:"skipped_rows"`
-	GuardedRows      int    `json:"rows_whose_gold_the_sensitive_guard_removes"`
+	GuardedRows      int    `json:"rows_whose_gold_the_personal_guard_removes"`
 	DistinctLabels   int    `json:"distinct_labels"`
 	DistinctPairs    int    `json:"distinct_label_gold_key_pairs"`
 	BankMin, BankMax int    `json:"-"`
@@ -237,21 +237,29 @@ func TestRecallHarnessReadsRowsAndScoresBothArms(t *testing.T) {
 
 // A row the re-rank does not rank by design (a barred field label, or fewer
 // than two values) is not an embedder that failed: it is counted apart, so a
-// real run's fallback count still means the embedder broke.
+// real run's fallback count still means the embedder broke. A row whose gold
+// answer is personal data never reaches either arm: it is counted as guarded.
 func TestRecallCountsUnrankedRowsApartFromFallbacks(t *testing.T) {
 	rows := []fieldRow{{
+		label:   "Current employer",
+		goldKey: "current employer",
+		bank: []autofill.Answer{
+			{Key: "current employer", Value: []string{"Example Works"}},
+			{Key: "favourite colour", Value: []string{"teal"}},
+			{Key: "notice period", Value: []string{"two weeks"}},
+		},
+	}, {
 		label:   "Email address",
 		goldKey: "contact email",
 		bank: []autofill.Answer{
 			{Key: "contact email", Value: []string{"someone@example.test"}},
 			{Key: "favourite colour", Value: []string{"teal"}},
-			{Key: "notice period", Value: []string{"two weeks"}},
 		},
 	}}
 	e := semantic.NewFakeEmbedder(256, nil)
 	rr := NewRerank(true, semantic.NewRanker(e, "", semantic.KindQuery, semantic.KindDocument))
 	got := compareFields(context.Background(), rr, rows, 0, 0)
-	if got.Rows != 1 || got.EmbedFallbacks != 0 || got.EmbedUnranked != 1 {
+	if got.Rows != 1 || got.GuardedRows != 1 || got.EmbedFallbacks != 0 || got.EmbedUnranked != 1 {
 		t.Fatalf("a barred label counted as an embedder fallback: %+v", got)
 	}
 }
@@ -306,10 +314,10 @@ func TestAnEmptyOrPartlyReadRecallRunIsNotAMeasurement(t *testing.T) {
 // of the embedding arm.
 func TestARecallRunWithNothingRankedIsNotAMeasurement(t *testing.T) {
 	rows := []fieldRow{{
-		label:   "Email address",
-		goldKey: "contact email",
+		label:   "Current employer",
+		goldKey: "current employer",
 		bank: []autofill.Answer{
-			{Key: "contact email", Value: []string{"someone@example.test"}},
+			{Key: "current employer", Value: []string{"Example Works"}},
 			{Key: "favourite colour", Value: []string{"teal"}},
 		},
 	}}
