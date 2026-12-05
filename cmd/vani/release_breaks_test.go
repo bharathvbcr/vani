@@ -136,4 +136,3 @@ func TestAttackFailingGitStatusIsNotClean(t *testing.T) {
 	}
 	r.noTagAnywhere(t, v)
 }
-
