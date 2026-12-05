@@ -82,7 +82,7 @@ func TestRealLabelCalibration(t *testing.T) {
 	defer cancel()
 	var rep Report
 	start := time.Now()
-	rows, err := embedDistinct(ctx, e, nil, texts, &rep)
+	rows, err := embedDistinct(ctx, e, nil, texts, KindSimilarity, &rep)
 	if err != nil {
 		t.Fatalf("embed: %v (%+v)", err, rep)
 	}

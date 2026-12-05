@@ -175,7 +175,7 @@ func similarPairs(ctx context.Context, e Embedder, c *VectorCache, texts []strin
 		slot[i] = j
 	}
 
-	rows, err := embedDistinct(ctx, e, c, distinct, &rep)
+	rows, err := embedDistinct(ctx, e, c, distinct, KindSimilarity, &rep)
 	if c != nil {
 		if serr := c.Save(); serr != nil && rep.Err == "" {
 			rep.Err = serr.Error()
@@ -242,11 +242,11 @@ func isBlank(s string) bool {
 }
 
 // embedDistinct returns one unit row per text (distinct, none blank), reading c
-// first and embedding the misses with KindSimilarity in batches of MaxBatch. It
+// first and embedding the misses with the prompt kind in batches of MaxBatch. It
 // stores what it embeds in c (memory; the caller saves). A failure returns the
 // error with rep.Failed the texts still without a vector; vectors from batches
 // that finished stay in c.
-func embedDistinct(ctx context.Context, e Embedder, c *VectorCache, texts []string, rep *Report) ([][]float32, error) {
+func embedDistinct(ctx context.Context, e Embedder, c *VectorCache, texts []string, kind Kind, rep *Report) ([][]float32, error) {
 	model := e.Model()
 	if model == "" && len(texts) > 0 {
 		rep.Failed, rep.Err = len(texts), "embedder has no model identity"
@@ -256,7 +256,7 @@ func embedDistinct(ctx context.Context, e Embedder, c *VectorCache, texts []stri
 	var miss []int
 	for i, t := range texts {
 		if c != nil {
-			if v, ok := c.Get(model, KindSimilarity, t); ok {
+			if v, ok := c.Get(model, kind, t); ok {
 				rows[i] = v
 				rep.Cached++
 				continue
@@ -291,7 +291,7 @@ func embedDistinct(ctx context.Context, e Embedder, c *VectorCache, texts []stri
 		for k, i := range idx {
 			batch[k] = texts[i]
 		}
-		got, err := callEmbed(ctx, e, batch, KindSimilarity)
+		got, err := callEmbed(ctx, e, batch, kind)
 		if err != nil {
 			return fail(len(miss)-lo, err)
 		}
@@ -307,7 +307,7 @@ func embedDistinct(ctx context.Context, e Embedder, c *VectorCache, texts []stri
 		}
 		if c != nil {
 			for k, i := range idx {
-				if err := c.Put(model, KindSimilarity, texts[i], rows[i]); err != nil {
+				if err := c.Put(model, kind, texts[i], rows[i]); err != nil {
 					return fail(len(miss)-lo-k, err)
 				}
 			}

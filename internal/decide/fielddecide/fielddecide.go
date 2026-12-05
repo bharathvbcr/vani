@@ -83,6 +83,9 @@ type Proposal struct {
 	Index int `json:"index"`
 	// Options is how many options were asked (0 when nothing was asked).
 	Options int `json:"options"`
+	// Rank is a closed token (RankEmbedding, RankUnavailable, RankFailed) when
+	// an embedding re-rank was asked for and "" otherwise.
+	Rank string `json:"rank,omitempty"`
 }
 
 // Candidate is one bank value offered to an input question. It is for the
@@ -111,6 +114,7 @@ type Asker struct {
 	enabled  bool
 	b        Backend
 	stateDir string
+	rerank   *Rerank
 }
 
 // New returns an Asker. enabled is decide.field_decisions; b may be nil (every
@@ -128,6 +132,17 @@ func newAsker(enabled bool, b Backend, stateDir string) *Asker {
 }
 
 func (a *Asker) on() bool { return a != nil && a.enabled }
+
+// WithRerank returns a copy of a whose input candidates are ordered by rr (see
+// retrieveRanked). A nil rr, the default, keeps the word-overlap retrieval.
+func (a *Asker) WithRerank(rr *Rerank) *Asker {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	c.rerank = rr
+	return &c
+}
 
 func notAsked(p Proposal, why string) Proposal {
 	p.Reading, p.Detail, p.Index = decide.NotAsked, why, -1
@@ -208,8 +223,9 @@ func (a *Asker) Select(ctx context.Context, f fieldtriage.Field) Proposal {
 }
 
 // Input asks which saved answer from bank fits the text field f. Candidates
-// come from deterministic retrieval over the bank (retrieve.go); fewer than two
-// reads not_asked without a backend call.
+// come from retrieval over the bank (retrieve.go): deterministic word overlap,
+// or, with a Rerank (decide.embed_rerank), that pool ordered by embedding
+// similarity of wordings; fewer than two reads not_asked without a backend call.
 func (a *Asker) Input(ctx context.Context, f fieldtriage.Field, bank []autofill.Answer) InputResult {
 	p := Proposal{Family: FamilyInput, FieldKind: kindToken(f.Kind), Index: -1}
 	switch {
@@ -232,7 +248,14 @@ func (a *Asker) Input(ctx context.Context, f fieldtriage.Field, bank []autofill.
 	if fieldtriage.Personal(l) {
 		return InputResult{Proposal: notAsked(p, "personal_field")}
 	}
-	cands := retrieve(l, bank)
+	// Embed only for a question that will be asked: not for a task Lappi does not
+	// serve (the model would load and the cache be written for nothing).
+	rr := a.rerank
+	if !a.b.Serves(TaskInput) {
+		rr = nil
+	}
+	cands, rank := retrieveRanked(ctx, rr, l, bank)
+	p.Rank = rank
 	if len(cands) < 2 {
 		return InputResult{Proposal: notAsked(p, "too_few_candidates")}
 	}

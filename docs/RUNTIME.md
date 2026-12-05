@@ -1186,6 +1186,26 @@ disabled with `VANI_NO_IDLE_WARM=1`):
   of entries that keep an eligible bullet, at most 16, else shortlisted) meets one posting
   requirement, or abstains. Off, every question reads `not_asked`. No caller in the daemon uses it
   yet; no requirement or skill text is logged or recorded.
+- **Embedding re-rank (`decide.embed_rerank`, default off, key absent):** with it on, the field-input
+  question's candidates (`internal/decide/fielddecide`) and the skills shortlist when more than 16
+  skills are eligible (`skillpick`) are ordered by EmbeddingGemma 2 cosine, on this Mac, instead of
+  word overlap; for field input the pool is every allowed bank answer, not only those that clear the
+  word-overlap floor. It needs a `-tags tessl` build and `semantic.snapshot`; without them, or when
+  the model fails or takes over 20 s, the word-overlap list is used and the proposal's `rank` token
+  says `embed_unavailable` or `embed_failed`. Only answer-bank key and label wordings (never a saved
+  value; contact, identity, organisation, date and location wordings are barred, as in
+  `internal/semantic`) and eligible skill terms are embedded; their vectors are kept in
+  `semantic/semantic-vectors.json` (hash-keyed, no text). Off, nothing is read, embedded or written.
+  Measured 2026-12-05 on synthetic persona rows (EmbeddingGemma 2, query and document
+  prompts; `recall_real_test.go` in both packages). Field input, 288 rows, 24 distinct label and
+  key pairs, banks of 5 to 9 answers (so recall@16 is 1.0 for any arm that keeps the pool): recall@1
+  is 0.333 for the shipped word-overlap retrieval (with its 0.3 floor), 0.729 for the same word
+  overlap ranking the whole pool with no floor, and 0.851 for the embedding; recall@4 is 0.333,
+  0.882 and 1.000. Skills, 96 rows ranked against a 32-skill catalog: recall@1 0.469 by word overlap
+  and 0.823 by embedding, recall@4 0.583 and 0.969, recall@16 0.760 and 0.990; 53 of the 96 gold
+  skills share no word with their requirement, and word overlap orders those by catalog position
+  (on the other 43 both arms are perfect). Synthetic wordings, not the owner's bank; the flag stays
+  off until that is checked.
 
 ## Compatibility: renamed keys (2026-10-19)
 

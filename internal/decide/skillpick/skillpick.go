@@ -65,6 +65,10 @@ type Proposal struct {
 	Index int `json:"index"`
 	// Options is how many skills were asked (0 when nothing was asked).
 	Options int `json:"options"`
+	// Rank is a closed token (fielddecide.RankEmbedding, RankUnavailable,
+	// RankFailed) when an embedding re-rank ordered the shortlist or was asked
+	// to and could not, and "" otherwise.
+	Rank string `json:"rank,omitempty"`
 }
 
 // Result is PickFrom's proposal and the skills its Index points into (nil when
@@ -78,6 +82,7 @@ type Result struct {
 type Asker struct {
 	enabled bool
 	b       fielddecide.Backend
+	rerank  *fielddecide.Rerank
 }
 
 // New returns an Asker. enabled is decide.skill_pick; b may be nil (every
@@ -93,6 +98,18 @@ func New(enabled bool, b *lappi.Backend) *Asker {
 func newAsker(enabled bool, b fielddecide.Backend) *Asker { return &Asker{enabled: enabled, b: b} }
 
 func (a *Asker) on() bool { return a != nil && a.enabled }
+
+// WithRerank returns a copy of a whose shortlist of more than MaxOptions skills
+// is ordered by rr (decide.embed_rerank). A nil rr, the default, keeps the
+// word-overlap shortlist.
+func (a *Asker) WithRerank(rr *fielddecide.Rerank) *Asker {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	c.rerank = rr
+	return &c
+}
 
 func notAsked(why string) Proposal {
 	return Proposal{Reading: decide.NotAsked, Detail: why, Index: -1}
@@ -135,14 +152,15 @@ func (a *Asker) Pick(ctx context.Context, requirement string, skills []string) P
 }
 
 // PickFrom asks which of the owner's eligible skills (EligibleSkills over bank,
-// at most MaxOptions of them, Shortlist) meets the requirement. Disabled, it
+// at most MaxOptions of them, Shortlist or its embedding re-rank) meets the requirement. Disabled, it
 // reads not_asked without reading the bank.
 func (a *Asker) PickFrom(ctx context.Context, requirement string, el kbsync.Eligibility, bank kbsync.Bank) Result {
 	if !a.on() {
 		return Result{Proposal: notAsked("disabled")}
 	}
-	skills := Shortlist(requirement, EligibleSkills(el, bank))
+	skills, rank := a.shortlist(ctx, requirement, EligibleSkills(el, bank))
 	p := a.Pick(ctx, requirement, skills)
+	p.Rank = rank
 	if p.Options == 0 {
 		return Result{Proposal: p}
 	}
@@ -180,19 +198,19 @@ func EligibleSkills(el kbsync.Eligibility, bank kbsync.Bank) []string {
 // Shortlist returns skills when there are at most MaxOptions, else the
 // MaxOptions whose words the requirement shares most (the fraction of a skill's
 // words found in it), ties in the skills' own order. Retrieval is deliberately
-// plain: the model chooses among what it returns, it does not widen it. An
-// embedding re-rank is not built.
+// plain: the model chooses among what it returns, it does not widen it. The
+// embedding re-rank (Asker.WithRerank) is the optional alternative.
 func Shortlist(requirement string, skills []string) []string {
 	if len(skills) <= MaxOptions {
 		return skills
 	}
+	return cut(order(skills, wordOverlap(requirement, skills), nil))
+}
+
+// wordOverlap is, per skill, the fraction of its words the requirement shares.
+func wordOverlap(requirement string, skills []string) []float64 {
 	want := textsim.TokenSet(textsim.Words(requirement, maxWordBytes))
-	type scored struct {
-		skill string
-		score float64
-		pos   int
-	}
-	all := make([]scored, len(skills))
+	out := make([]float64, len(skills))
 	for i, s := range skills {
 		sk := textsim.TokenSet(textsim.Words(s, maxWordBytes))
 		var hit int
@@ -201,23 +219,65 @@ func Shortlist(requirement string, skills []string) []string {
 				hit++
 			}
 		}
-		all[i] = scored{s, 0, i}
 		if len(sk) > 0 {
-			all[i].score = float64(hit) / float64(len(sk))
+			out[i] = float64(hit) / float64(len(sk))
 		}
-	}
-	slices.SortStableFunc(all, func(x, y scored) int {
-		switch {
-		case x.score > y.score:
-			return -1
-		case x.score < y.score:
-			return 1
-		}
-		return x.pos - y.pos
-	})
-	out := make([]string, MaxOptions)
-	for i := range out {
-		out[i] = all[i].skill
 	}
 	return out
+}
+
+// order returns skills best first: by cos when it is not nil, then by word
+// overlap, then in the skills' own order.
+func order(skills []string, lex, cos []float64) []string {
+	idx := make([]int, len(skills))
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(a, b int) int {
+		if cos != nil && cos[a] != cos[b] {
+			if cos[a] > cos[b] {
+				return -1
+			}
+			return 1
+		}
+		switch {
+		case lex[a] > lex[b]:
+			return -1
+		case lex[a] < lex[b]:
+			return 1
+		}
+		return a - b
+	})
+	out := make([]string, len(skills))
+	for i, j := range idx {
+		out[i] = skills[j]
+	}
+	return out
+}
+
+func cut(ordered []string) []string { return ordered[:MaxOptions] }
+
+// shortlist is Shortlist with the embedding re-rank, and the second return is
+// Proposal.Rank. Only a list over MaxOptions is ranked (a shorter one is all
+// kept, so there is nothing to choose), and only its skills reach the Ranker:
+// the caller has already cut them to the eligible, non-sensitive stack terms
+// (EligibleSkills). When the embedder cannot rank, the word-overlap shortlist
+// is returned with the reason.
+func (a *Asker) shortlist(ctx context.Context, requirement string, skills []string) ([]string, string) {
+	if len(skills) <= MaxOptions || a == nil || a.rerank == nil {
+		return Shortlist(requirement, skills), ""
+	}
+	// Embed only for a question that will be asked: not for a request Pick will
+	// refuse (no backend, an invalid or sensitive requirement) nor for a task
+	// Lappi does not serve, so the model is not loaded and the cache is not
+	// written for nothing.
+	req, ok := requirementText(requirement)
+	if !ok || a.b == nil || !a.b.Serves(Task) || fieldtriage.Sensitive(req) != "" {
+		return Shortlist(requirement, skills), ""
+	}
+	cos, tok := a.rerank.Scores(ctx, req, skills)
+	if tok != "" {
+		return Shortlist(requirement, skills), tok
+	}
+	return cut(order(skills, wordOverlap(requirement, skills), cos)), fielddecide.RankEmbedding
 }
