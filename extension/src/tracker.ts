@@ -351,14 +351,15 @@ export function createTracker(d: TrackerDeps): Tracker {
   const incomplete = new Set<string>();
   /**
    * Workday dates the person has really changed (away from `before`): from then on every value they leave is theirs, a return to
-   * the old value included. Undo putting a date back clears it, and makes what Undo put back the new `before` (onPutBack below).
+   * the old value included. Undo putting back a date the person had not changed makes what Undo put back the new `before` (a
+   * prefill Fill overwrote is still not theirs). One they had changed before Fill wrote it is put back as their own date: it keeps
+   * its baseline and stays theirs (onPutBack below).
    */
   const changed = new WeakSet<object>();
   const offPutBack = onPutBack(r => {
     const el = r.els[0];
-    if (!el || !before.has(el)) return;
+    if (!el || !before.has(el) || changed.has(el)) return;
     before.set(el, partsOf(r));
-    changed.delete(el);
   });
 
   /**
@@ -503,7 +504,8 @@ export function createTracker(d: TrackerDeps): Tracker {
         else if (read === "operated" && workdayDate(r) && operatedWidget(r)) absorb(r); // held to the person's first-event value
         // Save reads every date, but not one a Fill pass may be half-way through (a new month over the old year): it is deferred
         // like any read during a pass, and one the pass has not started on is read at once (readUntouched).
-        else if (read === "all" && workdayDate(r) && fillWriting()) { if (deferred.size < MAX_PENDING) deferred.add(r); }
+        // One the pass has not started on holds no Fill work: Save reads it as it reads any field (a clicked, unchanged prefill too).
+        else if (read === "all" && workdayDate(r) && fillWriting() && r.els.some(e => fillTouched(e))) { if (deferred.size < MAX_PENDING) deferred.add(r); }
         else if (read === "all" || (read === "operated" && operatedWidget(r))) fold(f);
       }
     } catch {

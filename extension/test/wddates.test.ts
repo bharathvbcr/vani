@@ -565,6 +565,30 @@ describe("PR review: each claim reproduced, then fixed", () => {
   test("a half date typed while a batch is being sent is reported by that flush, and again by the next flush of the same step", () => {
     expect(rv().halfDuringSend).toEqual({ typedDuringSend: true, halves: [1, 1] });
   });
+  test("Undo puts From back, then the person enters a new From while Undo waits on To: counted edited, not restored, and learned at Next", () => {
+    expect(rv().editAfterRestore).toEqual({ afterFill: ["05/2019", "06/2021"], rep: { restored: 1, edited: 1, manual: 0, gone: 0 }, afterUndo: ["07/2018", "MM/YYYY"], sent: ["Work Experience From|2018-07|own"] });
+  });
+  test("the person's own date, overwritten by Fill and put back by Undo, is still theirs and learned at Next", () => {
+    expect(rv().ownRestored).toEqual({ afterFill: "05/2019", rep: { restored: 1, edited: 0, manual: 0, gone: 0 }, afterUndo: "07/2018", sent: ["Work Experience From|2018-07|own"] });
+  });
+  test("a date's name found by the cut is secret while the whole inner text reads as self-ID: the stricter, secret, wins", () => {
+    expect(got.dobInner).toEqual({ found: "Date of birth|secret", wholeReads: "self_id" });
+  });
+  test("the person clears the month during Fill's first settle: no setter retry over their clear", () => {
+    expect(rv().clearDuringSettle).toEqual({ res: { filled: false, reason: "has_value", detail: "" }, afterFill: ["MM", "YYYY"] });
+  });
+  test("the person moves focus to another field while a date part settles: focus stays where they put it", () => {
+    expect(rv().focusMoved).toEqual({ filled: true, shown: "05/2019", where: "to month (where the person put it)" });
+  });
+  test("the page puts a new month display in place of the one Fill wrote through (INFERRED widget): judged by the new one, not filled, put back", () => {
+    expect(rv().displaySwapped).toEqual({ res: { filled: false, reason: "manual", detail: "the page did not keep the value" }, afterFill: ["MM", "YYYY"] });
+  });
+  test("Save while Fill writes another date, on a prefilled date the person clicked and left: the Save itself captures it, as outside a pass", () => {
+    expect(rv().saveUntouched).toEqual({ outside: ["Work Experience From|2018-03|own"], during: ["Work Experience From|2018-03|own"] });
+  });
+  test("a hidden tab: a date the late check accepted, then taken back while another date is put back, is checked again: not filled, put back", () => {
+    expect(rv().lateAfterRollback).toEqual({ fromCleared: true, outcomes: ["Work Experience From|manual", "Work Experience To|manual"], shown: ["MM/YYYY", "MM/YYYY"] });
+  });
   test("a calendar pick, then pagehide before the delayed commit: the pick is sent", () => {
     expect(rv().calendarHide).toEqual({ shown: "05/2019", sent: ["Work Experience From|2019-05|own"] });
   });

@@ -25,9 +25,10 @@ export type Naming = "legend" | "announce" | "both" | "none";
 
 export interface DateWidget { field: FElement; wrapper: FElement; parts: FInput[]; displays: FElement[]; icon: FElement | null; roles: Array<"month" | "year">; ann: FElement; typed: string[] }
 /** keysOnly: the keys widget takes digits but ignores Backspace (and, like every keys widget, the setter). yearIgnores: the year part of
- * a keys widget takes no key at all. yearResetsMonth: a keys widget clears its month when the year's last digit lands. All INFERRED
- * failure shapes for the write and put-back paths, not read live. */
-export interface PageOpts { behaviour: Behaviour; layout: Layout; naming: Naming; counters: number[]; eduCounters: number[]; host: string; prefill?: Record<string, string>; keysOnly?: boolean; yearIgnores?: boolean; noFieldset?: boolean; fullIgnores?: boolean; yearResetsMonth?: boolean }
+ * a keys widget takes no key at all. yearResetsMonth: a keys widget clears its month when the year's last digit lands.
+ * replacesMonthDisplay: the same, by putting a new month display node (showing its mask) in place of the old one, which keeps its
+ * digits off the page. All INFERRED failure shapes for the write and put-back paths, not read live. */
+export interface PageOpts { behaviour: Behaviour; layout: Layout; naming: Naming; counters: number[]; eduCounters: number[]; host: string; prefill?: Record<string, string>; keysOnly?: boolean; yearIgnores?: boolean; noFieldset?: boolean; fullIgnores?: boolean; yearResetsMonth?: boolean; replacesMonthDisplay?: boolean }
 export interface Page { doc: FDocument; we: Array<{ from: DateWidget; to: DateWidget }>; edu: Array<{ from: DateWidget; to: DateWidget }>; next: FElement }
 
 export const MASK: Record<"month" | "year", string> = { month: "MM", year: "YYYY" };
@@ -112,6 +113,15 @@ export function dateWidget(doc: FDocument, o: PageOpts, field: string, prefix: s
         p.value = held(role, typed[i]!); // from script: no input event follows
         const mi = roles.indexOf("month");
         if (o.yearResetsMonth === true && role === "year" && typed[i]!.length === MAXLEN.year && mi >= 0) { typed[mi] = ""; parts[mi]!.value = held("month", ""); }
+        if (o.replacesMonthDisplay === true && role === "year" && typed[i]!.length === MAXLEN.year && mi >= 0) {
+          const old = displays[mi]!, parent = old.parentElement!;
+          const fresh = doc.el("div", { "aria-hidden": "true", "data-automation-id": "dateSectionMonth-display" }, MASK.month);
+          parent.childNodes = parent.childNodes.map(c => (c === old ? fresh : c));
+          fresh.parentNode = parent;
+          old.parentNode = null;
+          displays[mi] = fresh;
+          typed[mi] = ""; parts[mi]!.value = held("month", "");
+        }
         sync(w, doc);
       });
     }

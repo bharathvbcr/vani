@@ -1151,8 +1151,10 @@ function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   // what it asks for and never stored as a plain date.
   const cut = groupLabel([els[0]!], avoid, true, dateGroupText);
   const whole = groupLabel([els[0]!], avoid, true);
-  const sense = (label: string) => classify({ kind: "date", label, name: "", autocomplete: "" });
-  const named = sense(whole) !== "standard" && sense(whole) !== sense(cut) ? whole : cut;
+  // The stricter of the two wins (secret over self-ID over standard), so neither text can lower what the other found.
+  const RANK = { standard: 0, self_id: 1, secret: 2 } as const;
+  const rank = (label: string): number => RANK[classify({ kind: "date", label, name: "", autocomplete: "" })];
+  const named = rank(whole) > rank(cut) ? whole : cut;
   const label = named || dateIdLabel(automationId) || "Date";
   const info = base(els[0]!, "date", label);
   delete info.maxChars; // the month box's limit says nothing about the date
