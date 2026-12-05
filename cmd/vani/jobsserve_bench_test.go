@@ -220,6 +220,19 @@ func BenchmarkLiveServeFind(b *testing.B) {
 		res.mu.Unlock()
 		b.Logf("open %s, first find (builds the find view) %s; %d records; the matched company has %d",
 			opened.Round(time.Millisecond), first.Round(time.Millisecond), got.Records, rows)
+		// What a rebuild of the find view costs, in its two parts (min of 3).
+		var snapD, ixD []time.Duration
+		for range 3 {
+			res.mu.Lock()
+			t := time.Now()
+			snap := res.rd.Snapshot()
+			snapD = append(snapD, time.Since(t))
+			t = time.Now()
+			newLinkIndex(snap.Records)
+			ixD = append(ixD, time.Since(t))
+			res.mu.Unlock()
+		}
+		b.Logf("find view rebuild: snapshot %s, link index %s", spread(snapD), spread(ixD))
 
 		const n = 20
 		var alone, hit, miss []time.Duration
@@ -257,6 +270,20 @@ func BenchmarkLiveServeFind(b *testing.B) {
 		}
 		wg.Wait()
 		b.Logf("warm, three callers, %d finds: %s", len(together), spread(together))
+
+		// A find that pays for a changed ledger: the view rebuilt first (the
+		// generation bumped by hand: an append's fold costs little more, and
+		// a find pays it at most once per findRefreshAfter).
+		var rebuilt []time.Duration
+		for range 5 {
+			res.mu.Lock()
+			res.gen++
+			res.mu.Unlock()
+			t := time.Now()
+			askFind(b, s, pages[0].page, pages[0].want)
+			rebuilt = append(rebuilt, time.Since(t))
+		}
+		b.Logf("a matched find that rebuilds the find view: %s", spread(rebuilt))
 		var ru syscall.Rusage
 		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
 			b.Fatal(err)
@@ -264,8 +291,8 @@ func BenchmarkLiveServeFind(b *testing.B) {
 		runtime.GC()
 		live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 		metrics.Read(live)
-		b.Logf("find views built %d; live heap after GC %d MiB; heap limit %d MiB; peak RSS %d MiB (ru_maxrss)",
-			res.findBuilds, live[0].Value.Uint64()>>20, debug.SetMemoryLimit(-1)>>20, maxRSSBytes(ru)>>20)
+		b.Logf("find views built %d; live heap after GC %d MiB; heap limit %d MiB; peak RSS %d MiB (ru_maxrss); facts store %d postings (%s), config read %d times",
+			res.findBuilds, live[0].Value.Uint64()>>20, debug.SetMemoryLimit(-1)>>20, maxRSSBytes(ru)>>20, res.store.Len(), res.store.Info(), res.configReads)
 		res.Close()
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
@@ -104,6 +105,17 @@ type jobsResident struct {
 	// finds.gen, guarded by mu; findBuilds counts the views built, for tests.
 	finds      *findView
 	findBuilds int
+	// advancedAt is when the Reader was last advanced (guarded by mu): a find
+	// advances it again only once findRefreshAfter has passed since. clock is
+	// the time (nil: time.Now), injected by tests.
+	advancedAt time.Time
+	clock      func() time.Time
+
+	// cfgMu guards cfg, the config a find read last (jobsResident.config), and
+	// configReads, how many times a find read and validated the file.
+	cfgMu       sync.Mutex
+	cfg         *keptConfig
+	configReads int
 }
 
 // read advances the Reader to the events file's end and snapshots it, with the
@@ -111,32 +123,62 @@ type jobsResident struct {
 func (r *jobsResident) read() (ledger.Snapshot, uint64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	changed, err := r.rd.Advance()
-	if err != nil {
-		return ledger.Snapshot{}, 0, fmt.Errorf("jobs: read the ledger: %w", err)
-	}
-	if changed {
-		r.gen++
+	if err := r.advance(r.now()); err != nil {
+		return ledger.Snapshot{}, 0, err
 	}
 	return r.rd.Snapshot(), r.gen, nil
 }
 
-// find advances the Reader to the events file's end and matches page against
-// the generation's find view, built once per generation (a Snapshot and its
-// link index) and kept until the records change. Every find advances first,
-// so an answer is never staler than the events file it began with; marks and
-// config are read per find, after it (finishFind). The match runs under mu,
-// so the descriptions it reads back are the generation's own: no Advance runs
-// between the view and the read.
-func (r *jobsResident) find(page string) (findView, jobFindJSON, []ledger.Record, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// advance advances the Reader to the events file's end, counting a change in
+// gen, at time now. r.mu is held.
+func (r *jobsResident) advance(now time.Time) error {
 	changed, err := r.rd.Advance()
 	if err != nil {
-		return findView{}, jobFindJSON{}, nil, fmt.Errorf("jobs: read the ledger: %w", err)
+		return fmt.Errorf("jobs: read the ledger: %w", err)
 	}
 	if changed {
 		r.gen++
+	}
+	r.advancedAt = now
+	return nil
+}
+
+// now is the resident's clock.
+func (r *jobsResident) now() time.Time {
+	if r.clock != nil {
+		return r.clock()
+	}
+	return time.Now()
+}
+
+// findRefreshAfter bounds how stale a find under `vani jobs serve` may be: a
+// find serves the find view as it is while the Reader was advanced less than
+// this long ago, and advances it first (rebuilding the view when the records
+// changed) once it is older. A posting appended, moved or removed a moment ago
+// is therefore missed or still found for at most this long, and the daemon's
+// appends cost at most one rebuild (about 0.4 s on a 150k-record ledger) per
+// this long, never one per find. The views (list, show, mark...) still advance
+// on every read, and a find after them reads what they read. Marks and the
+// config are read per find, whatever the view's age.
+const findRefreshAfter = 5 * time.Second
+
+// find matches page against the generation's find view, built once per
+// generation (a Snapshot and its link index) and kept until the records
+// change. It advances the Reader to the events file's end first when that was
+// last done findRefreshAfter ago or more, so an answer is never staler than
+// the events file was that long before the find began; marks and config are
+// read per find (finishFind). The match runs under mu, so the descriptions it
+// reads back are the generation's own: no Advance runs between the view and
+// the read. The matched company's facts come from the resident's facts store
+// (fileFacts), derived only for records it holds none current for; wholeText
+// (the config's exclusions read descriptions) reads every one of them whole.
+func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeText bool) (findView, jobFindJSON, []ledger.Record, *textFacts, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now := r.now(); r.finds == nil || now.Sub(r.advancedAt) >= findRefreshAfter || now.Before(r.advancedAt) {
+		if err := r.advance(now); err != nil {
+			return findView{}, jobFindJSON{}, nil, nil, err
+		}
 	}
 	if r.finds == nil || r.finds.gen != r.gen {
 		v := newFindView(r.rd.Snapshot(), r.gen)
@@ -144,8 +186,8 @@ func (r *jobsResident) find(page string) (findView, jobFindJSON, []ledger.Record
 		r.findBuilds++
 	}
 	v := *r.finds
-	out, rows, err := v.match(r.rd, page)
-	return v, out, rows, err
+	out, rows, tf, err := v.match(r.rd, page, r.store, m, wholeText)
+	return v, out, rows, tf, err
 }
 
 // sameGroups is the company-history groups of generation gen's records under
@@ -268,44 +310,15 @@ func (e *env) listFacts(rd *ledger.Reader, snap ledger.Snapshot, gen uint64, m m
 	tf := &textFacts{m: map[posting.Key]jobfacts.Facts{}, Store: store.Info()}
 
 	keep := jobsTextScope(m)
+	read, err := fileFacts(rd, store, v, snap.Records, keep, wholeText, tf)
+	if err != nil {
+		return nil, err
+	}
 	inScope := make(map[posting.Key]bool, len(snap.Records))
-	need := map[posting.Key]bool{}
 	for _, r := range snap.Records {
-		if !keep(r) {
-			continue
+		if keep(r) {
+			inScope[r.Key] = true
 		}
-		inScope[r.Key] = true
-		if fp, ok := rd.BodyFP(r.Key); ok {
-			if f, ok := store.Get(r.Key, jobfacts.InputOf(r.Posting, fp)); ok {
-				tf.m[r.Key] = f
-				tf.Served++
-				if !wholeText {
-					continue
-				}
-			}
-		}
-		need[r.Key] = true
-	}
-	if len(need) > 0 {
-		if err := rd.Hydrate(snap.Records, func(r ledger.Record) bool { return need[r.Key] }); err != nil {
-			return nil, fmt.Errorf("jobs: read the ledger: %w", err)
-		}
-	}
-	for _, r := range snap.Records {
-		if !need[r.Key] || r.BodyEvicted {
-			continue
-		}
-		if _, ok := tf.m[r.Key]; ok {
-			continue // read whole for the exclusions; its facts were current
-		}
-		fp, ok := rd.BodyFP(r.Key)
-		if !ok {
-			continue // no event carried a posting: nothing to file it under
-		}
-		f := jobfacts.Derive(v, r.Posting)
-		store.Put(r.Key, jobfacts.InputOf(r.Posting, fp), f)
-		tf.m[r.Key] = f
-		tf.Derived++
 	}
 	store.Prune(func(k posting.Key) bool { return inScope[k] })
 	saveErr := store.Save()
@@ -325,12 +338,61 @@ func (e *env) listFacts(rd *ledger.Reader, snap ledger.Snapshot, gen uint64, m m
 	// Kept only when no other read edited the store between the lookups and
 	// this save (the edit count is the one sampled before them), the read
 	// loaded no text, and the store has nothing left unsaved.
-	if reads != nil && len(need) == 0 && saveErr == nil && store.Changes() == key.changes && !store.Dirty() {
+	if reads != nil && read == 0 && saveErr == nil && store.Changes() == key.changes && !store.Dirty() {
 		kf := &keptFacts{key: key, m: tf.m, served: tf.Served}
 		reads.keepFacts(kf)
 		tf.kept = kf
 	}
 	return tf, nil
+}
+
+// fileFacts puts in tf the facts of the records of recs that keep admits:
+// served from store where they still describe the posting, else derived from
+// the text, which it loads into recs, and put in store (saving the store is
+// the caller's). With wholeText every admitted record is read whole, its
+// facts current or not, for the exclusions to match its text. It returns how
+// many records it read whole. The one owner of "facts for these records" for
+// the list views (listFacts) and a find under `vani jobs serve`
+// (findView.match).
+func fileFacts(rd *ledger.Reader, store *jobfacts.Store, v *jobinsight.Vocab, recs []ledger.Record, keep func(ledger.Record) bool, wholeText bool, tf *textFacts) (int, error) {
+	need := map[posting.Key]bool{}
+	for _, r := range recs {
+		if !keep(r) {
+			continue
+		}
+		if fp, ok := rd.BodyFP(r.Key); ok {
+			if f, ok := store.Get(r.Key, jobfacts.InputOf(r.Posting, fp)); ok {
+				tf.m[r.Key] = f
+				tf.Served++
+				if !wholeText {
+					continue
+				}
+			}
+		}
+		need[r.Key] = true
+	}
+	if len(need) > 0 {
+		if err := rd.Hydrate(recs, func(r ledger.Record) bool { return need[r.Key] }); err != nil {
+			return 0, fmt.Errorf("jobs: read the ledger: %w", err)
+		}
+	}
+	for _, r := range recs {
+		if !need[r.Key] || r.BodyEvicted {
+			continue
+		}
+		if _, ok := tf.m[r.Key]; ok {
+			continue // read whole for the exclusions; its facts were current
+		}
+		fp, ok := rd.BodyFP(r.Key)
+		if !ok {
+			continue // no event carried a posting: nothing to file it under
+		}
+		f := jobfacts.Derive(v, r.Posting)
+		store.Put(r.Key, jobfacts.InputOf(r.Posting, fp), f)
+		tf.m[r.Key] = f
+		tf.Derived++
+	}
+	return len(need), nil
 }
 
 // jobsView is jobsListRead and its insight, for one Jobs view command. The

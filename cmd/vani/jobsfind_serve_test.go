@@ -198,7 +198,31 @@ func TestOneShotFindSavesNoCheckpoint(t *testing.T) {
 
 // serve answers find with exactly the bytes one-shot `jobs find --json` prints.
 func TestServeFindAnswersAsTheCommand(t *testing.T) {
-	e, _ := findFixture(t)
+	t.Run("an exclusion reads descriptions", func(t *testing.T) {
+		e, _ := findFixture(t)
+		serveFindsAsTheCommand(t, e)
+	})
+	// Without one, a find under serve reads the company's records lean, their
+	// facts from the resident's store (only records it has none for are read
+	// whole), as the list views do; the one-shot find reads every one whole.
+	t.Run("no exclusion reads a description", func(t *testing.T) {
+		e, _ := findFixture(t)
+		cfg, err := e.loadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Exclude = config.Exclude{Companies: []string{"Gamma"}}
+		if err := config.Save(e.configPath, cfg); err != nil {
+			t.Fatal(err)
+		}
+		serveFindsAsTheCommand(t, e)
+	})
+}
+
+// serveFindsAsTheCommand asks one server every fixture page and compares each
+// reply with the command's.
+func serveFindsAsTheCommand(t *testing.T, e *env) {
+	t.Helper()
 	var lines []string
 	for i, page := range findFixturePages {
 		lines = append(lines, serveFindLine(t, i, page))
@@ -282,6 +306,8 @@ func TestServeFindFollowsTheLedgerAndTheMarks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Close()
+	clk := &fakeClock{t: jobsT0}
+	res.clock = clk.now
 	s := newJobsServer(e, res, io.Discard)
 	find := func(page string) jobFindJSON {
 		t.Helper()
@@ -316,6 +342,7 @@ func TestServeFindFollowsTheLedgerAndTheMarks(t *testing.T) {
 	if err := l.Append(context.Background(), findFixtureEvent(add, jobsT0)); err != nil {
 		t.Fatal(err)
 	}
+	clk.add(findRefreshAfter) // TestServeFindStaysWithinItsStalenessBound covers the finds before
 	out := find(add.url)
 	if out.Job == nil || out.Job.Key != posting.Key(add.key) || out.Records != len(findFixtureCases)+1 {
 		t.Fatalf("a posting appended after the first find is not found: %+v", out)
@@ -329,6 +356,7 @@ func TestServeFindFollowsTheLedgerAndTheMarks(t *testing.T) {
 	if err := l.Append(context.Background(), findFixtureEvent(moved, jobsT0)); err != nil {
 		t.Fatal(err)
 	}
+	clk.add(findRefreshAfter)
 	if out := find(page); out.Job != nil || out.Matches != 0 {
 		t.Fatalf("the old link still finds the moved posting: %+v", out)
 	}
@@ -505,8 +533,16 @@ func TestServeFindWhileTheReaderAdvances(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Close()
+	// Every find sees the bound passed, so each advances, as the views do.
+	clk := &fakeClock{t: jobsT0, step: findRefreshAfter}
+	res.clock = clk.now
 	s := newJobsServer(e, res, io.Discard)
 	const page = "https://boards.greenhouse.io/acme/jobs/1"
+	// One find before the writes, so the view is built before them however
+	// fast they run.
+	if r := s.runOp("w", serveOps["find"], []string{"--url", page}); !r.OK {
+		t.Fatalf("before the writes: %+v", r.Error)
+	}
 	done := make(chan struct{})
 	writeErr := make(chan error, 1)
 	go func() {

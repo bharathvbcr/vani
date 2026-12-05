@@ -2,9 +2,13 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/jobfacts"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/joburl"
 	"github.com/bharathvbcr/Vani/internal/jobview"
@@ -88,17 +92,31 @@ func (e *env) jobsFind(args []string) error {
 		if err != nil {
 			return usagef("jobs find: --url: %v", err)
 		}
+		m, err := marks.Read(marks.Dir(e.stateDir))
+		if err != nil {
+			return fmt.Errorf("jobs: read marks: %w", err)
+		}
 		var v findView
 		var rows []ledger.Record
+		var tf *textFacts
+		cfg := e.loadConfig
 		if e.resident != nil {
-			v, out, rows, err = e.resident.find(page)
+			// The exclusions decide which descriptions the match reads, so
+			// the config is read first; a find that matches nothing warns of
+			// nothing, as one run once does not read it.
+			c, old, cfgErr := e.resident.config(e.configPath)
+			cfg = func() (config.Config, error) {
+				e.warnDeprecated(old)
+				return c, cfgErr
+			}
+			v, out, rows, tf, err = e.resident.find(page, m, cfgErr == nil && c.Exclude.ReadsDescriptions())
 		} else {
 			v, out, rows, err = e.findOnce(page)
 		}
 		if err != nil {
 			return err
 		}
-		return e.finishFind(v, &out, rows)
+		return e.finishFind(v, &out, rows, m, tf, cfg)
 	}()
 	return e.reply(*asJSON, out, err, func() {
 		switch {
@@ -145,25 +163,32 @@ func (e *env) findOnce(page string) (findView, jobFindJSON, []ledger.Record, err
 	}
 	defer rd.Close()
 	v := newFindView(rd.Snapshot(), 0)
-	out, rows, err := v.match(rd, page)
+	out, rows, _, err := v.match(rd, page, nil, nil, false)
 	return v, out, rows, err
 }
 
 // match is the part of a find that reads the ledger: the page matched against
 // v, and, when one posting claims it, a copy of the records of its company
 // (every record when it names none, as newRowInsight then learns from all of
-// them) with their descriptions read back from rd, for finishFind to apply
-// the exclusions to. v's records are never written: a view is shared by every
-// find of its generation. (Their Annotations maps are the Reader's sorted
-// copy, which no later fold writes into, so the copies may share them.)
-func (v findView) match(rd *ledger.Reader, page string) (jobFindJSON, []ledger.Record, error) {
+// them), for finishFind to apply the exclusions to and learn the keywords
+// from. Without a facts store each is read whole (its description read back
+// from rd). With one (a find under `vani jobs serve`) their facts come from
+// the store, which derives and keeps them for records it has none current
+// for, and only those are read whole, or every one with wholeText (the
+// exclusions read descriptions), as listFacts reads a view: the records of
+// its text scope under the marks m (jobsTextScope), which are all the row's
+// insight learns from, and the matched record. v's records are
+// never written: a view is shared by every find of its generation. (Their
+// Annotations maps are the Reader's sorted copy, which no later fold writes
+// into, so the copies may share them.)
+func (v findView) match(rd *ledger.Reader, page string, store *jobfacts.Store, m map[posting.Key]marks.Entry, wholeText bool) (jobFindJSON, []ledger.Record, *textFacts, error) {
 	out := v.ix.matchPage(v.recs, v.torn, nil, page)
 	if out.Job == nil {
-		return out, nil, nil
+		return out, nil, nil, nil
 	}
 	r, ok := findRecord(ledger.Snapshot{Records: v.recs}, out.Job.Key)
 	if !ok {
-		return out, nil, nil
+		return out, nil, nil, nil
 	}
 	var rows []ledger.Record
 	if co := companyKey(r.Posting.Company); co != "" {
@@ -173,43 +198,64 @@ func (v findView) match(rd *ledger.Reader, page string) (jobFindJSON, []ledger.R
 	} else {
 		rows = slices.Clone(v.recs)
 	}
-	if err := rd.Hydrate(rows, func(ledger.Record) bool { return true }); err != nil {
-		return jobFindJSON{}, nil, fmt.Errorf("jobs: read the ledger: %w", err)
+	all := func(ledger.Record) bool { return true }
+	if store == nil {
+		if err := rd.Hydrate(rows, all); err != nil {
+			return jobFindJSON{}, nil, nil, fmt.Errorf("jobs: read the ledger: %w", err)
+		}
+		return out, rows, nil, nil
 	}
-	return out, rows, nil
+	voc, err := jobinsight.Default()
+	if err != nil {
+		return jobFindJSON{}, nil, nil, err
+	}
+	tf := &textFacts{m: make(map[posting.Key]jobfacts.Facts, len(rows)), Store: store.Info(), Saved: "skipped: a find saves no facts"}
+	scope := jobsTextScope(m)
+	keep := func(x ledger.Record) bool { return x.Key == r.Key || scope(x) }
+	if _, err := fileFacts(rd, store, voc, rows, keep, wholeText, tf); err != nil {
+		return jobFindJSON{}, nil, nil, err
+	}
+	// The row itself is read whole whatever its facts, as one run once reads
+	// it (rowRecord refuses a row without its text).
+	if err := rd.Hydrate(rows, func(x ledger.Record) bool { return x.Key == r.Key }); err != nil {
+		return jobFindJSON{}, nil, nil, fmt.Errorf("jobs: read the ledger: %w", err)
+	}
+	return out, rows, tf, nil
 }
 
-// finishFind completes out, v's match, with the marks, the config's
+// finishFind completes out, v's match, with the marks m, the config's
 // exclusions and the matched row: rows (from match, sorted by key) are the
 // row's company, read whole, which the exclusions are applied to and the
 // row's keywords learned from; every other record is read only for the rank
 // context and the company-history groups, which read no description and no
 // status. Under `vani jobs serve` the resident's kept lookups and groups serve
-// the insight.
-func (e *env) finishFind(v findView, out *jobFindJSON, rows []ledger.Record) error {
-	m, err := marks.Read(marks.Dir(e.stateDir))
-	if err != nil {
-		return fmt.Errorf("jobs: read marks: %w", err)
-	}
+// the insight, and tf (from match) the row company's facts. cfg reads the
+// config, only once a posting matched.
+func (e *env) finishFind(v findView, out *jobFindJSON, rows []ledger.Record, m map[posting.Key]marks.Entry, tf *textFacts, cfg func() (config.Config, error)) error {
 	out.Ledger, out.Records = filepath.Join(e.stateDir, "ledger"), len(v.recs)
 	if out.Job == nil {
 		return nil
 	}
-	cfg, cfgErr := e.loadConfig()
+	c, cfgErr := cfg()
 	if cfgErr == nil {
-		hideExcluded(rows, m, cfg.Exclude)
+		hideExcluded(rows, m, c.Exclude)
 	}
 	r, ok, err := rowRecord(ledger.Snapshot{Records: rows}, out.Job.Key)
 	if err != nil || !ok {
 		return err
 	}
-	in, err := newInsightWith(cfg, cfgErr, e.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: v.recs, Torn: v.torn}, rows,
-		m, companyKey(r.Posting.Company), nil, e.resident, v.gen)
+	in, err := newInsightWith(c, cfgErr, e.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: v.recs, Torn: v.torn}, rows,
+		m, companyKey(r.Posting.Company), tf, e.resident, v.gen)
 	if err != nil {
 		return err
 	}
 	j := jobview.ToJob(r, m[r.Key])
 	in.Enrich(&j, r, 0)
+	// As a view fails on it: a record asked about with neither text nor facts
+	// would be answered as if its description were empty.
+	if err := tf.err(); err != nil {
+		return err
+	}
 	ref := newJobRef(j, out.Job.MatchedOn)
 	ref.Row = j.Row
 	ref.RepeatApply = j.RepeatApply
@@ -224,4 +270,41 @@ func newJobRef(j jobview.Job, on string) *jobRef {
 		ref.ApplyFormNote = j.ApplyFormNote
 	}
 	return ref
+}
+
+// keptConfig is the config a find under `vani jobs serve` read last, under
+// the file identity it was read at.
+type keptConfig struct {
+	path string
+	size int64
+	mod  time.Time
+	cfg  config.Config
+	old  []string
+	err  error
+}
+
+// config is readConfig(path) for a find under `vani jobs serve`: the config
+// read last while the file still has the path, size and modification time it
+// had just before that read, else read and validated again, and kept. One
+// config is kept (the server reads one path). A file that cannot be stat'ed
+// is read now and not kept, so its error is the read's own. A refused config
+// is kept too: its error is the answer until the file changes. Callers only
+// read the config they get: its slices and maps are shared between finds.
+func (r *jobsResident) config(path string) (config.Config, []string, error) {
+	fi, statErr := os.Stat(path)
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	if statErr == nil {
+		if k := r.cfg; k != nil && k.path == path && k.size == fi.Size() && k.mod.Equal(fi.ModTime()) {
+			return k.cfg, k.old, k.err
+		}
+	}
+	r.configReads++
+	cfg, old, err := readConfig(path)
+	if statErr == nil {
+		r.cfg = &keptConfig{path: path, size: fi.Size(), mod: fi.ModTime(), cfg: cfg, old: old, err: err}
+	} else {
+		r.cfg = nil
+	}
+	return cfg, old, err
 }

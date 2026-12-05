@@ -829,17 +829,26 @@ func parse(fs *flag.FlagSet, args []string) error {
 // loadConfig loads the config and warns on stderr about each old key name it
 // still uses (the file keeps working; Save writes the new names).
 func (e *env) loadConfig() (config.Config, error) {
-	cfg, err := e.loadConfigUnchecked()
+	cfg, old, err := readConfig(e.configPath)
+	e.warnDeprecated(old)
+	return cfg, err
+}
+
+// readConfig is loadConfig without its warnings: the config at path, read
+// and validated, and the deprecated key names it used (old, which loadConfig
+// warns of whether or not the config was refused after it was read).
+func readConfig(path string) (cfg config.Config, old []string, err error) {
+	cfg, old, err = config.LoadWithDeprecations(path)
 	if err != nil {
-		return config.Config{}, err
+		return config.Config{}, nil, err
 	}
 	// motivation_notes goes to the drafter's model: a note naming a contact
 	// handle or work-authorization wording is refused with the rest of the
 	// config (config.Validate cannot see the matcher: internal/track imports it).
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
-		return config.Config{}, err
+		return config.Config{}, old, err
 	}
-	return cfg, nil
+	return cfg, old, nil
 }
 
 // loadConfigUnchecked is loadConfig without the motivation_notes check, for
