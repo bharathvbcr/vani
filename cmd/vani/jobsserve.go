@@ -17,8 +17,8 @@ import (
 	"time"
 )
 
-// `vani jobs serve` answers the Jobs views (list, stats, gaps, show) and the
-// Jobs export (export) for the app from one long-lived process, so a sort,
+// `vani jobs serve` answers the Jobs views (list, stats, gaps, show), the
+// browser extension's page lookup (find) and the Jobs export (export) for the app from one long-lived process, so a sort,
 // filter or view change, or an export, does not pay a process start, a
 // checkpoint load and a facts store load every time.
 //
@@ -136,14 +136,16 @@ var serveOps = map[string]func(*env, []string) error{
 	"gaps":   (*env).jobsGapsCmd,
 	"show":   (*env).jobsShow,
 	"export": (*env).jobsExport,
+	"find":   (*env).jobsFind,
 }
 
 // serveTakesInput are the ops whose request may carry params.input.
 var serveTakesInput = []string{"export"}
 
 // serveSupersedes are the ops whose newer request replaces an older one: the
-// views a host re-asks for as its controls change. show is per job and is not;
-// export writes, and one export never cancels another.
+// views a host re-asks for as its controls change. show and find are per job
+// (find per page) and are not; export writes, and one export never cancels
+// another.
 var serveSupersedes = []string{"list", "stats", "gaps"}
 
 func (e *env) jobsServe(args []string) error {
@@ -220,10 +222,12 @@ type jobsServer struct {
 	pending sync.WaitGroup // accepted requests not yet answered
 	latest  map[string]*serveCall
 
-	// limit sets serve's soft heap limit (serveLimit); it runs once, after the
-	// first view (list, stats or gaps) is answered. nil sets none.
-	limit     func()
-	limitOnce sync.Once
+	// limit sets serve's soft heap limit (serveLimit), after the first find
+	// and after the first view (list, stats or gaps) answered (limitAfter).
+	// nil sets none.
+	limit                    func()
+	limitMu                  sync.Mutex
+	limitByFind, limitByView bool
 }
 
 // serveCall is one accepted request: answered exactly once (answer), or, once
@@ -374,10 +378,34 @@ func (s *jobsServer) compute(call *serveCall, op string, run func(*env, []string
 		s.mu.Unlock()
 	}()
 	resp := s.runRequest(call.id, run, p, call.commit)
-	if resp.OK && slices.Contains(serveSupersedes, op) && s.limit != nil { // the views: list, stats, gaps
-		s.limitOnce.Do(s.limit)
+	if resp.OK {
+		s.limitAfter(op)
 	}
 	s.answer(call, resp)
+}
+
+// limitAfter sets the heap limit once op has answered: after the first view
+// (list, stats or gaps), and, before any view, after the first find, so a
+// resident the extension only asks to find has a limit too. A find never
+// derives facts, so its heap is the Reader, the find view and one row; the
+// first view's is larger, so a view sets the limit again even after a find
+// (serveLimit keeps headroom over the live heap it reads). A find after a
+// view sets nothing: it would lower the view's limit. show sets none.
+func (s *jobsServer) limitAfter(op string) {
+	view := slices.Contains(serveSupersedes, op) // the views: list, stats, gaps
+	if s.limit == nil || !(view || op == "find") {
+		return
+	}
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	switch {
+	case view && !s.limitByView:
+		s.limitByView, s.limitByFind = true, true
+		s.limit()
+	case !view && !s.limitByFind:
+		s.limitByFind = true
+		s.limit()
+	}
 }
 
 // runOp is runRequest for a request of flags alone, with no commit to ask.

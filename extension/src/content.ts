@@ -50,6 +50,7 @@ import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./fo
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
+import { askWithin, budgetField } from "./nativewait";
 import { decideSubmit, looksConfirmed } from "./submit";
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
@@ -159,43 +160,88 @@ let lastPortal: PortalInfo | undefined;
 let lastScan: { refs: FieldRef[]; matches: Map<FieldRef, Match | null>; bank: Bank | null } | undefined;
 
 const VANI_ROW_TTL_MS = 60_000;
-let vaniRow: { url: string; at: number; result: FindRow | { error: string } } | undefined;
+/** A row that did not come (an error, or no answer from the worker) is asked for again after this; the background's own backoff decides whether the Mac app is. */
+const VANI_ROW_RETRY_MS = 5_000;
+
+interface VaniRowEntry {
+  url: string;
+  /** When the last lookup settled and how long it holds; 0 until one has. */
+  at: number;
+  ttl: number;
+  /** The last row or error read for this page; it stays on screen while the next lookup runs. */
+  result?: FindRow | { error: string };
+  inflight?: Promise<void>;
+}
+let vaniRow: VaniRowEntry | undefined;
+
+/** Vani's row for the page the scan is on, once one has been read for exactly this URL. */
+function vaniRowResult(): FindRow | { error: string } | undefined {
+  return vaniRow?.url === location.href ? vaniRow.result : undefined;
+}
 
 /**
- * Vani's own row for this page's posting in place of the page-text estimate. Only the top frame
- * asks, and one answer is kept a minute per URL: scans run on page activity, and each ask runs `vani`.
- * No row, no Mac app, or an older vani leaves the labelled estimate; an unreadable row says why.
+ * Starts the lookup of Vani's own row for this page's posting unless one is running or a recent answer holds, and
+ * returns it for a caller that must wait (the popup's scan). Only the top frame asks; the background joins every
+ * ask for a page into one `vani` run. The page's own scans never wait on it: the panel is drawn from the page
+ * first, and a row that arrives redraws it in place, only when the page is still on the URL it was asked for
+ * and the owner has not closed the panel. An arriving row starts no lookup: the redraw finds it held.
  */
-async function vaniRelevance(estimate: RelevanceResult): Promise<RelevanceResult> {
-  if (window.top !== window) return estimate;
+function requestVaniRow(): Promise<void> | undefined {
+  if (window.top !== window) return undefined;
   const url = location.href;
-  if (!vaniRow || vaniRow.url !== url || Date.now() - vaniRow.at > VANI_ROW_TTL_MS) {
+  if (vaniRow?.url !== url) vaniRow = { url, at: 0, ttl: 0 };
+  const entry = vaniRow;
+  if (entry.inflight) return entry.inflight;
+  if (entry.at !== 0 && Date.now() - entry.at < entry.ttl) return undefined;
+  entry.inflight = (async () => {
+    let result: FindRow | { error: string } | undefined;
     try {
       const r = await send<FindRow | { error: string }>({ type: "jobRow", url });
-      vaniRow = { url, at: Date.now(), result: r && typeof r === "object" ? r : { row: null } };
-    } catch {
-      return estimate; // the worker is not there: not cached, so the next scan asks again
-    }
-  }
-  const r = vaniRow.result;
+      result = r && typeof r === "object" ? r : { row: null };
+    } catch { /* the worker is not there: the estimate stays and a later scan asks again */ }
+    if (vaniRow !== entry) return; // the page moved to another URL while this ran: its answer is not this page's
+    entry.inflight = undefined;
+    entry.at = Date.now();
+    if (result) entry.result = result;
+    entry.ttl = !result || "error" in result ? VANI_ROW_RETRY_MS : VANI_ROW_TTL_MS;
+    if (result && location.href === url && !panelDismissed) void scheduleScan();
+  })();
+  return entry.inflight;
+}
+
+/**
+ * Vani's own row for this page's posting in place of the page-text estimate, from what requestVaniRow has read.
+ * No row yet, no Mac app, or an older vani leaves the labelled estimate; an unreadable row says why.
+ */
+function vaniRelevance(estimate: RelevanceResult): RelevanceResult {
+  const r = vaniRowResult();
+  if (!r) return estimate;
   if ("error" in r) return withRowError(estimate, r.error);
   return r.row ? applyVaniRow(estimate, r.row) : estimate;
 }
 
-/** The repeat-apply note of the answer vaniRelevance just read for this page (repeatapply.ts); a note only. */
+/** The repeat-apply note of the answer vaniRelevance reads for this page (repeatapply.ts); a note only. */
 function vaniRepeatApply(): ScanReply["repeatApply"] {
-  const r = vaniRow?.result;
-  return vaniRow?.url === location.href && r && "repeatApply" in r ? r.repeatApply : undefined;
+  const r = vaniRowResult();
+  return r && "repeatApply" in r ? r.repeatApply : undefined;
 }
 
 /** The form note of the same answer (formnote.ts); a note only. */
 function vaniFormNote(): ScanReply["formNote"] {
-  const r = vaniRow?.result;
-  return vaniRow?.url === location.href && r && "formNote" in r ? r.formNote : undefined;
+  const r = vaniRowResult();
+  return r && "formNote" in r ? r.formNote : undefined;
 }
 
 /** `cached`: a scan the page's own activity triggered may use a bank read under 2 s ago; a scan someone asked for reads it afresh. */
 async function scan(cached = false): Promise<ScanReply> {
+  return (await scanRead(cached)).reply;
+}
+
+/** The text the panel and Fill's toast give when the saved answers could not be read (Fill: "Fill stopped: " + this). */
+const BANK_UNREADABLE = "Vani could not read your saved answers.";
+
+/** A scan, and whether its bank read failed: with no bank nothing was matched, so its unknown list is not a finding. */
+async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnreadable: boolean }> {
   const b = await (cached ? scanBank() : bank());
   const s = scanForm(document);
   lastBank = b;
@@ -217,23 +263,27 @@ async function scan(cached = false): Promise<ScanReply> {
   const estimate = isReadableJob(job)
     ? evaluateRelevance({ title: job.title, company: job.company, description: job.description }, targetProfileFromBank(b))
     : undefined;
-  const relevance = estimate ? await vaniRelevance(estimate) : undefined;
+  if (estimate) void requestVaniRow(); // no scan waits for the row: the popup follows it with getRelevance
+  const relevance = estimate ? vaniRelevance(estimate) : undefined;
   lastRelevance = relevance;
   const repeatApply = relevance ? vaniRepeatApply() : undefined;
   const formNote = relevance ? vaniFormNote() : undefined;
 
   return {
-    fields: coverage.found,
-    matched: coverage.known,
-    host: location.hostname,
-    disabled: disabledHere(b),
-    coverage,
-    audit,
-    relevance,
-    ...(repeatApply ? { repeatApply } : {}),
-    ...(formNote ? { formNote } : {}),
-    portal,
-    job,
+    bankUnreadable: b === null,
+    reply: {
+      fields: coverage.found,
+      matched: coverage.known,
+      host: location.hostname,
+      disabled: disabledHere(b),
+      coverage,
+      audit,
+      relevance,
+      ...(repeatApply ? { repeatApply } : {}),
+      ...(formNote ? { formNote } : {}),
+      portal,
+      job,
+    },
   };
 }
 
@@ -242,18 +292,21 @@ function observeDom(roots: readonly Node[]): (onChange: () => void) => () => voi
   return onChange => observeRoots(roots.length ? roots : [document], onChange);
 }
 
-/** The resume chosen for this page's job, from the Mac app (through the background); a reason when there is none. */
-async function coverForThisJob(): Promise<CoverFetch> {
+/**
+ * The cover letter and the resume chosen for this page's job, from the Mac app (through the background); a reason when there
+ * is none. `until`: a Fill's hard deadline (epoch ms), past which the wait is cut (nativewait.ts); absent outside a Fill.
+ */
+async function coverForThisJob(until?: number): Promise<CoverFetch> {
   try {
-    return parseCoverGet(await send<unknown>({ type: "coverGet" }));
+    return parseCoverGet(await askWithin(until, budgetMs => send<unknown>({ type: "coverGet", ...budgetField(budgetMs) })));
   } catch {
     return parseCoverGet({ error: "the extension's background did not answer", code: "background" });
   }
 }
 
-async function resumeForThisJob(): Promise<ResumeFetch> {
+async function resumeForThisJob(until?: number): Promise<ResumeFetch> {
   try {
-    return parseResumeGet(await send<unknown>({ type: "resumeGet" }));
+    return parseResumeGet(await askWithin(until, budgetMs => send<unknown>({ type: "resumeGet", ...budgetField(budgetMs) })));
   } catch {
     return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
   }
@@ -546,7 +599,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
           const t0 = performance.now();
           sends++;
           try {
-            const got = readGet(await send({ type: "contacts", op: "get", key }));
+            const got = readGet(await askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })));
             if (got.status === "not_run") down ??= got;
             if (got.status === "value" && got.text) tel.contactText(got.text);
             return got;
@@ -602,13 +655,14 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
           overwrite: overwrite && round === 1,
           typeahead,
           typeCity,
-          resume: resumeForThisJob,
-          cover: coverForThisJob,
+          // Every native wait of the Fill ends by its hard deadline (nativewait.ts); the first fetch of a Fill that cannot be answered is a coded reason, as for an unreachable app.
+          resume: () => resumeForThisJob(deadline.hard),
+          cover: () => coverForThisJob(deadline.hard),
           pageKey: page,
           pickOption,
           contacts: {
             get: getContact,
-            choose: async (label, kind) => readChoice(await send({ type: "contacts", op: "choose", label, kind })),
+            choose: async (label, kind) => readChoice(await askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "choose", label, kind, ...budgetField(budgetMs) }))),
           },
           chooseBudget,
           promptBudget,
@@ -1772,6 +1826,15 @@ function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false
   return { ok: true };
 }
 
+/** The list's one line when the bank could not be read, in place of every field listed as a new question; Fill stays enabled and a press reads the bank again. */
+function renderBankUnreadable(): void {
+  if (!listEl || helpBusy || reviewOpen) return;
+  const li = document.createElement("li");
+  li.className = "more";
+  li.textContent = BANK_UNREADABLE + " Press Fill to try again.";
+  listEl.replaceChildren(li);
+}
+
 /** The questions with no saved answer, with a draft or regenerate action for each free-text field. */
 function renderUnknown(c: Coverage): void {
   if (!listEl || helpBusy || reviewOpen) return;
@@ -2047,7 +2110,7 @@ async function scheduleScan(): Promise<void> {
     return;
   }
   scanRetries = 0;
-  const s = await scan(true);
+  const { reply: s, bankUnreadable } = await scanRead(true);
   const c = s.coverage;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
   const isJobPage = s.portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
@@ -2063,9 +2126,10 @@ async function scheduleScan(): Promise<void> {
   ensurePanel();
   const h = panelH;
   if (!h) return;
-  if (c && c.found >= MIN_FORM_FIELDS) renderUnknown(c);
+  if (bankUnreadable) renderBankUnreadable();
+  else if (c && c.found >= MIN_FORM_FIELDS) renderUnknown(c);
   if (listWrap && !helpBusy && !reviewOpen && listForced === null) {
-    listWrap.open = !!c && (c.unknown > 0 || c.manual > 0 || (Array.isArray(c.held) && c.held.length > 0));
+    listWrap.open = bankUnreadable || !!c && (c.unknown > 0 || c.manual > 0 || (Array.isArray(c.held) && c.held.length > 0));
   }
   syncList();
 
@@ -2089,7 +2153,8 @@ async function scheduleScan(): Promise<void> {
   }
 
   if (Date.now() >= heldUntil && !statusMain.startsWith("Filled") && !statusMain.startsWith("Saved")) {
-    if (c && c.found >= MIN_FORM_FIELDS) setStatus(coverageLine(c));
+    if (bankUnreadable) setStatus(BANK_UNREADABLE);
+    else if (c && c.found >= MIN_FORM_FIELDS) setStatus(coverageLine(c));
     else if (isJobPage) setStatus(s.relevance ? s.relevance.fitLabel : "Job page");
   }
 }
@@ -2474,7 +2539,8 @@ if (!window.__vaniApply && !coveredByParent()) {
   tracker = createTracker({
     doc: document,
     host: location.hostname,
-    getBank: bank,
+    // A scan's copy (under 2 s old) serves the commit timer's read; an explicit save reads the bank as it is now.
+    getBank: fresh => (fresh ? bank() : scanBank()),
     send: async (fields, ctx) => {
       const key = applicationKey(location.href);
       const r = await send<CaptureReply | { error: string }>({ type: "capture", host: location.hostname, fields, ...(key ? { postingKey: key } : {}), ...(ctx?.final && learnableNow() ? { submitted: true } : {}) });
@@ -2550,11 +2616,20 @@ if (!window.__vaniApply && !coveredByParent()) {
         text: "Crawling all pages with full JDs - check the on-page Vani panel for live progress.",
       };
     },
-    getRelevance: () => ({
-      relevance: lastRelevance ?? (isReadableJob(jobInfo()) ? evaluateRelevance(jobInfo(), targetProfileFromBank(lastBank)) : undefined),
-      job: jobInfo(),
-      portal: lastPortal ?? detectPortal(document),
-    }),
+    // The popup's follow-up to a scan that did not wait: waits for the row of this page (joining the lookup the scan started,
+    // or reading the one held; never a second lookup) and answers with the relevance as it stands. A page that moved on while
+    // it waited gets none, so the popup never shows one page's row on another.
+    getRelevance: async () => {
+      const url = location.href;
+      if (isReadableJob(jobInfo())) await requestVaniRow();
+      const estimate = isReadableJob(jobInfo()) ? evaluateRelevance(jobInfo(), targetProfileFromBank(lastBank)) : undefined;
+      return {
+        url,
+        relevance: location.href === url && estimate ? vaniRelevance(estimate) : undefined,
+        job: jobInfo(),
+        portal: lastPortal ?? detectPortal(document),
+      };
+    },
     jumpToMissed: idx => {
       const ref = lastRefs[idx];
       if (ref) jumpToField(ref);

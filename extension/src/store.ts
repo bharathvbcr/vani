@@ -1,6 +1,8 @@
 // The answer bank's storage. When the Vani Apply Mac app is installed and
 // answers a native-messaging ping, it holds the bank (one file shared with
-// Safari); otherwise the bank stays in chrome.storage.local.
+// Safari); otherwise the bank stays in chrome.storage.local. Once the Mac app
+// has answered, the bank lives there for good: a Mac app that stops answering
+// is an error (BankUnreachableError), never a reason to use the browser's copy.
 import { createLock, isRecord } from "./guards";
 import { type Answer, type Bank, emptyBank } from "./types";
 import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
@@ -12,7 +14,12 @@ export const NATIVE_HOST = "dev.vbcr.vani_apply";
 const KEY = "vaniBank";
 /** The digest of the browser bank last merged into the Mac app ("" or absent: none). See migrate(). */
 const MERGED_KEY = "vaniBankMerged";
+/** Set to HOME_MAC once the Mac app has answered a ping: from then on the bank is the Mac app's. See homeIsMacApp(). */
+const HOME_KEY = "vaniBankHome";
+const HOME_MAC = "mac-app";
 const CALL_TIMEOUT_MS = 5_000;
+/** Deadline for one chrome.storage.session operation: a call that never settles must not hang the ping that records the marker. */
+const SESSION_TIMEOUT_MS = 2_000;
 const MODE_TTL_MS = 30_000;
 const MAX_ATTEMPTS = 3;
 /** Whole-bank reads one getSnapshot makes before it gives up on a host whose revision keeps moving mid-transfer. */
@@ -47,8 +54,21 @@ export interface LocalArea {
   remove(key: string): Promise<void>;
 }
 
-/** The host could not be reached (not installed, disconnected, timed out). */
-class TransportError extends Error {}
+/** The slice of chrome.storage.session the store uses: a second place for the bank-home marker. It outlives a stopped worker, not the browser. */
+export interface SessionArea {
+  get(key: string): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+}
+
+/**
+ * The bank is the Mac app's and the Mac app could not be reached (not running, disconnected, timed out). Nothing was
+ * read from or written to the browser in its place: the caller reports it, and a check that needed the bank fails closed.
+ */
+export class BankUnreachableError extends Error {
+  override name = "BankUnreachableError";
+}
+/** The host could not be reached (not installed, disconnected, timed out). Past a ping that answered, the bank is unreachable. */
+class TransportError extends BankUnreachableError {}
 /** The host answered `{"error": ...}`. Never a reason to fall back: the bank lives there. */
 class NativeError extends Error {}
 /** A chunked bank arrived with a different byte length than the host said it had. Nothing is parsed or written back. */
@@ -112,6 +132,13 @@ export function currentNativeTransport(): Transport {
 /** Chosen when this module is first evaluated. Safari and a Chrome without connectNative are `spawnTransport` itself. */
 export const nativeTransport: Transport = hostIsPerMessage() ? spawnTransport : chromePortTransport();
 
+/** chrome.storage.session, or undefined where the browser has none (or there is no chrome at all). */
+function chromeSession(): SessionArea | undefined {
+  if (typeof chrome === "undefined") return undefined;
+  const s = chrome.storage?.session;
+  return s ? { get: k => s.get(k), set: i => s.set(i) } : undefined;
+}
+
 const chromeLocal: LocalArea = {
   get: k => chrome.storage.local.get(k),
   set: i => chrome.storage.local.set(i),
@@ -160,6 +187,13 @@ function tooBig(bytes: number): Error {
   return new Error(`answer bank is ${Math.round(bytes / 1000)} KB, over the ${MAX_BANK_BYTES / 1000} KB limit; delete some answers and try again`);
 }
 
+/** `op`, or a rejection with `what` after `ms`. The one deadline helper: native calls and session-area operations both use it. */
+function bounded<T>(op: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([op, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(what)), ms); })])
+    .finally(() => clearTimeout(timer));
+}
+
 function msgOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -173,7 +207,11 @@ async function digestOf(raw: unknown): Promise<string> {
 export interface StoreOptions {
   transport?: Transport;
   local?: LocalArea;
+  /** Second home of the bank-home marker. Default: chrome.storage.session when the browser has it; null: none. */
+  session?: SessionArea | null;
   timeoutMs?: number;
+  /** Deadline for one chrome.storage.session operation (default SESSION_TIMEOUT_MS). */
+  sessionTimeoutMs?: number;
   modeTtlMs?: number;
   /** How long a bank read from the Mac app is served again without asking (default BANK_FRESH_MS). */
   freshMs?: number;
@@ -183,7 +221,9 @@ export interface StoreOptions {
 export function createStore(opts: StoreOptions = {}) {
   const transport = opts.transport ?? nativeTransport;
   const local = opts.local ?? chromeLocal;
+  const session = opts.session === undefined ? chromeSession() : opts.session ?? undefined;
   const timeoutMs = opts.timeoutMs ?? CALL_TIMEOUT_MS;
+  const sessionTimeoutMs = opts.sessionTimeoutMs ?? SESSION_TIMEOUT_MS;
   const ttl = opts.modeTtlMs ?? MODE_TTL_MS;
   const now = opts.now ?? Date.now;
 
@@ -196,6 +236,7 @@ export function createStore(opts: StoreOptions = {}) {
   let mergedHere = ""; // digest of the browser bank this worker merged into the Mac app (see migrate)
   let note: string | null = null;
   let pingPromise: Promise<boolean> | null = null;
+  let homeUnstored = false; // the Mac app answered but HOME_KEY could not be written to either area: this worker still knows
   let fillReportsDropped = 0; // fill reports not delivered since the last one that was (a count, never a report)
   let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
   let migratePromise: Promise<void> | null = null;
@@ -204,19 +245,13 @@ export function createStore(opts: StoreOptions = {}) {
 
   /** One bounded request. Throws TransportError (unreachable) or NativeError (host said no). */
   async function call(msg: object): Promise<Record<string, unknown>> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let reply: unknown;
     try {
-      reply = await Promise.race([
-        transport(msg),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), timeoutMs); }),
-      ]);
+      reply = await bounded(transport(msg), timeoutMs, "timed out");
     } catch (e) {
       nativeUntil = 0;
       memo.invalidate();
       throw new TransportError(`Mac app unreachable: ${msgOf(e)}`);
-    } finally {
-      clearTimeout(timer);
     }
     if (!isRecord(reply)) { nativeUntil = 0; memo.invalidate(); throw new TransportError("Mac app sent no reply"); }
     if (typeof reply.error === "string") throw new NativeError(reply.error);
@@ -354,9 +389,9 @@ export function createStore(opts: StoreOptions = {}) {
    *  - The digest is recorded and the removal fails (or the worker dies): the next call sees the copy's digest in
    *    MERGED_KEY, skips the merge and only retries the removal. This worker also keeps the digest in memory, so a
    *    failed digest write does not re-merge within its lifetime.
-   * A copy with other content (an answer saved while the Mac app was unreachable) has another digest and is merged.
-   * localWrite clears MERGED_KEY in the write that changes the browser bank, and localLoad reads a bank whose digest
-   * is recorded as empty, so a leftover copy is neither built on nor merged later.
+   * A copy with other content (a browser-only install's bank, or one an older build wrote during an outage) has another
+   * digest and is merged. localWrite clears MERGED_KEY in the write that changes the browser bank. A leftover copy is
+   * never built on: once the Mac app has answered, useNative() never lets a read or write reach the browser bank.
    */
   async function migrate(): Promise<void> {
     if (migrated) return;
@@ -402,7 +437,49 @@ export function createStore(opts: StoreOptions = {}) {
     return migratePromise;
   }
 
-  /** True when the Mac app answers a ping (cached for 30 s). Only an unreachable host means "no". */
+  /**
+   * Remember that the Mac app answered: write HOME_KEY to chrome.storage.local and, where the browser has it, to
+   * chrome.storage.session, each unless it is already there. The two writes start together, so a local operation that
+   * is slow or stuck cannot keep the session marker from being recorded before the worker is stopped. A session
+   * operation is bounded (sessionTimeoutMs); a timeout counts as "that area did not take it". One area taking the
+   * write is enough: a worker restarted after a failed local write finds the marker in the session area. Each failure
+   * is logged and the write is tried again at the next ping; only when neither area took it does the marker live in
+   * memory alone (homeUnstored).
+   * Not covered: both writes fail and the browser then restarts; the worker stopped before either write landed; and a
+   * local area that never settles, which still holds this call (and so the ping) up, as it did before the session area.
+   */
+  async function recordHome(): Promise<void> {
+    const put = async (area: Pick<LocalArea, "get" | "set">): Promise<void> => {
+      if ((await area.get(HOME_KEY))[HOME_KEY] !== HOME_MAC) await area.set({ [HOME_KEY]: HOME_MAC });
+    };
+    const writes = [put(local), ...(session ? [bounded(put(session), sessionTimeoutMs, "session storage timed out")] : [])];
+    let stored = false;
+    for (const r of await Promise.allSettled(writes)) {
+      if (r.status === "fulfilled") stored = true;
+      else console.error(`Vani: could not record that the answers are kept by the Mac app: ${msgOf(r.reason)}`);
+    }
+    homeUnstored = !stored;
+  }
+
+  /**
+   * Whether this install's bank is the Mac app's: it has answered a ping (HOME_KEY in either area, which outlives the
+   * worker), or an older build merged a browser bank into it (a non-empty MERGED_KEY, written only after that merge).
+   * A storage area that cannot be read rejects: that is not evidence of a browser-only install. A session read that
+   * does not settle within sessionTimeoutMs is such a failure, never "no marker".
+   */
+  async function homeIsMacApp(): Promise<boolean> {
+    if (homeUnstored) return true;
+    if ((await local.get(HOME_KEY))[HOME_KEY] === HOME_MAC) return true;
+    if (session && (await bounded(session.get(HOME_KEY), sessionTimeoutMs, "session storage timed out"))[HOME_KEY] === HOME_MAC) return true;
+    const merged = (await local.get(MERGED_KEY))[MERGED_KEY];
+    return typeof merged === "string" && merged !== "";
+  }
+
+  /**
+   * True when the Mac app answers a ping (cached for 30 s). An unreachable host means "no" only on an install whose
+   * bank has never been the Mac app's; on one that has, it is a BankUnreachableError, so no read or write falls back
+   * to the browser's copy (which is empty there, or holds only what an outage left).
+   */
   async function useNative(): Promise<boolean> {
     if (now() < nativeUntil) { await migrate(); return true; } // no-op once migrated; retries a failed one
     if (pingPromise) return pingPromise;
@@ -412,10 +489,12 @@ export function createStore(opts: StoreOptions = {}) {
         try {
           r = await call({ op: "ping" });
         } catch (e) {
-          if (e instanceof TransportError) return false;
-          throw e;
+          if (!(e instanceof TransportError)) throw e;
+          if (await homeIsMacApp()) throw new BankUnreachableError(`your saved answers are kept by the Vani Apply Mac app, which did not answer (${msgOf(e)})`);
+          return false;
         }
         if (r.ok !== true || r.protocol !== 1) throw new NativeError(`unsupported Mac app protocol ${String(r.protocol)}`);
+        await recordHome();
         await migrate();
         nativeUntil = now() + ttl;
         return true;
@@ -429,9 +508,6 @@ export function createStore(opts: StoreOptions = {}) {
   async function localLoad(): Promise<Bank> {
     const raw = (await local.get(KEY))[KEY];
     if (raw === undefined) return emptyBank();
-    // A copy the Mac app already has (its removal failed): its rows may have been deleted there since, so it is not built on.
-    const merged = await mergedDigests();
-    if (merged.length > 0 && merged.includes(await digestOf(raw))) return emptyBank();
     try {
       return parseBank(JSON.stringify(raw)).bank;
     } catch (e) {
@@ -447,8 +523,7 @@ export function createStore(opts: StoreOptions = {}) {
     // New content, so no earlier merge covers it: the marker is cleared in the same write.
     await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
     mergedHere = "";
-    // Written while the Mac app was unreachable: move it over at the next
-    // native contact, even if an earlier migration already ran.
+    // Only a browser-only install writes here: if the Mac app is installed later, move it over at the first contact.
     migrated = false;
   }
 

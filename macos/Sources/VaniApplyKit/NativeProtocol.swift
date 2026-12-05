@@ -56,6 +56,8 @@ import Foundation
 //                                            `vani answers similar`, pairs across the split only, ≤ 9 s, nothing logged;
 //                                            Safari reaches it through the agent, Chrome starts vani itself)
 //   anything refused                      -> {"error":"..."}
+//   any op its lane has no room for       -> {"error":"...","code":"busy"}   (Safari, NativeLanes.swift: the
+//                                            request never ran; the Chrome host answers in order and has no lanes)
 //
 // Merging stays in the extension (one implementation); this side is a
 // validated compare-and-swap store. The synchronous "draft" op runs

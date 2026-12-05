@@ -15,14 +15,15 @@ import type { FormAuditReport } from "./formaudit";
 import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
+import { validBudget } from "./nativewait";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
 type ContactsMessage =
   /** Jarvis contact catalog. put/get/import carry values to the host only; the background does not log them. */
   | { type: "contacts"; op: "put"; key: string; text: string }
-  | { type: "contacts"; op: "get"; key: string }
+  | { type: "contacts"; op: "get"; key: string; budgetMs?: number }
   | { type: "contacts"; op: "list" }
-  | { type: "contacts"; op: "choose"; label: string; kind: string }
+  | { type: "contacts"; op: "choose"; label: string; kind: string; budgetMs?: number }
   | { type: "contacts"; op: "import"; items: { key: string; text: string }[] };
 
 /**
@@ -71,8 +72,9 @@ export type PageToBackground =
   | { type: "ingestJobs"; page: IngestPage; saveSearch: boolean; jobs: IngestJob[] }
   // The resume and cover letter chosen for the sender's page (resume.ts keys them by the browser's sender URL).
   // resumePreview asks the Mac app to open that file in Preview for the sender's own frame.
-  | { type: "coverGet" }
-  | { type: "resumeGet" }
+  // budgetMs: the time a Fill has left (nativewait.ts); the background waits on the Mac app no longer than that.
+  | { type: "coverGet"; budgetMs?: number }
+  | { type: "resumeGet"; budgetMs?: number }
   // The newest resume bound for any job (name and date only), and binding it to the sender's page: the one-click offer.
   | { type: "resumeRecent" }
   | { type: "resumeUseRecent" }
@@ -191,6 +193,7 @@ export function similarMessage(m: Record<string, unknown>): boolean {
     && typeof m.private === "boolean"
     && typeof m.minCos === "number" && Number.isFinite(m.minCos) && m.minCos >= 0 && m.minCos <= 1;
 }
+const optBudget = (x: unknown) => x === undefined || validBudget(x);
 const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_ATTEMPT);
 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
@@ -205,9 +208,9 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   replaceBank: m => typeof m.json === "string" && utf8Within(m.json, MAX_BANK_BYTES),
   draft: m => typeof m.question === "string" && optAttempt(m.attempt),
   contacts: m => (m.op === "list")
-    || (m.op === "get" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64)
+    || (m.op === "get" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && optBudget(m.budgetMs))
     || (m.op === "put" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && typeof m.text === "string" && m.text.length > 0 && m.text.length <= 10_000)
-    || (m.op === "choose" && typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.kind === "string" && m.kind.length <= 32)
+    || (m.op === "choose" && typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.kind === "string" && m.kind.length <= 32 && optBudget(m.budgetMs))
     || (m.op === "import" && Array.isArray(m.items) && m.items.length <= 9 && m.items.every(item => isRecord(item) && typeof item.key === "string" && typeof item.text === "string" && item.text.length > 0 && item.text.length <= 10_000)),
   contactsCopied: m => m.set === undefined || typeof m.set === "boolean",
   jobStart: m => m.kind === "suggest" || m.kind === "draft" || m.kind === "resume" || m.kind === "resumeJob" || m.kind === "autofill",
@@ -222,10 +225,10 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   frameReady: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
-  coverGet: () => true,
+  coverGet: m => optBudget(m.budgetMs),
   coverInfo: m => typeof m.url === "string",
   coverOpen: m => typeof m.url === "string",
-  resumeGet: () => true,
+  resumeGet: m => optBudget(m.budgetMs),
   resumeRecent: () => true,
   resumeUseRecent: () => true,
   resumeInfo: m => typeof m.url === "string" && optTabId(m),

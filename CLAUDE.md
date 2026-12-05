@@ -66,3 +66,7 @@ GOWORK=off go -C /Users/bharath/Code/apps/Vani/decide test ./...
   `app settings:` lines of `vani status` before trusting a count. Set `VANI_NO_KEYCHAIN=1` in an
   agent shell: without it a `vani` that builds a decision backend reads the owner's OpenRouter key
   from the Keychain and spends from it.
+
+## Pull request review (Sourcery)
+
+Sourcery reviews pull requests in this repository. After opening or pushing to a pull request, wait for the `Sourcery review` check to finish, read its summary, and follow the `<agent_instructions>` in it. If no `Sourcery review` check appears within 5 minutes, carry on without it.
