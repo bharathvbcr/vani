@@ -99,6 +99,11 @@ type jobsResident struct {
 	// reads keeps the facts map, the learned blurbs and the manual readings
 	// of a Jobs view's read (jobsreadkeep.go).
 	reads readKeep
+
+	// finds is the find view (records and link index) of generation
+	// finds.gen, guarded by mu; findBuilds counts the views built, for tests.
+	finds      *findView
+	findBuilds int
 }
 
 // read advances the Reader to the events file's end and snapshots it, with the
@@ -114,6 +119,33 @@ func (r *jobsResident) read() (ledger.Snapshot, uint64, error) {
 		r.gen++
 	}
 	return r.rd.Snapshot(), r.gen, nil
+}
+
+// find advances the Reader to the events file's end and matches page against
+// the generation's find view, built once per generation (a Snapshot and its
+// link index) and kept until the records change. Every find advances first,
+// so an answer is never staler than the events file it began with; marks and
+// config are read per find, after it (finishFind). The match runs under mu,
+// so the descriptions it reads back are the generation's own: no Advance runs
+// between the view and the read.
+func (r *jobsResident) find(page string) (findView, jobFindJSON, []ledger.Record, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	changed, err := r.rd.Advance()
+	if err != nil {
+		return findView{}, jobFindJSON{}, nil, fmt.Errorf("jobs: read the ledger: %w", err)
+	}
+	if changed {
+		r.gen++
+	}
+	if r.finds == nil || r.finds.gen != r.gen {
+		v := newFindView(r.rd.Snapshot(), r.gen)
+		r.finds = &v
+		r.findBuilds++
+	}
+	v := *r.finds
+	out, rows, err := v.match(r.rd, page)
+	return v, out, rows, err
 }
 
 // sameGroups is the company-history groups of generation gen's records under

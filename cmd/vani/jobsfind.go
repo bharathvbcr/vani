@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/joburl"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -86,42 +88,17 @@ func (e *env) jobsFind(args []string) error {
 		if err != nil {
 			return usagef("jobs find: --url: %v", err)
 		}
-		// The match reads only links, so it runs on the ledger with the
-		// descriptions left out (and no marks, which it only copies into the
-		// reply); the matched row's company is then read whole, and the row is
-		// rebuilt from that record, its marks and its exclusion-adjusted status.
-		var matched jobFindJSON
-		snap, m, err := e.jobsStateFor(rowScope(func(lean ledger.Snapshot) (posting.Key, bool) {
-			matched = matchPageURL(lean, nil, page)
-			if matched.Job == nil {
-				return "", false
-			}
-			return matched.Job.Key, true
-		}))
+		var v findView
+		var rows []ledger.Record
+		if e.resident != nil {
+			v, out, rows, err = e.resident.find(page)
+		} else {
+			v, out, rows, err = e.findOnce(page)
+		}
 		if err != nil {
 			return err
 		}
-		out = matched
-		if out.Job != nil {
-			r, ok, err := rowRecord(snap, out.Job.Key)
-			if err != nil {
-				return err
-			}
-			if ok {
-				in, err := e.newRowInsight(snap, m, r)
-				if err != nil {
-					return err
-				}
-				j := jobview.ToJob(r, m[r.Key])
-				in.Enrich(&j, r, 0)
-				ref := newJobRef(j, out.Job.MatchedOn)
-				ref.Row = j.Row
-				ref.RepeatApply = j.RepeatApply
-				out.Job = ref
-			}
-		}
-		out.Ledger, out.Records = filepath.Join(e.stateDir, "ledger"), len(snap.Records)
-		return nil
+		return e.finishFind(v, &out, rows)
 	}()
 	return e.reply(*asJSON, out, err, func() {
 		switch {
@@ -135,63 +112,109 @@ func (e *env) jobsFind(args []string) error {
 	})
 }
 
-type pageHit struct {
-	r  ledger.Record
-	on string
+// findView is what one find reads: one generation of the ledger's records as
+// folded (sorted by key, descriptions left out, and never changed by a find:
+// under `vani jobs serve` every find of the generation shares them), and their
+// link index.
+type findView struct {
+	recs []ledger.Record
+	torn bool
+	ix   *linkIndex
+	// gen is the resident Reader's generation recs were taken at; 0 without one.
+	gen uint64
 }
 
-// matchPageURL matches the normalised page URL against every record's url and
-// apply_url, then, only if none matches, against the posting an application
-// sub-page belongs to. A posting that is a duplicate of another only counts
-// when nothing else claims the page, and more than one claimant means no
-// answer: marking the wrong job is worse than not offering.
-func matchPageURL(snap ledger.Snapshot, m map[posting.Key]marks.Entry, page string) jobFindJSON {
-	out := jobFindJSON{URL: page, Torn: snap.Torn}
-	pageBase, pageIsSub := joburl.ApplyBase(page)
-	if !pageIsSub {
-		pageBase = page
+func newFindView(snap ledger.Snapshot, gen uint64) findView {
+	return findView{recs: snap.Records, torn: snap.Torn, ix: newLinkIndex(snap.Records), gen: gen}
+}
+
+// findOnce is the read of a find run once: a Reader of its own, from the jobs
+// checkpoint, and an index built for this one page.
+//
+// It never saves the checkpoint (SaveAfter 0), however far the ledger has
+// grown past it: find is a read the browser extension makes on page loads,
+// and a save costs most of a second and about a gigabyte more on a large
+// ledger, which pushed lookups past the extension's limit. The views (list,
+// show, mark...) still save it, and a find only replays the events since.
+func (e *env) findOnce(page string) (findView, jobFindJSON, []ledger.Record, error) {
+	opts := e.jobsReaderOptions()
+	opts.SaveAfter = 0
+	rd, err := ledger.OpenReader(filepath.Join(e.stateDir, "ledger"), opts)
+	if err != nil {
+		return findView{}, jobFindJSON{}, nil, fmt.Errorf("jobs: read the ledger: %w", err)
 	}
-	pageFold, pageIsWorkday := joburl.WorkdayPosting(page)
-	var exact, sub, fold []pageHit
-	for _, r := range snap.Records {
-		if on := exactLink(r.Posting, page); on != "" {
-			exact = append(exact, pageHit{r, on})
-		} else if baseLink(r.Posting, pageBase, pageIsSub) {
-			sub = append(sub, pageHit{r, matchedBase})
-		} else if pageIsWorkday && workdayLink(r.Posting, pageFold) {
-			fold = append(fold, pageHit{r, matchedPosting})
+	defer rd.Close()
+	v := newFindView(rd.Snapshot(), 0)
+	out, rows, err := v.match(rd, page)
+	return v, out, rows, err
+}
+
+// match is the part of a find that reads the ledger: the page matched against
+// v, and, when one posting claims it, a copy of the records of its company
+// (every record when it names none, as newRowInsight then learns from all of
+// them) with their descriptions read back from rd, for finishFind to apply
+// the exclusions to. v's records are never written: a view is shared by every
+// find of its generation. (Their Annotations maps are the Reader's sorted
+// copy, which no later fold writes into, so the copies may share them.)
+func (v findView) match(rd *ledger.Reader, page string) (jobFindJSON, []ledger.Record, error) {
+	out := v.ix.matchPage(v.recs, v.torn, nil, page)
+	if out.Job == nil {
+		return out, nil, nil
+	}
+	r, ok := findRecord(ledger.Snapshot{Records: v.recs}, out.Job.Key)
+	if !ok {
+		return out, nil, nil
+	}
+	var rows []ledger.Record
+	if co := companyKey(r.Posting.Company); co != "" {
+		for _, i := range v.ix.company[co] {
+			rows = append(rows, v.recs[i])
 		}
+	} else {
+		rows = slices.Clone(v.recs)
 	}
-	hits := exact
-	if len(hits) == 0 {
-		hits = sub
+	if err := rd.Hydrate(rows, func(ledger.Record) bool { return true }); err != nil {
+		return jobFindJSON{}, nil, fmt.Errorf("jobs: read the ledger: %w", err)
 	}
-	if len(hits) == 0 {
-		hits = fold
+	return out, rows, nil
+}
+
+// finishFind completes out, v's match, with the marks, the config's
+// exclusions and the matched row: rows (from match, sorted by key) are the
+// row's company, read whole, which the exclusions are applied to and the
+// row's keywords learned from; every other record is read only for the rank
+// context and the company-history groups, which read no description and no
+// status. Under `vani jobs serve` the resident's kept lookups and groups serve
+// the insight.
+func (e *env) finishFind(v findView, out *jobFindJSON, rows []ledger.Record) error {
+	m, err := marks.Read(marks.Dir(e.stateDir))
+	if err != nil {
+		return fmt.Errorf("jobs: read marks: %w", err)
 	}
-	out.Matches = len(hits)
-	var firm, dup []pageHit
-	for _, h := range hits {
-		if h.r.Status == posting.Duplicate {
-			dup = append(dup, h)
-		} else {
-			firm = append(firm, h)
-		}
+	out.Ledger, out.Records = filepath.Join(e.stateDir, "ledger"), len(v.recs)
+	if out.Job == nil {
+		return nil
 	}
-	cands := firm
-	if len(cands) == 0 {
-		cands = dup
+	cfg, cfgErr := e.loadConfig()
+	if cfgErr == nil {
+		hideExcluded(rows, m, cfg.Exclude)
 	}
-	switch {
-	case len(cands) == 0:
-	case len(cands) > 1:
-		out.Ambiguous = true
-	default:
-		r := cands[0].r
-		j := jobview.ToJob(r, m[r.Key])
-		out.Job = newJobRef(j, cands[0].on)
+	r, ok, err := rowRecord(ledger.Snapshot{Records: rows}, out.Job.Key)
+	if err != nil || !ok {
+		return err
 	}
-	return out
+	in, err := newInsightWith(cfg, cfgErr, e.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: v.recs, Torn: v.torn}, rows,
+		m, companyKey(r.Posting.Company), nil, e.resident, v.gen)
+	if err != nil {
+		return err
+	}
+	j := jobview.ToJob(r, m[r.Key])
+	in.Enrich(&j, r, 0)
+	ref := newJobRef(j, out.Job.MatchedOn)
+	ref.Row = j.Row
+	ref.RepeatApply = j.RepeatApply
+	out.Job = ref
+	return nil
 }
 
 // newJobRef is the reply's view of j, matched on the named link.
@@ -201,52 +224,4 @@ func newJobRef(j jobview.Job, on string) *jobRef {
 		ref.ApplyFormNote = j.ApplyFormNote
 	}
 	return ref
-}
-
-// exactLink says which of the posting's links is the page, or "". A link that
-// cannot be normalised matches nothing.
-func exactLink(p posting.Posting, page string) string {
-	if n, err := joburl.Normalize(p.URL); err == nil && n == page {
-		return matchedURL
-	}
-	if n, err := joburl.Normalize(p.ApplyURL); err == nil && n == page {
-		return matchedApplyURL
-	}
-	return ""
-}
-
-// workdayLink reports whether one of the posting's links is the same Workday
-// posting as the page once both are folded across routes (locale, location
-// encoding, /job vs /details, apply tail; joburl.WorkdayPosting).
-func workdayLink(p posting.Posting, pageFold string) bool {
-	for _, link := range []string{p.URL, p.ApplyURL} {
-		n, err := joburl.Normalize(link)
-		if err != nil {
-			continue
-		}
-		if f, ok := joburl.WorkdayPosting(n); ok && f == pageFold {
-			return true
-		}
-	}
-	return false
-}
-
-// baseLink reports whether one of the posting's links and the page are the
-// same posting once application sub-pages are cut back to it. At least one of
-// the two must have had a sub-page segment, or exactLink would have matched.
-func baseLink(p posting.Posting, pageBase string, pageIsSub bool) bool {
-	for _, link := range []string{p.URL, p.ApplyURL} {
-		n, err := joburl.Normalize(link)
-		if err != nil {
-			continue
-		}
-		b, isSub := joburl.ApplyBase(n)
-		if !isSub {
-			b = n
-		}
-		if (isSub || pageIsSub) && b == pageBase {
-			return true
-		}
-	}
-	return false
 }
