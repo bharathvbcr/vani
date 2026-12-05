@@ -174,7 +174,9 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	emb, closeEmb, err := openJoinedEmbedder(ctx, cfg)
+	// The process replies and exits: the close never waits for an Embed that
+	// outlived --timeout (openEmbedderForExit).
+	emb, closeEmb, err := openEmbedderForExit(ctx, cfg)
 	if err != nil {
 		return unavailableSimilar("the embedding model could not be loaded", err), nil
 	}

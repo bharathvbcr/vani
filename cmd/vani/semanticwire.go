@@ -42,6 +42,10 @@ var openEmbedder = func(ctx context.Context, cfg config.Config) (semantic.Embedd
 	return t, t.Close, nil
 }
 
+// exitDrainGrace is the least a closer waits for the tracker to report it is
+// drained, even with a zero join bound (openEmbedderForExit).
+const exitDrainGrace = 20 * time.Millisecond
+
 // errEmbedStillRunning is what a closer from openJoinedEmbedder returns when
 // an Embed was still inside the model at the end of its join bound: the close
 // was deferred until that call returns, never run under it.
@@ -65,6 +69,23 @@ var embedLateCloses atomic.Int64
 // dropped; it is not retried. With nothing in flight the closer closes at once
 // and starts no goroutine. A nil embedder is returned as an untyped nil.
 func openJoinedEmbedder(ctx context.Context, cfg config.Config) (semantic.Embedder, func() error, error) {
+	return openEmbedderJoining(ctx, cfg, func() time.Duration { return idleEmbedJoin })
+}
+
+// openEmbedderForExit is openJoinedEmbedder for a process that replies and
+// exits right after it closes the model (a one-shot CLI command): its closer
+// does not wait for an Embed a canceled call abandoned. With one still inside
+// it defers the close at once (one goroutine, run when that Embed returns, as
+// in openJoinedEmbedder), so Close is never entered under a running Embed and
+// the reply is not held back; if the process exits first, the OS reclaims the
+// model. Do not use it where the process goes on to open the model again.
+func openEmbedderForExit(ctx context.Context, cfg config.Config) (semantic.Embedder, func() error, error) {
+	return openEmbedderJoining(ctx, cfg, func() time.Duration { return 0 })
+}
+
+// openEmbedderJoining is the one implementation behind both openers; join is
+// read when the closer runs and is the only difference between them.
+func openEmbedderJoining(ctx context.Context, cfg config.Config, join func() time.Duration) (semantic.Embedder, func() error, error) {
 	emb, closeEmb, err := openEmbedder(ctx, cfg)
 	if err != nil {
 		return nil, nil, err
@@ -91,8 +112,15 @@ func openJoinedEmbedder(ctx context.Context, cfg config.Config) (semantic.Embedd
 		if closed {
 			return nil
 		}
-		join := idleEmbedJoin
-		if tracked.Wait(join) {
+		bound := join()
+		// A drained tracker is seen by a goroutine inside Wait, which a zero
+		// timer can beat: a zero bound still gives that observation a moment, so
+		// an idle model closes at once rather than reading as still running.
+		wait := bound
+		if wait <= 0 {
+			wait = exitDrainGrace
+		}
+		if tracked.Wait(wait) {
 			return closeLocked()
 		}
 		if !deferred {
@@ -106,7 +134,10 @@ func openJoinedEmbedder(ctx context.Context, cfg config.Config) (semantic.Embedd
 				}
 			})
 		}
-		return fmt.Errorf("%w after %s; model close deferred until it returns", errEmbedStillRunning, join)
+		if bound <= 0 {
+			return fmt.Errorf("%w; model close deferred until it returns", errEmbedStillRunning)
+		}
+		return fmt.Errorf("%w after %s; model close deferred until it returns", errEmbedStillRunning, bound)
 	}, nil
 }
 

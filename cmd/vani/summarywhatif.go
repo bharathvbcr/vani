@@ -296,7 +296,8 @@ func (e *env) whatIfSemanticArms(ctx context.Context, cfg config.Config, draft s
 	if copied == 0 {
 		return notRun("there is no chunk-vector log to rescore from (run `vani semantic warm`)", nil)
 	}
-	emb, closeEmb, err := openJoinedEmbedder(ctx, cfg)
+	// Only `vani relevance --what-if` reaches here and it replies and exits.
+	emb, closeEmb, err := openEmbedderForExit(ctx, cfg)
 	if err != nil {
 		return notRun("the embedding model could not be loaded (a build without -tags tessl has none)", err)
 	}

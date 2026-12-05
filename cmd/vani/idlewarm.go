@@ -68,8 +68,9 @@ var (
 	// idleEmbedJoin is how long the window itself waits for that abandoned
 	// Embed before it gives up on Close. It is the Tessl call bound, so the
 	// wait fits inside idleYieldWait. Every closer from openJoinedEmbedder
-	// (the run's warm and near-duplicate stage, answers, what-if, kbmatch)
-	// waits with this same bound.
+	// (the run's warm and near-duplicate stage, the idle warm) waits with this
+	// same bound; the one-shot commands (answers, what-if, kbmatch) use
+	// openEmbedderForExit and do not wait.
 	idleEmbedJoin = semantic.DefaultTesslCallTimeout
 	// idlePowerTimeout bounds the power probe.
 	idlePowerTimeout = 5 * time.Second
