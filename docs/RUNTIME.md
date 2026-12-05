@@ -1174,7 +1174,18 @@ disabled with `VANI_NO_IDLE_WARM=1`):
   `vani semantic status` reports coverage against the open pool.
 - **LLM match (`vani kbmatch run [--top N] [--dry-run]`):** Sends the top postings, redacted
   `target_summary`, and a bounded digest of eligible KB entries to `llm` to order and explain fit
-  (never drops); `vani kbmatch status` prints how many answers are kept and current.
+  (never drops); `vani kbmatch status` prints how many answers are kept and current. `vani kbmatch
+  run` is manual and spends: nothing in the daemon calls it, so `kbmatch.json` stays absent until
+  someone runs it. `kbmatch.record_readings: true` (default off, key absent) also files each
+  full-digest reading as a structure-only teacher row in `teacher_readings.jsonl` (hashes and the
+  reading, no posting or knowledge-base text), the data Lappi's relevance family trains on; it needs
+  `--no-retrieve` and refuses before asking otherwise. `vani teacher --task kb_match` writes the
+  same rows.
+- **Skills picker (`decide.skill_pick`, default off):** `internal/decide/skillpick` asks Lappi
+  (`career.skill_pick`, served only once trained) which of the owner's eligible skills (stack terms
+  of entries that keep an eligible bullet, at most 16, else shortlisted) meets one posting
+  requirement, or abstains. Off, every question reads `not_asked`. No caller in the daemon uses it
+  yet; no requirement or skill text is logged or recorded.
 
 ## Compatibility: renamed keys (2026-10-19)
 

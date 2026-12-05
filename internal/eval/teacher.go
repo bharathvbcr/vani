@@ -146,6 +146,13 @@ func JDTriageTask(summary string) TeacherTask {
 	}
 }
 
+// Row is the stored row for d's answer a to q, the question a real run of t sent
+// about p, as a run of t keeps it (an abstention included). It holds hashes and
+// readings only, never posting text.
+func (t TeacherTask) Row(p posting.Posting, model string, q decide.Question, a decide.Answer, at time.Time) TeacherRow {
+	return teacherRow(p, model, t, q, a, at)
+}
+
 // Ident is the identity a reading of p by model under t carries.
 func (t TeacherTask) Ident(p posting.Posting, model string) TeacherIdent {
 	return TeacherIdent{Task: t.Name, Text: HashText(p.Description), Model: model, Fixture: t.Fixture, Prompt: t.Prompt, Digest: t.Digest}

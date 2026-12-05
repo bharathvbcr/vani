@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -487,6 +488,12 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 	}
 	inTok := int64(inBytes / kbMatchBytesPerTok)
 	retrieve := !noRetrieve && cfg.SemanticOn()
+	if cfg.KBMatch.RecordReadings && retrieve {
+		// A teacher row's prompt hash describes the full-digest question; a focused
+		// one is a different question. Refuse before asking rather than record rows
+		// that do not say what was asked.
+		return usagef("kbmatch: kbmatch.record_readings keeps full-digest readings only; add --no-retrieve (or turn the setting off)")
+	}
 	jr.Plan = &kbmatchPlanJSON{Candidates: len(cands), Mismatch: mismatch, Thin: thin, Current: current, Backend: backend, Model: model,
 		Retrieve: retrieve, InputTokens: inTok, DailyCapUSD: cfg.Decide.DailyUSD.LLM}
 	if backend == config.KBMatchOpenRouter {
@@ -524,6 +531,16 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 	if err != nil {
 		return err
 	}
+	var rec *kbmatchRecorder
+	if cfg.KBMatch.RecordReadings {
+		var release func()
+		if rec, release, err = newKBMatchRecorder(ctx, e.stateDir, summary, digest, model, d); err != nil {
+			return err
+		}
+		defer release()
+		d = rec
+		fmt.Fprintf(e.stdout, "kbmatch: each reading is also kept as a teacher row (hashes and the reading only, no posting or knowledge-base text) in %s\n", eval.TeacherFile)
+	}
 	j := kbmatch.Judge{D: d, Target: summary, Digest: digest}
 	if retrieve {
 		focus, closeFocus, ferr := kbmatchFocus(ctx, cfg, e.stateDir, prof)
@@ -535,7 +552,75 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 		}
 	}
 	jr.Result = &kbmatchAskResult{}
-	return e.kbmatchAsk(ctx, j, store, cands, digest, backend, model, jr.Result)
+	return e.kbmatchAsk(ctx, j, store, cands, digest, backend, model, rec, jr.Result)
+}
+
+// kbmatchRecorder is a decide.Decider that keeps the question and answer of
+// the call in flight, so kbmatchAsk can file the reading as a teacher row. It
+// asks one question at a time (kbmatchAsk is sequential).
+type kbmatchRecorder struct {
+	inner    decide.Decider
+	store    *eval.TeacherStore
+	task     eval.TeacherTask
+	model    string
+	p        posting.Posting
+	q        decide.Question
+	a        decide.Answer
+	got      bool
+	recorded int
+}
+
+// newKBMatchRecorder opens the teacher readings log under its run lock for a
+// run whose questions are full-digest ones. release drops the lock.
+func newKBMatchRecorder(ctx context.Context, stateDir, summary string, d kbmatch.Digest, model string, inner decide.Decider) (*kbmatchRecorder, func(), error) {
+	task, err := teacherKBMatchTask(summary, d)
+	if err != nil {
+		return nil, nil, fmt.Errorf("kbmatch: record readings: %w", err)
+	}
+	path := filepath.Join(stateDir, eval.TeacherFile)
+	unlock, err := eval.LockTeacher(ctx, path, teacherLockWait)
+	if err != nil {
+		return nil, nil, fmt.Errorf("kbmatch: record readings: %w", err)
+	}
+	store, err := eval.OpenTeacherStore(path)
+	if err != nil {
+		unlock()
+		return nil, nil, fmt.Errorf("kbmatch: record readings: %w", err)
+	}
+	return &kbmatchRecorder{inner: inner, store: store, task: task, model: model}, unlock, nil
+}
+
+func (r *kbmatchRecorder) Decide(ctx context.Context, q decide.Question) (decide.Answer, error) {
+	a, err := r.inner.Decide(ctx, q)
+	if err == nil {
+		r.q, r.a, r.got = q, a, true
+	}
+	return a, err
+}
+
+// begin starts a posting's question. A nil recorder does nothing.
+func (r *kbmatchRecorder) begin(p posting.Posting) {
+	if r != nil {
+		r.p, r.got = p, false
+	}
+}
+
+// commit files the reading the backend gave for the posting begun, an
+// abstention included, unless the same reading is already stored. Nothing was
+// asked (a refusal before sending, a backend error) means nothing to file.
+func (r *kbmatchRecorder) commit() error {
+	if r == nil || !r.got {
+		return nil
+	}
+	r.got = false
+	if r.store.Has(r.p.Key, r.task.Ident(r.p, r.model)) {
+		return nil
+	}
+	if err := r.store.Append(r.task.Row(r.p, r.model, r.q, r.a, now())); err != nil {
+		return fmt.Errorf("kbmatch: record reading: %w", err)
+	}
+	r.recorded++
+	return nil
 }
 
 // kbmatchAsk asks about each candidate in turn, keeps what was answered and
@@ -543,7 +628,7 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 // answers in a row went unread because the backend was unreachable or gave
 // nothing usable (a spent budget, a revoked key): the rest would fail the same
 // way. A model that abstained on one thin posting is not such a failure.
-func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store, cands []kbmatchCandidate, d kbmatch.Digest, backend, model string, res *kbmatchAskResult) error {
+func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store, cands []kbmatchCandidate, d kbmatch.Digest, backend, model string, rec *kbmatchRecorder, res *kbmatchAskResult) error {
 	counts := map[string]int{}
 	var asked, unread, streak, sinceSave, focused int
 	var stopped string
@@ -563,13 +648,40 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 		sinceSave = 0
 		return st.Save()
 	}
+	// keep puts an answer into the store; it is the one place an answer is
+	// kept, whether the run goes on or stops on a teacher-row failure.
+	keep := func(c kbmatchCandidate, v kbmatch.Verdict) error {
+		mode := kbmatch.ModeFull
+		if v.Focused {
+			mode = kbmatch.ModeFocused
+		}
+		if err := st.Put(string(c.rec.Key), kbmatch.Entry{Value: v.Value, Model: model, KB: d.SHA256, Text: c.text, At: now(), P: v.P, Backend: backend, Mode: mode}); err != nil {
+			return err
+		}
+		sinceSave++
+		return nil
+	}
 	for _, c := range cands {
 		if ctx.Err() != nil {
 			stopped = "interrupted"
 			break
 		}
 		asked++
+		rec.begin(c.rec.Posting)
 		v, err := j.Ask(ctx, c.rec.Posting)
+		if rerr := rec.commit(); rerr != nil {
+			// The model answered and was paid: keep that answer before
+			// stopping on the teacher row, so the next run does not ask again.
+			if err == nil {
+				if kerr := keep(c, v); kerr != nil {
+					return errors.Join(rerr, kerr)
+				}
+			}
+			if serr := save(); serr != nil {
+				return errors.Join(rerr, serr)
+			}
+			return rerr
+		}
 		var ident *kbmatch.IdentifyingError
 		if errors.Is(err, kbmatch.ErrNoRedactor) || errors.As(err, &ident) {
 			// Not sent. Keep what was answered and stop: it is not a backend
@@ -594,16 +706,14 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 			continue
 		}
 		streak = 0
-		mode := kbmatch.ModeFull
 		if v.Focused {
-			mode = kbmatch.ModeFocused
 			focused++
 		}
-		if err := st.Put(string(c.rec.Key), kbmatch.Entry{Value: v.Value, Model: model, KB: d.SHA256, Text: c.text, At: now(), P: v.P, Backend: backend, Mode: mode}); err != nil {
+		if err := keep(c, v); err != nil {
 			return err
 		}
 		counts[v.Value]++
-		if sinceSave++; sinceSave >= kbMatchSaveEvery {
+		if sinceSave >= kbMatchSaveEvery {
 			if err := save(); err != nil {
 				return err
 			}
@@ -618,6 +728,9 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 	}
 	*res = kbmatchAskResult{Asked: asked, Answered: asked - unread, ByValue: counts, NotRead: unread, Focused: focused, Stopped: stopped}
 	fmt.Fprintf(e.stdout, "kbmatch: asked %d, answered %d (%s), not read %d; %d of the questions carried embedding-picked evidence\n", asked, asked-unread, strings.Join(parts, ", "), unread, focused)
+	if rec != nil {
+		fmt.Fprintf(e.stdout, "kbmatch: kept %d new teacher row(s) in %s\n", rec.recorded, eval.TeacherFile)
+	}
 	if stopped != "" {
 		fmt.Fprintf(e.stdout, "kbmatch: stopped: %s\n", stopped)
 		return errors.New("kbmatch: " + stopped)

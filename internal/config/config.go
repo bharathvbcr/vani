@@ -366,6 +366,11 @@ type Decide struct {
 	// It does not lift fieldtriage's rule that options never reach a triage
 	// model, nor the cap of decide.MaxOptions options per question.
 	FieldDecisions bool `json:"field_decisions,omitempty"`
+	// SkillPick turns on the skills-picker question asked of Lappi
+	// (internal/decide/skillpick): which of the owner's eligible skills meets one
+	// job requirement. Off (the default), the question reads not_asked and nothing
+	// is asked or retrieved.
+	SkillPick bool `json:"skill_pick,omitempty"`
 }
 
 // Escalate configures decide.escalate. BelowP and MaxPerRun are pointers so an
@@ -553,6 +558,12 @@ type KBMatch struct {
 	// llm.triage_model, else llm.model. It is separate from llm.triage_model so a
 	// cheap model can read postings here without changing how triage runs.
 	Model string `json:"model,omitempty"`
+	// RecordReadings makes `vani kbmatch run` also keep each full-digest
+	// reading as a structure-only teacher row (teacher_readings.jsonl: hashes and
+	// the reading, no posting or knowledge-base text), the data Lappi's relevance
+	// family trains on. Off (absent) by default; it needs --no-retrieve, since a
+	// focused question is not the question a teacher row describes.
+	RecordReadings bool `json:"record_readings,omitempty"`
 }
 
 // EffectiveBackend is Backend with empty read as KBMatchLLM and the old
