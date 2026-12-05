@@ -3,10 +3,14 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -120,4 +124,144 @@ func BenchmarkLiveServe(b *testing.B) {
 	b.Logf("kept read, hits/misses: facts %d/%d, learn %d/%d, manual readings %d/%d",
 		r.factsHits.Load(), r.factsMisses.Load(), r.learnHits.Load(), r.learnMisses.Load(),
 		r.manualHits.Load(), r.manualMisses.Load())
+}
+
+// askFind is one serve find of page, checked to answer and to match a job
+// exactly when want says it should (a benchmark of a find that silently
+// stopped matching would time the cheap path).
+func askFind(b *testing.B, s *jobsServer, page string, want bool) {
+	b.Helper()
+	resp := s.runOp("bench", serveOps["find"], []string{"--url", page})
+	if !resp.OK {
+		b.Fatalf("%+v", resp.Error)
+	}
+	var out jobFindJSON
+	if err := json.Unmarshal(resp.Result, &out); err != nil {
+		b.Fatal(err)
+	}
+	if (out.Job != nil) != want {
+		b.Fatalf("find: job %v, want a job: %v", out.Job != nil, want)
+	}
+	s.write(resp)
+}
+
+// BenchmarkServeFind is a warm `vani jobs serve` find (the request path:
+// advance, the kept find view, the row's company read whole, its insight) on
+// a synthetic ledger of scaleBenchN postings, for a page one posting claims
+// and one no posting does. The find view is built by the first find, outside
+// the timed loop.
+//
+//	VANI_NO_KEYCHAIN=1 go -C <repo> test -run '^$' -bench BenchmarkServeFind -benchmem -count=5 ./cmd/vani/
+func BenchmarkServeFind(b *testing.B) {
+	snap := scaleSnapshot(scaleBenchN)
+	e := scaleState(b, snap)
+	res, err := e.openJobsResident()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer res.Close()
+	s := newJobsServer(e, res, io.Discard)
+	matched := snap.Records[scaleBenchN/2].Posting.URL
+	askFind(b, s, matched, true)
+	for _, c := range []struct {
+		name, page string
+		want       bool
+	}{{"matched", matched, true}, {"unmatched", "https://nothing.example/jobs/1", false}} {
+		b.Run(c.name, func(b *testing.B) {
+			loopCPU(b, func() { askFind(b, s, c.page, c.want) })
+		})
+	}
+	if res.findBuilds != 1 {
+		b.Fatalf("%d find views built over an unchanged ledger, want 1", res.findBuilds)
+	}
+}
+
+// BenchmarkLiveServeFind is serve find on a real state dir: the resident
+// opened (from the jobs checkpoint), its first find (which builds the find
+// view), then warm finds alternating the pages VANI_BENCH_FIND_URLS names (one
+// per line; the first must match a posting, the second must not), alone and
+// from three callers at once, with wall time per find (min, median, max) and
+// the process's peak RSS. It reads the state as `jobs serve` does, and the
+// resident may save the jobs checkpoint as serve does; point it at a copy of
+// the state. Skipped unless VANI_BENCH_STATE and VANI_BENCH_FIND_URLS are set:
+//
+//	VANI_NO_KEYCHAIN=1 VANI_BENCH_STATE=<state copy> VANI_BENCH_CONFIG=<config.json> VANI_BENCH_FIND_URLS=$'<matched>\n<unmatched>' \
+//	  go -C <repo> test -run '^$' -bench BenchmarkLiveServeFind -benchtime=1x ./cmd/vani/
+func BenchmarkLiveServeFind(b *testing.B) {
+	state, urls := os.Getenv("VANI_BENCH_STATE"), strings.Fields(os.Getenv("VANI_BENCH_FIND_URLS"))
+	if state == "" || len(urls) < 2 {
+		b.Skip("VANI_BENCH_STATE or VANI_BENCH_FIND_URLS (two pages) is not set")
+	}
+	e := &env{stateDir: state, configPath: os.Getenv("VANI_BENCH_CONFIG"), stdout: io.Discard, stderr: os.Stderr}
+	pages := []struct {
+		page string
+		want bool
+	}{{urls[0], true}, {urls[1], false}}
+	for b.Loop() {
+		t0 := time.Now()
+		res, err := e.openJobsResident()
+		if err != nil {
+			b.Fatal(err)
+		}
+		opened := time.Since(t0)
+		s := newJobsServer(e, res, io.Discard)
+		t1 := time.Now()
+		askFind(b, s, pages[0].page, pages[0].want)
+		first := time.Since(t1)
+		b.Logf("open %s, first find (builds the find view) %s", opened.Round(time.Millisecond), first.Round(time.Millisecond))
+
+		const n = 20
+		var alone, hit, miss []time.Duration
+		for i := range n {
+			p := pages[i%2]
+			t := time.Now()
+			askFind(b, s, p.page, p.want)
+			d := time.Since(t)
+			alone = append(alone, d)
+			if p.want {
+				hit = append(hit, d)
+			} else {
+				miss = append(miss, d)
+			}
+		}
+		b.Logf("warm, one caller, %d finds alternating: %s; matched %s; unmatched %s", n, spread(alone), spread(hit), spread(miss))
+
+		var mu sync.Mutex
+		var together []time.Duration
+		var wg sync.WaitGroup
+		for c := range 3 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range n {
+					p := pages[(i+c)%2]
+					t := time.Now()
+					askFind(b, s, p.page, p.want)
+					d := time.Since(t)
+					mu.Lock()
+					together = append(together, d)
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		b.Logf("warm, three callers, %d finds: %s", len(together), spread(together))
+		var ru syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+			b.Fatal(err)
+		}
+		b.Logf("find views built %d; peak RSS %d MiB (ru_maxrss)", res.findBuilds, maxRSSBytes(ru)>>20)
+		res.Close()
+	}
+}
+
+// spread is "min/median/max" of ds.
+func spread(ds []time.Duration) string {
+	if len(ds) == 0 {
+		return "none"
+	}
+	s := slices.Clone(ds)
+	slices.Sort(s)
+	r := func(d time.Duration) string { return d.Round(time.Millisecond).String() }
+	return r(s[0]) + "/" + r(s[len(s)/2]) + "/" + r(s[len(s)-1]) + " (min/median/max, n=" + strconv.Itoa(len(s)) + ")"
 }
