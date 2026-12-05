@@ -75,6 +75,13 @@ func TestNoBankValueLabelOptionOrIdLeavesTheAsker(t *testing.T) {
 		}
 		in := a.Input(context.Background(), inField, bank)
 		props = append(props, in.Proposal)
+		// The whole result, not only its proposal: a candidate that became
+		// marshallable would carry the bank value into any sink that writes it.
+		whole, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, whole)
 		for _, p := range props {
 			b, err := json.Marshal(p)
 			if err != nil {
@@ -95,6 +102,11 @@ func TestNoBankValueLabelOptionOrIdLeavesTheAsker(t *testing.T) {
 	if len(in.Candidates) == 0 || in.Candidates[0].Value != secretValue {
 		t.Fatalf("seed bank value is not a candidate: %+v", in.Candidates)
 	}
+	whole, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, whole)
 
 	seeds := []string{"ZQXV"}
 	var hay [][]byte
