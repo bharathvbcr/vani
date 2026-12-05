@@ -1,6 +1,7 @@
 package fielddecide
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"os"
@@ -8,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -162,5 +165,31 @@ func TestATornLineDoesNotHideTheLog(t *testing.T) {
 	// after it is whole.
 	if evs, skipped, err := ReadEvents(dir); err != nil || len(evs) != 2 || skipped != 1 {
 		t.Fatalf("after the next record: %v skipped=%d %+v", err, skipped, evs)
+	}
+}
+
+// ReadEvents takes the log's lock, so it never reads the rotated generation
+// before a rotation and the live file after it. A held lock is an error after
+// eventLockWait, never a partial read.
+func TestReadEventsWaitsForTheWriterLock(t *testing.T) {
+	dir := t.TempDir()
+	if err := newAsker(true, nil, dir).Record(answered(FamilySelect, 1, 3), 1); err != nil {
+		t.Fatal(err)
+	}
+	prev := eventLockWait
+	eventLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { eventLockWait = prev })
+	held, err := filelock.Acquire(context.Background(), filepath.Join(dir, EventDir, EventFile)+".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evs, _, err := ReadEvents(dir); err == nil {
+		t.Fatalf("read %d events while a writer held the lock", len(evs))
+	}
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if evs, _, err := ReadEvents(dir); err != nil || len(evs) != 1 {
+		t.Fatalf("after release: %v %+v", err, evs)
 	}
 }

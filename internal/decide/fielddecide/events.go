@@ -193,8 +193,20 @@ func openLog(live string) (*os.File, error) {
 // next row on a new line, so the fragment stays a line of its own) or a hand
 // edit. A caller shows skipped beside the events: a log that was partly
 // unreadable is not a whole one. A missing log is empty; a file over
-// MaxEventBytes is an error.
+// MaxEventBytes is an error. It reads under the writer's lock (waiting at most
+// eventLockWait), so a rotation cannot land between its two files.
 func ReadEvents(stateDir string) ([]Event, int, error) {
+	dir := filepath.Join(stateDir, EventDir)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), eventLockWait)
+	defer cancel()
+	lock, err := filelock.Acquire(ctx, filepath.Join(dir, EventFile)+".lock")
+	if err != nil {
+		return nil, 0, fmt.Errorf("fielddecide: event log lock: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
 	var out []Event
 	skipped := 0
 	for _, name := range []string{EventRotated, EventFile} {
