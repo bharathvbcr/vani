@@ -74,11 +74,11 @@ type Config struct {
 	RankWeightsFile string `json:"rank_weights_file,omitempty"`
 	// KBMatch configures `vani kbmatch`, the language-model read of whether a
 	// posting's work is the work in the knowledge base.
-	KBMatch       KBMatch `json:"kbmatch,omitzero"`
+	KBMatch KBMatch `json:"kbmatch,omitzero"`
 	// Autofill configures `vani autofill`, the model pass over a filled
 	// application form (autofill.go).
-	Autofill Autofill `json:"autofill,omitzero"`
-	TargetSummary string  `json:"target_summary"`
+	Autofill      Autofill `json:"autofill,omitzero"`
+	TargetSummary string   `json:"target_summary"`
 	// MotivationNotes is the owner's own note on what they care about in
 	// their work. `vani draft` gives it to motivation questions ("Why
 	// <company>?") as trusted text in the prompt, so it must be

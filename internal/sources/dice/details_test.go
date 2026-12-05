@@ -300,9 +300,11 @@ func TestBadRows(t *testing.T) {
 			"empty company":    bad(func(r map[string]any) { r["companyName"] = "\u00a0" }),
 			"bad postedDate":   bad(func(r map[string]any) { r["postedDate"] = "yesterday" }),
 			"bad modifiedDate": bad(func(r map[string]any) { r["modifiedDate"] = "2026-13-01" }),
-			"foreign page":           bad(func(r map[string]any) { r["detailsPageUrl"] = "https://evil.example/job-detail/x" }),
-			"direct-apply wrong id":  bad(func(r map[string]any) { r["detailsPageUrl"] = "https://www.dice.com/direct-apply/00000000-0000-4000-8000-ffffffffffff" }),
-			"script page":            bad(func(r map[string]any) { r["detailsPageUrl"] = "javascript:alert(1)" }),
+			"foreign page":     bad(func(r map[string]any) { r["detailsPageUrl"] = "https://evil.example/job-detail/x" }),
+			"direct-apply wrong id": bad(func(r map[string]any) {
+				r["detailsPageUrl"] = "https://www.dice.com/direct-apply/00000000-0000-4000-8000-ffffffffffff"
+			}),
+			"script page": bad(func(r map[string]any) { r["detailsPageUrl"] = "javascript:alert(1)" }),
 		},
 	})
 }

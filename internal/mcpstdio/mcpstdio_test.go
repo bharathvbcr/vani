@@ -299,7 +299,9 @@ func TestChildEnvironmentIsMinimal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out struct{ Env []string `json:"env"` }
+	var out struct {
+		Env []string `json:"env"`
+	}
 	if err := json.Unmarshal(r.Value, &out); err != nil {
 		t.Fatal(err)
 	}

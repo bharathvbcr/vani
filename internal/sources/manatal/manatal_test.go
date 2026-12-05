@@ -121,17 +121,17 @@ func TestNotFoundIsGone(t *testing.T) {
 
 func TestPayloadAndPagingFailures(t *testing.T) {
 	cases := map[string]string{
-		"empty object":      `{}`,
-		"missing results":   `{"count":0}`,
-		"null results":      `{"count":0,"results":null}`,
-		"negative count":    `{"count":-1,"results":[]}`,
-		"short read":        `{"count":2,"next":null,"results":[{"hash":"A1","position_name":"Role","description":"Body"}]}`,
-		"next on complete":  `{"count":1,"next":"https://core.api.manatal.com/open/v3/career-page/performacentric/jobs/?page=2","results":[{"hash":"A1","position_name":"Role","description":"Body"}]}`,
-		"duplicate hash":    `{"count":2,"next":null,"results":[{"hash":"ab1","position_name":"Role 1","description":"Body"},{"hash":"AB1","position_name":"Role 2","description":"Body"}]}`,
-		"empty hash":        `{"count":1,"next":null,"results":[{"hash":"","position_name":"Role","description":"Body"}]}`,
-		"slash hash":        `{"count":1,"next":null,"results":[{"hash":"a/b","position_name":"Role","description":"Body"}]}`,
-		"empty on hasNext":  `{"count":2,"next":"https://core.api.manatal.com/x","results":[]}`,
-		"over MaxPostings":  `{"count":15001,"next":"https://core.api.manatal.com/x","results":[]}`,
+		"empty object":     `{}`,
+		"missing results":  `{"count":0}`,
+		"null results":     `{"count":0,"results":null}`,
+		"negative count":   `{"count":-1,"results":[]}`,
+		"short read":       `{"count":2,"next":null,"results":[{"hash":"A1","position_name":"Role","description":"Body"}]}`,
+		"next on complete": `{"count":1,"next":"https://core.api.manatal.com/open/v3/career-page/performacentric/jobs/?page=2","results":[{"hash":"A1","position_name":"Role","description":"Body"}]}`,
+		"duplicate hash":   `{"count":2,"next":null,"results":[{"hash":"ab1","position_name":"Role 1","description":"Body"},{"hash":"AB1","position_name":"Role 2","description":"Body"}]}`,
+		"empty hash":       `{"count":1,"next":null,"results":[{"hash":"","position_name":"Role","description":"Body"}]}`,
+		"slash hash":       `{"count":1,"next":null,"results":[{"hash":"a/b","position_name":"Role","description":"Body"}]}`,
+		"empty on hasNext": `{"count":2,"next":"https://core.api.manatal.com/x","results":[]}`,
+		"over MaxPostings": `{"count":15001,"next":"https://core.api.manatal.com/x","results":[]}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

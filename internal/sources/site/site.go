@@ -40,12 +40,12 @@ const (
 )
 
 const (
-	maxURLLen          = 2048
-	maxCompanyRunes    = 120
-	maxSampleURLs      = 3
-	defaultEightfoldQ  = "engineer"
-	slugMaxLen         = 63
-	careerRootLinkCap  = 256
+	maxURLLen         = 2048
+	maxCompanyRunes   = 120
+	maxSampleURLs     = 3
+	defaultEightfoldQ = "engineer"
+	slugMaxLen        = 63
+	careerRootLinkCap = 256
 )
 
 var (
