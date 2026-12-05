@@ -353,6 +353,8 @@ async function fillFirst(o: Partial<PageOpts>, overwrite = false, arm?: (w: Date
   const res = await fillRef(ref, m, { host: B_HOST, ...(overwrite ? { overwrite: true } : {}) });
   return { p, res: { filled: res.filled, reason: res.reason ?? "", detail: res.detail ?? "" }, values: w.parts.map(x => x.value), displays: w.displays.map(d => d.textContent) };
 }
+/** The browser's own pagehide as the page goes (trusted): a page script's dispatch of one is not. */
+function browserHide(p: Page): void { const e = new FEvent("pagehide"); e.trusted = true; p.doc.defaultView.run(e, "bubble"); }
 /** The fake document a widget lives in. */
 const r0doc = (w: DateWidget): FDocument => w.parts[0]!.ownerDocument as unknown as FDocument;
 const shown = (p: Page): { values: string[]; displays: string[] } => ({ values: p.we[0]!.from.parts.map(x => x.value), displays: p.we[0]!.from.displays.map(d => d.textContent) });
@@ -653,7 +655,7 @@ for (const typed of ["other", "same"] as const) {
     if (typed === "other") enter(p.doc, p.edu[0]!.to, "2016", "type", "offscreen");
     else enter(p.doc, w, "2017-09", "type", "offscreen");
     await new Promise(r => setTimeout(r, 300)); // past commitMs: the read lands inside the pass
-    p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+    browserHide(p);
     await new Promise(r => setTimeout(r, 30));
     atHide = [...sent];
   } });
@@ -1088,7 +1090,7 @@ out.duringPass = duringPass;
     const outs = await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === fromRef, hold: async () => {
       enter(p.doc, w, "2018-07", "type", "offscreen");
       await new Promise(r => setTimeout(r, 30));
-      p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+      browserHide(p);
     } });
     await new Promise(r => setTimeout(r, 80));
     review.skippedTouched = { outcomes: outs.map(o => `${o.label}|${o.filled ? "filled" : o.reason ?? ""}`), sent: [...sent] };
@@ -1134,8 +1136,8 @@ out.duringPass = duringPass;
     review.nextTouched = { atNext, afterPass: [...sent] };
     t.dispose();
   }
-  { // The final Submit pressed while a Fill pass holds the date it wrote (the person had clicked it first): once the pass is over the
-    // flush runs as Submit would have, re-reading the date as Fill's and sending it as a final (submitted) capture.
+  { // The final Submit pressed while a Fill pass holds the date it wrote (the person had clicked it first): the pass-end re-run reads
+    // only the deferred date, finds it Fill's, and sends nothing; it never sends a final (submitted) capture.
     const p = page(mk({}));
     const sends: string[] = [];
     const t = createTracker({
@@ -1163,7 +1165,7 @@ out.duringPass = duringPass;
     t.dispose();
   }
   { // As finalDuring, but the page moves to another step before the pass ends (a single-page app: a new address, the Submit gone):
-    // the re-run reads a different page, so it runs as a step, never as the final (submitted) capture.
+    // nothing final is sent.
     const p = page(mk({}));
     const sends: string[] = [];
     const t = createTracker({
@@ -1235,9 +1237,83 @@ out.duringPass = duringPass;
     const sent: string[] = [];
     const t = attribution(p, sent);
     enter(p.doc, p.we[0]!.from, "2019-05", "calendar", "offscreen");
-    p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+    browserHide(p);
     await new Promise(r => setTimeout(r, 80));
     review.calendarHide = { shown: box(p.we[0]!.from), sent: [...sent] };
+    t.dispose();
+  }
+  { // A page script changes the date after the person's calendar pick and fires pagehide itself (untrusted), before the delayed
+    // commit: a page-made pagehide reads nothing fresh, so nothing goes out. The browser's own pagehide still sends the pick.
+    const rows: Record<string, string[]> = {};
+    for (const who of ["page", "browser"] as const) {
+      const p = page(mk({}));
+      const sent: string[] = [];
+      const t = attribution(p, sent);
+      const from = p.we[0]!.from;
+      enter(p.doc, from, "2019-05", "calendar", "offscreen");
+      if (who === "page") {
+        from.roles.forEach((r, i) => { const v = r === "year" ? "2020" : "01"; from.typed[i] = v; from.parts[i]!.value = held(r, v); });
+        sync(from, p.doc);
+        p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+      } else browserHide(p);
+      rows[who] = [...sent];
+      await new Promise(r => setTimeout(r, 300)); // past the delayed commit: no flush of its own follows here
+      t.dispose();
+    }
+    review.pagehideTrust = rows;
+  }
+  { // Undo puts a prefilled date back, last part first; the widget's month write moves the year (INFERRED): the date reads 03/2019,
+    // not the 03/2018 it held before Fill. Not restored: manual, and Fill's record and outline stay. The control widget restores.
+    const rows: Record<string, unknown> = {};
+    for (const moves of [false, true]) {
+      const p = page(mk({ counters: [3], eduCounters: [], prefill: { "workExperience-3--startDate": "2018-03" }, ...(moves ? { monthSetsYear: "2019" } : {}) }));
+      const from = p.we[0]!.from;
+      beginFill();
+      await fillAll(scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date" && x.els[0] === from.parts[0]), bankWith(), B_HOST, { host: B_HOST, overwrite: true });
+      const afterFill = box(from);
+      const rep = await undoFill();
+      rows[moves ? "moves" : "control"] = { afterFill, rep, afterUndo: box(from), outlined: p.doc.querySelector("[data-vani-fill]") !== null };
+    }
+    review.wrongRestore = rows;
+  }
+  { // The person finishes From while Fill writes To (the read is deferred); the page then hides From without clearing it, and the
+    // person presses Save: Save's scan does not fold a hidden date, so its deferred read stays and is read: From is sent.
+    const p = page(mk({}));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const from = p.we[0]!.from, to = p.we[0]!.to;
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date" && x.els[0] !== from.parts[0]);
+    let atSave: string[] = [];
+    beginFill();
+    await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r.els[0] === to.parts[0], hold: async () => {
+      enter(p.doc, from, "2018-07", "type", "offscreen");
+      await new Promise(r => setTimeout(r, 30));
+      from.field.css.display = "none";
+      await t.flush("save", true);
+      atSave = sent.filter(s => s.startsWith("Work Experience From"));
+    } });
+    review.hiddenDuringSave = { atSave };
+    t.dispose();
+  }
+  { // Save pressed while Fill holds a date it wrote (its read is deferred); before the pass ends the page puts a new step in place
+    // with a prefilled question the person never touched. The pass-end re-run reads only the deferred date: the new step's prefill
+    // is not captured. The control: a Save the person presses on the new step does capture it.
+    const p = page(mk({}));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const from = p.we[0]!.from;
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    beginFill();
+    await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r.els[0] === from.parts[0], hold: async () => {
+      await t.flush("save", true);
+      const input = p.doc.el("input", { id: "st-team", name: "st-team", type: "text" }) as FInput;
+      input.value = "Synthetic Team";
+      p.doc.body.append(p.doc.el("div", { class: "question" }, p.doc.el("label", { for: "st-team" }, "Team name"), input));
+    } });
+    await new Promise(r => setTimeout(r, 80));
+    const afterPass = sent.filter(s => s.startsWith("Team name"));
+    await t.flush("save", true);
+    review.saveScope = { afterPass, control: sent.filter(s => s.startsWith("Team name")) };
     t.dispose();
   }
   { // The half-date notice is said alongside a refusal, a failure and a full bank.

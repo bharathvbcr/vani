@@ -543,11 +543,11 @@ describe("PR review: each claim reproduced, then fixed", () => {
   });
   test("Save between the month and the year of Fill's overwrite: the new month with the old year is never sent", () => {
     // mid proves the Save landed on the mix; Fill's finished date is its own, never the person's.
-    // Once the pass is over the Save runs as it would have (it reads every date): Fill's dates go out tagged as Fill's.
-    expect(rv().saveDuring).toEqual({ mid: "05/2018", shown: "05/2019", sent: ["Work Experience From|2019-05|fill", "Work Experience To|2021-06|fill"] });
+    // The pass-end re-run reads only the deferred dates and sends none Fill wrote (a Fill-tagged row entrenches nothing on receipt).
+    expect(rv().saveDuring).toEqual({ mid: "05/2018", shown: "05/2019", sent: [] });
   });
-  test("the final Submit pressed while a pass holds the date Fill wrote: after the pass it is re-read as Fill's and sent as a final capture", () => {
-    expect(rv().finalDuring).toEqual({ atSubmit: [], afterPass: ["Work Experience From|2019-05|fill|final"] });
+  test("the final Submit pressed while a pass holds the date Fill wrote: the pass-end re-run never sends a final capture, and not Fill's date", () => {
+    expect(rv().finalDuring).toEqual({ atSubmit: [], afterPass: [] });
   });
   test("a trusted input with no key or pointer press (voice control, a browser's autofill) on the month while Fill writes the year: theirs, never wiped", () => {
     const r = rv().voiceDuringDate as U;
@@ -571,8 +571,8 @@ describe("PR review: each claim reproduced, then fixed", () => {
   test("a date changed with no event on it (a calendar pick) after Undo put it back, while Undo waits on another: edited, not restored", () => {
     expect(rv().pickAfterRestore).toEqual({ rep: { restored: 1, edited: 1, manual: 0, gone: 0 }, edited: ["Work Experience From"], afterUndo: ["07/2018", "MM/YYYY"] });
   });
-  test("the final Submit pressed while a pass holds the date, then the page moves to another step before the pass ends: the re-run is a step, not final", () => {
-    expect(rv().finalMoved).toEqual({ afterPass: ["Work Experience From|2019-05|fill|step"] });
+  test("the final Submit pressed while a pass holds the date, then the page moves to another step before the pass ends: nothing final is sent", () => {
+    expect(rv().finalMoved).toEqual({ afterPass: [] });
   });
   test("the person's own date, overwritten by Fill and put back by Undo, is still theirs and learned at Next", () => {
     expect(rv().ownRestored).toEqual({ afterFill: "05/2019", rep: { restored: 1, edited: 0, manual: 0, gone: 0 }, afterUndo: "07/2018", sent: ["Work Experience From|2018-07|own"] });
@@ -594,6 +594,21 @@ describe("PR review: each claim reproduced, then fixed", () => {
   });
   test("a hidden tab: a date the late check accepted, then taken back while another date is put back, is checked again: not filled, put back", () => {
     expect(rv().lateAfterRollback).toEqual({ checkpoint: "late check", fromCleared: true, outcomes: ["Work Experience From|manual", "Work Experience To|manual"], shown: ["MM/YYYY", "MM/YYYY"] });
+  });
+  test("a page script changes the date after the person's pick and fires pagehide itself: nothing fresh is read; the browser's pagehide sends the pick", () => {
+    expect(rv().pagehideTrust).toEqual({ page: [], browser: ["Work Experience From|2019-05|own"] });
+  });
+  test("Undo whose month write moves the year (03/2019, not the 03/2018 before Fill): manual, Fill's record kept; the control is restored", () => {
+    expect(rv().wrongRestore).toEqual({
+      control: { afterFill: "05/2019", rep: { restored: 1, edited: 0, manual: 0, gone: 0 }, afterUndo: "03/2018", outlined: false },
+      moves: { afterFill: "05/2019", rep: { restored: 0, edited: 0, manual: 1, gone: 0 }, afterUndo: "03/2019", outlined: true },
+    });
+  });
+  test("the person finishes a date while Fill writes another, the page hides it, then Save: its deferred read is kept and it is sent", () => {
+    expect(rv().hiddenDuringSave).toEqual({ atSave: ["Work Experience From|2018-07|own"] });
+  });
+  test("Save during a pass, then a new step with an untouched prefill before the pass ends: the re-run does not capture it (a Save there does)", () => {
+    expect(rv().saveScope).toEqual({ afterPass: [], control: ["Team name|Synthetic Team|own"] });
   });
   test("a calendar pick, then pagehide before the delayed commit: the pick is sent", () => {
     expect(rv().calendarHide).toEqual({ shown: "05/2019", sent: ["Work Experience From|2019-05|own"] });

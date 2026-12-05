@@ -1400,7 +1400,19 @@ async function putBackDate(ref: FieldRef, was: readonly string[], stop?: () => b
     if (input.value !== v) setText(input, v);
     if (input.value !== v) all = false;
   }
-  return all;
+  // A later part's write can change a part already put back (a month write that moves the year): every part is read again here, its
+  // input and its box, against what it held before Fill.
+  return all && ref.els.every((e, i) => partReads(e, was[i] ?? ""));
+}
+
+/** Whether one part of a split date reads `v`: a Workday part by its box and its input, any other by its value. */
+function partReads(e: HTMLElement, v: string): boolean {
+  if (!e.isConnected) return false;
+  if (e.localName === "select") return (e as HTMLSelectElement).value === v;
+  if (e.localName !== "input") return true;
+  const input = e as HTMLInputElement;
+  const display = partDisplay(input);
+  return display === null ? input.value === v : showsValue(display, v) && showsValue(display, input.value);
 }
 
 /**

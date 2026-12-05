@@ -370,26 +370,25 @@ export function createTracker(d: TrackerDeps): Tracker {
    */
   const deferred = new Set<FieldRef>();
   /**
-   * A flush that ran while dates it would have read were still deferred (the pass had started on them): run again once the pass is
-   * over, as that flush would have run (its reason, its page read, Save's explicit and a final Submit's final), so the person's date
-   * is not left waiting for a second Save or Next, and a date Fill wrote is re-read as Fill's for a final Submit (submitted).
-   * Two such flushes in one pass keep the wider of each: Save over Next, a final over a step. A final keeps where it was pressed
-   * (`at`: the page's address and the Submit control): the re-run runs later, and on a page that has moved to another step since
-   * (another address, or the control gone) it runs as a step, so submit authority never attaches to a read of a different form.
+   * The reason of a flush that ran while dates it would have read were still deferred (the pass had started on them). Once the pass
+   * is over, the deferred dates still on the page are read (above) and one step flush sends what they gave, so the person's date is
+   * not left waiting for a second Save or Next. That flush reads nothing else: no rescan, no Save's every-field read, never a final
+   * Submit's authority (the page may be on another step by then). A date Fill wrote and the person left is not re-read here: it
+   * follows the rules of every Fill-written value.
    */
-  let owed: { reason: string; explicit: boolean; read: "none" | "operated" | "all"; final: boolean; at?: { href: string; anchor: Element } } | null = null;
-  const READS = ["none", "operated", "all"] as const;
+  let owed: string | null = null;
   const offPass = onFillPassEnd(() => {
     const rs = [...deferred];
     deferred.clear();
     for (const r of rs) {
       if (disposed) return;
+      if (r.els.some(e => !e.isConnected)) continue;
       try { if (filledBy(r.els[0], readRefValue(r))) continue; } catch { continue; }
       absorb(r);
     }
-    const o = owed;
+    const reason = owed;
     owed = null;
-    if (o && !disposed) void flushWith(o.reason, o.explicit, o.read, o.final && (!o.at || (win.location.href === o.at.href && o.at.anchor.isConnected)));
+    if (reason !== null && !disposed) void flushWith(reason, false, "none");
   });
   /**
    * Read now the deferred dates the running pass has not started on: they hold no Fill work. One it has started on stays deferred
@@ -499,9 +498,6 @@ export function createTracker(d: TrackerDeps): Tracker {
   function fromDom(read: "none" | "operated" | "all"): void {
     try {
       const scan = rescan();
-      // Save reads every date below: a deferred read of one the pass has not started on is dropped here, or readUntouched would read it
-      // again after Save and, finding it equal to its untouched baseline, take back the value Save has just folded in.
-      if (read === "all") for (const r of [...deferred]) if (!r.els.some(e => fillTouched(e))) deferred.delete(r);
       // Whether this is a form must not depend on which questions are visible enough to capture.
       peak = Math.max(peak, scan.refs.length);
       if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanForm(d.doc).refs.length);
@@ -513,7 +509,13 @@ export function createTracker(d: TrackerDeps): Tracker {
         // like any read during a pass, and one the pass has not started on is read at once (readUntouched).
         // One the pass has not started on holds no Fill work: Save reads it as it reads any field (a clicked, unchanged prefill too).
         else if (read === "all" && workdayDate(r) && fillWriting() && r.els.some(e => fillTouched(e))) { if (deferred.size < MAX_PENDING) deferred.add(r); }
-        else if (read === "all" || (read === "operated" && operatedWidget(r))) fold(f);
+        else if (read === "all" || (read === "operated" && operatedWidget(r))) {
+          // A deferred read of the field Save folds here is dropped, or readUntouched would read it again after Save and, finding it
+          // equal to its untouched baseline, take back the value Save has just folded in. One Save does not fold (the page hid it)
+          // stays deferred, for readUntouched.
+          if (read === "all") for (const q of deferred) if (q.els[0] === r.els[0]) deferred.delete(q);
+          fold(f);
+        }
       }
     } catch {
       // A page mid-render must not break capture; the next trigger scans again.
@@ -605,14 +607,18 @@ export function createTracker(d: TrackerDeps): Tracker {
    * and is the authority on disabledHosts (it checks a fresh bank, failing
    * closed). A known bank that disables this host keeps the page from sending.
    */
-  function flushNow(): void {
-    // A pick the person's click made (an option, a calendar day) whose delayed read has not run yet: read it now, as it would have
-    // been. Only a pick: a commit a focus move scheduled (Fill's own focus()/blur() among them) still reads nothing here.
-    // It reads only what they operated, and a Workday date a Fill pass is writing is deferred as at any other time (below).
-    if (pickDue) { clearTimeout(commitTimer); pickDue = false; snapshot(); }
-    // The page going away mid-Fill: a date read while the pass ran that the pass has not started on holds no Fill work, so it is
-    // read now. One the pass has started on stays unread (it may hold Fill's half-written value), and is lost with the page.
-    readUntouched();
+  function flushNow(fresh: boolean): void {
+    // `fresh`: the browser's own pagehide or visibilitychange (trusted). A page can fire either itself, and then only what the person
+    // was already seen to commit leaves: the two fresh reads below run for the browser's only.
+    if (fresh) {
+      // A pick the person's click made (an option, a calendar day) whose delayed read has not run yet: read it now, as it would have
+      // been. Only a pick: a commit a focus move scheduled (Fill's own focus()/blur() among them) still reads nothing here.
+      // It reads only what they operated, and a Workday date a Fill pass is writing is deferred as at any other time (below).
+      if (pickDue) { clearTimeout(commitTimer); pickDue = false; snapshot(); }
+      // The page going away mid-Fill: a date read while the pass ran that the pass has not started on holds no Fill work, so it is
+      // read now. One the pass has started on stays unread (it may hold Fill's half-written value), and is lost with the page.
+      readUntouched();
+    }
     fromDom("none"); // a page can fire pagehide itself: only what the user was seen to commit leaves
     if (pending.size === 0 || peak < MIN_FORM_FIELDS || (lastBank && hostDisabled(lastBank, d.host))) return;
     const base = lastBank ?? emptyBank();
@@ -631,19 +637,15 @@ export function createTracker(d: TrackerDeps): Tracker {
    * not re-read, so a page's rewrite after the user's last event is never taken for their answer. One a page can
    * cause (a route change, a script's pagehide) reads nothing; Save reads everything.
    */
-  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false, anchor?: Element): Promise<FlushResult | null> {
+  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false): Promise<FlushResult | null> {
     fromDom(read);
-    if (readUntouched()) {
-      const wider = owed !== null && READS.indexOf(owed.read) > READS.indexOf(read) ? owed.read : read;
-      const at = final && anchor ? { href: win.location.href, anchor } : owed?.at;
-      owed = { reason, explicit: explicit || owed?.explicit === true, read: wider, final: final || owed?.final === true, ...(at ? { at } : {}) };
-    }
+    if (readUntouched()) owed = reason;
     const p = chain.then(() => run(reason, explicit, final));
     chain = p.catch(() => undefined); // flushes run one at a time, or two would both see an empty bank
     return p;
   }
   const flush = (reason: string, explicit = false): Promise<FlushResult | null> => flushWith(reason, explicit, explicit ? "all" : "none");
-  const flushByUser = (reason: string, final = false, anchor?: Element): Promise<FlushResult | null> => flushWith(reason, false, "operated", final, anchor);
+  const flushByUser = (reason: string, final = false): Promise<FlushResult | null> => flushWith(reason, false, "operated", final);
   /** A route change: saved as before, and reported as a step. */
   const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
 
@@ -694,7 +696,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (adv && isAdvance(adv)) {
       const final = isFinalSubmit(controlLabel(adv)) && adv.getAttribute("data-vani-suppress-applied") !== "1";
       const label = (adv.textContent || "advance").trim().toLowerCase().slice(0, 40);
-      void flushByUser(label, final, adv);
+      void flushByUser(label, final);
       if (final) d.onSubmit?.();
       else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
       return;
@@ -742,8 +744,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   }
 
   wireRoot(d.doc);
-  const onHide = () => flushNow();
-  const onVis = () => { if (d.doc.visibilityState === "hidden") flushNow(); };
+  const onHide = (ev: Event) => flushNow(isTrusted(ev));
+  const onVis = (ev: Event) => { if (d.doc.visibilityState === "hidden") flushNow(isTrusted(ev)); };
   const onRoute = () => { lastHref = win.location.href; routeChanged(); };
   win.addEventListener("pagehide", onHide);
   d.doc.addEventListener("visibilitychange", onVis);
