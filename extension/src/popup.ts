@@ -118,6 +118,13 @@ async function scanTabExtended(): Promise<TabScanExtended> {
 }
 
 let current: Bank | null = null;
+/** True once a refresh has read the bank and contacts and drawn them. Every control that writes waits for it. */
+let bankReady = false;
+/** The newest refresh; an older one that settles later draws nothing. */
+let refreshSeq = 0;
+/** The popup is going away: a read that settles after this draws nothing. */
+let closed = false;
+window.addEventListener("pagehide", () => { closed = true; });
 let activeJob: JobInfo | undefined;
 let host = "";
 let mode: "mac-app" | "browser" = "browser";
@@ -204,6 +211,37 @@ function categoryOf(a: Answer): "contact" | "work" | "self_id" | "other" {
   return "other";
 }
 
+/** Controls that save, delete, fill or teach: off until the first refresh has read the bank, so none acts on an empty or stale one. */
+const BANK_CONTROLS = ["#fill", "#save", "#basic-save", "#add-btn", "#modal-add-save", "#modal-edit-save", "#disabled", "#selfid", "#export", "#import-btn"];
+const BANK_LOADING_TITLE = "Waiting for your saved answers to load";
+/** Whether the page has a form to fill (the last meter); Fill needs that as well as the bank. */
+let formFound = false;
+
+function syncBankControls(): void {
+  for (const sel of BANK_CONTROLS) {
+    const control = $(sel) as HTMLButtonElement | HTMLInputElement | null;
+    if (!control) continue;
+    if (bankReady) {
+      if (control.dataset.readyTitle !== undefined) {
+        control.title = control.dataset.readyTitle;
+        delete control.dataset.readyTitle;
+      }
+      control.disabled = sel === "#fill" ? !formFound : false;
+    } else {
+      if (control.dataset.readyTitle === undefined) control.dataset.readyTitle = control.title;
+      control.disabled = true;
+      control.title = BANK_LOADING_TITLE;
+    }
+  }
+}
+
+/** What the parts that need the bank say until it is read: not an empty list that looks real. */
+function showBankLoading(): void {
+  status("Checking this page and loading your saved answers…");
+  $("#count").textContent = "Loading saved answers…";
+  $("#storage").textContent = "Reading your saved answers…";
+}
+
 function updateMeter(c: Coverage): void {
   const m = meterModel(c);
   $("#bar-ok").style.width = `${m.okPct}%`;
@@ -216,8 +254,9 @@ function updateMeter(c: Coverage): void {
   $("#stat-ok").textContent = m.ok;
   $("#stat-rev").textContent = m.review;
   $("#stat-unk").textContent = m.fresh;
+  formFound = c.found > 0;
   const fillBtn = $("#fill") as HTMLButtonElement;
-  fillBtn.disabled = !(c.found > 0);
+  fillBtn.disabled = !formFound || !bankReady;
 }
 
 function render(): void {
@@ -345,7 +384,7 @@ function closeEditModal(): void {
 $("#modal-edit-close").onclick = closeEditModal;
 $("#modal-edit-cancel").onclick = closeEditModal;
 $("#modal-edit-save").onclick = async () => {
-  if (!editingKey) return;
+  if (!bankReady || !editingKey) return;
   const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#edit-review") as HTMLInputElement).checked;
   const a = current ? ownAnswer(current.answers, editingKey) : undefined;
@@ -362,6 +401,7 @@ $("#modal-edit-save").onclick = async () => {
 // --- interactive add modal -------------------------------------------------------------
 
 function openAddModal(label?: string): void {
+  if (!bankReady) return;
   ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
   ($("#add-value") as HTMLTextAreaElement).value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
@@ -381,6 +421,7 @@ $("#add-btn").onclick = () => openAddModal();
 $("#modal-add-close").onclick = closeAddModal;
 $("#modal-add-cancel").onclick = closeAddModal;
 $("#modal-add-save").onclick = async () => {
+  if (!bankReady) return;
   const label = ($("#add-label") as HTMLInputElement).value.trim();
   const val = ($("#add-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#add-review") as HTMLInputElement).checked;
@@ -488,7 +529,7 @@ function renderBasics(): void {
 let savingBasics = false;
 
 async function saveBasics(): Promise<void> {
-  if (savingBasics) return; // Enter and the button both save: one capture at a time
+  if (savingBasics || !bankReady) return; // Enter and the button both save: one capture at a time; nothing saves before the bank is read
   const out = $("#basic-status");
   const button = $<HTMLButtonElement>("#basic-save");
   const values: Record<string, string> = {};
@@ -561,13 +602,20 @@ async function saveBasics(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
+  const mine = ++refreshSeq;
+  // An older read that settles after a newer one started, or after the popup went away, draws nothing.
+  const stale = (): boolean => closed || mine !== refreshSeq;
   const r = await bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  if (stale()) return;
   if (r.error || !r.bank) { status("Could not read your saved answers.", "error", r.error ?? "no reply from the extension"); return; }
   current = r.bank;
   prefillJobSites(current);
   mode = r.mode ?? "browser";
   note = r.note ?? null;
-  await loadContacts();
+  await loadContacts(stale);
+  if (stale()) return;
+  bankReady = true;
+  syncBankControls();
   render();
   renderDashboard();
 }
@@ -577,8 +625,9 @@ function idForJarvis(key: string): string {
 }
 
 /** Read stored contact keys. A failed read leaves the overlay null so blank boxes are not an empty catalog. */
-async function loadContacts(): Promise<void> {
+async function loadContacts(stale: () => boolean = () => false): Promise<void> {
   const listed = await bg<{ keys?: string[]; error?: string }>({ type: "contacts", op: "list" }).catch(() => null);
+  if (stale()) return;
   if (!listed || listed.error || !Array.isArray(listed.keys)) {
     // A failed read is not an empty catalog. Keep values a put just stored.
     const msg = listed && typeof listed.error === "string" && listed.error.includes("bank executable is missing")
@@ -593,6 +642,7 @@ async function loadContacts(): Promise<void> {
   for (const id of Object.keys(CONTACT_BY_ID)) overlay[id] = "";
   for (const key of listed.keys) {
     const got = await bg<{ text?: string; error?: string }>({ type: "contacts", op: "get", key }).catch(() => null);
+    if (stale()) return;
     if (!got || got.error || typeof got.text !== "string") {
       const out = $("#basic-status");
       if (out && !out.textContent) out.textContent = got?.error?.includes("bank executable is missing") ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE;
@@ -775,7 +825,8 @@ function questionItem(q: PageQuestion): HTMLElement {
     save.type = "button";
     save.className = "sm";
     save.textContent = "Answer";
-    save.title = `Save an answer for "${q.label}"`;
+    save.title = bankReady ? `Save an answer for "${q.label}"` : BANK_LOADING_TITLE;
+    save.disabled = !bankReady;
     save.addEventListener("click", () => openAddModal(q.label));
     actions.append(save);
   }
@@ -1732,6 +1783,7 @@ async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>
 }
 
 async function rescanTab(notify = false): Promise<void> {
+  const seq = ++rescanSeq;
   const rescanBtn = $("#btn-rescan");
   if (rescanBtn) rescanBtn.classList.add("spinning");
   const emptyRescan = $("#btn-empty-rescan") as HTMLButtonElement | null;
@@ -1764,12 +1816,20 @@ async function rescanTab(notify = false): Promise<void> {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { url: t?.url, tabId: t?.id };
     }, tab?.id);
-    const seq = ++rescanSeq;
-    await refresh();
-
+    // The popup is already drawn: the bank read (up to the store's own 5 s per native call, store.ts CALL_TIMEOUT_MS) runs
+    // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
+    // after the scan, so it reaches the same error state as before.
+    if (!bankReady) showBankLoading();
+    const bankRead = refresh().then(() => null, (e: unknown) => ({ e }));
+    let scan: TabScanExtended | { e: unknown };
+    try { scan = await scanTabExtended(); } catch (e) { scan = { e }; }
+    const failed = await bankRead;
+    if (closed || seq !== rescanSeq) return; // a newer rescan, or a closed popup, owns the screen
+    if (failed) throw failed.e;
+    if ("e" in scan) throw scan.e;
     // The scan does not wait on the Mac app's job lookup: everything below renders from the page alone, and the row
     // that follows updates the relevance in place (followRow).
-    const t = await scanTabExtended();
+    const t = scan;
     activeJob = t.job;
     renderFrames(t.tabCoverage);
     renderPortal(t.portal);
@@ -1819,8 +1879,10 @@ async function rescanTab(notify = false): Promise<void> {
     });
     if (notify) toast("Re-scan failed.");
   } finally {
-    if (rescanBtn) rescanBtn.classList.remove("spinning");
-    if (emptyRescan) emptyRescan.disabled = false;
+    if (seq === rescanSeq) {
+      if (rescanBtn) rescanBtn.classList.remove("spinning");
+      if (emptyRescan) emptyRescan.disabled = false;
+    }
   }
 }
 
@@ -1849,6 +1911,7 @@ $("#submit-page")?.addEventListener("click", async () => {
 });
 
 $("#fill").onclick = async () => {
+  if (!bankReady) return;
   const done = busy($("#fill") as HTMLButtonElement | null, "Filling…");
   try {
     // busy() only covers this click. The background gate is what stops a second fill, including after a frame timeout.
@@ -1886,6 +1949,7 @@ $("#fill").onclick = async () => {
 };
 
 $("#save").onclick = async () => {
+  if (!bankReady) return;
   const done = busy($("#save") as HTMLButtonElement | null, "Saving…");
   try {
     const r = await toFrames<CaptureReply>({ type: "capture" }, { registered });
@@ -1920,6 +1984,7 @@ if (clearMarksBtn) {
 $("#basic-save").onclick = () => { void saveBasics(); };
 $("#filter").oninput = render;
 $("#selfid").onchange = async () => {
+  if (!bankReady) return;
   await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
   await refresh();
 };
@@ -1980,14 +2045,14 @@ if (providerSelect) {
   };
 }
 $("#disabled").onchange = async () => {
-  if (!current || !host) return;
+  if (!bankReady || !current || !host) return;
   const on = ($("#disabled") as HTMLInputElement).checked;
   const hosts = withHostDisabled(current.settings.disabledHosts, host, on);
   await bg({ type: "setSettings", settings: { disabledHosts: hosts } });
   await refresh();
 };
 $("#export").onclick = async () => {
-  if (!current) return;
+  if (!bankReady || !current) return;
   await copyContactsOnce();
   const flag = await bg<{ copied?: boolean }>({ type: "contactsCopied" }).catch(() => ({ copied: false }));
   const body = flag?.copied ? exportBank(omitContactAnswers(current)) : exportBank(current);
@@ -2003,6 +2068,7 @@ $("#export").onclick = async () => {
 };
 $("#import-btn").onclick = () => { $("#import").click(); };
 $("#import").onchange = async ev => {
+  if (!bankReady) return;
   const input = ev.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
@@ -2017,4 +2083,5 @@ $("#import").onchange = async ev => {
 };
 
 buildBasics();
+syncBankControls();
 void init();
