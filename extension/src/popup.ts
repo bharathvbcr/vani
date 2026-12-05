@@ -181,8 +181,10 @@ function busy(btn: HTMLButtonElement | null, label: string): () => void {
   const lbl = btn.querySelector<HTMLElement>(".lbl");
   const before = lbl?.textContent ?? "";
   btn.disabled = true;
+  working.add(btn);
   if (lbl) lbl.textContent = label;
   return () => {
+    working.delete(btn);
     btn.disabled = false;
     if (lbl) lbl.textContent = before;
   };
@@ -214,10 +216,18 @@ function categoryOf(a: Answer): "contact" | "work" | "self_id" | "other" {
 /** Controls that save, delete, fill or teach: off until the first refresh has read the bank, so none acts on an empty or stale one. */
 const BANK_CONTROLS = ["#fill", "#save", "#basic-save", "#add-btn", "#modal-add-save", "#modal-edit-save", "#disabled", "#selfid", "#export", "#import-btn"];
 const BANK_LOADING_TITLE = "Waiting for your saved answers to load";
+const BANK_UNAVAILABLE_TITLE = "Your saved answers could not be read. Re-scan to try again";
+/** Whether the first read is still going or has failed; picks the reason the locked controls give. */
+let bankState: "loading" | "failed" = "loading";
+/** Set once the loading lock has been released. After that busy() and updateMeter own each control's disabled state. */
+let controlsOpened = false;
+/** Buttons whose action is running (busy()); a redraw never re-enables one of them. */
+const working = new Set<HTMLButtonElement>();
 /** Whether the page has a form to fill (the last meter); Fill needs that as well as the bank. */
 let formFound = false;
 
 function syncBankControls(): void {
+  if (controlsOpened) return;
   for (const sel of BANK_CONTROLS) {
     const control = $(sel) as HTMLButtonElement | HTMLInputElement | null;
     if (!control) continue;
@@ -230,16 +240,27 @@ function syncBankControls(): void {
     } else {
       if (control.dataset.readyTitle === undefined) control.dataset.readyTitle = control.title;
       control.disabled = true;
-      control.title = BANK_LOADING_TITLE;
+      control.title = bankState === "failed" ? BANK_UNAVAILABLE_TITLE : BANK_LOADING_TITLE;
     }
   }
+  controlsOpened = bankReady;
 }
 
 /** What the parts that need the bank say until it is read: not an empty list that looks real. */
 function showBankLoading(): void {
+  bankState = "loading";
+  syncBankControls();
   status("Checking this page and loading your saved answers…");
   $("#count").textContent = "Loading saved answers…";
   $("#storage").textContent = "Reading your saved answers…";
+}
+
+/** The first read failed: the parts that need the bank say it is unavailable, not that it is loading and not an empty list. */
+function showBankUnavailable(): void {
+  bankState = "failed";
+  syncBankControls();
+  $("#count").textContent = "Saved answers unavailable";
+  $("#storage").textContent = "Your saved answers could not be read.";
 }
 
 function updateMeter(c: Coverage): void {
@@ -256,7 +277,7 @@ function updateMeter(c: Coverage): void {
   $("#stat-unk").textContent = m.fresh;
   formFound = c.found > 0;
   const fillBtn = $("#fill") as HTMLButtonElement;
-  fillBtn.disabled = !formFound || !bankReady;
+  fillBtn.disabled = !formFound || !bankReady || working.has(fillBtn);
 }
 
 function render(): void {
@@ -607,13 +628,20 @@ async function refresh(): Promise<void> {
   const stale = (): boolean => closed || mine !== refreshSeq;
   const r = await bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
   if (stale()) return;
-  if (r.error || !r.bank) { status("Could not read your saved answers.", "error", r.error ?? "no reply from the extension"); return; }
-  current = r.bank;
+  if (r.error || !r.bank) {
+    status("Could not read your saved answers.", "error", r.error ?? "no reply from the extension");
+    if (!bankReady) showBankUnavailable();
+    return;
+  }
+  // The bank is held until its contacts are read too: nothing draws or acts on a bank whose contact overlay is still missing.
+  const bank = r.bank;
+  const contactsRead = await loadContacts(stale);
+  if (stale()) return;
+  current = bank;
   prefillJobSites(current);
   mode = r.mode ?? "browser";
   note = r.note ?? null;
-  await loadContacts(stale);
-  if (stale()) return;
+  if (contactsRead) void copyContactsOnce();
   bankReady = true;
   syncBankControls();
   render();
@@ -625,9 +653,9 @@ function idForJarvis(key: string): string {
 }
 
 /** Read stored contact keys. A failed read leaves the overlay null so blank boxes are not an empty catalog. */
-async function loadContacts(stale: () => boolean = () => false): Promise<void> {
+async function loadContacts(stale: () => boolean = () => false): Promise<boolean> {
   const listed = await bg<{ keys?: string[]; error?: string }>({ type: "contacts", op: "list" }).catch(() => null);
-  if (stale()) return;
+  if (stale()) return false;
   if (!listed || listed.error || !Array.isArray(listed.keys)) {
     // A failed read is not an empty catalog. Keep values a put just stored.
     const msg = listed && typeof listed.error === "string" && listed.error.includes("bank executable is missing")
@@ -636,22 +664,22 @@ async function loadContacts(stale: () => boolean = () => false): Promise<void> {
     if (!contactOverlay) contactOverlay = null;
     const out = $("#basic-status");
     if (out && !out.textContent) out.textContent = msg;
-    return;
+    return false;
   }
   const overlay: Record<string, string> = {};
   for (const id of Object.keys(CONTACT_BY_ID)) overlay[id] = "";
   for (const key of listed.keys) {
     const got = await bg<{ text?: string; error?: string }>({ type: "contacts", op: "get", key }).catch(() => null);
-    if (stale()) return;
+    if (stale()) return false;
     if (!got || got.error || typeof got.text !== "string") {
       const out = $("#basic-status");
       if (out && !out.textContent) out.textContent = got?.error?.includes("bank executable is missing") ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE;
-      return;
+      return false;
     }
     overlay[idForJarvis(key)] = got.text;
   }
   contactOverlay = overlay;
-  void copyContactsOnce();
+  return true;
 }
 
 function copyContactsOnce(): Promise<void> {
@@ -825,7 +853,7 @@ function questionItem(q: PageQuestion): HTMLElement {
     save.type = "button";
     save.className = "sm";
     save.textContent = "Answer";
-    save.title = bankReady ? `Save an answer for "${q.label}"` : BANK_LOADING_TITLE;
+    save.title = bankReady ? `Save an answer for "${q.label}"` : bankState === "failed" ? BANK_UNAVAILABLE_TITLE : BANK_LOADING_TITLE;
     save.disabled = !bankReady;
     save.addEventListener("click", () => openAddModal(q.label));
     actions.append(save);
@@ -1791,6 +1819,7 @@ async function rescanTab(notify = false): Promise<void> {
 
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (closed || seq !== rescanSeq) return; // a newer rescan, or a closed popup, owns the shared state and the screen
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
     if (hostEl) hostEl.textContent = host || "(no page)";
@@ -1825,7 +1854,10 @@ async function rescanTab(notify = false): Promise<void> {
     try { scan = await scanTabExtended(); } catch (e) { scan = { e }; }
     const failed = await bankRead;
     if (closed || seq !== rescanSeq) return; // a newer rescan, or a closed popup, owns the screen
-    if (failed) throw failed.e;
+    if (failed) {
+      if (!bankReady) showBankUnavailable();
+      throw failed.e;
+    }
     if ("e" in scan) throw scan.e;
     // The scan does not wait on the Mac app's job lookup: everything below renders from the page alone, and the row
     // that follows updates the relevance in place (followRow).
@@ -1858,6 +1890,7 @@ async function rescanTab(notify = false): Promise<void> {
     void followRow(t, homeInput, view, tab, seq);
     if (notify) toast("Tab scan refreshed!");
   } catch (e) {
+    if (closed || seq !== rescanSeq) return;
     statusError(e);
     renderPortal(undefined);
     setHomeView("error");
