@@ -7,7 +7,6 @@ package atomicfile
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -280,18 +279,18 @@ func openReadOnce(path string) (f *os.File, retry bool, err error) {
 // classifyOpenError explains an open that failed. A leaf swapped while the open
 // ran can make the syscall fail with an errno that says nothing about the file
 // (a link racing a rename was seen as EINVAL on macOS), so the leaf is looked
-// at again and answered exactly as after a successful open: a link is
-// ErrLinkedLeaf, a non-regular file ErrNotRegular, a vanished leaf its
-// not-exist error, a different regular file a retry (bounded by OpenRead). Only
-// when the leaf is still the file inspected before the open is the open error
-// itself real, and it is returned unchanged. Nothing here opens or follows
-// anything, so no refusal can become a success.
+// at again: a link is ErrLinkedLeaf, a non-regular file ErrNotRegular, a
+// different regular file a retry (bounded by OpenRead). When the leaf is still
+// the file inspected before the open, the open error is real. When the Lstat
+// itself fails, including because the leaf vanished, nothing was learned that
+// explains the open failure, so the open error stands, unchanged: callers read
+// not-exist as "no file yet" and may write fresh state, and an ambiguous
+// failure must not become that permission. (An open error that is itself
+// not-exist is still not-exist.) Nothing here opens or follows anything, so no
+// refusal can become a success.
 func classifyOpenError(path string, before os.FileInfo, openErr error) (*os.File, bool, error) {
 	lst, lerr := os.Lstat(path)
 	if lerr != nil {
-		if errors.Is(lerr, fs.ErrNotExist) {
-			return nil, false, lerr
-		}
 		return nil, false, openErr
 	}
 	if err := refuseNonRegular(path, lst); err != nil {

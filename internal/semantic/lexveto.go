@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"unicode"
@@ -133,8 +134,10 @@ func stem(w string) string {
 }
 
 // labelTokens is normalize.ts tokens(): a label's content words, stemmed.
-func labelTokens(s string) map[string]bool {
-	n := normalizeLabel(s)
+func labelTokens(s string) map[string]bool { return tokensOfNormalized(normalizeLabel(s)) }
+
+// tokensOfNormalized is labelTokens for a label normalizeLabel has already cut.
+func tokensOfNormalized(n string) map[string]bool {
 	for _, p := range phrases {
 		n = p.re.ReplaceAllString(n, p.to)
 	}
@@ -181,10 +184,30 @@ var contrastWords = func() map[string]bool {
 //
 // Two wordings that normalize to the same text are never vetoed.
 func LexicalVeto(a, b string) string {
-	if normalizeLabel(a) == normalizeLabel(b) {
+	return PrepareLabel(a).Veto(PrepareLabel(b))
+}
+
+// PreparedLabel is what LexicalVeto derives from one label: its normalized
+// text and its content tokens. A caller that checks one label against many
+// others prepares it once; the veto of two prepared labels is exactly
+// LexicalVeto of the two texts. A PreparedLabel is read-only after PrepareLabel.
+type PreparedLabel struct {
+	norm   string
+	tokens map[string]bool
+}
+
+// PrepareLabel normalizes s once for Veto.
+func PrepareLabel(s string) PreparedLabel {
+	n := normalizeLabel(s)
+	return PreparedLabel{norm: n, tokens: tokensOfNormalized(n)}
+}
+
+// Veto is LexicalVeto of the two labels p and q were prepared from.
+func (p PreparedLabel) Veto(q PreparedLabel) string {
+	if p.norm == q.norm {
 		return ""
 	}
-	ta, tb := labelTokens(a), labelTokens(b)
+	ta, tb := p.tokens, q.tokens
 	if len(ta) == 0 || len(tb) == 0 {
 		return "no content words"
 	}
@@ -219,4 +242,41 @@ func TierPair(a, b string, cos float64) string {
 		return "possible"
 	}
 	return t
+}
+
+// tierCheckEvery is how many pairs TierPairs tiers between context checks.
+const tierCheckEvery = 128
+
+// TierPairs is TierPair for every pair, in order: tiers[i] is the tier of
+// pairs[i] over texts. A text that appears in many pairs is prepared once, and
+// only when a pair that reaches the veto names it. The context is checked every
+// tierCheckEvery pairs; when it is done TierPairs returns no tiers and the
+// context's error, never a partial list. It checks once more before returning,
+// so a deadline that passes in the last block, or with no pairs, is reported.
+func TierPairs(ctx context.Context, texts []string, pairs []Pair) ([]string, error) {
+	tiers := make([]string, len(pairs))
+	prepared := make([]PreparedLabel, len(texts))
+	have := make([]bool, len(texts)) // a label with no tokens is still prepared
+	prep := func(i int) PreparedLabel {
+		if !have[i] {
+			prepared[i], have[i] = PrepareLabel(texts[i]), true
+		}
+		return prepared[i]
+	}
+	for i, p := range pairs {
+		if i%tierCheckEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		t := cosineTier(p.Cos)
+		if t == "likely" && prep(p.A).Veto(prep(p.B)) != "" {
+			t = "possible"
+		}
+		tiers[i] = t
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return tiers, nil
 }

@@ -533,12 +533,24 @@ func adversarialRun(k int) time.Duration {
 }
 
 // growthError runs sample(1) and sample(4) interleaved (small, full, small,
-// full, ...) runs times and returns "" when the best full-size time is at most
-// limit times the best small-size time, else a message with every sample. A
-// burst of machine load then lands on both sizes instead of inflating only the
-// phase it happened to hit, and the minimum per size is the estimate noise
-// disturbs least. A full-size sample over ceiling is reported at once.
+// full, ...) runs times and returns "" unless 4x the input grew the time by
+// more than limit at BOTH of two estimates: the ratio of the minima and the
+// ratio of the medians (for an even count, the lower of the two middle values).
+// Interleaving puts a burst of machine load on both sizes instead of only the
+// phase it happened to hit. A single burst on one sample moves neither
+// estimate much. A machine whose short samples can dodge slow phases while long
+// ones cannot inflates the minima ratio but not the median ratio, and a truly
+// quadratic guard reads about 16x on both. The rule was chosen from one runner
+// observation (n=1): a linear loop whose minima ratio read 13.5x and median
+// ratio 4.5x. It is refuted by a linear workload that reads over the limit on
+// both estimates. A full-size sample over ceiling is reported at once. A check
+// that cannot compute a ratio (no runs, or a minimum that is not positive; a
+// positive minimum makes the median positive too) is an error message naming
+// the size, never a pass: NaN > limit and 0 > limit are both false.
 func growthError(sample func(k int) time.Duration, runs int, limit float64, ceiling time.Duration) string {
+	if runs <= 0 {
+		return "no samples: runs must be positive"
+	}
 	var smalls, fulls []time.Duration
 	for i := 0; i < runs; i++ {
 		smalls = append(smalls, sample(1))
@@ -548,11 +560,35 @@ func growthError(sample func(k int) time.Duration, runs int, limit float64, ceil
 			return fmt.Sprintf("full-size adversarial inputs took %s (ceiling %s); samples small %v full %v", d, ceiling, smalls, fulls)
 		}
 	}
-	small, full := slices.Min(smalls), slices.Min(fulls)
-	if ratio := float64(full) / float64(small); ratio > limit {
-		return fmt.Sprintf("4x the adversarial inputs took %.1fx as long (%s -> %s); linear is about 4x, quadratic 16x; samples small %v full %v", ratio, small, full, smalls, fulls)
+	for _, m := range []struct {
+		name    string
+		samples []time.Duration
+	}{{"small", smalls}, {"full", fulls}} {
+		if lo := slices.Min(m.samples); lo <= 0 {
+			return fmt.Sprintf("smallest %s-size sample is %s, so no growth ratio can be computed; samples small %v full %v", m.name, lo, smalls, fulls)
+		}
+	}
+	minRatio, medRatio := growthRatios(smalls, fulls)
+	if minRatio > limit && medRatio > limit {
+		return fmt.Sprintf("4x the adversarial inputs took %.1fx as long at the minima (%s -> %s) and %.1fx at the medians (%s -> %s); linear is about 4x, quadratic 16x; samples small %v full %v",
+			minRatio, slices.Min(smalls), slices.Min(fulls), medRatio, medianDuration(smalls), medianDuration(fulls), smalls, fulls)
 	}
 	return ""
+}
+
+// growthRatios returns full/small at the minima and at the medians.
+func growthRatios(smalls, fulls []time.Duration) (minRatio, medRatio float64) {
+	minRatio = float64(slices.Min(fulls)) / float64(slices.Min(smalls))
+	medRatio = float64(medianDuration(fulls)) / float64(medianDuration(smalls))
+	return minRatio, medRatio
+}
+
+// medianDuration is the middle value of the sorted samples; for an even count
+// it is the lower of the two middle values. It does not reorder its input.
+func medianDuration(ds []time.Duration) time.Duration {
+	s := slices.Clone(ds)
+	slices.Sort(s)
+	return s[(len(s)-1)/2]
 }
 
 // The guard must stay linear on adversarial text. A fixed wall-clock bound
@@ -561,11 +597,17 @@ func growthError(sample func(k int) time.Duration, runs int, limit float64, ceil
 // about 4x as long when linear (measured 3.6x to 4.4x here, idle), 16x when
 // quadratic. The 8x threshold leaves a factor of two either way; a 2x step did
 // not (linear 2x against quadratic 4x, and a noisy runner read 3.1x). Sizes are
-// sampled interleaved, five each, and compared at their minimum (growthError):
-// the earlier three-then-three order read 9.2x once on a CI runner (inferred:
-// load that rose during the full-size phase; the guard itself measures 3.6x to
-// 4.4x idle, under GOGC=10 and under a 256 MiB memory limit). A full-size run
-// keeps a 1-minute ceiling for a catastrophic blowup.
+// sampled interleaved, five each, and growthError fails only when both the
+// ratio of minima and the ratio of medians exceed the limit. Evidence for that
+// rule, each one observation (n=1): the earlier three-then-three order read
+// 9.2x once on a CI runner (inferred: load that rose during the full-size
+// phase), and on a GitHub macOS runner a pure-Go linear loop took 11 to 92 ms
+// per short sample and 155 to 313 ms per sample at 4x, reading 13.5x at the
+// minima and 4.5x at the medians (inferred: short samples sometimes dodge slow
+// phases and long ones cannot). Idle, the guard itself measures 3.6x to 4.4x,
+// under GOGC=10 and under a 256 MiB memory limit. A full-size run keeps a
+// 1-minute ceiling for a catastrophic blowup. This is the only test here that
+// measures real time; the others feed growthError synthetic durations.
 func TestGuardIsBoundedOnAdversarialText(t *testing.T) {
 	if msg := growthError(adversarialRun, 5, 8, time.Minute); msg != "" {
 		t.Error(msg)
@@ -575,68 +617,229 @@ func TestGuardIsBoundedOnAdversarialText(t *testing.T) {
 	}
 }
 
-// sink keeps the synthetic workloads below from being optimized away.
-var sink int
+// ms is a synthetic duration of n milliseconds.
+func ms(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 
-// spin does n iterations of cheap integer work.
-func spin(n int) {
-	x := sink
-	for i := 0; i < n; i++ {
-		x = x*31 + i
+// replay returns a sample func that serves the given durations in order, one
+// slice per size, so a test fixes exactly what growthError sees.
+func replay(smalls, fulls []time.Duration) func(k int) time.Duration {
+	var si, fi int
+	return func(k int) time.Duration {
+		if k == 1 {
+			si++
+			return smalls[si-1]
+		}
+		fi++
+		return fulls[fi-1]
 	}
-	sink = x
 }
 
-func timed(f func()) time.Duration {
-	start := time.Now()
-	f()
-	return time.Since(start)
-}
-
-// The growth check must be able to fail: a quadratic workload (pure Go loop,
-// no sleeps) reads about 16x and is reported with its samples, a linear one
-// passes, and a ceiling overrun is reported.
+// The growth check must be able to fail. Synthetic durations, no timing:
+// a linear workload (k ms) reads 4x at both estimates and passes; a quadratic
+// one (k*k ms: 1 ms and 16 ms) reads 16x at both and fails with both ratios
+// and all ten samples; a ceiling overrun is reported.
 func TestGrowthCheckCanFail(t *testing.T) {
-	const unit = 6000
-	linear := func(k int) time.Duration { return timed(func() { spin(unit * unit / 4 * k) }) }
-	quadratic := func(k int) time.Duration { return timed(func() { spin(unit * k * unit * k / 16) }) }
+	linear := func(k int) time.Duration { return ms(k) }
 	if msg := growthError(linear, 5, 8, time.Minute); msg != "" {
 		t.Errorf("a linear workload failed the check: %s", msg)
+	}
+	var smalls, fulls []time.Duration
+	quadratic := func(k int) time.Duration {
+		d := ms(k * k)
+		if k == 1 {
+			smalls = append(smalls, d)
+		} else {
+			fulls = append(fulls, d)
+		}
+		return d
 	}
 	msg := growthError(quadratic, 5, 8, time.Minute)
 	if msg == "" {
 		t.Fatal("a quadratic workload passed the check")
 	}
-	if !strings.Contains(msg, "samples small") || !strings.Contains(msg, "full [") {
-		t.Errorf("the failure does not list every sample of both sizes: %s", msg)
+	if len(smalls) != 5 || len(fulls) != 5 {
+		t.Fatalf("sampled %d small and %d full, want 5 each", len(smalls), len(fulls))
+	}
+	if want := fmt.Sprintf("samples small %v full %v", smalls, fulls); !strings.Contains(msg, want) {
+		t.Errorf("the failure does not list all ten samples, want %q in: %s", want, msg)
+	}
+	for _, want := range []string{"16.0x as long at the minima", "16.0x at the medians"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the failure does not report both ratios, want %q in: %s", want, msg)
+		}
 	}
 	if msg := growthError(linear, 5, 8, time.Nanosecond); !strings.Contains(msg, "ceiling") {
 		t.Errorf("a full-size run over the ceiling was not reported: %q", msg)
 	}
 }
 
-// One load burst that inflates a single full-size sample does not fail the
-// check (the minimum ignores it); a slowdown on every full-size sample does.
+// The ten samples one GitHub macOS runner produced for a linear workload
+// (n=1 observation), replayed in interleaved order. Minima ratio
+// 155.469125ms / 11.529959ms = 13.48 (over the limit 8); medians
+// 247.601833ms / 54.506167ms = 4.54. Only the minima estimate is over the
+// limit, so the check passes. Before the two-estimate rule it failed.
+func TestGrowthCheckOnlyMinimaOverLimitPasses(t *testing.T) {
+	smalls := []time.Duration{11529959, 54506167, 91770042, 17882417, 67950708}
+	fulls := []time.Duration{247601833, 264514333, 220945000, 155469125, 313268541}
+	if msg := growthError(replay(smalls, fulls), 5, 8, time.Minute); msg != "" {
+		t.Errorf("the runner's linear samples failed the check: %s", msg)
+	}
+}
+
+// Only the medians are over the limit: smalls are all 1 ms, fulls are 4 ms and
+// four 50 ms. Minima 4/1 = 4; medians 50/1 = 50. One estimator disagrees, so
+// the check passes.
+func TestGrowthCheckOnlyMediansOverLimitPasses(t *testing.T) {
+	smalls := []time.Duration{ms(1), ms(1), ms(1), ms(1), ms(1)}
+	fulls := []time.Duration{ms(4), ms(50), ms(50), ms(50), ms(50)}
+	if msg := growthError(replay(smalls, fulls), 5, 8, time.Minute); msg != "" {
+		t.Errorf("a median-only excess failed the check: %s", msg)
+	}
+}
+
+// One load burst on a single full-size sample does not fail the check: fulls
+// are 4, 4, 80, 4, 4 ms against smalls of 1 ms, so minima 4/1 = 4 and medians
+// 4/1 = 4. A slowdown on every full-size sample does: fulls of 20 ms read 20x
+// at both estimates.
 func TestGrowthCheckIgnoresOneOffNoise(t *testing.T) {
-	calls := 0
+	fullCalls := 0
 	burst := func(k int) time.Duration {
-		calls++
-		d := time.Duration(k) * time.Millisecond
-		if k == 4 && calls == 4 {
-			d *= 20
+		d := ms(k)
+		if k == 4 {
+			fullCalls++
+			if fullCalls == 3 {
+				d *= 20
+			}
 		}
 		return d
 	}
 	if msg := growthError(burst, 5, 8, time.Minute); msg != "" {
 		t.Errorf("one noisy sample failed the check: %s", msg)
 	}
+	if fullCalls != 5 {
+		t.Errorf("%d full-size samples, want 5 (the burst was injected on the third)", fullCalls)
+	}
 	always := func(k int) time.Duration {
 		if k == 4 {
-			return 20 * time.Millisecond
+			return ms(20)
 		}
-		return time.Millisecond
+		return ms(1)
 	}
 	if msg := growthError(always, 5, 8, time.Minute); msg == "" {
 		t.Error("a consistent 20x slowdown passed the check")
+	}
+}
+
+// The sampling order is the point of growthError: sizes alternate small, full.
+func TestGrowthCheckSamplesInterleaved(t *testing.T) {
+	var sizes []int
+	growthError(func(k int) time.Duration {
+		sizes = append(sizes, k)
+		return ms(k)
+	}, 5, 8, time.Minute)
+	if want := []int{1, 4, 1, 4, 1, 4, 1, 4, 1, 4}; !slices.Equal(sizes, want) {
+		t.Fatalf("sampled sizes %v, want %v", sizes, want)
+	}
+}
+
+// growthErrorGrouped is the earlier order (every small, then every full) under
+// the same two-estimate rule, kept here only to show on a synthetic clock what
+// interleaving buys.
+func growthErrorGrouped(sample func(k int) time.Duration, runs int, limit float64) string {
+	var smalls, fulls []time.Duration
+	for i := 0; i < runs; i++ {
+		smalls = append(smalls, sample(1))
+	}
+	for i := 0; i < runs; i++ {
+		fulls = append(fulls, sample(4))
+	}
+	if minRatio, medRatio := growthRatios(smalls, fulls); minRatio > limit && medRatio > limit {
+		return fmt.Sprintf("ratios %.1f and %.1f", minRatio, medRatio)
+	}
+	return ""
+}
+
+// A perfectly linear workload on a machine whose load doubles every duration
+// from the sixth call on, limit 6. Interleaved: smalls are calls 1,3,5,7,9 =
+// 1,1,1,2,2 ms and fulls calls 2,4,6,8,10 = 4,4,8,8,8 ms, so minima 4/1 = 4
+// and medians 8/1 = 8; only the medians exceed 6, so it passes. Grouped: smalls
+// are calls 1-5 = 1 ms each and fulls calls 6-10 = 8 ms each, so minima 8 and
+// medians 8 both exceed 6 and it fails.
+func TestGrowthCheckLoadRampOnlyFoolsGroupedSampling(t *testing.T) {
+	clock := func() func(k int) time.Duration {
+		calls := 0
+		return func(k int) time.Duration {
+			calls++
+			d := ms(k)
+			if calls > 5 {
+				d *= 2
+			}
+			return d
+		}
+	}
+	const limit = 6
+	if msg := growthError(clock(), 5, limit, time.Minute); msg != "" {
+		t.Errorf("interleaved sampling failed a linear workload under a load ramp: %s", msg)
+	}
+	if msg := growthErrorGrouped(clock(), 5, limit); msg == "" {
+		t.Error("grouped sampling passed the load ramp; the scenario no longer shows what interleaving buys")
+	}
+}
+
+// The median of an odd count is the middle value, of an even count the lower
+// of the two middle values, and the input is not reordered.
+func TestMedianDuration(t *testing.T) {
+	in := []time.Duration{ms(3), ms(1), ms(2)}
+	if got := medianDuration(in); got != ms(2) {
+		t.Errorf("odd median = %s, want 2ms", got)
+	}
+	if !slices.Equal(in, []time.Duration{ms(3), ms(1), ms(2)}) {
+		t.Errorf("the input was reordered: %v", in)
+	}
+	if got := medianDuration([]time.Duration{ms(4), ms(1), ms(3), ms(2)}); got != ms(2) {
+		t.Errorf("even median = %s, want the lower middle 2ms", got)
+	}
+	if got := medianDuration([]time.Duration{ms(7)}); got != ms(7) {
+		t.Errorf("single median = %s, want 7ms", got)
+	}
+	// An even run count works end to end: four runs, both ratios 4.
+	if msg := growthError(func(k int) time.Duration { return ms(k) }, 4, 8, time.Minute); msg != "" {
+		t.Errorf("a linear workload with an even run count failed: %s", msg)
+	}
+}
+
+// A check that cannot compute a ratio reports it; it never passes.
+func TestGrowthCheckWithoutARatioIsAnError(t *testing.T) {
+	for _, runs := range []int{0, -1} {
+		if msg := growthError(func(k int) time.Duration { return ms(k) }, runs, 8, time.Minute); !strings.Contains(msg, "no samples") {
+			t.Errorf("runs=%d: got %q, want a no-samples error", runs, msg)
+		}
+	}
+	zero := func(k int) time.Duration { return 0 }
+	if msg := growthError(zero, 5, 8, time.Minute); !strings.Contains(msg, "no growth ratio") {
+		t.Errorf("all-zero samples: got %q, want a no-ratio error", msg)
+	}
+	zeroSmall := func(k int) time.Duration {
+		if k == 1 {
+			return 0
+		}
+		return time.Millisecond
+	}
+	if msg := growthError(zeroSmall, 5, 8, time.Minute); !strings.Contains(msg, "smallest small-size") || !strings.Contains(msg, "no growth ratio") {
+		t.Errorf("zero small minimum: got %q, want a no-ratio error naming small", msg)
+	}
+	zeroFull := func(k int) time.Duration {
+		if k == 4 {
+			return 0
+		}
+		return time.Millisecond
+	}
+	if msg := growthError(zeroFull, 5, 8, time.Minute); !strings.Contains(msg, "smallest full-size") || !strings.Contains(msg, "no growth ratio") {
+		t.Errorf("zero full minimum: got %q, want a no-ratio error naming full", msg)
+	}
+	// A zero in one sample only is a zero minimum too.
+	oneZero := replay([]time.Duration{ms(1), ms(1), ms(1), ms(1), ms(1)}, []time.Duration{0, ms(4), ms(4), ms(4), ms(4)})
+	if msg := growthError(oneZero, 5, 8, time.Minute); !strings.Contains(msg, "smallest full-size") {
+		t.Errorf("one zero full sample: got %q, want a no-ratio error", msg)
 	}
 }

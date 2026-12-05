@@ -23,6 +23,10 @@ const maxSimilarInput = 8 << 20
 // first, with a reason; finished batches stay cached for the next run.
 const similarDefaultTimeout = 12 * time.Second
 
+// similarTiers tiers a reply's pairs (semantic.TierPairs). Tests replace it to
+// expire the deadline during the tier pass.
+var similarTiers = semantic.TierPairs
+
 // answersInput is where `vani answers similar` reads its request. Tests replace it.
 var answersInput io.Reader = os.Stdin
 
@@ -199,6 +203,10 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 	} else {
 		pairs, rep, err = semantic.SimilarPairs(ctx, emb, cache, req.Texts, minCos)
 	}
+	var tiers []string
+	if err == nil {
+		tiers, err = similarTiers(ctx, req.Texts, pairs)
+	}
 	if err != nil {
 		reason := "the similarity pass did not run"
 		switch {
@@ -224,7 +232,7 @@ func (e *env) similarOnce(timeout time.Duration) (similarReply, error) {
 	}
 	out := make([]similarPairJSON, len(pairs))
 	for i, p := range pairs {
-		tier := semantic.TierPair(req.Texts[p.A], req.Texts[p.B], p.Cos)
+		tier := tiers[i]
 		if tier == "" {
 			tier = "possible" // below the standard floor because min_cos asked for it
 		}
