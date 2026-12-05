@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"sync"
 	"time"
@@ -121,6 +123,10 @@ type jobsResident struct {
 	clock       func() time.Time
 	refreshHook func() error
 	closeWait   time.Duration
+	// stderr is where a failed refresh is said (logRefresh); refreshSaid is
+	// the failure said last, "" after a refresh that worked. Guarded by mu.
+	stderr      io.Writer
+	refreshSaid string
 	// matchHook (nil: none) runs in each find just before its match, with mu
 	// released. Tests set it.
 	matchHook func()
@@ -213,7 +219,11 @@ func (r *jobsResident) startRefresh() *findRefresh {
 		err := r.refreshView()
 		r.mu.Lock()
 		f.err, r.refreshErr, r.refresh = err, err, nil
+		say := r.noteRefresh(err)
 		r.mu.Unlock()
+		if say != "" && r.stderr != nil {
+			fmt.Fprintf(r.stderr, "vani: jobs serve: the find view was not refreshed, and finds answer from the one before it (at most %s old, then they fail): %s\n", findStaleMax, say)
+		}
 		close(f.done)
 	}()
 	return f
@@ -274,6 +284,10 @@ func (r *jobsResident) refreshView() error {
 // every one of them whole.
 func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeText, fresh bool) (findView, jobFindJSON, []ledger.Record, *textFacts, error) {
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return findView{}, jobFindJSON{}, nil, nil, errResidentClosed
+	}
 	now := r.now()
 	v := r.finds
 	switch {
@@ -295,7 +309,7 @@ func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeTex
 	case now.Sub(v.at) > findRefreshAfter:
 		r.startRefresh()
 	}
-	if r.finds == nil {
+	if r.closed || r.finds == nil {
 		r.mu.Unlock()
 		return findView{}, jobFindJSON{}, nil, nil, errResidentClosed
 	}
@@ -304,7 +318,8 @@ func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeTex
 	// The match needs no mu: a view's records and index are never written
 	// (a refresh installs a new view), the Reader and the facts store lock
 	// themselves, and rows and facts are this find's own. So finds match at
-	// once, and a view's read (list, show...) never waits on one.
+	// once, and a view's read (list, show...) never waits on one. A Close
+	// that lands during the match fails it with the Reader's ErrClosed.
 	if hook != nil {
 		hook()
 	}
@@ -340,36 +355,58 @@ func (e *env) openJobsResident() (*jobsResident, error) {
 		rd.Close()
 		return nil, err
 	}
-	return &jobsResident{rd: rd, store: jobfacts.Open(e.jobsFactsPath(), jobfacts.Version(v)), memo: newRankMemo()}, nil
+	return &jobsResident{rd: rd, store: jobfacts.Open(e.jobsFactsPath(), jobfacts.Version(v)), memo: newRankMemo(), stderr: e.stderr}, nil
 }
 
-// Close stops the find view's refreshes and releases the events file. A
-// refresh in flight is waited for, at most closeWait (findCloseWait): one
-// that has not begun its work finds the resident closed and does none, and
-// one in the Reader finishes there before the Reader closes (an Advance,
-// with any checkpoint save it makes, is not interruptible), and installs
-// nothing after.
-func (r *jobsResident) Close() error {
-	r.mu.Lock()
-	r.closed = true
-	f := r.refresh
-	r.mu.Unlock()
-	var err error
-	if f != nil {
-		wait := r.closeWait
-		if wait <= 0 {
-			wait = findCloseWait
-		}
-		t := time.NewTimer(wait)
-		select {
-		case <-f.done:
-		case <-t.C:
-			err = fmt.Errorf("jobs: a find refresh still ran %s after shutdown began", wait)
-		}
-		t.Stop()
+// noteRefresh is the failure of a refresh that just ended to say on stderr,
+// or "": a failure is said once, not again by the refreshes that fail alike
+// after it (every find past findRefreshAfter starts one), and said again
+// only after a refresh worked or with a different error. Shutdown is not a
+// failure. r.mu is held.
+func (r *jobsResident) noteRefresh(err error) string {
+	switch {
+	case err == nil:
+		r.refreshSaid = ""
+		return ""
+	case errors.Is(err, errResidentClosed) || err.Error() == r.refreshSaid:
+		return ""
 	}
+	r.refreshSaid = err.Error()
+	return r.refreshSaid
+}
+
+// Close stops the find view's refreshes and releases the events file, within
+// closeWait (findCloseWait) in all: a refresh holds mu through its advance,
+// and the Reader's own lock through any checkpoint save, neither of which can
+// be interrupted. A refresh that has not begun its work finds the resident
+// closed and does none; one in the Reader finishes there, installs nothing,
+// and the Reader closes after it. When the bound passes first Close returns
+// an error, and the events file is released when that work ends.
+func (r *jobsResident) Close() error {
 	deprecationSeen.Delete(r) // what its finds warned of (warnDeprecatedOnceAs)
-	return errors.Join(err, r.rd.Close())
+	done := make(chan error, 1)
+	go func() {
+		r.mu.Lock()
+		r.closed = true
+		f := r.refresh
+		r.mu.Unlock()
+		if f != nil {
+			<-f.done
+		}
+		done <- r.rd.Close()
+	}()
+	wait := r.closeWait
+	if wait <= 0 {
+		wait = findCloseWait
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-t.C:
+		return fmt.Errorf("jobs: a find refresh or a ledger read still ran %s after shutdown began; the events file is released when it ends", wait)
+	}
 }
 
 // jobsReader is the ledger Reader for one Jobs read, its snapshot and its
@@ -536,11 +573,25 @@ func fileFacts(rd *ledger.Reader, store *jobfacts.Store, v *jobinsight.Vocab, re
 			continue // no event carried a posting: nothing to file it under
 		}
 		f := jobfacts.Derive(v, r.Posting)
-		store.Put(r.Key, jobfacts.InputOf(r.Posting, fp), f)
 		tf.m[r.Key] = f
 		tf.Derived++
+		// Filed only under the fingerprint of the text derived from, and only
+		// while that is still the Reader's: a record may carry an older text
+		// than the Reader holds now (a find's view is older than the Reader,
+		// and a read's advance may land between its Hydrate and here). Such
+		// facts answer this read alone; a read of the current text files them.
+		if fp == descriptionFP(r.Posting.Description) {
+			store.Put(r.Key, jobfacts.InputOf(r.Posting, fp), f)
+		}
 	}
 	return len(need), nil
+}
+
+// descriptionFP is ledger.BodyFingerprint of desc as the ledger's writer
+// encodes it (json.Marshal, which the Reader's fingerprints are of).
+func descriptionFP(desc string) [16]byte {
+	b, _ := json.Marshal(desc) // a string always marshals
+	return ledger.BodyFingerprint(b[1 : len(b)-1])
 }
 
 // jobsView is jobsListRead and its insight, for one Jobs view command. The
@@ -590,7 +641,9 @@ func (tf *textFacts) missingCount() int {
 	return tf.noted
 }
 
-// err is non-nil when a deriver was asked about a record with no text.
+// err is non-nil when a deriver was asked about a record with no text. A nil
+// tf is a read without facts (a find run once reads every row whole), which
+// has none to miss.
 func (tf *textFacts) err() error {
 	if tf == nil {
 		return nil
