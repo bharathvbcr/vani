@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
@@ -108,7 +109,7 @@ type semScore struct {
 
 // readDraftSummary reads and folds the draft summary at path.
 func readDraftSummary(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return "", err
 	}
@@ -392,7 +393,7 @@ func (e *env) whatIfSemanticArms(ctx context.Context, cfg config.Config, draft s
 
 // copyIfPresent copies src to dst; a missing src is (false, nil).
 func copyIfPresent(src, dst string) (bool, error) {
-	in, err := os.Open(src)
+	in, err := atomicfile.Open(src)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -400,7 +401,7 @@ func copyIfPresent(src, dst string) (bool, error) {
 		return false, err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := atomicfile.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return false, err
 	}

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 func TestTesslConfigRefusals(t *testing.T) {
@@ -28,7 +30,7 @@ func TestTesslStubIsUnavailable(t *testing.T) {
 	if TesslBuilt {
 		t.Skip("built with -tags tessl")
 	}
-	_, err := OpenTessl(context.Background(), TesslConfig{Snapshot: "/nonexistent/snapshot"})
+	_, err := OpenTessl(context.Background(), TesslConfig{Snapshot: fakepath.Abs("/nonexistent/snapshot")})
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("stub: %v, want ErrUnavailable", err)
 	}

@@ -22,6 +22,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 const (
@@ -597,6 +599,9 @@ func TestTeacherFreezeWritesOnceAndRefusesThinOrBrokenLabels(t *testing.T) {
 	}
 	// A broken label file refuses the freeze (a set made from part of the labels would look whole).
 	// (labels.jsonl lines that are not labels are skipped and counted; an unreadable file is an error.)
+	if !ownermode.DeniesAccess(t) {
+		return // the rest needs an unreadable label file
+	}
 	if err := os.Chmod(filepath.Join(e.state, "eval", "labels", eval.LabelsFile), 0); err != nil {
 		t.Fatal(err)
 	}

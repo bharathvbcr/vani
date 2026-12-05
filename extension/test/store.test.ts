@@ -192,11 +192,14 @@ describe("store: native mode", () => {
     host.errorOn = "get";
     await expect(store.updateBank(addCity)).rejects.toThrow("boom");
     expect(local.data.vaniBank).toBeUndefined();
-    expect(local.events).toEqual([]);
+    // The one write is the record that the Mac app answered (vaniBankHome); no bank is written.
+    expect(local.events).toEqual(["set"]);
+    expect(local.data).toEqual({ vaniBankHome: "mac-app" });
     host.errorOn = null;
     host.failPut = true;
     await expect(store.updateBank(addCity)).rejects.toThrow("disk full");
-    expect(local.events).toEqual([]);
+    expect(local.events).toEqual(["set"]); // still only vaniBankHome: it is written once
+    expect(local.data).toEqual({ vaniBankHome: "mac-app" });
   });
 
   test("an error reply to ping is surfaced, not treated as unreachable", async () => {
@@ -274,6 +277,75 @@ describe("store: native mode", () => {
     const store = createStore({ transport, local });
     const loaded = await store.loadBank();
     expect(loaded.answers.testKey?.value).toEqual(["chunkedValue"]);
+  });
+
+  describe("bank read timing", () => {
+    function timedHost(bank: Bank, steps: { moveOnce?: boolean } = {}) {
+      const full = JSON.stringify(bank);
+      const mid = Math.floor(full.length / 2);
+      let gets = 0;
+      let t = 1000;
+      const transport: Transport = async msg => {
+        const m = msg as Record<string, unknown>;
+        if (m.op === "ping") return { ok: true, protocol: 1, rev: 3 };
+        t += 40; // every native call costs 40 ms on this clock
+        if (m.op === "get") {
+          gets++;
+          return { rev: 3, chunked: true, totalBytes: new TextEncoder().encode(full).length, chunkIndex: 0, chunkCount: 2, chunk: full.slice(0, mid) };
+        }
+        if (m.op === "getChunk") {
+          if (steps.moveOnce && gets === 1) return { conflict: true, rev: 4 };
+          return { rev: 3, chunkIndex: 1, chunkCount: 2, chunk: full.slice(mid) };
+        }
+        return { error: "unexpected" };
+      };
+      return { transport, now: () => t, gets: () => gets };
+    }
+    const bank = (): Bank => ({ ...emptyBank(), answers: { city: answer("city", "v", "2026-01-01") } });
+
+    test("a fresh read reports the time spent in native calls and how many replies came back", async () => {
+      const h = timedHost(bank());
+      const store = createStore({ transport: h.transport, local: new FakeLocal(), now: h.now });
+      const s = await store.loadSnapshot({ fresh: true });
+      expect(s.native).toEqual({ ms: 80, chunks: 2 });
+    });
+
+    test("a read restarted by a moved revision adds up every call it made", async () => {
+      const h = timedHost(bank(), { moveOnce: true });
+      const store = createStore({ transport: h.transport, local: new FakeLocal(), now: h.now });
+      const s = await store.loadSnapshot({ fresh: true });
+      expect(h.gets()).toBe(2);
+      expect(s.native).toEqual({ ms: 40 * 4, chunks: 4 }); // get, getChunk (moved), get, getChunk
+    });
+
+    test("a copy served from the memo carries no timing: it was not timed for this caller", async () => {
+      const h = timedHost(bank());
+      const store = createStore({ transport: h.transport, local: new FakeLocal(), now: h.now });
+      await store.loadSnapshot({ fresh: true });
+      const again = await store.loadSnapshot();
+      expect(again.native).toBeUndefined();
+      expect(h.gets()).toBe(1);
+    });
+
+    test("an unchunked bank is one reply", async () => {
+      let t = 0;
+      const transport: Transport = async msg => {
+        const m = msg as Record<string, unknown>;
+        if (m.op === "ping") return { ok: true, protocol: 1, rev: 3 };
+        t += 7;
+        return { rev: 3, bank: bank() };
+      };
+      const store = createStore({ transport, local: new FakeLocal(), now: () => t });
+      expect((await store.loadSnapshot({ fresh: true })).native).toEqual({ ms: 7, chunks: 1 });
+    });
+
+    test("a browser-stored bank has no native time", async () => {
+      const transport: Transport = async () => { throw new Error("no host"); };
+      const store = createStore({ transport, local: new FakeLocal() });
+      const s = await store.loadSnapshot({ fresh: true });
+      expect(s.rev).toBeNull();
+      expect(s.native).toBeUndefined();
+    });
   });
 
   describe("chunked get integrity", () => {
@@ -478,7 +550,8 @@ describe("store: migration from chrome.storage.local", () => {
     local.data.vaniBank = { version: 1, answers: "garbage" };
     await store.loadBank();
     expect(local.data.vaniBank).toEqual({ version: 1, answers: "garbage" });
-    expect(local.events).toEqual([]);
+    expect(local.events).toEqual(["set"]); // vaniBankHome only
+    expect(Object.keys(local.data).sort()).toEqual(["vaniBank", "vaniBankHome"]);
     expect(host.puts()).toBe(0);
     expect(store.migrationNote()).toMatch(/could not be read/);
   });
@@ -494,16 +567,20 @@ describe("store: migration from chrome.storage.local", () => {
     expect(host.puts()).toBe(1);
   });
 
-  test("answers written during a host outage move over when the host returns", async () => {
+  test("a write during a host outage is refused, and a copy an older build left from an outage moves over when the host returns", async () => {
     const { host, local, store, clock } = setup();
     await store.loadBank(); // native, nothing to migrate
     host.down = true;
     clock.t += 31_000;
-    await store.updateBank(addCity); // lands in chrome.storage.local
-    expect(local.data.vaniBank).toBeDefined();
+    await expect(store.updateBank(addCity)).rejects.toMatchObject({ name: "BankUnreachableError" });
+    expect(local.data.vaniBank).toBeUndefined();
+    // What an older build wrote to chrome.storage.local during an outage: a browser bank, its merge digest cleared.
+    local.data.vaniBank = addCity(emptyBank());
+    local.data.vaniBankMerged = "";
     host.down = false;
     clock.t += 31_000;
-    const b = await store.loadBank();
+    const restarted = createStore({ transport: host.transport, local, timeoutMs: 50, now: () => clock.t });
+    const b = await restarted.loadBank();
     expect(b.answers.city!.value).toEqual(["Berlin"]);
     expect(host.bank.answers.city).toBeDefined();
     expect(local.data.vaniBank).toBeUndefined();
@@ -606,7 +683,8 @@ describe("store: migration is idempotent", () => {
     const s = store();
     await s.loadBank();
     expect(local.data.vaniBankMerged).toBeUndefined();
-    expect(local.events).toEqual([]);
+    expect(local.events).toEqual(["set"]); // vaniBankHome only
+    expect(local.data.vaniBankHome).toBe("mac-app");
     host.failPut = false;
     expect(keys(await store().loadBank())).toEqual(["onlylocal"]);
     expect(local.data.vaniBank).toBeUndefined();
@@ -617,34 +695,37 @@ describe("store: migration is idempotent", () => {
     local.data.vaniBank = bankOf(answer("onlylocal", "l", "2026-01-01T00:00:00Z"));
     const expected = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(local.data.vaniBank)))), b => b.toString(16).padStart(2, "0")).join("");
     await store().loadBank();
-    expect(local.events).toEqual(["set", "remove"]);
+    expect(local.events).toEqual(["set", "set", "remove"]); // vaniBankHome, then the digest, then the removal
+    expect(local.data.vaniBankHome).toBe("mac-app");
     expect(local.data.vaniBankMerged).toBe(expected);
     expect(local.data.vaniBank).toBeUndefined();
     expect(keys(host.bank)).toEqual(["onlylocal"]);
   });
 
-  test("answers saved in the browser after a failed removal do not carry the already-merged rows back", async () => {
+  test("a save while the Mac app is away after a failed removal is refused, and the already-merged rows never come back", async () => {
     const { host, local, clock, store } = boot();
     local.data.vaniBank = bankOf(answer("keep", "k", "2026-01-01T00:00:00Z"), answer("gone", "g", "2026-01-01T00:00:00Z"));
     local.failRemove = true;
     const s = store();
     await s.loadBank();
+    const digest = local.data.vaniBankMerged;
     deleteInApp(host, "gone");
-    // The Mac app goes away; the user saves a new answer, which is built on an empty bank, not on the merged copy.
+    // The Mac app goes away; the user saves a new answer. It is refused: neither the merged copy nor an empty bank stands in.
     host.down = true;
     clock.t += 31_000;
-    const saved = await s.updateBank(b => ({ ...b, answers: { ...b.answers, late: answer("late", "x", "2026-05-01T00:00:00Z") } }));
-    expect(keys(saved)).toEqual(["late"]);
-    expect(local.data.vaniBankMerged).toBe(""); // cleared in the write that changed the browser bank
-    // It comes back: only what is new is merged, and the deleted row stays deleted.
+    await expect(s.updateBank(b => ({ ...b, answers: { ...b.answers, late: answer("late", "x", "2026-05-01T00:00:00Z") } }))).rejects.toMatchObject({ name: "BankUnreachableError" });
+    expect(local.data.vaniBankMerged).toBe(digest); // the copy is still recorded as merged
+    // It comes back: a new worker only removes the copy, and the deleted row stays deleted.
     host.down = false;
     local.failRemove = false;
     clock.t += 31_000;
-    expect(keys(await s.loadBank())).toEqual(["keep", "late"]);
+    expect(keys(await s.loadBank())).toEqual(["keep"]);
+    expect(keys(await store().loadBank())).toEqual(["keep"]);
+    expect(host.puts()).toBe(1);
     expect(local.data.vaniBank).toBeUndefined();
   });
 
-  test("a bank imported into the browser that happens to equal an old merged copy is merged, not skipped", async () => {
+  test("an import that equals an old merged copy is refused while the Mac app is away and lands there once it is back", async () => {
     const { host, local, clock, store } = boot();
     const copy = bankOf(answer("keep", "k", "2026-01-01T00:00:00Z"));
     local.data.vaniBank = copy;
@@ -652,14 +733,19 @@ describe("store: migration is idempotent", () => {
     const s = store();
     await s.loadBank();
     expect(host.puts()).toBe(1);
+    const digest = local.data.vaniBankMerged;
     deleteInApp(host, "keep");
     host.down = true;
     clock.t += 31_000;
-    await s.replaceBank(copy); // the user imports the very same answers while the Mac app is away
+    // The user imports the very same answers while the Mac app is away: refused, and the browser bank is not touched.
+    await expect(s.replaceBank(copy)).rejects.toMatchObject({ name: "BankUnreachableError" });
+    expect(local.data.vaniBankMerged).toBe(digest);
     host.down = false;
     local.failRemove = false;
     clock.t += 31_000;
-    expect(keys(await s.loadBank())).toEqual(["keep"]); // an explicit import is new content
+    expect(keys(await s.loadBank())).toEqual([]); // the leftover copy is not merged again
+    await s.replaceBank(copy); // an explicit import is new content
+    expect(keys(await s.loadBank())).toEqual(["keep"]);
     expect(host.puts()).toBe(2);
   });
 });

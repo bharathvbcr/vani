@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/testutil/faketool"
 )
 
 var renderReq = Request{Company: "Example AI", Title: "Inference Engineer", Description: testJD}
@@ -402,7 +403,7 @@ func TestRenderKeepsSoftLayoutFlawsWithANote(t *testing.T) {
 func TestRenderNeedsPdftotextOnlyToFit(t *testing.T) {
 	f := newFixture(t)
 	edit := baseEdit(t, f)
-	if err := os.Remove(filepath.Join(f.dir, "bin", "pdftotext")); err != nil {
+	if err := os.Remove(filepath.Join(f.dir, "bin", faketool.PDFToTextName())); err != nil {
 		t.Fatal(err)
 	}
 	f.cfg.ToolDirs = []string{} // none: the host's Homebrew copy is not consulted

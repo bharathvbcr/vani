@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 // appGroup is the Mac app's App Group (AppGroup.identifier in
@@ -142,7 +144,7 @@ type appPair struct {
 }
 
 func readAppSettings(path string) (appPair, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return appPair{}, err
 	}

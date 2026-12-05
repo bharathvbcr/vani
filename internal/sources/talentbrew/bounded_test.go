@@ -334,7 +334,8 @@ func TestOneNewJobGoneAmongStoredIsNotABoardFailure(t *testing.T) {
 // Only a 404 (or a redirect to the site's home page, senthome_test.go) means
 // closed. A 410, a server error, a page that is not a job page answered at the
 // job's own address and a body over the cap are failures that fail the board,
-// never gone (goneparity pins the same for every adapter).
+// never gone (goneparity pins the same for every adapter). A 429 is never gone
+// either; it ends the detail requests and keeps the listing.
 func TestOnlyA404IsGone(t *testing.T) {
 	cases := map[string]srctest.Reply{
 		"410":                {Status: 410, Body: []byte("gone")},
@@ -359,6 +360,15 @@ func TestOnlyA404IsGone(t *testing.T) {
 			d := siteDoer(locs, map[string]srctest.Reply{locs[5]: rp})
 			s, reps, _ := newBounded(t, d, Options{Stored: storedNone})
 			got, err := s.List(context.Background(), board)
+			if name == "429" {
+				// A rate-limited job page ends the detail requests and the
+				// listing is kept (srcutil.DetailStep): the jobs from it on are
+				// left for a later run, counted unanswered, and none is gone.
+				if err != nil || len(got) != 5 || len(*reps) != 1 || (*reps)[0].Gone != 0 || (*reps)[0].Unanswered != 15 {
+					t.Fatalf("got %d postings, reports %+v, err %v; want the 5 read, 15 unanswered, none gone", len(got), *reps, err)
+				}
+				return
+			}
 			if err == nil || got != nil {
 				t.Fatalf("got %d postings, err %v; want the board to fail", len(got), err)
 			}

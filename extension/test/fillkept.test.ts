@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { fillRef } from "../src/fill";
+import { MAX_PEEKS, PEEK_BUDGET_MS, TYPE_TO_SEARCH, fillAll, fillRef, peekLazyOptions, peekOptions } from "../src/fill";
+import { emptyBank } from "../src/types";
+import { createSearchMemo } from "../src/searchmemo";
 
 // bun test has no DOM. This fake is only enough for fillRef to drive a combobox, a select, and a
 // checkbox/radio group, and to read back what the control kept. Overlapping labels are synthetic tokens.
@@ -918,5 +920,360 @@ describe("adversary: readback is exact, including the edges the first pass skipp
     const emptyRadio = await fillRef(checkRef([blankRadio], "Colour", "radio", ["red"]), match("colour", ["   "]));
     expect(emptyRadio.filled).toBe(false);
     expect(blankRadio.checked).toBe(false);
+  });
+});
+
+describe("combobox choice mapping uses the question and never crosses a negation", () => {
+  const YND = ["Yes", "No", "Decline To Self Identify"];
+  test("a saved self-ID category answers a yes/no question, and the fill is yellow", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-hisp", YND, "self");
+    const out = await fillRef(comboRef(c.trigger, "Are you Hispanic/Latino?"), match("are you hispanic latino", ["Asian (Not Hispanic or Latino) (United States of America)"]));
+    expect(c.shown()).toEqual(["No"]);
+    expect(out.filled).toBe(true);
+    expect(out.review).toBe(true);
+  });
+
+  test("the same value with no self-ID question is left alone", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-other", YND, "self");
+    const out = await fillRef(comboRef(c.trigger, "Do you agree?"), match("x", ["Asian (Not Hispanic or Latino) (United States of America)"]));
+    expect(c.shown()).toEqual([]);
+    expect(out.filled).toBe(false);
+  });
+
+  test("a positive answer never selects the option that says not", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-vet", ["I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran", "I don't wish to answer"], "self");
+    const out = await fillRef(comboRef(c.trigger, "Veteran Status"), match("veteran status", ["I am a protected veteran"]));
+    expect(c.shown()).not.toContain("I am not a protected veteran");
+    expect(out.filled).toBe(false);
+  });
+
+  test("a run-together ATS value selects its option, yellow", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-vet2", ["I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran", "I don't wish to answer"], "self");
+    const out = await fillRef(comboRef(c.trigger, "Veteran Status"), match("veteran status", ["NotProtectedVeteran"]));
+    expect(c.shown()).toEqual(["I am not a protected veteran"]);
+    expect(out.filled).toBe(true);
+    expect(out.review).toBe(true);
+  });
+
+  test("an exact option stays green", async () => {
+    const doc = new FakeDoc();
+    const auth = ["I am authorized to work in the United States for any employer", "I require sponsorship to work in the United States"];
+    const c = combo(doc, "lb-auth", auth, "self");
+    const out = await fillRef(comboRef(c.trigger, "Are you legally authorized to work in the United States?"), match("authorized to work", [auth[0]!]));
+    expect(out.filled).toBe(true);
+    expect(out.review).toBeFalsy();
+  });
+});
+
+describe("a search box that lists nothing until typed into", () => {
+  function searchBox(doc: FakeDoc, id: string): FakeEl {
+    const trigger = doc.body.append(new FakeEl(doc, "input"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = id;
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set(id, list);
+    return trigger;
+  }
+  test("with typing off, the reason says how to fill it", async () => {
+    const doc = new FakeDoc();
+    const out = await fillRef(comboRef(searchBox(doc, "lb-city"), "Location (City)"), match("location city", ["Springfield, Illinois, United States"]));
+    expect(out).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
+  });
+  test("a list that has options but none that match gets no such hint", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-none", ["Yes", "No"], "self");
+    const out = await fillRef(comboRef(c.trigger, "Something"), match("x", ["Purple"]));
+    expect(out.filled).toBe(false);
+    expect(out.detail).toBeUndefined();
+  });
+});
+
+describe("typing the owner's city into a location search box", () => {
+  /** A search box whose list stays empty until something is typed; typing shows the options that contain the typed text. */
+  function typedBox(doc: FakeDoc, id: string, labels: string[]) {
+    const trigger = doc.body.append(new FakeEl(doc, "input"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = id;
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set(id, list);
+    const opts = labels.map(t => {
+      const o = list.append(new FakeEl(doc, "div", t));
+      o.attrs["role"] = "option";
+      o.rendered = false;
+      return o;
+    });
+    const seen = { typed: [] as string[], clicks: 0 };
+    (trigger as unknown as { value: string }).value = "";
+    trigger.on("click", () => { seen.clicks++; });
+    trigger.on("input", () => {
+      const v = (trigger as unknown as { value: string }).value;
+      if (v !== "") seen.typed.push(v);
+      for (const o of opts) o.rendered = v !== "" && o.text.toLowerCase().includes(v.toLowerCase());
+      mutate();
+    });
+    for (const o of opts) {
+      o.on("click", () => {
+        for (const x of opts) x.removeAttribute("aria-selected");
+        o.setAttribute("aria-selected", "true");
+        (trigger as unknown as { value: string }).value = o.text; // a search box shows the chosen option, as a real one does
+        mutate();
+      });
+    }
+    return { trigger, opts, seen, shown: () => opts.filter(o => o.attrs["aria-selected"] === "true").map(o => o.text) };
+  }
+  const placeRef = (el: FakeEl, label: string, name: string): FieldRef =>
+    ({ info: { ...baseInfo(label, "select"), name }, els: [el as unknown as HTMLElement], widget: "combobox", manual: "" });
+  const places = ["Springfield, Illinois, United States", "Springfield, Oregon, United States"];
+
+  test("a city field is typed with the saved city when the toggle is on, and the pick is yellow", async () => {
+    const doc = new FakeDoc();
+    const b = typedBox(doc, "lb-c1", places);
+    const out = await fillRef(placeRef(b.trigger, "Location (City)", "candidate-location"), match("city", ["Springfield, Illinois"]), { typeCity: true, searchBoxes: createSearchMemo() });
+    expect(b.seen.typed).toEqual(["Springfield, Illinois"]);
+    expect(out).toMatchObject({ filled: true, review: true });
+    expect(b.shown()).toEqual([places[0]!]);
+  });
+
+  test("with the toggle off, or unset, nothing is typed and the field stays manual", async () => {
+    for (const opts of [{ typeCity: false }, {}]) {
+      const doc = new FakeDoc();
+      const b = typedBox(doc, "lb-c2", places);
+      const out = await fillRef(placeRef(b.trigger, "Location (City)", "candidate-location"), match("city", ["Springfield, Illinois"]), { ...opts, searchBoxes: createSearchMemo() });
+      expect(b.seen.typed).toEqual([]);
+      expect(out).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
+    }
+  });
+
+  test("a plain location search box (Ashby's Location, Current location, Where are you located?) is typed with the saved city", async () => {
+    for (const label of ["Location", "Current location", "Where are you located?", "Location (City)", "Current city *"]) {
+      const doc = new FakeDoc();
+      const b = typedBox(doc, "lb-c6", places);
+      const out = await fillRef(placeRef(b.trigger, label, "loc"), match("city", ["Springfield, Illinois"]), { typeCity: true, searchBoxes: createSearchMemo() });
+      expect([label, b.seen.typed]).toEqual([label, ["Springfield, Illinois"]]);
+      expect(out).toMatchObject({ filled: true, review: true });
+    }
+  }, 20_000); // five boxes in turn: each waits for its typed list to stand still (TYPED_STABLE_MS) before a resemblance is taken
+
+  test("a location search box about somewhere else is not typed", async () => {
+    for (const label of ["Preferred location", "Work location", "Office location", "Are you willing to relocate?", "Relocation location", "Willing to work from this location"]) {
+      const doc = new FakeDoc();
+      const b = typedBox(doc, "lb-c7", places);
+      await fillRef(placeRef(b.trigger, label, "loc"), match("office", ["Springfield, Illinois"]), { typeCity: true, searchBoxes: createSearchMemo() });
+      expect([label, b.seen.typed]).toEqual([label, []]);
+    }
+  });
+
+  test("a search box that is not a city field is not typed, whatever the toggle", async () => {
+    for (const label of ["Preferred office", "Which school did you attend?"]) {
+      const doc = new FakeDoc();
+      const b = typedBox(doc, "lb-c3", places);
+      const out = await fillRef(placeRef(b.trigger, label, "q1"), match("office", ["Springfield, Illinois"]), { typeCity: true, searchBoxes: createSearchMemo() });
+      expect(b.seen.typed).toEqual([]);
+      expect(out).toMatchObject({ filled: false, reason: "manual" });
+    }
+  });
+
+  test("a city that matches no option is cleared again and reported manual", async () => {
+    const doc = new FakeDoc();
+    const b = typedBox(doc, "lb-c4", places);
+    const out = await fillRef(placeRef(b.trigger, "City", "city"), match("city", ["Nowhereville"]), { typeCity: true, searchBoxes: createSearchMemo() });
+    expect(b.seen.typed).toEqual(["Nowhereville"]);
+    expect((b.trigger as unknown as { value: string }).value).toBe("");
+    expect(b.shown()).toEqual([]);
+    expect(out).toMatchObject({ filled: false, reason: "manual" });
+  });
+
+  test("a city answered from Jarvis is typed the same way", async () => {
+    const doc = new FakeDoc();
+    const b = typedBox(doc, "lb-c5", places);
+    const ref = placeRef(b.trigger, "Location (City)", "candidate-location");
+    const jarvis = { get: async () => ({ status: "value" as const, text: "Springfield, Oregon" }), choose: async () => ({ status: "empty" as const }) };
+    const [out] = await fillAll([ref], emptyBank(), "x.example", { typeCity: true, contacts: jarvis, searchBoxes: createSearchMemo() });
+    expect(b.seen.typed).toEqual(["Springfield, Oregon"]);
+    expect(out).toMatchObject({ filled: true, review: true });
+    expect(b.shown()).toEqual([places[1]!]);
+  });
+});
+
+describe("a search box found empty-until-typed is not probed again", () => {
+  function searchBox(doc: FakeDoc, id: string) {
+    const trigger = doc.body.append(new FakeEl(doc, "input"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = id;
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set(id, list);
+    const seen = { clicks: 0 };
+    trigger.on("click", () => { seen.clicks++; });
+    return { trigger, seen };
+  }
+  const refOf = (el: FakeEl, label: string, name: string, automationId = ""): FieldRef =>
+    ({ info: { ...baseInfo(label, "select"), name, automationId }, els: [el as unknown as HTMLElement], widget: "combobox", manual: "" });
+  const m = match("office", ["Springfield"]);
+
+  test("the second Fill on the host answers manual at once, without opening the box", async () => {
+    const memo = createSearchMemo();
+    const doc = new FakeDoc();
+    const b = searchBox(doc, "lb-s1");
+    const ref = refOf(b.trigger, "Preferred office", "office");
+    const first = await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    expect(first[0]).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
+    expect(b.seen.clicks).toBe(1);
+    const t0 = performance.now();
+    const second = await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    expect(second[0]).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
+    expect(b.seen.clicks).toBe(1);
+    expect(performance.now() - t0).toBeLessThan(300);
+  });
+
+  test("another host, or another field of the same host, is still probed", async () => {
+    const memo = createSearchMemo();
+    const doc = new FakeDoc();
+    const b = searchBox(doc, "lb-s2");
+    const ref = refOf(b.trigger, "Preferred office", "office");
+    await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    await fillAll([ref], emptyBank(), "other.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    const doc2 = new FakeDoc();
+    const b2 = searchBox(doc2, "lb-s3");
+    const ref2 = refOf(b2.trigger, "Preferred office", "office2");
+    await fillAll([ref2], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref2, m]]) });
+    expect(b.seen.clicks).toBe(2);
+    expect(b2.seen.clicks).toBe(1);
+  });
+
+  test("a field with no name or id is never remembered", async () => {
+    const memo = createSearchMemo();
+    const doc = new FakeDoc();
+    const b = searchBox(doc, "lb-s4");
+    const ref = refOf(b.trigger, "Preferred office", "");
+    for (let i = 0; i < 2; i++) await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    expect(b.seen.clicks).toBe(2);
+  });
+
+  test("with typing turned on the remembered box is typed into, not skipped", async () => {
+    const memo = createSearchMemo();
+    const doc = new FakeDoc();
+    const b = searchBox(doc, "lb-s5");
+    const ref = refOf(b.trigger, "Preferred office", "office");
+    await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, typeahead: true, matches: new Map([[ref, m]]) });
+    expect(b.seen.clicks).toBe(2);
+  });
+
+  test("a store that throws still remembers within the page", async () => {
+    const memo = createSearchMemo({ load: async () => { throw new Error("no"); }, save: async () => { throw new Error("no"); } });
+    const doc = new FakeDoc();
+    const b = searchBox(doc, "lb-s6");
+    const ref = refOf(b.trigger, "Preferred office", "office");
+    for (let i = 0; i < 2; i++) await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    expect(b.seen.clicks).toBe(1);
+  });
+});
+
+describe("peekOptions reads a lazy dropdown's choices and chooses nothing", () => {
+  test("the options are read, and no option is selected", async () => {
+    const doc = new FakeDoc();
+    const labels = ["Top Secret", "Secret", "Never held a clearance", "Do not wish to disclose"];
+    const c = combo(doc, "lb-clear", labels, "self");
+    expect(await peekOptions(c.trigger as unknown as HTMLElement)).toEqual(labels);
+    expect(c.shown()).toEqual([]);
+  });
+  test("a search box that lists nothing reads as no options", async () => {
+    const doc = new FakeDoc();
+    const trigger = doc.body.append(new FakeEl(doc, "input"));
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = "lb-empty";
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set("lb-empty", list);
+    expect(await peekOptions(trigger as unknown as HTMLElement)).toEqual([]);
+  });
+  test("a virtualized list that shows a window of a longer set reads as unknown, not as the whole list", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-window", ["Option 1", "Option 2", "Option 3"], "self");
+    for (const o of c.opts) o.attrs["aria-setsize"] = "250";
+    expect(await peekOptions(c.trigger as unknown as HTMLElement)).toEqual([]);
+    expect(c.shown()).toEqual([]);
+  });
+  test("a list that says its size is unknown (aria-setsize -1) reads as unknown", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-unknown", ["Option 1", "Option 2"], "self");
+    for (const o of c.opts) o.attrs["aria-setsize"] = "-1";
+    expect(await peekOptions(c.trigger as unknown as HTMLElement)).toEqual([]);
+  });
+  test("a list past the cap reads as unknown, and one that declares its own size whole is kept", async () => {
+    const doc = new FakeDoc();
+    const long = combo(doc, "lb-long", Array.from({ length: 201 }, (_, i) => `Option ${i + 1}`), "self");
+    expect(await peekOptions(long.trigger as unknown as HTMLElement)).toEqual([]);
+    const doc2 = new FakeDoc();
+    const whole = combo(doc2, "lb-whole", ["A", "B"], "self");
+    for (const o of whole.opts) o.attrs["aria-setsize"] = "2";
+    expect(await peekOptions(whole.trigger as unknown as HTMLElement)).toEqual(["A", "B"]);
+  });
+});
+
+describe("a contact Jarvis supplies for a picker is chosen as one of its options", () => {
+  const places = ["Springfield, Illinois, United States", "Springfield, Oregon, United States"];
+  const jarvis = (text: string) => ({ get: async () => ({ status: "value" as const, text }), choose: async () => ({ status: "empty" as const }) });
+  test("a value that singles out one option selects it, for review when it was inferred", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-jcity", places, "self");
+    const [out] = await fillAll([comboRef(c.trigger, "City")], emptyBank(), "jobs.example", { contacts: jarvis("Springfield, Oregon") });
+    expect(c.shown()).toEqual(["Springfield, Oregon, United States"]);
+    expect(out).toMatchObject({ filled: true, review: true });
+  });
+  test("a value no option takes is not reported filled, and nothing is selected", async () => {
+    const doc = new FakeDoc();
+    const c = combo(doc, "lb-jnone", places, "self");
+    const [out] = await fillAll([comboRef(c.trigger, "City")], emptyBank(), "jobs.example", { contacts: jarvis("Springfield") });
+    expect(c.shown()).toEqual([]);
+    expect(out?.filled).toBe(false);
+  });
+});
+
+describe("peekLazyOptions reads only lazy single dropdowns, within its bounds", () => {
+  const lazy = (n: number, over: Partial<FieldRef> = {}): FieldRef => ({
+    info: baseInfo(`Q${n}`, "select"), els: [{ isConnected: true, id: `e${n}` } as unknown as HTMLElement], widget: "combobox", manual: "", ...over,
+  });
+  test("at most MAX_PEEKS dropdowns are opened, however many there are", async () => {
+    const refs = Array.from({ length: MAX_PEEKS + 25 }, (_, i) => lazy(i));
+    let opened = 0;
+    const out = await peekLazyOptions(refs, async () => { opened++; return ["A", "B"]; }, () => 0);
+    expect(opened).toBe(MAX_PEEKS);
+    expect(out.size).toBe(MAX_PEEKS);
+  });
+  test("no dropdown is opened once the time budget is spent", async () => {
+    let t = 0;
+    let opened = 0;
+    const refs = Array.from({ length: 10 }, (_, i) => lazy(i));
+    const out = await peekLazyOptions(refs, async () => { opened++; t += PEEK_BUDGET_MS / 2 + 1; return ["A"]; }, () => t);
+    expect(opened).toBe(2);
+    expect(out.size).toBe(2);
+  });
+  test("fields with options, groups, other widgets and detached ones are skipped; a failed read stays unknown", async () => {
+    const withOpts = lazy(1, { info: baseInfo("Q1", "select", ["X"]) });
+    const group = lazy(2, { els: [{ isConnected: true } as unknown as HTMLElement, { isConnected: true } as unknown as HTMLElement] });
+    const native = lazy(3, { widget: "native" });
+    const gone = lazy(4, { els: [{ isConnected: false } as unknown as HTMLElement] });
+    const throws = lazy(5);
+    const empty = lazy(6);
+    const good = lazy(7);
+    const seen: FieldRef[] = [];
+    const all = [withOpts, group, native, gone, throws, empty, good];
+    const out = await peekLazyOptions(all, async el => {
+      const r = all.find(x => x.els[0] === el)!;
+      seen.push(r);
+      if (r === throws) throw new Error("page went away");
+      return r === empty ? [] : ["Only"];
+    }, () => 0);
+    expect(seen).toEqual([throws, empty, good]);
+    expect([...out.keys()]).toEqual([good]);
+    expect(out.get(good)).toEqual(["Only"]);
   });
 });

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -108,7 +109,7 @@ func TestLoad(t *testing.T) {
 	if err := Write(path, catalog(), false); err == nil {
 		t.Fatal("overwrote without force")
 	}
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(path); ownermode.Enforced(t) && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
 	c, err = Load(path, "  ML systems /   inference engineering roles ")

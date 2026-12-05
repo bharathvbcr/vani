@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import type { FieldRef } from "../src/extract";
 import { beginFill, fillRef, undoCount, undoFill } from "../src/fill";
 import { FILL_BUSY, contentListener } from "../src/frames";
+import { createFillPhase, createPanelFill } from "../src/fillpanel";
 import { isFillReply } from "../src/messages";
 import type { Answer, FieldInfo, Match } from "../src/types";
 
@@ -302,25 +303,107 @@ describe("shortcut and popup share one fill gate per tab", () => {
     expect(fillsSent().filter(s => s.tabId === 4).length).toBe(sent + 1);
   });
 
-  test("the panel's claim blocks a shortcut, a removed tab drops the gate, and the wrong realm cannot claim or settle", async () => {
+  test("the panel's tab-wide fill blocks a shortcut, a removed tab drops the gate, and the wrong realm cannot settle", async () => {
     tabSent.length = 0;
     activeTabs = [{ id: 6, url: "https://a.example/" }];
-    tabReply = async () => ({ outcomes: [] });
+    let release: (v: unknown) => void = () => undefined;
+    tabReply = () => new Promise(r => { release = r; });
     await register(6, 2);
-    expect(await askBg({ type: "fillClaim" }, page(6, 2))).toEqual({ async: true, replies: [{ ok: true }] });
+    // The panel in frame 2 asks for the fill; the background takes the tab's gate and asks the frames (here: that one).
+    const run = askBg({ type: "fillRun", overwrite: false, typeahead: false }, page(6, 2));
+    for (let i = 0; i < 20 && fillsSent().length < 1; i++) await new Promise(r => setTimeout(r, 5));
+    expect(fillsSent().length).toBe(1);
     shortcut();
     await new Promise(r => setTimeout(r, 20));
-    expect(fillsSent().length).toBe(0);
-    expect(await askBg({ type: "fillRun" }, page(6, 2))).toEqual({ async: false, replies: [{ error: "fillRun is not accepted from a page", code: "bad_request" }] });
-    expect(await askBg({ type: "fillClaim" }, {})).toEqual({ async: false, replies: [{ error: "fillClaim is not accepted from the popup", code: "bad_request" }] });
+    expect(fillsSent().length).toBe(1);
+    // The refused shortcut is told to the frames, which say so only if they are the ones filling.
+    expect(tabSent.filter(s => (s.msg as { type?: string }).type === "stillFilling")).toMatchObject([{ tabId: 6, frameId: 2 }]);
     expect(await askBg({ type: "fillSettled" }, {})).toEqual({ async: false, replies: [{ error: "fillSettled is not accepted from the popup", code: "bad_request" }] });
     expect(await askBg({ type: "fillRun", tabId: -1 }, {})).toEqual({ async: false, replies: [{ error: "malformed fillRun message" }] });
+    release({ outcomes: [] });
+    await run;
+    // The frame's reply is not the end of the fill: the gate holds until the frame says it settled, or the tab is removed.
+    shortcut();
+    await new Promise(r => setTimeout(r, 20));
+    expect(fillsSent().length).toBe(1);
     for (const cb of removed) cb(6);
     await new Promise(r => setTimeout(r, 10));
     await register(6, 2);
+    tabReply = async () => ({ outcomes: [] });
     shortcut();
-    for (let i = 0; i < 20 && fillsSent().length < 1; i++) await new Promise(r => setTimeout(r, 5));
-    expect(fillsSent().length).toBe(1);
+    for (let i = 0; i < 20 && fillsSent().length < 2; i++) await new Promise(r => setTimeout(r, 5));
+    expect(fillsSent().length).toBe(2);
     expect(await askBg({ type: "fillSettled" }, page(6, 2))).toEqual({ async: true, replies: [{ ok: true }] });
+  });
+
+  test("a page's fillRun fills its own tab with counts back, never another tab and never another frame's labels", async () => {
+    tabSent.length = 0;
+    activeTabs = [{ id: 9, url: "https://other.example/" }];
+    tabReply = (_tab, frame) => frame === 2
+      ? { outcomes: [{ label: "Synthetic child label", filled: true, review: true }, { label: "Another child label", filled: true }, { label: "Left one", filled: false, reason: "no_match" }] }
+      : { outcomes: [] };
+    await register(6, 0);
+    await register(6, 2);
+    const r = await askBg({ type: "fillRun", overwrite: false, typeahead: false }, page(6, 0));
+    expect(r.replies).toEqual([{ counts: { filled: 2, review: 1, left: 1, manual: 0, tooLong: 0, fields: 3, stopped: 0, answered: 2, failed: 0 } }]);
+    expect(JSON.stringify(r.replies)).not.toContain("label");
+    expect(fillsSent().map(s => [s.tabId, s.frameId])).toEqual([[6, 0], [6, 2]]);
+    expect(tabSent.every(s => s.tabId === 6)).toBe(true);
+  });
+
+  test("a page that names a tab is refused and fills nothing; a page the browser gives no tab fills nothing, not the active one", async () => {
+    tabSent.length = 0;
+    activeTabs = [{ id: 9, url: "https://other.example/" }];
+    await register(9, 0);
+    tabSent.length = 0;
+    expect(await askBg({ type: "fillRun", tabId: 9, overwrite: false }, page(6, 0))).toEqual({ async: false, replies: [{ error: "fillRun from a page carries no tabId", code: "bad_request" }] });
+    for (const id of [undefined, -1, 1.5, 1e300]) {
+      const r = await askBg({ type: "fillRun" }, { tab: { id }, frameId: 0, url: "https://a.example/" });
+      expect(r.replies, String(id)).toEqual([{ error: "no tab" }]);
+    }
+    expect(fillsSent()).toEqual([]);
+  });
+
+  test("a page's fillRun while a fill is in flight is refused with FILL_BUSY, which is not a fill reply, and no frame is asked again", async () => {
+    tabSent.length = 0;
+    activeTabs = [];
+    let release: (v: unknown) => void = () => undefined;
+    tabReply = () => new Promise(r => { release = r; });
+    await register(4, 0);
+    const first = askBg({ type: "fillRun" }, page(4, 0));
+    for (let i = 0; i < 20 && fillsSent().length < 1; i++) await new Promise(r => setTimeout(r, 5));
+    const second = await askBg({ type: "fillRun" }, page(4, 0));
+    expect(second.replies).toEqual([{ error: BUSY }]);
+    expect(isFillReply(second.replies[0])).toBe(false);
+    expect(fillsSent().length).toBe(1);
+    release({ outcomes: [] });
+    expect((await first).replies).toEqual([{ counts: { filled: 0, review: 0, left: 0, manual: 0, tooLong: 0, fields: 0, stopped: 0, answered: 1, failed: 0 } }]);
+  });
+
+  test("an empty top frame and the form in a child frame: the panel's Fill reaches the child frame", async () => {
+    tabSent.length = 0;
+    activeTabs = [];
+    const asked: number[] = [];
+    tabReply = (_tab, frame) => { asked.push(frame); return frame === 3 ? { outcomes: [{ label: "A", filled: true }, { label: "B", filled: true, review: true }] } : { outcomes: [] }; };
+    await register(8, 0);
+    await register(8, 3);
+    const toasts: string[] = [];
+    let busyReports = 0;
+    const panel = createPanelFill({
+      send: async m => (await askBg(m, page(8, 0))).replies[0],
+      toast: t => { toasts.push(t); },
+      append: t => { toasts.push(t); },
+      own: () => undefined, // the top frame here has no content script: nothing of its own to keep
+      clearOwn: () => undefined,
+      phase: createFillPhase(),
+      claimHeld: () => false,
+      busy: () => { busyReports++; },
+      threw: () => { throw new Error("no throw expected"); },
+    });
+    await panel.run(false, false);
+    expect(asked.sort()).toEqual([0, 3]);
+    expect(toasts).toEqual(["Filling…", "Filled 2 fields, 1 to review (yellow) across 2 frames. Check, then submit yourself."]);
+    expect(busyReports).toBe(0);
+    expect(panel.pending()).toBe(false);
   });
 });

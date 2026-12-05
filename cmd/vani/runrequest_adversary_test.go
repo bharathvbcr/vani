@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // requestRunResult is one racer's requestRun outcome. stderr is that caller's
@@ -119,7 +120,7 @@ func exactlyOneWinner(t *testing.T, stateDir string, at time.Time, results []req
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("request file mode %v, want a 0600 regular file", fi.Mode())
 	}
 	got, err := os.ReadFile(path)

@@ -137,7 +137,7 @@ func (s *Store) windowsPath() string { return filepath.Join(s.labelDir, WindowsF
 // fully understand must not be rewritten.
 func (s *Store) readWindows() (windowFile, error) {
 	fresh := windowFile{V: windowsVersion, Windows: registeredWindows(), Members: map[posting.Key]windowMember{}}
-	raw, err := os.ReadFile(s.windowsPath())
+	raw, err := atomicfile.ReadFile(s.windowsPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return fresh, nil
 	}

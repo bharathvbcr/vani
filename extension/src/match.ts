@@ -1,14 +1,18 @@
 import { type Answer, type Bank, type FieldInfo, type Match, CHOICE_KINDS, ownAnswer } from "./types";
 import { autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
 import { classify, untouchable } from "./classify";
-import { entryReadings, legacyEntryKey } from "./sections";
-import { bankIndexFor, fuzzyCandidates } from "./bankindex";
-import { intentByKey, intentOf, motivationEssay } from "./intents";
+import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf } from "./sections";
+import { type BankIndex, bankIndexFor, fuzzyCandidates } from "./bankindex";
+import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./intents";
+import { authorizationWording } from "./legal";
+import { canonPlacePart } from "./places";
 
 /** Below this a fuzzy label match is not trusted at all. */
 export const MIN_FUZZY = 0.6;
 /** Matches scoring below this are filled but marked for review. */
 export const CONFIDENT = 0.85;
+/** An entry of a repeated section read through another wording of its question: just under CONFIDENT, so it is looked at. */
+const BORROWED_ENTRY = 0.84;
 
 const YES = new Set(["yes", "y", "true", "i do", "i am", "i agree", "agree", "checked"]);
 const NO = new Set(["no", "n", "false", "i do not", "i am not", "unchecked"]);
@@ -28,72 +32,188 @@ function onlyOne(options: string[], hits: number[]): string | null {
   return hits.every(i => sameText(options[i]!, first)) ? first : null;
 }
 
+/** A negation in normalized text. A choice that says "not" is never the same answer as one that does not. */
+const NEGATION = /\b(not|no|non|never|none|neither|nor|dont|doesnt|didnt|isnt|arent|wasnt|wont|cannot|cant|without)\b/;
+const negated = (normalized: string): boolean => NEGATION.test(normalized);
+
+/**
+ * Self-identification questions a saved answer can settle with yes or no even when it is worded as a category
+ * ("Asian (Not Hispanic or Latino)" answers "Are you Hispanic/Latino?"). The concept must be in both the question
+ * and the saved value. Kept to these few: a yes/no inferred for anything broader (work authorization, sponsorship)
+ * could invert a consequential answer.
+ */
+const SELF_ID_CONCEPTS: readonly RegExp[] = [
+  /\b(hispanic|latino|latina|latinx|latine)\b/,
+  /\bveteran\b/,
+  /\b(disability|disabled)\b/,
+];
+
+/** "NotProtectedVeteran" (an ATS's stored id) reads as "Not Protected Veteran"; text with spaces is left as it is. */
+function unglue(value: string): string {
+  const v = value.trim();
+  return /^[A-Za-z]+$/.test(v) && /[a-z][A-Z]/.test(v) ? v.replace(/([a-z])([A-Z])/g, "$1 $2") : value;
+}
+
+/** A saved choice mapped onto one option. `inferred`: the option says the same thing in other words, so a fill is checked by hand. */
+export interface ChoiceMap {
+  option: string;
+  inferred: boolean;
+}
+
 /**
  * Map a remembered choice onto this field's options: the option with exactly this text first, then the same label
  * once normalized (then once dialling codes are set aside), then declining (a saved "decline" takes the form's own
- * decline option, and nothing else), then yes/no meaning, then the closest option by tokens. Normalizing drops
- * punctuation, so where it makes two different options read alike (C++, C#) nothing is guessed. A value with no
- * acceptable option maps to nothing, so the field is left alone.
+ * decline option, and nothing else), then yes/no meaning, then a yes/no self-identification question the saved
+ * category settles (`question` is the field's label; inferred), then the closest option by tokens among the options
+ * that agree with the value on negation (inferred when either side is negated). Normalizing drops punctuation, so
+ * where it makes two different options read alike (C++, C#) nothing is guessed. A value with no acceptable option
+ * maps to nothing, so the field is left alone.
  */
-export function mapChoice(value: string, options: string[]): string | null {
+export function mapChoiceFor(value: string, options: string[], question = ""): ChoiceMap | null {
+  const sure = (option: string | null): ChoiceMap | null => (option === null ? null : { option, inferred: false });
   const literal = options.findIndex(o => o.trim() === value.trim());
-  if (literal >= 0) return options[literal]!;
+  if (literal >= 0) return sure(options[literal]!);
+  value = unglue(value);
   const v = normalizeLabel(value);
   const norm = options.map(o => normalizeLabel(o));
   const exacts = norm.flatMap((o, i) => (o === v ? [i] : []));
-  if (exacts.length > 0) return onlyOne(options, exacts);
+  if (exacts.length > 0) return sure(onlyOne(options, exacts));
   const bare = normalizeLabel(withoutDialCode(value));
   const bareOptions = options.map(o => normalizeLabel(withoutDialCode(o)));
   if (bare) {
     const hits = bareOptions.flatMap((o, i) => (o === bare ? [i] : []));
-    if (hits.length === 1) return options[hits[0]!]!;
+    if (hits.length === 1) return sure(options[hits[0]!]!);
   }
   if (DECLINE.test(v)) {
     const declines = norm.flatMap((o, i) => (DECLINE.test(o) ? [i] : []));
-    return declines.length === 1 ? options[declines[0]!]! : null;
+    return declines.length === 1 ? sure(options[declines[0]!]!) : null;
   }
+  const yesNo = (polarity: "yes" | "no"): number => {
+    const set = polarity === "yes" ? YES : NO;
+    return norm.findIndex(o => set.has(o) || o.startsWith(polarity + " "));
+  };
   const polarity = YES.has(v) ? "yes" : NO.has(v) ? "no" : "";
   if (polarity) {
-    const set = polarity === "yes" ? YES : NO;
-    const i = norm.findIndex(o => set.has(o) || o.startsWith(polarity + " "));
-    if (i >= 0) return options[i]!;
+    const i = yesNo(polarity);
+    if (i >= 0) return sure(options[i]!);
   }
   if (polarity === "yes") {
     // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
     const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
-    if (acks.length === 1) return options[acks[0]!]!;
+    if (acks.length === 1) return sure(options[acks[0]!]!);
   }
+  const q = normalizeLabel(question);
+  if (q && !polarity) {
+    const concept = SELF_ID_CONCEPTS.find(re => re.test(q) && re.test(v));
+    const yes = yesNo("yes"), no = yesNo("no");
+    if (concept && yes >= 0 && no >= 0) return { option: options[negated(v) ? no : yes]!, inferred: true };
+  }
+  // A degree level read in another wording (Workday's "Bachelors" for Greenhouse's "Bachelor's Degree"): the one option of that
+  // level, checked. Only between degree-level labels, so a yes/no question about a degree is never answered from one.
+  const level = degreeLevel(value);
+  // Only on a list of degree levels: a lone "(BE)" or "(MD)" in a list of anything else is no degree.
+  if (level !== null && options.filter(o => degreeLevel(o) !== null).length >= 2) {
+    const hits = options.flatMap((o, i) => (degreeLevel(o) === level ? [i] : []));
+    // Two different options of one level ("Bachelor of Arts", "Bachelor of Science") are no unique hit: the rules below may still tell them apart.
+    const only = hits.length > 0 ? onlyOne(options, hits) : null;
+    if (only !== null) return { option: only, inferred: true };
+  }
+  // A place saved as "City, State" takes the one option that begins with those parts ("City, State, Country"),
+  // checked; a bare "City" begins many such options and so takes none of them. A state's postal code is its name.
+  const parts = (s: string) => s.split(",").map(p => normalizeLabel(p)).filter(p => p !== "").map((p, i) => (i === 0 ? p : canonPlacePart(p)));
+  const vp = parts(value);
+  // Work authorization, citizenship, sponsorship and the other questions an embedding must not settle (legal.ts): an inferred pick,
+  // by shared parts or shared words, is no answer to them. The exact, normalized, yes/no rules above and a folded-equal pick still are.
+  const legal = authorizationWording(question);
+  if (vp.length >= 2 && !legal) {
+    // An option with as many parts as the value ("City, TX" for "City, Texas") wins when it is the only one; otherwise the one
+    // option that goes on past the value's parts ("City, State, Country").
+    const heads = options.flatMap((o, i) => {
+      const op = parts(o);
+      return op.length >= vp.length && vp.every((p, j) => op[j] === p) ? [{ i, equal: op.length === vp.length }] : [];
+    });
+    const equal = heads.filter(h => h.equal), longer = heads.filter(h => !h.equal);
+    const head = equal.length === 1 ? equal[0]! : longer.length === 1 ? longer[0]! : null;
+    if (head) return { option: options[head.i]!, inferred: true };
+  }
+  const vNeg = negated(v);
   const vt = tokens(withoutDialCode(value));
-  const scores = options.map(o => jaccard(vt, tokens(withoutDialCode(o))));
+  const scores = options.map((o, i) => (negated(norm[i]!) === vNeg ? jaccard(vt, tokens(withoutDialCode(o))) : 0));
   const bestScore = Math.max(0, ...scores);
   if (bestScore < 0.6) return null;
-  return onlyOne(options, scores.flatMap((s, i) => (s === bestScore ? [i] : [])));
+  // The same words once folded (score 1: "United States" for "United States of America") are the answer even to a legal question.
+  if (bestScore < 1 && legal) return null;
+  const option = onlyOne(options, scores.flatMap((s, i) => (s === bestScore ? [i] : [])));
+  // An option that only shares most of its words with the saved value is a resemblance, not the answer: checked.
+  // The same words once folded ("United States" and "United States of America") are the answer.
+  return option === null ? null : { option, inferred: bestScore < 1 || vNeg || negated(normalizeLabel(option)) };
+}
+
+/** The degree levels, as one family each; MBA, MD and JD are their own, never a master's or a doctorate. */
+type DegreeLevel = "associate" | "bachelor" | "master" | "doctorate" | "mba" | "md" | "jd" | "highschool";
+const DEGREE_FAMILIES: ReadonlyArray<[DegreeLevel, RegExp]> = [
+  ["mba", /^(mba|m b a|master of business administration|masters? in business administration)$/],
+  ["md", /^(md|m d|doctor of medicine|doctorate of medicine)$/],
+  ["jd", /^(jd|j d|juris doctor|juris doctorate)$/],
+  ["doctorate", /^(phd|ph d|dphil|doctor of philosophy|doctorate|doctoral degree|doctorate degree)$/],
+  ["master", /^(masters?|masters? degree|ms|m s|msc|m sc|ma|m a|meng|m eng|mtech|m tech|master of (science|arts|engineering|technology|fine arts|public health|education)( .+)?)$/],
+  ["bachelor", /^(bachelors?|bachelors? degree|bs|b s|bsc|b sc|ba|b a|btech|b tech|be|b e|beng|b eng|bachelor of (science|arts|engineering|technology|fine arts|business administration)( .+)?)$/],
+  ["associate", /^(associates?|associates? degree|associate of (arts|science|applied science)( .+)?|aa|a a|aas|a a s)$/],
+  ["highschool", /^(high school|high school diploma|high school or equivalent|high school diploma or equivalent|ged|secondary school)$/],
+];
+
+/**
+ * The degree level a short label names, or null (anything longer than a label, a question, a sentence). A parenthesised
+ * abbreviation is read when the words before it name no level ("Doctor of Philosophy (Ph.D.)"). A "degree in <field>" tail is
+ * not a level: only the forms above, so "Bachelor of Science in Physics" is a bachelor's and a yes/no is none.
+ */
+function degreeLevel(text: string): DegreeLevel | null {
+  if (text.length > 80) return null;
+  const outside = normalizeLabel(text.replace(/\([^)]*\)/g, " "));
+  const inside = [...text.matchAll(/\(([^)]*)\)/g)].map(m => normalizeLabel(m[1]!));
+  for (const s of [outside, ...inside]) {
+    if (s === "") continue;
+    const hit = DEGREE_FAMILIES.find(([, re]) => re.test(s));
+    if (hit) return hit[0];
+  }
+  return null;
+}
+
+/** mapChoiceFor's option alone. */
+export function mapChoice(value: string, options: string[], question = ""): string | null {
+  return mapChoiceFor(value, options, question)?.option ?? null;
 }
 
 export function valueFor(field: FieldInfo, a: Answer): string[] | null {
+  return valueChoice(field, a)?.value ?? null;
+}
+
+/** valueFor, and whether a choice was only inferred from the saved wording (mapChoiceFor), so the fill is checked. */
+export function valueChoice(field: FieldInfo, a: Answer): { value: string[]; inferred: boolean } | null {
   // A multi-select (select multiple, chip picker) takes every saved value, whatever its option count.
   const many = field.kind === "checkbox" || field.multi === true;
   if (field.kind === "checkbox" && field.options.length <= 1 && field.multi !== true) {
     // A single checkbox: the answer's meaning decides checked or not.
     const v = normalizeLabel(a.value[0] ?? "");
-    if (YES.has(v)) return ["yes"];
-    if (NO.has(v)) return ["no"];
+    if (YES.has(v)) return { value: ["yes"], inferred: false };
+    if (NO.has(v)) return { value: ["no"], inferred: false };
     return null;
   }
   if (CHOICE_KINDS.has(field.kind) && field.options.length === 0) {
     // A widget whose options are not on the page until it is opened (combobox,
     // typeahead): the saved choice goes through as is and is mapped onto the
     // real options when it is filled.
-    return a.value.length > 0 ? (many ? a.value : [a.value[0]!]) : null;
+    return a.value.length > 0 ? { value: many ? a.value : [a.value[0]!], inferred: false } : null;
   }
   if (CHOICE_KINDS.has(field.kind)) {
-    const mapped = a.value.map(v => mapChoice(v, field.options)).filter((v): v is string => v !== null);
+    const mapped = a.value.map(v => mapChoiceFor(v, field.options, field.label)).filter((v): v is ChoiceMap => v !== null);
     if (mapped.length === 0) return null;
-    return many ? mapped : [mapped[0]!];
+    const used = many ? mapped : [mapped[0]!];
+    return { value: used.map(m => m.option), inferred: used.some(m => m.inferred) };
   }
   // A text field takes a text answer; a choice answer can fill a text box too
   // ("Country: United States").
-  return a.value.length > 0 ? [a.value.join(", ")] : null;
+  return a.value.length > 0 ? { value: [a.value.join(", ")], inferred: false } : null;
 }
 
 /**
@@ -122,15 +242,28 @@ export function whyNoMatch(field: FieldInfo, bank: Bank, host: string, now: numb
     : `Your saved answer "${clipSaved(r.saved)}" is not one of this form's options.`;
 }
 
+/** Why the walk refused its best candidate: a saved date that has passed, or a saved choice (`answer`'s) this form does not offer. */
+export type Refusal = { kind: "past"; saved: string; noun: string } | { kind: "options"; saved: string; answer: Answer };
+
+/**
+ * The refusal behind matchField's null, or null when nothing was refused (or the field is filled). The same walk as
+ * whyNoMatch, structured: similar.ts reads the answer whose choice is none of the options and asks which option it means.
+ */
+export function refusalOf(field: FieldInfo, bank: Bank, host: string, now: number = Date.now()): Refusal | null {
+  const sink: Refusals = {};
+  if (walk(field, bank, host, now, sink, null)) return null;
+  return sink.refusal ?? null;
+}
+
 /** A candidate the walk refused for a reason worth telling the person (whyNoMatch); only filled when asked for. */
 interface Refusals {
-  refusal?: { kind: "past"; saved: string; noun: string } | { kind: "options"; saved: string };
+  refusal?: Refusal;
   /** A review answer that matches, withheld because it was saved for a different posting. */
   held?: Match;
 }
 
 /** A review answer fills again only on the posting it was saved for. No page key keeps today's fill. */
-function reviewHeld(a: Answer, pageKey: string | null): boolean {
+export function reviewHeld(a: Answer, pageKey: string | null): boolean {
   return a.review === true && pageKey !== null && pageKey !== "" && typeof a.postingKey === "string" && a.postingKey !== "" && a.postingKey !== pageKey;
 }
 
@@ -147,6 +280,35 @@ export function heldReview(field: FieldInfo, bank: Bank, host: string, pageKey: 
 
 /** What a dated question is called in the message: its intent's own noun, else just "date" (today's date, a signature date). */
 const DATED_NOUN: Readonly<Record<string, string>> = { "earliest start date": "start date", "deadlines or timeline considerations": "deadline" };
+
+type Direction = "start" | "end";
+const START_WORDS = new Set(["from", "start", "starts", "starting", "begin", "begins", "beginning", "since"]);
+const END_WORDS = new Set(["to", "end", "ends", "ending", "until", "through", "expected", "completion"]);
+
+/** Which end of a period a normalized label asks for, read from its words before the stopword cut ("to" is one); null when it names neither or both. */
+function directionOf(normalized: string): Direction | null {
+  let start = false, end = false;
+  for (const w of normalized.split(" ")) {
+    if (START_WORDS.has(w)) start = true;
+    else if (END_WORDS.has(w)) end = true;
+  }
+  return start === end ? null : start ? "start" : "end";
+}
+
+/** A saved value a date control can take: a date (sections.parseDate, a bare year included) or an ISO week ("2026-W20"). */
+function readsAsDate(v: string): boolean {
+  return parseSavedDate(v) !== null || /^\d{4}-W\d{2}$/i.test(v.trim());
+}
+
+/** True when the answer is worded only for the other end of the period than `want` (a "from" answer for a "to" field). */
+function opposesDirection(a: Answer, want: Direction): boolean {
+  const dirs = new Set<Direction>();
+  for (const w of [a.key, ...a.labels]) {
+    const d = directionOf(normalizeLabel(w));
+    if (d) dirs.add(d);
+  }
+  return dirs.size > 0 && !dirs.has(want);
+}
 
 /** A saved value as the person typed it, at most 40 characters (counted in code points, so no character is cut in two). */
 function clipSaved(s: string): string {
@@ -171,13 +333,17 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
   // list is in bank order, so the candidate order (and so every tie) is the full scan's.
   const idx = bankIndexFor(bank);
   const answers = idx.answers;
-  const usable = (a: Answer) => a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId);
+  // A date field takes only an answer that reads as a date: a text answer that merely shares words with its label is not one.
+  const dateField = field.kind === "date";
+  const usable = (a: Answer) => a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId) && (!dateField || a.value.some(readsAsDate));
   const candidates: Array<{ a: Answer; via: Match["via"]; score: number }> = [];
 
   const label = normalizeLabel(field.label);
   // An answer saved before the entry marker was namespaced sits under "<question> section n".
   const legacy = legacyEntryKey(label);
   const [page] = entryReadings(label, false);
+  // A date's end of the period: "to" is a stopword, so "Work Experience To" and "work experience from" tokenise alike. Fuzzy and legacy matches never cross it.
+  const direction = dateField ? directionOf(label) : null;
 
   const stamp = (a: Answer) => Date.parse(a.updatedAt) || 0;
   // Set when this site's id for the field and the field's exact wording name two different answers: the site
@@ -186,12 +352,16 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
   let ambiguous = false;
   let held = -1;
   const sig = signature(host, field);
+  // A generic follow-up ("Please specify") is the site's own field or nothing: no other route below may offer it an answer.
+  const followUp = genericFollowUp(field.label);
   if (sig) {
     const ft = page ? tokens(page.base) : new Set<string>();
     const worded = label ? (idx.byKeyOrLabel.get(label) ?? []).filter(i => usable(answers[i]!)) : [];
     const readsAsThis = (i: number) => worded.includes(i) || ft.size === 0 || idx.readings[i]!.some(r => jaccard(ft, r.tokens) >= MIN_FUZZY);
     for (const i of idx.bySignature.get(sig) ?? []) {
       if (!usable(answers[i]!)) continue;
+      // An id shared by several dates must not hand a From field a To answer.
+      if (direction && opposesDirection(answers[i]!, direction)) continue;
       // The id vouches on its own when no other answer has this exact wording (a reworded question keeps its id).
       if (worded.length > 0 && !readsAsThis(i)) {
         ambiguous = true;
@@ -219,6 +389,7 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
         candidates.push({ a, via: "label", score: 0.9 });
         continue;
       }
+      if (direction && opposesDirection(a, direction)) continue;
       // Just under an exact hit, so an entry re-saved under the new key outranks its old twin.
       if (old.has(i)) {
         candidates.push({ a, via: "label", score: 0.89 });
@@ -228,6 +399,13 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
       // Entry 2 of a repeated section never borrows entry 1's answer (or the reverse).
       for (const r of idx.readings[i]!) if (r.n === page.n) best = Math.max(best, jaccard(ft, r.tokens));
       if (best >= MIN_FUZZY) candidates.push({ a, via: "fuzzy", score: 0.5 + 0.35 * best });
+    }
+    // Entry n>=2 reads through the other wordings of its question: when the page's wording is a key or label of an
+    // answer (or is its intent), that answer's own entry n is this field's, whatever wording it was saved under.
+    // A borrowed reading, so below CONFIDENT: it fills yellow, and one that cannot map the field's options does not end the search.
+    for (const i of otherWordingEntries(idx, page.base, page.n)) {
+      const a = answers[i]!;
+      if (usable(a) && !exact.has(i) && !old.has(i)) candidates.push({ a, via: "label", score: BORROWED_ENTRY });
     }
   }
 
@@ -250,6 +428,9 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     }
   }
   const member = (a: Answer) => want ? idx.intentsOf.get(a)?.has(want) === true : contact !== "" && idx.contactsOf.get(a)?.has(contact) === true;
+  if (followUp) {
+    for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i]!.via !== "signature") candidates.splice(i, 1);
+  }
   // A direct claim on this question (this field's id, its exact wording, its declared meaning) or an answer to
   // its concept. The user's latest word among them wins, then the more used: how often an old answer was
   // confirmed must not outweigh a correction. Everything below is a looser resemblance, best score first.
@@ -261,13 +442,14 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     return stamp(y.a) - stamp(x.a) || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0) || y.score - x.score;
   });
   for (const c of candidates) {
-    const value = valueFor(field, c.a);
+    const chosen = valueChoice(field, c.a);
+    const value = chosen?.value ?? null;
     if (!value) {
       // The best claim on this question has no option here. An older answer to the same question would be a
       // superseded one, so a confident candidate that cannot map ends the search.
       if (c.score >= CONFIDENT) {
         const saved = c.a.value.map(v => v.trim()).filter(Boolean).join(", ");
-        if (sink && saved && listsOptions(field)) sink.refusal = { kind: "options", saved };
+        if (sink && saved && listsOptions(field)) sink.refusal = { kind: "options", saved, answer: c.a };
         return null;
       }
       continue;
@@ -283,7 +465,7 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     // A multi-select that lost some saved values to options this page lacks is a partial fill: check it.
     const partial = (field.multi === true || (field.kind === "checkbox" && field.options.length > 1)) && value.length < c.a.value.length;
     // An acknowledgement (intents.ts review) is always checked by hand, however it matched.
-    const m: Match = { answer: c.a, via: c.via, score: c.score, value, review: c.score < CONFIDENT || c.a.review || partial || intent?.review === true || age !== null || ambiguous };
+    const m: Match = { answer: c.a, via: c.via, score: c.score, value, review: c.score < CONFIDENT || c.a.review || partial || chosen!.inferred || intent?.review === true || age !== null || ambiguous };
     if (age) m.note = age.note;
     else if (ambiguous) m.note = "This site used this field for a differently worded question too: check it is the right answer.";
     if (held >= 0) {
@@ -301,6 +483,27 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     return m;
   }
   return null;
+}
+
+/**
+ * Positions of the answers saved as entry `n` (n>=2) of a repeated section under another wording of the same question.
+ * The page's wording `base` (no marker) names the answers entry 1 would match, by key, label or intent; each of their
+ * wordings plus "vani section n" is a key or label that entry n was saved under. Never another n, never entry 1's own
+ * value, and nothing for a wording no saved answer has: the entry itself has to exist.
+ */
+function otherWordingEntries(idx: BankIndex, base: string, n: number): number[] {
+  if (n < 2 || base === "" || sectionOf(base) !== 1) return [];
+  const asked = intentOf(base);
+  const firsts = new Set([...(idx.byKeyOrLabel.get(base) ?? []), ...(asked ? idx.byIntent.get(asked) ?? [] : [])]);
+  const out = new Set<number>();
+  for (const f of firsts) {
+    const a = idx.answers[f]!;
+    for (const w of [a.key, ...(a.labels ?? [])]) {
+      if (sectionOf(w) !== 1) continue; // a marked wording is itself an entry, not a question
+      for (const i of idx.byKeyOrLabel.get(normalizeLabel(sectionLabel(w, n))) ?? []) out.add(i);
+    }
+  }
+  return [...out].sort((x, y) => x - y);
 }
 
 const DAY_MS = 86_400_000;

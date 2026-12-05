@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/childenv"
 	"github.com/bharathvbcr/Vani/internal/rkbexec"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // ---- Load ----
@@ -81,14 +84,14 @@ func TestLoadSizeCapAndMissing(t *testing.T) {
 
 func TestRKBClaimsViaRunner(t *testing.T) {
 	fr := &fakeRunner{content: []byte(`{"claims":{"clmLat":{"value":"42%"},"clmQps":{"value":"1.2M/s","caution":"CAUTION: scope"}}}`)}
-	c, err := RKB{Binary: "/opt/rkb", CodeRoot: "/code", Runner: fr}.Claims(context.Background())
+	c, err := RKB{Binary: fakepath.Abs("/opt/rkb"), CodeRoot: fakepath.Abs("/code"), Runner: fr}.Claims(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Values["clmLat"] != "42%" || !c.Caution["clmQps"] || c.Caution["clmLat"] {
 		t.Fatalf("claims = %+v", c)
 	}
-	if fr.cmd.Path != "/opt/rkb" || len(fr.cmd.Args) != 4 || strings.Join(fr.cmd.Args[:3], " ") != "claims export --out" {
+	if fr.cmd.Path != fakepath.Abs("/opt/rkb") || len(fr.cmd.Args) != 4 || strings.Join(fr.cmd.Args[:3], " ") != "claims export --out" {
 		t.Fatalf("command = %+v", fr.cmd)
 	}
 	out := fr.cmd.Args[3]
@@ -98,14 +101,22 @@ func TestRKBClaimsViaRunner(t *testing.T) {
 	if strings.HasPrefix(out, "/code") {
 		t.Fatal("claims export must not be written under the code root")
 	}
+	// childenv.Minimal's variables (on Windows also SystemRoot, TEMP, TMP and
+	// USERPROFILE) and RKB_CODE_ROOT; anything else is a leak.
+	passed := map[string]bool{}
+	for _, e := range childenv.Minimal() {
+		k, _, _ := strings.Cut(e, "=")
+		passed[k] = true
+	}
 	var sawRoot bool
 	for _, e := range fr.cmd.Env {
+		k, _, _ := strings.Cut(e, "=")
 		switch {
-		case e == "RKB_CODE_ROOT=/code":
+		case e == "RKB_CODE_ROOT="+fakepath.Abs("/code"):
 			sawRoot = true
-		case strings.HasPrefix(e, "PATH="), strings.HasPrefix(e, "HOME="), strings.HasPrefix(e, "TMPDIR="):
+		case passed[k]:
 		default:
-			t.Fatalf("environment leaks %q", strings.SplitN(e, "=", 2)[0])
+			t.Fatalf("environment leaks %q", k)
 		}
 	}
 	if !sawRoot {
@@ -120,12 +131,12 @@ func TestRKBClaimsFailures(t *testing.T) {
 		sub string
 	}{
 		"relative binary": {RKB{Binary: "rkb", Runner: &fakeRunner{}}, "not absolute"},
-		"runner error":    {RKB{Binary: "/opt/rkb", Runner: &fakeRunner{err: errors.New("exit 1")}}, "exit 1"},
-		"no file":         {RKB{Binary: "/opt/rkb", Runner: &fakeRunner{noFile: true}}, "wrote no claims file"},
-		"not json":        {RKB{Binary: "/opt/rkb", Runner: &fakeRunner{content: []byte("nope")}}, "claims.json"},
-		"no claims":       {RKB{Binary: "/opt/rkb", Runner: &fakeRunner{content: []byte(`{"claims":{}}`)}}, "no claims"},
-		"empty value":     {RKB{Binary: "/opt/rkb", Runner: &fakeRunner{content: []byte(`{"claims":{"clmA":{"value":" "}}}`)}}, "empty value"},
-		"oversized":       {RKB{Binary: "/opt/rkb", Runner: &fakeRunner{content: bytes.Repeat([]byte(" "), MaxClaimsBytes+1)}}, "larger than"},
+		"runner error":    {RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: &fakeRunner{err: errors.New("exit 1")}}, "exit 1"},
+		"no file":         {RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: &fakeRunner{noFile: true}}, "wrote no claims file"},
+		"not json":        {RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: &fakeRunner{content: []byte("nope")}}, "claims.json"},
+		"no claims":       {RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: &fakeRunner{content: []byte(`{"claims":{}}`)}}, "no claims"},
+		"empty value":     {RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: &fakeRunner{content: []byte(`{"claims":{"clmA":{"value":" "}}}`)}}, "empty value"},
+		"oversized":       {RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: &fakeRunner{content: bytes.Repeat([]byte(" "), MaxClaimsBytes+1)}}, "larger than"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -156,7 +167,7 @@ func TestRKBClaimsRealRunnerBoundsAndFailure(t *testing.T) {
 
 func TestRKBClaimsTimeoutAndNonZeroExit(t *testing.T) {
 	fr := &fakeRunner{exit: 3, stderr: "  bad Claims.tex\n"}
-	_, err := RKB{Binary: "/opt/rkb", Runner: fr}.Claims(context.Background())
+	_, err := RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: fr}.Claims(context.Background())
 	if !errors.Is(err, ErrResolve) || !strings.Contains(err.Error(), "rkb exited 3: bad Claims.tex") {
 		t.Fatalf("non-zero exit: %v", err)
 	}
@@ -164,12 +175,12 @@ func TestRKBClaimsTimeoutAndNonZeroExit(t *testing.T) {
 		t.Fatalf("runner timeout = %s, want the default %s", fr.timeout, DefaultRKBTimeout)
 	}
 	fr = &fakeRunner{content: []byte(`{"claims":{"clmA":{"value":"1"}}}`)}
-	if _, err := (RKB{Binary: "/opt/rkb", Runner: fr, Timeout: 7 * time.Second}).Claims(context.Background()); err != nil || fr.timeout != 7*time.Second {
+	if _, err := (RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: fr, Timeout: 7 * time.Second}).Claims(context.Background()); err != nil || fr.timeout != 7*time.Second {
 		t.Fatalf("timeout = %s err = %v, want 7s", fr.timeout, err)
 	}
 	// A runner that cannot finish the step reports a failure that is both a
 	// resolve error and the runner's own.
-	_, err = RKB{Binary: "/opt/rkb", Runner: &fakeRunner{err: rkbexec.ErrStepTimeout}}.Claims(context.Background())
+	_, err = RKB{Binary: fakepath.Abs("/opt/rkb"), Runner: &fakeRunner{err: rkbexec.ErrStepTimeout}}.Claims(context.Background())
 	if !errors.Is(err, ErrResolve) || !errors.Is(err, rkbexec.ErrStepTimeout) {
 		t.Fatalf("timeout error = %v", err)
 	}
@@ -630,11 +641,11 @@ func TestStateFileAtomicAnd0600(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if ownermode.Enforced(t) && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %o", fi.Mode().Perm())
 	}
 	di, _ := os.Stat(dir)
-	if di.Mode().Perm() != 0o700 {
+	if ownermode.Enforced(t) && di.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %o", di.Mode().Perm())
 	}
 	ents, _ := os.ReadDir(dir)
@@ -647,7 +658,7 @@ func TestStateFileAtomicAnd0600(t *testing.T) {
 	}
 	// A failing write leaves the previous file intact: make the directory
 	// unwritable so the temp file cannot be created.
-	if os.Geteuid() != 0 {
+	if os.Geteuid() != 0 && ownermode.DeniesAccess(t) {
 		if err := os.Chmod(dir, 0o500); err != nil {
 			t.Fatal(err)
 		}

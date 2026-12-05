@@ -128,7 +128,7 @@ type SilverStore struct {
 // OpenSilverStore reads path; a missing file is an empty log.
 func OpenSilverStore(path string) (*SilverStore, error) {
 	s := &SilverStore{path: path, seen: map[[2]string]bool{}}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}

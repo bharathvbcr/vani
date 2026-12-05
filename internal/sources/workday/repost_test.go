@@ -2,8 +2,6 @@ package workday
 
 import (
 	"context"
-	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,9 +15,10 @@ import (
 // A reposted posting is listed under its path plus "-1", so it matches no
 // stored path and is planned as a new row. When its detail times out, leaving
 // it out would age the stored posting of the same requisition as absent, so the
-// board fails (it returns no partial answer, as before detail misses were
-// absorbed) and the error still carries the timeout.
-func TestATimedOutRepostFailsTheBoardInsteadOfAgingTheStoredPosting(t *testing.T) {
+// stored posting its path names is listed in its place, seen now, as a stored
+// row's missed re-read is. (Until 2026-12-04 the board failed instead, which
+// kept the posting too but lost the board's whole listing.)
+func TestATimedOutRepostKeepsTheStoredPosting(t *testing.T) {
 	fb := missBoard(30)
 	stored := storedJobs(fb, append([]int{0}, rangeIdx(10, 30)...)...) // under job 0's original path
 	fb.jobs[0].path += "-1"
@@ -30,12 +29,19 @@ func TestATimedOutRepostFailsTheBoardInsteadOfAgingTheStoredPosting(t *testing.T
 		t.Fatalf("control: %d postings, %v", len(got), err)
 	}
 
-	got, err := missSource(failDetails(fb, missTimeout, 0), opts()).List(missNoRetry(), board)
-	if err == nil || got != nil {
-		t.Fatalf("%d postings, %v; want the board to fail", len(got), err)
+	var st Stats
+	o := opts()
+	o.Report = func(_ sources.Board, x Stats) { st = x }
+	got, err := missSource(failDetails(fb, missTimeout, 0), o).List(missNoRetry(), board)
+	if err != nil {
+		t.Fatalf("a timed-out repost failed the board: %v", err)
 	}
-	if !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(err.Error(), "repost") {
-		t.Fatalf("err = %v, want the repost refusal wrapping the timeout", err)
+	if st.Unanswered != 1 || len(got) != 30 {
+		t.Fatalf("stats %+v, %d postings; want 1 unanswered and all 30 listed", st, len(got))
+	}
+	p, ok := byReq(got, fb.jobs[0].req)
+	if !ok || p.Title != "stored "+fb.jobs[0].title || !p.SeenAt.Equal(fixedNow) {
+		t.Fatalf("repost listed as %+v (found %v), want the stored posting seen now", p, ok)
 	}
 }
 

@@ -4,6 +4,7 @@ import { emptyBank } from "../src/types";
 import { type FieldRef, filledBy, readRefValue } from "../src/extract";
 import { KEPT_NOT, beginFill, clearMarks, fillAll, fillRef, insertDraft, undoCount, undoFill, waitFor, widgetRoots } from "../src/fill";
 import { coverageOf } from "../src/coverage";
+import { FEvent, FakeDoc, FakeEl, FakeInput, FakeMO, later, mutate } from "./fakedom";
 
 // bun test has no DOM. These tests drive fill.ts against a small fake just big enough for it: elements
 // with attributes, text and children, a document, a tree walker, events, and a MutationObserver whose
@@ -11,109 +12,7 @@ import { coverageOf } from "../src/coverage";
 
 // --- fake DOM -------------------------------------------------------------------------------------
 
-type Handler = (e: FEvent) => void;
-class FEvent {
-  type: string;
-  /** Set on the `input` event the typed-in retry sends, as a browser's InputEvent carries it. */
-  inputType?: string;
-  constructor(type: string, init?: { inputType?: string }) { this.type = type; this.inputType = init?.inputType; }
-}
 
-class FakeMO {
-  static live = new Set<FakeMO>();
-  static created = 0;
-  target: unknown;
-  constructor(private cb: () => void) { FakeMO.created++; }
-  observe(target?: unknown): void { this.target = target; FakeMO.live.add(this); }
-  disconnect(): void { FakeMO.live.delete(this); }
-  deliver(): void { if (FakeMO.live.has(this)) this.cb(); }
-}
-/** One mutation batch, delivered as a microtask to every connected observer (of `root`'s only, when given), as the browser does. */
-function mutate(root?: unknown): void {
-  for (const o of [...FakeMO.live]) if (root === undefined || o.target === root) queueMicrotask(() => o.deliver());
-}
-
-class FakeDoc {
-  nodeType = 9;
-  body = new FakeEl(this, "body");
-  defaultView = {
-    Event: FEvent, InputEvent: FEvent, PointerEvent: FEvent, MouseEvent: FEvent, KeyboardEvent: FEvent, MutationObserver: FakeMO,
-    HTMLInputElement: class {}, HTMLTextAreaElement: class {},
-  };
-  ids = new Map<string, FakeEl>();
-  /** A hidden tab paints no frames: Fill's settle takes one event-loop turn there instead. */
-  hidden = false;
-  activeElement: FakeEl | null = null;
-  getElementById(id: string): FakeEl | null { return this.ids.get(id) ?? null; }
-  querySelectorAll(sel: string): FakeEl[] { return this.body.querySelectorAll(sel); }
-  createTreeWalker(root: FakeEl, _show: number, filter: { acceptNode(n: unknown): number }) {
-    const queue: Array<{ nodeType: number; data: string }> = [];
-    const walk = (el: FakeEl): void => {
-      if (el.text) queue.push({ nodeType: 3, data: el.text });
-      for (const c of el.children) if (filter.acceptNode(c) !== 2) walk(c);
-    };
-    walk(root);
-    let i = 0;
-    return { nextNode: () => queue[i++] ?? null };
-  }
-}
-
-class FakeEl {
-  nodeType = 1;
-  parent: FakeEl | null = null;
-  children: FakeEl[] = [];
-  attrs: Record<string, string> = {};
-  style: Record<string, string> = {};
-  handlers = new Map<string, Handler[]>();
-  isConnected = true;
-  rendered = true;
-  boom = false;
-  constructor(public ownerDocument: FakeDoc, public localName: string, public text = "") {}
-  get parentElement(): FakeEl | null { return this.parent; }
-  get textContent(): string { return this.text + this.children.map(c => c.textContent).join(""); }
-  append(c: FakeEl): FakeEl { c.parent = this; this.children.push(c); return c; }
-  getAttribute(n: string): string | null { return this.attrs[n] ?? null; }
-  setAttribute(n: string, v: string): void { this.attrs[n] = v; }
-  removeAttribute(n: string): void { delete this.attrs[n]; }
-  getRootNode(): FakeDoc { return this.ownerDocument; }
-  getClientRects(): unknown[] { return this.rendered ? [{}] : []; }
-  /** Every focus() and blur() call, with the options focus() was given: what the page could feel of them. */
-  focusCalls: Array<{ options?: { preventScroll?: boolean } }> = [];
-  blurCalls = 0;
-  focus(options?: { preventScroll?: boolean }): void { this.focusCalls.push({ options }); this.ownerDocument.activeElement = this; }
-  blur(): void { this.blurCalls++; if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null; }
-  matches(): boolean { return false; }
-  closest(): FakeEl | null { return null; }
-  querySelector(sel: string): FakeEl | null { return this.querySelectorAll(sel)[0] ?? null; }
-  querySelectorAll(sel: string): FakeEl[] {
-    if (this.boom) throw new Error("page script threw");
-    const want = sel === "[role=option]" ? "any" : sel === "[role=option][aria-selected=true]" ? "selected" : null;
-    if (!want) return [];
-    const out: FakeEl[] = [];
-    const walk = (el: FakeEl): void => {
-      for (const c of el.children) {
-        if (c.attrs["role"] === "option" && (want === "any" || c.attrs["aria-selected"] === "true")) out.push(c);
-        walk(c);
-      }
-    };
-    walk(this);
-    return out;
-  }
-  on(type: string, h: Handler): void { this.handlers.set(type, [...(this.handlers.get(type) ?? []), h]); }
-  dispatchEvent(e: FEvent): boolean { for (const h of this.handlers.get(e.type) ?? []) h(e); return true; }
-}
-
-class FakeInput extends FakeEl {
-  private v = "";
-  constructor(doc: FakeDoc, public onWrite: () => void, tag = "input") { super(doc, tag); if (tag === "input") this.attrs["type"] = "text"; }
-  get value(): string { return this.v; }
-  set value(x: string) { this.v = x; this.onWrite(); }
-  get type(): string { return this.localName === "textarea" ? "textarea" : this.attrs["type"] ?? "text"; }
-  /** The browser's reflection of the attribute: its leading digits, else -1 (absent or not a number). */
-  get maxLength(): number { const m = /^\s*\+?(\d+)/.exec(this.attrs["maxlength"] ?? ""); return m ? Number(m[1]) : -1; }
-}
-
-const later = (ms: number, fn: () => void): void => { if (ms <= 0) fn(); else setTimeout(fn, ms); };
 
 interface ComboOpts {
   /** ms after the click until the list is on screen; null: never. */
@@ -320,6 +219,83 @@ describe("waitFor over several roots", () => {
 });
 
 // --- driving a widget ---------------------------------------------------------------------------------
+
+describe("a saved choice none of the options says: the picker names one while the list is open", () => {
+  const picker = (said: string | null | Error, calls: Array<{ value: string; options: readonly string[] }>, before?: () => void) =>
+    async (value: string, options: readonly string[]): Promise<string | null> => {
+      calls.push({ value, options: [...options] });
+      before?.();
+      if (said instanceof Error) throw said;
+      return said;
+    };
+
+  test("its pick is chosen, the fill is yellow, and the outcome says what was read as what", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const c = combo(doc, "lp1", ["Bachelor's Degree", "Master's Degree", "Doctorate"], { openAfter: 0, pick: { shows: 0 } });
+    const calls: Array<{ value: string; options: readonly string[] }> = [];
+    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["Postgrad"]), { pickOption: picker("Master's Degree", calls) });
+    expect(calls).toEqual([{ value: "Postgrad", options: ["Bachelor's Degree", "Master's Degree", "Doctorate"] }]);
+    expect(out).toMatchObject({ filled: true, review: true });
+    expect(shownValue(c)).toEqual(["Master's Degree"]);
+    // Recorded as an embedding's reading, so the form saved as filled does not mark "Postgrad" for review (bank.mergeCapture).
+    const r = ref(c.trigger, "Highest degree", "combobox");
+    expect(filledBy(c.trigger as unknown as HTMLElement, readRefValue(r))).toEqual({ key: "highest degree", review: true, meaning: true });
+    nothingLeft();
+  });
+
+  test("a pick for a match that was already yellow is an ordinary review fill, not a by-meaning one", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const c = combo(doc, "lp0", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
+    const yellow = { ...match("highest degree", ["Postgrad"]), review: true };
+    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), yellow, { pickOption: picker("Master's Degree", []) });
+    expect(out).toMatchObject({ filled: true, review: true });
+    const r = ref(c.trigger, "Highest degree", "combobox");
+    expect(filledBy(c.trigger as unknown as HTMLElement, readRefValue(r))).toEqual({ key: "highest degree", review: true });
+    nothingLeft();
+  });
+
+  test("no pick, a throw, or a name that is not one of the options chooses nothing", async () => {
+    for (const said of [null, new Error("host gone"), "Master of Arts"] as const) {
+      fresh();
+      const doc = new FakeDoc();
+      const c = combo(doc, "lp2", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
+      const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["Postgrad"]), { pickOption: picker(said, []) });
+      expect(out.filled).toBe(false);
+      expect(out.reason).toBe("manual");
+      expect(shownValue(c)).toEqual([]);
+      nothingLeft();
+    }
+  });
+
+  test("an option that leaves the list while the picker reads it is not chosen, and nothing else is chosen for it", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const c = combo(doc, "lp3", ["Bachelor's Degree", "Master's Degree"], { openAfter: 0, pick: { shows: 0 } });
+    const gone = () => { c.opts[1]!.rendered = false; };
+    const out = await fillRef(ref(c.trigger, "Highest degree", "combobox"), match("highest degree", ["Postgrad"]), { pickOption: picker("Master's Degree", [], gone) });
+    expect(out.filled).toBe(false);
+    expect(shownValue(c)).toEqual([]);
+    nothingLeft();
+  });
+
+  test("an option the words already map is chosen without asking, and a multi-value answer is never asked about", async () => {
+    fresh();
+    const doc = new FakeDoc();
+    const c = combo(doc, "lp4", ["Yes", "No"], { openAfter: 0, pick: { shows: 0 } });
+    const calls: Array<{ value: string; options: readonly string[] }> = [];
+    const out = await fillRef(ref(c.trigger, "Relocate", "combobox"), match("relocate", ["Yes"]), { pickOption: picker("No", calls) });
+    expect(out).toMatchObject({ filled: true });
+    expect(out.review ?? false).toBe(false);
+    expect(shownValue(c)).toEqual(["Yes"]);
+    const c2 = combo(doc, "lp5", ["Alpha", "Beta"], { openAfter: 0, pick: { shows: 0 } });
+    await fillRef(ref(c2.trigger, "Pick", "combobox"), match("pick", ["zz", "yy"]), { pickOption: picker("Alpha", calls) });
+    expect(calls).toEqual([]);
+    expect(shownValue(c2)).toEqual([]);
+    nothingLeft();
+  });
+});
 
 describe("fill waits on the page, not on a clock", () => {
   test("a list that renders 30 ms after the click is chosen long before the 500 ms ceiling", async () => {
@@ -758,6 +734,23 @@ describe("a field's character limit (maxlength)", () => {
     expect([mm.value, dd.value]).toEqual(["", ""]);
   });
 
+  test("a year-only split date takes the year of any saved shape; a month and year take nothing from a year alone", async () => {
+    for (const saved of ["2019", "2019-05", "2019-05-07", "05/2019", "05/07/2019"]) {
+      fresh();
+      const doc = new FakeDoc();
+      const yy = new FakeInput(doc, () => {});
+      const r: FieldRef = { info: info("Education From", "date"), els: [yy] as unknown as HTMLElement[], widget: "split-date", manual: "", parts: ["year"] };
+      expect(await fillRef(r, match("education from", [saved]))).toMatchObject({ filled: true, review: false });
+      expect(yy.value).toBe("2019");
+    }
+    fresh();
+    const doc = new FakeDoc();
+    const [mm, yy] = [new FakeInput(doc, () => {}), new FakeInput(doc, () => {})];
+    const pair: FieldRef = { info: info("From", "date"), els: [mm, yy] as unknown as HTMLElement[], widget: "split-date", manual: "", parts: ["month", "year"] };
+    expect(await fillRef(pair, match("from", ["2019"]))).toMatchObject({ filled: false, reason: "no_option" });
+    expect([mm.value, yy.value]).toEqual(["", ""]);
+  });
+
   test("fillAll leaves the too-long field to the person and fills the others", async () => {
     fresh();
     const doc = new FakeDoc();
@@ -1192,6 +1185,21 @@ describe("undo the last fill", () => {
     expect((await undoFill()).restored).toBe(1);
     expect(a.el.attrs["data-vani-draft"]).toBeUndefined();
     expect(a.el.attrs["data-vani-draft-text"]).toBeUndefined();
+  });
+
+  test("an undone field Review applied loses its tags, and the caller is told which fields went back", async () => {
+    fresh();
+    const a = mk("A"), b = mk("B");
+    await fillBoth(a.r, b.r);
+    a.el.setAttribute("data-vani-ai", "1");
+    b.el.setAttribute("data-vani-answer-of", "heard");
+    b.el.value = "typed since";
+    const back: FieldRef[] = [];
+    expect(await undoFill(r => back.push(r))).toEqual({ restored: 1, edited: 1, manual: 0, gone: 0 });
+    expect(back).toEqual([a.r]);
+    expect(a.el.attrs["data-vani-ai"]).toBeUndefined();
+    // A field the person changed since keeps everything, its tags included.
+    expect(b.el.attrs["data-vani-answer-of"]).toBe("heard");
   });
 
   test("a field the person has edited since is never clobbered, and keeps its outline", async () => {

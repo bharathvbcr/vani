@@ -116,7 +116,7 @@ func readBoundedFile(path string, max int) ([]byte, error) {
 	if !before.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
 	}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +430,7 @@ func (e *env) serveRunRequest(ctx context.Context, run func(context.Context, run
 	}
 	// Claimed under the mutex: a request waiting behind the scheduled run
 	// stays pending, as status shows it, until its own run starts.
-	if err := os.Rename(path, claimed); err != nil {
+	if err := atomicfile.Rename(path, claimed); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -500,7 +500,7 @@ func (e *env) serveRunRequest(ctx context.Context, run func(context.Context, run
 // when the volume cannot link.
 var (
 	linkRequest   = os.Link
-	renameRequest = os.Rename
+	renameRequest = atomicfile.Rename
 )
 
 // errClaimKept means the only copy of a claim could not be put back, so the

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // isIngestReplyGo mirrors extension/src/ingest.ts isIngestReply and the first
@@ -63,6 +65,7 @@ func TestAdvIngestSearchErrorReplyShape(t *testing.T) {
 // The config exists but cannot be rewritten (its lock is held, as by a long
 // `config` edit): the scrape still spools, exit 0, search.status error.
 func TestAdvIngestConfigWriteFailureKeepsTheScrape(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	cfgPath, _ := setup(t)
 	stateDir := filepath.Join(t.TempDir(), "state") // outside the read-only config dir
 	t.Setenv("VANI_STATE_DIR", stateDir)

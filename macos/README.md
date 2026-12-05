@@ -286,7 +286,7 @@ them identically:
 | `{"op":"get"}` | `{"rev":N,"bank":{…}}` |
 | `{"op":"put","baseRev":N,"bank":{…}}` | `{"rev":N+1,"droppedSecret":K}`, or `{"conflict":true,"rev":M,"bank":{…}}` |
 | `{"op":"log","entry":{"event":…,"host"?:…,"counts"?:{…}}}` | `{"ok":true}` |
-| `{"op":"sameQuestion","a":"<label>","b":"<label>"}` (each 1 to 300 characters after trimming) | `{"reading":"answered","value":"same"\|"different"}`, or `{"reading":"abstained"\|"refused"\|"unavailable"\|"failed","detail":"<closed code>"}`, or `{"error":"…","code":"bad_request"}` ([details](#same-question-the-samequestion-op)) |
+| `{"op":"similar","texts":[…],"split":N,"private":bool,"min_cos":x}` (2 to 600 texts of 1 to 300 characters, not blank; 1 ≤ split < texts; min_cos 0 to 1) | `{"available":true,"split":N,"private":bool,"pairs":[{"a","b","cos","tier"}]}`, or `{"available":false,"reason":"…"}`, or `{"error":"…","code":"bad_request"}` ([details](#similar-wordings-the-similar-op)) |
 | anything refused | `{"error":"…"}` |
 
 Merging stays in the extension, so there is one implementation. On a conflict it re-applies its change
@@ -334,41 +334,38 @@ reply   {"v":1, "reading":"answered|abstained|refused|unavailable|failed", "valu
   starting a helper, and the router asks the next backend. The question that crossed the budget keeps its own reading.
   `slow` is a Go-side code, like `no_binary` and `timeout`.
 
-### Same question (the `sameQuestion` op)
+## Similar wordings (the `similar` op)
 
-A second task, `career.same_question`, serves the browser extension's `sameQuestion` op ([`SameQuestion.swift`](Sources/VaniApplyKit/SameQuestion.swift)):
-do two form labels ask for the same answer. The extension asks when its own label matching is unsure; the reading only
-annotates, the extension decides what to fill.
+The browser extension's `similar` op reads wordings by meaning with the Tessl embedding model, through `vani answers
+similar --json` ([docs/SIMILARITY.md](../docs/SIMILARITY.md)); [`SimilarLabels.swift`](Sources/VaniApplyKit/SimilarLabels.swift)
+(`SimilarOp`) is the native side. Fill uses it for a reworded field id, a question it does not know, and a saved choice
+none of a field's options says (extension README, "By meaning"). The reading only annotates; the extension decides what
+to fill, and every fill it makes from it is yellow except a reworded id read as `likely`.
 
 ```
-request {"op":"sameQuestion","a":"LinkedIn profile","b":"LinkedIn URL"}
-reply   {"reading":"answered","value":"same"}                       // or "different"
-        {"reading":"abstained|refused|unavailable|failed","detail":"<closed code>"}
-        {"error":"…","code":"bad_request"}                            // a or b missing, not a string, empty or over 300 characters
+request {"op":"similar","texts":["Degree","degree type","school or university"],"split":1,"private":false,"min_cos":0.95}
+reply   {"available":true,"split":1,"private":false,"pairs":[{"a":0,"b":1,"cos":0.964,"tier":"likely"}]}
+        {"available":false,"reason":"…"}                               // the check did not run; never "no pairs"
+        {"error":"…","code":"bad_request"}                             // a request outside the bounds below
 ```
 
-- **Sent to the model:** the two labels, nothing else: fixed instructions (two job-application form labels; `same` means one
-  answer would correctly fill both fields; judge only the wording) and the labels in the prompt, marked untrusted. Each
-  label is trimmed, then flattened to one line (whitespace runs become one space, control characters go). The helper takes
-  this task only with the options `["same","different"]`, in that order.
-- **`detail`** is the helper's closed set above, plus where the helper could not be asked: `no_binary` (helper missing or not
-  executable, answered at once, nothing started), `start_failed`, `timeout`, `output_too_large`, `helper_exit`, `bad_output`,
-  `invalid_value`, `agent` (Safari only: the agent is not running or predates the op), `unsupported` (no route here), and
-  `unknown` (a code outside the set; the helper's text never passes through). A reading is never an error, so a caller falls
-  back to its own matching.
-- **Bounds:** the whole op is under 6 s in both browsers. The helper is stopped at 4 s from the Chrome host and 3.5 s from the
-  agent (SIGTERM, then SIGKILL one second later), the Safari side waits 6 s for the XPC reply, and the helper's own 8 s
-  watchdog is never reached. Helper output is capped at 4 KiB, its environment is `HOME` only, and at most one process runs
-  per question.
-- **Routing.** The Chrome host is not sandboxed and starts `vani-fm` itself (`FMHelper`), from the sibling `Contents/MacOS`
-  of the `Contents/Helpers` it runs from (`--fm <path>` overrides it in tests). The Safari appex is sandboxed
-  (`Extension.entitlements`: `app-sandbox` and the App Group, no inherit entitlement), starts no process, and `vani-fm` is in
-  the app's `Contents/MacOS`, not in the appex. So Safari goes through the Vani Apply agent over XPC like drafts, suggestions
-  and the Jobs ops: `AgentXPC.sameQuestion`, which re-checks the labels (the agent trusts no caller) and runs the same
-  `FMHelper`. It is not a job: it answers at once and is never queued behind a draft. An agent from before this op answers
-  `unavailable/agent`.
-- **Logging.** Nothing: not the labels, and no count either. A count per question would write the activity log once per label
-  pair during a fill, as `jobFind` and `jobMark` do not.
+- **Two sides.** The first `split` texts are one side (a page's labels, or one saved value), the rest the other (saved
+  wordings, or a field's options). Only pairs across the split are compared and returned: `a < split <= b`.
+- **Private.** A request with `"private":true` carries a saved value; vani neither reads nor writes its vector cache for
+  it, and must say so: a reply to a private request that does not come back `"private":true` (an older vani) is
+  `available:false`. A label request (`false`) carries question wordings only and is cached like the merge sheet's.
+- **Checked twice.** The host checks the request (2 to 600 texts of 1 to 300 characters, not blank; an integer split
+  inside them; a boolean `private`; `min_cos` 0 to 1) and vani's reply: the split and privacy echoed, every pair
+  across the split and naming a sent text, cos finite in -1..1, tier `likely` or `possible`, at most 5,000 pairs.
+  Anything else is `available:false` with a reason (at most 200 characters), never a partial list.
+- **Bounds.** vani gets `--timeout 5s` and is killed at 7 s; output is capped at 1 MiB. Safari waits 9 s for the agent.
+  The extension gives the op 10 s and its whole meaning phase 10 s.
+- **Routing.** The Chrome host runs the `vani` beside it with the app's saved config and state dir (`DraftSettings.similar`;
+  settings it cannot read answer `available:false`, never the default config). The Safari appex starts no process, so it
+  goes through the Vani Apply agent over XPC (`AgentXPC.similar`), which checks the payload again (it trusts no caller)
+  and runs the same backend. It is not a job and is never queued behind a draft. An agent from before this op answers
+  `available:false`.
+- **Logging.** Nothing: the texts go to vani's stdin and nowhere else.
 
 ## Build
 

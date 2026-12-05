@@ -104,6 +104,15 @@ func TestOtherDetailFailuresAreNeverGone(t *testing.T) {
 		a.bad = map[string]srctest.Reply{idOf(5): rep}
 		reps := &reports{}
 		got, err := src(t, a.doer(), &Options{Report: reps.add}).List(context.Background(), srBoard())
+		if name == "429" {
+			// A rate-limited detail ends the detail requests and the listing is
+			// kept (srcutil.DetailStep): the rows from it on are left for a
+			// later run, counted unanswered, and none is gone.
+			if err != nil || len(got) != 5 || len(reps.calls) != 1 || reps.calls[0].Gone != 0 || reps.calls[0].Unanswered != 15 {
+				t.Errorf("429: %d postings, reports %+v, err %v; want the 5 read, 15 unanswered, none gone", len(got), reps.calls, err)
+			}
+			continue
+		}
 		if err == nil {
 			t.Errorf("%s: %d postings, want the board to fail", name, len(got))
 			continue

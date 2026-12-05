@@ -42,6 +42,7 @@ func trackBacklog(r boardHealthRec, e boardReport, f boardFetch, at time.Time) b
 	r.DeferredSince = streak(r.DeferredSince, f.Deferred > 0, at)
 	// A windowed board's unlisted rows are its design: no short streak.
 	r.ShortSince = streak(r.ShortSince, f.Short > 0 && !f.Windowed, at)
+	r.UnansweredSince = streak(r.UnansweredSince, f.Unanswered > 0, at)
 	return r
 }
 
@@ -91,6 +92,10 @@ func applyBacklogLocked(rep *boardsReport, h *boardHealth) {
 		if it.Short > 0 && !r.ShortSince.IsZero() {
 			t := r.ShortSince
 			it.ShortSince = &t
+		}
+		if it.Unanswered > 0 && !r.UnansweredSince.IsZero() {
+			t := r.UnansweredSince
+			it.UnansweredSince = &t
 		}
 	}
 }
@@ -161,7 +166,10 @@ func deferredBacklogLines(b *boardsReport, at time.Time) []string {
 // boardStaleAfter: what they leave out is held for the mass hold from each
 // posting's own first miss, then dies (Summary.ShortDead). A windowed board
 // (boardReport.Windowed) is never named there: its listing is partial by
-// design. "" when there are none. Names
+// design. Boards whose every good read for over boardStaleAfter left detail
+// requests unanswered (a detail host that keeps rate limiting or timing out)
+// are named too: such a board reads, but its new rows are not being read.
+// "" when there are none. Names
 // are bounded (maxAttentionNames per kind); the counts are exact.
 func boardAttentionLine(b *boardsReport, at time.Time, withStale bool) string {
 	if b == nil {
@@ -175,13 +183,16 @@ func boardAttentionLine(b *boardsReport, at time.Time, withStale bool) string {
 		}
 		parts = append(parts, kindPart(b.StaleCount, "stale (no good read for over "+boardStaleAfter.String()+")", names))
 	}
-	var skipped, long []string
+	var skipped, long, unanswered []string
 	for _, it := range b.Items {
 		switch {
 		case it.Outcome == boardSkipped:
 			skipped = append(skipped, boardName(it))
 		case it.Outcome == boardRead && it.Short > 0 && !it.Windowed && streakAge(it.ShortSince, at) > boardStaleAfter:
 			long = append(long, boardName(it)+" "+ageText(streakAge(it.ShortSince, at)))
+		}
+		if it.Outcome == boardRead && it.Unanswered > 0 && streakAge(it.UnansweredSince, at) > boardStaleAfter {
+			unanswered = append(unanswered, boardName(it)+" "+ageText(streakAge(it.UnansweredSince, at)))
 		}
 	}
 	// The record keeps a bounded number of boards; the totals are exact.
@@ -190,6 +201,9 @@ func boardAttentionLine(b *boardsReport, at time.Time, withStale bool) string {
 	}
 	if len(long) > 0 {
 		parts = append(parts, kindPart(len(long), "listing short for over "+boardStaleAfter.String()+", so the postings they leave out are held "+ageText(b.massHold())+" from their first miss and then die", long))
+	}
+	if len(unanswered) > 0 {
+		parts = append(parts, kindPart(len(unanswered), "leaving detail requests unanswered on every read for over "+boardStaleAfter.String()+" (rate limited or timing out), so their new rows are not being read", unanswered))
 	}
 	if len(parts) == 0 {
 		return ""

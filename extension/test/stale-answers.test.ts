@@ -181,6 +181,47 @@ describe("contact basics compete as one concept with the same question saved und
     expect(fillValue(b, field({ kind: "tel", label: "Mobile number", name: "phone" }), "jobs.lever.co")).toBe("555-0199");
     expect(fillValue(b, field({ kind: "tel", label: "Your phone", autocomplete: "tel" }), GH)).toBe("555-0199");
   });
+  test("a newer city basic beats an older answer saved under a form's 'Location (City)' wording", () => {
+    // Before: "Location (City)" did not read as the city basic, so the old exact wording was the only direct claim
+    // and filled green over the city the owner had since saved.
+    let b = emptyBank();
+    b = save(b, field({ label: "Location (City)", value: ["Old Town"] }), GH, "2026-10-01T10:00:00Z");
+    b = mergeCapture(b, [field({ label: "City", autocomplete: "address-level2", value: ["New Town"] })], BASICS_HOST, at("2026-10-25T10:00:00Z")).bank;
+    const m = matchField(field({ label: "Location (City)*" }), b, GH, NOW);
+    expect(m?.value).toEqual(["New Town"]);
+    expect(m?.review).toBe(false);
+    // And the other way round: an answer typed on a form after the basic still wins.
+    b = save(b, field({ label: "Location (City)", value: ["Newest Town"] }), GH, "2026-10-28T10:00:00Z");
+    expect(fillValue(b, field({ label: "Location (City)*" }), GH)).toBe("Newest Town");
+  });
+
+  test("a 'City, State, Country' saved under a location wording never fills a plain City or State field", () => {
+    // Before: once "Location (City)" read as the city basic, its picker value ("City, State, Country") competed for
+    // every City field as the newest answer and filled whole, green.
+    let b = emptyBank();
+    b = mergeCapture(b, [field({ label: "City", autocomplete: "address-level2", value: ["Old Town"] })], BASICS_HOST, at("2026-10-01T10:00:00Z")).bank;
+    b = mergeCapture(b, [field({ label: "State", autocomplete: "address-level1", value: ["Old State"] })], BASICS_HOST, at("2026-10-01T10:00:00Z")).bank;
+    b = save(b, field({ label: "Location (City)", value: ["Old Town, Old State, Old Country"] }), GH, "2026-10-28T10:00:00Z");
+    b = save(b, field({ label: "Location (State)", value: ["Old State, Old Country"] }), GH, "2026-10-28T10:00:00Z");
+    expect(fillValue(b, field({ label: "City" }), GH)).toBe("Old Town");
+    expect(fillValue(b, field({ label: "City", autocomplete: "address-level2" }), GH)).toBe("Old Town");
+    expect(fillValue(b, field({ label: "State" }), GH)).toBe("Old State");
+    // Its own wording still finds it.
+    expect(fillValue(b, field({ label: "Location (City)*" }), GH)).toBe("Old Town, Old State, Old Country");
+  });
+
+  test("submitting a picker's 'City, State, Country' leaves the city basic as it was", () => {
+    // The real path: Fill picked the full option from the city basic, the person submitted, and capture ran.
+    let b = emptyBank();
+    b = mergeCapture(b, [field({ label: "City", autocomplete: "address-level2", value: ["Old Town"] })], BASICS_HOST, at("2026-10-01T10:00:00Z")).bank;
+    const before = { ...b.answers["city"]! };
+    b = mergeCapture(b, [field({ kind: "select", label: "Location (City)*", value: ["Old Town, Old State, Old Country"] })], GH, at("2026-10-28T10:00:00Z")).bank;
+    expect(b.answers["city"]?.value).toEqual(before.value);
+    expect(b.answers["city"]?.labels).toEqual(before.labels);
+    expect(fillValue(b, field({ label: "City" }), GH)).toBe("Old Town");
+    expect(fillValue(b, field({ label: "Location (City)*" }), GH)).toBe("Old Town, Old State, Old Country");
+  });
+
   test("a newer form-captured answer still beats an older basic", () => {
     let b = emptyBank();
     b = mergeCapture(b, [field({ kind: "email", label: "Email", autocomplete: "email", value: ["basic@example.com"] })], BASICS_HOST, at("2026-09-01T10:00:00Z")).bank;
@@ -195,6 +236,8 @@ describe("contact basics compete as one concept with the same question saved und
     ["City", "city"], ["State", "state"], ["State / Province", "state"], ["Country", "country"], ["Country of residence", "country"],
     ["Zip code", "postal code"], ["Postal code", "postal code"], ["Postcode", "postal code"], ["LinkedIn", "linkedin"], ["LinkedIn Profile URL", "linkedin"],
     ["GitHub", "github"], ["Github profile", "github"], ["Website", "website"], ["Personal website", "website"],
+    ["Location (City)*", "city"], ["City of residence", "city"], ["Current city location", "city"], ["Location (State)", "state"],
+    ["State of residence", "state"], ["Location (Country)", "country"],
   ];
   test.each(hits)("%p reads as the contact basic %p", (label, want) => {
     expect(contactOf(label)).toBe(want);
@@ -207,6 +250,7 @@ describe("contact basics compete as one concept with the same question saved und
     "electricity_type Electricity Provider", "publicity Publicity Rights", "duplicity_check Duplicate Check", "CandidateCity", "CandidateState",
     "ethnicity", "Employment status", "United States", "Email confirmation code", "Country code", "Phone type", "State of incorporation", "Name of your manager",
     "GitHub handle", "GitHub username", "LinkedIn handle", "Reference name", "wholesale_price Wholesale Price", "blog_url", "Website design experience", "City council experience", "Zip file", "Postal service",
+    "Location", "Work location", "Preferred location (City)", "Job location city", "Location (City, State)",
   ];
   test("look-alike labels do not read as a contact basic", () => {
     expect(misses.filter(l => contactOf(l) !== "")).toEqual([]);

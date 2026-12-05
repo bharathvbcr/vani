@@ -170,7 +170,7 @@ func Run(stateDir string, dryRun bool, now time.Time) (Report, error) {
 	}
 
 	path := filepath.Join(dir, eventsName)
-	before, err := os.ReadFile(path)
+	before, err := atomicfile.ReadFile(path)
 	if err != nil {
 		return rep, fmt.Errorf("rekey: read events: %w", err)
 	}
@@ -206,7 +206,7 @@ func Run(stateDir string, dryRun bool, now time.Time) (Report, error) {
 func resume(rep Report, dir, markDir string, rs *resumestore.Store, m *marker, now time.Time, dryRun bool) (Report, error) {
 	rep.Resumed, rep.Backup, rep.Changes = true, filepath.Join(dir, m.Backup), m.Changes
 	path := filepath.Join(dir, eventsName)
-	cur, err := os.ReadFile(path)
+	cur, err := atomicfile.ReadFile(path)
 	if err != nil {
 		return rep, fmt.Errorf("rekey: read events: %w", err)
 	}
@@ -490,7 +490,7 @@ func moveResumes(rs *resumestore.Store, cs []Change) (int, error) {
 }
 
 func readMarker(path string) (*marker, error) {
-	b, err := os.ReadFile(path)
+	b, err := atomicfile.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/mcpstdio"
 )
 
@@ -419,7 +420,7 @@ func mcpCallArgs(inline, path string) (jsontext.Value, error) {
 	case path != "":
 		var r io.Reader = mcpInput
 		if path != "-" {
-			f, err := os.Open(path)
+			f, err := atomicfile.Open(path)
 			if err != nil {
 				return nil, usagef("mcp call: --args-file: %v", err)
 			}

@@ -45,6 +45,30 @@ flowchart TD
     N8N -.->|vani.event lines| VANI_RUN
 ```
 
+## Windows portability (2026-12-03, branch `win/portability`): what is left
+
+Windows is compiled, not supported (RUNTIME.md). These were found by complete Go-suite runs on one
+Windows 11 host. Not fixed on the branch (decided by Fable, delegated by the owner):
+
+- **jobs serve rereads every request on Windows.** `statChange` has no Windows implementation
+  (`cmd/vani/filestamp_other.go`), so `stampOf` never trusts a stamp and nothing is reused. That is
+  correct, only slower. A fix needs the change time, which `os.Stat` does not give on Windows
+  (`GetFileInformationByHandleEx`, FileBasicInfo, through a lazy kernel32 call), plus the identity from
+  `internal/fileid`. Failing: `TestFileStampSeesEveryChange`,
+  `TestJobsServeKeepsTheReadAndAnswersAsTheCommand`.
+- **Run-history prune can fail with "Access is denied" under concurrent finalises**
+  (`TestConcurrentFinalisesStayBounded`; `pruneRunHistory`, `cmd/vani/runhistory.go`). Several
+  writers prune the same record, and `os.Remove` gets ERROR_ACCESS_DENIED. The likely cause is a
+  delete already pending from another remover (inferred, not reproduced). Reproduce it on Windows
+  before changing anything: the same error is also what a real permission failure gives, so it must
+  not simply be read as "already gone".
+- **agentcli's tree kill on Windows has not been run there.** The job-object kill
+  (`internal/agentcli/proc_windows.go`) and `TestRunProcessCancelKillsTheCLIsChildren` pass on macOS
+  and cross-compile. Still to do: run `./internal/agentcli` on Windows, and once against a no-op
+  `ownGroup` to see the test fail.
+- The other failures still open on Windows (atomicfile host limits, the pipeline NearDup deadline
+  tests, unclassified ones) and the per-run numbers are listed in the local pass report, not here.
+
 ## Job boards: ZipRecruiter, Dice, Adzuna and the Indeed skill (2026-11-25): what is left
 
 The owner asked for Indeed and the other boards the ATS adapters do not reach, LinkedIn excluded.
@@ -255,11 +279,31 @@ hidden tabs in write-verify; a run-wide time budget for the on-device model; the
 locked across processes; an older `vani` gets the old request shape; `bundle.sh` was run into a
 scratch folder and the bundle verified. What remains, by design or unmeasured:
 
-- **"Same question?" fills green.** When the model says two labels are the same question, the id's
-  newer answer fills confidently. Its readings were checked on 12 pairs only, not measured.
-  Only the first Fill round asks; a field that appears in a later round gets the plain yellow fill.
-- **Safari's `sameQuestion`** goes through the agent over XPC; it has unit and in-process XPC tests
-  but was not run in Safari itself.
+- **A reworded id read as `likely` fills green.** When the field's id and its exact wording name two
+  answers and the Tessl embedding reads the two wordings as `likely` (cos >= 0.95, no lexical veto),
+  the id's newer answer fills confidently, the one path where a cosine makes a fill green. On the
+  owner's bank (205 answers, 234 wordings, 2026-12-03) 32 pairs of wordings from different answers
+  were `likely`, and some of them looked like different questions; the tier's 0 false merges are on
+  the 106-pair fixture, not held out. If one bites, make this path yellow too. Only the first Fill
+  round runs the meaning phase; a field that appears in a later round gets the plain yellow fill
+  (dropdown picks while a list is open run in every round).
+- **By-meaning yellow fills: cutoffs not held out.** New questions (`likely`, one owner) and option
+  picks (best >= 0.85 and a 0.05 lead) were read off the cases they were tested on. Option picks, on
+  the 28 of extension/test/vectors/option-picks.json's 37 synthetic cases a gated field can reach:
+  words alone 8 right, the embedding 8 more, 0 wrong, 12 left alone. The Go test
+  `TestRealOptionPicksFixtureIsTheModels` (`-tags tessl`) keeps the recorded cosines the model's; like
+  every real-model test it looks for the snapshot in the Hugging Face cache only, so since the snapshot
+  moved to Application Support it SKIPS unless `VANI_TESSL_SNAPSHOT` names it (`VANI_EMBED_REQUIRE=1`
+  turns the skip into a failure).
+  No "different" verdict: where the Apple model said two wordings differed (exact wording's answer,
+  green), the embedding leaves the yellow fill.
+- **Word-overlap option picks still demote their answer.** A yellow fill saved unchanged marks its
+  answer for review (bank.mergeCapture). Fills yellow only for an embedding's reading
+  (`filledBy.meaning`) are exempt; the older word-overlap inferences (`mapChoiceFor` "inferred", a
+  self-identification sentence) are the same shape and still demote. Owner's call.
+- **Safari's `similar`** goes through the agent over XPC; it has unit and in-process XPC tests
+  but was not run in Safari itself. Neither was its cost beside the daemon's idle embedding warm on
+  the GPU measured.
 - **An edited draft or chosen option is still saved for review** (yellow next time), as drafts
   always were: the edit does not make it confident.
 - **Migration crash window.** A crash after the app took the merge and before the digest was

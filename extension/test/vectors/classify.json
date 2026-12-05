@@ -980,6 +980,90 @@
    "name": "spinner",
    "autocomplete": "",
    "want": "standard"
+  },
+  {
+   "kind": "checkbox",
+   "label": "Active Vet",
+   "name": "icims_f_Active_Vet",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "checkbox",
+   "label": "Medal Vet",
+   "name": "icims_f_Medal_Vet",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "checkbox",
+   "label": "Not A Vet",
+   "name": "icims_f_Not_a_Vet",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "checkbox",
+   "label": "Other Vet",
+   "name": "icims_f_Other_Vet",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "checkbox",
+   "label": "Protected Vet",
+   "name": "icims_f_Protected_Vet",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "checkbox",
+   "label": "Separated Vet",
+   "name": "icims_f_Separated_Vet",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "checkbox",
+   "label": "Vets",
+   "name": "",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "text",
+   "label": "Answer",
+   "name": "icims_f_Medal_Vet",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "checkbox",
+   "label": "Protected Veterans",
+   "name": "protected_veterans",
+   "autocomplete": "",
+   "want": "self_id"
+  },
+  {
+   "kind": "text",
+   "label": "Vetting process",
+   "name": "icims_f_vetting",
+   "autocomplete": "",
+   "want": "standard"
+  },
+  {
+   "kind": "text",
+   "label": "Velvet",
+   "name": "velvet",
+   "autocomplete": "",
+   "want": "standard"
+  },
+  {
+   "kind": "text",
+   "label": "Vetted by",
+   "name": "vetted_by",
+   "autocomplete": "",
+   "want": "standard"
   }
  ]
 }

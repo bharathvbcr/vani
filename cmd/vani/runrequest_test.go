@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/daemon"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // announceDaemon writes daemon.json for this test process, which is alive.
@@ -153,7 +154,7 @@ func TestRunRequestIsWrittenOnce(t *testing.T) {
 	if err != nil || !req.RequestedAt.Equal(reply.RequestedAt) || req.Options.Advance != 7 {
 		t.Fatalf("written %+v, %v", req, err)
 	}
-	if fi, err := os.Stat(runsPath(stateDir, runRequestFile)); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(runsPath(stateDir, runRequestFile)); err != nil || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Errorf("request file mode: %v %v", fi, err)
 	}
 	s := statusOf(t)
@@ -884,7 +885,7 @@ func TestRequestRunRaceExactlyOneSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("request file mode %v, want a 0600 regular file", fi.Mode())
 	}
 }

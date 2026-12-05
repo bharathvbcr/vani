@@ -14,6 +14,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/rkbexec"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // A synthetic bank for the approved-pool tests. Every reader passed b1, b2 and
@@ -151,7 +152,7 @@ func kbApprove(t *testing.T, devprism, bankJSON, claims, selectionJSON string) (
 // lists, an entry whose only bullet cites a CAUTION claim, and the unreviewed
 // bullet of an entry that was listed.
 func TestKBSyncSendsOnlyTheApprovedPool(t *testing.T) {
-	bank, rkb, _ := kbApproved(t, "/opt/devprism/devprism")
+	bank, rkb, _ := kbApproved(t, fakepath.Abs("/opt/devprism/devprism"))
 	f := &fakeDevPrism{}
 	fakeStart(t, f)
 	o, _ := mustCode(t, 0, "kb", "sync", "--bank", bank, "--rkb", rkb)
@@ -182,7 +183,7 @@ func TestKBSyncSendsOnlyTheApprovedPool(t *testing.T) {
 // With no selection the owner has said nothing is in use, so nothing is sent:
 // never a fall back to the whole bank.
 func TestKBSyncRefusesWithoutSelections(t *testing.T) {
-	bank, rkb, fk := kbSetup(t, "/opt/devprism/devprism")
+	bank, rkb, fk := kbSetup(t, fakepath.Abs("/opt/devprism/devprism"))
 	starts := fakeStart(t, &fakeDevPrism{})
 	for _, args := range [][]string{
 		{"kb", "sync", "--bank", bank, "--rkb", rkb},

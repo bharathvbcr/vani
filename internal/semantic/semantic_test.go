@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/kbsync"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // The bank is synthetic. Its org, location and date strings are unique tokens
@@ -1049,7 +1050,7 @@ func TestCacheFileMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Mode().Perm() != 0o600 {
+		if ownermode.Enforced(t) && st.Mode().Perm() != 0o600 {
 			t.Errorf("%s mode %v", f, st.Mode().Perm())
 		}
 	}

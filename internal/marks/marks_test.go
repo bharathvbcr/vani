@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 var t0 = time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
@@ -50,7 +51,7 @@ func TestMarkNoteAndClear(t *testing.T) {
 	}
 	for _, p := range []string{dir, filepath.Join(dir, fileName)} {
 		st, _ := os.Stat(p)
-		if st.Mode().Perm()&0o077 != 0 {
+		if ownermode.Enforced(t) && st.Mode().Perm()&0o077 != 0 {
 			t.Errorf("%s is %v, want owner-only", p, st.Mode().Perm())
 		}
 	}

@@ -106,5 +106,5 @@ As the owner, I want a job list I scrape in the browser to become postings Vani 
 - **Exclusion**: the on-device field triage (`vani-fm`, Apple Foundation Models), the schedule agent, and the Resume Studio resume builder are part of the app but are described only by their README sections; they are not specified acceptance-by-acceptance here.
 - **Exclusion**: no answer, saved value or applied-job record is stated in this spec; they are the owner's data.
 - **Edge**: personal data never enters a model prompt, log line or fixture (`CLAUDE.md`); the resume's file name is never written to the activity log (`extension/README.md`).
-- **Edge**: Safari's `sameQuestion` path goes through the agent over XPC and has unit and in-process XPC tests but was not run in Safari itself (`docs/FOLLOWUPS.md`, Autofill rework 2026-10-28).
+- **Edge**: Safari's `similar` path (which replaced `sameQuestion` on 2026-12-03) goes through the agent over XPC and has unit and in-process XPC tests but was not run in Safari itself (`docs/FOLLOWUPS.md`, Autofill rework 2026-10-28).
 - **Edge**: the extension's `linkedin.ts` and `jobsites.ts` search launchers: LinkedIn support is a launcher for search pages; this spec makes no claim about it because the file was being edited by another session when it was written.

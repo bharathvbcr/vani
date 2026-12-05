@@ -24,6 +24,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/employer"
@@ -383,7 +384,7 @@ type Bank map[string]struct{}
 
 // LoadBank reads rkb's bank.json ({"entries": {id: ...}}) for evidence checks.
 func LoadBank(path string) (Bank, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("track: bank: %w", err)
 	}

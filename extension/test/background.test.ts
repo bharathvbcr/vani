@@ -341,19 +341,19 @@ describe("sender policy", () => {
   };
   /** One valid message per type, so a refusal can only be the sender's. */
   const valid: { [K in keyof typeof TO_BACKGROUND]: Record<string, unknown> } = {
-    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] },
+    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, 
     setSettings: { settings: { captureSelfId: true } }, deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] },
     replaceBank: { json: bankJson }, draft: { question: "Why?" },
     contacts: { op: "list" }, contactsCopied: {},
     jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" },
-    sameQuestion: { a: "Notice period", b: "When can you start?" },
+    similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: {}, appliedDismiss: {},
     frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
-    resumeGet: { url: own }, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
+    resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     resumeDelete: { url: own }, resumePreview: {}, resumeShow: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
-    fillClaim: {}, fillSettled: {}, fillRun: {},
+    fillSettled: {}, fillRun: {},
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -409,15 +409,20 @@ describe("sender policy", () => {
   });
 });
 
-describe("sameQuestion", () => {
+describe("similar", () => {
   const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
+  const ok = { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 };
+  // The tests below send the same request with different host answers: each starts with nothing kept from the last.
+  beforeEach(async () => { await (await import("../src/background")).similarCache.clear(); });
 
-  test("a page's two labels reach the host as exactly {op, a, b}, and the reply is passed back", async () => {
-    nativeReply = () => ({ reading: "answered", value: "same" });
+  test("a page's request reaches the host as exactly {op, texts, split, private, min_cos}, and the reply is passed back", async () => {
+    nativeReply = () => ({ available: true, split: 1, private: false, pairs: [] });
     try {
-      const r = await ask({ type: "sameQuestion", a: "Notice period", b: "When can you start?", value: ["30 days"], bank: {} }, content);
-      expect(last()).toEqual({ op: "sameQuestion", a: "Notice period", b: "When can you start?" });
-      expect(r.replies).toEqual([{ reading: "answered", value: "same" }]);
+      const r = await ask({ type: "similar", ...ok, value: ["30 days"], bank: {} }, content);
+      expect(last()).toEqual({ op: "similar", texts: ["Notice period", "when can you start"], split: 1, private: false, min_cos: 0.95 });
+      expect(r.replies).toEqual([{ available: true, split: 1, private: false, pairs: [] }]);
+      await ask({ type: "similar", ...ok, private: true, minCos: 0 }, content);
+      expect(last()).toEqual({ op: "similar", texts: ["Notice period", "when can you start"], split: 1, private: true, min_cos: 0 });
     } finally {
       nativeReply = undefined;
     }
@@ -426,20 +431,100 @@ describe("sameQuestion", () => {
   test("an old host's error reply and an unreachable host come back as coded replies, never a throw", async () => {
     nativeReply = () => ({ error: "unknown op", code: "bad_request" });
     try {
-      expect((await ask({ type: "sameQuestion", a: "A", b: "B" }, content)).replies).toEqual([{ error: "unknown op", code: "bad_request" }]);
+      expect((await ask({ type: "similar", ...ok }, content)).replies).toEqual([{ error: "unknown op", code: "bad_request" }]);
     } finally {
       nativeReply = undefined;
     }
-    expect((await ask({ type: "sameQuestion", a: "A", b: "B" }, content)).replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    expect((await ask({ type: "similar", ...ok }, content)).replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
   });
 
-  test("an empty, oversized or non-string label is refused before the host is asked", async () => {
+  test("a malformed request is refused before the host is asked", async () => {
     const natives = nativeSent.length;
-    for (const m of [{ a: "", b: "B" }, { a: "A", b: "" }, { a: "x".repeat(301), b: "B" }, { a: "A", b: "x".repeat(301) }, { a: 1, b: "B" }, { a: "A" }]) {
-      expect((await ask({ type: "sameQuestion", ...m }, content)).replies).toEqual([{ error: "malformed sameQuestion message" }]);
-    }
+    const bad: Array<Record<string, unknown>> = [
+      { ...ok, texts: ["only one"] }, { ...ok, texts: [] }, { ...ok, texts: "A" }, { ...ok, texts: ["A", ""] }, { ...ok, texts: ["A", "   "] },
+      { ...ok, texts: ["A", "x".repeat(301)] }, { ...ok, texts: ["A", 7] }, { ...ok, texts: Array.from({ length: 601 }, (_, i) => `t${i}`) },
+      { ...ok, split: 0 }, { ...ok, split: 2 }, { ...ok, split: 1.5 }, { ...ok, split: "1" },
+      { ...ok, private: "no" }, { ...ok, private: undefined },
+      { ...ok, minCos: -0.1 }, { ...ok, minCos: 1.5 }, { ...ok, minCos: Number.NaN }, { ...ok, minCos: "0.9" },
+    ];
+    for (const m of bad) expect((await ask({ type: "similar", ...m }, content)).replies).toEqual([{ error: "malformed similar message" }]);
     expect(nativeSent.length).toBe(natives);
-    expect(checkToBackground({ type: "sameQuestion", a: "x".repeat(300), b: "y" })).toMatchObject({ msg: { type: "sameQuestion" } });
+    expect(checkToBackground({ type: "similar", ...ok, texts: ["x".repeat(300), "y"] })).toMatchObject({ msg: { type: "similar" } });
+    expect(checkToBackground({ type: "similar", ...ok, texts: Array.from({ length: 600 }, (_, i) => `t${i}`) })).toMatchObject({ msg: { type: "similar" } });
+  });
+
+  const ran = { available: true, split: 1, private: false, pairs: [] };
+  const similarCalls = () => nativeSent.filter(m => (m as { op?: string }).op === "similar").length;
+
+  test("the same request again is answered from memory: one host call, same reply", async () => {
+    nativeReply = () => ran;
+    try {
+      const before = similarCalls();
+      const a = await ask({ type: "similar", ...ok }, content);
+      const b = await ask({ type: "similar", ...ok, value: ["ignored"] }, content);
+      expect(similarCalls() - before).toBe(1);
+      expect(b.replies).toEqual(a.replies);
+      expect(b.replies).toEqual([ran]);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("a request that differs in one text, the split or the floor goes to the host", async () => {
+    nativeReply = () => ran;
+    try {
+      const before = similarCalls();
+      await ask({ type: "similar", ...ok }, content);
+      await ask({ type: "similar", ...ok, texts: ["Notice period", "when can you start?"] }, content);
+      await ask({ type: "similar", ...ok, texts: ["Notice period", "when can you start", "x"], split: 2 }, content);
+      await ask({ type: "similar", ...ok, minCos: 0.9 }, content);
+      expect(similarCalls() - before).toBe(4);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("a private request is never kept, and never answered from a non-private one", async () => {
+    nativeReply = () => ran;
+    try {
+      const before = similarCalls();
+      await ask({ type: "similar", ...ok, private: true }, content);
+      await ask({ type: "similar", ...ok, private: true }, content);
+      expect(similarCalls() - before).toBe(2);
+      await ask({ type: "similar", ...ok }, content); // the same texts, not private: its own answer
+      expect(similarCalls() - before).toBe(3);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("an error, a check that did not run and an unreachable host are not kept", async () => {
+    const before = similarCalls();
+    for (const reply of [{ error: "unknown op", code: "bad_request" }, { available: false, reason: "no model" }]) {
+      nativeReply = () => reply;
+      await ask({ type: "similar", ...ok }, content);
+      await ask({ type: "similar", ...ok }, content);
+    }
+    nativeReply = undefined;
+    expect(similarCalls() - before).toBe(4);
+    nativeReply = () => ran; // the host is back: the next one is asked, and answered
+    try {
+      expect((await ask({ type: "similar", ...ok }, content)).replies).toEqual([ran]);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("the retired on-device message is an unknown message now", () => {
+    expect(checkToBackground({ type: "sameQuestion", a: "A", b: "B" })).toMatchObject({ error: expect.any(String) });
+  });
+});
+
+describe("autofill job", () => {
+  const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
+
+  test("a page's Review request reaches the host as a jobStart of kind autofill", async () => {
+    nativeReply = () => ({ job: "j1" });
+    try {
+      const request = { v: 1, job: { company: "Acme", title: "Engineer", description: "", url: "" }, fields: [], bank: [] };
+      const r = await ask({ type: "jobStart", kind: "autofill", request }, content);
+      expect(last()).toEqual({ op: "jobStart", kind: "autofill", request });
+      expect(r.replies).toEqual([{ job: "j1" }]);
+    } finally {
+      nativeReply = undefined;
+    }
   });
 });
 
@@ -464,6 +549,41 @@ describe("resume messages", () => {
     expect(nativeSent.length).toBe(before);
     await ask({ type: "resumePut", name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toMatchObject({ op: "resumePut", key: own, name: "Resume_Test.pdf" });
+  });
+
+  test("resumeRecent asks for the newest resume's name with no key and no page URL; the page can name neither", async () => {
+    const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
+    nativeReply = () => ({ found: true, name: "Resume_Synthetic.pdf", pickedAt: "2026-12-01T10:00:00Z" });
+    try {
+      const r = await ask({ type: "resumeRecent" }, page);
+      expect(last()).toEqual({ op: "resumeRecent" });
+      expect(r.replies).toEqual([{ found: true, name: "Resume_Synthetic.pdf", pickedAt: "2026-12-01T10:00:00Z" }]);
+      const before = nativeSent.length;
+      for (const claim of [{ url: claimed }, { tabId: 9 }]) {
+        expect((await ask({ type: "resumeRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
+      }
+      expect((await ask({ type: "resumeRecent" }, {})).replies).toEqual([{ error: "resumeRecent is not accepted from the popup", code: "bad_request" }]);
+      expect(nativeSent.length).toBe(before);
+    } finally { nativeReply = undefined; }
+  });
+
+  test("resumeUseRecent binds under the sender's own frame URL, never a URL the page names, and not from the popup", async () => {
+    const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
+    const before = nativeSent.length;
+    for (const claim of [{ url: claimed }, { tabId: 9 }]) {
+      expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
+    }
+    expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
+    expect(nativeSent.length).toBe(before);
+    const r = await ask({ type: "resumeUseRecent" }, page);
+    expect(last()).toEqual({ op: "resumeUseRecent", key: own });
+    await ask({ type: "resumeUseRecent", key: claimed }, page); // a key the page names is not read
+    expect(last()).toEqual({ op: "resumeUseRecent", key: own });
+    expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    // A form in an embedded frame binds under that frame's address, as resumePut does, so the next resumeGet finds it first.
+    const embed = "https://boards.greenhouse.io/embed/job_app?for=acme&token=123";
+    await ask({ type: "resumeUseRecent" }, { tab: { id: 3, url: "https://acme.example/careers" }, frameId: 4, url: embed });
+    expect(last()).toEqual({ op: "resumeUseRecent", key: "https://boards.greenhouse.io/acme/jobs/123" });
   });
 
   test("the popup (no tab) names the page; it can never fetch the bytes", async () => {
@@ -797,7 +917,7 @@ describe("ingestJobs", () => {
 
 describe("message checks", () => {
   test("every content message type is accepted with its own fields, and bad options are refused", () => {
-    for (const m of [{ type: "scan" }, { type: "fill" }, { type: "fill", overwrite: true, typeahead: false }, { type: "capture" }, { type: "clearMarks" }, { type: "appliedShow" }, { type: "resumeNoted", name: "Resume_Acme.pdf" }]) {
+    for (const m of [{ type: "scan" }, { type: "fill" }, { type: "fill", overwrite: true, typeahead: false }, { type: "capture" }, { type: "clearMarks" }, { type: "appliedShow" }, { type: "stillFilling" }, { type: "resumeNoted", name: "Resume_Acme.pdf" }]) {
       expect(checkToContent(m)).toEqual({ msg: m as never });
     }
     expect(checkToContent({ type: "resumeNoted", name: "" })).toEqual({ error: "malformed resumeNoted message" });
@@ -815,6 +935,8 @@ describe("message checks", () => {
     expect(checkToBackground({ type: "jobStart", kind: "rm", request: {} })).toEqual({ error: "malformed jobStart message" });
     // The keyed resume build is a job kind of its own, and its lookup is bounded like jobRow's.
     expect(checkToBackground({ type: "jobStart", kind: "resumeJob", request: { key: "gh:acme:1" } })).toEqual({ msg: { type: "jobStart", kind: "resumeJob", request: { key: "gh:acme:1" } } as never });
+    // Review (autofilljob.ts) is a job kind of its own.
+    expect(checkToBackground({ type: "jobStart", kind: "autofill", request: { v: 1 } })).toEqual({ msg: { type: "jobStart", kind: "autofill", request: { v: 1 } } as never });
     // The posting URL is the browser's sender URL: its bound is checked where it is read (jobRow and jobKey handlers).
     expect(checkToBackground({ type: "jobKey" })).toEqual({ msg: { type: "jobKey" } });
   });
@@ -910,6 +1032,15 @@ describe("Mac app bank round trips", () => {
     expect(ops().filter(o => o === "get").length).toBe(2);
   });
 
+  test("a fresh getBank says how long its native read took; a memoised one does not", async () => {
+    await reset();
+    const fresh = (await ask({ type: "getBank", fresh: true })).replies[0] as { native?: { ms: number; chunks: number } };
+    expect(fresh.native?.chunks).toBe(1);
+    expect(Number.isInteger(fresh.native?.ms)).toBe(true);
+    const memo = (await ask({ type: "getBank" })).replies[0] as { native?: unknown };
+    expect(memo.native).toBeUndefined();
+  });
+
   test("getBank fresh must be a boolean", async () => {
     expect(await ask({ type: "getBank", fresh: "yes" })).toEqual({ async: false, replies: [{ error: "malformed getBank message" }] });
   });
@@ -991,6 +1122,18 @@ describe("Mac app bank round trips", () => {
     expect(r.added).toBe(0); // a dropped row comes off the added count first
     expect(host.answers.country).toBeDefined(); // the host kept one of the two
     expect(host.answers.city!.value).toEqual(["v"]); // and dropped the other: the old row stands
+    // Which row the app dropped is not said, so no row is claimed as stored (a "learned" fill-report row would hide an issue).
+    expect((reply as { stored?: number[] }).stored).toEqual([]);
+  });
+
+  test("a capture the app took whole names the rows it stored, by their index in the message", async () => {
+    await reset();
+    const reply = (await ask({ type: "capture", host: "jobs.example", fields: [
+      { kind: "text", label: "Favourite tool", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [""] },
+      { kind: "text", label: "Favourite tool brand", name: "", autocomplete: "", automationId: "", options: [], required: false, value: ["Acme"] },
+    ] })).replies[0] as { added: number; stored?: number[] };
+    expect(reply.added).toBe(1);
+    expect(reply.stored).toEqual([1]); // the empty row was skipped
   });
 
   test("a key the bank no longer holds is not invented", async () => {
@@ -1094,17 +1237,17 @@ describe("sender context: no page message steers a native call", () => {
   const job = { title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" };
   /** One valid body per key; url and tabId fields are what a page must not send. */
   const body: Record<PolicyKey, Record<string, unknown>> = {
-    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, setSettings: { settings: { captureSelfId: true } },
+    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, setSettings: { settings: { captureSelfId: true } },
     deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] }, replaceBank: { json: "{}" }, draft: { question: "Why?" },
     "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
-    contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, sameQuestion: { a: "A", b: "B" },
+    contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, frameReady: {}, frames: {},
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
-    coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
+    coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
-    fillClaim: {}, fillSettled: {}, fillRun: {},
+    fillSettled: {}, fillRun: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 
@@ -1116,6 +1259,8 @@ describe("sender context: no page message steers a native call", () => {
         const refusal = { error: `${k} is not accepted from ${WORDS[kind]}`, code: "bad_request" };
         if (SENDER_POLICY[k].includes(kind)) {
           expect([k, kind, r]).not.toEqual([k, kind, refusal]);
+          // An allowed fillRun leaves a fire-and-forget silent-frame report behind (reportSilentFrames); let it land before the next refusal is measured.
+          await new Promise(res => setTimeout(res, 20));
         } else {
           expect([k, kind, r]).toEqual([k, kind, refusal]);
           expect([k, kind, JSON.stringify(local), nativeSent.length, tabSent.length]).toEqual([k, kind, before.local, before.natives, before.tabs]);

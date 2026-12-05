@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -243,7 +244,7 @@ func TestReaderRefoldsAReplacedFile(t *testing.T) {
 	other := t.TempDir()
 	growLedger(t, other, 0, 2)
 	growLedger(t, other, 1, 7)
-	if err := os.Rename(eventsPath(other), eventsPath(dir)); err != nil {
+	if err := atomicfile.Rename(eventsPath(other), eventsPath(dir)); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := r.Advance(); err != nil || !changed {
@@ -337,7 +338,7 @@ func TestReaderRejectsACheckpointThatNoLongerFits(t *testing.T) {
 		{"replaced", "another events file", func(t *testing.T, state, dir string) {
 			other := t.TempDir()
 			growLedger(t, other, 0, 6)
-			if err := os.Rename(eventsPath(other), eventsPath(dir)); err != nil {
+			if err := atomicfile.Rename(eventsPath(other), eventsPath(dir)); err != nil {
 				t.Fatal(err)
 			}
 		}},

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/filelock"
 )
 
 // noPDFMeta is a record for a version saved without a PDF (a render that was
@@ -444,4 +446,45 @@ func snapshotTree(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return b.String()
+}
+
+// The job lock is let go for the folder's move and taken again after it. When
+// it cannot be taken again (another holder, the wait spent), Rekey says the
+// store is busy, without a panic, and leaves the move part done: the next Rekey
+// finishes it and the job reads under the new key.
+func TestRekeyThatCannotRetakeTheJobLockIsBusyAndResumable(t *testing.T) {
+	s, _ := newStore(t)
+	seeded(t, s, "x:old")
+	var held *filelock.Lock
+	beforeRelock = func(dir string) {
+		l, err := filelock.TryAcquire(filepath.Join(dir, lockFile))
+		if err != nil {
+			t.Errorf("take the moved folder's lock first: %v", err)
+			return
+		}
+		held = l
+	}
+	t.Cleanup(func() { beforeRelock = nil })
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	err := s.Rekey(ctx, "x:old", "x:new")
+	beforeRelock = nil
+	if held == nil {
+		t.Fatal("the window between the move and the relock was never reached")
+	}
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("Rekey with the moved folder's lock held = %v, want ErrBusy", err)
+	}
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.List("x:old"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("List(old) after the part-done move = %v, want ErrNotFound", err)
+	}
+	if err := s.Rekey(context.Background(), "x:old", "x:new"); err != nil {
+		t.Fatalf("the second Rekey did not finish the move: %v", err)
+	}
+	if ms, err := s.List("x:new"); err != nil || len(ms) == 0 {
+		t.Fatalf("List(new) = %d versions, %v; want the moved job", len(ms), err)
+	}
 }

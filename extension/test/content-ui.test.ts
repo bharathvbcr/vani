@@ -1,0 +1,215 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { FILL_BUSY, contentListener, releaseFillClaim } from "../src/frames";
+
+// content.ts has no DOM harness (it runs against a live page), so what it injects is pinned by reading its source, and the
+// one behaviour a unit can reach, the busy refusal of a message-driven Fill, is run for real. These pins show how the code
+// is built; they do not show a panel on a page.
+const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+function between(start: string, end: string): string {
+  const a = content.indexOf(start);
+  const b = content.indexOf(end, a + start.length);
+  if (a < 0 || b < 0) throw new Error(`missing slice ${start} .. ${end}`);
+  return content.slice(a, b);
+}
+
+describe("everything injected shares one host, with no inline style", () => {
+  test("one mountUi call and no shadow root, style attribute or markup string of its own", () => {
+    expect(content.match(/mountUi\(/g)?.length).toBe(1);
+    for (const banned of ["attachShadow", "cssText", "innerHTML", ".style.", "style=", "data-vani-panel", "data-vani-applied", "data-vani-resume"]) {
+      expect({ banned, found: content.includes(banned) }).toEqual({ banned, found: false });
+    }
+  });
+
+  test("no emoji or pictograph in the source", () => {
+    expect(/\p{Extended_Pictographic}/u.test(content)).toBe(false);
+  });
+
+  test("the offers, notes and result cards go through the notice stack, the tooltip and preview through the overlay", () => {
+    expect(content).toContain("createNoticeStack(() => getUi().notices)");
+    expect(between("function showFieldTooltip(", "function hideFieldTooltip(")).toContain("u.overlay.append(tipEl)");
+    expect(between("function showResumeOverlay(", "\n}\n")).toContain("u.overlay.append(back)");
+    expect(content).not.toContain("ensureAppliedBar");
+    expect(content).not.toContain("ensureResumeBar");
+    // The resume offer's buttons bind, attach or build (which spends): a person's click only, never a page script's.
+    expect(between("function resumeCard(", "\n}\n")).toContain("trusted: true");
+    expect(content).not.toContain("ensureTooltip");
+  });
+
+  test("the applied offer says 'Mark applied' in sentence case", () => {
+    expect(content).toContain('label: "Mark applied"');
+    expect(content).not.toContain("Mark Applied");
+  });
+});
+
+describe("closing the panel sticks", () => {
+  test("dismissPanel records it and a scan stops before it would build the panel again", () => {
+    expect(between("function dismissPanel(", "function syncBadge(")).toContain("panelDismissed = true");
+    const scan = between("async function scheduleScan(", "/** The repeat-apply note");
+    expect(scan.indexOf("if (panelDismissed)")).toBeGreaterThan(0);
+    expect(scan.indexOf("if (panelDismissed)")).toBeLessThan(scan.indexOf("ensurePanel()"));
+    expect(between("function ensurePanel(", "const h = buildPanel").indexOf("if (panelDismissed) return;")).toBeGreaterThan(0);
+  });
+
+  test("only a route change or a request for Vani brings it back", () => {
+    // The declaration, then the resets: fill(), ensurePanel's own reopen flag, and the route change. Reopens: a draft the popup asked for, Review's reply, the two crawl modes.
+    expect(content.match(/panelDismissed = false/g)?.length).toBe(4);
+    expect(content.match(/ensurePanel\(true\)/g)?.length).toBe(4);
+    expect(between("onStep: reason", "reportStep(")).toContain("panelDismissed = false");
+    // Only where the background says so (reopen): the popup's and the shortcut's Fill in every frame, a panel's own press in its own frame. A fill message that does not say so leaves a closed panel closed.
+    expect(between("async function fill(", "if (fillInvokedByHolder())")).toContain("if (reopen) panelDismissed = false;");
+  });
+
+  test("a frame with no field sends no fill report, and says so in the one it replies; the top frame reports the empty tab once", () => {
+    const perform = between("async function performFill(", "/** The panel's Undo fill button");
+    expect(perform).toContain('if (reply.exit === "done") sendReport(');
+    expect(perform).not.toContain('exit: first.refs.length === 0 ? "no_fields"');
+    expect(perform).toContain('exit: "no_bank", fields: 0');
+    expect(perform).toContain('exit: "disabled", fields: 0');
+    expect(between("function noFieldsReport(", "/** Fill has run")).toContain('exit: "no_fields"');
+    expect(content).toContain("noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); }");
+  });
+
+  test("the position and the minimised state live outside the panel, so a rebuilt panel keeps them", () => {
+    expect(content).toMatch(/^let savedPos: Pos \| null = null;$/m);
+    expect(content).toMatch(/^let savedMin = false;$/m);
+    expect(between("function ensurePanel(", "/** The cards that hold an offer")).toContain("h.setMinimized(savedMin)");
+    expect(content).toContain("getPos: () => savedPos, setPos: p => { savedPos = p; }");
+  });
+});
+
+describe("the crawl button and the repeat-apply card", () => {
+  test("the crawl button's tooltip says Workday reads the API and elsewhere fetches same-origin postings", () => {
+    const tip = between("crawlGo.title = ", "crawlGo.disabled");
+    expect(tip).toContain("Workday");
+    expect(tip).toContain("same-origin");
+    expect(tip).not.toContain("elsewhere a job carries what its listing shows");
+  });
+
+  test("the panel's Stop button calls stopCrawl", () => {
+    expect(between("onStop:", "},")).toContain("stopCrawl()");
+  });
+
+  test("the repeat card is the tested createRepeatNote over the one notice stack, called only with the scan's note", () => {
+    expect(content).toContain("const repeatNote = createRepeatNote(document, notices);");
+    expect(between("function showRepeat(", "\n}\n")).toContain("repeatNote.show(note, page)");
+    expect(content).toContain("const notices = createNoticeStack(() => getUi().notices);");
+    expect(between("function putNotice(", "\n}\n")).toContain("notices.put(key, card)");
+  });
+});
+
+describe("a message-driven Fill refused for a held claim is reported busy", () => {
+  test("contentListener tells the page, then still answers FILL_BUSY", async () => {
+    releaseFillClaim();
+    let busy = 0;
+    let fills = 0;
+    const listener = contentListener({
+      scan: async () => { throw new Error("unused"); },
+      fill: () => new Promise(() => { fills++; }), // holds the claim for good
+      capture: async () => { throw new Error("unused"); },
+      fillBusy: () => { busy++; },
+    } as unknown as Parameters<typeof contentListener>[0]);
+    const replies: unknown[] = [];
+    const msg = { type: "fill", overwrite: false, typeahead: false };
+    expect(listener(msg, {} as chrome.runtime.MessageSender, r => replies.push(r))).toBe(true);
+    expect(listener(msg, {} as chrome.runtime.MessageSender, r => replies.push(r))).toBe(false);
+    await new Promise(r => setTimeout(r, 0));
+    expect(busy).toBe(1);
+    expect(replies).toEqual([{ error: FILL_BUSY }]);
+    expect(fills).toBe(1);
+    releaseFillClaim();
+  });
+});
+
+describe("the Fill's toasts: said at once, and ended on every exit", () => {
+  const perform = between("async function performFill(", "/** The panel's Undo fill");
+  test("performFill says Filling before its first await, and the phase moves through reading, meaning and writing", () => {
+    expect(perform.indexOf("beginFillToast();")).toBeGreaterThan(0);
+    expect(perform.indexOf("beginFillToast();")).toBeLessThan(perform.indexOf("await "));
+    for (const phase of ['"reading saved answers"', "reading ${late} questions by meaning", 'fillPhase.set("writing")', 'fillPhase.set("")']) expect(perform).toContain(phase);
+    expect(perform).toContain("} finally {\n    fillPhase.set(\"\");");
+  });
+
+  test("performFill starts the meaning phase without waiting for it: round 1 writes the early fields, holds, and the wait is off the rounds' clock", () => {
+    expect(perform).not.toContain("meaning = await settleBySimilarity");
+    for (const wired of ["const meaningRun = settleBySimilarity(", "awaitsMeaning(r, carried, overwrite)", "early: (r: FieldRef) => early.has(r)", "await clock.excluding(meaningRun);", "now: clock.now,", "Filled ${filled}, reading ${late} questions by meaning…"]) expect(perform, wired).toContain(wired);
+    // The option picker waits for the phase too: it shares the phase's report and ask limit.
+    expect(between("const pickOption = async", "};")).toContain("await clock.excluding(meaningRun)");
+  });
+
+  test("every exit of performFill ends in a toast: no saved answers, turned off here, no field in this frame, done, and a throw", () => {
+    expect(between("if (!b) {", "if (disabledHere(b))")).toContain('toast("Fill stopped: Vani could not read your saved answers.")');
+    expect(between("if (disabledHere(b)) {", "const bk = b;")).toContain('toast("Vani is turned off on this site.")');
+    // One definition of "no field in this frame" for the reply, the report and this toast (replyOf: nothing scanned and nothing filled by any round).
+    expect(perform).toContain('if (reply.exit === "no_fields") endFillToast();');
+    expect(perform).toContain("else toast(totalsText(totals)");
+    expect(perform.slice(perform.lastIndexOf("} catch (e) {"))).toContain('toast("Fill failed.")'); // performFill's own catch (fill() has one before it, for the panel's own result)
+    // endFillToast gives the status line back; the held toast would otherwise stand for HOLD_MS.
+    expect(between("function endFillToast(", "\n}\n")).toContain("heldUntil = 0");
+  });
+
+  test("the panel's Fill takes no lock and no claim of its own: it asks for the tab-wide fill", () => {
+    const fillFn = between("async function fill(", "const fillPhase");
+    // The message-driven path still tells the background when a frame settled (fillSettled); only the panel's own claim is gone.
+    for (const gone of ["tryClaimFill", "releaseFillClaim", '"fillClaim"']) expect(content.includes(gone), gone).toBe(false);
+    expect(fillFn).not.toContain("fillSettled");
+    expect(fillFn).toContain("await panelFill.run(overwrite, typeahead)");
+    expect(between("const panelFill = createPanelFill({", "});")).toContain("send: m => send<unknown>(m)");
+  });
+
+  test("a refused second press in the message path, and the background's notice, both toast the phase", () => {
+    expect(content).toContain("fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },");
+    expect(between("stillFilling: () => {", "},")).toContain("toast(stillFillingNow())");
+  });
+});
+
+describe("a notice that a Fill is running", () => {
+  const handlers = (filling: boolean) => ({ scan: async () => { throw new Error("unused"); }, fill: async () => { throw new Error("unused"); }, capture: async () => { throw new Error("unused"); }, stillFilling: () => filling }) as unknown as Parameters<typeof contentListener>[0];
+  const ask = (h: Parameters<typeof contentListener>[0], msg: unknown) => {
+    const replies: unknown[] = [];
+    const async = contentListener(h)(msg, {} as chrome.runtime.MessageSender, r => replies.push(r));
+    return { async, replies };
+  };
+  test("a frame that is filling says it shown, one that is not stays silent, and a throwing handler is silent too", () => {
+    expect(ask(handlers(true), { type: "stillFilling" })).toEqual({ async: false, replies: [{ shown: true }] });
+    expect(ask(handlers(false), { type: "stillFilling" })).toEqual({ async: false, replies: [{ shown: false }] });
+    const throwing = { ...handlers(true), stillFilling: () => { throw new Error("boom"); } } as unknown as Parameters<typeof contentListener>[0];
+    expect(ask(throwing, { type: "stillFilling" })).toEqual({ async: false, replies: [{ shown: false }] });
+    const bare = { scan: async () => { throw new Error("unused"); }, fill: async () => { throw new Error("unused"); }, capture: async () => { throw new Error("unused"); } } as unknown as Parameters<typeof contentListener>[0];
+    expect(ask(bare, { type: "stillFilling" })).toEqual({ async: false, replies: [{ shown: false }] });
+  });
+  test("it takes no fill lock and starts no fill", () => {
+    releaseFillClaim();
+    let fills = 0;
+    const h = { ...handlers(true), fill: async () => { fills++; return { outcomes: [] }; } } as unknown as Parameters<typeof contentListener>[0];
+    ask(h, { type: "stillFilling" });
+    expect(fills).toBe(0);
+    expect(ask({ ...h }, { type: "fill" }).async).toBe(true); // the lock was free
+    releaseFillClaim();
+  });
+});
+
+describe("what a report or a learn may carry", () => {
+  test("submitted goes with the capture only when learnableSubmit says the audit at that flush is clean", () => {
+    const send = between("send: async (fields, ctx)", "bankMemo.invalidate()");
+    expect(send).toContain("ctx?.final && learnableNow()");
+    expect(send).toContain("submitted: true");
+    expect(between("function learnableNow(", "\n}\n")).toContain("learnableSubmit(auditForm(scanForm(document).refs))");
+    // A check that cannot run is not a yes.
+    expect(between("function learnableNow(", "\n}\n")).toContain("catch { return false; }");
+  });
+
+  test("round 1 uses the first scan only while initialIfFresh says it is whole, and carries the matches either way", () => {
+    expect(content).toContain("const fresh = initialIfFresh(first.refs);");
+    expect(content).toContain("...(fresh ? { initial: fresh } : {}),");
+    expect(content).toContain("carryMatches(refs, { refs: first.refs, matches: settled })");
+  });
+
+  test("every error a report carries is scrubbed against the saved values", () => {
+    const sends = content.split("\n").filter(l => l.includes("errorOf("));
+    expect(sends.length).toBe(2);
+    for (const l of sends) expect(l).toContain("bankAnswerValues(");
+    expect(content).toContain("values: bankAnswerValues(b)");
+  });
+});

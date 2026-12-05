@@ -13,6 +13,9 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/rkbexec"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/faketool"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func mustBuild(t *testing.T, f *fixture) Result {
@@ -51,7 +54,7 @@ func TestTailoredChoiceIsBuiltInThePrivateDirWithRkbsOwnCommands(t *testing.T) {
 		t.Fatalf("steps = %v, want %v", f.rkb.steps, want)
 	}
 	for _, c := range f.rkb.calls {
-		if c.Path != "/fake/rkb" {
+		if c.Path != fakepath.Abs("/fake/rkb") {
 			t.Errorf("ran %s", c.Path)
 		}
 		joined := strings.Join(c.Args, " ")
@@ -62,7 +65,7 @@ func TestTailoredChoiceIsBuiltInThePrivateDirWithRkbsOwnCommands(t *testing.T) {
 		if strings.Contains(env, "KEY") || strings.Contains(env, "TOKEN") {
 			t.Errorf("a secret reached rkb: %s", env)
 		}
-		if !strings.Contains(env, "RKB_CODE_ROOT=/fake/code") {
+		if !strings.Contains(env, "RKB_CODE_ROOT="+fakepath.Abs("/fake/code")) {
 			t.Errorf("env = %v", c.Env)
 		}
 	}
@@ -75,7 +78,7 @@ func TestTailoredChoiceIsBuiltInThePrivateDirWithRkbsOwnCommands(t *testing.T) {
 		t.Errorf("lint args = %v", last)
 	}
 	for _, m := range f.rkb.dirModes {
-		if m != 0o700 {
+		if ownermode.Enforced(t) && m != 0o700 {
 			t.Errorf("selection dir mode %o, want 0700", m)
 		}
 	}
@@ -822,9 +825,7 @@ func TestPdftotextIsFoundInAToolDirWhenThePathLacksIt(t *testing.T) {
 	f := newFixture(t)
 	tools := filepath.Join(f.dir, "tools")
 	_ = os.MkdirAll(tools, 0o755)
-	if err := os.WriteFile(filepath.Join(tools, "pdftotext"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	faketool.PDFToText(t, tools)
 	empty := filepath.Join(f.dir, "empty")
 	_ = os.MkdirAll(empty, 0o755)
 	t.Setenv("PATH", empty)

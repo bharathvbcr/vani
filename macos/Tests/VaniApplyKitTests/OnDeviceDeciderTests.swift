@@ -160,8 +160,8 @@ final class OnDeviceDeciderTests: XCTestCase {
             (Data("not json".utf8), "bad_request_json"),
             (request { $0["task"] = "other" }, "bad_request_task"),
             (request { $0["options"] = [String]() }, "bad_request_options"),
-            // The second task takes only its two fixed answers: refused before the model is asked.
-            (request { $0["task"] = D.sameQuestionTask }, "bad_request_options"),
+            // The retired same-question task (Fill compares labels with Tessl embeddings now) is no task of the helper's.
+            (request { $0["task"] = "career.same_question" }, "bad_request_task"),
             (Data(repeating: UInt8(ascii: "a"), count: D.maxRequestBytes * 4), "bad_request_too_large"),
         ]
         for (input, detail) in cases {

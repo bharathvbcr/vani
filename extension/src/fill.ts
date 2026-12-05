@@ -5,19 +5,31 @@
 // ARIA widgets are driven the way a person would: open, click the option whose
 // text maps to the saved answer, and check the widget now shows it. A widget
 // that cannot be driven is reported "manual", never "filled".
-import type { Bank, Match } from "./types";
+import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  type FieldRef, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
-import { mapChoice, matchField } from "./match";
-import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, mayAskContactKey } from "./contacts";
+import { mapChoiceFor, matchField } from "./match";
+import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey } from "./contacts";
 import { dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
+import type { Detail } from "./fillreportwire";
+import { noteVaniAttach } from "./formaudit";
+import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
+import { type SearchMemo, createSearchMemo } from "./searchmemo";
+import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
+
+/** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
+export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
+export const NO_PDF = "the used letter has no PDF";
+export const NO_TEXT = "the used letter has no text";
+export const PAGE_REFUSED_FILE = "this page did not take the file; attach it by hand";
+export const PAGE_REFUSED_COVER = "this page did not take the cover letter; attach it by hand";
 
 export interface FillOutcome {
   label: string;
@@ -35,6 +47,15 @@ export interface FillOutcome {
     | "too_long";
   /** Why, in words, for a resume or too_long reason. */
   detail?: string;
+  /** Why a Workday prompt was left undone, as the fill report names it (PROMPT_CODE): the report never carries `detail`'s text. */
+  code?: Detail;
+  /** For a combobox: how many options it showed while it was filled (a list that lists after it is opened has none on the page to scan). */
+  options?: number;
+  /**
+   * Filled, but the driver itself doubts the result (a partial multi-select, a combobox that settled on a near option).
+   * `review` cannot say this for a match that is already a review one, as Review's Apply always is.
+   */
+  check?: boolean;
 }
 
 const COLORS = { ok: "#2e8b57", review: "#d4a017" } as const;
@@ -104,11 +125,11 @@ function fire(el: HTMLElement, type: string): void {
   el.dispatchEvent(new (winOf(el).Event)(type, { bubbles: true }));
 }
 
-/** The pointer sequence real clicks produce; some libraries open on mousedown, not click. */
-function realClick(el: HTMLElement): void {
+/** The pointer sequence real clicks produce; some libraries open on mousedown, not click. `pointer` off: mouse events only. */
+export function realClick(el: HTMLElement, pointer = true): void {
   const w = winOf(el);
   const init = { bubbles: true, cancelable: true, composed: true, view: w, button: 0 };
-  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+  for (const type of pointer ? ["pointerdown", "mousedown", "pointerup", "mouseup", "click"] : ["mousedown", "mouseup", "click"]) {
     const Ctor = type.startsWith("pointer") && typeof w.PointerEvent === "function" ? w.PointerEvent : w.MouseEvent;
     el.dispatchEvent(new Ctor(type, init));
   }
@@ -133,6 +154,7 @@ function assign(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
  * control held right after the write (the browser's own sanitising applied, no handler run yet).
  */
 function setText(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
+  if (isPromptInput(el)) return ""; // refused: only drivePrompt writes to a Workday prompt (its search box is not an answer)
   const held = assign(el, v);
   fire(el, "input");
   fire(el, "change");
@@ -144,6 +166,7 @@ function setText(el: HTMLInputElement | HTMLTextAreaElement, v: string): string 
  * (`inputType: insertText`), `change`, blur. Some frameworks only accept a value that arrives so.
  */
 function setTextAsTyped(el: HTMLInputElement | HTMLTextAreaElement, v: string): string {
+  if (isPromptInput(el)) return ""; // as setText
   const w = winOf(el);
   // The retry must not move the page under the person: no scroll to the field, and no blur (with the validation a
   // blur can trigger) on a field they were already in. A field that was not focused is blurred as typing would end,
@@ -171,6 +194,30 @@ function activeIn(el: Element): Element | null {
 const SETTLE_MS = 50;
 const FRAME_MS = 16;
 export const KEPT_NOT = "the page did not keep the value";
+/** A search box that lists nothing until it is typed into, with typing off. */
+/** Jarvis's value for a contact, shaped as the match fillTracked drives a picker with (never saved: no bank answer). */
+function contactMatch(info: FieldInfo, key: string, text: string): Match {
+  const answer: Answer = {
+    key, labels: [], kind: info.kind, value: [text], sensitivity: "standard", signatures: [], uses: 0, fills: 0,
+    updatedAt: new Date(0).toISOString(), review: false,
+  };
+  return { answer, via: "autocomplete", score: 1, value: [text], review: false };
+}
+
+/** Why a contact basic filled from the answer bank is yellow: Jarvis, which holds the current one, could not be asked. */
+export const CONTACT_FROM_BANK = "Jarvis could not be asked, so this is your saved answer, which may be older than the contact Jarvis holds: check it";
+
+const SEARCH_MEMO_KEY = "vani.searchBoxes";
+
+/** Search boxes found empty-until-typed, kept in chrome.storage.local (a content script cannot read storage.session): host and field id only. */
+const searchBoxes: SearchMemo = createSearchMemo(typeof chrome !== "undefined" && chrome.storage?.local
+  ? {
+      load: async () => (await chrome.storage.local.get(SEARCH_MEMO_KEY))[SEARCH_MEMO_KEY],
+      save: entries => chrome.storage.local.set({ [SEARCH_MEMO_KEY]: entries }),
+    }
+  : undefined);
+
+export const TYPE_TO_SEARCH = "it is a search box that shows choices only once something is typed: turn on \"Type into search-as-you-type fields\" in the Vani popup, or fill it by hand";
 
 /**
  * Resolve after the page has had a turn to react to a write: a microtask (a handler that reverts
@@ -256,9 +303,9 @@ function selectedText(el: HTMLSelectElement): string {
  * select takes every saved value that maps (mapChoice) onto one of its options,
  * and ends with exactly those selected; `partial` says a saved value had no
  * option, so the fill is flagged for review. Nothing is reported unless the
- * control now shows what was chosen.
+ * control now shows what was chosen. `question` is the field's label (mapChoiceFor).
  */
-function setSelect(el: HTMLSelectElement, values: string[]): { ok: boolean; partial: boolean } {
+function setSelect(el: HTMLSelectElement, values: string[], question: string): { ok: boolean; partial: boolean } {
   if (!el.multiple) {
     const wanted = values.map(normalizeLabel).filter(v => v !== "");
     if (wanted.length === 0) return { ok: false, partial: false };
@@ -281,17 +328,18 @@ function setSelect(el: HTMLSelectElement, values: string[]): { ok: boolean; part
   const texts = options.map(o => o.text);
   const chosen = new Set<number>();
   let missing = 0;
+  let inferred = false;
   for (const v of values) {
     if (normalizeLabel(v) === "") continue;
-    const t = mapChoice(v, texts);
-    const i = t === null ? -1 : texts.indexOf(t);
-    if (i >= 0) chosen.add(i); else missing++;
+    const t = mapChoiceFor(v, texts, question);
+    const i = t === null ? -1 : texts.indexOf(t.option);
+    if (i >= 0) { chosen.add(i); if (t!.inferred) inferred = true; } else missing++;
   }
   if (chosen.size === 0) return { ok: false, partial: false };
   options.forEach((o, i) => { o.selected = chosen.has(i); });
   fire(el, "input"); fire(el, "change");
   const shownAll = [...chosen].every(i => options[i]!.selected);
-  return { ok: shownAll, partial: missing > 0 };
+  return { ok: shownAll, partial: missing > 0 || inferred };
 }
 
 function optionText(el: HTMLInputElement): string {
@@ -342,41 +390,138 @@ const visibleOptions = (s: ParentNode): HTMLElement[] =>
  * not name a list (a popup appended to the page when it opens) shows the options
  * that were not already on screen before it was opened (`before`).
  */
-function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>): HTMLElement[] {
+function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers?: Map<HTMLElement, number>, trust?: (opts: HTMLElement[]) => boolean): HTMLElement[] {
   const lb = trigger.getAttribute("role") === "listbox" ? trigger : ownedListbox(trigger);
   if (lb) return visibleOptions(lb);
+  // A trigger that names no list and says it is collapsed (aria-expanded="false") owns no option that appears now: it is
+  // another widget's list rendering late. Remembered with when it was first seen, so that when this one does open, those are
+  // still not its own; but an option first seen within STRANGER_GRACE_MS of the flip to "true" was rendered a mutation
+  // batch before the attribute changed, which is this widget's own. `trust` (asked on every read, never remembered) takes them
+  // all, for a widget that never keeps aria-expanded current: see watchList.
+  const expanded = trigger.getAttribute("aria-expanded");
+  const now = Date.now();
+  if (expanded === "true" && strangers) for (const [o, at] of strangers) if (now - at <= STRANGER_GRACE_MS) strangers.delete(o);
   for (const s of [trigger.getRootNode() as ParentNode, trigger.ownerDocument]) {
-    const opts = visibleOptions(s).filter(o => !before.has(o));
-    if (opts.length) return opts;
+    const all = visibleOptions(s).filter(o => !before.has(o));
+    const trusting = all.length > 0 && trust?.(all) === true;
+    const opts = trusting ? all : all.filter(o => !strangers?.has(o));
+    if (opts.length) {
+      if (expanded !== "false" || trusting) return opts;
+      if (strangers) for (const o of opts) if (!strangers.has(o)) strangers.set(o, now);
+      return [];
+    }
   }
   return [];
 }
+
+/** Whether a list that appeared beside `trigger` belongs to some other widget: one that says it is open, or one that names it. */
+function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolean {
+  const doc = trigger.ownerDocument;
+  for (const el of Array.from(doc.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) if (el !== trigger) return true;
+  const ids = new Set<string>();
+  for (const o of opts) {
+    let n: HTMLElement | null = o.parentElement;
+    for (let d = 0; n && d < 12; d++, n = n.parentElement) {
+      if (n.getAttribute("role") !== "listbox") continue;
+      const id = n.getAttribute("id");
+      if (id) ids.add(id);
+      break;
+    }
+  }
+  if (ids.size === 0) return false;
+  for (const el of Array.from(doc.querySelectorAll("[aria-controls],[aria-owns]"))) {
+    if (el === trigger) continue;
+    for (const a of ["aria-controls", "aria-owns"]) for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
+  }
+  return false;
+}
+
+/**
+ * What a widget is showing, read as shown() reads it, with the options it must not take as its own tracked. `allowTrust` is
+ * called when the open sequence ended with only options another widget could own while this one still says "false" (a widget
+ * that never updates its state): from then on they are taken, but only on a read where no other combobox says it is open and
+ * no other trigger names the list they sit in. Checked every read, so a later foreign list is never adopted.
+ */
+function watchList(trigger: HTMLElement) {
+  const before = new Set(visibleOptions(trigger.ownerDocument)); // options on screen before this widget is opened are not its own
+  const strangers = new Map<HTMLElement, number>();
+  let allowed = false;
+  return {
+    strangers,
+    showing: (): HTMLElement[] => shown(trigger, before, strangers, opts => allowed && !foreignList(trigger, opts)),
+    allowTrust: (): void => { allowed = true; },
+  };
+}
+
+/** An option first seen this recently before its trigger reports aria-expanded="true" was rendered with that open, not by another widget. */
+const STRANGER_GRACE_MS = 150;
+
+/** The longest a typed search is given to list an option, and how long its list must stand unchanged before a resemblance is taken. */
+export const TYPED_SETTLE_MS = 2500;
+export const TYPED_STABLE_MS = 300;
+
+/** What a drive may know beyond its pick: how sure the last pick was, the fill's typed-wait budget, and the kind of field. */
+interface DriveCtl {
+  /** Whether the last pick was the option's own text (exact or normalized), not a resemblance: taken at once, where a resemblance waits for a settled list. */
+  exact?: () => boolean;
+  /** The fill's drive-time budget (Typing.budget), its deadline (until) and the rounds clock's exclusion: the typed wait draws from them. */
+  budget?: PromptBudget;
+  excluding?: Typing["excluding"];
+  /** A city search is never cleared and re-listed: its list is the site's own answer to what was typed. */
+  city?: boolean;
+}
+
+/** What a drive saw, for its caller: the report names it, never the page's text. */
+interface DriveSeen { emptyList?: boolean; typed?: boolean; why?: Detail; options?: number; /** A wait was skipped or cut short by the combobox budget or the deadline. */ stopped?: boolean }
 
 /**
  * Open a combobox/listbox/button dropdown, click the option `pick` chooses
  * from the option texts, and check the widget shows it. A typeahead input is
  * typed into only when `typeahead` is true (the user opted in: typing can make
  * the site run its own autocomplete request) and the open list has no
- * acceptable option; then it is typed into once, and cleared again if that did
- * not help. Returns false, leaving the field as it was, when any step does not
- * happen; "check" when the choice was made but the widget cannot show which
+ * acceptable option; then it is typed into once and its list is waited for (a remote search lists after a delay):
+ * an option that is the saved text is taken as soon as it shows, one that only resembles it once the list has
+ * stood unchanged for TYPED_STABLE_MS, and the wait ends at TYPED_SETTLE_MS, the fill's budget or its deadline.
+ * If the typed text found nothing, and the list it started from was complete, the text is cleared so the
+ * meaning picker (`late`) sees the whole list. The field is cleared again if nothing helped. Returns false, leaving the field as it was, when any step does not
+ * happen (`seen.why` says which); "check" when the choice was made but the widget cannot show which
  * (fill it for review); "ok" when it shows the chosen option.
  */
-async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false): Promise<false | "ok" | "check"> {
+async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => string | null, typed: string, typeahead = false, seen: DriveSeen = {},
+  late?: (options: string[]) => Promise<string | null>, ctl?: DriveCtl): Promise<false | "ok" | "check"> {
+  if (isPromptInput(trigger)) return false; // a Workday prompt is driven by drivePrompt alone
   const isInput = trigger.localName === "input";
   // Watch the page and, for a widget inside a shadow root, that root too: its list
   // usually renders there, where a document observer hears nothing.
   const root = widgetRoots(trigger);
-  const before = new Set(visibleOptions(trigger.ownerDocument)); // options on screen before this widget is opened are not its own
-  const showing = (): HTMLElement[] => shown(trigger, before);
+  const { strangers, showing, allowTrust } = watchList(trigger);
+  // Every wait past the first open draws from the Fill's budget and deadline (Typing.budget), as the typed wait does: none starts
+  // when they are spent, and the rounds' clock leaves the time out (excluding).
+  const b = ctl?.budget;
+  // The comboboxes' own share (COMBO_FILL_CAP_MS), so a fill full of searches cannot use up the Workday prompts' time. A wait that is
+  // skipped or ended short by that share or the deadline is a cut: the Fill says it was stopped short and the row is search_slow.
+  const roomFor = (cap: number): number => Math.min(cap, b ? COMBO_FILL_CAP_MS - (b.comboSpent ?? 0) : Infinity, (b?.until ?? Infinity) - Date.now());
+  const stop = (): void => { seen.stopped = true; if (b) b.cut = true; };
+  const timed = async (cap: number, cond: () => boolean): Promise<boolean> => {
+    const start = Date.now();
+    const room = roomFor(cap);
+    if (room <= 0) { stop(); return false; }
+    const wait = waitFor(cond, room, root);
+    let got = false;
+    try { got = await (ctl?.excluding ? ctl.excluding(wait) : wait); } finally { if (b) b.comboSpent = (b.comboSpent ?? 0) + Math.max(0, Date.now() - start); }
+    if (!got && room < cap) stop();
+    return got;
+  };
   const choose = (): HTMLElement | null => {
     const opts = showing();
+    seen.options = Math.max(seen.options ?? 0, opts.length);
     const texts = opts.map(txt);
     const p = pick(texts);
     return p === null ? null : opts[texts.indexOf(p)] ?? null;
   };
   let typedHere = false;
-  const giveUp = (): false => {
+  const giveUp = (why: Detail): false => {
+    seen.why = why;
     if (typedHere) setText(trigger as HTMLInputElement, "");
     if (showing().length > 0) key(trigger, "Escape");
     return false;
@@ -388,14 +533,84 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       key(trigger, "ArrowDown");
       await waitFor(() => showing().length > 0, 300, root);
     }
+    // Only options another widget could own, and this one still saying "false": take them (a widget that never updates its state).
+    if (showing().length === 0 && strangers.size > 0) allowTrust();
+    // One more open, for a widget that ignored the first (it was not ready for a click) and says so: it still reports itself
+    // closed and nothing at all has appeared since. Within the budget; a list that is showing is never clicked again.
+    if (showing().length === 0 && strangers.size === 0 && trigger.getAttribute("aria-expanded") === "false") {
+      if (roomFor(1) <= 0) stop();
+      else {
+        trigger.focus();
+        realClick(trigger);
+        if (!(await timed(500, () => showing().length > 0)) && roomFor(1) > 0) {
+          key(trigger, "ArrowDown");
+          await timed(300, () => showing().length > 0);
+        }
+      }
+    }
   }
   let target = choose();
+  let complete = false;
   if (!target && isInput && typed && typeahead) {
-    setText(trigger as HTMLInputElement, typed);
-    typedHere = true;
-    await waitFor(() => (target = choose()) !== null, 900, root);
+    // The list as it stands now is the list to restore if the typed text finds nothing: complete only when none of it is cut short.
+    const listed = showing();
+    complete = listed.length > 0 && completeOptionTexts(listed).length > 0;
+    if (roomFor(TYPED_SETTLE_MS) <= 0) {
+      stop();
+    } else {
+      setText(trigger as HTMLInputElement, typed);
+      typedHere = true;
+      seen.typed = true;
+      let stableKey = "";
+      let stableSince = 0;
+      const found = (): boolean => {
+        const t = choose();
+        if (t === null) { stableKey = ""; return false; }
+        target = t;
+        if (!ctl?.exact || ctl.exact()) return true;
+        const k = showing().map(txt).join("\u0001");
+        if (k !== stableKey) { stableKey = k; stableSince = Date.now(); }
+        return Date.now() - stableSince >= TYPED_STABLE_MS;
+      };
+      if (!(await timed(TYPED_SETTLE_MS, found))) target = null;
+    }
+    // The typed text left no option that maps, the list it started from was complete, it shows fewer options now and a picker is to
+    // read them: a short value can be a substring of wrong options, so the text is cleared and the picker reads the whole list.
+    // A list that shows nothing once cleared (it lists only for typed text) gets the text back, and is read as the site's
+    // search filtered it. All within the budget; a clear it cannot afford is a cut.
+    if (!target && typedHere && complete && late && !ctl?.city) {
+      if (roomFor(1) <= 0) stop();
+      else {
+        // Cleared, then waited for (within the budget) until the option set is no longer the filtered one it was.
+        const filtered = showing().map(txt).join("\u0001");
+        setText(trigger as HTMLInputElement, "");
+        typedHere = false;
+        await timed(600, () => showing().map(txt).join("\u0001") !== filtered);
+        if (showing().length === 0 && roomFor(1) > 0) {
+          setText(trigger as HTMLInputElement, typed);
+          typedHere = true;
+          await timed(600, () => showing().length > 0);
+        }
+      }
+    }
   }
-  if (!target) return giveUp();
+  // No option maps by its words, shown or typed for (the site's own search goes first: it can list the exact option): `late`
+  // (an embedding, similar.ts) may name one of what is showing now while the list stays open. It names one of the texts it
+  // was shown, which is looked up again in the list as it is now.
+  if (!target && late && showing().length > 0) {
+    let p: string | null = null;
+    try { p = await late(showing().map(txt)); } catch { p = null; }
+    if (p !== null) {
+      target = showing().find(o => txt(o) === p) ?? null;
+      // The named option left the list while it was being read: choose nothing else in its name (no typing either).
+      if (!target) return giveUp("no_option_matched");
+    }
+  }
+  if (!target) {
+    // An open search box that lists nothing until something is typed (a city search): say so, for the hint below.
+    if (isInput && !typeahead) seen.emptyList = showing().length === 0;
+    return giveUp(seen.stopped ? "search_slow" : (seen.options ?? 0) > 0 ? "no_option_matched" : "list_empty");
+  }
   const chosenText = txt(target);
   const want = normalizeLabel(chosenText);
   const wantDigits = codeDigits(chosenText);
@@ -421,15 +636,92 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   };
   // A widget that already shows the chosen option needs no wait for a verdict.
   verdict = judge();
-  if (verdict === null && (!(await waitFor(() => (verdict = judge()) !== null, 600, root)) || verdict === null)) return giveUp();
+  if (verdict === null && (!(await waitFor(() => (verdict = judge()) !== null, 600, root)) || verdict === null)) return giveUp("kept_not");
   if (showing().length > 0 && trigger.getAttribute("role") !== "listbox") key(trigger, "Escape");
   return verdict;
 }
 
-function pickFrom(values: string[]): (options: string[]) => string | null {
-  return options => {
-    for (const v of values) { const r = mapChoice(v, options); if (r !== null) return r; }
-    return null;
+/** The first saved value that maps onto the options shown. `inferred` says whether the last pick only read alike (mapChoiceFor). */
+/** At most this many option texts are read from one opened dropdown. */
+const MAX_PEEKED_OPTIONS = 200;
+
+/**
+ * The texts of the options an open list shows, when that is the whole list; empty when it is cut short or shows nothing. A
+ * list cut short is not the list: past the cap, or a virtualized one that shows a window of a longer set (aria-setsize).
+ * Sent as complete, it would make a real option look like one the form lacks; unknown is honest. aria-setsize="-1" says the
+ * size is not known: the list may well go on.
+ */
+function completeOptionTexts(els: HTMLElement[]): string[] {
+  const all = [...new Set(els.map(txt).filter(t => t !== ""))];
+  const sizes = els.map(e => Number(e.getAttribute("aria-setsize")) || 0);
+  const declared = Math.max(0, ...sizes);
+  return all.length > MAX_PEEKED_OPTIONS || declared > all.length || sizes.some(s => s < 0) ? [] : all;
+}
+
+/**
+ * The options a closed dropdown lists once it is opened, read and closed again with nothing chosen: opened by a click
+ * only (an arrow key can change the value of some selects), closed with Escape. Empty when it lists nothing (a search
+ * box, or one that did not open), so the caller keeps treating its options as unknown.
+ */
+export async function peekOptions(trigger: HTMLElement): Promise<string[]> {
+  const root = widgetRoots(trigger);
+  const { strangers, showing, allowTrust } = watchList(trigger);
+  const wasOpen = showing().length > 0;
+  if (!wasOpen) {
+    trigger.focus();
+    realClick(trigger);
+    // A widget that stays "closed" while its own list shows is read as it always was (watchList's trust, never over a foreign list).
+    if (!(await waitFor(() => showing().length > 0, 600, root)) && strangers.size > 0) allowTrust();
+  }
+  const texts = completeOptionTexts(showing());
+  if (!wasOpen && showing().length > 0) key(trigger, "Escape");
+  if (!wasOpen) trigger.blur();
+  return texts;
+}
+
+/** Review opens at most this many lazily loaded dropdowns, within this long in all. */
+export const MAX_PEEKS = 40;
+export const PEEK_BUDGET_MS = 6_000;
+
+/**
+ * The choices of each single dropdown whose options were not on the page (a combobox that loads them when opened),
+ * read by opening it (peekOptions). Bounded by MAX_PEEKS and PEEK_BUDGET_MS; a field it could not read keeps its
+ * options unknown. `peek` and `now` are the page and the clock, given by tests.
+ */
+export async function peekLazyOptions(
+  refs: readonly FieldRef[],
+  peek: (el: HTMLElement) => Promise<string[]> = peekOptions,
+  now: () => number = Date.now,
+): Promise<Map<FieldRef, string[]>> {
+  const out = new Map<FieldRef, string[]>();
+  const end = now() + PEEK_BUDGET_MS;
+  let n = 0;
+  for (const ref of refs) {
+    if (n >= MAX_PEEKS || now() > end) break;
+    const el = ref.els[0];
+    // A Workday prompt lists nothing until searched, and a click on its box cannot be closed again with Escape.
+    if (ref.widget !== "combobox" || ref.info.options.length > 0 || ref.els.length !== 1 || !el?.isConnected || isPromptInput(el)) continue;
+    n++;
+    try {
+      const opts = await peek(el);
+      if (opts.length > 0) out.set(ref, opts);
+    } catch { /* unread: its options stay unknown */ }
+  }
+  return out;
+}
+
+function pickFrom(values: string[], question: string): { pick: (options: string[]) => string | null; inferred: () => boolean; exact: () => boolean } {
+  let inferred = false;
+  return {
+    pick: options => {
+      for (const v of values) {
+        const r = mapChoiceFor(v, options, question);
+        if (r !== null) { inferred = r.inferred; return r.option; }
+      }
+      return null;
+    },
+    inferred: () => inferred,
+    exact: () => !inferred,
   };
 }
 
@@ -441,22 +733,428 @@ function pickFrom(values: string[]): (options: string[]) => string | null {
  * no option is skipped and the fill is flagged for review; none chosen at all
  * is "manual".
  */
-async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean): Promise<Result> {
+async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, question: string, typing: Typing): Promise<Result> {
   let chosen = 0;
+  let check = false;
+  const seen: DriveSeen = {};
   for (const v of values) {
-    if (mapChoice(v, readWidgetValue(el)) !== null) { chosen++; continue; }
+    const already = mapChoiceFor(v, readWidgetValue(el), question);
+    if (already !== null) { chosen++; check ||= already.inferred; continue; }
     const have = new Set(readWidgetValue(el).map(normalizeLabel));
-    const ok = await driveCombo(el, opts => mapChoice(v, opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead);
-    if (ok !== false) chosen++;
+    const p = pickFrom([v], question);
+    const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead, seen, undefined, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
+    if (ok !== false) { chosen++; check ||= ok === "check" || p.inferred(); }
   }
-  return chosen === 0 ? { ok: false, reason: "manual" } : { ok: true, review: chosen < values.length };
+  return chosen === 0
+    ? { ok: false, reason: "manual", code: seen.why ?? "no_option_matched", ...(seen.options !== undefined ? { options: seen.options } : {}) }
+    : { ok: true, review: chosen < values.length || check, ...(seen.options !== undefined ? { options: seen.options } : {}) };
+}
+
+// --- Workday prompts -----------------------------------------------------------------------------
+// A search-and-pick field (workdayprompt.ts): typed into, searched with Enter, one leaf option clicked, and counted
+// filled only when this field's own chip list then shows the pick. The list is virtualised, so choosing from what
+// is on screen without searching is not possible: these prompts are typed by default, whatever the Vani popup's
+// "type into search-as-you-type fields" says (extension/README.md, "Workday prompts"). Everything else leaves the
+// field as it was and is "manual".
+
+/**
+ * The most prompt drive time one whole fill (every round, every prompt) may spend. A tab-wide Fill must answer within
+ * frames.ts FRAME_REPLY_MS (20 s): 12 s of prompts plus one close wait past the cap (the cleanup of the last drive) leaves the
+ * rounds' own budget (rounds.ts ROUNDS_BUDGET_MS, which leaves prompt time out) under that limit. The whole Fill is also held
+ * to one deadline, FILL_SOFT_MS below.
+ */
+export const PROMPT_FILL_CAP_MS = 12_000;
+/**
+ * One Fill's wall-clock deadline, started when performFill starts, which every slow phase draws from: the entries phase
+ * (its scans included), the Workday prompts, the rounds and the sweep. No new step of those starts past FILL_SOFT_MS; the
+ * sweep of untouched entries starts no Delete past FILL_HARD_MS. Each phase can still overshoot by one wait (a prompt's close
+ * wait, an entry's delete wait), so a tab-wide Fill replies by FILL_HARD_MS plus that, inside frames.ts FRAME_REPLY_MS
+ * (20 s) with room left (test/workdayentries.test.ts derives it from these constants). The native waits made for the fields (the
+ * resume and cover letter fetches, the contacts' get and choose) end by FILL_HARD_MS and no call starts past it (nativewait.ts), so they
+ * add nothing to that overshoot. Not covered: the opening read of the bank and the meaning wait, which have their own limits.
+ */
+export const FILL_SOFT_MS = 12_000;
+export const FILL_HARD_MS = 15_000;
+export interface FillDeadline { soft: number; hard: number }
+export const newFillDeadline = (now = Date.now()): FillDeadline => ({ soft: now + FILL_SOFT_MS, hard: now + FILL_HARD_MS });
+/** How long each step is waited for, in ms (field: one field's whole drive; total: one fill's). An object so a test can shorten them. */
+export const PROMPT_TIMING = { results: 3000, chip: 2000, close: 1000, field: 10_000, total: PROMPT_FILL_CAP_MS };
+/** The longest saved value typed into a prompt, and how many values one field is given. */
+const MAX_PROMPT_VALUE = 120;
+const MAX_PROMPT_VALUES = 20;
+
+/** The prompt drive time a fill has used; one per fill (content.ts), shared by its rounds. */
+export interface PromptBudget {
+  spent: number;
+  /** Epoch ms of the fill's deadline (FILL_SOFT_MS): no prompt step starts past it. */
+  until?: number;
+  /** Set when a prompt or a combobox search was left undone because that deadline came or a budget was spent: the Fill says to press it again. */
+  cut?: boolean;
+  /** The combobox drive time this fill has used (typed searches, re-opens, clears): its own COMBO_FILL_CAP_MS, so the prompts' `spent` is never eaten by it. */
+  comboSpent?: number;
+}
+/** The most combobox wait time one whole fill may spend past each field's first open; the same deadline (until) also ends it. */
+export const COMBO_FILL_CAP_MS = 6_000;
+export const newPromptBudget = (until?: number): PromptBudget => (until === undefined ? { spent: 0 } : { spent: 0, until });
+
+/** Why a prompt was left as it was: fixed texts, never the page's own. */
+const PROMPT_WHY = {
+  idle: "the page did not open the choices",
+  empty: "the search found no choices",
+  categories: "the search found only categories, which Vani does not open",
+  nomatch: "none of the choices read like the saved answer",
+  taken: "that choice is already selected, and choosing it again would remove it",
+  unseen: "the page did not show the choice as chosen",
+  stuck: "the open choices would not close",
+  value: "the saved answer is too long to search for",
+  slow: "the page was too slow to take every saved value",
+  gone: "the field left the page",
+  open: "the choices stayed open after the pick: click elsewhere on the page to close them",
+} as const;
+
+/**
+ * What the fill report calls each reason above (fillreportwire DETAILS), or null when it names none: a choice already taken, a
+ * pick the page did not show as chosen, a saved answer too long to search for, and the note that the choices stayed open (a
+ * pick that worked) are no failure the report has a word for. idle (the page never opened the choices) is the page being slow.
+ * Total over PROMPT_WHY, so a reason added there must say what it is called here.
+ */
+export const PROMPT_CODE: Record<keyof typeof PROMPT_WHY, Detail | null> = {
+  idle: "prompt_slow",
+  empty: "no_option_matched",
+  categories: "only_categories",
+  nomatch: "no_option_matched",
+  taken: null,
+  unseen: null,
+  stuck: "prompt_stuck",
+  value: null,
+  slow: "prompt_slow",
+  gone: "prompt_gone",
+  open: null,
+};
+
+/** The report name of a PROMPT_WHY text, or undefined. */
+function promptCode(why: string): Detail | undefined {
+  const key = (Object.keys(PROMPT_WHY) as Array<keyof typeof PROMPT_WHY>).find(k => PROMPT_WHY[k] === why);
+  return key === undefined ? undefined : PROMPT_CODE[key] ?? undefined;
+}
+
+type PromptKind = "failed" | "has_value" | "present";
+/** stop: the page is not answering (no popup, or one that will not close), so the next value would wait just as long. kind: why nothing was added. */
+type PromptTry =
+  | { ok: true; review: boolean; added: PromptAdded[]; open: boolean }
+  | { ok: false; detail: string; stop: boolean; kind: PromptKind; open: boolean };
+
+/** A chip Fill confirmed adding: its element and its label as read. Undo deletes these and no other. */
+interface PromptAdded { chip: HTMLElement; label: string }
+/** The chips Fill added to a field since restoreFor made its undo closure: the closure and the drive share the array. */
+const promptRecords = new WeakMap<Element, PromptAdded[]>();
+
+/** What one drive is given: the field's mode and chips as scanned, and the moment its own budget ends. */
+interface PromptDrive { multi: boolean; overwrite: boolean; seen: string[]; end: number }
+
+const chipLabelsOf = (box: Element): string[] => promptChips(box).map(chipLabel).filter(l => l !== "");
+
+/** The chips a field held at one moment: how many of each label, and the elements. */
+interface ChipSnap { counts: Map<string, number>; els: Set<HTMLElement> }
+function chipSnap(box: Element): ChipSnap {
+  const counts = new Map<string, number>();
+  for (const l of chipLabelsOf(box)) counts.set(exactLabel(l), (counts.get(exactLabel(l)) ?? 0) + 1);
+  return { counts, els: new Set(promptChips(box)) };
+}
+
+/** The chips the field holds now beyond the snapshot, newest last: by label count (a page may re-render every chip), preferring elements not in it. */
+function chipsSince(box: Element, snap: ChipSnap): PromptAdded[] {
+  const byLabel = new Map<string, HTMLElement[]>();
+  for (const c of promptChips(box)) {
+    const l = chipLabel(c);
+    if (l === "") continue;
+    byLabel.set(exactLabel(l), [...(byLabel.get(exactLabel(l)) ?? []), c]);
+  }
+  const out: PromptAdded[] = [];
+  for (const [k, cs] of byLabel) {
+    const extra = cs.length - (snap.counts.get(k) ?? 0);
+    if (extra <= 0) continue;
+    const ordered = [...cs.filter(c => snap.els.has(c)), ...cs.filter(c => !snap.els.has(c))];
+    for (const c of ordered.slice(-extra)) out.push({ chip: c, label: chipLabel(c) });
+  }
+  return out;
+}
+
+/**
+ * Is the saved value among these chips? By its own words, case and spacing only ("C#" is not "C++"); or when the
+ * option the matcher would pick for it is one of them (an earlier inferred pick), unless that pick is only a
+ * punctuation collision with it.
+ */
+function chipHolds(labels: string[], value: string, question: string): boolean {
+  const want = exactLabel(value);
+  if (labels.some(l => exactLabel(l) === want)) return true;
+  const p = pickFrom([value], question).pick(labels);
+  return p !== null && !(normalizeLabel(p) === normalizeLabel(value) && exactLabel(p) !== want);
+}
+
+/**
+ * Does this field take several values right now? Never when a popup said single; else as the popup said before. With no popup
+ * seen yet, as it was scanned, unless the chips have changed since and now read as a single-select's (exactly one): a chip the
+ * person added meanwhile is not a reason to add beside it.
+ */
+function takesSeveral(box: Element, d: PromptDrive, popupMode: "single" | "multi" | null): boolean {
+  if (!d.multi || popupMode === "single") return false;
+  const known = knownPromptMode(box);
+  if (known) return known === "multi";
+  const labels = chipLabelsOf(box).map(exactLabel);
+  return labels.length !== 1 || sameLabels(labels, d.seen);
+}
+
+const sameLabels = (a: string[], b: string[]): boolean => a.length === b.length && [...a].sort().every((l, i) => l === [...b].sort()[i]);
+
+function typeInto(el: HTMLElement, text: string): void {
+  const w = winOf(el);
+  const input = el as HTMLInputElement;
+  input.focus({ preventScroll: true });
+  assign(input, text);
+  const Ctor = (w as { InputEvent?: typeof InputEvent }).InputEvent ?? w.Event;
+  el.dispatchEvent(new Ctor("input", { bubbles: true, inputType: "insertText", data: text } as InputEventInit));
+}
+
+function pressEnter(el: HTMLElement): void {
+  const w = winOf(el);
+  for (const type of ["keydown", "keypress", "keyup"]) {
+    el.dispatchEvent(new w.KeyboardEvent(type, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true }));
+  }
+}
+
+/** What a click to close a popup must not land on: a control or a link would act. */
+const CLICKABLE = "a, button, label, input, select, textarea, [role=button], [role=link], [role=combobox], [role=textbox], [contenteditable]";
+
+/**
+ * Where to click to close this prompt's popup (it closes on a click outside it; Escape does not): the page's job
+ * heading, else the first visible h1 to h3, when it is outside the popup and every prompt and holds or sits in no
+ * control or link; else the body.
+ */
+function closeTarget(box: HTMLElement): HTMLElement {
+  const doc = box.ownerDocument;
+  const popup = promptPopup(box);
+  const usable = (h: HTMLElement): boolean =>
+    h.getClientRects().length > 0 && !h.contains(box) && !box.contains(h) && !(popup && (popup.contains(h) || h.contains(popup)))
+    && h.closest(CLICKABLE) === null && h.closest(PROMPT_BOX) === null && h.querySelector(CLICKABLE) === null;
+  const find = (sel: string): HTMLElement | undefined => Array.from(doc.querySelectorAll<HTMLElement>(sel)).slice(0, 50).find(usable);
+  return find("[data-automation-id=jobTitleHeading]") ?? find("h1, h2, h3") ?? doc.body;
+}
+
+/** Close this prompt's popup with a click outside it, waiting at most ms; true once it is gone. */
+async function closePrompt(box: HTMLElement, ms: number): Promise<boolean> {
+  if (!promptPopup(box)) return true;
+  realClick(closeTarget(box), false);
+  return waitFor(() => promptPopup(box) === null, Math.max(0, ms), widgetRoots(box));
+}
+
+/** Search text is a query, never an answer: clear what is left in the box and leave it (Workday clears it on blur too). */
+function clearSearch(el: HTMLElement): void {
+  const input = el as HTMLInputElement;
+  if (input.value !== "") {
+    assign(input, "");
+    fire(el, "input");
+  }
+  if (activeIn(el) === el) el.blur();
+}
+
+/** Search for one value in a prompt and click the option it names, once; the chip list, read again after the cleanup, says what took. */
+async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string, d: PromptDrive): Promise<PromptTry> {
+  const roots = widgetRoots(el);
+  let mode: "single" | "multi" | null = null;
+  const left = (): number => d.end - Date.now();
+  const gone = (): boolean => !el.isConnected || !box.isConnected;
+  const fail = (detail: string, stop = false, kind: PromptKind = "failed", open = false): PromptTry => ({ ok: false, detail, stop, kind, open });
+  if (gone()) return fail(PROMPT_WHY.gone, true);
+  if (left() <= 0) return fail(PROMPT_WHY.slow, true);
+  // A popup left open by an earlier value shows that search's results: close it first, so only this search's are chosen from.
+  if (!(await closePrompt(box, Math.min(PROMPT_TIMING.close, left())))) return fail(PROMPT_WHY.stuck, true, "failed", true);
+  // The field as it is now, not as it was scanned: a single-select that holds a chip is never driven (unless Fill was asked to
+  // overwrite the very chips it saw), and a value already held is not added again.
+  const guard = (also = ""): PromptKind | null => {
+    const labels = chipLabelsOf(box);
+    if (!takesSeveral(box, d, mode) && labels.length > 0 && (!d.overwrite || !sameLabels(labels.map(exactLabel), d.seen))) return "has_value";
+    if (chipHolds(labels, value, question) || (also !== "" && labels.some(l => exactLabel(l) === exactLabel(also)))) return "present";
+    return null;
+  };
+  const before = guard();
+  if (before) return fail("", before === "has_value", before);
+  const snap = chipSnap(box);
+  let why: string = PROMPT_WHY.idle;
+  let stop = false;
+  let kind: PromptKind = "failed";
+  let clicked: string | null = null;
+  let inferred = false;
+  let open = false;
+  try {
+    typeInto(el, value);
+    pressEnter(el);
+    const ready = (): boolean => {
+      const popup = promptPopup(box);
+      const list = popup?.querySelector("[data-uxi-widget-type=multiselectlist]");
+      return popup !== null && list?.getAttribute("data-uxi-multiselectlist-issearch") === "true" && promptOptions(popup).length > 0;
+    };
+    const wait = Math.min(PROMPT_TIMING.results, left());
+    const up = wait > 0 && (await waitFor(() => gone() || ready(), wait, roots));
+    if (gone()) { why = PROMPT_WHY.gone; stop = true; }
+    else if (!up || !ready()) {
+      if (promptPopup(box)) why = PROMPT_WHY.empty; else { why = left() <= 0 ? PROMPT_WHY.slow : PROMPT_WHY.idle; stop = true; }
+    } else {
+      const popup = promptPopup(box)!;
+      mode = notePromptMode(box, popup);
+      const options = promptOptions(popup);
+      const leaves = options.filter(o => o.isLeaf && o.label !== "");
+      const p = pickFrom([value], question);
+      const chosen = p.pick(leaves.map(o => o.label));
+      if (chosen === null) why = options.some(o => o.isLeaf) ? PROMPT_WHY.nomatch : PROMPT_WHY.categories;
+      else {
+        const target = leaves.find(o => o.label === chosen)!;
+        const g = guard(target.label);
+        if (g) { kind = g; stop = g === "has_value"; }
+        // Clicking a checked option of a multi-select removes it: only an option that positively reads not selected is clicked.
+        else if (target.selected || !target.leaf) why = PROMPT_WHY.taken;
+        else {
+          realClick(target.leaf, false); // nothing is awaited between the last read of the field and this click
+          clicked = target.label;
+          inferred = p.inferred();
+          const want = exactLabel(target.label);
+          const had = snap.counts.get(want) ?? 0;
+          await waitFor(() => gone() || chipLabelsOf(box).filter(l => exactLabel(l) === want).length > had, Math.min(PROMPT_TIMING.chip, Math.max(0, left())), roots);
+          why = PROMPT_WHY.unseen;
+        }
+      }
+    }
+  } finally {
+    // Cleanup never decides the outcome: the chip list does, read again below.
+    // The text goes first: clearing it can make the page refresh the list, which the click outside then closes.
+    if (!gone()) {
+      try { clearSearch(el); } catch { /* the text is left for the page's blur */ }
+      try { open = !(await closePrompt(box, PROMPT_TIMING.close)); } catch { /* the popup is left for the page */ }
+      try { clearSearch(el); } catch { /* as above */ }
+    }
+  }
+  if (kind !== "failed") return fail("", stop, kind, open); // the field already had it, or someone else filled it: nothing here is Fill's
+  if (gone()) return fail(PROMPT_WHY.gone, true);
+  // Every way out reads the chips again against the ones before this value: a pick that took (a sole match Enter chose, a chip
+  // that reads differently from its option, one that came late) is Fill's, recorded for undo, and never green unless it is the value.
+  const added = chipsSince(box, snap);
+  if (added.length === 0) return fail(why, stop, "failed", open);
+  const mine = clicked !== null ? added.filter(a => exactLabel(a.label) === exactLabel(clicked!)) : [];
+  const own = mine.length > 0 ? mine.slice(0, 1) : added;
+  const sure = own.some(a => exactLabel(a.label) === exactLabel(value))
+    || (clicked !== null && mine.length > 0 && !inferred && !(normalizeLabel(clicked) === normalizeLabel(value) && exactLabel(clicked) !== exactLabel(value)));
+  return { ok: true, review: !sure, added: own, open };
+}
+
+/** Put focus back on what had it, unless the person has moved it since (this field's own focus is let go). */
+function giveBackFocus(el: HTMLElement, prev: Element | null): void {
+  try {
+    const doc = el.ownerDocument;
+    if (!prev || prev === el || prev === doc.body || !prev.isConnected || typeof (prev as HTMLElement).focus !== "function") return;
+    let cur = activeIn(el);
+    if (cur === el) { el.blur(); cur = activeIn(el); }
+    if (cur !== null && cur !== doc.body) return;
+    (prev as HTMLElement).focus({ preventScroll: true });
+  } catch { /* focus is the page's */ }
+}
+
+interface PromptRun { multi: boolean; overwrite: boolean; seen: string[]; budget: PromptBudget; record: PromptAdded[] }
+
+async function drivePrompt(el: HTMLElement, values: string[], question: string, run: PromptRun): Promise<Result> {
+  const box = promptBox(el);
+  const wanted = [...new Set(values.map(v => v.trim()).filter(v => v !== ""))].slice(0, MAX_PROMPT_VALUES);
+  if (!box) return { ok: false, reason: "manual", code: PROMPT_CODE.gone! }; // no prompt left to drive: the page replaced it
+  if (!box.getAttribute("id")) return { ok: false, reason: "manual" }; // a prompt with nothing to tie its popup to: there, but not drivable, and no report name for that
+  if (wanted.length === 0) return { ok: false, reason: "manual" };
+  // One budget for this field and one for the whole fill: no step is started past either.
+  const start = Date.now();
+  const byDeadline = (run.budget.until ?? Infinity) - start;
+  const room = Math.min(PROMPT_TIMING.total - run.budget.spent, byDeadline);
+  const cutBy = (): void => { if (byDeadline <= Math.min(PROMPT_TIMING.field, PROMPT_TIMING.total - run.budget.spent)) run.budget.cut = true; };
+  if (room <= 0) { cutBy(); return { ok: false, reason: "manual", detail: PROMPT_WHY.slow, code: PROMPT_CODE.slow! }; }
+  const d: PromptDrive = { multi: run.multi, overwrite: run.overwrite, seen: run.seen, end: start + Math.min(PROMPT_TIMING.field, room) };
+  const prev = activeIn(el);
+  let added = 0, present = 0, missed = 0;
+  let stoppedHas = false, review = false, open = false;
+  let why = "";
+  try {
+    for (const v of wanted) {
+      if (!el.isConnected) { missed++; why ||= PROMPT_WHY.gone; break; }
+      if (!takesSeveral(box, d, null) && added + present > 0) break; // a single-select holds one value
+      if (Date.now() >= d.end) { missed++; why ||= PROMPT_WHY.slow; cutBy(); break; }
+      if (chipHolds(chipLabelsOf(box), v, question)) { present++; continue; }
+      if (v.length > MAX_PROMPT_VALUE) { missed++; why ||= PROMPT_WHY.value; continue; }
+      const r = await addPromptValue(el, box, v, question, d);
+      open ||= r.open;
+      if (r.ok) { added++; review ||= r.review; run.record.push(...r.added); }
+      else if (r.kind === "has_value") { stoppedHas = true; break; }
+      else if (r.kind === "present") present++;
+      else { missed++; why ||= r.detail; if (r.stop) break; }
+    }
+  } finally {
+    run.budget.spent += Math.max(0, Date.now() - start);
+    giveBackFocus(el, prev);
+  }
+  if (added === 0) {
+    if ((present > 0 || stoppedHas) && missed === 0) return { ok: false, reason: "has_value" };
+    const detail = [why, open ? PROMPT_WHY.open : ""].filter(Boolean).join("; ");
+    const code = promptCode(why); // the first reason: the joined text is for the person, the report names one thing
+    return { ok: false, reason: "manual", ...(detail ? { detail } : {}), ...(code ? { code } : {}) };
+  }
+  return { ok: true, review: missed > 0 || review, ...(open ? { detail: PROMPT_WHY.open } : {}) };
+}
+
+/** Prompts are driven one at a time: two open popups at once would each be read as the other's. */
+let promptQueue: Promise<unknown> = Promise.resolve();
+function fillPrompt(el: HTMLElement, values: string[], question: string, multi: boolean, typing: Typing): Promise<Result> {
+  // Read now, before the queue: what the field held when Fill reached it. The drive reads the field again when its turn comes.
+  const seen = (promptValue(el) ?? []).map(exactLabel);
+  let record = promptRecords.get(el);
+  if (!record) promptRecords.set(el, record = []);
+  const rec = record;
+  const run = promptQueue.then(() => drivePrompt(el, values, question, { multi, overwrite: typing.overwrite, seen, budget: typing.budget, record: rec }));
+  promptQueue = run.catch(() => undefined);
+  // The drive's time is the prompts', not the rounds': the caller's clock leaves it out of the rounds budget.
+  return typing.excluding ? typing.excluding(run) : run;
+}
+
+/**
+ * Delete the chips Fill confirmed adding, and only those that are still there; a chip that was there before or that
+ * someone added since is never touched. A replaced chip (a single-select overwritten) cannot be put back by deleting:
+ * when something that was there is gone, nothing is deleted and undo reports it manual instead of emptying the field.
+ */
+function promptRestore(el: HTMLElement): (() => void) | null {
+  const box = promptBox(el);
+  if (!box) return null;
+  const record: PromptAdded[] = [];
+  promptRecords.set(el, record);
+  const had = chipSnap(box);
+  return () => {
+    const now = chipSnap(box);
+    for (const [k, n] of had.counts) if ((now.counts.get(k) ?? 0) < n) return;
+    const used = new Set<HTMLElement>();
+    for (const a of record) {
+      const chips = promptChips(box);
+      let chip: HTMLElement | undefined = chips.includes(a.chip) ? a.chip : undefined;
+      if (!chip) {
+        // The page re-rendered its chips: the element is gone, but a label held more times than before is the one added.
+        const k = exactLabel(a.label);
+        const same = chips.filter(c => exactLabel(chipLabel(c)) === k && !used.has(c));
+        if (same.length > (had.counts.get(k) ?? 0)) chip = same.at(-1);
+      }
+      if (!chip || used.has(chip)) continue;
+      used.add(chip);
+      const charm = chip.querySelector<HTMLElement>("[data-automation-id=DELETE_charm]");
+      if (charm) realClick(charm, false);
+    }
+  };
 }
 
 /** ISO text for a native date or month input, or null when the saved value cannot be written there. */
-function isoFor(type: "date" | "month", saved: string): string | null {
+export function isoFor(type: "date" | "month", saved: string): string | null {
   const p = parseDate(saved);
   if (!p) return null;
-  if (type === "month") return `${p.y}-${p.m}`;
+  if (type === "month") return p.m ? `${p.y}-${p.m}` : null; // a year alone is not a month: "YYYY-" would be written and blanked
   return p.d ? `${p.y}-${p.m}-${p.d}` : null; // a month with no day is not a date
 }
 
@@ -519,6 +1217,7 @@ function setPart(el: HTMLElement, role: string, want: string): boolean {
 function fillSplitDate(ref: FieldRef, saved: string): { ok: boolean; partial: boolean; long?: string } {
   const p = parseDate(saved);
   if (!p) return { ok: false, partial: false };
+  if (p.m === "" && ref.parts?.includes("month")) return { ok: false, partial: false }; // a year alone is no month and year: never half a date
   let any = false, partial = false;
   let long: string | undefined;
   ref.els.forEach((el, k) => {
@@ -572,7 +1271,8 @@ function hasValue(ref: FieldRef): boolean {
   switch (ref.widget) {
     case "split-date": return ref.els.some(e => (e as HTMLInputElement).value !== "");
     case "split-phone": return (ref.els[1] as HTMLInputElement).value !== "";
-    case "combobox": return readWidgetValue(first).length > 0;
+    // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
+    case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
     case "aria-radio": return ref.els.some(e => e.getAttribute("aria-checked") === "true");
     case "aria-checkbox": return first.getAttribute("aria-checked") === "true";
     case "contenteditable": return (first.innerText || first.textContent || "").trim() !== "";
@@ -585,7 +1285,8 @@ function hasValue(ref: FieldRef): boolean {
   const k = ref.info.kind;
   if (k === "radio" || (k === "checkbox" && ref.els.length > 1)) return ref.els.some(e => (e as HTMLInputElement).checked);
   if (k === "checkbox") return (first as HTMLInputElement).checked;
-  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0;
+  // A Workday widget shows its file as an item, and may have emptied the input once it had it.
+  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0 || uploadItems(first) > 0;
   return ((first as HTMLInputElement).value ?? "") !== "";
 }
 
@@ -632,7 +1333,7 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   if (opts.forget !== false) forgetFills();
 }
 
-type Result = { ok: boolean; review?: boolean; reason?: FillOutcome["reason"]; detail?: string; recheck?: () => boolean };
+type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; recheck?: () => boolean };
 
 /** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it. */
 function keptResult(w: WriteResult): Result {
@@ -665,14 +1366,45 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
 /** A filled outcome the page then reverted. */
 const revertedOutcome = (o: FillOutcome): FillOutcome => ({ label: o.label, filled: false, reason: "manual", detail: KEPT_NOT, ...(o.key ? { key: o.key } : {}) });
 
-async function fillOne(ref: FieldRef, m: Match, typeahead: boolean): Promise<Result> {
+/** How a combobox is typed into: `city` when only the owner's city is typed (it fills yellow), and what is remembered of search boxes. */
+interface Typing {
+  /** Only the owner's city is typed (typeCity): it fills yellow. */
+  city: boolean;
+  /** The field is a city picker (contacts.ts isCityPicker), whether or not its city may be typed: its list is never cleared and re-listed, and its saved city may be widened. */
+  cityField: boolean;
+  /** The owner's saved city widened to "City, State" candidates (contacts.ts cityPlaces), to pick among a city search's options. */
+  places?: (city: string) => string[];
+  memo: SearchMemo; host: string; overwrite: boolean; budget: PromptBudget; excluding?: FillOptions["excluding"];
+}
+
+async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: FillOptions["pickOption"], typing: Typing): Promise<Result> {
   const el = ref.els[0]!;
+  // Only the prompt driver writes to a Workday prompt: a field made of one (a split phone's code control) is left for the person.
+  if (ref.els.some(isPromptInput) && !(ref.widget === "combobox" && ref.els.length === 1)) return { ok: false, reason: "manual" };
   switch (ref.widget) {
     case "combobox":
     {
-      if (ref.info.multi) return fillMulti(el, m.value, typeahead);
-      const r = await driveCombo(el, pickFrom(m.value), m.value[0] ?? "", typeahead);
-      return r ? { ok: true, review: r === "check" } : { ok: false, reason: "manual" };
+      if (isPromptInput(el)) return fillPrompt(el, m.value, ref.info.label, ref.info.multi === true, typing);
+      if (ref.info.multi) return fillMulti(el, m.value, typeahead, ref.info.label, typing);
+      // A search box already found to list nothing until typed into, on this host: no probe wait, and no typing was asked for.
+      if (!typeahead && el.localName === "input" && await typing.memo.has(typing.host, ref.info)) return { ok: false, reason: "manual", detail: TYPE_TO_SEARCH };
+      // A city search lists places as "City, State, Country": the saved city, widened by the owner's state, may take the one that fits.
+      const widened = typing.cityField && typing.places ? typing.places(m.value[0] ?? "") : [];
+      const p = pickFrom([...m.value, ...widened], ref.info.label);
+      const seen: DriveSeen = {};
+      // One saved value whose words are none of the options: the picker may name the option it means (yellow, with why).
+      let picked: string | null = null;
+      const value = m.value[0] ?? "";
+      const late = pickOption && m.value.length === 1 && value !== ""
+        ? async (texts: string[]) => (picked = await pickOption(value, texts, ref.info))
+        : undefined;
+      const r = await driveCombo(el, p.pick, value, typeahead, seen, late, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
+      const options = seen.options !== undefined ? { options: seen.options } : {};
+      if (r && picked !== null) return { ok: true, review: true, meaning: true, detail: `Your saved "${value.slice(0, 60)}" read as "${String(picked).slice(0, 60)}" by meaning, on this Mac: check it` };
+      // The owner's city typed into a search box is a guess at which place the site's list means: yellow.
+      if (r) return { ok: true, review: r === "check" || p.inferred() || (typing.city && seen.typed === true), ...options };
+      if (seen.emptyList) await typing.memo.add(typing.host, ref.info);
+      return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...options };
     }
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
@@ -686,7 +1418,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean): Promise<Res
     default: break;
   }
   if (el.localName === "select") {
-    const r = setSelect(el as HTMLSelectElement, m.value);
+    const r = setSelect(el as HTMLSelectElement, m.value, ref.info.label);
     return r.ok ? { ok: true, review: r.partial } : { ok: false, reason: "no_option" };
   }
   if (ref.info.kind === "radio" || ref.info.kind === "checkbox") {
@@ -712,11 +1444,23 @@ export interface FillOptions {
   overwrite?: boolean;
   /** Let a search-as-you-type input be typed into when its list has no matching option. Off by default: the site may run its own query. */
   typeahead?: boolean;
+  /** Type the owner's saved city (and only that) into a search box that is a city field, where `typeahead` is off. The pick fills yellow. */
+  typeCity?: boolean;
+  /** The places a saved city may be widened to ("City, State") to pick among a city search's options; fillAll sets it from the bank. Only the pick uses it: the typed text stays the bare city. */
+  cityPlaces?: (city: string) => string[];
+  /** The page's host, which a search box found empty-until-typed is remembered under. fillAll fills it from its own `host`. */
+  host?: string;
+  /** Where search boxes found empty-until-typed are remembered; chrome.storage.local by default. */
+  searchBoxes?: SearchMemo;
   /**
    * The resume chosen for this job, asked for only when the form has a resume input, and at most
    * once per fill. Without it every file input is left alone ("untouchable").
    */
   resume?: () => Promise<ResumeFetch>;
+  /** How long a file put into a Workday upload widget is waited on to show (default UPLOAD_CONFIRM_MS). */
+  uploadMs?: number;
+  /** Epoch ms the fill's deadline (FILL_SOFT_MS) comes: an upload wait ends by it. Absent: only uploadMs bounds the wait. */
+  until?: number;
   /** The used cover letter for this posting. A missing letter is not replaced with the resume. */
   cover?: () => Promise<CoverFetch>;
   /** The page's posting key. A review answer fills only when it was saved for this key. */
@@ -724,7 +1468,8 @@ export interface FillOptions {
   /** Matches already computed for these refs (coverageOf's `matches`); fillAll matches only the refs missing from it. */
   matches?: Map<FieldRef, Match | null>;
   /**
-   * Jarvis contact values. A known contact label is filled from get, in code.
+   * Jarvis contact values. A known contact label is filled from get, in code; when get
+   * did not run, from the answer bank as without Jarvis (not_run only when the bank has none).
    * An unmatched text field may ask choose, at most MAX_CONTACT_ASKS times.
    * Absent: Fill uses only the answer bank, as before.
    */
@@ -732,7 +1477,47 @@ export interface FillOptions {
     get(key: string): Promise<ContactGet>;
     choose(label: string, kind: string): Promise<ContactChoice>;
   };
+  /**
+   * A combobox whose saved value maps onto none of the options it shows: the option that value means, or null
+   * (similar.ts optionPicker: an on-device embedding, gated and bounded there). The fill is then yellow, saying so.
+   * Absent: such a field is left for the person, as before.
+   */
+  pickOption?: (value: string, options: readonly string[], field: FieldInfo) => Promise<string | null>;
+  /** The prompt drive time this fill has used (one per fill, shared by its rounds); absent: each field has its own. */
+  promptBudget?: PromptBudget;
+  /** Wraps the drive of a Workday prompt so the caller's clock can leave its time out of the rounds budget, as it does the meaning wait. */
+  excluding?: <T>(wait: Promise<T>) => Promise<T>;
+  /** Called once for each field fillAll handles, after the pass, with its outcome and the milliseconds it took. Never carries a value. */
+  onField?: (ref: FieldRef, outcome: FillOutcome, ms: number) => void;
+  /**
+   * Called once, at the moment the first field of this pass was written (its outcome is filled), inside the loop and so
+   * before the late-write check and before onField. A fill report's firstWrite reads the clock here. Never carries a value.
+   */
+  onWritten?: () => void;
+  /**
+   * Fields `early` says yes to are filled first; then `hold` is awaited (told how many of them were filled); then the rest,
+   * in the same order they would have had: one pass, one undo, one read of what each write left, one outcome array. Used while
+   * the meaning phase runs (similar.ts awaitsMeaning): what it cannot change is written without waiting for it. Both are needed
+   * for the split; with only one of them the order is unchanged, and the wait is skipped when no field is left for after it.
+   * A throw from `hold` is the same as its end.
+   */
+  early?: (ref: FieldRef) => boolean;
+  hold?: (early: { filled: number }) => Promise<unknown>;
+  /**
+   * One allowance for contacts.choose that outlives a single fillAll (the rounds of one Fill share it): replaces the
+   * per-call MAX_CONTACT_ASKS count. fillAll decrements chooseLeft per ask and chooseMsLeft by the time each took, asks no
+   * more once either reaches zero, and sets `down` on the first "not_run" answer so no later field or round asks again.
+   */
+  chooseBudget?: ChooseBudget;
+  /** Filled in by fillAll: how many contacts calls it made and how long they took. */
+  calls?: FillCalls;
+  /** The clock for timing (milliseconds); defaults to performance.now. */
+  now?: () => number;
 }
+
+export interface ChooseBudget { chooseLeft: number; chooseMsLeft: number; down?: boolean; /** The host has no Jarvis behind it (contacts.ts absent): what is not answered is a new question. */ absent?: boolean }
+
+export interface FillCalls { get: number; getMs: number; choose: number; chooseMs: number }
 
 // --- undo ---------------------------------------------------------------------------------------
 
@@ -741,8 +1526,10 @@ function restoreFor(ref: FieldRef): (() => void) | null {
   const els = ref.els;
   const el = els[0]!;
   switch (ref.widget) {
-    // A widget Fill drove by clicking its options has no safe way back: clicking again chooses, it does not clear.
-    case "combobox": case "aria-radio": return null;
+    // A Workday prompt goes back by deleting the chips Fill adds. Any other widget Fill drove by clicking its options
+    // has no safe way back: clicking again chooses, it does not clear.
+    case "combobox": return isPromptInput(el) ? promptRestore(el) : null;
+    case "aria-radio": return null;
     case "aria-checkbox": {
       const was = el.getAttribute("aria-checked") === "true";
       return () => { if ((el.getAttribute("aria-checked") === "true") !== was) realClick(el); };
@@ -788,6 +1575,8 @@ interface Written {
   ref: FieldRef;
   key: string;
   review: boolean;
+  /** Yellow for an embedding's reading, not for the answer (Match.meaning). */
+  meaning?: true;
   /** The field's value before Fill wrote it. */
   before: string[];
   restore: (() => void) | null;
@@ -811,6 +1600,11 @@ export function beginFill(): void {
   lastFill = [];
 }
 
+/** Every control the last fill wrote and has not yet been undone: what an entry's undo tells from a person's own typing. */
+export function filledElements(): Set<Element> {
+  return new Set(lastFill.flatMap(w => w.ref.els));
+}
+
 /** How many fields the last fill wrote and has not yet been undone. */
 export function undoCount(): number {
   return lastFill.length;
@@ -820,7 +1614,7 @@ export function undoCount(): number {
 function remember(ws: Written[]): void {
   for (const w of ws) {
     try {
-      w.after = recordFill(w.ref, w.key, w.review);
+      w.after = recordFill(w.ref, w.key, w.review, w.meaning === true);
     } catch { continue; } // an unreadable field is a field never claimed as Vani's own
     lastFill.push(w);
   }
@@ -841,9 +1635,10 @@ export interface UndoReport {
 /**
  * Put back what the last fill wrote, in the fields that still hold exactly that. A field the person
  * has edited since is never touched, whatever it holds. Each restored field loses its outline and its
- * record. The last fill is spent afterwards: a second call undoes nothing.
+ * record. The last fill is spent afterwards: a second call undoes nothing. `onRestored` is told each field put back, so
+ * a caller that committed that write for saving (Review's Apply) can take the commit back.
  */
-export async function undoFill(): Promise<UndoReport> {
+export async function undoFill(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: FieldRef) => void): Promise<UndoReport> {
   const todo = lastFill;
   lastFill = [];
   const report: UndoReport = { restored: 0, edited: 0, manual: 0, gone: 0 };
@@ -851,7 +1646,7 @@ export async function undoFill(): Promise<UndoReport> {
   for (const w of todo) {
     try {
       if (w.ref.els.some(e => !e.isConnected)) { report.gone++; continue; }
-      if (!sameValues(readRefValue(w.ref), w.after)) { report.edited++; continue; }
+      if (!sameValues(readRefValue(w.ref), w.after)) { report.edited++; onEdited?.(w.ref); continue; }
       if (!w.restore) { report.manual++; continue; }
       w.restore();
       attempted.push(w);
@@ -860,15 +1655,20 @@ export async function undoFill(): Promise<UndoReport> {
   if (attempted.length > 0) await settle(attempted[0]!.ref.els[0]!); // a widget answers a click a moment later
   for (const w of attempted) {
     let back = false;
+    const first = w.ref.els[0]!;
+    // A Workday prompt removes a chip a little after its charm is clicked.
+    if (isPromptInput(first)) { try { await waitFor(() => sameValues(readRefValue(w.ref), w.before), PROMPT_TIMING.chip, widgetRoots(first)); } catch { /* read below */ } }
     try { back = sameValues(readRefValue(w.ref), w.before); } catch { /* counted below */ }
     if (!back) { report.manual++; continue; }
     const target = markTarget(w.ref);
     unmark(target);
     marked.delete(target);
     forgetFill(w.ref);
-    // A Suggest answer filled here was tagged a draft; with it undone, what the person writes next is their own.
-    for (const e of w.ref.els) { e.removeAttribute("data-vani-draft"); e.removeAttribute("data-vani-draft-text"); }
+    // A Suggest answer filled here was tagged a draft, and a Review apply tagged with its answer or as the provider's;
+    // with it undone, what the person writes next is their own.
+    for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", AI_ATTR, ANSWER_OF_ATTR]) e.removeAttribute(a);
     report.restored++;
+    onRestored?.(w.ref);
   }
   return report;
 }
@@ -887,18 +1687,28 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     let before: string[] = [];
     let restore: (() => void) | null = null;
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
-    const r = await fillOne(ref, m, opts.typeahead === true);
+    const city = opts.typeCity === true && isCityPicker(ref.info);
+    const typing: Typing = {
+      city, cityField: isCityPicker(ref.info), memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "",
+      overwrite: opts.overwrite === true, budget: opts.promptBudget ?? newPromptBudget(), ...(opts.excluding ? { excluding: opts.excluding } : {}),
+      ...(opts.cityPlaces ? { places: opts.cityPlaces } : {}),
+    };
+    const r = await fillOne(ref, m, opts.typeahead === true || city, opts.pickOption, typing);
     if (r.reason === "too_long" && r.detail) {
       // Left empty on purpose: outline it, so the person sees the field was not answered and why.
       mark(ref, true, r.detail);
       return no({ label, filled: false, reason: "too_long", detail: r.detail, key });
     }
-    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), key });
+    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), key });
     const review = m.review || r.review === true;
+    // Yellow only for an embedding's reading (Match.meaning, or a pick made while the list was open for a match that was
+    // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
+    const meaning = m.meaning === true || (r.meaning === true && !m.review);
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key }, written: { ref, key, review, before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
-    return no({ label, filled: false, reason: "manual", key });
+    // An exception anywhere in the drive: the field is left as it was, and the report says so (never the page's own message).
+    return no({ label, filled: false, reason: "manual", code: "fill_error", key });
   }
 }
 
@@ -944,8 +1754,41 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
 }
 
 /**
- * Put the chosen resume into a file input through DataTransfer, the way a drop does, and
- * read it back: a page that drops the file is "refused", never "filled". Outlined yellow,
+ * Put a file into an input through DataTransfer, the way a drop does, and read it back. "refused": the page dropped it.
+ * A Workday upload widget takes the file as a request to its server and may empty the input, so there the input proves nothing: the
+ * send is "taken" when the widget shows it (wdupload.uploadChanged, within the wait, which ends by opts.until and is off the rounds'
+ * clock), "refused" when the page emptied the input and showed nothing new, and otherwise "unconfirmed": it was sent, so it is for the
+ * person to check and is never sent again (wdupload.uploadWasSent).
+ */
+async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, opts: FillOptions): Promise<"taken" | "unconfirmed" | "refused"> {
+  const w = winOf(el);
+  try {
+    const dt = new w.DataTransfer();
+    dt.items.add(new w.File([bytes.slice()], name, { type: "application/pdf" }));
+    el.files = dt.files;
+  } catch {
+    return "refused";
+  }
+  const got = el.files?.[0];
+  if (el.files?.length !== 1 || !got || got.name !== name || got.size !== bytes.length) return "refused";
+  const widget = uploadRoot(el);
+  const before = widget ? uploadSnapshot(widget) : null;
+  fire(el, "input");
+  fire(el, "change");
+  if (!widget || !before) return "taken";
+  noteUploadSent(el);
+  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
+  if (await (opts.excluding ? opts.excluding(wait) : wait)) return "taken";
+  const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
+  if (kept() === 0) { forgetUploadSent(el); return "refused"; }
+  return "unconfirmed";
+}
+
+/** A Workday widget that shows a file, or was sent one, keeps it, overwrite or not: a second attach there uploads a second file. */
+const holdsFile = (ref: FieldRef, el: HTMLInputElement, opts: FillOptions): boolean => uploadWasSent(el) || uploadItems(el) > 0 || (!opts.overwrite && hasValue(ref));
+
+/**
+ * Put the chosen resume into a file input and read it back: a page that drops the file is "refused", never "filled". Outlined yellow,
  * with the file name, so the owner checks which version went in before submitting.
  */
 async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts: FillOptions): Promise<FillOutcome> {
@@ -953,56 +1796,44 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   const el = ref.els[0] as HTMLInputElement | undefined;
   if (!el || ref.els.length !== 1) return { label, filled: false, reason: "untouchable" };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (!opts.overwrite && hasValue(ref)) return { label, filled: false, reason: "has_value" };
+  if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" };
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  const w = winOf(el);
-  try {
-    const dt = new w.DataTransfer();
-    dt.items.add(new w.File([r.bytes.slice()], r.name, { type: "application/pdf" }));
-    el.files = dt.files;
-  } catch {
-    return { label, filled: false, reason: "refused", detail: "this page did not take the file; attach it by hand" };
-  }
-  const got = el.files?.[0];
-  if (el.files?.length !== 1 || !got || got.name !== r.name || got.size !== r.bytes.length) {
-    return { label, filled: false, reason: "refused", detail: "this page did not take the file; attach it by hand" };
-  }
-  fire(el, "input");
-  fire(el, "change");
+  if (uploadWasSent(el) || uploadItems(el) > 0) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
+  const res = await putFile(el, r.name, r.bytes, opts);
+  if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
+  noteVaniAttach(el);
   const when = r.pickedAt ? `, chosen ${r.pickedAt.slice(0, 10)}` : "";
+  if (res === "unconfirmed") {
+    mark(ref, true, `resume: ${r.name}${when}. Check the upload: the page has not shown the file yet`);
+    return { label, filled: true, review: true, check: true };
+  }
   mark(ref, true, `resume: ${r.name}${when}. Check it is the version for this job`);
   return { label, filled: true, review: true };
 }
 
-/** The used letter, read back the same way as a resume. A missing or refused file is never the resume. */
+/** The used letter, put in and confirmed the same way as a resume. A missing or refused file is never the resume. */
 async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: FillOptions): Promise<FillOutcome> {
   const label = ref.info.label;
   const el = ref.els[0] as HTMLInputElement | undefined;
   if (!el || ref.els.length !== 1) return { label, filled: false, reason: "untouchable" };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  if (!opts.overwrite && hasValue(ref)) return { label, filled: false, reason: "has_value" };
+  if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" };
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
-  if (!r.hasPDF || r.bytes.length === 0) return { label, filled: false, reason: "no_cover", detail: "the used letter has no PDF" };
+  if (!r.hasPDF || r.bytes.length === 0) return { label, filled: false, reason: "no_cover", detail: NO_PDF };
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
-  const w = winOf(el);
-  try {
-    const dt = new w.DataTransfer();
-    dt.items.add(new w.File([r.bytes.slice()], r.name, { type: "application/pdf" }));
-    el.files = dt.files;
-  } catch {
-    return { label, filled: false, reason: "refused", detail: "this page did not take the cover letter; attach it by hand" };
-  }
-  const got = el.files?.[0];
-  if (el.files?.length !== 1 || !got || got.name !== r.name || got.size !== r.bytes.length) {
-    return { label, filled: false, reason: "refused", detail: "this page did not take the cover letter; attach it by hand" };
-  }
-  fire(el, "input");
-  fire(el, "change");
+  if (uploadWasSent(el) || uploadItems(el) > 0) return { label, filled: false, reason: "has_value" };
+  const res = await putFile(el, r.name, r.bytes, opts);
+  if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
+  noteVaniAttach(el);
+  if (res === "unconfirmed") {
+    mark(ref, true, `cover letter: ${r.name}. Check the upload: the page has not shown the file yet`);
+    return { label, filled: true, review: true, check: true };
+  }
   mark(ref, true, `cover letter: ${r.name}. Check it is the letter for this job`);
   return { label, filled: true, review: true };
 }
@@ -1011,7 +1842,7 @@ async function insertCoverBody(ref: FieldRef, get: () => Promise<CoverFetch>, op
   const label = ref.info.label;
   const r = await get();
   if (!r.ok) return { label, filled: false, reason: r.reason, detail: r.detail };
-  if (!r.body.trim()) return { label, filled: false, reason: "no_cover", detail: "the used letter has no text" };
+  if (!r.body.trim()) return { label, filled: false, reason: "no_cover", detail: NO_TEXT };
   return insertDraft(ref, r.body, { overwrite: opts.overwrite === true });
 }
 
@@ -1051,6 +1882,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
 }
 
 export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: FillOptions = {}): Promise<FillOutcome[]> {
+  opts = { ...opts, host: opts.host ?? host, promptBudget: opts.promptBudget ?? newPromptBudget(), cityPlaces: opts.cityPlaces ?? (city => cityPlaces(bank, city)) };
   const out = new Array<FillOutcome>(refs.length);
   // One request for the resume per fill, made only if a resume input is there.
   let resume: Promise<ResumeFetch> | undefined;
@@ -1060,35 +1892,73 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
   const written: Written[] = [];
   const at = new Map<Written, number>();
   let asks = 0;
-  const notRun = (label: string, note?: string): FillOutcome => ({
-    label, filled: false, reason: "not_run", detail: note && note.includes(NOT_RUN_NOTE) ? note : NOT_RUN_NOTE,
-  });
+  let chooseDown = false;
+  const now = opts.now ?? (() => performance.now());
+  const budget = opts.chooseBudget;
+  const calls = opts.calls;
+  const ms = new Array<number>(refs.length).fill(0);
+  // A host with no Jarvis behind it (contacts.ts absent) skipped nothing: what the bank cannot answer is a new question.
+  let jarvisAbsent = opts.chooseBudget?.absent === true;
+  const notRun = (label: string, note?: string): FillOutcome => {
+    if (jarvisAbsent) return { label, filled: false, reason: "no_match" };
+    return { label, filled: false, reason: "not_run", detail: note && note.includes(NOT_RUN_NOTE) ? note : NOT_RUN_NOTE };
+  };
   const one = async (ref: FieldRef): Promise<FillOutcome> => {
     if (ref.info.kind === "file" && isCoverField(ref.info)) {
-      if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: "no cover letter chosen for this job" };
+      if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: NO_COVER_CHOSEN };
       return attachCover(ref, getCover, opts);
     }
     if (ref.info.kind === "file" && getResume && isResumeField(ref.info)) return attachResume(ref, getResume, opts);
     if (isCoverText(ref.info)) {
-      if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: "no cover letter chosen for this job" };
+      if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: NO_COVER_CHOSEN };
       return insertCoverBody(ref, getCover, opts);
     }
     if (ref.info.kind === "file" || ref.info.kind === "password") return { label: ref.info.label, filled: false, reason: "untouchable" };
+    // Jarvis is the first source for a contact basic. When it could not be asked, the answer bank still fills the
+    // field as it would without Jarvis; only a field the bank cannot answer either reports the check that did not run.
+    let contactsDown: string | undefined;
+    let jarvisMayBeNewer = false;
     const catalog = opts.contacts ? jarvisKeyOf(ref.info) : "";
     if (catalog && opts.contacts) {
+      const t0 = now();
       const got = await opts.contacts.get(catalog);
+      if (calls) { calls.get++; calls.getMs += Math.max(0, now() - t0); }
       if (got.status === "value" && got.text) {
-        const t = await writeSupplied(ref, got.text, false, catalog);
+        // A dropdown or search-as-you-type picker takes the contact as one of its own options, chosen and read back
+        // like a saved answer; typing it into the picker's box would leave nothing selected.
+        const t = ref.widget === "native" || ref.widget === undefined
+          ? await writeSupplied(ref, got.text, false, catalog)
+          : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), opts);
         if (t.written) written.push(t.written);
         return t.outcome;
       }
-      if (got.status === "not_run") return notRun(ref.info.label, got.note);
+      if (got.status === "not_run") {
+        if (got.absent) { jarvisAbsent = true; chooseDown = true; if (budget) { budget.absent = true; budget.down = true; } }
+        contactsDown = got.note ?? NOT_RUN_NOTE;
+        // With no Jarvis set up the bank is the only copy, and as sure as any saved answer.
+        jarvisMayBeNewer = got.owned !== false;
+      }
     }
-    const m = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null);
+    const found = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null);
+    if (!found && contactsDown !== undefined) return notRun(ref.info.label, contactsDown);
+    // Jarvis owns a contact once it holds one, and the popup's edits go there, so the bank's copy may be the older
+    // one: filled for a look, never as confident as Jarvis's own value.
+    const m = found && jarvisMayBeNewer ? { ...found, review: true, note: CONTACT_FROM_BANK } : found;
     if (!m && opts.contacts && mayAskContactKey(ref.info)) {
-      if (asks >= MAX_CONTACT_ASKS) return notRun(ref.info.label);
+      if (chooseDown || budget?.down === true) return notRun(ref.info.label);
+      if (budget ? budget.chooseLeft <= 0 || budget.chooseMsLeft <= 0 : asks >= MAX_CONTACT_ASKS) return notRun(ref.info.label);
       asks++;
+      if (budget) budget.chooseLeft--;
+      const t0 = now();
       const choice = await opts.contacts.choose(ref.info.label, ref.info.kind);
+      const took = Math.max(0, now() - t0);
+      if (calls) { calls.choose++; calls.chooseMs += took; }
+      if (budget) budget.chooseMsLeft -= took;
+      if (choice.status === "not_run") {
+        chooseDown = true;
+        if (budget) budget.down = true;
+        if (choice.absent) { jarvisAbsent = true; if (budget) budget.absent = true; }
+      }
       if (choice.status === "filled" && choice.text && choice.key) {
         const t = await writeSupplied(ref, choice.text, true, choice.key);
         if (t.written) written.push(t.written);
@@ -1102,19 +1972,39 @@ export async function fillAll(refs: FieldRef[], bank: Bank, host: string, opts: 
     if (t.written) written.push(t.written);
     return t.outcome;
   };
-  for (const wave of [false, true]) {
-    for (let i = 0; i < refs.length; i++) {
-      if (driven(refs[i]!) === wave) {
-        out[i] = await one(refs[i]!);
-        const w = written.at(-1);
-        if (w && !at.has(w)) at.set(w, i);
+  let wroteFirst = false;
+  const pass = async (take: (ref: FieldRef) => boolean): Promise<void> => {
+    for (const wave of [false, true]) {
+      for (let i = 0; i < refs.length; i++) {
+        if (take(refs[i]!) && driven(refs[i]!) === wave) {
+          const t0 = now();
+          out[i] = await one(refs[i]!);
+          ms[i] = Math.max(0, now() - t0);
+          if (!wroteFirst && out[i]!.filled) {
+            wroteFirst = true;
+            try { opts.onWritten?.(); } catch { /* a reporting failure must not change the fill */ }
+          }
+          const w = written.at(-1);
+          if (w && !at.has(w)) at.set(w, i);
+        }
       }
     }
-  }
+  };
+  const { early, hold } = opts;
+  if (early && hold && refs.some(r => !early(r))) {
+    await pass(early);
+    try { await hold({ filled: refs.reduce((n, r, i) => n + (early(r) && out[i]?.filled ? 1 : 0), 0) }); } catch { /* a wait that failed is a wait that ended */ }
+    await pass(r => !early(r));
+  } else await pass(() => true);
   // A hidden tab's writes are only provisionally kept: the ones the page took back after all are reported so, and not remembered.
   const lost = await confirmLate(written);
   for (const w of lost) out[at.get(w)!] = revertedOutcome(out[at.get(w)!]!);
   // Read once the whole pass is done, so a field a later one changed (a country resetting its state) is recorded as it ended up.
   remember(written.filter(w => !lost.has(w)));
+  if (opts.onField) {
+    for (let i = 0; i < refs.length; i++) {
+      try { opts.onField(refs[i]!, out[i]!, ms[i]!); } catch { /* a reporting failure must not change the fill */ }
+    }
+  }
   return out;
 }

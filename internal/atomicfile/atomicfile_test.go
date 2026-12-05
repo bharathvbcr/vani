@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func countSyncs(t *testing.T, fail error) *[]string {
@@ -49,7 +51,7 @@ func TestWriteReplacesAndSyncsTheDirectory(t *testing.T) {
 			t.Fatalf("read %q, %v; want %q", got, err, body)
 		}
 	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(path); err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Fatalf("mode: %v %v", st, err)
 	}
 	if len(*dirs) != 2 || (*dirs)[0] != dir {
@@ -68,7 +70,7 @@ func TestWriteCreatesMissingParents(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range []string{filepath.Join(root, "a"), filepath.Join(root, "a", "b")} {
-		if st, err := os.Stat(d); err != nil || st.Mode().Perm() != 0o700 {
+		if st, err := os.Stat(d); err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o700) {
 			t.Errorf("%s: %v %v, want a 0700 directory", d, st, err)
 		}
 	}

@@ -146,18 +146,21 @@ func TestNearDupSimilarityBreaker(t *testing.T) {
 		name                          string
 		answer                        func(call int) (float64, bool, error)
 		calls, errs, skipped, cosines int
+		noData                        int
 		open                          bool
 	}{
 		{"errors in a row", func(int) (float64, bool, error) { return 0, false, down },
-			NearDupSimilarityBreaker, NearDupSimilarityBreaker, n - NearDupSimilarityBreaker, 0, true},
+			NearDupSimilarityBreaker, NearDupSimilarityBreaker, n - NearDupSimilarityBreaker, 0, 0, true},
 		{"a reading resets the run", func(call int) (float64, bool, error) {
 			if call == NearDupSimilarityBreaker {
 				return 0.95, true, nil
 			}
 			return 0, false, down
-		}, 2 * NearDupSimilarityBreaker, 2*NearDupSimilarityBreaker - 1, n - 2*NearDupSimilarityBreaker, 1, true},
+		}, 2 * NearDupSimilarityBreaker, 2*NearDupSimilarityBreaker - 1, n - 2*NearDupSimilarityBreaker, 1, 0, true},
+		// No data is counted apart from errors (SimilarityNoData), and does not
+		// trip the breaker.
 		{"no data does not trip it", func(int) (float64, bool, error) { return 0.99, false, nil },
-			n, n, 0, 0, false},
+			n, 0, 0, 0, n, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -168,7 +171,7 @@ func TestNearDupSimilarityBreaker(t *testing.T) {
 				return tc.answer(calls)
 			}})
 			wantSameShingleOutcomes(t, l, rep, base, baseOut)
-			if calls != tc.calls || rep.SimilarityErrors != tc.errs || rep.SimilaritySkipped != tc.skipped ||
+			if calls != tc.calls || rep.SimilarityErrors != tc.errs || rep.SimilaritySkipped != tc.skipped || rep.SimilarityNoData != tc.noData ||
 				ndCosines(l) != tc.cosines || rep.SimilarityBreakerOpen != tc.open || rep.SimilarityBudgetSpent {
 				t.Fatalf("%d calls, %d cosines, report %+v", calls, ndCosines(l), rep)
 			}

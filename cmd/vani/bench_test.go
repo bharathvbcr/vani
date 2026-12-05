@@ -77,8 +77,7 @@ func benchSetup(t *testing.T) (state, bin, model string) {
 	cfgPath, state := setup(t)
 	writeTarget(t, cfgPath, "Inference engineering roles.")
 	writeKBWords(t, state, kbTestOwnWord)
-	bin = filepath.Join(t.TempDir(), "llama-server")
-	writeLlama(t, bin, true)
+	bin = writeLlama(t, filepath.Join(t.TempDir(), "llama-server"), true)
 	model = filepath.Join(t.TempDir(), "fake-d1.gguf")
 	if err := os.WriteFile(model, []byte("GGUF"), 0o600); err != nil {
 		t.Fatal(err)
@@ -143,8 +142,7 @@ func TestBenchLocalMeasuresAgainstThePrimary(t *testing.T) {
 func TestBenchLocalModelThatCannotStartFails(t *testing.T) {
 	state, bin, model := benchSetup(t)
 	seedBench(t, state, "gh:a:1", "Serve models.", "jev", nil, "", nil)
-	bad := filepath.Join(t.TempDir(), "llama-bad")
-	writeLlama(t, bad, false)
+	bad := writeLlama(t, filepath.Join(t.TempDir(), "llama-bad"), false)
 	o, _ := mustCode(t, 1, "bench", "local", "--json", "--binary", bad, "--model", model)
 	var rep benchReport
 	if err := json.Unmarshal([]byte(o), &rep); err != nil || len(rep.Models) != 1 || rep.Models[0].Error == "" {
@@ -195,16 +193,8 @@ func TestBenchLocalModelThatAnsweredNothingFails(t *testing.T) {
 func TestBenchLocalUsesTheConfiguredServer(t *testing.T) {
 	cfgPath, state := setup(t)
 	writeKBWords(t, state, kbTestOwnWord)
-	bin := filepath.Join(t.TempDir(), "llama-server")
 	argsFile := filepath.Join(t.TempDir(), "args")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := "#!/bin/sh\nVANI_FAKE_LLAMA=1 VANI_FAKE_LLAMA_ARGS='" + argsFile + "' exec '" + self + "' \"$@\"\n"
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	bin := writeLlamaArgs(t, filepath.Join(t.TempDir(), "llama-server"), true, argsFile)
 	model := filepath.Join(t.TempDir(), "d3.gguf")
 	if err := os.WriteFile(model, []byte("GGUF"), 0o600); err != nil {
 		t.Fatal(err)

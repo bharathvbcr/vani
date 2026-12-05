@@ -5,23 +5,53 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
+// Replies the attack modes write without reading a request: the client's
+// hello has id "h" and its call id "c".
+const (
+	helloReply = `{"id":"h","ok":true}` + "\n"
+	replies    = helloReply + `{"id":"c","ok":true}` + "\n"
+)
+
+// canned is what a "canned <name>" serve writes before it exits unread.
+var canned = map[string]string{
+	"no-output":      "",
+	"hello-only":     helloReply,
+	"garbage":        "not json\n",
+	"wrong-call-id":  helloReply + `{"id":"x","ok":true}` + "\n",
+	"truncated-call": helloReply + `{"id":"c","ok":tr`,
+	"refusal":        helloReply + `{"id":"c","ok":false,"error":{"code":"E_JARVIS","message":"refused"}}` + "\n",
+}
+
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == "--grandchild" {
+		grandchild(os.Args[2])
+		return
+	}
 	root := "."
 	for i := 1; i < len(os.Args)-1; i++ {
 		if os.Args[i] == "--root" {
 			root = os.Args[i+1]
 		}
 	}
-	mode, _ := os.ReadFile(filepath.Join(root, "fake-mode"))
+	mode, _ := atomicfile.ReadFile(filepath.Join(root, "fake-mode"))
 	script := strings.TrimSpace(string(mode))
+	if attack(strings.Fields(script)) {
+		return
+	}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64<<10), 1<<20)
 	out := json.NewEncoder(os.Stdout)
@@ -94,6 +124,108 @@ func main() {
 			default:
 				_ = out.Encode(map[string]any{"id": req.ID, "ok": false, "error": map[string]string{"code": "E_JARVIS", "message": "unknown op"}})
 			}
+		}
+	}
+}
+
+// attack plays the serves the client's attack tests need, which answer
+// without parsing requests, and reports whether script was one of them.
+func attack(f []string) bool {
+	if len(f) == 0 {
+		return false
+	}
+	arg := func(i int) string {
+		if i < len(f) {
+			return f[i]
+		}
+		return ""
+	}
+	n, _ := strconv.Atoi(arg(1))
+	switch f[0] {
+	case "canned": // write a fixed reply set, exit without reading stdin
+		text, ok := canned[arg(1)]
+		if !ok {
+			os.Exit(2)
+		}
+		_, _ = os.Stdout.WriteString(text)
+	case "replies-exit": // both replies, exit without reading stdin
+		_, _ = os.Stdout.WriteString(replies)
+	case "bigget": // a get reply whose text is n bytes, then exit unread
+		_, _ = os.Stdout.WriteString(helloReply + `{"id":"c","ok":true,"result":{"key":"k","value":{"type":"string","text":"`)
+		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), n))
+		_, _ = os.Stdout.WriteString("\"}}}\n")
+		if arg(2) == "stderr" {
+			_, _ = os.Stderr.Write(bytes.Repeat([]byte("e"), 200000))
+		}
+	case "flood": // n bytes to stderr before ("first") or after the replies
+		if arg(2) == "first" {
+			_, _ = os.Stderr.Write(bytes.Repeat([]byte("x"), n))
+		}
+		_, _ = os.Stdout.WriteString(replies)
+		if arg(2) != "first" {
+			_, _ = os.Stderr.Write(bytes.Repeat([]byte("x"), n))
+		}
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	case "stderr-forever": // no reply, stderr without end
+		floodStderr()
+	case "replies-then-flood": // replies, then stderr without end, and never exits
+		_, _ = os.Stdout.WriteString(replies)
+		go floodStderr()
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		select {}
+	case "partial-sleep": // hello and half a call reply, then hang
+		_, _ = os.Stdout.WriteString(helloReply + `{"id":"c","ok":tr`)
+		time.Sleep(6 * time.Second)
+	case "close-stdout-sleep": // stdout closed at once, the process lives on
+		_ = os.Stdout.Close()
+		time.Sleep(6 * time.Second)
+	case "close-stderr-replies": // stderr closed at once, replies still written
+		_ = os.Stderr.Close()
+		_, _ = os.Stdout.WriteString(replies)
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	case "close-stdin": // stdin closed unread; "stored" writes a not-stored reply
+		_ = os.Stdin.Close()
+		if arg(1) == "stored" {
+			_, _ = os.Stdout.WriteString(helloReply + `{"id":"c","ok":true,"result":{"stored":false}}` + "\n")
+		}
+	case "grandchild": // a grandchild that outlives this process holds a pipe
+		g := exec.Command(os.Args[0], "--grandchild", arg(1))
+		g.Stderr = os.Stderr
+		if arg(1) == "sleep-stdout" {
+			g.Stdout = os.Stdout
+		}
+		if err := g.Start(); err != nil {
+			os.Exit(3)
+		}
+		_, _ = os.Stdout.WriteString(replies)
+		if arg(1) != "sleep-stdout" {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+// grandchild is the process an attack serve leaves behind holding its pipes.
+func grandchild(role string) {
+	switch role {
+	case "sleep", "sleep-stdout":
+		time.Sleep(8 * time.Second)
+	case "chatty": // 1000 bytes to stderr every 100 ms for 8 s
+		line := bytes.Repeat([]byte("0"), 1000)
+		for range 80 {
+			_, _ = os.Stderr.Write(line)
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
+
+func floodStderr() {
+	line := []byte(strings.Repeat("x", 4096))
+	for {
+		if _, err := os.Stderr.Write(line); err != nil {
+			os.Exit(1)
 		}
 	}
 }

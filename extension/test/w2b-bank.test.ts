@@ -98,6 +98,44 @@ describe("69: at MAX_ANSWERS a new answer is refused, counted and shown, never e
     expect(isCaptureReply({ ...reply, skippedFull: "2" })).toBe(false);
   });
 
+  test("stored names the rows saved as the person's answer, by index: not an empty, full or secret row", () => {
+    const b = full();
+    delete b.answers["question number 0"];
+    delete b.answers["question number 1"];
+    b.answers["kept question"] = answer("kept question", "same");
+    const fields = [
+      field("Empty one", ""),
+      { ...field("Account password", "x"), kind: "password" as const },
+      field("Preferred editor", "vim"), // takes the last free slot
+      field("Shoe size", "nine"), // the bank is now full
+      field("kept question", "same"), // the same answer again is an update (its use count grows): stored
+      field("question number 5", "changed"), // an update
+    ];
+    const r = mergeCapture(b, fields, "x.example", now);
+    expect(r.skippedFull).toBe(1);
+    expect(r.stored).toEqual([2, 4, 5]);
+    expect(r.added + r.updated).toBe(r.stored!.length);
+  });
+
+  test("stored leaves out a model draft and a provider's value: saved for review, not the person's answer", () => {
+    const r = mergeCapture(emptyBank(), [
+      { ...field("Why this company", "a draft the model wrote"), drafted: true },
+      { ...field("Years of Rust", "4"), aiApplied: true },
+      field("Favourite tool", "hammer"),
+    ], "x.example", now);
+    expect(r.added).toBe(3);
+    expect(r.stored).toEqual([2]);
+  });
+
+  test("isCaptureReply bounds stored: whole non-negative indexes under the 500-field cap", () => {
+    const reply = { added: 1, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 };
+    expect(isCaptureReply({ ...reply, stored: [0, 499] })).toBe(true);
+    expect(isCaptureReply({ ...reply, stored: [] })).toBe(true);
+    for (const bad of [[-1], [1.5], ["0"], [500], [null], "0", {}, Array.from({ length: 501 }, () => 0)]) {
+      expect(isCaptureReply({ ...reply, stored: bad }), JSON.stringify(bad).slice(0, 30)).toBe(false);
+    }
+  });
+
   test("the wording states the cap and the way out", () => {
     expect(BANK_FULL).toContain(String(MAX_ANSWERS));
     expect(BANK_FULL).toMatch(/delete/i);

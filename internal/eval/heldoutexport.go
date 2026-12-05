@@ -209,7 +209,7 @@ func ExportHeldoutLocked(path string, s *Store, ledgerText func(posting.Key) (st
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return HeldoutExport{}, fmt.Errorf("eval: export dir: %w", err)
 	}
-	f, err := os.OpenFile(target+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := atomicfile.OpenFile(target+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return HeldoutExport{}, fmt.Errorf("eval: open export lock: %w", err)
 	}

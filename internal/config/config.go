@@ -75,6 +75,9 @@ type Config struct {
 	// KBMatch configures `vani kbmatch`, the language-model read of whether a
 	// posting's work is the work in the knowledge base.
 	KBMatch       KBMatch `json:"kbmatch,omitzero"`
+	// Autofill configures `vani autofill`, the model pass over a filled
+	// application form (autofill.go).
+	Autofill Autofill `json:"autofill,omitzero"`
 	TargetSummary string  `json:"target_summary"`
 	// MotivationNotes is the owner's own note on what they care about in
 	// their work. `vani draft` gives it to motivation questions ("Why
@@ -647,7 +650,8 @@ type DropRule struct {
 // VANI_CONFIG and VANI_STATE_DIR win; otherwise macOS keeps both under
 // ~/Library/Application Support/Vani and Linux follows the XDG base
 // directories: $XDG_CONFIG_HOME/vani/config.json and $XDG_STATE_HOME/vani.
-// Windows uses %AppData%\Vani (compiled, untested, unsupported).
+// Windows uses %AppData%\Vani (compiled and tested, not supported: private
+// files are not owner-only there; docs/RUNTIME.md, "Windows").
 func Paths(getenv func(string) string, home string) (configPath, stateDir string) {
 	return pathsFor(runtime.GOOS, getenv, home)
 }
@@ -734,7 +738,7 @@ func LoadWithDeprecations(path string) (Config, []string, error) {
 	if !st.Mode().IsRegular() {
 		return Config{}, nil, fmt.Errorf("config: %s is not a regular file (%s)", path, st.Mode().Type())
 	}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return Config{}, nil, fmt.Errorf("config: %w", err)
 	}
@@ -1759,6 +1763,7 @@ func (c Config) Validate() error {
 			add("%s %q belongs to the %s provider, but llm.provider is %s", f.key, f.model, owner, c.LLM.Provider)
 		}
 	}
+	validateAutofill(c.Autofill, add)
 	switch c.KBMatch.EffectiveBackend() {
 	case KBMatchLLM:
 		if m := c.KBMatch.Model; m != "" {

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/lca"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // refIndex is the map-backed merge and Lookup this package used before the
@@ -308,7 +309,7 @@ func TestViewFileRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := os.Stat(vp)
-	if st.Mode().Perm() != 0o600 {
+	if ownermode.Enforced(t) && st.Mode().Perm() != 0o600 {
 		t.Fatalf("view mode %v", st.Mode())
 	}
 	nl := bytes.IndexByte(data, '\n')

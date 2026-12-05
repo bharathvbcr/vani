@@ -1368,8 +1368,11 @@
           <label class="check-row" title="Overwrite values that have already been typed into fields">
             <input type="checkbox" id="overwrite"><span>Overwrite values already typed into fields</span>
           </label>
-          <label class="check-row" title="Search-as-you-type dropdown fields are typed into when enabled">
+          <label class="check-row" title="Search-as-you-type dropdown fields (a city search) are typed into when enabled. Kept for the page panel's Fill and the shortcut too.">
             <input type="checkbox" id="typeahead"><span>Type into search-as-you-type fields</span>
+          </label>
+          <label class="check-row" title="On by default. Location search boxes (Greenhouse's Location (City), Ashby's) list nothing until typed into: Fill types your saved city, and only that, and the pick fills yellow. Kept for the page panel's Fill and the shortcut too.">
+            <input type="checkbox" id="typecity"><span>Type my city into location search boxes</span>
           </label>
           <label class="check-row" title="Off until you turn it on. One click of this page's submit control. Fill does not use it.">
             <input type="checkbox" id="submit-arm"><span>Allow submit on this page</span>
@@ -1584,6 +1587,17 @@
           <div class="setting-desc">Save and fill demographic questions (gender, race, veteran, disability).</div>
         </div>
         <input type="checkbox" id="selfid">
+      </div>
+    </div>
+
+    <div class="section-card">
+      <div class="section-card-title">AI review</div>
+      <div class="setting-row" style="border-bottom: none;">
+        <div class="setting-info">
+          <label class="setting-title" for="autofill-provider">AI review provider</label>
+          <div class="setting-desc">Who checks a filled form when you press Review in the page panel. Review sends the page's questions, their current values and your saved answers (never secret ones; self-ID only when that is on).</div>
+        </div>
+        <select id="autofill-provider" style="font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text);"></select>
       </div>
     </div>
 

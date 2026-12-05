@@ -202,16 +202,21 @@ const maxStageNote = 200
 // nearDupSummary is pipeline.NearDupReport as counts. Note is set when the
 // stage returned an error, one line, and never a posting.
 type nearDupSummary struct {
-	Records           int    `json:"records,omitempty"`
-	Examined          int    `json:"examined,omitempty"`
-	Compared          int    `json:"compared,omitempty"`
-	Duplicates        int    `json:"duplicates,omitempty"`
-	Siblings          int    `json:"siblings,omitempty"`
-	Candidates        int    `json:"candidates,omitempty"`
-	Partial           bool   `json:"partial,omitempty"`
-	SimilarityErrors  int    `json:"similarity_errors,omitempty"`
-	SimilaritySkipped int    `json:"similarity_skipped,omitempty"`
-	Note              string `json:"note,omitempty"`
+	Records           int  `json:"records,omitempty"`
+	Examined          int  `json:"examined,omitempty"`
+	Compared          int  `json:"compared,omitempty"`
+	Duplicates        int  `json:"duplicates,omitempty"`
+	Siblings          int  `json:"siblings,omitempty"`
+	Candidates        int  `json:"candidates,omitempty"`
+	Partial           bool `json:"partial,omitempty"`
+	SimilarityErrors  int  `json:"similarity_errors,omitempty"`
+	SimilaritySkipped int  `json:"similarity_skipped,omitempty"`
+	// SimilarityFirstError is the first failed reading's error, one line;
+	// SimilarityNoData the pairs with nothing to compare (a blank
+	// description), which are not errors.
+	SimilarityFirstError string `json:"similarity_first_error,omitempty"`
+	SimilarityNoData     int    `json:"similarity_no_data,omitempty"`
+	Note                 string `json:"note,omitempty"`
 	// SimilarityOff is why the cosine did not run. Empty when it ran, and when
 	// semantic matching is off: a load failure is not a shingles-only pass.
 	SimilarityOff string `json:"similarity_off,omitempty"`
@@ -225,6 +230,7 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		Records: nd.Records, Examined: nd.Examined, Compared: nd.Compared,
 		Duplicates: nd.Duplicates, Siblings: nd.Siblings, Candidates: nd.Candidates,
 		Partial: nd.Partial, SimilarityErrors: nd.SimilarityErrors, SimilaritySkipped: nd.SimilaritySkipped,
+		SimilarityFirstError: oneLine(nd.SimilarityFirstError, maxStageNote), SimilarityNoData: nd.SimilarityNoData,
 	}
 	if err != nil {
 		s.Note = oneLine(err.Error(), maxStageNote)
@@ -496,10 +502,11 @@ type boardReport struct {
 	// Prefiltered is new listed rows the drop policy rejected before any
 	// detail request: never stored.
 	Prefiltered int `json:"prefiltered,omitempty"`
-	// Unanswered is details whose request failed transiently and were left for
-	// a later run (Stats.Unanswered of the bounded-detail adapters): a new row
-	// was not returned, a stored one was returned as stored (stale). Per run,
-	// not a streak: it does not feed DeferredSince. Additive.
+	// Unanswered is details whose request failed transiently, or was not sent
+	// after the detail host rate limited the board (srcutil.DetailStep), left
+	// for a later run (Stats.Unanswered of the bounded-detail adapters): a new
+	// row was not returned, a stored one was returned as stored (stale). It
+	// feeds its own streak (UnansweredSince), not DeferredSince. Additive.
 	Unanswered int `json:"unanswered,omitempty"`
 	// Short is rows a read board counted but did not list: a Workday query
 	// under its 2000-row window that ended before its own total
@@ -521,6 +528,10 @@ type boardReport struct {
 	// Additive.
 	DeferredSince *time.Time `json:"deferred_since,omitempty"`
 	ShortSince    *time.Time `json:"short_since,omitempty"`
+	// UnansweredSince, set when Unanswered is, is when the board's current
+	// streak of good reads that each left details unanswered began; past
+	// boardStaleAfter the board is named in the attention line. Additive.
+	UnansweredSince *time.Time `json:"unanswered_since,omitempty"`
 
 	// endedRun marks the board whose failure ended the listing (the run was
 	// cancelled, or the ledger failed under it): its outcome says nothing

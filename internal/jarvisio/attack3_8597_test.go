@@ -9,19 +9,14 @@ import (
 	"time"
 )
 
-const helloReply = "printf '%s\n' '{\"id\":\"h\",\"ok\":true}'\n"
-
 // bigGet answers hello and then a get reply whose text is n bytes, then exits
 // at once (stdin is never read), optionally with stderr output.
 func bigGet(t *testing.T, n int, stderr bool) Client {
-	body := helloReply +
-		"printf '%s' '{\"id\":\"c\",\"ok\":true,\"result\":{\"key\":\"k\",\"value\":{\"type\":\"string\",\"text\":\"'\n" +
-		fmt.Sprintf("head -c %d /dev/zero | tr '\\0' x\n", n) +
-		"printf '%s\n' '\"}}}'\n"
+	mode := fmt.Sprintf("bigget %d", n)
 	if stderr {
-		body += "head -c 200000 /dev/zero | tr '\\0' e >&2\n"
+		mode += " stderr"
 	}
-	return scriptJarvis(t, body, 10*time.Second)
+	return modeJarvis(t, mode, 10*time.Second)
 }
 
 func TestAttackLargeFinalReplyThenImmediateExit(t *testing.T) {
@@ -39,7 +34,7 @@ func TestAttackLargeFinalReplyThenImmediateExit(t *testing.T) {
 }
 
 func TestAttackGrandchildHoldsStdoutAfterReplies(t *testing.T) {
-	c := scriptJarvis(t, "sleep 6 &\n"+replies, 2*time.Second)
+	c := modeJarvis(t, "grandchild sleep-stdout", 2*time.Second)
 	d, err := elapsed(t, c, 6*time.Second)
 	if err != nil || d > 4*time.Second {
 		t.Fatalf("call = %v after %s", err, d)
@@ -47,7 +42,7 @@ func TestAttackGrandchildHoldsStdoutAfterReplies(t *testing.T) {
 }
 
 func TestAttackCancelMidReply(t *testing.T) {
-	c := scriptJarvis(t, helloReply+"printf '{\"id\":\"c\",\"ok\":tr'\nsleep 6", 10*time.Second)
+	c := modeJarvis(t, "partial-sleep", 10*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(300*time.Millisecond, cancel)
 	start := time.Now()
@@ -58,7 +53,7 @@ func TestAttackCancelMidReply(t *testing.T) {
 }
 
 func TestAttackChildClosesStdoutKeepsRunning(t *testing.T) {
-	c := scriptJarvis(t, "exec >&-\nsleep 6", 10*time.Second)
+	c := modeJarvis(t, "close-stdout-sleep", 10*time.Second)
 	d, err := elapsed(t, c, 6*time.Second)
 	if err == nil || d > 4*time.Second {
 		t.Fatalf("call = %v after %s", err, d)
@@ -73,7 +68,7 @@ func TestAttackTruncatedLargeReplyIsAnError(t *testing.T) {
 }
 
 func TestAttackRepliesThenExitWithoutReadingStdin(t *testing.T) {
-	c := scriptJarvis(t, replies, 5*time.Second)
+	c := modeJarvis(t, "replies-exit", 5*time.Second)
 	for i := range 300 {
 		if err := c.call(context.Background(), "list", nil, nil, ""); err != nil {
 			t.Fatalf("iter %d: %v", i, err)
@@ -86,15 +81,15 @@ func TestAttackRepliesThenExitWithoutReadingStdin(t *testing.T) {
 // answer", an Unavailable error either way.
 func TestWriteErrorKeepsCompleteRepliesOnly(t *testing.T) {
 	cases := map[string]string{
-		"no output":      "exit 0\n",
-		"hello only":     helloReply,
-		"garbage":        "printf 'not json\\n'\n",
-		"wrong call id":  "printf '%s\\n%s\\n' '{\"id\":\"h\",\"ok\":true}' '{\"id\":\"x\",\"ok\":true}'\n",
-		"truncated call": helloReply + "printf '{\"id\":\"c\",\"ok\":tr'\n",
+		"no output":      "no-output",
+		"hello only":     "hello-only",
+		"garbage":        "garbage",
+		"wrong call id":  "wrong-call-id",
+		"truncated call": "truncated-call",
 	}
-	for name, body := range cases {
+	for name, canned := range cases {
 		t.Run(name, func(t *testing.T) {
-			c := scriptJarvis(t, body, 5*time.Second)
+			c := modeJarvis(t, "canned "+canned, 5*time.Second)
 			for i := range 20 {
 				err := c.call(context.Background(), "list", nil, nil, "")
 				if !Unavailable(err) {
@@ -107,7 +102,7 @@ func TestWriteErrorKeepsCompleteRepliesOnly(t *testing.T) {
 
 // A refusal the child wrote before exiting unread is reported as the refusal.
 func TestWriteErrorKeepsRefusalReply(t *testing.T) {
-	c := scriptJarvis(t, "printf '%s\\n%s\\n' '{\"id\":\"h\",\"ok\":true}' '{\"id\":\"c\",\"ok\":false,\"error\":{\"code\":\"E_JARVIS\",\"message\":\"refused\"}}'\n", 5*time.Second)
+	c := modeJarvis(t, "canned refusal", 5*time.Second)
 	for i := range 50 {
 		err := c.call(context.Background(), "list", nil, nil, "")
 		var e *Error
@@ -121,14 +116,14 @@ func TestWriteErrorKeepsRefusalReply(t *testing.T) {
 // reading it, so the write fails with EPIPE every time, not by a race: the
 // replies the child wrote are still used.
 func TestWriteErrorFromLargeRequestKeepsReplies(t *testing.T) {
-	c := scriptJarvis(t, "exec <&-\n"+helloReply+"printf '%s\\n' '{\"id\":\"c\",\"ok\":true,\"result\":{\"stored\":false}}'\n", 10*time.Second)
+	c := modeJarvis(t, "close-stdin stored", 10*time.Second)
 	big := strings.Repeat("x", 4<<20)
 	if err := c.Put(context.Background(), "k", big); err == nil {
 		t.Fatal("put without a stored reply read as success")
 	} else if !strings.Contains(err.Error(), "did not store") {
 		t.Fatalf("err = %v, want the child's reply used", err)
 	}
-	c = scriptJarvis(t, "exec <&-\nexit 0\n", 10*time.Second)
+	c = modeJarvis(t, "close-stdin", 10*time.Second)
 	err := c.Put(context.Background(), "k", big)
 	if !Unavailable(err) || !strings.Contains(err.Error(), "did not start") {
 		t.Fatalf("err = %v, want unavailable: did not start", err)

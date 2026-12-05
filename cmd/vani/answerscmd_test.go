@@ -133,6 +133,86 @@ func TestAnswersSimilarFindsPairs(t *testing.T) {
 	}
 }
 
+func TestAnswersSimilarSplitReturnsCrossPairsOnlyAndSaysSo(t *testing.T) {
+	similarSetup(t)
+	texts := []string{"LinkedIn profile URL", "LinkedIn URL", "LinkedIn profile", "Years of experience"}
+	b, _ := json.Marshal(map[string]any{"texts": texts, "split": 1, "min_cos": 0.5})
+	var r struct {
+		simReply
+		Split   int  `json:"split"`
+		Private bool `json:"private"`
+	}
+	_, out, _ := askSimilar(t, string(b), 0)
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Available || r.Split != 1 || r.Private {
+		t.Fatalf("%s", out)
+	}
+	if len(r.Pairs) == 0 {
+		t.Fatalf("no cross pairs: %s", out)
+	}
+	for _, p := range r.Pairs {
+		if p.A != 0 || p.B < 1 {
+			t.Errorf("pair %+v does not cross split 1", p)
+		}
+	}
+	// Without a split the reply says nothing about one.
+	_, out, _ = askSimilar(t, reqJSON(t, texts, nil), 0)
+	if strings.Contains(out, `"split"`) || strings.Contains(out, `"private"`) {
+		t.Errorf("reply names a split or privacy that was not asked for: %s", out)
+	}
+}
+
+func TestAnswersSimilarSplitOutOfRangeIsMalformed(t *testing.T) {
+	similarSetup(t)
+	for _, split := range []int{0, -1, 3, 9} {
+		b, _ := json.Marshal(map[string]any{"texts": []string{"a", "b", "c"}, "split": split})
+		r, out, _ := askSimilar(t, string(b), 1)
+		if r.Error == "" || r.Available {
+			t.Errorf("split %d: %s", split, out)
+		}
+	}
+}
+
+// A private request neither reads nor writes the vector cache: its texts are embedded every time, and a later
+// ordinary request finds none of them there.
+func TestAnswersSimilarPrivateLeavesTheCacheAlone(t *testing.T) {
+	stateDir, emb := similarSetup(t)
+	texts := []string{"Master's degree", "Masters", "Bachelors"}
+	priv, _ := json.Marshal(map[string]any{"texts": texts, "split": 1, "private": true, "min_cos": 0.1})
+	var r struct {
+		simReply
+		Private bool `json:"private"`
+	}
+	_, out, _ := askSimilar(t, string(priv), 0)
+	if err := json.Unmarshal([]byte(out), &r); err != nil || !r.Available || !r.Private {
+		t.Fatalf("%s", out)
+	}
+	n1 := emb.count()
+	if n1 == 0 {
+		t.Fatal("nothing embedded")
+	}
+	if _, err := os.Stat(filepath.Join(semanticDir(stateDir), "semantic-vectors.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a private request wrote the vector cache (stat err %v)", err)
+	}
+	askSimilar(t, string(priv), 0)
+	if emb.count() == n1 {
+		t.Error("a second private request was served from a cache")
+	}
+	n2 := emb.count()
+	askSimilar(t, reqJSON(t, texts, nil), 0)
+	if emb.count() == n2 {
+		t.Error("an ordinary request found the private texts cached")
+	}
+	// And a private request does not read what an ordinary one cached.
+	n3 := emb.count()
+	askSimilar(t, string(priv), 0)
+	if emb.count() == n3 {
+		t.Error("a private request read the cache")
+	}
+}
+
 func TestAnswersSimilarMinCosAndEmptyPairsAreAnArray(t *testing.T) {
 	similarSetup(t)
 	texts := []string{"alpha beta", "gamma delta"}

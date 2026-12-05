@@ -40,17 +40,24 @@ import Foundation
 //   {"op":"resumeGet","key":pageKey}      -> {"found":false} | {"found":true,"name","bytes","sha256","pickedAt","pdf":base64}
 //                                          | {"error","code"}
 //   {"op":"resumeInfo","key":pageKey}     -> resumeGet without "pdf"
+//   {"op":"resumeRecent"}                 -> {"found":false} | {"found":true,"name","pickedAt"}   the newest binding for any job, by name and date only:
+//                                          no key, no bytes, no hash (the one-click offer on a job with no resume)
+//   {"op":"resumeUseRecent","key":pageKey} -> resumeGet's reply, after binding the newest binding's PDF to this job (ResumeBinding.bind, as resumePut)
+//                                          | {"found":false} when nothing is bound anywhere | {"error","code"}
 //   {"op":"resumeDelete","key":pageKey}   -> {"ok":true,"removed":bool} | {"error","code"}
 //   {"op":"resumeOpen","key":pageKey}     -> {"ok":true,"name","bytes"} | {"found":false} | {"error","code"}
 //                                          the PDF is opened in Preview; the reply has no "pdf" and nothing is logged
 //   {"op":"resumeOpenData","name","pdf"}  -> {"ok":true,"name","bytes"} | {"error","code"}
 //                                          a PDF the page already holds (just built); not stored, not logged
-//   {"op":"sameQuestion","a":"<label>","b":"<label>"}   (each 1..300 characters after trimming)
-//                                         -> {"reading":"answered","value":"same"|"different"}
-//                                          | {"reading":"abstained"|"refused"|"unavailable"|"failed","detail":"<closed code>"}
-//                                          | {"error","code":"bad_request"}   (SameQuestion.swift; on-device model, labels only, ≤ 6 s,
-//                                            nothing logged; Safari reaches it through the agent, Chrome starts vani-fm itself)
+//   {"op":"similar","texts":[...],"split":k,"private":bool,"min_cos":x}   (2..600 texts of 1..300 characters)
+//                                         -> {"available":true,"split":k,"private":bool,"pairs":[{"a","b","cos","tier"}]}
+//                                          | {"available":false,"reason":"..."}  (never "no pairs")
+//                                          | {"error","code":"bad_request"}   (SimilarLabels.swift; Tessl embeddings via
+//                                            `vani answers similar`, pairs across the split only, ≤ 9 s, nothing logged;
+//                                            Safari reaches it through the agent, Chrome starts vani itself)
 //   anything refused                      -> {"error":"..."}
+//   any op its lane has no room for       -> {"error":"...","code":"busy"}   (Safari, NativeLanes.swift: the
+//                                            request never ran; the Chrome host answers in order and has no lanes)
 //
 // Merging stays in the extension (one implementation); this side is a
 // validated compare-and-swap store. The synchronous "draft" op runs
@@ -80,11 +87,11 @@ public enum NativeProtocol {
     public static func handle(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner? = nil,
                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                               openResume: (@Sendable (URL) -> Bool)? = nil,
-                              sameQuestion: SameQuestionBackend? = nil,
+                              similar: SimilarBackend? = nil,
                               contacts: ContactsRunning? = nil) -> [String: Any] {
         do {
             return try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                                openResume: openResume, sameQuestion: sameQuestion, contacts: contacts)
+                                openResume: openResume, similar: similar, contacts: contacts)
         } catch {
             return ["error": String(describing: error)]
         }
@@ -92,7 +99,7 @@ public enum NativeProtocol {
 
     private static func dispatch(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner?,
                                  agent: AgentClient?, jobs: JobsBackend?, openResume: (@Sendable (URL) -> Bool)?,
-                                 sameQuestion: SameQuestionBackend?, contacts: ContactsRunning?) throws -> [String: Any] {
+                                 similar: SimilarBackend?, contacts: ContactsRunning?) throws -> [String: Any] {
         guard let req = request as? [String: Any], let op = req["op"] as? String else {
             throw BankError("request is not an object with an op")
         }
@@ -175,6 +182,12 @@ public enum NativeProtocol {
         case "log":
             try store.log(try activityEntry(req["entry"], source: source))
             return ["ok": true]
+        case "fillReport":
+            guard let report = FillReports.validate(req["report"]), let meta = FillReports.validateMeta(req["meta"]) else {
+                return ["error": "fillReport needs a report and meta the fill report contract accepts", "code": "bad_request"]
+            }
+            try store.logFillReport(report: report, meta: meta, source: source, now: Date())
+            return ["ok": true]
         case "jobStart":
             guard let agent else { return ["error": "jobs are not available here", "code": "unsupported"] }
             guard let kind = req["kind"] as? String, let jobKind = JobKind(rawValue: kind) else {
@@ -231,23 +244,17 @@ public enum NativeProtocol {
             } catch {
                 return ["error": String(describing: error), "code": "jobs"]
             }
-        case "sameQuestion":
-            guard let labels = SameQuestion.labels(a: req["a"], b: req["b"]) else {
-                return ["error": "sameQuestion needs two labels of 1 to \(SameQuestion.maxLabelScalars) characters", "code": "bad_request"]
+        case "similar":
+            guard let request = SimilarOp.request(req) else {
+                return ["error": "similar needs 2 to \(SimilarOp.maxTexts) texts of 1 to \(SimilarOp.maxTextScalars) characters, a split inside them, private and min_cos", "code": "bad_request"]
             }
-            // No backend is a reading, not an error: the extension falls back to its own matching.
-            // Nothing is logged: not the labels, and not a count per question, which would churn the
-            // activity log once per label pair during a fill.
-            guard let backend = sameQuestion ?? (agent as? SameQuestionBackend) else {
-                return SameQuestion.unavailable("unsupported")
-            }
-            let rawA = req["a"] as? String ?? ""
-            let rawB = req["b"] as? String ?? ""
-            if let skipped = SameQuestion.preModelSkip(rawA: rawA, rawB: rawB) { return skipped }
-            return backend.compare(SameQuestion.compareLabels(rawA: rawA, rawB: rawB, flat: labels))
+            // No backend is a reading, not an error: the extension keeps its own matching. Nothing is logged: not the
+            // texts, and not a count per request, which would churn the activity log on every Fill.
+            guard let backend = similar ?? (agent as? SimilarBackend) else { return SimilarOp.unavailable("unsupported") }
+            return backend.similar(request)
         case "coverGet", "coverInfo", "coverOpen":
             return coverOp(op, req, store: store, openResume: openResume)
-        case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeOpen":
+        case "resumePut", "resumeGet", "resumeInfo", "resumeDelete", "resumeOpen", "resumeRecent", "resumeUseRecent":
             return resumeOp(op, req, store: store, source: source, openResume: openResume)
         case "resumeOpenData":
             return resumeOpenData(req, openResume: openResume)
@@ -255,13 +262,23 @@ public enum NativeProtocol {
             guard let body = req["request"] as? [String: Any], let op = body["op"] as? String, !op.isEmpty else {
                 return ["error": "contacts needs a request", "code": "E_BAD_REQUEST"]
             }
-            guard let contacts else {
-                return ["status": "not_run", "note": "the check did not run", "code": "unsupported",
-                        "error": "contacts are not available here"]
+            var reply: [String: Any]
+            if let contacts {
+                reply = contacts.run(body)
+                if op == "import", (reply["failed"] as? [Any])?.isEmpty != false, reply["error"] == nil, reply["stored"] is [Any] {
+                    ContactsMarker.write(in: store.directory)
+                }
+            } else {
+                reply = ["status": "not_run", "note": "the check did not run", "code": "unsupported",
+                         "error": "contacts are not available here"]
             }
-            let reply = contacts.run(body)
-            if op == "import", (reply["failed"] as? [Any])?.isEmpty != false, reply["error"] == nil, reply["stored"] is [Any] {
-                ContactsMarker.write(in: store.directory)
+            // When Jarvis could not be asked, say whether it holds the contacts (set up, or given them by an import):
+            // only then may the answer bank's copy be older, and the extension fills it for a look.
+            if reply["status"] as? String == "not_run" {
+                // A jarvis.json whose binary moved is a Jarvis that is set up and broken, not one that is absent.
+                reply[jarvisOwnsContactsKey] = ContactsMarker.exists(in: store.directory)
+                    || FileManager.default.fileExists(atPath: store.directory.appendingPathComponent(JarvisLocation.fileName).path)
+                    || JarvisLocation.load(from: store.directory) != nil
             }
             return reply
         case "draft":
@@ -371,6 +388,17 @@ public enum NativeProtocol {
     private static func resumeOp(_ op: String, _ req: [String: Any], store: BankStore, source: Source,
                                  openResume: (@Sendable (URL) -> Bool)?) -> [String: Any] {
         let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes", isDirectory: true))
+        if op == "resumeRecent" {
+            // Names the newest binding and nothing else: not its key (another job's address), not its bytes or hash.
+            do {
+                guard let newest = try resumes.catalog().first else { return ["found": false] }
+                return ["found": true, "name": newest.name, "pickedAt": newest.pickedAt]
+            } catch let f as ResumeStore.Failure {
+                return ["error": f.message, "code": f.code]
+            } catch {
+                return ["error": String(describing: error), "code": "io"]
+            }
+        }
         guard let key = JobLinks.checkedURL(req["key"]) else {
             return ["error": "\(op) needs the job page's http(s) key", "code": "bad_request"]
         }
@@ -401,6 +429,18 @@ public enum NativeProtocol {
             case "resumeInfo":
                 guard let e = try resumes.info(key: key) else { return ["found": false] }
                 return described(e)
+            case "resumeUseRecent":
+                // The extension offered "the resume you chose for another job"; the owner clicked it. Bind that PDF to this
+                // job through the one bind-and-log, then answer as resumeGet does so the page can attach it.
+                guard let newest = try resumes.catalog().first else { return ["found": false] }
+                guard let (e, data) = try resumes.get(key: newest.key) else { return ["found": false] }
+                var entry = e
+                if newest.key != key {
+                    entry = try ResumeBinding.bind(data: data, name: e.name, keys: [key], resumes: resumes, store: store, source: source).bound[0].entry
+                }
+                var out = described(entry)
+                out["pdf"] = data.base64EncodedString()
+                return out
             case "resumeOpen":
                 // No opener: refuse before a copy is written. A read is not logged, and the reply has no PDF.
                 guard let openResume else {

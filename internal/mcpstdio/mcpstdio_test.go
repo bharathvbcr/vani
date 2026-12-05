@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,10 +13,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/childenv"
 	"github.com/bharathvbcr/Vani/internal/mcpstdio/mcpfake"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
+// catEnv makes the test binary echo its stdin, as cat does.
+const catEnv = "MCPSTDIO_FAKE_CAT"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(catEnv) == "1" {
+		_, _ = io.Copy(os.Stdout, os.Stdin)
+		return
+	}
 	if os.Getenv(mcpfake.EnvVar) != "" {
 		mcpfake.Run()
 		return
@@ -166,7 +176,7 @@ func TestStartFailures(t *testing.T) {
 	if _, err := Start(context.Background(), Config{}); err == nil {
 		t.Fatal("empty BinaryPath accepted")
 	}
-	if _, err := Start(context.Background(), Config{BinaryPath: "/nonexistent/server"}); !errors.Is(err, ErrServerGone) {
+	if _, err := Start(context.Background(), Config{BinaryPath: fakepath.Abs("/nonexistent/server")}); !errors.Is(err, ErrServerGone) {
 		t.Fatalf("missing binary: %v", err)
 	}
 	if _, err := Start(context.Background(), fakeConfig(mcpfake.EnvMode+"="+mcpfake.ModeExitEarly)); !errors.Is(err, ErrServerGone) || !strings.Contains(err.Error(), "before the handshake") {
@@ -187,7 +197,7 @@ func TestStartFailures(t *testing.T) {
 	}
 	// cat echoes the request: its id matches but it carries a method, so it is
 	// not a response and the start times out rather than accepting it.
-	cfg = Config{BinaryPath: "/bin/cat", Args: []string{"-"}, StartTimeout: 300 * time.Millisecond}
+	cfg = Config{BinaryPath: os.Args[0], Env: []string{catEnv + "=1"}, StartTimeout: 300 * time.Millisecond}
 	if _, err := Start(context.Background(), cfg); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("echoing server: %v", err)
 	}
@@ -293,10 +303,15 @@ func TestChildEnvironmentIsMinimal(t *testing.T) {
 	if err := json.Unmarshal(r.Value, &out); err != nil {
 		t.Fatal(err)
 	}
+	// The child gets childenv.Minimal's variables (on Windows also SystemRoot,
+	// TEMP, TMP and USERPROFILE) and mcpfake.EnvVar; anything else is a leak.
+	passed := map[string]bool{mcpfake.EnvVar: true}
+	for _, e := range childenv.Minimal() {
+		k, _, _ := strings.Cut(e, "=")
+		passed[k] = true
+	}
 	for _, k := range out.Env {
-		switch k {
-		case "PATH", "HOME", "TMPDIR", mcpfake.EnvVar:
-		default:
+		if !passed[k] {
 			t.Errorf("unexpected env key %q in child (all: %v)", k, out.Env)
 		}
 	}

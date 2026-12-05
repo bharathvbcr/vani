@@ -332,7 +332,7 @@ func (c Cache) store(domain, kind string, b []byte) error {
 // is started afresh and the reason returned, never a failed refresh.
 func (c Cache) load() (state, string) {
 	empty := state{Version: stateVersion, Failures: map[string]Failure{}, Icons: map[string]string{}}
-	f, err := os.Open(filepath.Join(c.Dir, stateFile))
+	f, err := atomicfile.Open(filepath.Join(c.Dir, stateFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return empty, ""
 	}

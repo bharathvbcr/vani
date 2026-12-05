@@ -202,6 +202,19 @@ public struct DraftSettings: Codable, Equatable, Sendable {
         }
     }
 
+    /// The `similar` backend (`vani answers similar`) for the settings saved in `directory`, with the same config and state
+    /// folder as drafting, so it embeds with the configured snapshot and shares its vector cache. It reads no key. With an
+    /// unreadable file every request is unavailable, with the reason: never the default config.
+    public static func similar(loadingFrom directory: URL, vaniBinary: URL) -> SimilarBackend {
+        do {
+            let s = try load(from: directory)
+            return SimilarLabels(vaniBinary: vaniBinary, configPath: s.vaniConfig.isEmpty ? nil : s.vaniConfig,
+                                 stateDir: s.vaniStateDir.isEmpty ? nil : s.vaniStateDir, timeout: SimilarOp.processSeconds)
+        } catch {
+            return RefusingSimilarBackend(reason: "the app's settings could not be read: \(String(describing: error))")
+        }
+    }
+
     /// The Jobs backend for the settings saved in `directory`; with an unreadable file every call
     /// throws the `LoadError`, so no mark or find runs against the default config and state.
     public static func jobsBackend(loadingFrom directory: URL, vaniBinary: URL,

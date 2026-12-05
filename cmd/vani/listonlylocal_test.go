@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,16 +22,8 @@ func localServerConfig(t *testing.T) (cfg config.Config, argsFile string) {
 	clearKeys(t)
 	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	t.Setenv("PATH", t.TempDir())
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	argsFile = filepath.Join(t.TempDir(), "args")
-	bin := filepath.Join(t.TempDir(), "llama-server")
-	script := fmt.Sprintf("#!/bin/sh\nVANI_FAKE_LLAMA=1 VANI_FAKE_LLAMA_ARGS=%q exec %q \"$@\"\n", argsFile, self)
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	bin := writeLlamaArgs(t, filepath.Join(t.TempDir(), "llama-server"), true, argsFile)
 	model := filepath.Join(t.TempDir(), "d1.gguf")
 	if err := os.WriteFile(model, []byte("GGUF"), 0o600); err != nil {
 		t.Fatal(err)

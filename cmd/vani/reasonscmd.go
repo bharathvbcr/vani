@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/decide/jdreasons"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/explain"
@@ -109,7 +110,7 @@ func (e *env) reasonsImport(args []string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(fs.Arg(0))
+	f, err := atomicfile.Open(fs.Arg(0))
 	if err != nil {
 		return err
 	}

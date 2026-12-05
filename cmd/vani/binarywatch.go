@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"sync"
+
+	"github.com/bharathvbcr/Vani/internal/fileid"
 )
 
 // A daemon keeps executing the image it started from. Reinstalling the app
@@ -16,27 +18,14 @@ import (
 // runs and let its supervisor start the new one. It is checked where the
 // config-restart decision is made (reloadConfig), never mid-run.
 
-// binIdentity names one file on disk: the device and inode where the platform
-// has them, plus size and modification time so an overwrite in place (same
-// inode, new bytes) differs too. On Windows, dev is the volume serial and ino
-// is the file index (nFileIndexHigh<<32|nFileIndexLow); os.Stat does not
-// carry either.
+// binIdentity names one file on disk: its fileid (device and inode, or on
+// Windows the volume serial and file index), plus size and modification time
+// so an overwrite in place (same inode, new bytes) differs too.
 type binIdentity struct {
 	dev, ino uint64
 	size     int64
 	mtime    int64 // UnixNano
 }
-
-// packWindowsFileID packs BY_HANDLE_FILE_INFORMATION's volume serial and file
-// index into a binIdentity's dev and ino. The index halves are DWORD fields,
-// so the high half is shifted, not added as a second low half.
-func packWindowsFileID(volumeSerial, indexHigh, indexLow uint32) (dev, ino uint64) {
-	return uint64(volumeSerial), uint64(indexHigh)<<32 | uint64(indexLow)
-}
-
-// statFileID on Windows is the caller. Builds that omit that file still
-// compile this layout; the test checks it is not a zero pack.
-var _ = packWindowsFileID
 
 // executablePath and statExecutable are the daemon's two reads of the file
 // system for this check; tests replace them.
@@ -44,7 +33,7 @@ var _ = packWindowsFileID
 // The path is os.Executable's, kept as given and never resolved through
 // symlinks, and statExecutable follows symlinks (os.Stat, not Lstat). On
 // Windows that stat has no file index, so a regular file is then opened
-// (statFileID) for its volume serial and file index. A missing path or a
+// (fileid.Stat) for its volume serial and file index. A missing path or a
 // non-regular file is returned before that open. The identity is that of
 // whatever the path runs now: a reinstall that deletes and rewrites a regular
 // file (the app bundle's copy, put there by ditto) and one that repoints a
@@ -63,11 +52,11 @@ var (
 		if !fi.Mode().IsRegular() {
 			return binIdentity{}, fmt.Errorf("%s is not a regular file", path)
 		}
-		dev, ino, err := statFileID(path, fi)
+		id, err := fileid.Stat(path, fi)
 		if err != nil {
 			return binIdentity{}, err
 		}
-		return binIdentity{dev: dev, ino: ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()}, nil
+		return binIdentity{dev: id.Dev, ino: id.Ino, size: fi.Size(), mtime: fi.ModTime().UnixNano()}, nil
 	}
 )
 

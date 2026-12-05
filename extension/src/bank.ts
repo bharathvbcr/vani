@@ -1,7 +1,8 @@
 import { type Answer, type Bank, type FieldInfo, type FieldKind, type Sensitivity, CHOICE_KINDS, emptyBank, ownAnswer } from "./types";
-import { autocompleteKey, dialCodeOnly, normalizeLabel, signature, tokens } from "./normalize";
+import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normalizeLabel, signature, tokens } from "./normalize";
 import { classify, untouchable } from "./classify";
 import { intentOf } from "./intents";
+import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
 
 /**
  * A host as the disabled list compares it: trimmed, lower case, no trailing dot ("Jobs.Example." is "jobs.example").
@@ -103,6 +104,13 @@ export interface CaptureResult {
   skippedEmpty: number;
   /** Rows refused because the bank already holds MAX_ANSWERS answers (see mergeCapture). Absent from a host that predates it. */
   skippedFull?: number;
+  /**
+   * The rows saved as the person's own answer (added or updated from what they typed), by index into the captured
+   * fields. Not a Fill value coming back, a basics removal, a model draft, a provider's value, or a row the bank skipped
+   * or refused. The page's
+   * fill report claims these as "learned"; a reply without it claims none.
+   */
+  stored?: number[];
 }
 
 /** The key an answer is stored under: the autocomplete meaning if any, else the label. */
@@ -161,10 +169,29 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
       if (set) set.add(a.key); else m.set(c, new Set([a.key]));
     }
   };
-  return {
+  /** The answer saved as entry `n` under a wording of the question entry 1's owner holds, or undefined. */
+  const entryOwner = (f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity, n: number): Answer | undefined => {
+    const first = index.find({ ...f, label: stripEntryMark(f.label) }, sens);
+    if (!first) return undefined;
+    let best: Answer | undefined;
+    for (const w of [first.key, ...first.labels]) {
+      if (sectionOf(normalizeLabel(w)) !== 1) continue; // a marked wording is itself an entry, not a question
+      const a = ownAnswer(answers, normalizeLabel(sectionLabel(w, n)));
+      if (a && a !== first && a.sensitivity === sens && kindsCompatible(a.kind, f.kind) && (!best || preferred(a, best))) best = a;
+    }
+    return best;
+  };
+  const index: OwnerIndex = {
     find(f, sens) {
       const direct = ownAnswer(answers, answerKey(f));
       if (direct) return direct;
+      // Entry n of a repeated section is the entry-1 question's other wordings at n: "Degree (vani section 2)" is held by
+      // "degree type vani section 2" when entry 1's "Degree" is held by "degree type". Never entry 1's own answer.
+      const n = sectionOf(normalizeLabel(f.label));
+      if (n >= 2) {
+        const at = entryOwner(f, sens, n);
+        if (at) return at;
+      }
       computed++;
       const want = conceptKey(f.label, f.autocomplete);
       if (!want) return undefined;
@@ -181,7 +208,7 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
         // makes no owner.
         const joined = (extra: string[]): Sensitivity => classify({ kind: a.kind, label: [a.key, ...a.labels, ...extra].join(" "), name: "", autocomplete: "" });
         if (joined([f.label]) !== joined([])) continue;
-        if (!best || a.uses > best.uses || (a.uses === best.uses && (a.updatedAt > best.updatedAt || (a.updatedAt === best.updatedAt && a.key < best.key)))) best = a;
+        if (!best || preferred(a, best)) best = a;
       }
       return best;
     },
@@ -195,7 +222,12 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
       return computed;
     },
   };
+  return index;
 }
+
+/** Among answers for one question the most used wins, then the newest, then the key. */
+const preferred = (a: Answer, than: Answer): boolean =>
+  a.uses > than.uses || (a.uses === than.uses && (a.updatedAt > than.updatedAt || (a.updatedAt === than.updatedAt && a.key < than.key)));
 
 /** One-shot owner lookup; callers that look up many fields keep an ownerIndex instead. */
 export function findOwner(bank: Bank, f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity): Answer | undefined {
@@ -228,6 +260,44 @@ export function keepsSaved(saved: readonly string[], value: readonly string[]): 
   return value.length > 0 && value.every(dialCodeOnly) && !saved.every(dialCodeOnly);
 }
 
+/**
+ * The answer Review's Apply copied into this field (FieldInfo.answerOf), when it still holds exactly this value and
+ * would own this wording under ownerIndex's rules (same sensitivity, compatible kinds, and the wording does not change
+ * how the answer is classified). A hint that fails any of these is ignored, and the field is saved as any other.
+ */
+function hintedOwner(answers: Record<string, Answer>, f: FieldInfo, sens: Sensitivity, value: readonly string[]): Answer | undefined {
+  if (typeof f.answerOf !== "string" || f.answerOf === "" || f.answerOf.length > MAX_VALUE_CHARS) return undefined;
+  // An answer already stored under this wording's own key holds the question: it is updated as any capture would,
+  // or this wording would end up on two answers and Fill would pick between them.
+  const direct = ownAnswer(answers, answerKey(f));
+  if (direct && direct.key !== f.answerOf) return undefined;
+  const a = ownAnswer(answers, f.answerOf);
+  if (!a || a.sensitivity !== sens || !kindsCompatible(a.kind, f.kind)) return undefined;
+  const norm = (v: readonly string[]): string => v.map(s => s.trim().toLowerCase()).join("\u0000");
+  if (norm(a.value) !== norm(value)) return undefined;
+  const joined = (extra: string[]): Sensitivity => classify({ kind: a.kind, label: [a.key, ...a.labels, ...extra].join(" "), name: "", autocomplete: "" });
+  return joined([f.label]) === joined([]) ? a : undefined;
+}
+
+/**
+ * Whether a confident answer already claims this field's question the way Fill weighs a claim (match.walk's "direct"
+ * candidates): its exact wording, its intent, or its contact basic. Among those Fill takes the newest, so a review row
+ * saved beside it for an AI value would replace the person's answer on every form that asks this question.
+ */
+function confidentClaim(answers: Record<string, Answer>, f: Pick<FieldInfo, "label" | "autocomplete">): boolean {
+  const label = normalizeLabel(f.label);
+  const want = intentOf(f.label);
+  const contact = want ? "" : autocompleteKey(f.autocomplete) || contactOf(f.label);
+  const contactOfWord = (w: string): string => contactOf(w) || (AUTOCOMPLETE_MEANINGS.has(w) ? w : "");
+  return Object.values(answers).some(a => !a.review && [a.key, ...a.labels].some(w =>
+    (label !== "" && w === label) || (want !== "" && intentOf(w) === want) || (contact !== "" && contactOfWord(w) === contact)));
+}
+
+/** Equal values, ignoring case and outer spaces. */
+function sameValueLoose(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v.trim().toLowerCase() === (b[i] ?? "").trim().toLowerCase());
+}
+
 function addUnique(list: string[], item: string, cap: number): string[] {
   if (!item || list.includes(item)) return list;
   const out = [...list, item];
@@ -239,11 +309,54 @@ function addUnique(list: string[], item: string, cap: number): string[] {
  * replaces the old one: the latest answer is the one the user means now.
  * Secret fields are never stored; self-id fields only when enabled.
  */
-export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null): CaptureResult {
+/**
+ * Make `answer` the only holder of the host|id signature `sig`: one host|id names one question.
+ */
+function takeSignature(answers: Record<string, Answer>, answer: string, sig: string): void {
+  for (const [k, a] of Object.entries(answers)) {
+    if (k !== answer && a.signatures.includes(sig)) answers[k] = { ...a, signatures: a.signatures.filter(s => s !== sig) };
+  }
+}
+
+/**
+ * What a submitted form teaches about a field whose value is still exactly what Fill wrote: the person looked at the
+ * application, sent it, and left that answer, so this site's id for the field now names it (the next Fill matches it
+ * by signature, a confident match) and its wording joins the answer when no other answer holds it. Returns the answer
+ * as changed, or undefined when nothing was learned: a review answer (long-text draft), a sensitivity other than
+ * standard, a value Review's provider or a draft wrote, an answer that cannot take this field's kind (an embedding's
+ * reading across choice and text), or a field with no stable id. Learning is not typing: no use is counted and the
+ * timestamp stays, so submitting twice changes nothing the second time.
+ */
+function learnFromSubmit(answers: Record<string, Answer>, f: FieldInfo, host: string, sens: Sensitivity): Answer | undefined {
+  const by = f.filledBy;
+  if (!by || sens !== "standard" || f.aiApplied === true || f.drafted === true) return undefined;
+  const a = ownAnswer(answers, by.key);
+  if (!a || a.review || a.sensitivity !== "standard") return undefined;
+  if (by.meaning === true && !kindsCompatible(a.kind, f.kind)) return undefined;
+  const sig = signature(host, f);
+  if (!sig) return undefined;
+  const label = normalizeLabel(f.label);
+  // A wording another answer holds stays with it, and a wording that would change how this answer is classified is not added.
+  const wordingFree = label !== "" && label.length <= MAX_VALUE_CHARS && !a.labels.includes(label) && a.key !== label
+    && !Object.values(answers).some(o => o.key === label || o.labels.includes(label))
+    && classify({ kind: a.kind, label: [a.key, ...a.labels, label].join(" "), name: "", autocomplete: "" }) === "standard";
+  const hasSig = a.signatures.includes(sig);
+  if (hasSig && !wordingFree) return undefined;
+  const next: Answer = {
+    ...a,
+    signatures: hasSig ? a.signatures : addUnique(a.signatures, sig, MAX_SIGNATURES),
+    labels: wordingFree ? addUnique(a.labels, label, MAX_LABELS) : a.labels,
+  };
+  answers[a.key] = next;
+  takeSignature(answers, a.key, sig);
+  return next;
+}
+
+export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null, submitted = false): CaptureResult {
   const out: Bank = { ...bank, answers: { ...bank.answers } };
-  const res: CaptureResult = { bank: out, added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 };
+  const res: CaptureResult = { bank: out, added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: [] };
   const owners = ownerIndex(out.answers);
-  for (const f of fields) {
+  for (const [i, f] of fields.entries()) {
     if (f.kind === "password") { res.skippedSecret++; continue; }
     if (untouchable(f.kind)) continue;
     const sens = classify(f);
@@ -279,15 +392,32 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     const key = answerKey(f);
     if (key.length < 2) { res.skippedEmpty++; continue; }
     if (bareCodeOutOfPlace(f.label, value)) { res.skippedEmpty++; continue; }
+    // A value Review's provider wrote (FieldInfo.aiApplied) is saved only under this wording's own key, for review: never
+    // into a confident answer, and never into a sibling wording's answer, which may be the person's answer elsewhere.
+    // A value the person changed after the Apply is theirs: it is saved as any typed answer.
+    const ai = f.aiApplied === true && (f.aiValue === undefined || sameValueLoose(f.aiValue, value));
+    if (ai && confidentClaim(out.answers, f)) continue;
+    // Nor beside a confident answer that owns the question by concept (a reworded "favourite language"): Fill takes the
+    // newest of those, so a review row here would push the person's answer aside on other forms.
+    if (ai) { const o = owners.find(f, sens); if (o && !o.review) continue; }
+    const own = ai ? ownAnswer(out.answers, key) : undefined;
+    // The own key can be the autocomplete meaning, which the wording checks above do not see: a confident answer there stays.
+    if (own && !own.review) continue;
     // The answer that already holds this question, under this key or a sibling
     // wording's ("LinkedIn" / "LinkedIn Profile URL"): stored into, never renamed.
-    const prev = owners.find(f, sens);
+    const hinted = ai ? undefined : hintedOwner(out.answers, f, sens, value);
+    const prev = ai ? own : hinted ?? owners.find(f, sens);
     const target = prev?.key ?? key;
     // The value is still what Fill wrote: Vani's own fill coming back, not the user answering. It entrenches
     // nothing (no use, wording, signature, timestamp or propagation), lands only on the answer that filled
-    // it, and a fill that was for review leaves that answer marked for review.
+    // it, and a fill that was for review leaves that answer marked for review, unless it was yellow only for an
+    // embedding's reading of the field (filledBy.meaning): that says nothing about the answer itself.
     if (f.filledBy) {
-      if (prev && prev.key === f.filledBy.key && f.filledBy.review && !prev.review) {
+      // A submitted form with the field left as Fill wrote it: learned instead of marked for review (the person saw it
+      // and sent it). Only the final submit says so; any other capture entrenches nothing.
+      const learned = submitted ? learnFromSubmit(out.answers, f, host, sens) : undefined;
+      if (learned) { owners.add(learned); res.updated++; continue; }
+      if (prev && prev.key === f.filledBy.key && f.filledBy.review && f.filledBy.meaning !== true && !prev.review) {
         out.answers[prev.key] = { ...prev, review: true };
         res.updated++;
       }
@@ -298,11 +428,13 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // older answer to make room (which answer is "least wanted" is the owner's call: they delete rows in the popup).
     if (!prev && Object.keys(out.answers).length >= MAX_ANSWERS) { res.skippedFull = (res.skippedFull ?? 0) + 1; continue; }
     const label = normalizeLabel(f.label);
-    const sig = signature(host, f);
+    // An AI value takes no site id: the answer holding it is the person's (one host|id names one question, below).
+    const sig = ai ? "" : signature(host, f);
     // Long free text is job-specific, and a model draft is never a confident
     // answer however short: both are filled next time only as drafts to review.
-    const long = f.drafted === true || (!CHOICE_KINDS.has(f.kind) && value.join(" ").length > REVIEW_CHARS);
-    const bound = long ? (postingKey || prev?.postingKey) : undefined;
+    // An AI value is for review on any posting: it is the provider's reading of the saved answers, not this job's essay.
+    const long = ai || f.drafted === true || (!CHOICE_KINDS.has(f.kind) && value.join(" ").length > REVIEW_CHARS);
+    const bound = long && !ai ? (postingKey || prev?.postingKey) : undefined;
     const next: Answer = {
       key: target,
       labels: addUnique(prev?.labels ?? [], label, MAX_LABELS),
@@ -319,16 +451,23 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     out.answers[target] = next;
     owners.add(next);
     if (prev) res.updated++; else res.added++;
+    // A model draft or a provider's value is saved for review, not as the person's answer.
+    if (!ai && f.drafted !== true) res.stored!.push(i);
 
-    // One host|id names one question: the answer that just took the signature is its only holder.
-    if (sig) {
+    // Review's copy took this wording for the hinted answer: no other answer keeps it, or Fill would find two holders.
+    if (hinted && label) {
+      let moved = false;
       for (const [k, a] of Object.entries(out.answers)) {
-        if (k !== target && a.signatures.includes(sig)) out.answers[k] = { ...a, signatures: a.signatures.filter(s => s !== sig) };
+        if (k !== target && a.labels.includes(label)) { out.answers[k] = { ...a, labels: a.labels.filter(l => l !== label) }; moved = true; }
       }
+      if (moved) owners.invalidate();
     }
 
-    // Every other answer that shares this intent (a basic or a captured wording) takes the new value.
-    const want = intentOf(f.label);
+    // One host|id names one question: the answer that just took the signature is its only holder.
+    if (sig) takeSignature(out.answers, target, sig);
+
+    // Every other answer that shares this intent (a basic or a captured wording) takes the new value. Not an AI value.
+    const want = ai ? "" : intentOf(f.label);
     if (want) {
       for (const [k, a] of Object.entries(out.answers)) {
         if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
@@ -354,8 +493,8 @@ export interface CaptureDelta {
 /**
  * Computes the minimal delta (upsert and deleteKeys) for granular row-level patching.
  */
-export function mergeCaptureDelta(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null): CaptureDelta {
-  const result = mergeCapture(bank, fields, host, now, postingKey);
+export function mergeCaptureDelta(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null, submitted = false): CaptureDelta {
+  const result = mergeCapture(bank, fields, host, now, postingKey, submitted);
   const upsert: Answer[] = [];
   const deleteKeys: string[] = [];
   for (const [k, a] of Object.entries(result.bank.answers)) {

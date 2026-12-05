@@ -7,6 +7,22 @@ import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 const root = import.meta.dir;
+
+/** Longest a git call for the build id may take; past it the id is "" and the build goes on. */
+const BUILD_ID_MS = 5000;
+
+/** YYYYMMDD-<sha7> (UTC date of the build, short commit), or "" when git cannot say. Never fails the build. */
+async function buildId(): Promise<string> {
+  try {
+    const p = Bun.spawn(["git", "-C", root, "rev-parse", "--short=7", "HEAD"], { stdout: "pipe", stderr: "ignore", timeout: BUILD_ID_MS, killSignal: "SIGKILL" });
+    const sha = (await new Response(p.stdout).text()).trim();
+    if (await p.exited !== 0 || !/^[0-9a-f]{7}$/.test(sha)) return "";
+    return `${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${sha}`;
+  } catch {
+    return "";
+  }
+}
+const BUILD_ID = await buildId();
 const distChrome = join(root, "dist-chrome");
 const distSafari = join(root, "dist-safari");
 const distTest = join(root, "dist-test");
@@ -14,7 +30,7 @@ const distTest = join(root, "dist-test");
 type Manifest = Record<string, unknown> & { permissions: string[] };
 
 async function bundle(entries: string[], outdir: string): Promise<void> {
-  const r = await Bun.build({ entrypoints: entries.map(e => join(root, e)), outdir, target: "browser", format: "iife", minify: false });
+  const r = await Bun.build({ entrypoints: entries.map(e => join(root, e)), outdir, target: "browser", format: "iife", minify: false, define: { VANI_BUILD_ID: JSON.stringify(BUILD_ID) } });
   if (!r.success) {
     for (const log of r.logs) console.error(log);
     throw new Error(`build failed for ${entries.join(", ")}`);
@@ -59,5 +75,5 @@ await buildTarget(distChrome, { ...base, permissions, key, background: { service
 await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"] } });
 
 await rm(distTest, { recursive: true, force: true });
-await bundle(["test/dom-runner.ts"], distTest);
+await bundle(["test/dom-runner.ts", "test/workdayprompt-runner.ts", "test/workdayentries-runner.ts", "test/workdayresume-runner.ts", "test/dockavoid-runner.ts"], distTest);
 console.log(`built ${distChrome}, ${distSafari} and ${distTest}`);

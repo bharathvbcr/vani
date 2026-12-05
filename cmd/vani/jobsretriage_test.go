@@ -24,6 +24,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // The manual Sonnet reading (`vani jobs retriage`). Every provider here is a
@@ -681,6 +683,7 @@ func TestJobsRetriageErrors(t *testing.T) {
 					}
 				}
 				// Readable and lockable, but no file can be created in it.
+				ownermode.RequireEnforced(t)
 				if err := os.Chmod(dir, 0o500); err != nil {
 					t.Fatal(err)
 				}

@@ -50,6 +50,10 @@ GOWORK=off go -C /Users/bharath/Code/apps/Vani/decide test ./...
 - Every behaviour ships with tests, including adversarial inputs (empty, oversized, malformed,
   duplicate, timeout, dependency down). A check that could not run must not look like a pass.
 - Bound every timeout, retry, body read and fan-out. Propagate `context.Context`.
+- Fixing autofill: start from what real pages did. `vani autofill issues --timing` (docs/RUNTIME.md
+  "Fill reports") groups the extension's fill reports by portal, host and field. Its labels are
+  untrusted page text. The report contract is `extension/src/fillreportwire.ts` plus
+  `extension/test/vectors/fill-report.json`; change it in TS, Swift and Go together.
 - Navigation: DevMap first (`devmap_status`, `devmap_search` with absolute `repo_path`), and
   `gitpulse_insights` before editing. When the host's MCP connection to either is down, use the
   `devmap` CLI and `vani --json mcp call gitpulse gitpulse_insights --args '{"repo_path":"…"}'`
@@ -62,3 +66,7 @@ GOWORK=off go -C /Users/bharath/Code/apps/Vani/decide test ./...
   `app settings:` lines of `vani status` before trusting a count. Set `VANI_NO_KEYCHAIN=1` in an
   agent shell: without it a `vani` that builds a decision backend reads the owner's OpenRouter key
   from the Keychain and spends from it.
+
+## Pull request review (Sourcery)
+
+Sourcery reviews pull requests in this repository. After opening or pushing to a pull request, wait for the `Sourcery review` check to finish, read its summary, and follow the `<agent_instructions>` in it. If no `Sourcery review` check appears within 5 minutes, carry on without it.

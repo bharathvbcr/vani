@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { auditForm, hasValue, isInvalid, jumpToField } from "../src/formaudit";
+import { auditForm, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, watchUploads } from "../src/formaudit";
 import type { FieldRef } from "../src/extract";
 import type { FieldInfo } from "../src/types";
 
@@ -339,5 +339,109 @@ describe("form audit: a value over the field's character limit", () => {
     expect(report.missed).toHaveLength(1);
     expect(report.missed[0]!.reason).toBe("too_long");
     expect(report.missed[0]!.description).toContain("holds 7 characters but allows 4");
+  });
+});
+
+describe("an upload the page took and then cleared", () => {
+  /** An Ashby-style submit row: the widget sends the file itself and empties the input. */
+  function emptied(name = "resume-upload", automationId = "") {
+    const el = document.createElement("input");
+    el.type = "file";
+    el.name = name;
+    if (automationId) el.setAttribute("data-automation-id", automationId);
+    return el;
+  }
+  const withFiles = (el: HTMLInputElement, n: number) => Object.defineProperty(el, "files", { value: { length: n }, configurable: true });
+  const change = (target: Element, isTrusted: boolean) => ({ isTrusted, target }) as unknown as Event;
+  const required = (el: HTMLInputElement, label = "Resume") => mockRef({ kind: "file", label, name: el.name, required: true }, el);
+
+  test("a trusted change that had a file counts as attached after the widget clears the input", () => {
+    const el = emptied("trusted-one");
+    withFiles(el, 1);
+    noteFileChange(change(el, true));
+    withFiles(el, 0); // the widget uploaded by XHR and reset the input
+    expect(hasValue(required(el))).toBe(true);
+    expect(auditForm([required(el)]).missed).toEqual([]);
+  });
+
+  test("the same field re-rendered as a new element is still attached (field identity)", () => {
+    const first = emptied("trusted-rerender");
+    withFiles(first, 1);
+    noteFileChange(change(first, true));
+    const again = emptied("trusted-rerender");
+    expect(hasValue(required(again))).toBe(true);
+    expect(hasValue(required(emptied("another-field")))).toBe(false);
+  });
+
+  test("a change event a script made (not trusted) does not count", () => {
+    const el = emptied("synthetic-one");
+    withFiles(el, 1);
+    noteFileChange(change(el, false));
+    withFiles(el, 0);
+    expect(hasValue(required(el))).toBe(false);
+    expect(auditForm([required(el)]).missed.map(m => m.reason)).toEqual(["unattached_file"]);
+  });
+
+  test("the document watcher listens once, in the capture phase, and counts only trusted changes", () => {
+    const el = emptied("synthetic-dispatched");
+    const heard: { type: string; fn: (e: Event) => void; capture: unknown }[] = [];
+    const doc = { addEventListener: (type: string, fn: (e: Event) => void, capture: unknown) => heard.push({ type, fn, capture }) } as unknown as Document;
+    watchUploads(doc);
+    watchUploads(doc); // once per document
+    expect(heard.map(h => [h.type, h.capture])).toEqual([["change", true]]);
+    withFiles(el, 1);
+    heard[0]!.fn(new Event("change")); // a dispatched event has no target here and is never isTrusted
+    heard[0]!.fn(change(el, false));
+    withFiles(el, 0);
+    expect(hasValue(required(el))).toBe(false);
+    withFiles(el, 1);
+    heard[0]!.fn(change(el, true)); // the same listener counts the owner's change
+    withFiles(el, 0);
+    expect(hasValue(required(el))).toBe(true);
+  });
+
+  test("a trusted change with no file is not an upload, and it forgets an earlier one", () => {
+    const el = emptied("trusted-zero");
+    withFiles(el, 0);
+    noteFileChange(change(el, true));
+    expect(hasValue(required(el))).toBe(false);
+    withFiles(el, 1);
+    noteFileChange(change(el, true));
+    withFiles(el, 0);
+    noteFileChange(change(el, true)); // the owner removed the file
+    expect(hasValue(required(el))).toBe(false);
+  });
+
+  test("Vani's own successful attach counts; a field that is not a file input never does", () => {
+    const el = emptied("vani-attached");
+    noteVaniAttach(el);
+    expect(hasValue(required(el))).toBe(true);
+    const text = document.createElement("input");
+    text.name = "text-field";
+    withFiles(text, 1);
+    noteFileChange(change(text, true));
+    expect(hasValue(mockRef({ kind: "text", name: "text-field" }, text))).toBe(false);
+    noteFileChange(change(document.createElement("div"), true)); // a non-input target is ignored, not a throw
+    noteFileChange({ isTrusted: true } as unknown as Event);
+  });
+
+  test("a field with no name and no automation id is remembered by element only", () => {
+    const a = emptied("");
+    const b = emptied("");
+    withFiles(a, 1);
+    noteFileChange(change(a, true));
+    withFiles(a, 0);
+    expect(hasValue(required(a))).toBe(true);
+    expect(hasValue(required(b))).toBe(false);
+  });
+
+  test("the memory is bounded", () => {
+    for (let i = 0; i < 500; i++) {
+      const el = emptied(`flood-${i}`);
+      withFiles(el, 1);
+      noteFileChange(change(el, true));
+    }
+    expect(hasValue(required(emptied("flood-0")))).toBe(false);
+    expect(hasValue(required(emptied("flood-499")))).toBe(true);
   });
 });

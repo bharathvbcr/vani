@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/childenv"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
@@ -662,7 +663,7 @@ func (b *builder) rkbFit(ctx context.Context, args ...string) (Output, *Error) {
 
 // readCapped reads a regular file of at most max bytes.
 func readCapped(path string, max int) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, err
 	}

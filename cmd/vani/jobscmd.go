@@ -31,11 +31,13 @@ const (
 
 func (e *env) cmdJobs(args []string) error {
 	if len(args) == 0 {
-		return usagef("jobs: expected list, stats, export, gaps, folders, show, find, ingest, mark, note, retriage, resume, cover or serve")
+		return usagef("jobs: expected list, shortlist, stats, export, gaps, folders, show, find, ingest, mark, note, retriage, resume, cover or serve")
 	}
 	switch args[0] {
 	case "list":
 		return e.jobsList(args[1:])
+	case "shortlist":
+		return e.jobsShortlist(args[1:])
 	case "export":
 		return e.jobsExport(args[1:])
 	case "stats":

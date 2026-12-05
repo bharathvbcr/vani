@@ -129,6 +129,8 @@ let openGate = (): void => undefined;
 let heldBanks = 0;
 let settled = 0;
 let breakStar = false;
+/** Every fill report the content script sent to the background. */
+const reports: Array<{ exit?: string; trigger?: string }> = [];
 let reenter = false;
 const reenterReplies: unknown[] = [];
 
@@ -173,7 +175,8 @@ beforeAll(async () => {
           })();
         }
         if (msg.type === "fillSettled") { settled++; return Promise.resolve({ ok: true }); }
-        if (msg.type === "sameQuestion") return Promise.resolve({ error: "down" });
+        if (msg.type === "fillReport") { reports.push((msg as unknown as { report: { exit?: string; trigger?: string } }).report); return Promise.resolve({ ok: true }); }
+        if (msg.type === "similar") return Promise.resolve({ error: "down" });
         return Promise.resolve({ ok: true });
       },
     },
@@ -284,13 +287,15 @@ describe("real content fill reentrancy", () => {
       expect(undoCount()).toBe(1);
       expect(doc.input.value).toBe("");
       openGate();
+      // Zero outcomes, and the reason: it could not read the saved answers, or Vani is off here (never "no fields").
+      const stopped = { outcomes: [], exit: mode === "missing" ? "no_bank" : "disabled", fields: 0 };
       const done = await first;
-      expect(done.replies).toEqual([{ outcomes: [] }]);
+      expect(done.replies).toEqual([stopped]);
       expect(isFillReply(done.replies[0])).toBe(true);
       expect(undoCount()).toBe(1);
       expect(doc.input.value).toBe("");
       const third = await ask({ type: "fill" });
-      expect(third.replies).toEqual([{ outcomes: [] }]);
+      expect(third.replies).toEqual([stopped]);
       expect(undoCount()).toBe(1);
       expect(await undoFill()).toMatchObject({ restored: 1 });
     }
@@ -323,5 +328,28 @@ describe("real content fill reentrancy", () => {
     expect(doc.input.value).toBe("qa");
     expect(await undoFill()).toMatchObject({ restored: 1 });
     expect(doc.input.value).toBe("");
+  });
+});
+
+describe("fill reports: a frame with fields reports, and the tab-wide notice reports once", () => {
+  test("a fill that found fields sends one done report", async () => {
+    bankMode = "ok";
+    bank = bankWith(["qa"]);
+    doc.input.value = "";
+    reports.length = 0;
+    const done = await ask({ type: "fill" });
+    expect(isFillReply(done.replies[0])).toBe(true);
+    expect((done.replies[0] as { exit?: string; fields?: number })).toMatchObject({ exit: "done" });
+    expect((done.replies[0] as { fields: number }).fields).toBeGreaterThan(0);
+    await new Promise(r => setTimeout(r, 20));
+    expect(reports.map(r => r.exit)).toEqual(["done"]);
+  });
+
+  test("noFields from the background answers shown and sends exactly one no_fields report", async () => {
+    reports.length = 0;
+    const r = await ask({ type: "noFields" });
+    expect(r.replies).toEqual([{ shown: true }]);
+    await new Promise(res => setTimeout(res, 20));
+    expect(reports).toMatchObject([{ trigger: "fill", exit: "no_fields" }]);
   });
 });

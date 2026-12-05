@@ -3,9 +3,9 @@ package notify
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 )
 
@@ -46,7 +46,7 @@ func (g heldGate) Notify(ctx context.Context, title, body string) error {
 // appHolds reports whether another open file holds the lock at path. It only
 // tests the lock (a shared try, released at once) and creates nothing.
 func appHolds(path string) bool {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return false
 	}

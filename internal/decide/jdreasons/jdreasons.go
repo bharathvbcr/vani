@@ -231,7 +231,7 @@ func Parse(raw []byte) (Catalog, error) {
 // Load reads the catalog at path. It returns nil, nil when there is none, and
 // ErrStale when it was drafted for another target summary.
 func Load(path, targetSummary string) (*Catalog, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

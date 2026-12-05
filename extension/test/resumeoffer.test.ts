@@ -14,9 +14,10 @@ function harness(over: Partial<OfferDeps> = {}) {
   const saves: { name: string; pdf: string }[] = [];
   const attached: ResumeFetch[] = [];
   const requests: BuildJob[] = [];
+  const labels: (string | undefined)[] = [];
   const d: OfferDeps = {
     ui: {
-      ask: (t, a) => { log.push(`ask: ${t}`); asked.push(a); },
+      ask: (t, a, l) => { log.push(`ask: ${t}`); asked.push(a); labels.push(l); },
       busy: t => log.push(`busy: ${t}`),
       done: t => log.push(`done: ${t}`),
       hide: () => log.push("hide"),
@@ -28,9 +29,11 @@ function harness(over: Partial<OfferDeps> = {}) {
     save: async (name, pdf) => { saves.push({ name, pdf }); return {}; },
     attach: async r => { attached.push(r); return [{ label: "Resume/CV", filled: true, review: true }]; },
     open: async () => ({}),
+    recent: async () => null,
+    useRecent: async () => ({ ok: false, reason: "no_resume", detail: "no resume chosen for this job" }),
     ...over,
   };
-  return { offer: createResumeOffer(d), log, asked, saves, attached, requests };
+  return { offer: createResumeOffer(d), log, asked, saves, attached, requests, labels };
 }
 
 describe("the offer", () => {
@@ -246,5 +249,118 @@ describe("the offer", () => {
     release();
     await first;
     expect(starts).toBe(1);
+  });
+});
+
+describe("the one-click recent resume", () => {
+  const recent = { name: "Resume_Earlier.pdf", pickedAt: "2026-12-01T10:00:00.000Z" };
+  const earlier: Extract<ResumeFetch, { ok: true }> = { ok: true, name: recent.name, bytes: PDF, pickedAt: recent.pickedAt };
+  const settle = () => new Promise<void>(r => setTimeout(r, 0));
+
+  test("a recent resume and a no_resume outcome: the base offer first, then the same bar with the primary action and a label that says it was chosen for another job", async () => {
+    const h = harness({ recent: async () => recent });
+    expect(h.offer.offerAfterFill(noResume)).toBe(true);
+    expect(h.asked).toEqual([["build", "choose", "dismiss"]]);
+    await settle();
+    expect(h.asked.at(-1)).toEqual(["recent", "build", "choose", "dismiss"]);
+    expect(h.labels.at(-1)).toBe("Attach Resume_Earlier.pdf (chosen 2026-12-01)");
+    expect(h.log.at(-1)).toContain("Resume_Earlier.pdf");
+    expect(h.log.at(-1)).toMatch(/another job/);
+    expect(h.log.at(-1)).toMatch(/not made for this posting/);
+  });
+
+  test("the recent resume is looked up only for a no_resume outcome", async () => {
+    let asks = 0;
+    const h = harness({ recent: async () => { asks++; return recent; } });
+    expect(h.offer.offerAfterFill([{ label: "Name", filled: true }])).toBe(false);
+    expect(h.offer.offerAfterFill([{ label: "Resume/CV", filled: false, reason: "resume_unavailable", detail: "x" }])).toBe(false);
+    await settle();
+    expect(asks).toBe(0);
+    expect(h.asked).toEqual([]);
+  });
+
+  test("no recent resume, or a lookup that failed or threw: the offer is exactly the old one", async () => {
+    for (const recentFn of [async () => null, async () => { throw new Error("worker gone"); }]) {
+      const h = harness({ recent: recentFn });
+      h.offer.offerAfterFill(noResume);
+      await settle();
+      expect(h.asked).toEqual([["build", "choose", "dismiss"]]);
+      expect(h.log).toEqual([`ask: ${OFFER_TEXT}`]);
+    }
+  });
+
+  test("a late answer does not reopen a bar the owner dismissed, or replace one that is working or has moved on", async () => {
+    let release!: (r: typeof recent) => void;
+    const slow = () => new Promise<typeof recent>(r => { release = r; });
+    const dismissed = harness({ recent: slow });
+    dismissed.offer.offerAfterFill(noResume);
+    dismissed.offer.dismiss();
+    release(recent);
+    await settle();
+    expect(dismissed.asked).toEqual([["build", "choose", "dismiss"]]);
+
+    const building = harness({ recent: slow });
+    building.offer.offerAfterFill(noResume);
+    const b = building.offer.build();
+    release(recent);
+    await b;
+    await settle();
+    expect(building.asked.some(a => a.includes("recent"))).toBe(false);
+  });
+
+  test("the click binds and attaches: no second save, the file goes to the page's resume box, and the bar offers View", async () => {
+    const h = harness({ recent: async () => recent, useRecent: async () => earlier });
+    h.offer.offerAfterFill(noResume);
+    await settle();
+    await h.offer.useRecent();
+    expect(h.saves).toEqual([]); // the Mac app bound it itself
+    expect(h.attached).toEqual([earlier]);
+    expect(h.log.some(l => l === "busy: Attaching Resume_Earlier.pdf…")).toBe(true);
+    expect(h.log.at(-1)).toMatch(/^ask: Attached Resume_Earlier\.pdf \(yellow\)\. It was chosen for another job and is now this job's resume; check it fits this posting\. Open it and check it before you submit\.$/);
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+    await h.offer.view();
+    expect(h.log.at(-1)).toMatch(/^ask: Opened Resume_Earlier\.pdf in Preview/);
+  });
+
+  test("a refusal (not found, damaged, oversized, not a PDF, app down, a throw) is its reason with the old choices; nothing is attached", async () => {
+    const replies: ResumeFetch[] = [
+      { ok: false, reason: "resume_unavailable", detail: "the resume arrived damaged" },
+      { ok: false, reason: "resume_unavailable", detail: "the resume is over 512 KB" },
+      { ok: false, reason: "resume_unavailable", detail: "the resume is not a PDF" },
+      { ok: false, reason: "resume_unavailable", detail: "the Vani Apply Mac app isn't reachable" },
+    ];
+    for (const r of replies) {
+      const h = harness({ useRecent: async () => r });
+      await h.offer.useRecent();
+      expect(h.log.at(-1)).toBe(`ask: Attaching the recent resume failed: ${(r as { detail: string }).detail}`);
+      expect(h.asked.at(-1)).toEqual(["build", "choose", "dismiss"]);
+      expect(h.attached.length + h.saves.length).toBe(0);
+    }
+    const gone = harness({ useRecent: async () => ({ ok: false, reason: "no_resume", detail: "no resume chosen for this job" }) });
+    await gone.offer.useRecent();
+    expect(gone.log.at(-1)).toBe("ask: Attaching the recent resume failed: there is no earlier resume to reuse");
+    const threw = harness({ useRecent: async () => { throw new Error("worker gone"); } });
+    await threw.offer.useRecent();
+    expect(threw.log.at(-1)).toBe("ask: Attaching the recent resume failed: worker gone");
+    expect(threw.asked.at(-1)).toEqual(["build", "choose", "dismiss"]);
+  });
+
+  test("when the page refuses the file the bar says so, never 'Attached'", async () => {
+    const h = harness({ useRecent: async () => earlier, attach: async () => [{ label: "Resume/CV", filled: false, reason: "refused", detail: "the page did not accept the file" }] });
+    await h.offer.useRecent();
+    expect(h.log.at(-1)).toMatch(/^ask: Resume_Earlier\.pdf was not attached: the page did not accept the file\./);
+    expect(h.log.some(l => l.includes("Attached"))).toBe(false);
+    expect(h.asked.at(-1)).toEqual(["view", "choose", "dismiss"]);
+  });
+
+  test("a second click while it works does nothing", async () => {
+    let calls = 0;
+    let release!: () => void;
+    const h = harness({ useRecent: async () => { calls++; await new Promise<void>(r => { release = r; }); return earlier; } });
+    const first = h.offer.useRecent();
+    await h.offer.useRecent();
+    release();
+    await first;
+    expect(calls).toBe(1);
   });
 });

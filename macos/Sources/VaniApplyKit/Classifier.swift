@@ -30,7 +30,7 @@ public enum Classifier {
     ]
     private static let selfIDWords = [
         "gender", "sex", "race", "racial", "ethnicity", "ethnic", "hispanic", "latino", "latina", "latinx",
-        "veteran", "military status", "disability", "disabled", "sexual orientation", "transgender",
+        "veterans?", "vets?", "military status", "disability", "disabled", "sexual orientation", "transgender",
         "pronouns?", "lgbtq", "self identify", "self identification", "eeo", "voluntary",
     ]
     private static let secretLabel = regex(asciiBefore + "(" + secretWords.joined(separator: "|") + ")" + asciiAfter)

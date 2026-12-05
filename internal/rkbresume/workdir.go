@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 const (
@@ -52,7 +54,7 @@ func makeBuildDir(workDir string, now time.Time) (string, error) {
 // touched; a symlink is neither followed nor removed. It is best effort and
 // returns how many folders it removed.
 func sweepStale(workDir string, older time.Duration, now time.Time) int {
-	d, err := os.Open(workDir)
+	d, err := atomicfile.Open(workDir)
 	if err != nil {
 		return 0
 	}

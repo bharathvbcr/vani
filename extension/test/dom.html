@@ -81,6 +81,71 @@
   <form id="aria-form" action="#"><button type="submit" id="aria-submit">Submit application</button></form>
 </div>
 
+<!-- Workday-shaped button dropdowns whose aria-label carries the displayed value, and page chrome. The shape is inferred from fill reports (labels such as "Degree B.A. Required"); no Workday page is captured here. -->
+<div id="wl">
+  <div data-automation-id="formField-phoneType"><label>Phone Device Type</label>
+    <button id="wl-pt" type="button" aria-haspopup="listbox" aria-label="Phone Device Type Select One Required">Select One</button></div>
+  <div data-automation-id="formField-degree">
+    <button id="wl-deg" type="button" aria-haspopup="listbox" aria-label="Degree B.A. Required">B.A.</button></div>
+  <div data-automation-id="formField-gender">
+    <button id="wl-gender" type="button" aria-haspopup="listbox" aria-label="Gender Female">Male</button></div>
+  <div data-automation-id="formField-mid">
+    <button id="wl-mid" type="button" aria-haspopup="listbox" aria-label="Mobile Phone Mobile Number">Mobile</button></div>
+  <div data-automation-id="formField-state">
+    <button id="wl-state" type="button" aria-haspopup="listbox" aria-label="State Select One">Select One</button></div>
+  <div data-automation-id="formField-shift"><label for="wl-whole-for">Preferred Shift</label>
+    <button id="wl-whole-for" type="button" aria-haspopup="listbox" aria-label="Select One Required">Select One</button></div>
+  <div data-automation-id="formField-shift2"><label for="wl-whole-ph">Select One</label>
+    <button id="wl-whole-ph" type="button" aria-haspopup="listbox" aria-label="Select One Required">Select One</button></div>
+  <div class="question-box"><p>Work Schedule</p>
+    <button id="wl-whole-box" type="button" aria-haspopup="listbox" aria-label="Select One Required">Select One</button></div>
+  <div><button id="wl-whole-name" name="screening_q1" type="button" aria-haspopup="listbox" aria-label="Select One Required">Select One</button></div>
+  <div data-automation-id="formField-icon">
+    <button id="wl-icon" type="button" aria-haspopup="listbox" aria-label="Country Required"><svg width="8" height="8"></svg></button></div>
+  <div data-automation-id="formField-real">
+    <button id="wl-real" type="button" aria-haspopup="listbox" aria-label="Visa Status Required">Select One</button></div>
+  <div data-automation-id="formField-lbself"><span id="wl-q">Employment Type</span>
+    <button id="wl-lbself" type="button" aria-haspopup="listbox" aria-labelledby="wl-q wl-lbself">Full Time</button></div>
+  <div data-automation-id="formField-lbonly">
+    <button id="wl-lbonly" type="button" aria-haspopup="listbox" aria-labelledby="wl-lbonly" aria-label="Citizenship Select One Required">Select One</button></div>
+  <div data-automation-id="formField-cb"><div id="wl-cb" role="checkbox" aria-checked="false">I agree to the terms</div>
+    <div id="wl-cb2" role="checkbox" aria-checked="false" aria-label="Subscribe Subscribe">Subscribe</div></div>
+  <div data-automation-id="formField-dc"><div id="wl-dc" role="combobox" aria-haspopup="listbox" aria-label="Country United States"><span>United States</span></div>
+    <input id="wl-rs" role="combobox" aria-label="Hear About Us Referral" value="Referral"></div>
+  <div data-automation-id="formField-multi"><div id="wl-skills" role="listbox" aria-label="Skills"><div role="option">Go</div><div role="option">Rust</div></div>
+    <ul id="wl-sel" role="listbox" data-automation-id="selectedItemList" aria-label="items selected"><li role="option" aria-selected="true">Go</li></ul></div>
+  <div data-automation-id="utilityMenuButton"><select id="wl-lang" name="languageSelectorButton"><option>English</option><option>Deutsch</option></select></div>
+  <select id="wl-lang2" name="languageSelectorButton" data-automation-id="utilityMenuButton"><option>English</option></select>
+  <div data-automation-id="utilityMenuButton"><div data-automation-id="formField-nearest"><label for="wl-nearest">Nearest field</label><input id="wl-nearest"></div></div>
+</div>
+
+<!-- Controls whose only label would be derived from an id carrying a run of hex digits (Workday's generated ids): no label, never the id -->
+<div id="hx">
+  <div id="hx-date"><input id="primaryQuestionnaire--5be4429e4fb210015d5c0a29346c0001--dateSectionMonth-input" value="05"><input id="primaryQuestionnaire--5be4429e4fb210015d5c0a29346c0001--dateSectionDay-input" value="01"><input id="primaryQuestionnaire--5be4429e4fb210015d5c0a29346c0001--dateSectionYear-input" value="2023"></div>
+  <div><button id="hx-dd" name="5be4429e4fb210015d5c0a29346c0002" type="button" aria-haspopup="listbox" aria-label="Select One Required">Select One</button></div>
+  <div><input id="hx-5be4429e4fb210015d5c0a29346c0003"></div>
+  <div><input id="hx-real" aria-label="Order 5be4429e4fb210015d5c0a29346c0004 reference"></div>
+  <div><input id="hx-short" name="ab12cd34"></div>
+  <div><input id="hx-edge15" name="0123456789abcde"></div>
+  <div><input id="hx-edge16" name="0123456789abcdef"></div>
+  <div><input id="hx-upper" name="5BE4429E4FB210015D5C0A29346C0005"></div>
+  <div><input id="hx-labelled" name="5be4429e4fb210015d5c0a29346c0006" placeholder="Nickname"></div>
+</div>
+
+<!-- Synthetic Workday-like section paths: the label of a split date is its fieldset's legend, never its id; a section path is no label -->
+<div id="sd">
+  <div data-automation-id="formField-startDate"><fieldset><legend><label id="sd-l1"><span>From<abbr aria-hidden="true">*</abbr></span></label></legend>
+    <div><div><div id="sd-ex1--startDate" aria-labelledby="sd-missing-1" role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div><input role="spinbutton" aria-label="Month" id="sd-ex-1--startDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div><input role="spinbutton" aria-label="Year" id="sd-ex-1--startDate-dateSectionYear-input" data-automation-id="dateSectionYear-input"></div></div></div></div></div></fieldset></div>
+  <div data-automation-id="formField-endDate"><fieldset><legend><label id="sd-l2"><span>To<abbr aria-hidden="true">*</abbr></span></label></legend>
+    <div><div><div id="sd-ex1--endDate" aria-labelledby="sd-missing-2" role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div><input role="spinbutton" aria-label="Month" id="sd-ex-1--endDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div><input role="spinbutton" aria-label="Year" id="sd-ex-1--endDate-dateSectionYear-input" data-automation-id="dateSectionYear-input"></div></div></div></div></div></fieldset></div>
+  <div data-automation-id="formField-startDate"><fieldset><legend><label id="sd-l3"><span>From<abbr aria-hidden="true">*</abbr></span></label></legend>
+    <div><div><div id="sd-ex2--startDate" aria-labelledby="sd-missing-3" role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div><input role="spinbutton" aria-label="Month" id="sd-ex-118--startDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div><input role="spinbutton" aria-label="Year" id="sd-ex-118--startDate-dateSectionYear-input" data-automation-id="dateSectionYear-input"></div></div></div></div></div></fieldset></div>
+  <!-- no legend, no label: the id path must not become the label -->
+  <div data-automation-id="formField-lastDate"><div><div role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div><input role="spinbutton" aria-label="Month" id="sd-nolegend-4--lastDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div><input role="spinbutton" aria-label="Year" id="sd-nolegend-4--lastDate-dateSectionYear-input" data-automation-id="dateSectionYear-input"></div></div></div></div></div>
+  <div><input id="sd-path-text" name="sdSection-7--notes--field"></div>
+  <div><input id="sd-path-end" name="address--line-2"></div>
+</div>
+
 <!-- Workday-like: button dropdown that opens a popup elsewhere in the page, a date split into month/day/year, a split phone number -->
 <div id="wd-src" data-automation-id="applyFlow">
   <div data-automation-id="formField-country"><label for="wd-c">Country</label>
@@ -194,7 +259,8 @@ function rsMulti(input, options) {
       const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
       d.addEventListener("click", () => {
         const chip = document.createElement("div"); chip.className = "select__multi-value";
-        chip.innerHTML = '<div class="select__multi-value__label"></div><div class="select__multi-value__remove" role="button">×</div>';
+        // As job-boards.greenhouse.io renders a chip: its remove control holds a real <button> (live markup, 2026-12-02).
+        chip.innerHTML = '<div class="select__multi-value__label"></div><div class="select__multi-value__remove" role="button"><button type="button" aria-label="Remove selection">×</button></div>';
         chip.firstChild.textContent = o; chips.insertBefore(chip, input); close();
       });
       list.append(d);

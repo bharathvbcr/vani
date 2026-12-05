@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/fileid"
 )
 
 // rekeyWithin fails the test when Rekey does not return inside bound. The PDF
@@ -369,6 +371,12 @@ func TestRekeyDoesNotRewriteARecordThatAlreadyNamesTheNewKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The file's ID is read now: on Windows os.SameFile reads it through the
+	// stat's path, which the move takes away.
+	beforeID, err := fileid.Stat(v1, before)
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw := mustRead(t, v1)
 	v2Before := mustRead(t, versionFile(dir, 2, "json"))
 
@@ -380,8 +388,8 @@ func TestRekeyDoesNotRewriteARecordThatAlreadyNamesTheNewKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(before, after) {
-		t.Fatal("record that already named the new key was replaced")
+	if afterID, err := fileid.Stat(moved, after); err != nil || afterID != beforeID {
+		t.Fatalf("record that already named the new key was replaced (ID %+v, %v; was %+v)", afterID, err, beforeID)
 	}
 	if !before.ModTime().Equal(after.ModTime()) {
 		t.Fatalf("mtime = %v, want %v", after.ModTime(), before.ModTime())

@@ -51,7 +51,7 @@ The Go CLI (`cmd/vani`) has macOS, Linux and Windows code paths; the desktop pie
 
 | Piece | Platforms | Notes |
 |---|---|---|
-| `vani` CLI (pipeline, digests, exports) | macOS, Linux, Windows | Off macOS there is no Keychain: put the key in the variable named by `decide.openrouter_key_env` (default `OPENROUTER_API_KEY`). Config and state follow XDG on Linux (`~/.config/vani`, `~/.local/state/vani`) and `%AppData%\Vani` on Windows. `rekey` refuses on Windows ([FOLLOWUPS A2-7](docs/FOLLOWUPS.md)). |
+| `vani` CLI (pipeline, digests, exports) | macOS, Linux, Windows | Off macOS there is no Keychain: put the key in the variable named by `decide.openrouter_key_env` (default `OPENROUTER_API_KEY`). Config and state follow XDG on Linux (`~/.config/vani`, `~/.local/state/vani`) and `%AppData%\Vani` on Windows. Windows is compiled and its Go tests run there, but it is not supported: private files are not owner-only on Windows ([RUNTIME.md, Windows](docs/RUNTIME.md#windows-compiled-not-supported)), and `rekey` refuses there ([FOLLOWUPS A2-7](docs/FOLLOWUPS.md)). |
 | Scheduling (`vani launchd plist`) | macOS | Elsewhere, run `vani daemon` or `vani run-once` under your own scheduler. |
 | Vani Apply app, `vani-fm` | macOS 14+ (Foundation Models: macOS 26 with Apple Intelligence) | SwiftPM, no Xcode project ([macos/README.md](macos/README.md)). |
 | Metal embeddings (`-tags tessl`) | macOS on Apple Silicon | cgo + Rust (`cargo`) to build the engine ([SETUP.md](docs/SETUP.md)). |
@@ -148,7 +148,7 @@ Run `vani --help` for full usage or `vani --json help` for the structured automa
 | **Setup & Config** | `init`, `config check`, `config exclude`, `config motivation` | Initialize/validate config, exclusions, motivation notes |
 | **Watchlist** | `watchlist list \| add \| remove \| discover`, `logos refresh` | Manage 30 board types, discover boards via freehire.me, manage tombstones |
 | **Pipeline** | `run-once`, `run-request`, `daemon`, `digest`, `status`, `runs list\|show\|failures` | Execute scheduled/scoped runs, write digests, inspect failures & spend |
-| **Jobs & Resumes** | `jobs list\|show\|stats\|folders\|gaps\|export\|mark\|note\|retriage\|resume\|cover` | Browse ranked roles, track interview stages, tailor resumes/letters, export `.xlsx` |
+| **Jobs & Resumes** | `jobs list\|shortlist\|show\|stats\|folders\|gaps\|export\|mark\|note\|retriage\|resume\|cover` | Browse ranked roles, track interview stages, tailor resumes/letters, export `.xlsx` |
 | **Triage & Tuning** | `prefilter`, `retriage`, `rescore`, `kb sync`, `kbmatch`, `semantic warm\|status` | Dry-run exclusions, reopen policy drops, sync DevPrism bullets, warm Metal vectors |
 | **Learning & Audit** | `label`, `eval`, `audit`, `relevance`, `rankfit`, `doctor`, `teacher`, `auditor` | Weekly stratified audits, Platt/weight fitting, Opus pipeline diagnostics |
 

@@ -19,13 +19,21 @@ import (
 	"github.com/bharathvbcr/Vani/internal/mcpstdio/mcpfake"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/selffake"
 )
 
-// The test binary doubles as a fake llama-server when VANI_FAKE_LLAMA is set,
-// so runOnce can start a real child process through internal/localserver.
+// The test binary doubles as a fake llama-server when a file beside it
+// (fakeLlamaSidecar) says so, so runOnce can start a real child process through
+// internal/localserver. localserver starts the child with a minimal
+// environment, so its part cannot travel in a variable.
 func TestMain(m *testing.M) {
-	if os.Getenv("VANI_FAKE_LLAMA") != "" {
-		fakeLlama()
+	if mode, argsFile, ok := readFakeLlamaSidecar(); ok {
+		if mode != "ok" {
+			fmt.Fprintln(os.Stderr, "load_model: failed")
+			os.Exit(1)
+		}
+		fakeLlama(argsFile)
 		return
 	}
 	// It is a fake MCP server too, for vani mcp (mcpcmd_test.go).
@@ -45,16 +53,16 @@ func TestMain(m *testing.M) {
 	exportPromptInput = strings.NewReader("")
 	// No test asks the on-device model: a named helper that is not there is the
 	// only candidate (fmbackend), so it answers unavailable and the chain moves on.
-	_ = os.Setenv("VANI_FM_BINARY", "/nonexistent/vani-fm")
+	_ = os.Setenv("VANI_FM_BINARY", fakepath.Abs("/nonexistent/vani-fm"))
 	// No test waits on the drive cache: every fsync is skipped
 	// (atomicfile.RunWithoutSync) unless a test asks for the real one; the
 	// stores' own packages count their syncs and run the real path.
 	os.Exit(atomicfile.RunWithoutSync(m))
 }
 
-func fakeLlama() {
-	if p := os.Getenv("VANI_FAKE_LLAMA_ARGS"); p != "" {
-		_ = os.WriteFile(p, []byte(strings.Join(os.Args[1:], " ")), 0o600)
+func fakeLlama(argsFile string) {
+	if argsFile != "" {
+		_ = os.WriteFile(argsFile, []byte(strings.Join(os.Args[1:], " ")), 0o600)
 	}
 	port := ""
 	for i, a := range os.Args {
@@ -103,22 +111,41 @@ func fakeSystemOne(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"answers": answers})
 }
 
-// writeLlama writes an executable at p: this test binary in fake-server mode
-// when ok, else a binary that exits at once. Start passes a minimal env, so
-// the mode is baked into the script.
-func writeLlama(t *testing.T, p string, ok bool) {
-	t.Helper()
-	script := "#!/bin/sh\necho 'load_model: failed' >&2\nexit 1\n"
-	if ok {
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		script = fmt.Sprintf("#!/bin/sh\nVANI_FAKE_LLAMA=1 exec %q \"$@\"\n", self)
+// fakeLlamaSidecar is the file beside a fake llama-server that gives its part:
+// "ok" or "fail" on the first line, the file to record its command line in on
+// the second.
+func fakeLlamaSidecar(bin string) string { return bin + ".fake" }
+
+func readFakeLlamaSidecar() (mode, argsFile string, ok bool) {
+	b, err := os.ReadFile(fakeLlamaSidecar(os.Args[0]))
+	if err != nil {
+		return "", "", false
 	}
-	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+	mode, argsFile, _ = strings.Cut(strings.TrimRight(string(b), "\n"), "\n")
+	return mode, argsFile, true
+}
+
+// writeLlama makes p (p.exe on Windows) a llama-server and returns its path:
+// this test binary serving as one when ok, else one that fails to load at once.
+// Called again on the same path it changes the part.
+func writeLlama(t *testing.T, p string, ok bool) string {
+	t.Helper()
+	return writeLlamaArgs(t, p, ok, "")
+}
+
+// writeLlamaArgs is writeLlama whose server records its command line in
+// argsFile.
+func writeLlamaArgs(t *testing.T, p string, ok bool, argsFile string) string {
+	t.Helper()
+	bin := selffake.Install(t, p)
+	mode := "fail"
+	if ok {
+		mode = "ok"
+	}
+	if err := os.WriteFile(fakeLlamaSidecar(bin), []byte(mode+"\n"+argsFile+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return bin
 }
 
 // The configured batch and slot settings reach llama-server's command line,
@@ -127,16 +154,8 @@ func TestLocalServerGetsBatchAndParallel(t *testing.T) {
 	clearKeys(t)
 	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	t.Setenv("PATH", t.TempDir())
-	bin := filepath.Join(t.TempDir(), "llama-server")
 	argsFile := filepath.Join(t.TempDir(), "args")
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := fmt.Sprintf("#!/bin/sh\nVANI_FAKE_LLAMA=1 VANI_FAKE_LLAMA_ARGS=%q exec %q \"$@\"\n", argsFile, self)
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	bin := writeLlamaArgs(t, filepath.Join(t.TempDir(), "llama-server"), true, argsFile)
 	model := filepath.Join(t.TempDir(), "d3.gguf")
 	if err := os.WriteFile(model, []byte("GGUF"), 0o600); err != nil {
 		t.Fatal(err)
@@ -173,8 +192,7 @@ func TestLocalServerEndpointDoesNotOutliveItsRun(t *testing.T) {
 	clearKeys(t)
 	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	t.Setenv("PATH", t.TempDir()) // no lightpanda: the page board is unreadable
-	bin := filepath.Join(t.TempDir(), "llama-server")
-	writeLlama(t, bin, true)
+	bin := writeLlama(t, filepath.Join(t.TempDir(), "llama-server"), true)
 	model := filepath.Join(t.TempDir(), "d1.gguf")
 	if err := os.WriteFile(model, []byte("GGUF"), 0o600); err != nil {
 		t.Fatal(err)

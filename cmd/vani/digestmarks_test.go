@@ -9,6 +9,8 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // The digest honours the Jobs tab: a role hidden there is left out of the
@@ -104,6 +106,7 @@ func TestDigestHeldBackWhenMarksUnreadable(t *testing.T) {
 			if os.Geteuid() == 0 {
 				t.Skip("root reads a 0000 file")
 			}
+			ownermode.RequireEnforced(t)
 			if _, err := marks.SetMark(dir, "gh:a:1", marks.Hidden, time.Date(2026, 10, 18, 14, 0, 0, 0, time.UTC)); err != nil {
 				t.Fatal(err)
 			}

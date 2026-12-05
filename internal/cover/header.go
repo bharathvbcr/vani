@@ -7,6 +7,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 // maxHeaderFile is how much of a base selection or bank file is read for the
@@ -70,7 +72,7 @@ func readRegular(path string) ([]byte, bool) {
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxHeaderFile {
 		return nil, false
 	}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, false
 	}

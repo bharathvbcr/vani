@@ -266,11 +266,11 @@ describe("port transport: backoff and the per-message fallback", () => {
 
   test("ops that can take seconds go per message and never touch the port", async () => {
     const { t, ports, spawned } = rig();
-    // sameQuestion runs the on-device model: on the port it would block bank calls and be clamped to the port's 5 s.
-    for (const op of ["draft", "jobFind", "jobMark", "jobsIngest", "jobStart", "jobResult", "resumeOpen", "sameQuestion", "somethingNew"]) {
+    // similar runs `vani answers similar`: on the port it would block bank calls and be clamped to the port's 5 s.
+    for (const op of ["draft", "jobFind", "jobMark", "jobsIngest", "jobStart", "jobResult", "resumeOpen", "similar", "somethingNew"]) {
       expect(((await t({ op })) as { via: string }).via).toBe("spawn");
     }
-    expect(spawned.map(m => m.op)).toEqual(["draft", "jobFind", "jobMark", "jobsIngest", "jobStart", "jobResult", "resumeOpen", "sameQuestion", "somethingNew"]);
+    expect(spawned.map(m => m.op)).toEqual(["draft", "jobFind", "jobMark", "jobsIngest", "jobStart", "jobResult", "resumeOpen", "similar", "somethingNew"]);
     expect(ports.length).toBe(0);
   });
 
@@ -501,7 +501,7 @@ describe("port transport: a shorter per-call deadline", () => {
     });
   });
 
-  test("sameQuestion keeps the 8 s the background gives it, past the port's 5 s", async () => {
+  test("similar keeps the 10 s the background gives it, past the port's 5 s", async () => {
     const spawned: { msg: object; ms: number | undefined }[] = [];
     const ports: FakePort[] = [];
     const t = createPortTransport({
@@ -509,9 +509,9 @@ describe("port transport: a shorter per-call deadline", () => {
       spawn: async (msg, ms) => { spawned.push({ msg, ms }); return { reading: "answered", value: "same" }; },
       callTimeoutMs: 5_000,
     });
-    await t({ op: "sameQuestion", a: "A", b: "B" }, 8_000);
+    await t({ op: "similar", texts: ["A", "B"], split: 1, private: false, min_cos: 0.95 }, 10_000);
     expect(ports.length).toBe(0);
-    expect(spawned).toEqual([{ msg: { op: "sameQuestion", a: "A", b: "B" }, ms: 8_000 }]);
+    expect(spawned).toEqual([{ msg: { op: "similar", texts: ["A", "B"], split: 1, private: false, min_cos: 0.95 }, ms: 10_000 }]);
   });
 });
 
@@ -1472,7 +1472,7 @@ describe("adversarial: tombstones, job budget, and close", () => {
       { op: "\u0000get" },
       { op: "GET" },
       { op: "" },
-      { op: "sameQuestion", a: "A", b: "B" },
+      { op: "similar", texts: ["A", "B"], split: 1, private: false, min_cos: 0.95 },
       { op: 1 },
       { op: null },
       { op: ["get"] },
@@ -1486,11 +1486,11 @@ describe("adversarial: tombstones, job budget, and close", () => {
     expect(seen.every(s => s.ms === 10_000)).toBe(true);
     expect(ports.length).toBe(0);
     seen.length = 0;
-    expect(((await t({ op: "sameQuestion", a: "A", b: "B" }, 8_000)) as { via: string }).via).toBe("spawn");
+    expect(((await t({ op: "similar", texts: ["A", "B"], split: 1, private: false, min_cos: 0.95 }, 10_000)) as { via: string }).via).toBe("spawn");
     expect(((await t({ op: "jobResult\u200b", job: "j1" }, 6_000)) as { via: string }).via).toBe("spawn");
     expect(((await t({ op: ["ping"] }, 0)) as { via: string }).via).toBe("spawn");
     expect(((await t({ op: 0 }, Number.NaN)) as { via: string }).via).toBe("spawn");
-    expect(seen.map(s => s.ms)).toEqual([8_000, 6_000, 0, Number.NaN]);
+    expect(seen.map(s => s.ms)).toEqual([10_000, 6_000, 0, Number.NaN]);
     expect(ports.length).toBe(0);
   });
 

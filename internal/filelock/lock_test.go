@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func TestTryAcquireIsExclusiveAndReleases(t *testing.T) {
@@ -22,7 +24,7 @@ func TestTryAcquireIsExclusiveAndReleases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if ownermode.Enforced(t) && st.Mode().Perm() != 0o600 {
 		t.Fatalf("lock file mode %v, want 0600", st.Mode().Perm())
 	}
 	if err := a.Release(); err != nil {

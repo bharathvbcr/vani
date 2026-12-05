@@ -450,14 +450,19 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 		if read >= target {
 			return out, nil
 		}
-		if added == 0 {
-			return nil, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, read, target)
-		}
 		if page >= lastPage {
+			// The last page is judged by the shortfall alone, whether or not
+			// it added rows: a last page of rows shifted onto pages already
+			// read adds nothing, and failing it as a shape change failed the
+			// board at 1398 of 1401 (2026-12-03), well inside the 1% a last
+			// page is allowed.
 			if target-read > shortfall(target) {
 				return nil, fmt.Errorf("%w: the search counts %d postings and its %d pages listed %d", errIncomplete, target, lastPage, read)
 			}
 			return out, nil
+		}
+		if added == 0 {
+			return nil, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, read, target)
 		}
 	}
 	return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

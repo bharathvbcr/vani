@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { emptyBank, type Bank, type FieldInfo } from "../src/types";
 import type { FieldRef } from "../src/extract";
-import { clearMarks, fillAll } from "../src/fill";
+import { CONTACT_FROM_BANK, clearMarks, fillAll } from "../src/fill";
 import { mergeCapture } from "../src/bank";
 import {
   ANSWER_KEY_BY_JARVIS, MAX_CONTACT_ASKS, NOT_RUN_NOTE, contactItems, jarvisKeyOf, mayAskContactKey,
-  omitContactAnswers, readChoice, readGet, readImport,
+  contactFallback, noJarvisHere, omitContactAnswers, putStored, readChoice, readGet, readImport,
 } from "../src/contacts";
 import { exportBank } from "../src/bank";
 
@@ -134,10 +134,68 @@ describe("fill", () => {
     expect(logs.join("\n")).not.toContain(secret);
   });
 
-  test("a missing bank does not fill and does not look like no keys", async () => {
+  test("Jarvis that cannot be asked leaves a contact basic to the answer bank, filled for a look", async () => {
+    // Before: the field stayed empty whenever Jarvis could not run, though the bank held the answer (every Safari
+    // fill, and Chrome with no Jarvis set up). The bank is the source Fill had before Jarvis; not_run is kept for a
+    // field it cannot answer either.
     const el = box();
     let chose = 0;
     const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+      contacts: {
+        get: async () => ({ status: "not_run", note: `${NOT_RUN_NOTE}: bank executable is missing` }),
+        choose: async () => { chose++; return { status: "empty" }; },
+      },
+    });
+    expect(out[0]).toMatchObject({ filled: true });
+    expect(out[0]?.reason).toBeUndefined();
+    expect(el.value).toBe(secret);
+    expect(chose).toBe(0);
+    // Jarvis holds the current contact once it owns one, so the bank's copy is never filled as confident.
+    expect(out[0]?.review).toBe(true);
+    expect(el.attrs["data-vani-why"]).toContain(CONTACT_FROM_BANK);
+    expect(el.attrs["data-vani-why"]).not.toContain(secret);
+  });
+
+  test("Safari's host, which has no contacts, reads as a check that did not run, so the bank still fills", async () => {
+    // NativeProtocol.swift answers a contacts op with no contacts backend this way (the Safari handler passes none),
+    // saying whether Jarvis holds the contacts here.
+    const safari = (owns: boolean) => ({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: owns });
+    expect(readGet(safari(false))).toMatchObject({ status: "not_run", owned: false });
+    expect(readGet(safari(true)).owned).toBe(true);
+    expect(readGet({ status: "not_run" }).owned).toBeUndefined();
+    const fill = async (reply: unknown) => {
+      const el = box();
+      const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+        contacts: { get: async () => readGet(reply), choose: async () => ({ status: "empty" }) },
+      });
+      return { out: out[0], el };
+    };
+    // No Jarvis here: the bank is the only copy, as sure as any saved answer.
+    const alone = await fill(safari(false));
+    expect(alone.out).toMatchObject({ filled: true, review: false });
+    expect(alone.el.value).toBe(secret);
+    expect(alone.el.attrs["data-vani-why"] ?? "").not.toContain(CONTACT_FROM_BANK);
+    // Jarvis holds them, or the host could not say: the bank's copy may be older, so it is filled for a look.
+    for (const reply of [safari(true), { status: "not_run", note: "the check did not run" }]) {
+      const r = await fill(reply);
+      expect(r.out).toMatchObject({ filled: true, review: true });
+      expect(r.el.attrs["data-vani-why"]).toContain(CONTACT_FROM_BANK);
+    }
+  });
+
+  test("Jarvis that answers keeps its value confident, and a bank answer is not asked for", async () => {
+    const el = box();
+    const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+      contacts: { get: async () => ({ status: "value", text: "jarvis@example.com" }), choose: async () => ({ status: "empty" }) },
+    });
+    expect(out[0]).toMatchObject({ filled: true, review: false });
+    expect(el.value).toBe("jarvis@example.com");
+  });
+
+  test("a missing bank with no saved answer does not fill and does not look like no keys", async () => {
+    const el = box();
+    let chose = 0;
+    const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], emptyBank(), "jobs.example", {
       contacts: {
         get: async () => ({ status: "not_run", note: `${NOT_RUN_NOTE}: bank executable is missing` }),
         choose: async () => { chose++; return { status: "empty" }; },
@@ -149,6 +207,7 @@ describe("fill", () => {
     expect(chose).toBe(0);
   });
 
+  
   test("an empty catalog does not ask the model, and a non-key reply stays empty", async () => {
     const portfolio = box();
     const calls: string[] = [];
@@ -228,5 +287,120 @@ describe("fill", () => {
     expect(out[MAX_CONTACT_ASKS]).toMatchObject({ filled: false, reason: "not_run" });
     expect(out[MAX_CONTACT_ASKS]?.detail).toContain(NOT_RUN_NOTE);
     expect(out.slice(0, MAX_CONTACT_ASKS).every(o => o.reason === "no_match")).toBe(true);
+  });
+});
+
+describe("the popup leaves contacts Jarvis did not store to the answer bank", () => {
+  const f = (label: string) => info({ label, value: ["x"] });
+  test("only an explicit stored reply counts as stored", () => {
+    expect(putStored({ stored: true })).toBe(true);
+    for (const r of [null, undefined, {}, { stored: false }, { stored: "true" }, { error: "jarvis serve did not answer" }, [true]]) expect(putStored(r)).toBe(false);
+  });
+  test("unstored contact basics go to the bank with a note; stored ones and other questions do not", () => {
+    const fields = [f("Email"), f("Phone"), f("City"), f("Are you open to relocation?")];
+    const out = contactFallback(fields, new Set(["email", "city"]));
+    expect(out.fields.map(x => x.label)).toEqual(["Email", "City"]);
+    expect(out.note).toBe("Jarvis could not be reached, so 2 contact values were saved with your answers.");
+    expect(contactFallback(fields, new Set(["phone"])).note).toBe("Jarvis could not be reached, so 1 contact value was saved with your answers.");
+  });
+  test("everything stored, or nothing to save, adds nothing and says nothing", () => {
+    expect(contactFallback([f("Email")], new Set())).toEqual({ fields: [], note: null });
+    expect(contactFallback([], new Set(["email"]))).toEqual({ fields: [], note: null });
+    expect(contactFallback([f("Are you open to relocation?")], new Set(["email"]))).toEqual({ fields: [], note: null });
+  });
+});
+
+describe("with no Jarvis set up, saving basics to the answers is not reported as a failure", () => {
+  test("the host's no-Jarvis reply is read as such, and only that", () => {
+    expect(noJarvisHere({ status: "not_run", jarvis_owns_contacts: false })).toBe(true);
+    for (const r of [{ status: "not_run", jarvis_owns_contacts: true }, { status: "not_run" }, null, { error: "port closed" }]) expect(noJarvisHere(r)).toBe(false);
+  });
+  test("the fields still go to the answers, without the Jarvis note", () => {
+    const out = contactFallback([info({ label: "Email", value: ["x"] })], new Set(["email"]), true);
+    expect(out.fields.map(f => f.label)).toEqual(["Email"]);
+    expect(out.note).toBe(null);
+  });
+});
+
+describe("a host with no Jarvis behind it (unsupported, jarvis_owns_contacts false) is not a check that did not run", () => {
+  const safari = (owns: boolean) => ({ status: "not_run", note: NOT_RUN_NOTE, code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: owns });
+  const box = (): Box => new Box(new Doc());
+  const emailField = () => ref(box(), { label: "Email", autocomplete: "email", kind: "email" });
+
+  test("get and choose replies are marked absent for exactly that reply, never for owned, uncoded, unreachable or silent hosts", () => {
+    expect(readGet(safari(false))).toMatchObject({ status: "not_run", owned: false, absent: true });
+    expect(readChoice(safari(false))).toMatchObject({ status: "not_run", absent: true });
+    const notAbsent: unknown[] = [
+      safari(true),
+      { ...safari(false), code: "unreachable" },
+      { ...safari(false), code: undefined },
+      { status: "not_run", note: NOT_RUN_NOTE, jarvis_owns_contacts: false },
+      { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" },
+      { status: "not_run", note: NOT_RUN_NOTE, code: "unsupported" },
+      null, undefined, "unsupported",
+    ];
+    for (const r of notAbsent) {
+      expect((readGet(r) as { absent?: boolean }).absent, JSON.stringify(r)).toBeUndefined();
+      expect((readChoice(r) as { absent?: boolean }).absent, JSON.stringify(r)).toBeUndefined();
+    }
+  });
+
+  test("a contact field the bank cannot answer is a new question (no_match), and the choose call is not made", async () => {
+    let chose = 0;
+    const out = await fillAll([emailField()], emptyBank(), "jobs.example", {
+      contacts: { get: async () => readGet(safari(false)), choose: async () => { chose++; return readChoice(safari(false)); } },
+    });
+    expect(out[0]).toMatchObject({ filled: false, reason: "no_match" });
+    expect(out[0]?.detail).toBeUndefined();
+    expect(chose).toBe(0);
+  });
+
+  test("the same field is still a check that did not run when Jarvis owns the contacts, or the host was unreachable or silent", async () => {
+    for (const reply of [safari(true), { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }, { status: "not_run", note: NOT_RUN_NOTE }, null]) {
+      const out = await fillAll([emailField()], emptyBank(), "jobs.example", {
+        contacts: { get: async () => readGet(reply), choose: async () => ({ status: "empty" }) },
+      });
+      expect(out[0], JSON.stringify(reply)).toMatchObject({ filled: false, reason: "not_run" });
+      expect(out[0]?.detail).toContain(NOT_RUN_NOTE);
+    }
+  });
+
+  test("a non-contact field asks once; every field after that is a new question, not a check that did not run", async () => {
+    let chose = 0;
+    const refs = Array.from({ length: 4 }, (_, i) => ref(box(), { label: `Hobby ${i}` }));
+    const out = await fillAll(refs, emptyBank(), "jobs.example", {
+      contacts: { get: async () => ({ status: "missing" }), choose: async () => { chose++; return readChoice(safari(false)); } },
+    });
+    expect(chose).toBe(1);
+    expect(out.map(o => o.reason)).toEqual(["no_match", "no_match", "no_match", "no_match"]);
+  });
+
+  test("the stop outlives the fill's rounds: a shared budget that saw the absent host asks no more and still answers no_match", async () => {
+    let chose = 0;
+    const budget = { chooseLeft: MAX_CONTACT_ASKS, chooseMsLeft: 1_000_000 };
+    const contacts = { get: async () => ({ status: "missing" as const }), choose: async () => { chose++; return readChoice(safari(false)); } };
+    await fillAll([ref(box(), { label: "Hobby A" })], emptyBank(), "jobs.example", { contacts, chooseBudget: budget });
+    const second = await fillAll([ref(box(), { label: "Hobby B" })], emptyBank(), "jobs.example", { contacts, chooseBudget: budget });
+    expect(chose).toBe(1);
+    expect(second[0]).toMatchObject({ filled: false, reason: "no_match" });
+  });
+
+  test("a choose that did not run for another reason still stops the asking and still reads as not_run", async () => {
+    let chose = 0;
+    const refs = Array.from({ length: 3 }, (_, i) => ref(box(), { label: `Hobby ${i}` }));
+    const out = await fillAll(refs, emptyBank(), "jobs.example", {
+      contacts: { get: async () => ({ status: "missing" }), choose: async () => { chose++; return readChoice(safari(true)); } },
+    });
+    expect(chose).toBe(1);
+    expect(out.map(o => o.reason)).toEqual(["not_run", "not_run", "not_run"]);
+  });
+
+  test("a bank answer still fills a contact field when Jarvis is absent", async () => {
+    const el = box();
+    const out = await fillAll([ref(el, { label: "Email", autocomplete: "email", kind: "email" })], bankWithEmail(), "jobs.example", {
+      contacts: { get: async () => readGet(safari(false)), choose: async () => ({ status: "empty" }) },
+    });
+    expect(out[0]).toMatchObject({ filled: true, review: false });
+    expect(el.value).toBe(secret);
   });
 });

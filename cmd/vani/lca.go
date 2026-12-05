@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/lca"
 )
 
@@ -83,7 +84,7 @@ func (e *env) lcaImport(args []string) error {
 		return usagef("lca import: expected one CSV file (see docs/LCA.md)")
 	}
 	path := fs.Arg(0)
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return err
 	}

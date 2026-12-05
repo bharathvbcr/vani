@@ -5,6 +5,7 @@ import { type Answer, type Bank, ownAnswer } from "./types";
 import { type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
   logActivity,
+  logFillReport,
   loadBank,
   loadSnapshot,
   migrationNote,
@@ -14,15 +15,49 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, MAX_SAME_LABEL, type SenderContext, type ToBackground, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
-import { FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, mergeFill, toFrames } from "./frames";
+import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
+import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { countsOf } from "./fillpanel";
+import { createSimilarCache } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from "./applied";
 import { parseFindRow } from "./jobrow";
+import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
 import { runCover } from "./cover";
+import { budgeted } from "./nativewait";
+import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 
 const draft = createDrafter();
+
+/** The build id build.ts injected; "" when the script was not bundled (tests, live checks). */
+const BUILD = typeof VANI_BUILD_ID === "string" ? VANI_BUILD_ID : "";
+
+/** Frames per fill that get a "did not answer" report: a page with many broken frames must not flood the log. */
+const MAX_FRAME_REPORTS = 10;
+
+/** The host of a page URL, or null. */
+function hostOfURL(u: string | undefined): string | null {
+  try { return new URL(u ?? "").hostname || null; } catch { return null; }
+}
+
+/**
+ * Report a validated fill report for hosts the browser named (never the page). Dropped silently, nothing sent, when the
+ * owner turned Vani off for any of those hosts or the bank that says so cannot be read. The Mac app call is not awaited.
+ */
+async function sendFillReport(report: FillReport, host: string, topHost: string): Promise<void> {
+  let held: Bank;
+  try {
+    held = await loadBank({ fresh: true }); // the owner's disabled list as it is now, as capture reads it
+  } catch {
+    return;
+  }
+  if ([host, topHost].some(h => hostDisabled(held, h))) return;
+  const meta = validateFillReportMeta({ host, topHost, version: chrome.runtime.getManifest().version, build: BUILD, dropped: 0 });
+  if (meta === null) return;
+  const { dropped: _dropped, ...rest } = meta;
+  void logFillReport(report, rest);
+}
 
 function str(x: unknown): string {
   return typeof x === "string" ? x : "";
@@ -44,10 +79,28 @@ const JOB_CALL_MS = 10_000;
  *  outlasts both, so the host's own timeout answer arrives instead of a false "unreachable". */
 const INGEST_CALL_MS = 40_000;
 
-/** sameQuestion runs Apple's on-device model (3 s typical); an answer later than this is not waited for. */
-export const SAME_QUESTION_MS = 8_000;
+/** similar runs `vani answers similar` (Tessl embeddings, 1 to 4 s typical); the host stops it at 7 s and Safari's agent
+ *  hop at 9 s, so this outlasts both and the host's own "did not run" reply arrives instead of a false "unreachable". */
+export const SIMILAR_MS = 10_000;
+
+const SIMILAR_KEY = "vani.similarCache";
+/** Replies of the meaning check, kept for the same labels on the next Fill (simcache.ts), in chrome.storage.session so a stopped worker keeps them. Exported for the tests to clear. */
+export const similarCache = createSimilarCache(Date.now, undefined, undefined, chrome.storage.session
+  ? {
+      load: async () => (await chrome.storage.session!.get(SIMILAR_KEY))[SIMILAR_KEY],
+      save: entries => chrome.storage.session!.set({ [SIMILAR_KEY]: entries }),
+    }
+  : undefined);
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
+/** The reply of a host with no Jarvis behind it (contacts.ts noJarvisHere + "unsupported"), kept for this worker's life; undefined until one answered so. */
+let noJarvis: unknown;
+
+function hasNoJarvis(reply: unknown): boolean {
+  const r = replyRecord(reply);
+  return r !== null && r.code === "unsupported" && r.jarvis_owns_contacts === false;
+}
+
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
   try {
     return await currentNativeTransport()(msg, ms);
@@ -251,7 +304,29 @@ const offerStore: OfferStore | undefined = chrome.storage.session
     save: offers => chrome.storage.session!.set({ [OFFERS_KEY]: offers }),
   }
   : undefined;
-const applied = createBroker({ native, store: offerStore });
+/** Every jobFind of this worker (the panel's row, the resume offer's key, the Submit signal) goes through one lookup per page. Exported for the tests to clear. */
+export const findCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
+
+/**
+ * The broker's native calls. A Submit signal asks for a current answer, so its jobFind skips a remembered reply (and
+ * still joins a lookup already running); the popup's open reads an answer kept a minute (`fresh: false`). A mark or ingest changes what the Mac app would answer, so what the
+ * cache holds is dropped once it has been sent, whatever its outcome.
+ */
+async function brokerNative(msg: object, opts?: { fresh?: boolean }): Promise<unknown> {
+  const m = msg as { op?: unknown; url?: unknown };
+  if (m.op === "jobFind" && typeof m.url === "string") return findCache.find(m.url, { fresh: opts?.fresh !== false });
+  const r = await native(msg);
+  if (m.op === "jobMark") findCache.clear();
+  return r;
+}
+
+/** An ingest adds postings the cache may have answered "not tracked" for. */
+function ingested(reply: unknown): unknown {
+  findCache.clear();
+  return reply;
+}
+
+const applied = createBroker({ native: brokerNative, store: offerStore });
 
 // The frames of each tab whose content script started, for the popup to ask one by one (frames.ts).
 const FRAMES_KEY = "vani.frames";
@@ -315,16 +390,85 @@ function clearFillGate(tabId: number): void {
   fillGates.delete(tabId);
 }
 
-async function dispatchFill(tabId: number, msg: { type: "fill"; overwrite?: boolean; typeahead?: boolean }, timeoutMs?: number): Promise<FanOut<FillReply>> {
+/**
+ * One frame_no_answer report for each frame that failed the fill fan-out (at most MAX_FRAME_REPORTS): the page text is
+ * not known, only the frame. The frame's host is the browser-reported URL the frame registry kept for it (matched to
+ * the frame by position, and only when the registry holds a URL for every listed frame), else the tab's own URL.
+ */
+async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["failed"]): Promise<void> {
+  try {
+    if (failed.length === 0) return;
+    let frameHosts = new Map<number, string>();
+    try {
+      const [ids, pages] = await Promise.all([frameRegistry.list(tabId), frameRegistry.pages(tabId)]);
+      if (ids.length === pages.length) frameHosts = new Map(ids.map((id, i) => [id, hostOfURL(pages[i]) ?? ""]));
+    } catch { /* fall back to the tab's URL */ }
+    let tabHost: string | null | undefined;
+    for (const f of failed.slice(0, MAX_FRAME_REPORTS)) {
+      if (tabHost === undefined) {
+        try { tabHost = hostOfURL((await chrome.tabs.get(tabId)).url); } catch { tabHost = null; }
+      }
+      const host = frameHosts.get(f.frameId) || tabHost;
+      if (!host) continue;
+      const report = validateFillReport({
+        v: 1, trigger: "frames", exit: /no answer in/.test(f.error) ? "timeout" : "done", portal: "other",
+        scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0,
+        rows: [{ reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0 }],
+      });
+      if (report !== null) await sendFillReport(report, host, tabHost || host);
+    }
+  } catch { /* a report is never worth failing a fill */ }
+}
+
+type FillMessage = Extract<ToContent, { type: "fill" }>;
+
+/**
+ * A tab with no form field: every frame that was asked answered, and each said so itself. A frame that did not answer, that
+ * stopped, or that said nothing about why (an older one) may have had fields, so this is not claimed then. The top frame says so
+ * in its panel and logs the one report (a frame with no field sends none on a tab-wide fill); the toolbar says so for a page with no panel.
+ */
+async function noticeNoFields(tabId: number, r: FanOut<FillReply>): Promise<void> {
+  try {
+    const empty = r.answered.length > 0 && r.failed.length === 0 && r.answered.every(a => a.reply.exit === "no_fields");
+    if (!empty) {
+      if (countsOf(r).fields > 0) await markNoFields(tabId, false);
+      return;
+    }
+    await markNoFields(tabId, true);
+    await fanOut([0], frameId => chrome.tabs.sendMessage(tabId, { type: "noFields" } satisfies ToContent, { frameId }), (x: unknown): x is { shown: boolean } => ACCEPT.noFields(x), STILL_FILLING_MS);
+  } catch { /* a notice is never worth failing a fill */ }
+}
+
+/** Tabs whose toolbar button says "no form fields" because of a fill here, so a later fill that finds some takes it off and nothing else's. */
+const noFieldsTabs = new Set<number>();
+
+async function markNoFields(tabId: number, on: boolean): Promise<void> {
+  if (on) {
+    // A waiting question owns the button (the "✓?" below); the page says so in its own panel anyway.
+    if (await applied.pending(tabId).catch(() => null)) return;
+    noFieldsTabs.add(tabId);
+    await badge(tabId, true, "none", "#6b7280");
+    return;
+  }
+  if (!noFieldsTabs.delete(tabId)) return;
+  await badge(tabId, false);
+  if (await applied.pending(tabId).catch(() => null)) await badge(tabId, true);
+}
+
+/** `reopenFrame`: the one frame whose closed panel this fill brings back (a panel's own press); the popup and the shortcut set `msg.reopen` for all. */
+async function dispatchFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
   try {
     const r = await toFrames<FillReply>(msg, {
       registered: id => frameRegistry.list(id),
       tabId,
       timeoutMs,
       beforeAsk: ids => armFillFrames(tabId, ids),
+      ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
     });
     for (const id of r.gone) settleFillFrame(tabId, id);
     for (const f of r.failed) if (PORT_CLOSED.test(f.error)) settleFillFrame(tabId, f.frameId);
+    void reportSilentFrames(tabId, r.failed);
+    await noticeNoFields(tabId, r);
     return r;
   } catch (e) {
     // Nothing was left filling: a throw here is "could not start" or no tab, not a frame that timed out.
@@ -335,10 +479,10 @@ async function dispatchFill(tabId: number, msg: { type: "fill"; overwrite?: bool
   }
 }
 
-async function runTabFill(tabId: number, msg: { type: "fill"; overwrite?: boolean; typeahead?: boolean }, timeoutMs?: number): Promise<FanOut<FillReply> | { error: string }> {
+async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply> | { error: string }> {
   if (!claimFillGate(tabId)) return { error: FILL_BUSY };
   try {
-    return await dispatchFill(tabId, msg, timeoutMs);
+    return await dispatchFill(tabId, msg, timeoutMs, reopenFrame);
   } catch (e) {
     clearFillGate(tabId);
     return { error: e instanceof Error ? e.message : String(e) };
@@ -354,8 +498,20 @@ async function fillActiveTab(): Promise<void> {
     return;
   }
   if (tabId === undefined) return;
-  await runTabFill(tabId, { type: "fill" });
+  const r = await runTabFill(tabId, { type: "fill", reopen: true });
+  // The press is refused with no frame asked: the page would show nothing. Tell the frames that are filling.
+  if ("error" in r && r.error === FILL_BUSY) await noticeStillFilling(tabId);
 }
+
+/** Ask the frames of a tab to say, if they are the ones filling, that a press was refused. Registered frames only: nothing is injected for a notice. */
+async function noticeStillFilling(tabId: number): Promise<void> {
+  try {
+    const ids = await frameRegistry.list(tabId);
+    await fanOut(ids, frameId => chrome.tabs.sendMessage(tabId, { type: "stillFilling" } satisfies ToContent, { frameId }), (r: unknown): r is { shown: boolean } => ACCEPT.stillFilling(r), STILL_FILLING_MS);
+  } catch { /* a notice is never worth failing the shortcut */ }
+}
+
+const STILL_FILLING_MS = 2_000;
 
 /** This extension's own URL root ("chrome-extension://<id>/"), or "" where the runtime cannot say (a test's fake chrome). */
 function ownURL(): string {
@@ -363,11 +519,11 @@ function ownURL(): string {
 }
 
 /** A "✓?" on the toolbar button marks a tab that has a question waiting, for pages the content script does not run on. */
-async function badge(tabId: number | undefined, show: boolean): Promise<void> {
+async function badge(tabId: number | undefined, show: boolean, text = "✓?", color = "#2e8b57"): Promise<void> {
   if (tabId === undefined || !chrome.action) return;
   try {
-    await chrome.action.setBadgeText({ tabId, text: show ? "✓?" : "" });
-    if (show) await chrome.action.setBadgeBackgroundColor({ tabId, color: "#2e8b57" });
+    await chrome.action.setBadgeText({ tabId, text: show ? text : "" });
+    if (show) await chrome.action.setBadgeBackgroundColor({ tabId, color });
   } catch { /* the tab is gone */ }
 }
 
@@ -384,10 +540,10 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 // Navigation clears a tab's badge; put it back while the question waits, and forget a closed tab's.
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") void frameRegistry.forget(tabId);
+  if (info.status === "loading") { void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
 });
-chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
+chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); noFieldsTabs.delete(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
 
 /**
  * Count one more fill on each answer used (once per occurrence in `keys`). With the Mac app that is a
@@ -428,7 +584,8 @@ async function bumpFills(keys: string[]): Promise<void> {
 function refusedByApp(counts: Omit<CaptureResult, "bank">, dropped: number): Omit<CaptureResult, "bank"> {
   const n = Math.max(0, Math.min(dropped, counts.added + counts.updated));
   const fromAdded = Math.min(n, counts.added);
-  return { ...counts, added: counts.added - fromAdded, updated: counts.updated - (n - fromAdded), skippedSecret: counts.skippedSecret + n };
+  // Which rows the app dropped is not said, so none is claimed as stored.
+  return { ...counts, added: counts.added - fromAdded, updated: counts.updated - (n - fromAdded), skippedSecret: counts.skippedSecret + n, ...(n > 0 ? { stored: [] } : {}) };
 }
 
 /** A field an extension sender's message may carry. A page's `url` is read only through pageSentURL (appliedSignal, jobRow, jobKey); a page's `key` is refused by checkSender. */
@@ -466,8 +623,9 @@ function jobPageURL(ctx: SenderContext, msg: object): string | { error: string; 
 async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
   switch (msg.type) {
     case "getBank": {
-      const { bank, rev } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
-      return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }) };
+      const { bank, rev, native } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
+      // native: the time this read spent in the Mac app, only for a read this message asked for (fill report ms.bankNative).
+      return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }), ...(native ? { native } : {}) };
     }
     case "capture": {
       if (!Array.isArray(msg.fields) || msg.fields.length > 500 || typeof msg.host !== "string") return { error: "bad capture" };
@@ -489,12 +647,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       try {
         if (mode === "mac-app") {
           const b = await loadBank({ fresh: true }); // the delta is computed against this: never a window-old copy
-          const delta = mergeCaptureDelta(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null);
+          const delta = mergeCaptureDelta(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
           const { droppedSecret } = await patchAnswers(delta.upsert, delta.deleteKeys);
           result = refusedByApp(delta.counts, droppedSecret);
         } else {
           await update(b => {
-            const { bank, ...counts } = mergeCapture(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null);
+            const { bank, ...counts } = mergeCapture(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
             result = counts;
             return bank;
           });
@@ -504,7 +662,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         const where = mode === "mac-app" ? "the Mac app did not save it" : "this browser did not save it (the Mac app is not reachable)";
         throw new Error(`${where}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
       }
-      if (result) void logActivity({ event: "capture", host: msg.host, counts: { ...result } });
+      if (result) { const { stored: _, ...counts } = result; void logActivity({ event: "capture", host: msg.host, counts }); }
       return result;
     }
     case "filled": {
@@ -547,13 +705,19 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
+      // A host that has no Jarvis behind it answers every get and choose the same way: once it has, they are answered here.
+      if (noJarvis && (msg.op === "get" || msg.op === "choose")) return noJarvis;
       const ms = msg.op === "choose" ? 45_000 : 8_000;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
         : msg.op === "list" ? { op: "list" }
         : msg.op === "choose" ? { op: "choose", label: msg.label, kind: msg.kind }
         : { op: "import", items: msg.items };
-      return native({ op: "contacts", request }, ms);
+      // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
+      const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
+      const reply = await call({ op: "contacts", request }, ms);
+      if ((msg.op === "get" || msg.op === "choose") && hasNoJarvis(reply)) noJarvis = reply;
+      return reply;
     }
     case "contactsCopied": {
       const store = chrome.storage?.local;
@@ -578,27 +742,31 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return r;
     }
     case "jobStart": {
-      if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob") return { error: "unknown job kind", code: "bad_request" };
+      if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
       return native({ op: "jobStart", kind: msg.kind, request: msg.request });
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
       return native({ op: "jobResult", job: msg.job });
-    case "sameQuestion": {
-      // Two question labels go to the on-device model and nothing else, whatever else the message carried.
-      if (typeof msg.a !== "string" || typeof msg.b !== "string" || msg.a === "" || msg.b === "" || msg.a.length > MAX_SAME_LABEL || msg.b.length > MAX_SAME_LABEL) {
-        return { error: "bad sameQuestion labels", code: "bad_request" };
-      }
-      return native({ op: "sameQuestion", a: msg.a, b: msg.b }, SAME_QUESTION_MS);
+    case "similar": {
+      // The texts, the split, the privacy and the floor go to the host and nothing else, whatever else the message carried.
+      if (!similarMessage(msg as unknown as Record<string, unknown>)) return { error: "bad similar request", code: "bad_request" };
+      const req = { texts: msg.texts, split: msg.split, minCos: msg.minCos, private: msg.private };
+      const kept = await similarCache.get(req);
+      if (kept !== undefined) return kept;
+      const reply = await native({ op: "similar", texts: msg.texts, split: msg.split, private: msg.private, min_cos: msg.minCos }, SIMILAR_MS);
+      await similarCache.set(req, reply);
+      return reply;
     }
     case "appliedSignal": {
       const tabId = ctx.tabId;
       const subframe = ctx.kind === "subframe";
-      let r = await applied.signal(tabId, pageURL(ctx, msg));
+      const fresh = isPageKind(ctx.kind); // the popup opening on a page reads a kept answer; a page's Submit wants a current one
+      let r = await applied.signal(tabId, pageURL(ctx, msg), { fresh });
       // A form in a frame has a URL of its own (a Greenhouse embed maps to its posting); the page around it may
       // be the one Vani tracks. The tab's URL is known only where the extension has access to the page.
-      if ("offer" in r && r.offer === null && subframe && ctx.tabURL) r = await applied.signal(tabId, ctx.tabURL);
+      if ("offer" in r && r.offer === null && subframe && ctx.tabURL) r = await applied.signal(tabId, ctx.tabURL, { fresh });
       if ("offer" in r && r.offer && tabId !== undefined) {
         if (isPageKind(ctx.kind)) void badge(tabId, true); // the popup is open: no need to flag the button
         if (subframe) r = { ...r, shownInTop: await askTopToShow(tabId) };
@@ -610,13 +778,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobRow": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      return parseFindRow(await native({ op: "jobFind", url }));
+      return parseFindRow(await findCache.find(url));
     }
     case "jobKey": {
       // The same jobFind as jobRow, read for the posting's key (which every tracked job has, scored or not).
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      const f = parseFindKey(await native({ op: "jobFind", url }));
+      const f = parseFindKey(await findCache.find(url));
       return f.ok ? (f.ambiguous ? { key: null, ambiguous: true } : { key: f.key }) : { error: f.error, code: f.code };
     }
     case "appliedMark": {
@@ -651,7 +819,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "ingestJobs":
       // Only the contract's fields go to the host, whatever else the message carried.
-      return native({
+      return ingested(await native({
         op: "jobsIngest",
         page: { url: msg.page.url, title: msg.page.title },
         save_search: msg.saveSearch,
@@ -659,15 +827,20 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.snippet,
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
-      }, INGEST_CALL_MS);
+      }, INGEST_CALL_MS));
     case "coverGet":
     case "coverInfo":
     case "coverOpen": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      return runCover({ type: msg.type, url }, native);
+      const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
+      return runCover({ type: msg.type, url }, op => call(op, JOB_CALL_MS));
     }
+    case "resumeRecent":
+      // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
+      return runResume({ type: "resumeRecent" }, native);
     case "resumeGet":
+    case "resumeUseRecent":
     case "resumePut":
     case "resumeDelete": {
       // The bytes go only to the content script that asked, for its own tab (resumeGet is content-only in
@@ -676,10 +849,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The popup is in no tab and names the page in the message (Choose and Remove).
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const r = await runResume({ ...msg, url }, native);
+      // A Fill's resumeGet carries the time the Fill has left: its legacy-key lookup and the tab's lookup below draw on the same budget.
+      const call = budgeted(native, msg.type === "resumeGet" ? msg.budgetMs : undefined);
+      const nativeOp = (op: object): Promise<unknown> => call(op, JOB_CALL_MS);
+      const r = await runResume({ ...msg, url }, nativeOp);
       // A form in a frame has a URL of its own; the resume may be bound to the page around it (as for appliedSignal).
       if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && resumeKey(ctx.tabURL)) {
-        return runResume({ type: "resumeGet", url: ctx.tabURL }, native);
+        return runResume({ type: "resumeGet", url: ctx.tabURL }, nativeOp);
       }
       return r;
     }
@@ -715,14 +891,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if ("error" in file) return file;
       return withoutResumeBytes(await native({ op: "resumeOpenData", name: file.name, pdf: msg.pdf }));
     }
-    case "fillClaim": {
-      const tabId = ctx.tabId;
-      const frameId = ctx.frameId;
-      if (tabId === undefined || !Number.isInteger(tabId) || tabId < 0) return { error: "no tab" };
-      if (frameId === undefined || !Number.isInteger(frameId) || frameId < 0) return { error: "not from a frame", code: "bad_request" };
-      if (!claimFillGate(tabId)) return { error: FILL_BUSY };
-      armFillFrames(tabId, [frameId]);
-      sealFillGate(tabId);
+    case "fillReport": {
+      const report = validateFillReport(msg.report);
+      if (report === null) return { error: "bad fill report", code: "bad_request" };
+      const hosts = ctx.hosts;
+      if (hosts === null) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
+      const [own, tabHost] = hosts;
+      if (own === undefined) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
+      await sendFillReport(report, own, tabHost ?? own);
       return { ok: true };
     }
     case "fillSettled": {
@@ -733,13 +909,23 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true };
     }
     case "fillRun": {
+      // A page fills its own tab, as the browser names it (senderContext ignores any tabId a page sends): never the active one,
+      // which may be another tab by now. The popup and an extension page name theirs, or mean the active one.
+      const fromPage = isPageKind(ctx.kind);
       let tabId = ctx.tabId;
       if (tabId === undefined) {
+        if (fromPage) return { error: "no tab" };
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         tabId = tab?.id;
       }
       if (tabId === undefined) return { error: "no active tab" };
-      return runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead });
+      if (!Number.isSafeInteger(tabId) || tabId < 0) return { error: "no tab" };
+      // The popup's Fill brings back a panel the owner closed in every frame; a panel's own press only in the frame it was pressed in (the browser's sender says which, never the message).
+      const r = fromPage
+        ? await runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead }, undefined, ctx.frameId)
+        : await runTabFill(tabId, { type: "fill", overwrite: msg.overwrite, typeahead: msg.typeahead, reopen: true });
+      // Every frame's outcomes carry its own labels, and a frame may be of another origin: the page that asked gets counts only.
+      return fromPage && "answered" in r ? { counts: countsOf(r) } : r;
     }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,

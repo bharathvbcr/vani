@@ -1,7 +1,7 @@
 // Popup: act on the current page and manage saved answers.
-import { type Answer, type Bank, type FieldInfo, ownAnswer } from "./types";
+import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
-import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactItems, omitContactAnswers, readImport } from "./contacts";
+import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
@@ -24,6 +24,7 @@ import { formatJobDetails } from "./jobinfo";
 import { resumeRow } from "./resumerow";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
+import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -497,10 +498,9 @@ async function saveBasics(): Promise<void> {
   }
   const saved = basicsValues(current, contactOverlay);
   const edits = contactEdits(values, saved);
-  const fields = basicsFields(values, saved).filter(f => {
-    const basic = BASICS.find(b => b.label === f.label);
-    return basic?.group !== "contact";
-  });
+  const allFields = basicsFields(values, saved);
+  const groupOf = (f: FieldInfo) => BASICS.find(b => b.label === f.label);
+  let fields = allFields.filter(f => groupOf(f)?.group !== "contact");
   if (fields.length === 0 && edits.puts.length === 0 && edits.cleared.length === 0) {
     if (out) out.textContent = "Nothing new to save.";
     toast("No changes in basics.");
@@ -511,17 +511,23 @@ async function saveBasics(): Promise<void> {
   if (out) out.textContent = "Saving basics...";
   const putNotes: string[] = [];
   let storedPuts = 0;
+  // A contact Jarvis could not store is saved with the answers instead, as before Jarvis: Fill reads it from there
+  // whenever Jarvis cannot be asked (fill.ts), so it is never lost.
+  const unstored = new Set<string>();
+  let noJarvis = edits.puts.length > 0;
   for (const put of edits.puts) {
     const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
-    const rec = raw && typeof raw === "object" ? raw as { stored?: boolean; error?: string } : null;
-    if (rec?.stored === true) {
+    noJarvis &&= noJarvisHere(raw);
+    if (putStored(raw)) {
       storedPuts++;
       contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
     } else {
-      const msg = typeof rec?.error === "string" ? rec.error : "";
-      putNotes.push(msg.includes("bank executable is missing") ? `${NOT_RUN_NOTE}: bank executable is missing` : NOT_RUN_NOTE);
+      unstored.add(idForJarvis(put.key));
     }
   }
+  const fallback = contactFallback(allFields, unstored, noJarvis);
+  fields = [...fields, ...fallback.fields];
+  if (fallback.note) putNotes.push(fallback.note);
   if (edits.cleared.length > 0) putNotes.push("A stored contact cannot be cleared from here.");
   if (fields.length === 0 && storedPuts === 0) {
     savingBasics = false;
@@ -1700,6 +1706,31 @@ async function init(): Promise<void> {
   await rescanTab(false);
 }
 
+/** The newest rescan; a follow-up row for an older one is dropped. */
+let rescanSeq = 0;
+/** The top frame's job lookup is bounded at 10 s by the background; this outlasts it so the host's own answer arrives. */
+const ROW_FOLLOW_MS = 12_000;
+
+/**
+ * The relevance with the Mac app's row in it, for a scan that rendered from the page alone. One ask of the tab's top frame,
+ * which joins the lookup its scan started or reads the one held (never a second); the answer is drawn only while this popup
+ * is still on the same rescan, tab and URL. A row that cannot come leaves the estimate on screen.
+ */
+async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>[0], view: HomeView, tab: chrome.tabs.Tab | undefined, seq: number): Promise<void> {
+  if (!t.relevance || tab?.id === undefined) return; // no posting read from the page: nothing was rated
+  let rel: RelevanceResult | undefined;
+  try {
+    const r = await toFrames<{ relevance?: RelevanceResult }>({ type: "getRelevance" }, { registered, tabId: tab.id, frameId: 0, timeoutMs: ROW_FOLLOW_MS });
+    rel = r.answered[0]?.reply.relevance;
+  } catch { return; }
+  if (!rel || seq !== rescanSeq) return;
+  const [now] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  if (now?.id !== tab.id || now?.url !== tab.url) return;
+  renderRelevance(rel);
+  const next = homeState({ ...input, relevance: rel });
+  if (next !== view) setHomeView(next);
+}
+
 async function rescanTab(notify = false): Promise<void> {
   const rescanBtn = $("#btn-rescan");
   if (rescanBtn) rescanBtn.classList.add("spinning");
@@ -1733,8 +1764,11 @@ async function rescanTab(notify = false): Promise<void> {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { url: t?.url, tabId: t?.id };
     }, tab?.id);
+    const seq = ++rescanSeq;
     await refresh();
 
+    // The scan does not wait on the Mac app's job lookup: everything below renders from the page alone, and the row
+    // that follows updates the relevance in place (followRow).
     const t = await scanTabExtended();
     activeJob = t.job;
     renderFrames(t.tabCoverage);
@@ -1744,13 +1778,14 @@ async function rescanTab(notify = false): Promise<void> {
     renderMissedChecklist(t.audit);
     // The scan only reports "disabled" for frames that found fields; the saved setting says it for the host outright.
     const off = t.tabCoverage.disabled || (host !== "" && current !== null && current !== undefined && hostDisabled(current, host));
-    const view = homeState({
+    const homeInput = {
       found: off ? 0 : t.tabCoverage.total.found,
       disabled: off,
       portal: t.portal,
       job: t.job,
       relevance: t.relevance,
-    });
+    };
+    const view = homeState(homeInput);
     if (view === "form") {
       status(coverageLine(t.tabCoverage.total) + (t.tabCoverage.frames.length > 1 ? ` Across ${t.tabCoverage.frames.length} frames.` : ""));
       renderCoverage(t.tabCoverage.total);
@@ -1760,6 +1795,7 @@ async function rescanTab(notify = false): Promise<void> {
     }
     renderJobActions(t.job, tab?.url);
     setHomeView(view);
+    void followRow(t, homeInput, view, tab, seq);
     if (notify) toast("Tab scan refreshed!");
   } catch (e) {
     statusError(e);
@@ -1887,6 +1923,62 @@ $("#selfid").onchange = async () => {
   await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
   await refresh();
 };
+// "Type into search-as-you-type fields" is kept (chrome.storage.local), so the panel's Fill and the shortcut use it too.
+const typeaheadBox = $("#typeahead") as HTMLInputElement | null;
+if (typeaheadBox) {
+  void (async () => {
+    try { typeaheadBox.checked = parseTypeahead((await chrome.storage.local.get(TYPEAHEAD_KEY))[TYPEAHEAD_KEY]); } catch { typeaheadBox.checked = false; }
+  })();
+  typeaheadBox.onchange = async () => {
+    const on = typeaheadBox.checked;
+    try {
+      await chrome.storage.local.set({ [TYPEAHEAD_KEY]: on });
+      toast(on ? "Fill types into search-as-you-type fields, from the page panel and the shortcut too." : "Fill no longer types into search-as-you-type fields.");
+    } catch (e) {
+      typeaheadBox.checked = !on;
+      toast(`Could not save that setting: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
+// "Type my city into location search boxes" is kept the same way, and is on until turned off.
+const typeCityBox = $("#typecity") as HTMLInputElement | null;
+if (typeCityBox) {
+  void (async () => {
+    try { typeCityBox.checked = parseTypeCity((await chrome.storage.local.get(TYPE_CITY_KEY))[TYPE_CITY_KEY]); } catch { typeCityBox.checked = false; }
+  })();
+  typeCityBox.onchange = async () => {
+    const on = typeCityBox.checked;
+    try {
+      await chrome.storage.local.set({ [TYPE_CITY_KEY]: on });
+      toast(on ? "Fill types your city into location search boxes, from the page panel and the shortcut too." : "Fill no longer types your city into location search boxes.");
+    } catch (e) {
+      typeCityBox.checked = !on;
+      toast(`Could not save that setting: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
+// Review's provider is this browser's own preference (chrome.storage.local), not a bank setting: the Mac app validates those.
+const providerSelect = $("#autofill-provider") as HTMLSelectElement | null;
+if (providerSelect) {
+  for (const p of PROVIDERS) {
+    const o = document.createElement("option");
+    o.value = p;
+    o.textContent = PROVIDER_OPTIONS[p];
+    providerSelect.append(o);
+  }
+  void (async () => {
+    try { providerSelect.value = parseProvider((await chrome.storage.local.get(PROVIDER_KEY))[PROVIDER_KEY]); } catch { providerSelect.value = ""; }
+  })();
+  providerSelect.onchange = async () => {
+    const p = parseProvider(providerSelect.value);
+    try {
+      await chrome.storage.local.set({ [PROVIDER_KEY]: p });
+      toast(`AI review provider: ${providerSelect.selectedOptions[0]?.text ?? "Vani's default"}`);
+    } catch (e) {
+      toast(`Could not save the AI review provider: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
 $("#disabled").onchange = async () => {
   if (!current || !host) return;
   const on = ($("#disabled") as HTMLInputElement).checked;

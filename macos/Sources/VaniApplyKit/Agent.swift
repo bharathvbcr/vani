@@ -255,9 +255,10 @@ public enum AgentConstants {
     func markApplied(key: String, reply: @escaping (String?) -> Void)
     /// `vani jobs ingest --json`: queue scraped jobs. Takes the request JSON, replies (vani's JSON, error).
     func ingest(payload: Data, reply: @escaping (Data?, String?) -> Void)
-    /// `vani-fm` on two form labels (SameQuestion.swift): Safari's sandboxed appex cannot start the helper.
-    /// Not a job: it answers at once, bounded by SameQuestion.agentSeconds. Replies (the op's reply JSON, error).
-    func sameQuestion(a: String, b: String, reply: @escaping (Data?, String?) -> Void)
+    /// `vani answers similar` on one request (SimilarOp, the JSON SimilarOp.data writes): Safari's sandboxed appex cannot
+    /// start vani. Not a job: it spends nothing and answers at once, bounded by SimilarOp.processSeconds. Replies (the
+    /// op's reply JSON, error).
+    func similar(request: Data, reply: @escaping (Data?, String?) -> Void)
     /// The app bundle this agent runs from (AgentIdentity.bundlePath), whose `vani` it starts.
     func identity(reply: @escaping (String) -> Void)
 }
@@ -306,7 +307,10 @@ public enum JobKind: String, CaseIterable, Sendable {
     /// It is stateless: nothing is kept, for a page Vani does not track.
     /// `resumeJob` is the same build for a tracked posting, by key, kept as the next
     /// version of its resume (`vani jobs resume build`, then `use`; see ResumeJob.swift).
-    case draft, suggest, resume, resumeJob
+    /// `autofill` reviews a filled form against the answer bank with the provider the
+    /// request names (Claude Code, Antigravity or Manvi; `vani autofill`) and returns
+    /// validated proposals for the page to preview.
+    case draft, suggest, resume, resumeJob, autofill
 
     /// Ceiling on one job. A suggest triages (45 s) and writes up to three
     /// drafts (90 s each); a draft is DraftRunner.timeout; a resume is one model
@@ -317,6 +321,9 @@ public enum JobKind: String, CaseIterable, Sendable {
         switch self {
         case .draft: return DraftRunner.timeout
         case .suggest: return 330
+        // vani bounds the CLI at autofill.timeout_seconds (150 s by default) and
+        // the whole run 30 s past it.
+        case .autofill: return 200
         case .resume: return 375
         case .resumeJob: return DraftRunner.resumeBuildTimeout + DraftRunner.resumeUseTimeout
         }
@@ -327,6 +334,7 @@ public enum JobKind: String, CaseIterable, Sendable {
         switch self {
         case .draft: return 64 * 1024
         case .suggest: return 256 * 1024
+        case .autofill: return 768 * 1024 // autofill.MaxRequestBytes: the page and the bank
         case .resume: return 128 * 1024
         case .resumeJob: return 4 * 1024 // a posting key and nothing else
         }
@@ -337,7 +345,7 @@ public enum JobKind: String, CaseIterable, Sendable {
     /// 1 MiB native-messaging reply once wrapped by jobResult.
     public var maxReplyBytes: Int {
         switch self {
-        case .draft, .suggest: return DraftRunner.maxOutputBytes
+        case .draft, .suggest, .autofill: return DraftRunner.maxOutputBytes
         case .resume, .resumeJob: return 900 * 1024
         }
     }
@@ -349,6 +357,17 @@ public enum JobKind: String, CaseIterable, Sendable {
     /// model which bullets fit the job (without a key it builds the owner's base
     /// resume, untailored).
     public var usesModel: Bool { true }
+
+    /// Whether this request reaches Vani's own model. An autofill request that names
+    /// Claude Code or Antigravity runs on that CLI's own login and needs no key or
+    /// account launcher; one that names Manvi, names none (the config decides) or
+    /// cannot be read gets them, as every other job does.
+    public func usesModel(input: Data) -> Bool {
+        guard self == .autofill else { return usesModel }
+        guard let obj = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any],
+              let provider = obj["provider"] as? String else { return true }
+        return provider != "claude-code" && provider != "antigravity"
+    }
 }
 
 /// The agent's job table: at most one job runs at a time (each spends real

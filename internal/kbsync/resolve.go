@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/childenv"
 	"github.com/bharathvbcr/Vani/internal/rkbexec"
 )
@@ -93,7 +94,7 @@ func (k RKB) Claims(ctx context.Context) (Claims, error) {
 	if res.Exit != 0 {
 		return Claims{}, fmt.Errorf("%w: rkb exited %d: %s", ErrResolve, res.Exit, truncate(strings.TrimSpace(res.Stderr), 400))
 	}
-	f, err := os.Open(out)
+	f, err := atomicfile.Open(out)
 	if err != nil {
 		return Claims{}, fmt.Errorf("%w: rkb wrote no claims file: %v", ErrResolve, err)
 	}

@@ -527,6 +527,7 @@ func TestRunHasFailuresRule(t *testing.T) {
 		"logos that fetched":                   {mk(func(r *runRecord) { r.Logos = &logoSummary{Fetched: 1, Fresh: 2} }), false},
 		"near-dup partial":                     {mk(func(r *runRecord) { r.NearDup = &nearDupSummary{Partial: true} }), true},
 		"near-dup similarity errors":           {mk(func(r *runRecord) { r.NearDup = &nearDupSummary{SimilarityErrors: 1} }), true},
+		"near-dup no data is not a failure":    {mk(func(r *runRecord) { r.NearDup = &nearDupSummary{SimilarityNoData: 3} }), false},
 		"near-dup that finished":               {mk(func(r *runRecord) { r.NearDup = &nearDupSummary{Records: 2, Compared: 1} }), false},
 		"near-dup cosine off":                  {mk(func(r *runRecord) { r.NearDup = &nearDupSummary{SimilarityOff: "cosine off"} }), true},
 		"near-dup cache note is not a failure": {mk(func(r *runRecord) { r.NearDup = &nearDupSummary{SimilarityNote: "vector cache off"} }), false},

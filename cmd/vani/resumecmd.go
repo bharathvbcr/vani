@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/resume"
@@ -324,7 +325,7 @@ func resumeVMReport(cfg config.Config, now time.Time) (path, note string, err er
 }
 
 func readVMReportCapped(path string, max int) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return nil, err
 	}

@@ -12,10 +12,11 @@ import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
 import { answerKey, hostDisabled, mergeCapture } from "./bank";
 import { classify } from "./classify";
-import { type FieldRef, type FormScan, filledBy, readRefValue, scanForm } from "./extract";
+import { type FieldRef, type FormScan, filledBy, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
+import { PROMPT_POPUP, popupInput } from "./workdayprompt";
 
 /**
  * Fewer questions than this and a page is not treated as an application form:
@@ -42,20 +43,38 @@ const ADVANCE_ID = /(next|continue|submit|save)/i;
 export interface TrackerDeps {
   doc: Document;
   host: string;
-  getBank(): Promise<Bank | null>;
+  /** The bank to compare against. `fresh`: the Mac app's copy as it is now (an explicit save); without it a copy under 2 s old will do. */
+  getBank(fresh?: boolean): Promise<Bank | null>;
   /** Send fields for storage; resolves with the counts, `{ error }` when the background refused them with a reason, or null if it did not answer. */
-  send(fields: FieldInfo[]): Promise<CaptureReply | { error: string } | null>;
+  send(fields: FieldInfo[], ctx?: { final: boolean }): Promise<CaptureReply | { error: string } | null>;
   /** The page changed shape (debounced, with a maximum wait so a mutation storm cannot starve it). */
   onDom?: () => void;
   onResult?: (r: FlushResult) => void;
   /** A button that sends the application was clicked (applied.isFinalSubmit); not Next, Continue, Save or Review. */
   onSubmit?: () => void;
   /**
+   * The page moved on without sending the application: a click on Next, Continue or the like, Enter in a field, a form's
+   * submit event, or a route change. `reason` is a label for the move, never a value. Not called for the click onSubmit reports.
+   */
+  onStep?: (reason: string) => void;
+  /**
    * Whether an event came from the user. Defaults to `ev.isTrusted === true`; only the DOM test page, which
    * can dispatch nothing but script events, replaces it. The content script never passes it, and a page script
    * cannot reach a content script's arguments, so a page cannot turn it on.
    */
   isTrusted?: (ev: Event) => boolean;
+  /**
+   * The user changed a field Fill had written: a trusted event left it holding a value other than the one Fill
+   * recorded. Once per element; never for a page script's rewrite, a field Fill did not write, or one whose
+   * fill was undone or cleared (its record is gone). Carries no value.
+   */
+  onCorrection?: (ref: FieldRef) => void;
+  /**
+   * A flush's save was accepted and stored answers: the fields the reply names as stored (CaptureResult.stored) that hold
+   * an answer of the person's own. Carries each field's own page text, as a
+   * scan read it; the content script turns them into "learned" rows. Not called for the pagehide flush (the page is going).
+   */
+  onLearned?: (fields: readonly FieldInfo[]) => void;
   commitMs?: number;
   domMs?: number;
   domMaxWaitMs?: number;
@@ -91,6 +110,17 @@ export interface Tracker {
    * bank read can still be the one from before this save.
    */
   noteSent(field: FieldInfo, captureSelfId: boolean): void;
+  /**
+   * The owner put this value in through the panel (Review's Apply): that click is their commit, as typing would be, so
+   * the next flush, Submit's included, carries it. `field` is read by the caller after the write; a secret or empty
+   * field is handled as any other (held empty, or dropped).
+   */
+  commit(field: FieldInfo): void;
+  /**
+   * The owner undid what Review's Apply wrote into `field` (fill.undoFill): the commit is taken back, so the next flush
+   * does not save the value that is no longer on the page. Only that field's pending entry goes.
+   */
+  retract(field: FieldInfo): void;
   pendingCount(): number;
   observedRoots(): number;
   dispose(): void;
@@ -98,6 +128,12 @@ export interface Tracker {
 
 function controlLabel(t: Element): string {
   return (t.textContent || (t as HTMLInputElement).value || t.getAttribute("aria-label") || "").trim();
+}
+
+/** A load event whose element is a frame: the elements extract.ts descends into (an iframe or frame). */
+function isFrameLoad(ev: Event): boolean {
+  const t = ev.composedPath?.()[0] as Element | undefined;
+  return t?.localName === "iframe" || t?.localName === "frame";
 }
 
 function isAdvance(t: Element): boolean {
@@ -190,6 +226,9 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   /** What a click on a listbox option stands for: the one combobox that owns the listbox, or nothing. */
   function popupOwner(first: Element): Element | undefined {
+    // A Workday prompt's popup names its field by the container id it was opened for (data-associated-widget).
+    const prompt = first.closest?.(PROMPT_POPUP);
+    if (prompt) return popupInput(prompt) ?? undefined; // null for an element that holds the field it names
     const popup = first.closest?.("[role=listbox]");
     const id = popup?.id;
     if (!popup || !id) return undefined;
@@ -263,12 +302,23 @@ export function createTracker(d: TrackerDeps): Tracker {
       const value = readRefValue(r);
       // r.info is as of the last scan: whether the value is still Vani's own fill is decided on the value read now,
       // or an edit over a filled field would be dropped as the fill coming back (a flush no longer rescans a plain field).
-      const f: FieldInfo = { ...r.info, value };
+      // Review's tags are read from the element too: r.info can predate the Apply (extract.withReviewTags).
+      const f: FieldInfo = { ...withReviewTags(r.info, r.els[0]), value };
       const by = filledBy(r.els[0], value);
       if (by) f.filledBy = by; else delete f.filledBy;
       fold(f);
+      corrected(r, value);
     } catch { return; /* a control mid-render: the next event reads it again */ }
     for (const e of r.els) held.add(e);
+  }
+  /** Elements whose correction was already reported. */
+  const reported = new WeakSet<object>();
+  /** absorb is reached from trusted events only: report once when it finds a field Fill wrote now holding another value. */
+  function corrected(r: FieldRef, value: readonly string[]): void {
+    const el = r.els[0];
+    if (!d.onCorrection || !el || reported.has(el) || writeStatus(el, value) !== "changed") return;
+    reported.add(el);
+    try { d.onCorrection(r); } catch { /* a reporting failure must not stop the capture */ }
   }
   /** Controls whose value a trusted event has already absorbed. */
   const held = new WeakSet<object>();
@@ -318,7 +368,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       peak = Math.max(peak, scan.refs.length);
       if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanForm(d.doc).refs.length);
       for (const r of scan.refs) {
-        const f = r.info;
+        const f = withReviewTags(r.info, r.els[0]);
         if (f.kind === "password" || classify(f) === "secret") fold(f);
         else if (read === "all" || (read === "operated" && operatedWidget(r))) fold(f);
       }
@@ -363,10 +413,10 @@ export function createTracker(d: TrackerDeps): Tracker {
     for (const f of batch) sent.delete(keyOf(f));
   }
 
-  async function run(reason: string, explicit: boolean): Promise<FlushResult | null> {
+  async function run(reason: string, explicit: boolean, final: boolean): Promise<FlushResult | null> {
     if (pending.size === 0) return null;
     if (!explicit && peak < MIN_FORM_FIELDS) return null; // not a form: only Save keeps it
-    const read = await d.getBank().catch(() => null);
+    const read = await d.getBank(true).catch(() => null);
     if (read) lastBank = read; // a failed read never erases a bank this tracker already knows
     const bank = read ?? lastBank;
     // A bank this tracker knows says the host is disabled: nothing leaves the page. With no bank at all the
@@ -376,7 +426,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     const { fields, skipped } = unsent(selfId);
     const diff = pendingDiff(bank ?? emptyBank(), fields, d.host, explicit);
     const batch = diff.send.slice(0, MAX_SEND);
-    const raw = batch.length > 0 ? await d.send(batch) : null;
+    const raw = batch.length > 0 ? await d.send(batch, { final }) : null;
     const refused = raw !== null && "error" in raw ? raw.error : undefined;
     const reply = raw !== null && !("error" in raw) ? raw : null;
     if (reply) markSent(batch, selfId);
@@ -385,8 +435,21 @@ export function createTracker(d: TrackerDeps): Tracker {
       ...(refused !== undefined ? { refused } : {}),
       unchanged: diff.unchanged + skipped, reason, failed: batch.length > 0 && reply === null, notSent: diff.send.length - batch.length,
     };
+    if (reply && !res.failed && !res.refused) learned(batch, reply.stored);
     d.onResult?.(res);
     return res;
+  }
+
+  /** The batch fields the background stored that hold an answer of the person's own: not a secret or withheld self-ID field (sent empty), not a model draft or a provider's value (saved for review only). */
+  function learned(batch: readonly FieldInfo[], stored: readonly number[] | undefined): void {
+    // Only the rows the background says it stored: a row it skipped, kept or refused (the bank full) was not learned.
+    if (!d.onLearned || !Array.isArray(stored) || stored.length === 0) return;
+    const rows = new Set(stored);
+    const kept = batch.filter((f, i) => rows.has(i) && f.kind !== "password" && classify(f) !== "secret" && f.drafted !== true && f.aiApplied !== true && f.value.some(v => v.trim() !== ""));
+    if (kept.length === 0) return;
+    try {
+      d.onLearned(kept);
+    } catch { /* a reporting failure must not stop the capture */ }
   }
 
   /**
@@ -415,14 +478,16 @@ export function createTracker(d: TrackerDeps): Tracker {
    * not re-read, so a page's rewrite after the user's last event is never taken for their answer. One a page can
    * cause (a route change, a script's pagehide) reads nothing; Save reads everything.
    */
-  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all"): Promise<FlushResult | null> {
+  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false): Promise<FlushResult | null> {
     fromDom(read);
-    const p = chain.then(() => run(reason, explicit));
+    const p = chain.then(() => run(reason, explicit, final));
     chain = p.catch(() => undefined); // flushes run one at a time, or two would both see an empty bank
     return p;
   }
   const flush = (reason: string, explicit = false): Promise<FlushResult | null> => flushWith(reason, explicit, explicit ? "all" : "none");
-  const flushByUser = (reason: string): Promise<FlushResult | null> => flushWith(reason, false, "operated");
+  const flushByUser = (reason: string, final = false): Promise<FlushResult | null> => flushWith(reason, false, "operated", final);
+  /** A route change: saved as before, and reported as a step. */
+  const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
 
   function commitSoon(ms = commitMs): void {
     clearTimeout(commitTimer);
@@ -435,7 +500,7 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   function checkRoute(): void {
     const href = win.location.href;
-    if (href !== lastHref) { lastHref = href; void flush("route change"); }
+    if (href !== lastHref) { lastHref = href; routeChanged(); }
   }
 
   function fireDom(): void {
@@ -465,8 +530,11 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (!t?.closest) return;
     const adv = t.closest("button, input[type=submit], [role=button], a[role=button]");
     if (adv && isAdvance(adv)) {
-      void flushByUser((adv.textContent || "advance").trim().toLowerCase().slice(0, 40));
-      if (isFinalSubmit(controlLabel(adv)) && adv.getAttribute("data-vani-suppress-applied") !== "1") d.onSubmit?.();
+      const final = isFinalSubmit(controlLabel(adv)) && adv.getAttribute("data-vani-suppress-applied") !== "1";
+      const label = (adv.textContent || "advance").trim().toLowerCase().slice(0, 40);
+      void flushByUser(label, final);
+      if (final) d.onSubmit?.();
+      else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
       return;
     }
     if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], input[type=radio], input[type=checkbox], label")) commitSoon(150);
@@ -476,7 +544,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     const k = ev as KeyboardEvent;
     if (!isTrusted(ev) || !once(ev) || k.key !== "Enter" || k.isComposing) return;
     const t = ev.composedPath()[0] as Element | undefined;
-    if (t?.localName === "input") setTimeout(() => { if (!disposed) void flushByUser("enter"); }, 150);
+    if (t?.localName === "input") setTimeout(() => { if (disposed) return; void flushByUser("enter"); try { d.onStep?.("enter"); } catch { /* see above */ } }, 150);
   }
 
   function wireRoot(root: Document | ShadowRoot): void {
@@ -490,12 +558,13 @@ export function createTracker(d: TrackerDeps): Tracker {
     // once the page's own handlers (an input mask) have run.
     for (const type of ["input", "pointerdown", "mousedown"]) on(type, touch);
     for (const type of ["input", "change", "click", "focusout"]) on(type, settle, false);
-    on("submit", ev => { if (isTrusted(ev) && once(ev)) void flushByUser("submitted"); });
+    on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted"); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
     on("click", ev => { touch(ev); onClick(ev); });
     on("keydown", ev => { touch(ev); onKey(ev); });
     on("change", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); });   // `change` and `focusout` are separate events, and
     on("focusout", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); }); // only focusout crosses a shadow boundary
-    on("load", () => commitSoon(50));                      // an iframe finished loading: scan it, wire it
+    // A load does not bubble, so this capture listener hears every image, script and stylesheet too: only a frame's is ours.
+    on("load", ev => { if (isFrameLoad(ev)) commitSoon(50); }); // a frame finished loading: scan it, wire it
     if (observers.length < MAX_OBSERVED_ROOTS) {
       const mo = new MutationObserver(() => { indexStale = true; missed = new WeakSet(); markDom(); });
       mo.observe(root, { childList: true, subtree: true });
@@ -510,7 +579,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   wireRoot(d.doc);
   const onHide = () => flushNow();
   const onVis = () => { if (d.doc.visibilityState === "hidden") flushNow(); };
-  const onRoute = () => { lastHref = win.location.href; void flush("route change"); };
+  const onRoute = () => { lastHref = win.location.href; routeChanged(); };
   win.addEventListener("pagehide", onHide);
   d.doc.addEventListener("visibilitychange", onVis);
   win.addEventListener("popstate", onRoute);
@@ -518,7 +587,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   // The Navigation API sees history.pushState, which a content script's isolated
   // world cannot patch; where it is missing, markDom's href check covers it.
   const nav = (win as unknown as { navigation?: EventTarget }).navigation;
-  const onNavigate = () => { void flush("route change"); };
+  const onNavigate = () => routeChanged();
   nav?.addEventListener("navigate", onNavigate);
   cleanups.push(() => {
     win.removeEventListener("pagehide", onHide);
@@ -532,6 +601,8 @@ export function createTracker(d: TrackerDeps): Tracker {
     snapshot,
     flush,
     noteSent(field, captureSelfId) { markSent([field], captureSelfId); },
+    commit(field) { fold(forCapture(field)); },
+    retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
     observedRoots: () => observers.length,
     dispose() {

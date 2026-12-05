@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func cooldownPath(t *testing.T) string { return filepath.Join(t.TempDir(), "hosts", "cooldown.json") }
@@ -50,7 +51,7 @@ func TestCooldownsRoundTrip(t *testing.T) {
 		}
 	}
 	st, err := os.Stat(p)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Errorf("file %v mode %v, want 0600", err, st)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/location"
@@ -112,8 +113,18 @@ type NearDupReport struct {
 	PartialInSimilarity bool
 	// SimilarityConfigured is false when no Similarity was supplied.
 	SimilarityConfigured bool
-	// SimilarityErrors counts readings that failed or had no data.
-	SimilarityErrors int
+	// SimilarityErrors counts readings that failed: the similarity returned
+	// an error. SimilarityFirstError is the first of them, one line of at most
+	// maxSimilarityErrorRunes, so a run report can say what failed.
+	SimilarityErrors     int
+	SimilarityFirstError string
+	// SimilarityNoData counts pairs the similarity answered with no reading
+	// and no error: a blank description, or two that reduce to the same
+	// embedded text. Nothing could be compared, which says nothing about the
+	// similarity's health; before 2026-12-04 these were counted as errors and
+	// put an "N similarity error(s)" attention line on runs where nothing
+	// had failed.
+	SimilarityNoData int
 	// SimilaritySkipped counts candidate pairs left without a reading because
 	// the similarity's budget ran out (SimilarityBudgetSpent) or its breaker
 	// opened (SimilarityBreakerOpen); a reading the budget cut off mid-way is
@@ -646,8 +657,9 @@ func (d *nearDup) decideLeaf(j int) bool {
 // the similarity's own budget. read says a reading was taken; ok is false only
 // when the stage's deadline cut the reading off, which cuts the phase as a
 // deadline in the shingle pass does. Any other pair without a reading is
-// counted: an error or no data in SimilarityErrors, a pair not read (budget
-// spent, breaker open) or cut off by the budget in SimilaritySkipped.
+// counted: an error in SimilarityErrors, no data in SimilarityNoData, a pair
+// not read (budget spent, breaker open) or cut off by the budget in
+// SimilaritySkipped.
 func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) {
 	rep := d.rep
 	if d.simOpen || d.simSpent >= d.simBudget {
@@ -683,14 +695,39 @@ func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) 
 		rep.SimilarityBudgetSpent = true
 	case err != nil:
 		rep.SimilarityErrors++
+		if rep.SimilarityFirstError == "" {
+			rep.SimilarityFirstError = similarityErrorLine(err)
+		}
 		if d.simFails++; d.simFails >= NearDupSimilarityBreaker {
 			d.simOpen = true
 			rep.SimilarityBreakerOpen = true
 		}
 	default: // no data (a blank description): says nothing about the similarity's health
-		rep.SimilarityErrors++
+		rep.SimilarityNoData++
 	}
 	return 0, false, true
+}
+
+// maxSimilarityErrorRunes bounds SimilarityFirstError.
+const maxSimilarityErrorRunes = 200
+
+// similarityErrorLine is err as one line of at most maxSimilarityErrorRunes
+// runes: control characters become spaces, and a cut ends in "…".
+func similarityErrorLine(err error) string {
+	s := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, err.Error())
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > maxSimilarityErrorRunes {
+		s = string(r[:maxSimilarityErrorRunes-1]) + "…"
+	}
+	if s == "" {
+		s = "error with no text"
+	}
+	return s
 }
 
 func scoreText(f float64) string { return strconv.FormatFloat(f, 'f', 2, 64) }

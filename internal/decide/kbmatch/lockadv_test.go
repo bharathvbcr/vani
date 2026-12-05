@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // TestLockHolderHelper is the child of the SIGKILL test: it takes the store lock,
@@ -173,6 +175,7 @@ func TestOpenLockedRecovery(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root reads anything")
 		}
+		ownermode.RequireEnforced(t)
 		path := filepath.Join(t.TempDir(), FileName)
 		if err := os.WriteFile(path, valid, 0o600); err != nil {
 			t.Fatal(err)

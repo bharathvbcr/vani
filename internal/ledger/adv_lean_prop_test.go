@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -236,7 +237,7 @@ func TestHydrationRace(t *testing.T) {
 			if err := os.WriteFile(tmp, []byte(b+a), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Rename(tmp, eventsPath(dir)); err != nil {
+			if err := atomicfile.Rename(tmp, eventsPath(dir)); err != nil {
 				t.Fatal(err)
 			}
 		})

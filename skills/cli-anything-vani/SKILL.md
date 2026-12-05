@@ -93,6 +93,10 @@ and work while a run holds the ledger.
     and escalated unsure primaries—while each job's JSON `triage` map keeps raw primary readings)
 - `vani jobs show KEY` prints one role with its description. `vani jobs find --url URL` says
   which tracked role a page is.
+- `vani jobs shortlist` is the "what should I apply to" read: the top roles grouped by company,
+  with each employer's stated application limits counted against the roles marked applied there.
+  It takes `jobs list`'s selection flags, plus `--companies` and `--per-company`. The workflow is
+  `skills/vani-apply-picks/SKILL.md`.
 - `vani jobs serve` is the Mac app's long-lived Jobs reader (NDJSON on stdin/stdout). It is not
   for agents: run `vani --json jobs list|stats|gaps|show` instead, which reply identically.
 - `vani labels` prints the label vocabularies (fit, status, category, triage).
@@ -250,6 +254,12 @@ owner's calls.
   stdin (`op` put, list, get, import or choose) and a JSON reply. The values are the owner's
   personal data, so never run it unattended, never log or quote its replies, and never pass
   what it returns to a model; `choose` itself shows a model only the keys and descriptions.
+- `vani autofill` reviews a filled application form: a JSON request on stdin (the page's fields,
+  how each was filled, and the saved answers) and a JSON reply of checked proposals to set or
+  flag fields. The provider is Claude Code, Antigravity or Manvi (`autofill.provider` in config,
+  or the request's `provider`). The request carries the owner's saved answers to that model by
+  the owner's choice, so never run it unattended or log its replies. `vani autofill --probe`
+  reports which providers are installed (`--live` also asks each one a test question).
 
 ## App actions from the CLI
 

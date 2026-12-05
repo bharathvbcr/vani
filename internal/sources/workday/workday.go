@@ -290,6 +290,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 	seen := s.now()
 	stored := map[string]posting.Posting{}
 	storedKeys := map[posting.Key]bool{}
+	storedByKey := map[posting.Key]posting.Posting{}
 	unmatched := 0 // stored postings whose URL names no path on this site
 	if s.opt != nil {
 		prefix := b.KeyPrefix()
@@ -298,7 +299,8 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 				continue // another board's posting is never this board's row
 			}
 			storedKeys[p.Key] = true
-			if path, ok := storedPath(p.URL, host, pagePrefix(host, tenant, site)); ok {
+			storedByKey[p.Key] = p
+			if path, ok := storedRowPath(p.URL, host, tenant, site); ok {
 				stored[path] = p
 			} else {
 				unmatched++
@@ -328,11 +330,15 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 			unmatched, site, pl.Deferred, MaxDetails)
 	}
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
-	// A reposted posting is listed under a path with Workday's "-N" suffix, so
-	// it matches no stored path and is planned as a new row; its key is known
-	// only from its detail. A row left out with no detail (deferred, or its
-	// detail missed) whose path id names a stored posting would age that
-	// posting as absent, so it is refused.
+	// A reposted or moved posting is listed under another path (Workday's "-N"
+	// repost suffix, or a new location segment), so it matches no stored path
+	// and is planned as a new row; its key is known only from its detail. A
+	// row deferred past the cap whose path id names a stored posting is
+	// refused: leaving it out would age that posting as absent. A row whose
+	// detail missed (a timeout, a 429) lists the stored posting it names
+	// instead (keptStored), as a stored row's missed re-read does: the listing
+	// shows the posting is open, and the next run requests the row again.
+	// (PANW, 2026-12-04: one 429 on such a row failed a board of 880 rows.)
 	repostOf := func(i int) (posting.Key, bool) {
 		key, ok := pathKey(tenant, site, rows[i].ExternalPath)
 		return key, ok && storedKeys[key]
@@ -349,7 +355,8 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 			}
 		}
 	}
-	storedNew := "" // a "new" row whose posting turned out stored
+	keptStored := map[int]posting.Key{} // missed rows listed as the stored posting their path names
+	storedNew := ""                     // a "new" row whose posting turned out stored under a path that does not name it
 	res, err := srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl,
 		// A missed new row is left out the way a deferred one is, so it needs the
@@ -375,10 +382,19 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %q: %w", rows[i].ExternalPath, err) },
 		LeftOut: func(i int, err error) error {
-			if key, ok := repostOf(i); ok {
-				return fmt.Errorf("posting %q: its detail missed and its path names stored posting %s (a repost), so leaving it out would age that posting: %w",
-					rows[i].ExternalPath, key, err)
+			key, ok := repostOf(i)
+			if !ok {
+				return nil
 			}
+			if s.opt != nil && srcutil.Marked(s.opt.Unusable, key) {
+				// Its stored text did not read back (an empty Description):
+				// listing the stored copy would list an empty body, which
+				// reconcile takes for changed text, and leaving the row out
+				// would age the posting. Only its detail can list it.
+				return fmt.Errorf("posting %q missed (%w), and its path names stored posting %s whose text cannot be read back, so it can be neither kept nor left out",
+					rows[i].ExternalPath, err, key)
+			}
+			keptStored[i] = key
 			return nil
 		},
 		Accepted: func(n, i int, p posting.Posting) error {
@@ -386,14 +402,25 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 				return nil
 			}
 			// A "new" row that turns out to be stored means its URL and the
-			// listing's path disagree: other stored rows may be among the
-			// deferred, so a deferring listing cannot be trusted.
-			if storedKeys[p.Key] && st.Deferred > 0 {
+			// listing's path disagree. When the path's id names the posting
+			// (a repost or a move), every row left out is already checked by
+			// its path id (repostOf), so the listing is still trusted (HPE,
+			// 2026-12-04). When it does not, a stored posting can hide under
+			// a path that names something else: other stored rows may be among
+			// the deferred or missed ones, so a listing leaving any out cannot
+			// be trusted.
+			if !storedKeys[p.Key] {
+				return nil
+			}
+			if key, ok := pathKey(tenant, site, rows[i].ExternalPath); ok && key == p.Key {
+				return nil
+			}
+			if st.Deferred > 0 {
 				return fmt.Errorf("posting %s is stored under a URL that does not match its listed path %q, so the %d deferred rows may hold stored postings",
 					p.Key, rows[i].ExternalPath, st.Deferred)
 			}
-			if storedKeys[p.Key] && storedNew == "" {
-				storedNew = string(p.Key)
+			if storedNew == "" {
+				storedNew = fmt.Sprintf("%s (listed at %q)", p.Key, rows[i].ExternalPath)
 			}
 			return nil
 		},
@@ -402,11 +429,16 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 	if err != nil {
 		return nil, err
 	}
-	if res.LeftOut > 0 && storedNew != "" {
+	if left := res.LeftOut - len(keptStored); left > 0 && storedNew != "" {
 		// The same distrust for the missed new rows, which may be read before
 		// or after the row that showed it.
 		return nil, fmt.Errorf("posting %s is stored under a URL that does not match its listed path, so the %d missed new rows may hold stored postings",
-			storedNew, res.LeftOut)
+			storedNew, left)
+	}
+	for i, key := range keptStored {
+		p := storedByKey[key]
+		p.SeenAt = seen
+		res.Slots[i] = &p
 	}
 	return srcutil.UniquePostings(res.Slots), nil
 }
@@ -497,6 +529,56 @@ func storedPath(raw, host, prefix string) (string, bool) {
 }
 
 var locale = regexp.MustCompile(`^[a-z]{2}(-[A-Za-z]{2,4})?$`)
+
+// storedRowPath is storedPath for a board on host, on either of Workday's two
+// host forms for the board's tenant: a posting stored while the board read
+// "wd1.myworkdaysite.com" (pages under /recruiting/{tenant}/{site}/) is the
+// same posting under the same externalPath once the board reads
+// "{tenant}.wd1.myworkdayjobs.com" (pages under /{site}/), and the reverse.
+// A detail's externalUrl may name the other form: PayPal's board reads
+// "paypal.wd1.myworkdayjobs.com", but its details give externalUrl on
+// "wd1.myworkdaysite.com/recruiting/paypal/jobs/...", and that is the URL
+// stored. So no stored PayPal posting ever matched (Reused 0 in every run
+// logged from 2026-11-26 to 2026-12-03), each run fetched 73 to 82 details
+// again, and the board could never defer a row. Once Workday began answering
+// 429 (2026-12-02), any one of those refetches failed the board.
+func storedRowPath(raw, host, tenant, site string) (string, bool) {
+	if p, ok := storedPath(raw, host, pagePrefix(host, tenant, site)); ok {
+		return p, true
+	}
+	if alt := otherHostForm(host, tenant); alt != "" {
+		return storedPath(raw, alt, pagePrefix(alt, tenant, site))
+	}
+	return "", false
+}
+
+// otherHostForm is host's other Workday form for tenant in the same data
+// center: "wdN.myworkdaysite.com" for "{tenant}.wdN.myworkdayjobs.com" and the
+// reverse, or "" for a host with no such form (a vanity host, another tenant's
+// label). The data center must match: a tenant lives in one.
+func otherHostForm(host, tenant string) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	t := strings.ToLower(strings.TrimSpace(tenant))
+	if t == "" {
+		return ""
+	}
+	if sources.WorkdaySiteHost(h) {
+		dc, _, _ := strings.Cut(h, ".")
+		return t + "." + dc + ".myworkdayjobs.com"
+	}
+	rest, ok := strings.CutPrefix(h, t+".")
+	if !ok {
+		return ""
+	}
+	dc, domain, _ := strings.Cut(rest, ".")
+	if domain != "myworkdayjobs.com" {
+		return ""
+	}
+	if alt := dc + ".myworkdaysite.com"; sources.WorkdaySiteHost(alt) {
+		return alt
+	}
+	return ""
+}
 
 func (s *source) detail(ctx context.Context, base, host, tenant, site string, row listedJob, b sources.Board, seen time.Time) (posting.Posting, error) {
 	path, err := escapePath(row.ExternalPath)

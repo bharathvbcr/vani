@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fill order (live check fixture)</title>
+<!-- Synthetic. test/live.ts drives it: two fields with a sure saved answer, one question the saved answers word differently
+     (settled by meaning), and a field that appears once the first is written. Every write is logged with its time. -->
+<form id="app" action="#">
+  <label for="color">Favorite color</label><input id="color" name="q_1">
+  <label for="season">Favorite season</label><input id="season" name="q_2">
+  <label for="lang">Which language do you mostly write code in</label><input id="lang" name="q_3">
+</form>
+<script>
+  window.__writes = [];
+  document.addEventListener("input", e => {
+    window.__writes.push({ id: e.target.id, value: e.target.value, t: Date.now() });
+  }, true);
+  let added = false;
+  document.getElementById("color").addEventListener("input", () => {
+    if (added) return;
+    added = true;
+    const label = document.createElement("label");
+    label.htmlFor = "fruit";
+    label.textContent = "Favorite fruit";
+    const input = document.createElement("input");
+    input.id = "fruit";
+    input.name = "q_4";
+    document.getElementById("app").append(label, input);
+  });
+</script>

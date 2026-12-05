@@ -199,7 +199,7 @@ type TeacherStore struct {
 // OpenTeacherStore reads path (a missing file is an empty store).
 func OpenTeacherStore(path string) (*TeacherStore, error) {
 	s := &TeacherStore{path: path, seen: map[string]struct{}{}, byKey: map[posting.Key][]TeacherRow{}}
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}

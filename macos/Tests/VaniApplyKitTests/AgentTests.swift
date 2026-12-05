@@ -70,6 +70,26 @@ final class AgentTests: XCTestCase {
         gate.signal()
     }
 
+    func testAutofillKindBounds() {
+        XCTAssertEqual(JobKind(rawValue: "autofill"), .autofill)
+        // vani bounds the CLI at 150 s by default and the run 30 s past it: the job outlives both.
+        XCTAssertGreaterThanOrEqual(JobKind.autofill.timeout, 180)
+        XCTAssertEqual(JobKind.autofill.maxRequestBytes, 768 * 1024)
+        XCTAssertLessThan(JobKind.autofill.maxRequestBytes, NativeMessaging.maxReplyBytes, "a request the browser can send in one message")
+        XCTAssertFalse(JobKind.autofill.buildsResume)
+        XCTAssertTrue(JobKind.autofill.usesModel, "the manvi provider needs the account launcher")
+        // A CLI provider runs on its own login: no key, no launcher. Manvi, no provider or an unreadable request: the usual keys.
+        XCTAssertFalse(JobKind.autofill.usesModel(input: Data(#"{"v":1,"provider":"claude-code"}"#.utf8)))
+        XCTAssertFalse(JobKind.autofill.usesModel(input: Data(#"{"v":1,"provider":"antigravity"}"#.utf8)))
+        XCTAssertTrue(JobKind.autofill.usesModel(input: Data(#"{"v":1,"provider":"manvi"}"#.utf8)))
+        XCTAssertTrue(JobKind.autofill.usesModel(input: Data(#"{"v":1}"#.utf8)))
+        XCTAssertTrue(JobKind.autofill.usesModel(input: Data("not json".utf8)))
+        XCTAssertTrue(JobKind.draft.usesModel(input: Data(#"{"provider":"claude-code"}"#.utf8)), "only autofill reads the provider")
+        let jobs = AgentJobs { kind, _ in Data(#"{"kind":"\#(kind.rawValue)"}"#.utf8) }
+        XCTAssertNil(jobs.start(kind: "autofill", request: Data(#"{"v":1}"#.utf8)).error)
+        XCTAssertNotNil(jobs.start(kind: "autofill", request: Data(repeating: 0x20, count: JobKind.autofill.maxRequestBytes + 1)).error)
+    }
+
     func testRefusesBadJobsBeforeRunning() {
         let ran = NSLock()
         nonisolated(unsafe) var count = 0

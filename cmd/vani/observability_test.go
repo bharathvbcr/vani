@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/logo"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func TestSkippedSlotIsHistoryOnly(t *testing.T) {
@@ -205,7 +206,7 @@ func TestOpenOwnedRunLogRefusesASymlinkAndABadID(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0o600 {
+	if err != nil || !st.Mode().IsRegular() || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Fatalf("mode %v, %v", st, err)
 	}
 }

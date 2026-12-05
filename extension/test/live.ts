@@ -9,6 +9,10 @@
 //      by the first frame (the old popup's bug) while toFrames counts both.
 //   3. The popup's import input fires again for the same file (after Cancel too).
 //   4. test/dom.html passes.
+//   5. Fill's order (test/fillorder.html): with the meaning check answering after 1.5 s (a stand-in for the Mac app's
+//      `similar` op in test/live-bg.ts), fields with a sure saved answer are written before the reply and the field it
+//      matched after it; a field that appears once the first is written is still filled by round 2; one Undo restores all
+//      of them; a second Fill is answered from the background's cache without another native call.
 //
 // Chrome is driven over its DevTools protocol on a pipe (branded Chrome ignores
 // --load-extension; Extensions.loadUnpacked needs --remote-debugging-pipe and
@@ -25,7 +29,7 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { emptyBank } from "../src/types";
+import { emptyBank, type FieldInfo } from "../src/types";
 import { exportBank, mergeCapture } from "../src/bank";
 
 const root = normalize(join(import.meta.dir, ".."));
@@ -148,7 +152,7 @@ async function main(): Promise<void> {
     delete manifest.key;
     manifest.name = EXT_NAME;
     manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
-    manifest.host_permissions = ["http://127.0.0.1/*"];
+    manifest.host_permissions = ["http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
     // --- pages: a company page on 127.0.0.1 embedding a "Greenhouse" form over https ---
@@ -181,7 +185,7 @@ async function main(): Promise<void> {
     chrome = spawn(chromePath, [
       "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
       `--user-data-dir=${join(tmp, "profile")}`, "--no-first-run", "--no-default-browser-check", "--disable-sync",
-      "--site-per-process", "--ignore-certificate-errors", "--host-resolver-rules=MAP boards.greenhouse.io 127.0.0.1",
+      "--site-per-process", "--ignore-certificate-errors", "--host-resolver-rules=MAP boards.greenhouse.io 127.0.0.1, MAP wd5.myworkdayjobs.com 127.0.0.1",
       "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
     let stderr = "";
@@ -285,8 +289,17 @@ async function main(): Promise<void> {
       const v = await cdp.eval<Json>(fr, `({ ...${readValues}, marked: document.querySelectorAll("[data-vani-fill]").length })`);
       return v.fn === VALUES.fn && v.ln === VALUES.ln && v.em === VALUES.em && v.ph === VALUES.ph && v.marked === 4;
     }, 20_000, "the whole-tab Fill's writes and outlines in the iframe");
-    await cdp.eval(fr, setValues(EMPTY));
-    const both = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+    // The whole-tab Fill goes on after its writes (later rounds, the late check of each write) and holds the iframe's
+    // fill lock until it ends. Clear and fill again until the iframe takes the fill, within a bound.
+    const busyIframe = (x: Json) => ((x.r as Json).failed as Array<{ error?: string }>).some(f => /already running/.test(f.error ?? ""));
+    let both: Json = {};
+    const bothEnd = Date.now() + 20_000;
+    for (;;) {
+      await cdp.eval(fr, setValues(EMPTY));
+      both = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" }).then(r => ({ r, outcomes: vaniLive.mergeFill(r) }))`);
+      if (!busyIframe(both) || Date.now() > bothEnd) break;
+      await Bun.sleep(500);
+    }
     const bothFan = both.r as { asked: number; answered: Array<{ frameId: number }>; failed: unknown[] };
     const bothFilled = (both.outcomes as Array<{ filled: boolean }>).filter(o => o.filled).length;
     check("with scripts in both frames, toFrames asks both and counts the iframe", bothFan.asked === 2 && bothFan.answered.length === 2 && bothFan.failed.length === 0 && bothFilled === 4,
@@ -342,13 +355,200 @@ async function main(): Promise<void> {
     const basics = await until(() => cdp.eval<Json>(pp, `/^(Saved|Could)/.test(document.querySelector("#basic-status").textContent) && { status: document.querySelector("#basic-status").textContent, shown: document.getElementById("basic-first").value }`), STEP_MS, "basics saved");
     const storedBasics = await cdp.eval<Json>(sw, `chrome.storage.local.get("vaniBank").then(r => Object.fromEntries(["first name", "email", "linkedin", "visa sponsorship", "city"].map(k => [k, r.vaniBank?.answers?.[k]?.value ?? null])))`);
     check("popup basics are saved under the keys Fill uses, beside what was there",
-      basics.status === "Saved 4." && basics.shown === VALUES.fn && JSON.stringify(storedBasics) === JSON.stringify({ "first name": [VALUES.fn], email: [VALUES.em], linkedin: [typedBasics.linkedin], "visa sponsorship": ["No"], city: ["Testville"] }),
+      // With no Mac app here Jarvis cannot be reached: the contact basics are saved with the answers instead (popup.saveBasics).
+      basics.status.startsWith("Saved 4.") && basics.shown === VALUES.fn && JSON.stringify(storedBasics) === JSON.stringify({ "first name": [VALUES.fn], email: [VALUES.em], linkedin: [typedBasics.linkedin], "visa sponsorship": ["No"], city: ["Testville"] }),
       { basics, storedBasics });
-    // 5. The DOM test page.
+    // 5. The DOM test page, in the foreground: the popup's tab opened above would leave this one hidden, where timers are slowed.
+    await cdp.send("Page.bringToFront", {}, pg);
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dom.html` }, pg);
     const title = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/dom.html result");
     const results = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
     check("test/dom.html", title.startsWith("PASS"), title + (title.startsWith("PASS") ? "" : `\n${results}`));
+    // 5b. Workday's search-and-pick prompts against a page that behaves as a live one was observed to (test/workdayprompt.html).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayprompt.html` }, pg);
+    const wdTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayprompt.html result");
+    const wdResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/workdayprompt.html", wdTitle.startsWith("PASS"), wdTitle + (wdTitle.startsWith("PASS") ? "" : `\n${wdResults}`));
+    // 5c. Workday's repeatable sections (Work Experience, Education...): Add, fill, Undo against a page that behaves as a live one was observed to (test/workdayentries.html).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayentries.html` }, pg);
+    const weTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayentries.html result");
+    const weResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/workdayentries.html", weTitle.startsWith("PASS"), weTitle + (weTitle.startsWith("PASS") ? "" : `\n${weResults}`));
+    // 5c'. The same sections as a live NVIDIA My Experience step was read to be: shared-name checkboxes, Month + Year spinbuttons, year-only Education dates (test/workdayentries.html?owner).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayentries.html?owner` }, pg);
+    const owTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayentries.html?owner result");
+    const owResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/workdayentries.html?owner", owTitle.startsWith("PASS"), owTitle + (owTitle.startsWith("PASS") ? "" : `\n${owResults}`));
+    // 5c''. Workday's Resume/CV upload: a hidden input in a visible widget is scanned, attached and confirmed by the file item (test/workdayresume.html).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/workdayresume.html` }, pg);
+    const wrTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 60_000, "test/workdayresume.html result");
+    const wrResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/workdayresume.html", wrTitle.startsWith("PASS"), wrTitle + (wrTitle.startsWith("PASS") ? "" : `\n${wrResults}`));
+    // 5d. The dock keeps clear of Next behind a sticky footer, folds when dragged over it, and returns (test/dockavoid.html).
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dockavoid.html` }, pg);
+    const dkTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 90_000, "test/dockavoid.html result");
+    const dkResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/dockavoid.html", dkTitle.startsWith("PASS"), dkTitle + (dkTitle.startsWith("PASS") ? "" : `\n${dkResults}`));
+    // 5e. The same kit against the footer as read live on a Workday page: sticky, mid-viewport, in exactly the viewport it was read in (1319x913).
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1319, height: 913, deviceScaleFactor: 1, mobile: false }, pg);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${site.port}/test/dockavoid.html?live` }, pg);
+    const dlTitle = await until(() => cdp.eval<string>(pg, `/^(PASS|FAIL)/.test(document.title) && document.title`), 90_000, "test/dockavoid.html?live result");
+    const dlResults = await cdp.eval<string>(pg, `document.querySelector("#results").textContent`);
+    check("test/dockavoid.html?live (the owner's footer geometry)", dlTitle.startsWith("PASS"), dlTitle + (dlTitle.startsWith("PASS") ? "" : `\n${dlResults}`));
+    await cdp.send("Emulation.clearDeviceMetricsOverride", {}, pg);
+
+    // 6. Fill's order, in the real content script. Saved answers (replacing the bank of this throwaway profile): three the page words
+    // the same way, and one it words differently, which only the meaning check can settle. The check is a stand-in that answers after
+    // 1.5 s (test/live-bg.ts), logging when each call starts and ends; the page logs the time of every input event (test/fillorder.html).
+    const saved = (label: string, name: string, value: string): FieldInfo => ({ kind: "text", label, name, autocomplete: "", automationId: "", options: [], required: false, value: [value] });
+    const orderBank = mergeCapture(emptyBank(), [
+      saved("Favorite color", "favorite_color", "Teal"), saved("Favorite season", "favorite_season", "Autumn"),
+      saved("Favorite fruit", "favorite_fruit", "Mango"), saved("Primary coding language", "primary_language", "Rust"),
+    ], "127.0.0.1", new Date()).bank;
+    const DELAY_MS = 1500;
+    await cdp.eval(sw, `(async () => {
+      await chrome.storage.local.set({ vaniBank: ${JSON.stringify(orderBank)}, vaniBankMerged: "" });
+      Object.assign(vaniLive.similar, { enabled: true, delayMs: ${DELAY_MS}, pair: { label: "write code", saved: "coding language" }, calls: [], refused: [] });
+      return true;
+    })()`);
+    const orderUrl = `http://127.0.0.1:${site.port}/test/fillorder.html`;
+    await cdp.send("Page.navigate", { url: orderUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(orderUrl)} && document.readyState === "complete" && !!document.getElementById("lang")`), STEP_MS, "the fill-order page");
+    await cdp.eval(sw, `(async () => {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(orderUrl)});
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      return true;
+    })()`);
+    const WANT = { color: "Teal", season: "Autumn", lang: "Rust", fruit: "Mango" };
+    const pageValues = () => cdp.eval<Record<string, string | null>>(pg, `Object.fromEntries(["color", "season", "lang", "fruit"].map(id => [id, document.getElementById(id)?.value ?? null]))`);
+    /** Start a whole-tab Fill and wait for its reply; the fill runs in the content script, the harness only watches the page. */
+    const fillTab = async (): Promise<{ outcomes: Array<{ label: string; filled: boolean }> }> => {
+      await cdp.eval(sw, `(() => {
+        const s = { done: false, reply: null, error: null };
+        globalThis.__order = s;
+        (async () => {
+          const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(orderUrl)});
+          s.reply = await chrome.tabs.sendMessage(tab.id, { type: "fill" });
+        })().catch(e => { s.error = String(e); }).finally(() => { s.done = true; });
+        return true;
+      })()`);
+      const s = await until(() => cdp.eval<Json | false>(sw, `__order.done && __order`), 30_000, "the fill-order Fill's reply");
+      if (s.error) throw new Error(`Fill failed: ${String(s.error)}`);
+      return s.reply as { outcomes: Array<{ label: string; filled: boolean }> };
+    };
+    const writes = () => cdp.eval<Array<{ id: string; value: string; t: number }>>(pg, "window.__writes");
+    const stubCalls = () => cdp.eval<Array<{ startedAt: number; resolvedAt: number; texts: number; split: number }>>(sw, "vaniLive.similar.calls");
+
+    const first = await fillTab();
+    const log = await writes();
+    const calls = await stubCalls();
+    const at = (id: string) => log.find(w => w.id === id && w.value === WANT[id as keyof typeof WANT])?.t;
+    const call = calls[0];
+    const rel = (t: number | undefined) => (t === undefined || !call ? null : t - call.startedAt);
+    const times = { colorMs: rel(at("color")), seasonMs: rel(at("season")), replyMs: call ? call.resolvedAt - call.startedAt : null, langMs: rel(at("lang")), fruitMs: rel(at("fruit")) };
+    check("Fill writes sure saved answers before the delayed meaning reply, the meaning-matched field after it",
+      calls.length === 1 && !!call && call.resolvedAt - call.startedAt >= DELAY_MS - 100 &&
+      at("color") !== undefined && at("season") !== undefined && at("lang") !== undefined &&
+      at("color")! < call.resolvedAt && at("season")! < call.resolvedAt && at("lang")! >= call.resolvedAt,
+      { nativeCalls: calls.length, ...times, refused: await cdp.eval<string[]>(sw, "vaniLive.similar.refused"), unfilled: first.outcomes.filter(o => !o.filled) });
+    check("a field that appears after round 1's first write is filled by round 2, after the meaning reply",
+      !!call && at("fruit") !== undefined && at("fruit")! >= call.resolvedAt &&
+      JSON.stringify(first.outcomes.filter(o => o.filled).map(o => o.label).sort()) === JSON.stringify(["Favorite color", "Favorite fruit", "Favorite season", "Which language do you mostly write code in"]),
+      { ...times, filled: first.outcomes.filter(o => o.filled).map(o => o.label) });
+    check("the page holds every written value", JSON.stringify(await pageValues()) === JSON.stringify(WANT), await pageValues());
+
+    /** The panel's Undo button lives in a closed shadow root: found through the protocol's pierced DOM, and clicked there with a real mouse click (the panel runs Undo for a trusted click only; a scripted .click() is not one). */
+    const clickUndo = async (): Promise<boolean> => {
+      const { nodes } = await cdp.send("DOM.getFlattenedDocument", { depth: -1, pierce: true }, pg) as { nodes: Array<{ nodeType: number; nodeName: string; nodeValue: string; parentId?: number; nodeId: number; backendNodeId: number; attributes?: string[] }> };
+      const text = nodes.find(n => n.nodeType === 3 && n.nodeValue === "Undo");
+      const button = text && nodes.find(n => n.nodeId === text.parentId && n.nodeName === "BUTTON");
+      if (!button || (button.attributes ?? []).includes("hidden")) return false;
+      await cdp.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: button.backendNodeId }, pg).catch(() => undefined);
+      const { model } = await cdp.send("DOM.getBoxModel", { backendNodeId: button.backendNodeId }, pg) as { model: { content: number[] } };
+      const q = model.content;
+      const x = (q[0]! + q[2]! + q[4]! + q[6]!) / 4, y = (q[1]! + q[3]! + q[5]! + q[7]!) / 4;
+      for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, pg);
+      return true;
+    };
+    await cdp.send("DOM.enable", {}, pg);
+    const clicked = await until(clickUndo, STEP_MS, "the panel's Undo fill button, shown after the fill");
+    const restored = await until(async () => { const v = await pageValues(); return Object.values(v).every(x => x === "") && v; }, STEP_MS, "Undo to restore every field").catch(() => pageValues());
+    check("one Undo restores the field the meaning check filled, the sure ones and the late one",
+      clicked && Object.values(restored).every(x => x === ""), restored);
+
+    const second = await fillTab();
+    const calls2 = await stubCalls();
+    const after2 = await pageValues();
+    check("a second identical Fill is answered from the similar cache: no second native call, the same fields filled",
+      calls2.length === 1 && JSON.stringify(after2) === JSON.stringify(WANT) && second.outcomes.filter(o => o.filled).length === 4,
+      { nativeCalls: calls2.length, values: after2, filled: second.outcomes.filter(o => o.filled).length });
+
+    // 7. Workday's repeatable sections through the real content script: a whole-tab Fill presses Add for the saved entries (the page starts
+    // with no Work Experience or Education entry), fills them in the same Fill, and one Undo deletes the entries it made (test/workdayentries.html?plain).
+    const entriesBank = mergeCapture(emptyBank(), [
+      saved("Job Title", "", "Test Engineer"), saved("Job Title (vani section 2)", "", "Test Lead"), saved("Company", "", "Example Corp"),
+    ], "127.0.0.1", new Date()).bank;
+    await cdp.eval(sw, `(async () => {
+      await chrome.storage.local.set({ vaniBank: ${JSON.stringify(entriesBank)}, vaniBankMerged: "" });
+      vaniLive.similar.enabled = false;
+      return true;
+    })()`);
+    // served under a Workday host name (the resolver rule above): Add and Delete are pressed on Workday hosts only (entries.ts isWorkdayHost)
+    const entriesUrl = `http://wd5.myworkdayjobs.com:${site.port}/test/workdayentries.html?plain`;
+    await cdp.send("Page.navigate", { url: entriesUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(entriesUrl)} && document.readyState === "complete" && !!document.querySelector("[data-automation-id=add-button]")`), STEP_MS, "the repeatable-sections page");
+    await cdp.eval(sw, `(async () => {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(entriesUrl)});
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      return true;
+    })()`);
+    const sectionState = () => cdp.eval<Record<string, string[]>>(pg, `Object.fromEntries(["Work-Experience", "Education", "Certifications", "Websites"].map(s => [s, [...document.querySelectorAll("[role=group][aria-labelledby]")].filter(g => new RegExp("^" + s + "-\\\\d+-panel$").test(g.getAttribute("aria-labelledby"))).map(g => [...g.querySelectorAll("input")].map(i => i.value).join("|"))]))`);
+    await cdp.eval(sw, `(() => {
+      const s = { done: false, reply: null, error: null };
+      globalThis.__entries = s;
+      (async () => {
+        const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(entriesUrl)});
+        s.reply = await chrome.tabs.sendMessage(tab.id, { type: "fill" });
+      })().catch(e => { s.error = String(e); }).finally(() => { s.done = true; });
+      return true;
+    })()`);
+    const entriesFill = await until(() => cdp.eval<Json | false>(sw, `__entries.done && __entries`), 30_000, "the repeatable-sections Fill's reply");
+    const afterFill = await sectionState();
+    check("a whole-tab Fill adds the saved entries, fills them, and leaves a section with nothing saved as it was",
+      !entriesFill.error && JSON.stringify(afterFill) === JSON.stringify({ "Work-Experience": ["Test Engineer|Example Corp|", "Test Lead||"], Education: [], Certifications: [], Websites: ["", ""] }),
+      { afterFill, error: entriesFill.error });
+    const undoClicked = await until(clickUndo, STEP_MS, "the panel's Undo fill button after the entries Fill");
+    const afterUndo = await until(async () => { const v = await sectionState(); return (v["Work-Experience"] ?? []).length === 0 && v; }, STEP_MS, "Undo to delete the entries Fill made").catch(() => sectionState());
+    check("one Undo deletes the entries Fill made and leaves the person's own", undoClicked && JSON.stringify(afterUndo) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterUndo);
+    // A second Fill on the same page after Undo: the empty Certifications section is not probed (and its entry deleted) again, and the status of the
+    // first Fill's entries is not repeated by pressing Add twice. The page logs every press of an Add button (window.__log).
+    await cdp.eval(sw, `(() => {
+      const s = { done: false, reply: null, error: null };
+      globalThis.__entries2 = s;
+      (async () => {
+        const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(entriesUrl)});
+        s.reply = await chrome.tabs.sendMessage(tab.id, { type: "fill" });
+      })().catch(e => { s.error = String(e); }).finally(() => { s.done = true; });
+      return true;
+    })()`);
+    const entriesSecond = await until(() => cdp.eval<Json | false>(sw, `__entries2.done && __entries2`), 30_000, "the second repeatable-sections Fill's reply");
+    const pressLog = await cdp.eval<string[]>(pg, `window.__log.filter(l => l.startsWith("add:") || l.startsWith("delete:Certifications"))`);
+    const certAdds = pressLog.filter(l => l === "add:Certifications").length;
+    check("a second Fill after Undo does not probe the empty Certifications section again (one Add press in all), and adds the saved entries once", !entriesSecond.error && certAdds === 1 && pressLog.filter(l => l === "add:Work-Experience").length === 4, { second: entriesSecond.error, pressLog });
+    // The same page and markers on a host that is not Workday's (127.0.0.1): a whole-tab Fill presses nothing and the sections stay as they were.
+    const plainUrl = `http://127.0.0.1:${site.port}/test/workdayentries.html?plain`;
+    await cdp.send("Page.navigate", { url: plainUrl }, pg);
+    await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(plainUrl)} && document.readyState === "complete" && !!document.querySelector("[data-automation-id=add-button]")`), STEP_MS, "the repeatable-sections page on a host that is not Workday's");
+    await cdp.eval(sw, `(async () => {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(plainUrl)});
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      globalThis.__plain = { done: false, error: null };
+      (async () => { await chrome.tabs.sendMessage(tab.id, { type: "fill" }); })().catch(e => { globalThis.__plain.error = String(e); }).finally(() => { globalThis.__plain.done = true; });
+      return true;
+    })()`);
+    await until(() => cdp.eval<Json | false>(sw, `__plain.done && __plain`), 30_000, "the Fill on a host that is not Workday's");
+    const afterPlain = await sectionState();
+    check("the same markers on a host that is not Workday's: a whole-tab Fill adds no entry", JSON.stringify(afterPlain) === JSON.stringify({ "Work-Experience": [], Education: [], Certifications: [], Websites: ["", ""] }), afterPlain);
   } finally {
     if (chrome?.pid !== undefined && chrome.exitCode === null) {
       chrome.kill("SIGTERM");

@@ -24,12 +24,23 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
 
 1. Apply as usual. When you press Submit, or Next/Continue on a multi-step form, the answers on the
    page are saved. **Save answers** in the floating panel or the popup saves them at any time.
-2. On the next application, press **Fill** (panel or popup, or Alt+Shift+F). Each filled field is
-   outlined:
+2. On the next application, press **Fill** (panel or popup, or Alt+Shift+F). All three fill every
+   frame of the tab, so a form embedded from another site (an iCIMS or Greenhouse frame on a company
+   page) is filled from the panel too. Fields with a saved answer are written at once; questions read
+   by meaning follow when that check returns (the same check asked again within 10 minutes is answered
+   from memory). Each filled field is outlined:
    - **green**: confident (the same field on the same site, the page's `autocomplete` hint, or the
      same question);
-   - **yellow**: a reworded question matched fuzzily, or a long free-text answer kept as a draft.
-     Check these.
+   - **yellow**: a reworded question matched fuzzily, a long free-text answer kept as a draft, or a
+     choice Fill had to infer: a self-identification "No" or "Yes" written as the form's sentence
+     ("No, I am not Hispanic or Latino", "I am not a protected veteran"), a place saved as "City, State"
+     written as the one option that begins with it ("City, State, Country"; a bare city that begins
+     several options picks none), or an option that shares most but not all of its words with your
+     saved one; and a contact basic taken from your saved answers because Jarvis, which is set up here
+     and may hold a newer one, could not be asked; and, read by meaning on this Mac (see "By meaning" below), a new
+     question matched to one saved answer, or an option your saved choice means but does not say ("Hybrid"
+     as "Mix of remote and office"). An option that says the opposite of your answer ("not", "no", "never")
+     is never picked for it. Check these.
    A saved answer longer than the field's character limit (`maxlength`) is never written, cut or
    otherwise: the field stays empty, outlined **yellow**, and its tooltip says how long the answer
    is and what the field allows (see Limits).
@@ -43,12 +54,33 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    ago fill yellow, with the age in the tooltip; a start date, deadline or "today's date" that has
    already gone by is not filled at all.
    Fields you have already typed into are left alone, unless you tick "overwrite typed values".
-   Search-as-you-type fields are left alone unless you tick "type into search fields".
+   Search-as-you-type fields are left alone unless you tick "type into search fields". The setting
+   is kept, and the panel's Fill, Alt+Shift+F and Review's Apply use it too. A search box Fill left
+   empty because it shows its choices only once something is typed says so in the panel, and Fill
+   remembers that for the browser session (per site and field, up to 500) so the next Fill does not
+   wait for a list that never opens. One exception to the default: "Type my city into location
+   search boxes" (on by default, its own popup tick) types your saved city, and only that, into a
+   search box that asks where you live (Greenhouse's Location (City), Ashby's Location, "Current
+   location", "Where are you located?", "City"); the option it picks fills yellow, and the box is
+   cleared again if no option matches. Boxes about somewhere else ("Preferred location", "Work
+   location", "Office location", relocation questions) stay manual. The remembered search boxes
+   are kept in the browser's local storage (site and field id only, no answers) for 14 days.
+   The other exception is Workday's search-and-pick prompts ("How Did You Hear About Us?", "Field of
+   Study", "Type to Add Skills"; see "Workday prompts" below): their list is virtualised, so the only
+   way to a choice is to search, and they are typed whatever this setting says.
    Questions it hasn't seen are left blank. Answer them, and they're saved for next time.
    **Your basics** in the popup (first and last name, email, phone, city, country, LinkedIn, GitHub,
-   website) fills those on the very first form: they are saved as ordinary answers, under the keys
-   a form's `autocomplete` or question resolves to, and edited or deleted in the answers table like
-   any other. The section opens by itself while no first name or email is saved. Below them are the
+   website) fills those on the very first form. They are kept in Jarvis's contact store when the
+   Mac app can reach Jarvis; when it cannot (Safari, or no Jarvis set up) they are saved as ordinary
+   answers instead, under the keys a form's `autocomplete` or question resolves to, and the popup
+   says so. Fill reads a contact from Jarvis first and, when Jarvis cannot be asked, from your saved
+   answers: green when no Jarvis is set up (they are the only copy), yellow when Jarvis is set up or
+   was given your contacts (it may hold a newer one); with neither, the field is left empty as "not
+   run", never guessed. A contact Jarvis supplies for a dropdown or search picker is chosen as one of
+   its options, like a saved answer. A form's "Location (City)", "City of residence" or "Location
+   (State)" is the same basic as City or State, so your latest answer to it wins over an older one
+   saved under that wording; a value saved as several parts ("City, State, Country", from a location
+   picker) answers only its own question, never a plain City or State field. The section opens by itself while no first name or email is saved. Below them are the
    **questions most forms ask** (`src/intents.ts`): authorized to work, visa sponsorship, relocation,
    working in person, interviewed or applied before, earliest start date, deadlines or timeline,
    how you heard, salary expectations, where you'll work from (the "address from which you plan on
@@ -74,8 +106,9 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    - Clear green/yellow field highlights once reviewed via **Clear marks**.
    - Manage site exclusions, voluntary self-ID capture, and export/import the bank as JSON.
 4. On the page:
-   - The floating panel is **draggable** to any comfortable position on screen.
-   - Click the minimize button (`—`) to collapse it into a compact badge (`⚡ Vani • 4/6`) that never blocks form buttons, and click to restore.
+   - The floating panel keeps clear of the page's own controls. It measures itself against the buttons and fields in view and against fixed or sticky bars that lie along the top or bottom edge of the viewport (a sticky footer in the middle of the viewport, as Workday's is, is not a bar), and stays in the bottom right (just above such a bar) unless it covers a primary action: a button reading Next, Continue, Save and Continue, Submit, Review, Apply or Finish, a submit input, or one of Workday's own page-footer or bottom-navigation buttons (a link is never primary by its wording). Any overlap of a primary action past 1 px of rounding counts. Then it goes to a corner that covers none, preferring the one that covers the fewest other controls; buttons and fields alone never move it. It re-checks on page changes and a slow timer, and on scroll and resize at most every 0.25 s (with one more look when the scrolling stops), moves at most about every 0.4 s, and looks at every button for primary wording (the examined-element bound counts on-screen elements only). A host the page removes stops its own observers and timer. Nothing here takes keyboard focus, except that when the panel folds itself while a button of the panel has focus, the focus moves to its expand button instead of falling to the page.
+   - The floating panel is **draggable** to any comfortable position on screen. A position you dragged to is yours: it is never moved. If it sits on top of a primary action, the panel folds to its compact pill for as long as it does (a temporary fold: your minimised state is untouched; a fold waits only while you are typing in a box of the panel); the pill then stays at the spot you dragged it to, and a pill the kit placed moves to a corner it clears. Click the pill's button to expand it anyway, and it stays open.
+   - Click the minimise button (`—`) or press **Escape** inside the panel to collapse it to a compact pill (name, portal badge, expand and close) at the dock's edge, so it covers as little as possible; click again to restore the full width. Escape in the panel is the panel's (the page's bubbling handlers do not get it, and focus moves to the expand button); a page that listens for keys in the capture phase on the window still sees it first, which the kit cannot prevent.
    - Hover over any outlined field to see an **in-page tooltip** explaining why it matched and its confidence.
    - Generated and suggested drafts include a **Copy** button to copy drafts to clipboard directly.
 
@@ -90,7 +123,26 @@ address, is still found on that same route and moves to the new key when you cho
 on a different route than the page you are on is not found until you choose it again. On **Fill**, the file input that reads as a resume (Resume/CV, Résumé, CV, or a
 `resume` name) gets that PDF through the browser's drag-and-drop API and is outlined **yellow**,
 with the file name in its tooltip: check it is the version for this job. A cover-letter,
-"other attachments", transcript or portfolio box never gets it.
+"other attachments", transcript or portfolio box never gets it, and neither does a box that reads a resume instead of
+holding one (Ashby's "Autofill from resume": attaching there would run Ashby's parser over the fields Fill just wrote).
+The form check counts an upload you made yourself (a real file choice) as attached even when the page then clears the
+file input after sending the file itself, as Ashby's submit rows do; a script's fake change event does not count.
+
+**Workday's Resume/CV and Cover Letter** (My Experience) hide the file input (no client rects) behind a visible "Select files" button inside
+`attachments-FileUpload` / `file-upload-drop-zone` (read live, 2026-12-04, nothing uploaded). An input in such a widget counts as
+seen only when its section's label reads as the resume/CV or a cover letter (another hidden Workday upload, such as a transcript, stays
+unseen and gets no row); it is labelled by the section and filled like any other resume or letter box, including the "Attach <file>"
+offer. Workday takes the file as a request to its server, so the input proves nothing there. The upload counts as attached when the
+widget shows the exact item (`data-automation-id="file-upload-item"`) or a looser sign (a new element with an automation id, or a new
+delete/remove button; never the file's name), within 8 s and never past the Fill's deadline; the wait is off the rounds' clock. If
+nothing shows but the input still holds the file, it was sent and is **yellow with a doubt** ("check the upload", a `check` row in
+the report): it is not emptied and not called refused. Only an input the page emptied with nothing new shown is "the page did not take
+the file". Vani remembers what it sent to a widget on this page (origin and path, per section) and never sends again while that
+stands, so a later Fill and the offer's overwrite cannot upload twice; the memory is dropped when the page changes, when the page
+refused the file, or when the widget showed the file and the person then deleted it. A widget that shows a file is left alone even
+for the offer's attach. Undo and the Workday entries code never touch these sections. The item's markup and whether Workday empties
+the input afterwards are inferred, not read, and whether attaching on My Experience starts Workday's own resume parser over the
+fields Fill wrote is unverified (an Ashby-style autofill box is refused by name, this one is not).
 
 There is no default resume. A job with none chosen gets no file, and Fill says why: no resume
 chosen for this job, the Mac app isn't reachable (the resume lives only there), the stored copy is
@@ -98,7 +150,14 @@ missing or damaged, or the page did not take the file. The PDF goes from the Mac
 being filled and nowhere else. Its name is never written to the activity log.
 
 When Fill leaves the resume box empty because none is chosen, a bar (bottom left) offers
-**Build and attach**, **Choose PDF…** or **Not now**. Nothing happens without a click.
+**Build and attach**, **Choose PDF…** or **Not now**, and, when the Mac app holds a resume you chose for
+any other job, **Attach <file name> (chosen <date>)** as the first button. Nothing happens without a click.
+- **Attach <file name> (chosen <date>)** is one click for the most recently chosen resume. The bar
+  says it was chosen for another job and was not made for this posting. The click binds that PDF to
+  this job in the Mac app (so later steps and a re-fill of the same job attach it without asking) and attaches it, outlined
+  yellow, with **View resume** to check it. The Mac app answers `resumeRecent` with the file name and date
+  only (no bytes, no job address) and `resumeUseRecent` with the same reply as `resumeGet`; the job is always
+  the page's own address from the browser, never one the page names. With nothing chosen anywhere, the bar is unchanged.
 - **Build and attach** first asks Vani whether it tracks this posting. A tracked posting is built
   as the next saved version of that job's resume (`vani jobs resume build`, then `use`: the same
   builder the Mac app's Resume Studio uses), and the bar names the version. Any other page is built
@@ -174,6 +233,61 @@ each one:
   because Safari's sandboxed extension cannot start `vani` itself.
   Failures say why: the budget is spent, the Mac app isn't reachable, no key is configured, or the
   draft timed out.
+
+#### Review with Claude Code, Antigravity or Manvi
+
+**Review** (panel button, with the Vani Apply Mac app and its agent running) asks an AI provider to
+check the whole form after Fill and to fix what Fill got wrong. Choose the provider in the popup,
+**Settings & Data > AI review provider**: Vani's default (Vani's config), Claude Code (your
+Claude login), Antigravity (your Google login), or Manvi (Vani's configured model, metered by its
+daily cap). The choice is kept in this browser only, and its name shows in the button's tooltip and
+in the status line.
+
+- **What it sends** (to `vani autofill`, then to the provider you chose): the page's questions
+  with their options and character limits (a single checkbox as "yes"/"no"; a dropdown that lists
+  its options only when opened is opened first, briefly and without choosing anything, to read
+  them: at most 40 such dropdowns and 6 seconds per Review; one that still shows none, such as a
+  search box, is marked so, and may only take a saved answer's text as it is), the
+  page's `autocomplete` and name hints, the value each field holds now, how Fill handled each
+  one (filled and sure, filled for review, left empty and why, or typed by you), the posting
+  (company, title, description, and the page address without its query or fragment), **and your
+  saved answers**. That last part is new: unlike Suggest and Draft, Review sends saved answers to
+  the provider. Secret fields and answers (passwords, ID and card numbers, date of birth and the
+  rest of "Never stored or filled" below) are never sent. Self-identification questions and
+  answers are sent only when that setting is on. File, password and hidden fields are never sent,
+  and "why this company" essays are left to Draft. A review answer saved for another posting is
+  not sent, as Fill does not fill it here either. At most 150 fields and 500 saved answers go
+  (the newest), and the whole request stays under 768 KB; when something had to be left out the
+  status line says how many.
+- **Preview, then apply.** Nothing changes on the page until you say so. The panel list shows
+  "<Provider> reviewed N fields: S changes, F flagged, K kept, M not mentioned", and names required
+  fields that are still empty and that nothing set or flagged. Each change shows the question,
+  the field's value as it is now and the proposed one, why, whether it was copied "from your answers" or
+  "built from your answers" (a full name from first and last name, say), and "sure" or "check".
+  **Apply** writes one; **Apply all changes** writes the choices and the exact copies of saved
+  answers, and leaves text the AI wrote itself for you to read and Apply one by one. When an applied
+  value is one of your saved answers copied as it is, Submit adds this question's wording to that
+  answer, so the next form that asks it this way is filled by **Fill** with no review. A flagged field has **Show field**,
+  which scrolls to it. A change is written only into a field that is empty or still holds exactly
+  what Fill wrote, never over something you typed (the row says so), and it is outlined yellow
+  with "AI review (<provider>): <reason>" in its tooltip. When the field then shows something
+  other than the proposal (a list that settled on another option), the row says to check it and the
+  value is saved for review only. **Undo fill** puts back what the last Apply wrote, and it is no
+  longer saved with the form. The extension checks the reply again before showing it: a proposal for a field it
+  did not send, an option the field does not have, or text longer than the field allows is not
+  used, and the list says why.
+- **What it saves for next time.** A value copied as it is from one of your saved answers, that
+  the provider is sure of, is saved under this question's wording like an answer you gave, so the
+  same question fills by itself (green) next time. Anything built from your answers, or marked
+  "check", is saved for review only (it fills yellow, on any posting), under this question's own
+  wording: it never replaces an answer you gave, and when one of your answers already answers this
+  question (the same wording, or the same question in other words, such as a salary or a contact
+  detail) it is not saved at all. Your click on Apply counts as answering the
+  field, so the value is saved with the rest of the form when you submit, go to the next step or
+  press **Save**, like an answer you typed; edit it before then and your edit is what is saved.
+- **Failures say why:** the provider is not installed on this Mac, is not logged in (run it once
+  in Terminal and log in), took too long (Review waits about 3.5 minutes), or did not answer in
+  the expected format. Nothing is written in any of these cases.
 
 ### The relevance badge: Vani's row or an estimate
 
@@ -386,16 +500,55 @@ A field id that pages generate (`:r3:`, `react-select-3-input`, `mui-12`, `input
 newer answer captured under it takes it from the old one.
 
 A site can reword a question and keep its id, or give its id to a different question; when the
-field's id and its exact wording name two different saved answers, Fill asks Apple's on-device
-model (the two question labels only, never an answer; at most 10 per Fill, 8 s in all) whether
-they are the same question. "Same": the id's newer answer fills, green. "Different": the
-exact wording's answer fills, green. No answer (no Apple Intelligence, an older Mac app, a
-timeout): the exact wording's answer fills yellow, saying why. An alternative whose own answer has
+field's id and its exact wording name two different saved answers, Fill compares the two wordings
+by meaning (below; the question wordings only, never an answer). When they read as the same
+question (`likely`), the id's newer answer fills, green. Anything less, or no reading at all, leaves
+the exact wording's answer yellow, saying why: a similarity score never says two questions differ,
+so there is no "different" verdict. An alternative whose own answer has
 gone stale is never offered, and a legal or sensitive question (work authorization, sponsorship,
 agreements, attestations, self-identification) is never asked about: it stays yellow, for you to
-read. A choice is only ever written as the option with exactly its text, or the one option it
-matches once punctuation is set aside; where that would be several ("C", "C++", "C#"), nothing is
-chosen.
+read.
+
+**By meaning.** Fill reads wordings by meaning with the Tessl embedding model in `vani answers
+similar` (docs/SIMILARITY.md), on this Mac, nothing sent anywhere. It does three things, each
+only annotating: a confident fill still needs the words to match.
+1. **A reworded id** (above): the two wordings, `likely` or nothing.
+2. **A question Fill does not know:** its label against your saved questions' wordings. When
+   exactly one saved answer reads as the same question (`likely`: cosine 0.95 or more, and no
+   one-word contrast such as first/last or current/previous), it fills **yellow**, saying which
+   saved question it matched. Two answers that both read alike fill nothing. On a real bank of 205
+   answers this matched 1 of a SpaceX form's new questions ("Degree" ~ "degree type"); it is meant to
+   be rare.
+3. **A saved choice none of the options says:** your saved value against the field's options, in a
+   request that is never cached on disk. The closest option is picked, **yellow**, only when it
+   scores 0.85 or more and leads the next one by 0.05 (a blank placeholder option is not one). It is
+   asked only when the words alone map to no option. On the 28 synthetic cases a field could reach
+   (extension/test/vectors/option-picks.json, the model's own cosines; nothing held out: the cutoffs
+   were read off these cases), words alone pick 8 right; this adds 8 more ("Hybrid" as "Mix of remote
+   and office", "Twitter" as "X/Twitter", "Senior" as "Senior level"), picks none wrong, and leaves 12
+   alone. This works in a native `<select>` and in a custom dropdown while Fill has its list open;
+   in a type-to-search box (with typing allowed) the site's own search for your saved value goes
+   first, and the embedding reads only what is listed after it.
+
+Nothing that is legal, sponsorship, clearance, export control, self-identification, a contact basic,
+an essay, a file or a password is read by meaning, on either side: the gate is fieldtriage's own
+guard words (work authorization, visas such as H-1B and OPT/CPT, self-identification, consent; a
+test fails when the extension's copy drifts from Go's) plus screening history, clearances, export
+rules and age, and an answer marked for review,
+secret or with several values is never offered. Bounds: 80 page labels and 600 texts per request,
+8 option requests per Fill, 10 s for the whole phase (8 s per option while a list is open). A
+`vani` built without Tessl, no model snapshot, an older Mac app or a timeout changes nothing, and
+the Fill message says the check did not run (or, when it stopped partway, what it did before it
+stopped); after the phase runs out of time, no option is asked about while Fill opens lists. A by-meaning fill saved as it was filled changes nothing
+in your bank: it adds no wording, and your saved answer is not marked for review (an ordinary yellow
+fill saved unchanged is), so the field is read by meaning again next time. Edit it, and your edit is
+saved like any answer you type.
+
+A choice is written confidently (green) only as the option with exactly its text, the one option it
+matches once punctuation is set aside, or one with the same words once spellings are folded ("United
+States" and "United States of America"); where that would be several ("C", "C++", "C#"), nothing is
+chosen. Any other option it picks (a self-identification sentence, a place that begins with your
+saved one, an option sharing most of its words) is yellow, and never one that says the opposite.
 
 A question left empty says why in the panel when there is a reason: your saved start date has
 passed, or your saved answer is not one of this form's options. A handle is not a URL: "GitHub
@@ -423,7 +576,7 @@ flowchart LR
         CS["Content Script\n(Read-only form extraction)"]
         POPUP["Extension Popup / Panel\n(User View/Edit/Export)"]
         BG["Background Service Worker\n(Encryption & Sync Engine)"]
-        LOCAL_STORE[("chrome.storage.local\n(Fallback browser storage)")]
+        LOCAL_STORE[("chrome.storage.local\n(Browser-only installs)")]
     end
 
     subgraph NativeMac["Native macOS Layer"]
@@ -439,7 +592,7 @@ flowchart LR
     POPUP <-->|Direct UI actions| BG
 
     BG -->|If Mac App Connected| PIPE
-    BG -->|If Standalone| LOCAL_STORE
+    BG -->|If the Mac app has never answered| LOCAL_STORE
 
     PIPE --> HOST --> SAN
     SAN --> APPGROUP
@@ -453,18 +606,39 @@ flowchart LR
   answers still in the browser are merged into the app's bank (the newer answer per question
   wins) and then removed from the browser; if that fails or the browser copy is unreadable it is
   left in place. If the app answers with an error, the extension reports it rather than
-  silently writing to the browser, which would split the bank. Large banks are streamed
+  silently writing to the browser, which would split the bank. From the first time the app
+  answers, the bank is the app's for good: an app that then does not answer (not running, timed
+  out) is an error too. Nothing is read from or saved to the browser in its place, Fill stops
+  with "Vani could not read your saved answers", and captures and fill reports for the page are
+  skipped, since the per-site off switch lives in the bank that could not be read. Large banks are streamed
   in 500 KB chunks so Chrome's 1 MB native-messaging reply limit is never exceeded.
   Nothing is sent over the network: the extension has no host permission for any server
   and makes no network requests. The only new channel is the local native-messaging pipe to the
   Mac app, whose activity log receives event names, the page hostname and counts, never answers
   or labels. Disk protection is the OS's (FileVault). Other extensions cannot read this storage.
+- **Fill reports (since 2026-12-03):** after a Fill, a page step, Submit, Review, Apply, a correction,
+  an undo or a save that stored answers, the page sends a report of the fields it could not finish to the Mac app, which appends
+  it to `fill-reports.jsonl` (mode 0600, 2 MiB, one older generation kept as `fill-reports.1.jsonl`)
+  in the same App Group folder. A report holds the page's own text for each such field (its question
+  label, name, automation id and autocomplete token), its kind and widget, why it was left, the
+  match route and a score band, timings (for the saved-answers read, also the time inside the Mac app and the number of chunks) and call
+  counts, and a scan summary. A save's report holds one "learned" row per answer it stored (label, name,
+  kind, never the answer), so `vani autofill issues` can mark an earlier miss "answered since". It never holds a value:
+  not your answer, not the page's value, not the saved answer that failed to match, and not Review's
+  reasons. A self-ID or secret field's label is withheld (only its class is kept). Labels are scrubbed
+  of your contact details (the bank's contact answers and any contact fetched during that fill),
+  emails and runs of 7 or more digits, then clipped to 200 characters. That scrub is best-effort: a
+  page that prints something personal in a label in another form could still leave it in the file.
+  The browser's sender supplies the hostnames, never the page. If the Mac app is missing or too old
+  to take a report, the report is dropped and only a count is carried; nothing is queued in the
+  browser. A host you disabled sends nothing. `vani autofill issues` reads the file; delete the two
+  files to clear it.
 - **Native port (Chrome):** bank ops share one `connectNative` port (`src/nativeport.ts`) instead of
   launching the host per message. The host is one serial loop, so replies arrive in request order
   and are matched by position (no request ids; the protocol is unchanged). Up to 4 calls are in
   flight and 64 pending in all; a call that times out (5 s) or a lost connection closes the port and
   rejects everything pending, since a late reply would be matched to the wrong call, and the next
-  call reconnects. Only read-only ops (`ping`, `get`, `getChunk`, `resumeGet`, `resumeInfo`) are
+  call reconnects. Only read-only ops (`ping`, `get`, `getChunk`, `resumeGet`, `resumeInfo`, `resumeRecent`) are
   retried once, and only after a disconnect. Ops that can take seconds
   (`draft`, `jobFind`, `jobMark`, `jobsIngest`) and any unknown op still use one process per message,
   as do all calls while the port is backing off after failed connections (1 s doubling to 30 s).
@@ -473,10 +647,14 @@ flowchart LR
   driver's-licence fields; bank, routing and IBAN fields; date of birth; security questions; one-time
   codes; captchas. Recognition uses input type, `autocomplete` and label words. An import cannot
   bring them in either: they are dropped and counted.
+- **Review sends saved answers:** **Review** is the one feature that sends your saved answers (and the
+  page's current values) off this browser: through the Vani Apply agent and `vani autofill` to the
+  provider you chose (see "Review with Claude Code, Antigravity or Manvi"). Secret fields and answers
+  never go, and self-identification only when that setting is on. It runs only when you press Review.
 - **Opt-in:** voluntary self-identification (gender, race/ethnicity, veteran, disability,
   orientation) is saved and filled only if you turn it on in the popup. It's shown masked in the
   list.
-- **Never touched:** file uploads (attach your resume yourself), and the Submit button.
+- **Never touched:** file uploads other than the job's resume and cover letter (the Workday Resume/CV box is covered above), and the Submit button.
 - **Permissions:** `storage`, `activeTab`, `scripting` (to run on a non-ATS page when you ask) and
   `nativeMessaging` (to talk to the Vani Apply Mac app only), plus content-script access to the ATS
   hosts above. Only the background script and popup call the native host, never page content
@@ -485,10 +663,12 @@ flowchart LR
 ## Limits
 
 - **Widgets & multi-select:** Native inputs, ARIA combobox/listbox/radio/checkbox/switch, button dropdowns (`aria-haspopup=listbox`), and `contenteditable` editors are read and filled by opening the widget, clicking the matching option, and verifying the widget shows it (unconfirmed fills report `"manual"`). Multi-select (`<select multiple>`, `aria-multiselectable`, react-select/MUI chip pickers) adds saved chips without clearing existing selections except under "overwrite typed values" on `<select multiple>`; unrecognised chip inputs stay `"manual"`.
-- **Search-as-you-type & dates:** Autocomplete fields are typed only when "type into search fields" is enabled in the popup (one query, cleared if nothing matches; otherwise `"manual"`). `<input type=date|month>` set ISO strings via the native setter + input/change events (never guessing a missing day); `type=week`, read-only pickers, and `aria-haspopup=dialog|grid` stay `"manual"`.
+- **Search-as-you-type & dates:** Autocomplete fields (except Workday prompts, above) are typed only when "type into search fields" is enabled in the popup (one query, cleared if nothing matches; otherwise `"manual"`). A typed search is waited for until its list settles: an option that is the saved text is taken as soon as it shows, one that only resembles it once the list has stood still for 300 ms, for at most 2.5 s and within the Fill's drive budget (`PROMPT_FILL_CAP_MS`) and deadline. When the typed text hides a complete list, it is cleared so the on-device picker reads the whole list. A saved bare city is widened by your saved state (or a saved "City, State, Country" location) to pick among "City, State, Country" options, yellow. A combobox left as it was says why in the fill report (`list_empty`, `no_option_matched`, `kept_not`, `fill_error`) with the options it saw; the one exception is a where-you-live field (City, Location, Current location) with "Type my city into location search boxes" on (the default), typed with the saved city only and filled yellow. `<input type=date|month>` set ISO strings via the native setter + input/change events (never guessing a missing day); `type=week`, read-only pickers, and `aria-haspopup=dialog|grid` stay `"manual"`.
+- **Workday prompts (search-and-pick):** A Workday field that is an `input[data-uxi-widget-type=selectinput]` inside a `[data-uxi-widget-type=multiselect]` container is the `combobox` widget (kind `select`; no new widget name, the fill-report contract is unchanged). Its value is the chip labels of its own `selectedItemList`, never the text in the search box, so text left in the box is no value and a required prompt holding only text is `empty_required` at the step. Its popup (`responsiveMonikerPrompt`, tied back by `data-associated-widget` to the container id, appended near the end of `<body>`) is never scanned as fields. Fill types the saved value (native value setter, `input`, then Enter keydown/keypress/keyup), waits up to 3 s for this field's popup to show search results (`issearch="true"`), picks among the `promptLeafNode` options only with the usual option matching (an exact label is green, a near one yellow), clicks it with mousedown/mouseup/click, and counts the field filled only when this field's own chip list, read again after the search text is cleared and the popup closed, shows the chip it added (waited for up to 2 s). Every way out of a value re-reads the chips against those before it: a pick that took anyway (Enter chose a sole match, the chip reads differently from its option, the chip came late) is a fill, recorded for undo, green only when the chip reads as the saved value (case and spacing only: "C#" is not "C++"), else yellow. It never clicks an option that is not positively "Not Checked" (clicking a checked option of a multi-select removes it) and never a category (a menu item with no leaf, or a leaf with a side charm); a popup that never opens, has no results, offers only categories, or a chip that never appears is `"manual"` with the search text cleared and the popup closed by a click outside it (Escape does not close it): on the page's job heading (`jobTitleHeading`), else the first visible h1 to h3 that is outside the popup and in no control or link, else the body; a popup still open afterwards is said so in the field's note, and the chips still decide the outcome. Prompts are driven one at a time, and each value of a multi-select is searched in its own round. The field is read again when its turn comes and before each click, not as it was scanned: a single-select (the popup said so, or exactly one chip changed since the scan) that holds a chip is `has_value` and never clicked (except an "overwrite" Fill replacing the very chips it scanned), and a value already held, by its own words or as the option the matcher would pick for it, is skipped. Time is bounded: no step starts past the field's budget (10 s), a whole Fill spends at most 12 s on prompts (`PROMPT_FILL_CAP_MS`, so a tab-wide Fill answers within the 20 s frame reply limit), a field that leaves the page stops the drive, and prompt time is left out of the rounds' 6 s budget as the meaning wait is. Only the prompt driver writes to a prompt: one is never a split phone's code control. The person's focus goes back to where it was. A closed prompt does not say whether it is single or multi: the popup's `data-uxi-prompt-type` does, and Fill remembers it for the page. Until then a prompt with no chip is treated as multi (every saved value is offered, and Fill stops after one once the popup says single), one chip is single (a field that already holds a chip is `has_value`, even a Skills field with one skill: Fill never guesses to add to it), and more than one chip is multi (Fill adds the values it lacks and never clicks a chip that is already there). Undo deletes (`DELETE_charm`) only the chips Fill recorded as confirmed added, and only if still present: a chip that was there before, or that the person added meanwhile, is never touched (the field then reads as changed, so undo reports it by hand). Review's lazy option peek skips prompts. Observed on a live Safari page (2026-12-03); a single-select pick, a hierarchical list and Chrome are not yet seen live.
+- **Workday repeatable sections (Add):** Workday's Work Experience, Education, Languages, Certifications and Websites open with no entry, so a saved entry has nowhere to go until Add is pressed. On a Fill you started (the panel's Fill, the shortcut, the toolbar button, the popup's Fill; never the step audit or any background path) on a Workday host (`myworkdayjobs.com`, `myworkdaysite.com`, `workday.com` and their subdomains, matched on label boundaries: no button is pressed, added or deleted, on any other host, whatever its markup), `src/entries.ts` finds each section by Workday's own markup (a `[role=group]` whose `aria-labelledby` ends `-section` and holds `button[data-automation-id=add-button]`; its entries are the `[role=group]` groups whose `aria-labelledby` ends `-<n>-panel`; an entry's Delete is the button of its heading row whose text is "Delete", the only button ever pressed to remove one). A generic "Add another" on any other page is never pressed. The phase runs before the scan, so a new entry's fields are ordinary round-1 fields and are filled in the same Fill. Every section with no entry gets one probe press of Add first (before any section is topped up, so the second pass sees which questions the sections share): the new entry stays when some field of it reads a saved answer, and is deleted again when none does (the status says "no saved entries"; the same page and saved answers are not probed again for the life of the page, and the status says so). Entries already on the page, yours or an earlier Fill's, are counted and never removed or changed (Overwrite included), so a second Fill adds nothing twice. Entry n is read by relabelling entry 1's fields as entry n (`sections.entryAs`: "Job title (vani section n)", the label the scan gives that field in the n-th entry, so an answer saved under another wording of the question counts too; the direct matcher, not the meaning check, so a field only the meaning check would match counts as no answer). A field inside an entry is numbered by its entry's position among its section's entries in document order (`extract.numberRefs`, `wdsections.panelOf`), found from the field up so a scan of one entry numbers it as a scan of the page does; the number in the panel's id is the page's own counter and is not read, and a field that is hidden while another is on ("To" under "I currently work here"), another entry's Delete or the counter do not move the numbers. A field outside every entry is counted over the page, apart from these. A label that appears more than once in one entry takes its occurrence ("Description 2": the first is "Description") and none of them decides whether an entry has an answer. An entry counts only when a field that only this section asks (no field of the same kind and label in another section) reads a saved answer as entry n, or, when the section has no such field, two fields do, and the count ends at the first entry with no answer (a stale "... vani section 7" does not add seven entries). An untouched entry is still untouched after a Delete renumbers it: the comparison ignores the entry mark. Work-history dates ("From", "To", "Start date", "End date") are history, not today's date: a saved past one fills (`test/workdaydates.test.ts`). Bounds: 10 entries per section, 20 presses per Fill, each press waits 3 s for its entry and fields. One deadline, started when the Fill starts (`fill.ts FILL_SOFT_MS`, 12 s), cuts every slow phase: no entry press, prompt step or new round starts past it (the entries phase also keeps to its 6 s share of the prompts' 12 s budget), and the sweep of untouched entries starts no Delete past `FILL_HARD_MS` (15 s); with one overshoot wait of a phase on top (a Delete's 1.5 s, a prompt's 1 s close) a tab-wide Fill replies well inside the 20 s limit (`frames.ts FRAME_REPLY_MS`; `test/workdayentries.test.ts` derives it from these constants). The meaning wait and the contact asks have their own limits and are not covered by it. When the deadline or a limit cuts work, the status says to press Fill again, and the second Fill continues (an entry left untouched by the cut stays Fill's and is counted, not added twice). An entry Fill made is tracked by its section id and its own panel id (`<Section>-<n>-panel`), never by element, so a section the page re-renders on Add is found again; a press that shows more than one new entry claims all of them. An entry is untouched while every field reads as it did right after the page rendered it (a lone checkbox reads "no", a select its default); an untouched one is deleted when Fill wrote nothing into it (the sweep, last entry of a section first), a failed Delete stays tracked and is tried again, and an entry that cannot be read, or has no longer the fields it had, is kept. A file attached to the entry (the input's files, or an uploaded-file item shown in it; the item selector is the one `formaudit.ts` reads, not yet seen in a live entry) counts as content. One Undo puts back the fields Fill wrote and then deletes the entries Fill made that are still on the page, unless a field of one was changed since Fill wrote it or differs from what the entry held when it was made and Fill did not write it (kept, and said). Whether Workday renumbers the panels' ids after a Delete is unverified; the numbering above does not depend on it. A Workday prompt left undone reports why in the fill report's `detail` (`no_option_matched`, `only_categories`, `prompt_slow`, `prompt_stuck`, `prompt_gone`; `fill.ts PROMPT_CODE`, `test/vectors/fill-report.json`): an installed Vani Apply that predates these names refuses such a report, so update the app with the extension. Tests: `test/workdayentries.test.ts` (fake DOM), `test/workdaysections.test.ts` (numbering, year-only dates) and `test/workdayentries.html` (headless Chrome, with the real content script, through `test/live.ts`; `?owner` is the shape a live NVIDIA My Experience step was read to have: four Work Experience entries whose "I currently work here" boxes share one name, Month and Year spinbuttons under a legend, year-only Education dates).
 - **Shadow roots & frames:** Scans enter open shadow roots and same-origin iframes (cross-origin unlisted embeds only when the popup grants `activeTab`). Each frame's content script registers in `chrome.storage.session`; frame scans time out after 20 s. Per-page scans cap at 500 fields / 40,000 nodes.
 - **Character limits (`maxlength`):** Before writing `.value`, Fill checks live UTF-16 length (newline = 1 in `<textarea>`, 0 in single-line inputs) and refuses over-limit answers (`too_long`, yellow outline) rather than silently truncating; pre-submit audit flags any over-limit values already on the form. Server-side limits and cleared search queries are not covered.
-- **Repeated sections & compound fields:** Entry 2+ of repeating sections saves/fills as `<question> (vani section n)` while still reading legacy `<question> section n` keys. Split dates (month/day/year) and split phones (country code + number) map to one saved answer each.
+- **Repeated sections & compound fields:** Entry 2+ of repeating sections saves/fills as `<question> (vani section n)` while still reading legacy `<question> section n` keys. Split dates (month/day/year) and split phones (country code + number) map to one saved answer each. A date whose only control is a year (Workday's Education "From" and "To (Actual or Expected)": a `fieldset` with a legend holding one Year spinbutton, no other date part) is one date too, saved and filled as "YYYY"; any saved shape fills it with its year (a month input is never given "YYYY-"). Inside a Workday entry a split date is labelled with its section and legend ("Work Experience From", "Education To (Actual or Expected)": a bare "From" or "Year" is asked by more than one section), numbered by entry like any other field; other labels there are unchanged. The section name is cut at 40 characters, so a long heading cannot make From and To one key; a date's per-site identity is its own control's automation id (`formField-firstYearAttended`), not its parts'. Year-only dates and that identity are Workday-shaped only (its `dateSection*-input` parts, or a control inside an entry panel); another site's lone year box stays a text field, and its split date keeps the nearest automation id. Old saved "from"/"to" Workday date keys are not read for "<Section> From/To": those dates are saved again under the new labels. A non-date label that two Workday sections share ("Location", "Description") shares one key per entry number. A date field takes only a saved answer that reads as a date, and never one worded for the other end of the period ("to" is a stopword, so "Work Experience To" and "work experience from" would otherwise match). A fill report detail a reader does not know costs that row its detail, not the row or the report. The checkboxes of one name in different entries ("I currently work here" is `currentlyWorkHere` in every Work Experience entry) are one field each, labelled by their own label, not one group. A name that falls back to a Workday id drops its instance counter ("education-17--fieldOfStudy" is "education--fieldOfStudy"). Entry n of a question whose entry 1 is held under another wording ("Degree" held by "degree type") is held by that wording's entry n ("degree type vani section 2"), in the extension (`bank.ownerIndex`) and the Mac app (`Editing.owner`).
 - **Auto-capture & exclusions:** Answers commit on submit/Next/Enter/route-change/`pagehide`/`visibilitychange` once a page shows `>= 3` questions (smaller pages require **Save answers**; identical values are deduplicated). Search controls (`type=search`, `role=search`, `<search>`) and hidden non-tabbable React-Select helpers (`aria-hidden=true` + negative `tabindex`) are skipped. Why-this-company prompts never autofill from saved answers (Draft/Suggest only, though panel history buttons can still paste an earlier answer manually). Country dropdowns ignore trailing dial codes (`United States +1`) unless the question asks specifically for a dialing/country code, and verify flag icons when only `+1` remains visible.
 - **Performance & labels:** Question matching uses bounded 8,192-entry caches. Labels derive from ARIA, `<label>`, legends, and containers (falling back to field `name`). Workday button dropdowns, Workday date parts, and `pagehide` content-script delivery rely on fixture coverage (`test/dom.html`), not live site scraping. Not coupled to digest application packets.
 

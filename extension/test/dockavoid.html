@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Vani dock avoidance tests</title>
+<style>body{font:13px system-ui;margin:16px;min-height:1400px} .field{margin:10px 0}
+#footer{position:fixed;left:0;right:0;bottom:0;height:64px;background:#eee;border-top:1px solid #888;display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:0 24px}
+#footer button{height:40px;min-width:120px}
+/* ?live: the footer as read on a live Workday page (1319x913): sticky, NOT at the bottom of the viewport. The runner adds a spacer so its natural place is below the fold. */
+body.live #footer{position:sticky;left:auto;right:auto;bottom:216px;margin:0 0 0 132px;width:1024px;height:81px;padding:17px 0 0 734px;box-sizing:border-box;border-top:0;justify-content:flex-start;align-items:flex-start;gap:12px}
+body.live #footer button{min-width:0;height:40px;margin:0}
+body.live #back{width:100px} body.live #next{width:166px}</style>
+</head>
+<body>
+<h1>Vani dock avoidance tests</h1>
+<pre id="results">running...</pre>
+<!--
+  A synthetic application page with invented values: a few fields at the top left and a sticky footer, the way Workday has one,
+  holding Back and Next at the bottom right. The runner mounts the real kit (src/pageui.ts) and checks where the dock settles.
+-->
+<form id="app" action="#">
+  <div class="field"><label for="a">Example field one</label> <input id="a"></div>
+  <div class="field"><label for="b">Example field two</label> <input id="b"></div>
+</form>
+<div id="footer" data-automation-id="pageFooter">
+  <button id="back" type="button">Back</button>
+  <button id="next" type="button" data-automation-id="bottom-navigation-next-button">Next</button>
+</div>
+<script src="../dist-test/dockavoid-runner.js"></script>
+</body>
+</html>

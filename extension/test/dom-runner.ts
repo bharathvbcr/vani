@@ -11,10 +11,13 @@ import { coverageLine, coverageOf } from "../src/coverage";
 import { type TrackerDeps, createTracker as createRealTracker } from "../src/tracker";
 import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import { intentOf, motivationEssay } from "../src/intents";
+import { assignSections } from "../src/sections";
 import { BASICS_HOST, basicsFields } from "../src/basics";
 import { matchField } from "../src/match";
-import { observeRoots, runRounds, waitForQuiet } from "../src/rounds";
+import { carryMatches, observeRoots, runRounds, waitForQuiet } from "../src/rounds";
+import { type SimilarRequest, matchAll, settleBySimilarity } from "../src/similar";
 import type { ResumeFetch } from "../src/resume";
+import { panel } from "../src/pageui";
 
 const lines: string[] = [];
 let failed = 0;
@@ -196,6 +199,118 @@ async function workday(): Promise<void> {
   const d2 = scanForm(dstRoot).refs;
   await fillAll(d2, partial, "x.example", { overwrite: true });
   check("partial date fills month and year, flagged for review", v("[data-automation-id=dateSectionMonth-input]") === "09" && v("[data-automation-id=dateSectionYear-input]") === "2022" && document.querySelector("[data-vani-fill=review]") !== null);
+}
+
+/** The panel's Fill and Undo run for a person's click only; a click the page scripts (all this page can make) does nothing, and Save still works. */
+function panelTrust(): void {
+  const calls: string[] = [];
+  const mk = (isTrusted?: (ev: Event) => boolean) => panel(document, {
+    name: "Vani", onFill: () => calls.push("fill"), onSave: () => calls.push("save"), onClear: () => calls.push("clear"), onSuggest: () => calls.push("suggest"),
+    onReview: () => calls.push("review"), onUndo: () => calls.push("undo"), onClose: () => calls.push("close"), ...(isTrusted ? { isTrusted } : {}),
+  });
+  const press = (el: HTMLElement, label: string): void => {
+    const b = Array.from(el.querySelectorAll("button")).find(x => x.textContent?.startsWith(label));
+    b?.click();
+    if (!b) calls.push(`no ${label} button`);
+  };
+  const scripted = mk();
+  for (const l of ["Fill", "Undo", "Save", "Clear"]) press(scripted.el, l);
+  check("panel trust: a scripted click on Fill and Undo does nothing, and Save and Clear still work", calls.join() === "save,clear", calls.join());
+  calls.length = 0;
+  const person = mk(() => true);
+  for (const l of ["Fill", "Undo"]) press(person.el, l);
+  check("panel trust: a click the check accepts runs Fill and Undo", calls.join() === "fill,undo", calls.join());
+}
+
+/** A label derived from an id that carries a run of 16+ hex digits is no label: it is never matched, saved as a key or sent to the meaning check. */
+function hexIdLabels(): void {
+  const root = q<HTMLElement>(document, "#hx");
+  const refs = scanForm(root).refs;
+  const by = (id: string) => refs.find(r => r.els[0]!.id === id || r.els.some(e => e.id === id));
+  const lab = (id: string): string | undefined => by(id)?.info.label;
+  const is = (name: string, id: string, want: string): void => check(`hex id labels: ${name}`, lab(id) === want, `${id}: ${JSON.stringify(lab(id))}`);
+  const month = "primaryQuestionnaire--5be4429e4fb210015d5c0a29346c0001--dateSectionMonth-input";
+  const date = by(month);
+  check("hex id labels: the split date is still one field", date?.widget === "split-date" && date.els.length === 3, `${date?.widget} ${date?.els.length}`);
+  is("a split date with no label of its own is just Date", month, "Date");
+  is("a dropdown whose only label is a hex name has none", "hx-dd", "");
+  is("a text box whose id carries a hex run has none", "hx-5be4429e4fb210015d5c0a29346c0003", "");
+  is("a real aria-label that happens to hold hex digits is kept", "hx-real", "Order 5be4429e4fb210015d5c0a29346c0004 reference");
+  is("a short hex-looking name is kept (8 digits)", "hx-short", "ab12cd34");
+  is("15 hex digits are kept", "hx-edge15", "0123456789abcde");
+  is("16 hex digits are not", "hx-edge16", "");
+  is("upper-case hex is the same", "hx-upper", "");
+  is("a placeholder is a real label and wins over a hex name", "hx-labelled", "Nickname");
+  check("hex id labels: no scanned label holds a 16-digit hex run unless the page wrote it", refs.every(r => r.info.label === "Order 5be4429e4fb210015d5c0a29346c0004 reference" || !/[0-9a-f]{16,}/i.test(r.info.label)), refs.map(r => r.info.label).join(" | "));
+}
+
+/** A split date is labelled by its fieldset's legend; a Workday section path ("name-N--field") is never a label. */
+function splitDateLegends(): void {
+  const root = q<HTMLElement>(document, "#sd");
+  const refs = scanForm(root).refs;
+  const infos = refs.map(r => r.info);
+  const dates = refs.filter(r => r.widget === "split-date");
+  check("split date legends: four split dates", dates.length === 4, `${dates.length}`);
+  assignSections(infos);
+  const labels = dates.map(r => r.info.label);
+  check("split date legends: the legend is the label, never the id path, and repeats are numbered", labels.slice(0, 3).join("|") === "From|To|From (vani section 2)", labels.join("|"));
+  check("split date legends: no legend and no label is just Date", labels[3] === "Date", labels.join("|"));
+  check("split date legends: no label is the id path", refs.every(r => !/workExperience|ex 118|dateSection|nolegend/i.test(r.info.label)), refs.map(r => r.info.label).join("|"));
+  const lab = (id: string) => refs.find(r => r.els[0]!.id === id)?.info.label;
+  check("section path ids: a path with an instance number is no label", lab("sd-path-text") === "", JSON.stringify(lab("sd-path-text")));
+  check("section path ids: a name with no instance segment is still read as words", lab("sd-path-end") === "address line 2", JSON.stringify(lab("sd-path-end")));
+}
+
+async function workdayLabels(): Promise<void> {
+  // Shape inferred from labels in fill reports (Safari, 2026-12-03), not a captured Workday page: a
+  // button[aria-haspopup=listbox] whose aria-label is "<question> <displayed value> [Required]".
+  const root = q<HTMLElement>(document, "#wl");
+  const scan = () => new Map(scanForm(root).refs.map(r => [r.els[0]!.id, r] as const));
+  const L = scan();
+  const lab = (id: string): string | undefined => L.get(id)?.info.label;
+  const is = (name: string, id: string, want: string): void => check(`workday labels: ${name}`, lab(id) === want, `${id}: ${JSON.stringify(lab(id))}`);
+  is("the displayed value and Required are dropped (placeholder)", "wl-pt", "Phone Device Type");
+  is("the displayed value and Required are dropped (a degree)", "wl-deg", "Degree");
+  is("a trailing value without Required is dropped", "wl-state", "State");
+  is("a value that only ends in the same letters is not stripped (word boundary)", "wl-gender", "Gender Female");
+  is("a value in the middle of the label is not stripped", "wl-mid", "Mobile Phone Mobile Number");
+  is("a label that is only the value falls through to <label for>", "wl-whole-for", "Preferred Shift");
+  is("a <label for> that is a placeholder is never the label either", "wl-whole-ph", "wl whole ph");
+  is("a label that is only the value falls through to the container's question", "wl-whole-box", "Work Schedule");
+  is("a label that is only the value, with nothing else, falls through to the name and is never a placeholder", "wl-whole-name", "screening q1");
+  is("an icon-only button (no own text) keeps its aria-label as it is", "wl-icon", "Country Required");
+  is("a real label ending in Required keeps it when the button shows other text", "wl-real", "Visa Status Required");
+  is("aria-labelledby that includes the button itself drops its value", "wl-lbself", "Employment Type");
+  is("aria-labelledby that is only the button itself goes on to the stripped aria-label", "wl-lbonly", "Citizenship");
+  is("role=checkbox: its own text is the label, unchanged", "wl-cb", "I agree to the terms");
+  is("role=checkbox: an aria-label ending in its own text is unchanged", "wl-cb2", "Subscribe Subscribe");
+  is("a div combobox is unchanged", "wl-dc", "Country United States");
+  is("an input combobox (react-select) is unchanged", "wl-rs", "Hear About Us Referral");
+  check("workday labels: no scanned field is labelled with a placeholder", [...L.values()].every(r => !/^(select one|select)\b/i.test(r.info.label)), [...L.values()].map(r => r.info.label).join(" | "));
+
+  // The label is the same before and after a value is chosen, so the capture key and sameField stay put.
+  const keysOf = (): string[] => Object.keys(learn(root).answers).sort();
+  const pt = q<HTMLElement>(root, "#wl-pt"), deg = q<HTMLElement>(root, "#wl-deg");
+  const prev = scanForm(root).refs;
+  const carried = new Map(prev.map(r => [r, 1] as const));
+  pt.textContent = "Mobile"; pt.setAttribute("aria-label", "Phone Device Type Mobile Required");
+  deg.textContent = "M.S."; deg.setAttribute("aria-label", "Degree M.S. Required");
+  const after = scan();
+  check("workday labels: after choosing, the label did not change", after.get("wl-pt")?.info.label === "Phone Device Type" && after.get("wl-deg")?.info.label === "Degree");
+  const kept = carryMatches([...after.values()], { refs: prev, matches: carried });
+  check("workday labels: sameField still carries a match over once a value is chosen", kept.size === prev.length, `${kept.size}/${prev.length}`);
+  const keys = keysOf();
+  check("workday labels: the capture keys are the question, one per question", keys.includes("phone device type") && keys.includes("degree") && !keys.some(k => ["phone device type mobile required", "degree m s required", "degree b a required"].includes(k)), keys.join(" | "));
+  deg.textContent = "B.A."; deg.setAttribute("aria-label", "Degree B.A. Required");
+  check("workday labels: the same question under another value is the same capture key", keysOf().join() === keys.join(), keysOf().join(" | "));
+  pt.textContent = "Select One"; pt.setAttribute("aria-label", "Phone Device Type Select One Required");
+
+  // Page chrome and a multi-select's selected-items list are not questions.
+  const all = [...L.values()].map(r => r.info.label);
+  check("workday chrome: the language selector (utilityMenuButton) is not scanned, on the wrapper or on the select itself", !L.has("wl-lang") && !L.has("wl-lang2") && !all.some(l => l.startsWith("languageSelectorButton")), all.join(" | "));
+  check("workday chrome: only the nearest automation id counts, so a field inside another widget is still scanned", L.get("wl-nearest")?.info.label === "Nearest field", String(lab("wl-nearest")));
+  check("workday chrome: the selected-items list is not a field", !L.has("wl-sel") && !all.includes("items selected"), all.join(" | "));
+  check("workday chrome: a real listbox with options is still scanned", L.get("wl-skills")?.info.label === "Skills" && L.get("wl-skills")?.info.options.join() === "Go,Rust", JSON.stringify(L.get("wl-skills")?.info));
 }
 
 async function shadowAndFrames(): Promise<void> {
@@ -438,6 +553,14 @@ async function liveHelp(): Promise<void> {
   check("draft: a kept draft is saved for review, never as a confident answer", rescanned.info.drafted === true && savedWhy?.review === true, JSON.stringify(savedWhy));
   const again = draftOffer(rescanned.info, rescanned.manual, 80);
   check("draft: a field holding a Vani draft offers regenerate, and the offer carries no field text", again.offer === "regenerate" && again.button === "Regenerate" && !JSON.stringify(again).includes("Replacement"), JSON.stringify(again));
+  // Review's Apply tags the fields it wrote (content.applyProposal); every scan reads them back, so a later save keeps them.
+  ta.setAttribute("data-vani-ai", "1");
+  q<HTMLSelectElement>(box, "#lh-off").setAttribute("data-vani-answer-of", "office");
+  const tagged = scanForm(box).refs;
+  const tWhy = tagged.find(r => r.info.label.startsWith("Why are you"));
+  const tOff = tagged.find(r => r.els[0]?.id === "lh-off");
+  check("review tags: a scan reads data-vani-ai and data-vani-answer-of into the field", tWhy?.info.aiApplied === true && tWhy.info.answerOf === undefined &&
+    tOff?.info.answerOf === "office" && tOff.info.aiApplied === undefined, JSON.stringify([tWhy?.info, tOff?.info]));
 
   clearMarks();
   box.remove();
@@ -550,6 +673,86 @@ async function typeahead(): Promise<void> {
   const none = await fillAll(scanForm(root).refs, bankOf(info("School", "select", ["Nonexistent Academy of Arts"])), "x.example", { typeahead: true });
   check("typeahead opted in, nothing matches: at most one query and one clear, field left empty, reported manual", none[0]?.reason === "manual" && typedEvents <= 2 && input.value === "" && shown() === "", `events ${typedEvents} ${JSON.stringify(none[0])}`);
   check("typeahead never submits", anySubmit === 0 && submitClicks === 0);
+}
+
+/**
+ * Fill by meaning, end to end in a real DOM: the pre-pass pick for a native select is carried into the fill the way
+ * content.ts carries it (a fresh scan, carryMatches), written yellow, recorded as an embedding's reading, and saved
+ * back without demoting the saved answer. Then a typed search box whose picked option leaves the list mid-read.
+ */
+async function byMeaning(): Promise<void> {
+  const box = document.createElement("div");
+  box.innerHTML = '<label for="bm1">Work arrangement</label><select id="bm1"><option value=""></option><option>Remote only</option><option>Office only</option><option>Mix of remote and office</option></select>';
+  document.body.append(box);
+  const bank = bankOf(info("Work arrangement", "select", ["Hybrid"]));
+  // The model's own cosines for this case (test/vectors/option-picks.json, "Hybrid").
+  const cos: Record<string, number> = { "Remote only": 0.8081, "Office only": 0.8009, "Mix of remote and office": 0.8813 };
+  const asked: SimilarRequest[] = [];
+  const ask = async (req: SimilarRequest): Promise<unknown> => {
+    asked.push(req);
+    return { available: true, split: 1, private: req.private, pairs: req.texts.slice(1).map((t, i) => ({ a: 0, b: i + 1, cos: cos[t] ?? 0.1, tier: "possible" })) };
+  };
+  const first = scanForm(box).refs;
+  const settled = matchAll(first, bank, "x.example");
+  await settleBySimilarity(first, settled, ask, { bank, host: "x.example" });
+  const fresh = scanForm(box).refs;
+  const out = await fillAll(fresh, bank, "x.example", { matches: carryMatches(fresh, { refs: first, matches: settled }) });
+  const sel = q<HTMLSelectElement>(box, "#bm1");
+  check("by meaning: the pre-pass pick reaches the select through a fresh scan, yellow", out[0]?.filled === true && out[0].review === true && sel.value === "Mix of remote and office" && asked.length === 1 && asked[0]!.private === true, `${sel.value} ${JSON.stringify(out[0])} ${JSON.stringify(asked)}`);
+  const back = scanForm(box).refs[0]!.info;
+  check("by meaning: the fill is recorded as an embedding's reading", back.filledBy?.meaning === true && back.filledBy.review === true, JSON.stringify(back.filledBy));
+  const saved = mergeCapture(bank, [back], "x.example", NOW()).bank.answers["work arrangement"];
+  check("by meaning: saved as filled, the saved answer keeps its value and is not marked for review", saved?.review === false && saved.value.join() === "Hybrid", JSON.stringify(saved));
+  box.remove();
+
+  // A type-to-search box: opened, it lists a default few; typed into, it lists what `search` finds for the text.
+  const combo = (id: string, search: (q: string) => string[]) => {
+    const w = document.createElement("div");
+    w.innerHTML = `<div class="select-container"><label id="${id}-l">Highest degree</label><div class="select__control"><div class="select__single-value"></div>` +
+      `<input id="${id}" role="combobox" aria-expanded="false" aria-controls="${id}-list" aria-labelledby="${id}-l"></div></div><div id="${id}-list" role="listbox" hidden></div>`;
+    document.body.append(w);
+    const input = q<HTMLInputElement>(w, `#${id}`);
+    const list = q<HTMLElement>(w, `#${id}-list`);
+    const single = w.querySelector(".select__single-value")!;
+    const render = (opts: string[]) => {
+      list.textContent = "";
+      for (const o of opts) {
+        const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
+        d.addEventListener("click", () => { single.textContent = o; input.value = ""; list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); });
+        list.append(d);
+      }
+      list.hidden = false; input.setAttribute("aria-expanded", "true");
+    };
+    const typed: string[] = [];
+    input.addEventListener("mousedown", () => render(["Bachelor's Degree", "Master's Degree"]));
+    input.addEventListener("input", () => { typed.push(input.value); render(input.value ? search(input.value) : []); });
+    input.addEventListener("keydown", e => { if (e.key === "Escape") { list.hidden = true; list.textContent = ""; input.setAttribute("aria-expanded", "false"); } });
+    return { w, input, single, render, typed };
+  };
+
+  // The site's own search lists the exact option for the saved "Postgrad": it is typed for first, and the embedding is not asked.
+  const exact = combo("bm2", () => ["Postgrad", "Postgrad in Finance"]);
+  let asked2 = 0;
+  const out2 = await fillAll(scanForm(exact.w).refs, bankOf(info("Highest degree", "select", ["Postgrad"])), "x.example", {
+    typeahead: true,
+    pickOption: async () => { asked2++; return "Master's Degree"; },
+  });
+  check("by meaning: a type-to-search list is searched for the saved value before the embedding reads the default list",
+    asked2 === 0 && exact.typed[0] === "Postgrad" && exact.single.textContent === "Postgrad" && out2[0]?.filled === true, `asked ${asked2} typed ${JSON.stringify(exact.typed)} shown ${exact.single.textContent} ${JSON.stringify(out2[0])}`);
+  exact.w.remove();
+
+  // The search finds nothing the words map; the typed text is cleared so the embedding reads the whole list; this list shows nothing
+  // once cleared, so the text is typed again and the embedding reads what that lists, and its option leaves the list meanwhile.
+  const gone = combo("bm3", () => ["Bachelor's Degree", "Master's Degree"]);
+  let asked3 = 0;
+  const out3 = await fillAll(scanForm(gone.w).refs, bankOf(info("Highest degree", "select", ["Postgrad"])), "x.example", {
+    typeahead: true,
+    pickOption: async () => { asked3++; gone.render(["Bachelor's Degree"]); return "Master's Degree"; },
+  });
+  check("by meaning: an option that left the list while it was read is not chosen, nothing else is chosen for it, and the search text is cleared",
+    asked3 === 1 && out3[0]?.filled === false && gone.typed.join("|") === "Postgrad||Postgrad|" && gone.single.textContent === "" && gone.input.value === "",
+    `asked ${asked3} typed ${JSON.stringify(gone.typed)} shown ${gone.single.textContent} ${JSON.stringify(out3[0])}`);
+  gone.w.remove();
 }
 
 async function oncePerPage(): Promise<void> {
@@ -1605,6 +1808,10 @@ async function main(): Promise<void> {
     ["core", core],
     ["aria", ariaWidgets],
     ["workday", workday],
+    ["workday labels", workdayLabels],
+    ["hex id labels", hexIdLabels],
+    ["split date legends", splitDateLegends],
+    ["panel trust", panelTrust],
     ["shadow+frames", shadowAndFrames],
     ["repeated", repeated],
     ["tracking", tracking],
@@ -1614,6 +1821,7 @@ async function main(): Promise<void> {
     ["multi-select", multiSelect],
     ["dates", dates],
     ["typeahead", typeahead],
+    ["by meaning", byMeaning],
     ["once per page", oncePerPage],
     ["fail-closed capture", failClosedCapture],
     ["hostile page", hostilePage],

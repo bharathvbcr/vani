@@ -4,7 +4,7 @@ import { CONFIDENT, MIN_FUZZY, ageOf, matchField, valueFor, whyNoMatch } from ".
 import { bankIndexBuilds, bankIndexFor, fuzzyCandidates } from "../src/bankindex";
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens } from "../src/normalize";
 import { classify, untouchable } from "../src/classify";
-import { entryReadings, legacyEntryKey } from "../src/sections";
+import { entryReadings, legacyEntryKey, sectionLabel, sectionOf } from "../src/sections";
 import { intentByKey, intentOf, motivationEssay } from "../src/intents";
 import { emptyBank } from "../src/types";
 
@@ -68,6 +68,21 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
       }
       if (best >= MIN_FUZZY) candidates.push({ a, via: "fuzzy", score: 0.5 + 0.35 * best });
     }
+    // Entry n>=2 under another wording of its question: the keys entry n would have, for every wording of the answers entry 1 matches.
+    if (page.n >= 2 && page.base !== "" && sectionOf(page.base) === 1) {
+      const asked = intentOf(page.base);
+      const names = new Set<string>();
+      for (const f of answers) {
+        const words = [f.key, ...f.labels];
+        if (!(words.includes(page.base) || (asked && words.some(l => intentOf(l) === asked)))) continue;
+        for (const w of words) if (sectionOf(w) === 1) names.add(normalizeLabel(sectionLabel(w, page.n)));
+      }
+      for (const a of answers) {
+        if (!usable(a) || a.key === label || a.labels.includes(label)) continue;
+        if (legacy && (a.key === legacy || a.labels.includes(legacy))) continue;
+        if (names.has(a.key) || a.labels.some(l => names.has(l))) candidates.push({ a, via: "label", score: 0.84 }); // the borrowed-entry score (match.ts BORROWED_ENTRY), under CONFIDENT
+      }
+    }
   }
 
   const want = intentOf(field.label);
@@ -79,7 +94,9 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
   }
 
   const contact = want ? "" : ak || contactOf(field.label);
-  const contactsOf = (a: Answer) => new Set([a.key, ...a.labels].map(w => contactOf(w) || (AUTOCOMPLETE_MEANINGS.has(w) ? w : "")).filter(Boolean));
+  // A city or state saved as several comma parts ("City, State, Country") is a location answer, not the basic.
+  const place = (m: string, a: Answer) => (m === "city" || m === "state") && a.value.some(v => v.includes(","));
+  const contactsOf = (a: Answer) => new Set([a.key, ...a.labels].map(w => contactOf(w) || (AUTOCOMPLETE_MEANINGS.has(w) ? w : "")).filter(m => m !== "" && !place(m, a)));
   const intentsOf = (a: Answer) => new Set([a.key, ...a.labels].map(l => intentOf(l)).filter(Boolean));
   if (contact) {
     for (const a of answers) if (usable(a) && contactsOf(a).has(contact)) candidates.push({ a, via: "autocomplete", score: 0.9 });

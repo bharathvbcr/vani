@@ -85,7 +85,10 @@ declare global {
   }
 }
 
-/** Fill polls up to 600 ms per widget, so a whole form can take seconds; past this a frame is reported as not answering. */
+/**
+ * Fill polls up to 600 ms per widget, so a whole form can take seconds; past this a frame is reported as not answering.
+ * Workday prompts, which wait on the page much longer, are capped for the whole fill (fill.ts PROMPT_FILL_CAP_MS) so this holds.
+ */
 export const FRAME_REPLY_MS = 20_000;
 
 export interface FanOut<T> {
@@ -146,6 +149,8 @@ async function probeFrames(tabId: number, timeoutMs: number): Promise<number[]> 
 export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   scan: isScanReply,
   fill: isFillReply,
+  stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
+  noFields: r => typeof r === "object" && r !== null && "shown" in r,
   submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
   capture: isCaptureReply,
   clearMarks: () => true,
@@ -162,6 +167,8 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
 };
 
 export interface ToFramesOptions {
+  /** The message for one frame, when frames are not all sent the same one (the fill's `reopen`). The type stays `msg.type`: replies are read by it. */
+  forFrame?(frameId: number): ToContent;
   /** The frames of this tab whose content script registered (FrameRegistry.list, through the background from the popup). */
   registered(tabId: number, origin?: string): Promise<number[]>;
   timeoutMs?: number;
@@ -207,6 +214,7 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   }
   const target = tabId;
   const accept = ACCEPT[msg.type] as (r: unknown) => r is T;
+  const to = (frameId: number): ToContent => opts.forFrame?.(frameId) ?? msg;
   const askIds = (ids: readonly number[]): number[] => {
     const uniq = [...new Set(ids)];
     opts.beforeAsk?.(uniq);
@@ -214,11 +222,11 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   };
   if (opts.frameId !== undefined) {
     const only = pinnedFrame(opts.frameId);
-    return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, msg, { frameId }), accept, timeoutMs);
+    return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
   }
   if (opts.origin !== undefined) {
     const ids = await bounded(opts.registered(target, opts.origin), timeoutMs, "the background's frame list");
-    const pinned = await fanOut(askIds(ids), frameId => chrome.tabs.sendMessage(target, msg, { frameId }), accept, timeoutMs);
+    const pinned = await fanOut(askIds(ids), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
     if (pinned.asked === 0) throw new Error("the page that offered this is no longer open in the tab");
     return pinned;
   }
@@ -227,7 +235,7 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
       probeFrames(target, timeoutMs).catch((): number[] => []),
       bounded(opts.registered(target), timeoutMs, "the background's frame list").catch((): number[] => []),
     ]);
-    return fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, msg, { frameId }), accept, timeoutMs);
+    return fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
   };
   const first = await ask();
   if (first.asked > 0) return first;
@@ -372,8 +380,8 @@ export function mergeFill(r: FanOut<FillReply>): FillOutcome[] {
   return r.answered.flatMap(a => a.reply.outcomes);
 }
 
-export function sumCaptures(r: FanOut<CaptureReply>): Required<Omit<CaptureReply, "refused">> & { refused?: string } {
-  const s: Required<Omit<CaptureReply, "refused">> & { refused?: string } = { added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, skippedFull: 0, unchanged: 0 };
+export function sumCaptures(r: FanOut<CaptureReply>): Required<Omit<CaptureReply, "refused" | "stored">> & { refused?: string } {
+  const s: Required<Omit<CaptureReply, "refused" | "stored">> & { refused?: string } = { added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, skippedFull: 0, unchanged: 0 };
   for (const { reply: c } of r.answered) {
     if (c.refused !== undefined && s.refused === undefined) s.refused = c.refused;
     s.added += c.added; s.updated += c.updated; s.skippedSecret += c.skippedSecret;
@@ -390,7 +398,9 @@ export function notAnswered(r: FanOut<unknown>): string {
 
 export interface ContentHandlers {
   scan(): Promise<ScanReply>;
-  fill(overwrite?: boolean, typeahead?: boolean): Promise<FillReply>;
+  fill(overwrite?: boolean, typeahead?: boolean, reopen?: boolean): Promise<FillReply>;
+  /** Say in this frame's panel that the tab-wide fill found no form field anywhere, and report it once. Only the top frame is asked. */
+  noFields?(): void;
   submitPage?(): Promise<unknown> | unknown;
   capture(): Promise<CaptureReply>;
   clearMarks?(): void | Promise<void>;
@@ -408,6 +418,10 @@ export interface ContentHandlers {
   resumeNoted?(name: string): void;
   /** The fill that held the lock has returned or thrown. Not called when a second fill is rejected. */
   fillSettled?(): void;
+  /** A fill message was refused because a fill is already writing in this realm (the page reports it as a busy fill). */
+  fillBusy?(): void;
+  /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
+  stillFilling?(): boolean;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -431,6 +445,18 @@ export function contentListener(h: ContentHandlers): Listener {
       if (!show) { sendResponse({ shown: false }); return false; }
       void Promise.resolve().then(show).then(() => sendResponse({ shown: true }), () => sendResponse({ shown: false }));
       return true;
+    }
+    if (msg.type === "noFields") {
+      let shown = false;
+      try { if (h.noFields) { h.noFields(); shown = true; } } catch { /* a notice is never worth an error reply */ }
+      sendResponse({ shown });
+      return false;
+    }
+    if (msg.type === "stillFilling") {
+      let shown = false;
+      try { shown = h.stillFilling?.() === true; } catch { /* a notice is never worth an error reply */ }
+      sendResponse({ shown });
+      return false;
     }
     if (msg.type === "clearMarks") {
       const clear = h.clearMarks;
@@ -492,6 +518,7 @@ export function contentListener(h: ContentHandlers): Listener {
       // Synchronous: a second message in this realm is rejected before h.fill, including before its first await.
       // Released when that fill returns or throws, not when the sender's frame budget expires.
       if (!tryClaimFill()) {
+        try { h.fillBusy?.(); } catch { /* the refusal is still delivered */ }
         sendResponse({ error: FILL_BUSY });
         return false;
       }
@@ -501,7 +528,7 @@ export function contentListener(h: ContentHandlers): Listener {
         send();
       };
       void Promise.resolve()
-        .then(() => callHeldFill(() => h.fill(msg.overwrite, msg.typeahead)))
+        .then(() => callHeldFill(() => h.fill(msg.overwrite, msg.typeahead, msg.reopen)))
         .then(
           res => finish(() => sendResponse(res)),
           (e: unknown) => finish(() => sendResponse({ error: e instanceof Error ? e.message : String(e) })),

@@ -15,10 +15,11 @@ describe("the draft panel stays in step with the page", () => {
 
   test("opening a draft shows the full panel, and minimizing does not abort it", () => {
     const start = between(content, "async function startDraft(", "async function draftJob(");
-    expect(start).toContain('classList.remove("minimized")');
-    const minAt = content.indexOf("minBtn.addEventListener");
-    const min = content.slice(minAt, content.indexOf("minView.addEventListener", minAt));
-    expect(min).toContain('classList.add("minimized")');
+    expect(start).toContain("expandPanel()");
+    expect(between(content, "function expandPanel(", "function ensurePanel(")).toContain("setMinimized(false)");
+    const minAt = content.indexOf("onMinimize:");
+    const min = content.slice(minAt, content.indexOf("onClose:", minAt));
+    expect(min).toContain("savedMin = m");
     expect(min).not.toContain("draftEpoch");
     expect(min).not.toContain("dismissPanel");
   });
@@ -28,7 +29,7 @@ describe("the draft panel stays in step with the page", () => {
     expect(save.indexOf("tracker.noteSent")).toBeGreaterThan(0);
     expect(save.indexOf("tracker.noteSent")).toBeLessThan(save.indexOf("void scheduleScan()"));
     expect(save).not.toContain("tracker.flush");
-    const header = content.slice(content.indexOf('panel.querySelector(".s")'), content.indexOf('panel.querySelector(".c")'));
+    const header = content.slice(content.indexOf("onSave:"), content.indexOf("onClear:"));
     expect(header).toContain('capture("saved")');
     expect(header).not.toContain("saveOne");
 

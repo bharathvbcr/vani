@@ -246,6 +246,56 @@ func BuildList(snap ledger.Snapshot, m map[posting.Key]marks.Entry, o *Opts, rk 
 	return out
 }
 
+// Group is one company's part of a selection: its first jobs in the
+// selection's order and how many jobs of the selection it holds.
+type Group struct {
+	ID    string
+	Jobs  []Job
+	Total int
+}
+
+// BuildGroups selects and orders the jobs o names as BuildList does, then
+// groups the whole order by groupOf (a job's key and company to a group id):
+// the first n groups to appear, each with its first per jobs. Only those jobs
+// are built whole. The List carries the selection's totals and no jobs.
+func BuildGroups(snap ledger.Snapshot, m map[posting.Key]marks.Entry, o *Opts, rk Ranker, info InsightInfo, kwLimit, n, per int,
+	groupOf func(posting.Key, string) string) (List, []Group) {
+	out := List{View: o.View, Query: o.Query, Sort: EffectiveSort(o.View, o.Sort), Torn: snap.Torn, Jobs: []Job{}, Insight: info}
+	cs, counts := selectCands(snap, m, o, rk, selectArgs{withPay: o.needsPay(), kwLimit: kwLimit})
+	out.Counts = counts
+	order := diversifyOrder(cs, candOrder(cs, o.View, o.Sort), o.View, o.Sort)
+	out.Total = len(order)
+	var groups []Group
+	at := map[string]int{}
+	var picked [][]int
+	for _, i := range order {
+		id := groupOf(cs[i].key, cs[i].st.company)
+		g, seen := at[id]
+		if !seen {
+			if len(groups) == n {
+				continue
+			}
+			g = len(groups)
+			at[id] = g
+			groups = append(groups, Group{ID: id})
+			picked = append(picked, nil)
+		}
+		groups[g].Total++
+		if len(picked[g]) < per {
+			picked[g] = append(picked[g], i)
+		}
+	}
+	for g, idx := range picked {
+		groups[g].Jobs = make([]Job, 0, len(idx))
+		for _, i := range idx {
+			j, _ := materialize(&cs[i], snap, m, rk, kwLimit)
+			groups[g].Jobs = append(groups[g].Jobs, j)
+			out.Shown++
+		}
+	}
+	return out, groups
+}
+
 type Selected struct {
 	Job  Job
 	Hits []jobinsight.Hit

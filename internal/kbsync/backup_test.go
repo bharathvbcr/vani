@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 // sqliteOrSkip finds the sqlite3 binary the backup uses. These tests drive the
@@ -55,7 +57,7 @@ func TestBackupCopiesAndVerifies(t *testing.T) {
 		t.Fatalf("info %+v", info)
 	}
 	fi, err := os.Stat(info.Path)
-	if err != nil || fi.Mode().Perm() != 0o600 || fi.Size() != info.Bytes || fi.Size() == 0 {
+	if err != nil || (ownermode.Enforced(t) && fi.Mode().Perm() != 0o600) || fi.Size() != info.Bytes || fi.Size() == 0 {
 		t.Fatalf("backup file %v %v", fi, err)
 	}
 	if after, _ := os.ReadFile(db); string(after) != string(before) {

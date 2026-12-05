@@ -20,6 +20,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func listURL(token string) string {
@@ -1127,6 +1129,7 @@ func TestPayChecksDropBadAndSurplusEntries(t *testing.T) {
 // TestUnreadablePayFileIsLeftInPlace: a file that cannot be read is not
 // replaced. Replacing it could destroy checks that were only unreadable.
 func TestUnreadablePayFileIsLeftInPlace(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	path := filepath.Join(t.TempDir(), "pay.json")
 	body := []byte("{\"version\":1,\"checks\":[]}\n")
 	if err := os.WriteFile(path, body, 0o600); err != nil {

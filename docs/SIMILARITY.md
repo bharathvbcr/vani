@@ -8,12 +8,19 @@ written atomically).
 
 An embedding only **annotates** (Rule 7). Nothing here merges an answer or drops a posting.
 
-## `vani answers similar --json` (the Mac app's merge sheet)
+## `vani answers similar --json` (the Mac app's merge sheet, and Fill)
 
-stdin `{"texts":[...], "min_cos"?: number}`, stdout
-`{"available":bool, "reason"?, "model"?, "pairs":[{"a","b","cos","tier"}], "truncated"?, "note"?}`.
-`a` and `b` index `texts` (`a < b`); the reply never repeats a wording. Send question keys and
-labels only, never answer values: the texts are embedded and cached on disk.
+stdin `{"texts":[...], "min_cos"?: number, "split"?: int, "private"?: bool}`, stdout
+`{"available":bool, "reason"?, "model"?, "pairs":[{"a","b","cos","tier"}], "split"?, "private"?, "truncated"?, "note"?}`.
+`a` and `b` index `texts` (`a < b`); the reply never repeats a wording. Without `private`, send
+question keys and labels only, never answer values: the texts are embedded and cached on disk.
+
+- `split` (1 to len-1, else malformed) compares only across it: the first `split` texts against
+  the rest (`semantic.SimilarCross`), so every pair has `a < split <= b`, and pairs within a side
+  neither cost time nor count against the pair bound. The reply echoes it.
+- `private:true` neither reads nor writes the vector cache, for a request that carries a saved
+  value (Fill's option check). The reply echoes it, and the Mac app refuses a private reply that
+  does not.
 
 - `available:false` always carries a reason and is never "no pairs": a vani built without
   `-tags tessl`, no `semantic.snapshot` (the config also needs `kb.bank`), a model that will not

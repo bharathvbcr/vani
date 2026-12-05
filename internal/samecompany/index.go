@@ -188,6 +188,48 @@ func (ix *Index) RepeatApply(k posting.Key, company string) (a Applied, ok bool)
 	return a, a.Count > 0
 }
 
+// Applications is every application the owner made at k's company, k's own
+// included and at any age, newest first (then by key). id is the company
+// identity they were gathered under, "" when the posting has none; the list
+// is then nil. The caller owns the returned slice.
+func (ix *Index) Applications(k posting.Key, company string) (id string, apps []Prior) {
+	if ix == nil {
+		return "", nil
+	}
+	ix.g.mu.Lock()
+	id = ix.g.id(k, company)
+	ix.g.mu.Unlock()
+	if id == "" {
+		return "", nil
+	}
+	apps = slices.Clone(ix.applied[id])
+	slices.SortFunc(apps, func(a, b Prior) int {
+		if c := b.At.Compare(a.At); c != 0 {
+			return c
+		}
+		return strings.Compare(string(a.Key), string(b.Key))
+	})
+	return id, apps
+}
+
+// Company is the company identity of a posting with key k and company name
+// company, as Applications and RepeatApply gather by it; "" when it has none.
+func (ix *Index) Company(k posting.Key, company string) string {
+	if ix == nil {
+		return ""
+	}
+	ix.g.mu.Lock()
+	defer ix.g.mu.Unlock()
+	return ix.g.id(k, company)
+}
+
+// SameRole reports whether two titles name one role, as Repost groups them
+// (pipeline.RoleTitle). A title that folds to nothing names no role.
+func SameRole(a, b string) bool {
+	ra := roleTitle(a)
+	return ra != "" && ra == roleTitle(b)
+}
+
 // relisted is one posting in a role group.
 type relisted struct {
 	key   posting.Key

@@ -1,0 +1,699 @@
+package fillissues
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// vectorLine is the one line of extension/test/vectors/fill-report.json, the exact shape the Mac app writes.
+func vectorLine(t *testing.T) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "extension", "test", "vectors", "fill-report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Line struct {
+			Value map[string]any `json:"value"`
+		} `json:"line"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil || v.Line.Value == nil {
+		t.Fatalf("vector line: %v", err)
+	}
+	return v.Line.Value
+}
+
+// variant is a copy of the vector line with edit applied; at, build and host are the stamp.
+func variant(t *testing.T, at, build, host string, edit func(line, report map[string]any)) string {
+	t.Helper()
+	raw, _ := json.Marshal(vectorLine(t))
+	var line map[string]any
+	if err := json.Unmarshal(raw, &line); err != nil {
+		t.Fatal(err)
+	}
+	line["at"], line["build"], line["host"] = at, build, host
+	if build != "" {
+		line["version"] = "0.1.0"
+	}
+	if edit != nil {
+		edit(line, line["report"].(map[string]any))
+	}
+	out, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func writeLog(t *testing.T, name string, lines ...string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func onlyHost(t *testing.T, r Result) Host {
+	t.Helper()
+	if len(r.Portals) != 1 || len(r.Portals[0].Hosts) != 1 {
+		t.Fatalf("want one portal with one host, got %+v", r.Portals)
+	}
+	return r.Portals[0].Hosts[0]
+}
+
+func TestVectorLineParsesAndGroups(t *testing.T) {
+	line := variant(t, "2026-12-03T20:00:00.000Z", "20261203-a3cfb9c8", "boards.greenhouse.io", nil)
+	l, err := Read([]string{writeLog(t, "fill-reports.jsonl", line, line)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Total != 2 || l.Skipped != 0 || len(l.Lines) != 2 {
+		t.Fatalf("total %d skipped %d lines %d", l.Total, l.Skipped, len(l.Lines))
+	}
+	r := Aggregate(l, Options{Limit: 50})
+	if r.FirstAt != "2026-12-03T20:00:00.000Z" || r.LastAt != r.FirstAt || r.Reports != 2 || r.Matched != 2 {
+		t.Errorf("window/counts: %+v", r)
+	}
+	if r.Portals[0].Portal != "workday" {
+		t.Errorf("portal = %q", r.Portals[0].Portal)
+	}
+	h := onlyHost(t, r)
+	if h.Host != "boards.greenhouse.io" || h.Reports != 2 || h.Exits["threw"] != 2 || h.Triggers["fill"] != 2 {
+		t.Errorf("host: %+v", h)
+	}
+	if h.RowsDropped != 6 || h.Dropped != 0 || h.LastVersion != "0.1.0" || h.LastBuild != "20261203-a3cfb9c8" {
+		t.Errorf("sums/last: %+v", h)
+	}
+	if h.IssuesTotal != 2 || len(h.Issues) != 2 || h.Issues[0].Count != 2 || h.Issues[0].PossiblyFixed {
+		t.Fatalf("issues: %+v", h.Issues)
+	}
+	if h.Issues[0].Label != "How did you hear about us?" || h.Issues[0].AutomationID != "sourceDropdown" || h.Issues[0].Reason != "no_option" {
+		t.Errorf("first issue: %+v", h.Issues[0])
+	}
+	if h.Timing == nil || h.Timing.N != 2 || h.Timing.MedianMs != 9400 || h.Timing.P90Ms != 9400 || h.Timing.MaxMs != 9400 ||
+		h.Timing.MeaningMedianMs != 5900 || h.Timing.ContactsMedianMs != 800 || h.Timing.FirstWriteMedianMs != 6100 {
+		t.Errorf("timing: %+v", h.Timing)
+	}
+	if len(h.Errors) != 1 || h.Errors[0].Count != 2 || h.Errors[0].Name != "Error" || h.Errors[0].At != "content.js:12:5" {
+		t.Errorf("errors: %+v", h.Errors)
+	}
+}
+
+func TestTimingStatsAndScanProblems(t *testing.T) {
+	var lines []string
+	for i, ms := range []int{100, 200, 300, 400, 5000} {
+		at := "2026-12-03T20:00:0" + string(rune('0'+i)) + "Z"
+		lines = append(lines, variant(t, at, "b1", "h.example", func(_, rep map[string]any) {
+			rep["ms"].(map[string]any)["total"] = ms
+			if i == 0 {
+				rep["scan"].(map[string]any)["fields"] = 0
+			}
+		}))
+	}
+	// A scan of zero fields on a step is not a scan problem; only Fill's is.
+	lines = append(lines, variant(t, "2026-12-03T20:00:09Z", "b1", "h.example", func(_, rep map[string]any) {
+		rep["trigger"] = "step"
+		rep["scan"].(map[string]any)["fields"] = 0
+		delete(rep, "ms")
+	}))
+	l, err := Read([]string{writeLog(t, "a.jsonl", lines...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	if h.Timing == nil || h.Timing.N != 5 || h.Timing.MedianMs != 300 || h.Timing.P90Ms != 5000 || h.Timing.MaxMs != 5000 {
+		t.Errorf("timing: %+v", h.Timing)
+	}
+	if h.ScanProblems != 1 || len(h.ScanSamples) != 1 || h.ScanSamples[0].Build != "b1" {
+		t.Errorf("scan problems: %d %+v", h.ScanProblems, h.ScanSamples)
+	}
+	if h.Triggers["step"] != 1 {
+		t.Errorf("triggers: %v", h.Triggers)
+	}
+}
+
+func TestScanSamplesCappedCountWhole(t *testing.T) {
+	var lines []string
+	for i := 0; i < 25; i++ {
+		lines = append(lines, variant(t, "2026-12-03T20:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
+			rep["scan"].(map[string]any)["fields"] = 0
+		}))
+	}
+	l, _ := Read([]string{writeLog(t, "a.jsonl", lines...)})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	if h.ScanProblems != 25 || len(h.ScanSamples) != maxScanSamples {
+		t.Errorf("problems %d samples %d", h.ScanProblems, len(h.ScanSamples))
+	}
+}
+
+func TestPossiblyFixedAcrossBuilds(t *testing.T) {
+	drop := func(_, rep map[string]any) { // the newer build no longer leaves the first row
+		rep["rows"] = rep["rows"].([]any)[1:]
+	}
+	old := variant(t, "2026-12-01T10:00:00Z", "20261201-aaaaaaaa", "h.example", nil)
+	newer := variant(t, "2026-12-03T10:00:00Z", "20261203-bbbbbbbb", "h.example", drop)
+	otherHost := variant(t, "2026-12-03T10:00:00Z", "20261203-bbbbbbbb", "other.example", drop)
+	l, err := Read([]string{writeLog(t, "a.jsonl", old, newer, otherHost)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Aggregate(l, Options{Host: "h.example", Limit: 50})
+	h := onlyHost(t, r)
+	byLabel := map[string]Issue{}
+	for _, is := range h.Issues {
+		byLabel[is.Label] = is
+	}
+	gone, kept := byLabel["How did you hear about us?"], byLabel["Preferred name"]
+	if !gone.PossiblyFixed || gone.Count != 1 || gone.LastBuild != "20261201-aaaaaaaa" {
+		t.Errorf("dropped row: %+v", gone)
+	}
+	if kept.PossiblyFixed || kept.Count != 2 || kept.FirstBuild != "20261201-aaaaaaaa" || kept.LastBuild != "20261203-bbbbbbbb" {
+		t.Errorf("kept row: %+v", kept)
+	}
+	if r.Matched != 2 || r.Reports != 3 {
+		t.Errorf("filter changed totals wrongly: matched %d reports %d", r.Matched, r.Reports)
+	}
+}
+
+func TestNotFixedWithoutALaterReportOfTheSameTrigger(t *testing.T) {
+	old := variant(t, "2026-12-01T10:00:00Z", "20261201-aaaaaaaa", "h.example", nil)
+	// The newer build only saw a Submit: it says nothing about Fill's rows.
+	newer := variant(t, "2026-12-03T10:00:00Z", "20261203-bbbbbbbb", "h.example", func(_, rep map[string]any) {
+		rep["trigger"], rep["rows"] = "submit", []any{}
+	})
+	// The same build is not a later build.
+	same := variant(t, "2026-12-01T11:00:00Z", "20261201-aaaaaaaa", "h.example", func(_, rep map[string]any) { rep["rows"] = []any{} })
+	l, _ := Read([]string{writeLog(t, "a.jsonl", old, newer, same)})
+	for _, is := range onlyHost(t, Aggregate(l, Options{Limit: 50})).Issues {
+		if is.PossiblyFixed {
+			t.Errorf("row marked fixed without a later same-trigger report: %+v", is)
+		}
+	}
+}
+
+func TestPossiblyFixedByVersionWhenBuildEmpty(t *testing.T) {
+	old := variant(t, "2026-12-01T10:00:00Z", "", "h.example", func(line, _ map[string]any) { line["version"] = "0.9.0" })
+	newer := variant(t, "2026-12-03T10:00:00Z", "", "h.example", func(line, rep map[string]any) {
+		line["version"], rep["rows"] = "0.10.0", []any{}
+	})
+	l, _ := Read([]string{writeLog(t, "a.jsonl", old, newer)})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	for _, is := range h.Issues {
+		if !is.PossiblyFixed {
+			t.Errorf("0.10.0 is later than 0.9.0 (numeric, not text): %+v", is)
+		}
+	}
+}
+
+func TestMalformedAndOverlongLinesAreCounted(t *testing.T) {
+	good := variant(t, "2026-12-03T10:00:00Z", "b1", "h.example", nil)
+	bad := []string{
+		"{not json",
+		"[]",
+		`{"at":"yesterday","host":"h.example","report":{"v":1,"trigger":"fill"}}`,
+		`{"at":"2026-12-03T10:00:00Z","host":"","report":{"v":1,"trigger":"fill"}}`,
+		`{"at":"2026-12-03T10:00:00Z","host":"h.example","report":{"v":2,"trigger":"fill"}}`,
+		strings.Repeat("x", MaxLineBytes+1),
+		good[:len(good)/2], // a torn write
+	}
+	l, err := Read([]string{writeLog(t, "a.jsonl", append(append([]string{good, ""}, bad...), good)...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Total != 2+len(bad) || l.Skipped != len(bad) || len(l.Lines) != 2 {
+		t.Errorf("total %d skipped %d parsed %d, want %d, %d, 2", l.Total, l.Skipped, len(l.Lines), 2+len(bad), len(bad))
+	}
+	if r := Aggregate(l, Options{Limit: 5}); r.Skipped != len(bad) || r.Lines != l.Total {
+		t.Errorf("result lost the skipped count: %+v", r)
+	}
+}
+
+func TestOversizeFileRefusedWholeNotRead(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "fill-reports.jsonl")
+	if err := os.WriteFile(big, []byte(strings.Repeat("a\n", MaxFileBytes/2+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Read([]string{big})
+	if err == nil || errors.Is(err, ErrNoFiles) || !strings.Contains(err.Error(), "limit") {
+		t.Errorf("oversize file: err = %v", err)
+	}
+	ok := writeLog(t, "fill-reports.1.jsonl", variant(t, "2026-12-03T10:00:00Z", "b1", "h.example", nil))
+	if _, err := Read([]string{big, ok}); err == nil {
+		t.Error("an oversize current file with a fine rotated one must still fail, not read the rotated one alone")
+	}
+}
+
+func TestMissingEmptyAndPresent(t *testing.T) {
+	dir := t.TempDir()
+	cur, old := filepath.Join(dir, "fill-reports.jsonl"), filepath.Join(dir, "fill-reports.1.jsonl")
+	if _, err := Read([]string{cur, old}); !errors.Is(err, ErrNoFiles) {
+		t.Errorf("no files: err = %v, want ErrNoFiles", err)
+	}
+	if err := os.WriteFile(cur, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Read([]string{cur, old})
+	if err != nil || len(l.Lines) != 0 || l.Total != 0 {
+		t.Fatalf("empty file: %+v %v", l, err)
+	}
+	r := Aggregate(l, Options{Limit: 5})
+	if r.Reports != 0 || r.FirstAt != "" || len(r.Portals) != 0 {
+		t.Errorf("empty aggregate: %+v", r)
+	}
+}
+
+func TestNonRegularFileIsAnError(t *testing.T) {
+	_, err := Read([]string{t.TempDir()})
+	if err == nil || errors.Is(err, ErrNoFiles) || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("directory as log: err = %v", err)
+	}
+}
+
+func TestRotatedGenerationIsReadFirst(t *testing.T) {
+	dir := t.TempDir()
+	cur := filepath.Join(dir, "fill-reports.jsonl")
+	old := filepath.Join(dir, "fill-reports.1.jsonl")
+	os.WriteFile(old, []byte(variant(t, "2026-12-01T10:00:00Z", "b0", "old.example", nil)+"\n"), 0o600)
+	os.WriteFile(cur, []byte(variant(t, "2026-12-03T10:00:00Z", "b1", "new.example", nil)+"\n"), 0o600)
+	l, err := Read([]string{cur, old})
+	if err != nil || len(l.Lines) != 2 || l.Lines[0].Host != "old.example" || l.Lines[1].Host != "new.example" {
+		t.Fatalf("order: %+v %v", l, err)
+	}
+	if _, err := Read([]string{cur, old, cur}); err == nil {
+		t.Error("more than two paths must be refused")
+	}
+}
+
+func TestFiltersAndLimit(t *testing.T) {
+	var lines []string
+	for i := 0; i < 6; i++ {
+		lbl := "Question " + string(rune('A'+i))
+		lines = append(lines, variant(t, "2026-12-03T10:00:00Z", "b1", "a.example", func(_, rep map[string]any) {
+			rep["rows"].([]any)[0].(map[string]any)["label"] = lbl
+		}))
+	}
+	lines = append(lines, variant(t, "2026-12-03T10:00:00Z", "b1", "b.example", func(_, rep map[string]any) { rep["portal"] = "lever" }))
+	l, _ := Read([]string{writeLog(t, "a.jsonl", lines...)})
+
+	r := Aggregate(l, Options{Portal: "lever", Limit: 50})
+	if r.Matched != 1 || len(r.Portals) != 1 || r.Portals[0].Hosts[0].Host != "b.example" {
+		t.Errorf("portal filter: %+v", r)
+	}
+	if r := Aggregate(l, Options{Host: "nope.example", Limit: 50}); r.Matched != 0 || len(r.Portals) != 0 || r.Reports != 7 {
+		t.Errorf("host filter with no match: %+v", r)
+	}
+	r = Aggregate(l, Options{Host: "a.example", Limit: 3})
+	h := onlyHost(t, r)
+	// 6 distinct first rows plus the shared second row.
+	if h.IssuesTotal != 7 || len(h.Issues) != 3 || h.IssuesHidden != 4 {
+		t.Errorf("limit: total %d shown %d hidden %d", h.IssuesTotal, len(h.Issues), h.IssuesHidden)
+	}
+	if h.Issues[0].Label != "Preferred name" || h.Issues[0].Count != 6 {
+		t.Errorf("count desc order: %+v", h.Issues[0])
+	}
+}
+
+func TestErrorsGroupByNameMessageAndFirstFrame(t *testing.T) {
+	mk := func(msg, frame string) string {
+		return variant(t, "2026-12-03T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
+			rep["error"] = map[string]any{"name": "Error", "message": msg, "at": []any{frame}}
+		})
+	}
+	l, _ := Read([]string{writeLog(t, "a.jsonl", mk("boom", "a.js:1:1"), mk("boom", "a.js:1:1"), mk("boom", "b.js:2:2"), mk("bang", "a.js:1:1"))})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 2}))
+	if h.ErrorsTotal != 3 || len(h.Errors) != 2 || h.ErrorsHidden != 1 || h.Errors[0].Count != 2 {
+		t.Errorf("errors: %+v", h)
+	}
+}
+
+func TestCompareRelease(t *testing.T) {
+	for _, c := range []struct {
+		ab, av, bb, bv string
+		want           int
+	}{
+		{"20261203-a", "", "20261201-b", "", 1},
+		{"20261201-a", "", "20261203-b", "", -1},
+		{"", "0.10.0", "", "0.9.0", 1},
+		{"", "1.2", "", "1.2.0", 0},
+		{"", "1.0", "x", "0.9", 1}, // one side has no build: versions decide
+		{"", "garbage", "", "0", 0},
+	} {
+		got := compareRelease(c.ab, c.av, c.bb, c.bv)
+		if (got > 0) != (c.want > 0) || (got < 0) != (c.want < 0) {
+			t.Errorf("compareRelease(%q,%q,%q,%q) = %d, want sign %d", c.ab, c.av, c.bb, c.bv, got, c.want)
+		}
+	}
+}
+
+func TestDetailViaAndRowMsAreCountedNotKeyed(t *testing.T) {
+	mk := func(detail, via, band string, ms any) string {
+		return variant(t, "2026-12-03T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
+			row := rep["rows"].([]any)[0].(map[string]any)
+			for k, v := range map[string]any{"detail": detail, "via": via, "band": band, "ms": ms} {
+				if v == "" || v == nil {
+					delete(row, k)
+				} else {
+					row[k] = v
+				}
+			}
+		})
+	}
+	lines := []string{
+		mk("type_to_search", "fuzzy", "mid", 1800),
+		mk("type_to_search", "fuzzy", "mid", 200),
+		mk("type_to_search", "label", "high", 100),
+		mk("none_chosen", "fuzzy", "low", nil),
+		mk("", "", "", nil),
+	}
+	l, _ := Read([]string{writeLog(t, "a.jsonl", lines...)})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	var is Issue
+	for _, c := range h.Issues {
+		if c.Label == "How did you hear about us?" {
+			is = c
+		}
+	}
+	if is.Count != 5 {
+		t.Fatalf("detail, via and ms must not split the issue: count %d in %+v", is.Count, h.Issues)
+	}
+	if len(is.Details) != 2 || is.Details[0] != (Tally{"type_to_search", 3}) || is.Details[1] != (Tally{"none_chosen", 1}) {
+		t.Errorf("details: %+v", is.Details)
+	}
+	if len(is.Vias) != 3 || is.Vias[0] != (Tally{"fuzzy/mid", 2}) || is.Vias[1] != (Tally{"fuzzy/low", 1}) || is.Vias[2] != (Tally{"label/high", 1}) {
+		t.Errorf("vias: %+v", is.Vias)
+	}
+	if is.MedianMs == nil || *is.MedianMs != 200 {
+		t.Errorf("median ms: %v", is.MedianMs)
+	}
+	// A row with no ms at all has no median, and its tallies are [] in JSON, never null.
+	l2, _ := Read([]string{writeLog(t, "b.jsonl", mk("", "", "", nil))})
+	is2 := onlyHost(t, Aggregate(l2, Options{Limit: 50})).Issues[0]
+	raw, _ := json.Marshal(is2)
+	if is2.MedianMs != nil || !strings.Contains(string(raw), `"details":[]`) || !strings.Contains(string(raw), `"vias":[]`) || strings.Contains(string(raw), "median_ms") {
+		t.Errorf("empty case json: %s", raw)
+	}
+}
+
+func TestCallsMeaningStatesAndSlowestFields(t *testing.T) {
+	var lines []string
+	for i, c := range []int{1, 3, 9} {
+		lines = append(lines, variant(t, "2026-12-03T10:00:0"+string(rune('0'+i))+"Z", "b1", "h.example", func(_, rep map[string]any) {
+			rep["calls"] = map[string]any{"contacts": c, "choose": c * 2, "similar": 0}
+			rep["meaning"] = map[string]any{"state": []string{"ran", "ran", "down"}[i], "omitted": 0}
+			var slow []any
+			for j := 0; j < 6; j++ { // six widget/kind groups; only five are kept
+				slow = append(slow, map[string]any{"widget": "native", "kind": "k" + string(rune('a'+j)), "ms": (j + 1) * 100 * (i + 1), "reason": "filled"})
+			}
+			rep["slow"] = slow[:5]
+			if i == 2 {
+				rep["slow"] = slow[1:]
+			}
+		}))
+	}
+	// A step report with calls and slow entries is not Fill's and is left out.
+	lines = append(lines, variant(t, "2026-12-03T10:00:09Z", "b1", "h.example", func(_, rep map[string]any) {
+		rep["trigger"] = "step"
+		rep["calls"] = map[string]any{"contacts": 99, "choose": 99, "similar": 99}
+	}))
+	l, _ := Read([]string{writeLog(t, "a.jsonl", lines...)})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	if h.Calls == nil || h.Calls.N != 3 || h.Calls.ContactsMedian != 3 || h.Calls.ChooseMedian != 6 || h.Calls.SimilarMedian != 0 {
+		t.Errorf("calls: %+v", h.Calls)
+	}
+	if h.MeaningStates["ran"] != 2 || h.MeaningStates["down"] != 1 || len(h.MeaningStates) != 2 {
+		t.Errorf("meaning states: %v", h.MeaningStates)
+	}
+	if len(h.Slowest) != maxSlowGroups {
+		t.Fatalf("slowest: %+v", h.Slowest)
+	}
+	for i := 1; i < len(h.Slowest); i++ {
+		if h.Slowest[i-1].MedianMs < h.Slowest[i].MedianMs {
+			t.Errorf("slowest not sorted by median: %+v", h.Slowest)
+		}
+	}
+	if top := h.Slowest[0]; top.Widget != "native" || top.Kind != "kf" || top.N != 1 || top.MaxMs != 1800 {
+		t.Errorf("top slow group: %+v", top)
+	}
+}
+
+func TestNoCallsNoMeaningNoSlowLeavesThemOut(t *testing.T) {
+	l, _ := Read([]string{writeLog(t, "a.jsonl", variant(t, "2026-12-03T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
+		delete(rep, "calls")
+		delete(rep, "meaning")
+		delete(rep, "slow")
+	}))})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 5}))
+	raw, _ := json.Marshal(h)
+	if h.Calls != nil || h.MeaningStates != nil || h.Slowest != nil || strings.Contains(string(raw), "slowest") || strings.Contains(string(raw), "meaning_states") {
+		t.Errorf("absent data must not read as zeros: %s", raw)
+	}
+}
+
+func TestJSONV2DuplicateKeysAreSkippedNotFatal(t *testing.T) {
+	good := variant(t, "2026-12-03T10:00:00Z", "b1", "h.example", nil)
+	dupTop := strings.Replace(good, `"host":"h.example"`, `"host":"h.example","host":"other.example"`, 1)
+	dupNested := strings.Replace(good, `"trigger":"fill"`, `"trigger":"fill","trigger":"step"`, 1)
+	if dupTop == good || dupNested == good {
+		t.Fatal("the duplicate-key fixtures were not built")
+	}
+	l, err := Read([]string{writeLog(t, "a.jsonl", good, dupTop, dupNested, good)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Total != 4 || l.Skipped != 2 || len(l.Lines) != 2 {
+		t.Errorf("total %d skipped %d parsed %d, want 4, 2, 2", l.Total, l.Skipped, len(l.Lines))
+	}
+}
+
+func TestJSONV2UnknownMembersToleratedNamesCaseSensitive(t *testing.T) {
+	extra := variant(t, "2026-12-03T10:00:00Z", "b1", "h.example", func(line, rep map[string]any) {
+		line["futureLineField"] = map[string]any{"a": 1}
+		rep["futureReportField"] = []any{1, 2}
+		rep["rows"].([]any)[0].(map[string]any)["futureRowField"] = "x"
+	})
+	wrongCase := strings.Replace(variant(t, "2026-12-03T10:00:00Z", "b1", "h.example", nil), `"host":`, `"Host":`, 1)
+	l, err := Read([]string{writeLog(t, "a.jsonl", extra, wrongCase)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Lines) != 1 || l.Skipped != 1 || len(l.Lines[0].Report.Rows) != 2 {
+		t.Errorf("parsed %d skipped %d: unknown members must be tolerated and a wrong-case name must not match host", len(l.Lines), l.Skipped)
+	}
+}
+
+// rowsLine is a report line of trigger with exactly these rows, each a [reason, label, name, kind] (cls standard).
+func rowsLine(t *testing.T, at, host, trigger string, rows ...[4]string) string {
+	t.Helper()
+	return variant(t, at, "b1", host, func(_, rep map[string]any) {
+		rep["trigger"] = trigger
+		out := []any{}
+		for _, r := range rows {
+			out = append(out, map[string]any{"reason": r[0], "label": r[1], "name": r[2], "kind": r[3], "widget": "native", "cls": "standard", "automationId": "", "autocomplete": "", "required": false, "options": 0})
+		}
+		rep["rows"] = out
+	})
+}
+
+func hostOf(t *testing.T, opt Options, lines ...string) Host {
+	t.Helper()
+	l, err := Read([]string{writeLog(t, "a.jsonl", lines...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return onlyHost(t, Aggregate(l, opt))
+}
+
+func TestAnsweredSinceHidesEarlierRowsOfTheSameField(t *testing.T) {
+	const host = "jobs.example"
+	for _, reason := range []string{"no_match", "not_run", "manual"} {
+		miss := rowsLine(t, "2026-12-03T20:00:00Z", host, "fill", [4]string{reason, "Notice period", "notice", "text"}, [4]string{"no_match", "Still open", "other", "text"})
+		learned := rowsLine(t, "2026-12-03T21:00:00Z", host, "capture", [4]string{"learned", "Notice period", "notice", "text"})
+		h := hostOf(t, Options{Limit: 50}, miss, learned)
+		if h.IssuesTotal != 1 || len(h.Issues) != 1 || h.Issues[0].Label != "Still open" || h.IssuesAnswered != 1 {
+			t.Errorf("%s: default view: total %d issues %+v answered %d", reason, h.IssuesTotal, h.Issues, h.IssuesAnswered)
+		}
+		all := hostOf(t, Options{Limit: 50, All: true}, miss, learned)
+		if all.IssuesTotal != 2 || all.IssuesAnswered != 0 {
+			t.Fatalf("%s: --all: total %d answered %d", reason, all.IssuesTotal, all.IssuesAnswered)
+		}
+		for _, is := range all.Issues {
+			want := ""
+			if is.Label == "Notice period" {
+				want = "2026-12-03T21:00:00Z"
+			}
+			if is.AnsweredSince != want {
+				t.Errorf("%s: %q answered since %q, want %q", reason, is.Label, is.AnsweredSince, want)
+			}
+		}
+	}
+}
+
+func TestLearnedRowsAreNeverListedAsIssues(t *testing.T) {
+	learned := rowsLine(t, "2026-12-03T21:00:00Z", "jobs.example", "capture", [4]string{"learned", "Notice period", "notice", "text"})
+	h := hostOf(t, Options{Limit: 50, All: true}, learned)
+	if h.IssuesTotal != 0 || len(h.Issues) != 0 || h.Triggers["capture"] != 1 {
+		t.Errorf("issues %+v triggers %v", h.Issues, h.Triggers)
+	}
+}
+
+func TestAnsweredOnlyByALaterCaptureOnTheSameHostAndField(t *testing.T) {
+	const host = "jobs.example"
+	miss := func(at string) string {
+		return rowsLine(t, at, host, "fill", [4]string{"no_match", "Notice period", "notice", "text"})
+	}
+	learn := func(at, h, label, name, kind string) string {
+		return rowsLine(t, at, h, "capture", [4]string{"learned", label, name, kind})
+	}
+	open := func(name string, want bool, lines ...string) {
+		t.Helper()
+		h := hostOf(t, Options{Limit: 50}, lines...)
+		if got := len(h.Issues) == 1; got != want {
+			t.Errorf("%s: still open = %v, want %v (answered %d)", name, got, want, h.IssuesAnswered)
+		}
+	}
+	// A report is one host's: the same field on another host does not answer this one.
+	l, _ := Read([]string{writeLog(t, "o.jsonl", miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", "other.example", "Notice period", "notice", "text"))})
+	for _, p := range Aggregate(l, Options{Limit: 50}).Portals {
+		for _, h := range p.Hosts {
+			if h.Host == host && (len(h.Issues) != 1 || h.IssuesAnswered != 0) {
+				t.Errorf("another host's capture answered %s: %+v", host, h)
+			}
+		}
+	}
+	open("learned before the miss", true, learn("2026-12-03T19:00:00Z", host, "Notice period", "notice", "text"), miss("2026-12-03T20:00:00Z"))
+	open("learned, then it was missed again", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Notice period", "notice", "text"), miss("2026-12-03T22:00:00Z"))
+	open("same instant is not later", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T20:00:00Z", host, "Notice period", "notice", "text"))
+	open("another label", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Start date", "notice", "text"))
+	open("another name", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Notice period", "start", "text"))
+	open("another kind", true, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Notice period", "notice", "select"))
+	open("answered", false, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T21:00:00Z", host, "Notice period", "notice", "text"))
+	// Of several captures the first one after the last miss is the time reported.
+	h := hostOf(t, Options{Limit: 50, All: true}, miss("2026-12-03T20:00:00Z"), learn("2026-12-03T23:00:00Z", host, "Notice period", "notice", "text"), learn("2026-12-03T21:00:00Z", host, "Notice period", "notice", "text"))
+	if len(h.Issues) != 1 || h.Issues[0].AnsweredSince != "2026-12-03T21:00:00Z" {
+		t.Errorf("first capture after the miss: %+v", h.Issues)
+	}
+}
+
+func TestOnlyNoMatchNotRunAndManualCanBeAnswered(t *testing.T) {
+	for _, reason := range []string{"no_option", "untouchable", "empty_required", "invalid", "check", "corrected"} {
+		miss := rowsLine(t, "2026-12-03T20:00:00Z", "jobs.example", "fill", [4]string{reason, "Notice period", "notice", "text"})
+		learned := rowsLine(t, "2026-12-03T21:00:00Z", "jobs.example", "capture", [4]string{"learned", "Notice period", "notice", "text"})
+		h := hostOf(t, Options{Limit: 50}, miss, learned)
+		if len(h.Issues) != 1 || h.IssuesAnswered != 0 || h.Issues[0].AnsweredSince != "" {
+			t.Errorf("%s was answered: %+v", reason, h)
+		}
+	}
+}
+
+func TestAFieldWithNoLabelAndNoNameIsNeverAnswered(t *testing.T) {
+	anon := func(at, trigger, reason string) string {
+		return variant(t, at, "b1", "jobs.example", func(_, rep map[string]any) {
+			rep["trigger"] = trigger
+			rep["rows"] = []any{map[string]any{"reason": reason, "label": "", "name": "", "kind": "select", "widget": "native", "cls": "self_id", "automationId": "", "autocomplete": "", "required": false, "options": 0}}
+		})
+	}
+	h := hostOf(t, Options{Limit: 50}, anon("2026-12-03T20:00:00Z", "fill", "no_match"), anon("2026-12-03T21:00:00Z", "capture", "learned"))
+	if len(h.Issues) != 1 || h.IssuesAnswered != 0 {
+		t.Errorf("an unnamed self-ID field was answered by another unnamed one: %+v", h)
+	}
+}
+
+func TestBankReadTimingSplitsNativeFromQueue(t *testing.T) {
+	timed := func(at string, bank int, native, chunks *int) string {
+		return variant(t, at, "b1", "jobs.example", func(_, rep map[string]any) {
+			ms := rep["ms"].(map[string]any)
+			ms["bank"] = bank
+			if native != nil {
+				ms["bankNative"], ms["bankChunks"] = *native, *chunks
+			}
+		})
+	}
+	n := func(v int) *int { return &v }
+	h := hostOf(t, Options{Limit: 50},
+		timed("2026-12-03T20:00:01Z", 3200, n(300), n(3)),
+		timed("2026-12-03T20:00:02Z", 900, n(100), n(1)),
+		timed("2026-12-03T20:00:03Z", 40, n(30), n(1)),
+		timed("2026-12-03T20:00:04Z", 700, nil, nil), // an older build: counted in the bank wait, not in the native split
+		timed("2026-12-03T20:00:05Z", 10, n(50), n(2)), // native over the wait: overhead is never negative
+	)
+	tm := h.Timing
+	if tm == nil || tm.N != 5 || tm.BankMedianMs != 700 || tm.BankMaxMs != 3200 || tm.BankSlow != 3 {
+		t.Fatalf("bank wait: %+v", tm)
+	}
+	b := tm.BankNative
+	if b == nil || b.N != 4 || b.NativeMedianMs != 50 || b.NativeMaxMs != 300 || b.OverheadMedianMs != 10 || b.ChunksMedian != 1 {
+		t.Fatalf("native split: %+v", b)
+	}
+	none := hostOf(t, Options{Limit: 50}, timed("2026-12-03T20:00:01Z", 900, nil, nil))
+	if none.Timing == nil || none.Timing.BankNative != nil || none.Timing.BankMedianMs != 900 {
+		t.Errorf("untimed reads must not read as a zero-time native split: %+v", none.Timing)
+	}
+}
+
+func TestBankNativeFieldsMustComeTogether(t *testing.T) {
+	// A hostile or damaged log: native time without a chunk count is not a timed read.
+	line := variant(t, "2026-12-03T20:00:01Z", "b1", "jobs.example", func(_, rep map[string]any) {
+		rep["ms"].(map[string]any)["bankNative"] = 500
+	})
+	h := hostOf(t, Options{Limit: 50}, line)
+	if h.Timing == nil || h.Timing.BankNative != nil {
+		t.Errorf("half a timing was used: %+v", h.Timing)
+	}
+}
+
+// The prompt details the extension names (fillreportwire.ts DETAILS) are read and tallied like the older ones: this reader
+// holds no list of its own, so a name the extension adds needs no change here, and this keeps it that way.
+func TestWorkdayPromptDetailsAreTallied(t *testing.T) {
+	details := []string{"no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone", "list_empty", "fill_error", "search_slow"}
+	var lines []string
+	for _, d := range details {
+		lines = append(lines, variant(t, "2026-12-04T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
+			rep["rows"].([]any)[0].(map[string]any)["detail"] = d
+		}))
+	}
+	l, _ := Read([]string{writeLog(t, "p.jsonl", lines...)})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	var is Issue
+	for _, c := range h.Issues {
+		if c.Label == "How did you hear about us?" {
+			is = c
+		}
+	}
+	if is.Count != len(details) || len(is.Details) != len(details) {
+		t.Fatalf("each prompt detail is one row of one issue: count %d, details %+v", is.Count, is.Details)
+	}
+	seen := map[string]int{}
+	for _, tl := range is.Details {
+		seen[tl.Value] = tl.Count
+	}
+	for _, d := range details {
+		if seen[d] != 1 {
+			t.Errorf("detail %q: tallied %d times, want 1 (%+v)", d, seen[d], is.Details)
+		}
+	}
+}
+
+// Guards existing behaviour (it passes on the code before the fill report grew list_empty and fill_error): a detail this reader
+// has never heard of (a newer extension's) keeps the row, counted as an issue with its detail, never dropped for it.
+func TestUnknownDetailGuardKeepsTheRow(t *testing.T) {
+	line := variant(t, "2026-12-04T10:00:00Z", "b1", "h.example", func(_, rep map[string]any) {
+		rep["rows"].([]any)[0].(map[string]any)["detail"] = "a_detail_from_a_newer_build"
+	})
+	l, _ := Read([]string{writeLog(t, "u.jsonl", line)})
+	h := onlyHost(t, Aggregate(l, Options{Limit: 50}))
+	var is Issue
+	for _, c := range h.Issues {
+		if c.Label == "How did you hear about us?" {
+			is = c
+		}
+	}
+	if is.Count != 1 || len(is.Details) != 1 || is.Details[0].Value != "a_detail_from_a_newer_build" {
+		t.Fatalf("the row must survive with its detail: count %d, details %+v", is.Count, is.Details)
+	}
+}

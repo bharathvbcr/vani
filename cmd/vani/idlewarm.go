@@ -218,6 +218,10 @@ type idleState struct {
 	Total        idleCounts `json:"total,omitzero"`         // every window since the file began
 	NextEligible time.Time  `json:"next_eligible,omitzero"` // no window before this (backoff)
 	BackoffSec   int64      `json:"backoff_sec,omitempty"`  // the current backoff step
+	// Snapshot is the semantic.snapshot the backoff was set under. A backoff for
+	// a model that could not load says nothing about another one: when the
+	// configured snapshot changes, the next check tries it at once.
+	Snapshot string `json:"snapshot,omitempty"`
 	// VectorsRebuilt: the last window found the vector log unreadable and
 	// started it again.
 	VectorsRebuilt bool `json:"vectors_rebuilt,omitempty"`
@@ -260,7 +264,7 @@ func writeIdleState(stateDir string, st idleState) error {
 // too big, truncated or from another version is an error, which a reader says
 // rather than showing an empty state.
 func readIdleState(stateDir string) (idleState, error) {
-	f, err := os.Open(idleStatePath(stateDir))
+	f, err := atomicfile.Open(idleStatePath(stateDir))
 	if errors.Is(err, os.ErrNotExist) {
 		return idleState{}, nil
 	}
@@ -457,6 +461,9 @@ func (w *idleWarmer) step(ctx context.Context) time.Duration {
 		// read must not read as one that says nothing.
 		fmt.Fprintf(w.stderr, "vani: idle warm: %s; starting its state again\n", oneLine(rerr.Error(), 200))
 		st = idleState{}
+	}
+	if st.BackoffSec > 0 && st.Snapshot != cfg.Semantic.Snapshot {
+		st.BackoffSec, st.NextEligible = 0, time.Time{} // the model was moved or replaced: try the one configured now
 	}
 	if rem := st.NextEligible.Sub(at); rem > 0 {
 		return min(rem, idleBackoffMax) // a clock set back must not park it for good
@@ -710,6 +717,7 @@ func (w *idleWarmer) backoff(st *idleState, why string) time.Duration {
 	d = min(d, idleBackoffMax)
 	st.BackoffSec = int64(d / time.Second)
 	st.NextEligible = now().Add(d)
+	st.Snapshot = w.cfg().Semantic.Snapshot
 	w.record(st, idleBackoff, fmt.Sprintf("backing off %s: %s", d, why))
 	return d
 }

@@ -12,15 +12,18 @@ import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapply";
 import type { FormAuditReport } from "./formaudit";
+import { type FillReport, validateFillReport } from "./fillreportwire";
+import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
+import { validBudget } from "./nativewait";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
 type ContactsMessage =
   /** Jarvis contact catalog. put/get/import carry values to the host only; the background does not log them. */
   | { type: "contacts"; op: "put"; key: string; text: string }
-  | { type: "contacts"; op: "get"; key: string }
+  | { type: "contacts"; op: "get"; key: string; budgetMs?: number }
   | { type: "contacts"; op: "list" }
-  | { type: "contacts"; op: "choose"; label: string; kind: string }
+  | { type: "contacts"; op: "choose"; label: string; kind: string; budgetMs?: number }
   | { type: "contacts"; op: "import"; items: { key: string; text: string }[] };
 
 /**
@@ -33,16 +36,24 @@ type ContactsMessage =
  */
 export type PageToBackground =
   | { type: "getBank"; fresh?: boolean } // fresh: skip the background's 2 s memo (Fill: the Mac app may have changed behind it)
-  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string }
+  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "filled"; keys: string[] }
+  /** What a Fill, step, Submit, Review, Apply, Suggest, correction or undo could not finish (fillreportwire.ts): page text and reasons, never values. The background adds the hosts from the sender. */
+  | { type: "fillReport"; report: FillReport }
   /** Only the question label and the posting as shown on the page: never field values or bank content. */
   | { type: "draft"; question: string; job: JobInfo; maxWords?: number; attempt?: number }
   | Extract<ContactsMessage, { op: "get" | "choose" }>
-  /** A job in the Vani Apply agent: a request built by buildSuggestRequest or buildDraftRequest (labels and the posting only). */
-  | { type: "jobStart"; kind: "suggest" | "draft" | "resume" | "resumeJob"; request: object }
+  /**
+   * A job in the Vani Apply agent: a request built by buildSuggestRequest or buildDraftRequest (labels and the posting only), a
+   * resume build, or Review's buildAutofillRequest, which also carries field values and saved answers (autofilljob.ts says which).
+   */
+  | { type: "jobStart"; kind: JobKind; request: object }
   | { type: "jobPoll"; job: string }
-  /** Whether two wordings ask the same question, answered by the Mac app's on-device model. Two question labels, never a field value or a saved answer. */
-  | { type: "sameQuestion"; a: string; b: string }
+  /**
+   * Which texts read alike, by on-device embedding (the Mac app's similar op, similar.ts): the first `split` texts against the rest.
+   * Labels and saved wordings, or (private: embedded and forgotten, never cached) one saved value and a field's options.
+   */
+  | { type: "similar"; texts: string[]; split: number; private: boolean; minCos: number }
   // Offering to mark a job Applied (applied.ts). The background looks the page up under the URL the page sends only if it
   // is on the sender's own origin (pageSentURL: a single-page board pushes new URLs the browser's sender.url never shows), else the sender URL; keeps the offer for the sender's tab, and marks only on appliedMark.
   | { type: "appliedSignal"; url?: string }
@@ -61,17 +72,21 @@ export type PageToBackground =
   | { type: "ingestJobs"; page: IngestPage; saveSearch: boolean; jobs: IngestJob[] }
   // The resume and cover letter chosen for the sender's page (resume.ts keys them by the browser's sender URL).
   // resumePreview asks the Mac app to open that file in Preview for the sender's own frame.
-  | { type: "coverGet" }
-  | { type: "resumeGet" }
+  // budgetMs: the time a Fill has left (nativewait.ts); the background waits on the Mac app no longer than that.
+  | { type: "coverGet"; budgetMs?: number }
+  | { type: "resumeGet"; budgetMs?: number }
+  // The newest resume bound for any job (name and date only), and binding it to the sender's page: the one-click offer.
+  | { type: "resumeRecent" }
+  | { type: "resumeUseRecent" }
   | { type: "resumePut"; name: string; pdf: string }
   | { type: "resumePreview" }
   | { type: "resumeShow"; name: string; pdf: string }
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /**
-   * The in-page panel is about to fill its own frame. One claim per tab; a second claim is refused.
-   * Cleared by fillSettled from that frame, or when the tab is removed. A frame reply timing out does not clear it.
+   * The in-page panel's Fill: the tab-wide fill, for the sender's own tab (the browser says which; the message names none).
+   * The reply carries counts only (FillCounts), never another frame's outcomes or labels. A fill already in flight in the tab refuses it.
    */
-  | { type: "fillClaim" }
+  | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean }
   /** The content fill() returned or threw. The sender's frame only. */
   | { type: "fillSettled" };
 
@@ -81,7 +96,7 @@ export type PageToBackground =
  */
 export type ExtensionToBackground =
   | { type: "getBank"; fresh?: boolean }
-  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string }
+  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "setSettings"; settings: Partial<Settings> }
   | { type: "deleteAnswer"; key: string }
   | { type: "editAnswer"; key: string; value: string[]; review?: boolean }
@@ -119,7 +134,12 @@ export type DraftResponse = DraftReply;
 
 export type ToContent =
   | { type: "scan" }
-  | { type: "fill"; overwrite?: boolean; typeahead?: boolean }
+  /** `reopen`: bring back this frame's panel if the owner closed it (the background sets it, from who asked: see background.ts reopenFor). */
+  | { type: "fill"; overwrite?: boolean; typeahead?: boolean; reopen?: boolean }
+  /** A tab-wide fill found no form field in any frame: to the top frame only, which logs one report and says so in its panel (`shown`). */
+  | { type: "noFields" }
+  /** A Fill was pressed while this tab's fill is running: a frame that is filling says so in its panel; the others stay silent (`shown`). */
+  | { type: "stillFilling" }
   /** The owner turned Submit this page on. Fill, Draft and scan do not send it. */
   | { type: "submitPage"; armed: true }
   | { type: "capture" }
@@ -161,30 +181,41 @@ const optBool = (x: unknown) => x === undefined || typeof x === "boolean";
 /** A tab id the background will pass to chrome.tabs.get. A float or a negative is not one. */
 const optTabId = (m: Record<string, unknown>) => m.tabId === undefined || (typeof m.tabId === "number" && Number.isInteger(m.tabId) && m.tabId >= 0 && m.tabId <= Number.MAX_SAFE_INTEGER);
 const optOrdinal = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 10000);
-/** The longest question label sameQuestion carries (the host's own bound). */
-export const MAX_SAME_LABEL = 300;
-const label = (x: unknown) => typeof x === "string" && x.length > 0 && x.length <= MAX_SAME_LABEL;
+/** The longest text, and the most texts, one similar request carries (the host's own bounds). */
+export const MAX_SIMILAR_TEXT = 300;
+export const MAX_SIMILAR_TEXTS = 600;
+const simText = (x: unknown) => typeof x === "string" && x.length > 0 && x.length <= MAX_SIMILAR_TEXT && x.trim() !== "";
+/** A well-formed similar message: the host checks the same again. */
+export function similarMessage(m: Record<string, unknown>): boolean {
+  const texts = m.texts;
+  return Array.isArray(texts) && texts.length >= 2 && texts.length <= MAX_SIMILAR_TEXTS && texts.every(simText)
+    && typeof m.split === "number" && Number.isInteger(m.split) && m.split >= 1 && m.split < texts.length
+    && typeof m.private === "boolean"
+    && typeof m.minCos === "number" && Number.isFinite(m.minCos) && m.minCos >= 0 && m.minCos <= 1;
+}
+const optBudget = (x: unknown) => x === undefined || validBudget(x);
 const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_ATTEMPT);
 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
 export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, unknown>) => boolean } = {
   getBank: m => m.fresh === undefined || typeof m.fresh === "boolean",
-  capture: m => Array.isArray(m.fields) && typeof m.host === "string" && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)),
+  capture: m => Array.isArray(m.fields) && typeof m.host === "string" && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
   filled: m => Array.isArray(m.keys) && m.keys.every(k => typeof k === "string"),
+  fillReport: m => validateFillReport(m.report) !== null,
   setSettings: m => isRecord(m.settings),
   deleteAnswer: m => typeof m.key === "string",
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
   replaceBank: m => typeof m.json === "string" && utf8Within(m.json, MAX_BANK_BYTES),
   draft: m => typeof m.question === "string" && optAttempt(m.attempt),
   contacts: m => (m.op === "list")
-    || (m.op === "get" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64)
+    || (m.op === "get" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && optBudget(m.budgetMs))
     || (m.op === "put" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && typeof m.text === "string" && m.text.length > 0 && m.text.length <= 10_000)
-    || (m.op === "choose" && typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.kind === "string" && m.kind.length <= 32)
+    || (m.op === "choose" && typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.kind === "string" && m.kind.length <= 32 && optBudget(m.budgetMs))
     || (m.op === "import" && Array.isArray(m.items) && m.items.length <= 9 && m.items.every(item => isRecord(item) && typeof item.key === "string" && typeof item.text === "string" && item.text.length > 0 && item.text.length <= 10_000)),
   contactsCopied: m => m.set === undefined || typeof m.set === "boolean",
-  jobStart: m => m.kind === "suggest" || m.kind === "draft" || m.kind === "resume" || m.kind === "resumeJob",
+  jobStart: m => m.kind === "suggest" || m.kind === "draft" || m.kind === "resume" || m.kind === "resumeJob" || m.kind === "autofill",
   jobPoll: m => typeof m.job === "string",
-  sameQuestion: m => label(m.a) && label(m.b),
+  similar: similarMessage,
   appliedSignal: optTabId,
   appliedPending: optTabId,
   jobRow: () => true,
@@ -194,17 +225,18 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   frameReady: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
-  coverGet: () => true,
+  coverGet: m => optBudget(m.budgetMs),
   coverInfo: m => typeof m.url === "string",
   coverOpen: m => typeof m.url === "string",
-  resumeGet: () => true,
+  resumeGet: m => optBudget(m.budgetMs),
+  resumeRecent: () => true,
+  resumeUseRecent: () => true,
   resumeInfo: m => typeof m.url === "string" && optTabId(m),
   resumePut: m => (m.url === undefined || typeof m.url === "string") && typeof m.name === "string" && typeof m.pdf === "string",
   resumeDelete: m => typeof m.url === "string",
   resumePreview: m => (m.key === undefined || (typeof m.key === "string" && m.key.length <= 2048)) && optTabId(m),
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
-  fillClaim: () => true,
   fillSettled: () => true,
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
 };
@@ -313,6 +345,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   getBank: ANY,
   capture: ANY,
   filled: PAGE,
+  fillReport: PAGE,
   setSettings: POPUP,
   deleteAnswer: POPUP,
   editAnswer: POPUP,
@@ -327,7 +360,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   contactsCopied: POPUP,
   jobStart: PAGE,
   jobPoll: PAGE,
-  sameQuestion: PAGE,
+  similar: PAGE,
   appliedSignal: ANY,
   appliedPending: ANY,
   jobRow: PAGE,
@@ -341,15 +374,17 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   coverInfo: POPUP,
   coverOpen: POPUP,
   resumeGet: PAGE,
+  resumeRecent: PAGE,
+  resumeUseRecent: PAGE,
   resumeInfo: POPUP,
   resumePut: ANY,
   resumeDelete: POPUP,
   resumePreview: ANY,
   resumeShow: PAGE,
   attachResume: PAGE,
-  fillClaim: PAGE,
   fillSettled: PAGE,
-  fillRun: POPUP,
+  // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
+  fillRun: ANY,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -382,7 +417,9 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
 
 export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>) => boolean } = {
   scan: () => true,
-  fill: m => optBool(m.overwrite) && optBool(m.typeahead),
+  fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen),
+  noFields: () => true,
+  stillFilling: () => true,
   submitPage: m => m.armed === true,
   capture: () => true,
   clearMarks: () => true,
@@ -428,7 +465,15 @@ export interface ScanReply {
   portal?: PortalInfo;
   job?: JobInfo;
 }
-export interface FillReply { outcomes: FillOutcome[] }
+/**
+ * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers, or
+ * Vani is turned off on the site. Zero outcomes mean any of these, so a frame says which; a frame that does not (an older one, an
+ * attachResume reply) says nothing, and nothing is assumed about it.
+ */
+export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled"] as const;
+export type FillExit = (typeof FILL_EXITS)[number];
+/** `fields`: how many form fields the frame found (never less than its outcomes). */
+export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }
 /** `unchanged` counts answers the bank already held, which a repeat save skips. */
 /** `refused`: why a save was turned away (capture off for the site, bank unreadable), shown instead of a count of 0. */
 export type CaptureReply = Omit<CaptureResult, "bank"> & { unchanged?: number; refused?: string };
@@ -439,11 +484,17 @@ const COUNTS = ["added", "updated", "skippedSecret", "skippedSelfId", "skippedEm
 const isCount = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
 
 export function isFillReply(r: unknown): r is FillReply {
-  return isRecord(r) && Array.isArray(r.outcomes) && r.outcomes.every(o => isRecord(o) && typeof o.filled === "boolean");
+  return isRecord(r) && Array.isArray(r.outcomes) && r.outcomes.every(o => isRecord(o) && typeof o.filled === "boolean") &&
+    (r.exit === undefined || (typeof r.exit === "string" && (FILL_EXITS as readonly string[]).includes(r.exit))) &&
+    (r.fields === undefined || (typeof r.fields === "number" && Number.isInteger(r.fields) && r.fields >= 0 && r.fields <= 1_000_000));
 }
 
+/** A capture reply's stored rows: indexes into the message's fields, which the background caps at 500. */
+const isStoredRows = (x: unknown): x is number[] =>
+  Array.isArray(x) && x.length <= 500 && x.every(i => Number.isInteger(i) && (i as number) >= 0 && (i as number) < 500);
+
 export function isCaptureReply(r: unknown): r is CaptureReply {
-  return isRecord(r) && COUNTS.every(k => isCount(r[k])) && (r.unchanged === undefined || isCount(r.unchanged)) && (r.skippedFull === undefined || isCount(r.skippedFull)) && (r.refused === undefined || (typeof r.refused === "string" && r.refused.length <= 500));
+  return isRecord(r) && COUNTS.every(k => isCount(r[k])) && (r.unchanged === undefined || isCount(r.unchanged)) && (r.skippedFull === undefined || isCount(r.skippedFull)) && (r.stored === undefined || isStoredRows(r.stored)) && (r.refused === undefined || (typeof r.refused === "string" && r.refused.length <= 500));
 }
 
 export function isScanReply(r: unknown): r is ScanReply {

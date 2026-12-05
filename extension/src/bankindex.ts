@@ -9,7 +9,7 @@
 // order and rebuilds if not. An edit inside one answer (its labels or signatures) is not detectable
 // without re-reading everything; callers that do that must pass a new Bank object.
 import type { Answer, Bank } from "./types";
-import { AUTOCOMPLETE_MEANINGS, contactOf, tokens } from "./normalize";
+import { AUTOCOMPLETE_MEANINGS, contactOf, fitsContact, tokens } from "./normalize";
 import { entryReadings } from "./sections";
 import { intentOf } from "./intents";
 
@@ -83,7 +83,7 @@ function build(answers: Answer[]): BankIndex {
       const it = intentOf(w);
       if (it) { intents.add(it); push(byIntent, it, i); }
       const ct = contactOf(w) || (AUTOCOMPLETE_MEANINGS.has(w) ? w : "");
-      if (ct) { contacts.add(ct); push(byContact, ct, i); }
+      if (ct && fitsContact(ct, a.value)) { contacts.add(ct); push(byContact, ct, i); }
       for (const r of savedReadings(w)) {
         mine.push(r);
         for (const t of r.tokens) push(byToken, t, i);

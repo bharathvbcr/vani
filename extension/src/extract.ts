@@ -7,9 +7,12 @@
 import type { FieldInfo, FieldKind } from "./types";
 import { normalizeLabel } from "./normalize";
 import { maxLengthOf } from "./guards";
+import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } from "./workdayprompt";
 import {
-  type DatePart, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber,
+  type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
+import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
+import { readsAsApplicationDoc, uploadRoot, uploadSeen } from "./wdupload";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
 
@@ -22,6 +25,20 @@ export interface FieldRef {
   manual: string;
   /** For split fields: the role of each element in `els` ("month"|"day"|"year", "code"|"number"). */
   parts?: string[];
+  /**
+   * Set when the field is inside one of Workday's repeatable-section entries (wdsections.ts): the entry's position in its
+   * section, which is the number in the field's "(vani section n)" label. Never sent anywhere: FieldInfo is the wire shape.
+   */
+  entry?: EntryOf;
+}
+
+export interface EntryOf {
+  /** The section's heading id ("Work-Experience-section"). */
+  section: string;
+  /** The entry's 1-based position among its section's entries. */
+  n: number;
+  /** The label occurs more than once in this entry (two "Year" controls): it cannot say which entry a saved answer is for. */
+  repeated?: true;
 }
 
 export interface FormScan {
@@ -260,6 +277,11 @@ function labelledControl(el: HTMLElement): HTMLLabelElement | undefined {
   return i.localName === "input" && (i.type === "checkbox" || i.type === "radio") ? i.labels?.[0] : undefined;
 }
 
+/** A file input in a Workday upload widget whose section asks for the resume or a cover letter: the only hidden uploads the scan reads. */
+function appDocUpload(el: HTMLElement): boolean {
+  return uploadRoot(el) !== null && readsAsApplicationDoc(groupLabel([el]));
+}
+
 function visibleEl(el: HTMLElement, strict: boolean): boolean {
   if (strict) {
     if (trulyVisible(el)) return true;
@@ -267,6 +289,8 @@ function visibleEl(el: HTMLElement, strict: boolean): boolean {
     return !!lab && trulyVisible(lab);
   }
   if (el.getClientRects().length === 0) {
+    // Workday's resume input has no rects of its own: its upload widget is what the person sees and clicks.
+    if (uploadSeen(el) && appDocUpload(el)) return true;
     // Custom-styled radios and checkboxes often hide the native input; their
     // visible <label> is what the user clicks, so count it.
     const lab = (el as HTMLInputElement).labels?.[0];
@@ -309,7 +333,24 @@ function searchBox(el: HTMLElement): boolean {
  */
 function requiredProxy(el: HTMLElement, kind: FieldKind): boolean {
   if (el.localName === "select" || kind === "checkbox" || kind === "radio") return false;
+  if (appDocUpload(el)) return false; // a Workday resume or cover letter input is the widget's own, not a mirror of another control
   return el.getAttribute("aria-hidden") === "true" && el.tabIndex < 0;
+}
+
+/**
+ * A Workday field path: segments joined by "--", one of them an instance of a repeated section
+ * ("workExperience-16--endDate-dateSectionMonth-input"). It names a place in the form, not a question.
+ */
+const SECTION_PATH_ID = /(?:^|--)[A-Za-z][\w-]*-\d+--/;
+
+/**
+ * The last-resort label for a control: its name or id, read as words. A generated id (Workday's carry a 24-byte hex run, or
+ * a section path with an instance number) is not a question: such a label is empty, so it is never matched, saved as a bank
+ * key or sent to the meaning check.
+ */
+function idLabel(el: HTMLElement): string {
+  const raw = (el as HTMLInputElement).name || el.id || "";
+  return /[0-9a-f]{16}/i.test(raw) || SECTION_PATH_ID.test(raw) ? "" : clean(raw.replace(/[_\-[\].]+/g, " "));
 }
 
 /** The question text for a single control. */
@@ -322,8 +363,7 @@ export function labelOf(el: HTMLElement): string {
   if (labels && labels.length > 0) { const t = ownText(labels[0]!); if (t) return t; }
   const q = containerQuestion(el);
   if (q) return q;
-  return clean(el.getAttribute("placeholder")) || clean(el.getAttribute("title")) ||
-    clean(((el as HTMLInputElement).name || el.id || "").replace(/[_\-[\].]+/g, " "));
+  return clean(el.getAttribute("placeholder")) || clean(el.getAttribute("title")) || idLabel(el);
 }
 
 /** The text of an upload button, which names the action and not the document. */
@@ -335,25 +375,71 @@ const UPLOAD_VERB = /^(attach|upload|browse|choose|select|add)( (a |your )?(file
  * (Resume/CV, Cover Letter) is the label of the group around it.
  */
 function fileLabel(el: HTMLElement): string {
+  // Workday's resume input has no question of its own (its id or button text would be the label): the section it sits in asks it.
+  if (uploadRoot(el)) return groupLabel([el]) || labelOf(el);
   const own = labelOf(el);
   if (own && !UPLOAD_VERB.test(own)) return own;
   return groupLabel([el]) || own;
 }
 
+/**
+ * A button dropdown whose accessible name carries the value it shows: Workday's is "<question> <value> [Required]" and
+ * its text is the value ("Phone Device Type Select One Required"). Shape inferred from fill reports, not a captured page.
+ */
+function valueButton(el: HTMLElement): boolean {
+  return el.localName === "button" && el.getAttribute("aria-haspopup") === "listbox";
+}
+
+/**
+ * `label` without the value the button shows: its own text at the end, on a word boundary, and a "Required" only when it
+ * directly follows that text. A label that does not end in the value is returned as it is, "Required" included.
+ */
+function withoutOwnValue(label: string, own: string): string {
+  const l = clean(label), o = clean(own);
+  const lo = l.toLowerCase(), oo = o.toLowerCase();
+  if (o === "" || lo.length !== l.length) return l;
+  for (const tail of [`${oo} required`, oo]) {
+    if (!lo.endsWith(tail)) continue;
+    const head = l.slice(0, l.length - tail.length);
+    if (head === "" || /\s$/.test(head)) return head.trim();
+  }
+  return l;
+}
+
 /** A non-labelable widget (role=checkbox, a div combobox) is usually labelled by its own text. */
 function widgetLabel(el: HTMLElement): string {
+  const own = valueButton(el) ? ownText(el) : "";
+  // A name that was nothing but the button's value says nothing; it must not be read again through labelOf.
+  let valueOnly = false;
   const lb = el.getAttribute("aria-labelledby");
-  if (lb) { const t = byIds(lb, el); if (t) return t; }
+  if (lb) {
+    const raw = byIds(lb, el);
+    const t = el.id && lb.split(/\s+/).includes(el.id) ? withoutOwnValue(raw, own) : raw;
+    if (t) return t;
+    valueOnly = raw !== "";
+  }
   const al = clean(el.getAttribute("aria-label"));
-  if (al) return al;
+  if (al) {
+    const t = withoutOwnValue(al, own);
+    if (t) return t;
+    valueOnly = true;
+  }
   const labels = (el as HTMLInputElement).labels;
-  if (labels && labels.length > 0) { const t = ownText(labels[0]!); if (t) return t; }
-  const own = el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "switch" ? ownText(el) : "";
-  return own || labelOf(el);
+  if (labels && labels.length > 0) {
+    const t = ownText(labels[0]!);
+    if (t && !(valueOnly && PLACEHOLDER_TEXT.test(t))) return t;
+  }
+  if (valueOnly) {
+    const q = containerQuestion(el);
+    if (q && !PLACEHOLDER_TEXT.test(q)) return q;
+    return idLabel(el);
+  }
+  const text = el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "switch" ? ownText(el) : "";
+  return text || labelOf(el);
 }
 
 /** The question shared by a radio/checkbox group (native or ARIA). */
-function groupLabel(els: HTMLElement[], avoid: string[] = []): string {
+function groupLabel(els: HTMLElement[], avoid: string[] = [], enclosing = false): string {
   const first = els[0]!;
   const group = first.closest("fieldset, [role=radiogroup], [role=group]");
   if (group) {
@@ -364,7 +450,24 @@ function groupLabel(els: HTMLElement[], avoid: string[] = []): string {
     const legend = group.querySelector(":scope > legend");
     if (legend) { const t = ownText(legend); if (t) return t; }
   }
-  return containerQuestion(first, avoid) || clean(((first as HTMLInputElement).name || first.id || "").replace(/[_\-[\].]+/g, " "));
+  return containerQuestion(first, avoid) || (enclosing ? enclosingLabel(first, avoid) : "") || idLabel(first);
+}
+
+/**
+ * The question of the fieldset around a control (its legend), else of the form-field block around it (Workday's
+ * formField-*): the places a label sits when it is more than five levels above the control, as a split date's is.
+ */
+function enclosingLabel(el: HTMLElement, avoid: string[]): string {
+  const legend = el.closest("fieldset")?.querySelector(":scope > legend");
+  const fromLegend = legend ? ownText(legend) : "";
+  if (fromLegend && !avoid.includes(normalizeLabel(fromLegend))) return fromLegend;
+  const block = el.closest("[data-automation-id^=formField]");
+  for (const cand of Array.from(block?.querySelectorAll("label") ?? [])) {
+    if (cand.contains(el)) continue;
+    const t = ownText(cand);
+    if (t && !avoid.includes(normalizeLabel(t))) return t;
+  }
+  return "";
 }
 
 // Walk up a few levels to a question-like container and take its leading
@@ -393,13 +496,17 @@ function optionLabel(el: HTMLElement): string {
   return clean(el.getAttribute("aria-label")) || ownText(el) || clean((el as HTMLInputElement).value);
 }
 
+/** Workday ids carry a per-instance counter ("education-17--fieldOfStudy"): a name read from one drops it, so the field keeps one name whichever instance it is. */
+const WD_COUNTER_ID = /^([A-Za-z]+)-\d+--(.+)$/;
+const stableId = (id: string): string => id.replace(WD_COUNTER_ID, "$1--$2");
+
 function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
   const i = el as HTMLInputElement;
   const max = maxLengthOf(el); // the live limit, read where fill reads it (guards.maxLengthOf)
   return {
     kind,
     label,
-    name: i.name || el.id || "",
+    name: i.name || stableId(el.id || ""),
     autocomplete: (el.getAttribute("autocomplete") ?? "").toLowerCase(),
     automationId: el.getAttribute("data-automation-id") ?? el.getAttribute("data-qa") ?? el.getAttribute("data-testid") ?? "",
     options: [],
@@ -407,8 +514,53 @@ function base(el: HTMLElement, kind: FieldKind, label: string): FieldInfo {
     value: [],
     drafted: el.getAttribute("data-vani-draft") === "1",
     ...draftTextOf(el),
+    ...reviewTags(el),
     ...(max !== null ? { maxChars: max } : {}),
   };
+}
+
+/** Review's Apply tags a field it wrote (content.applyProposal): the saved answer it copied as it is, or that the value is the provider's. */
+export const ANSWER_OF_ATTR = "data-vani-answer-of";
+export const AI_ATTR = "data-vani-ai";
+
+/**
+ * Review's tags, read from the field's element. They live on the page, not on a FieldInfo, because a capture can be
+ * built from a scan that predates the Apply (the tracker's fold, an explicit Save) and would otherwise lose them.
+ * An element with no getAttribute (a node mid-replacement) has none.
+ */
+export function reviewTags(el: Pick<Element, "getAttribute"> | undefined): Pick<FieldInfo, "answerOf" | "aiApplied" | "aiValue"> {
+  if (typeof el?.getAttribute !== "function") return {};
+  const of = el.getAttribute(ANSWER_OF_ATTR);
+  const ai = el.getAttribute(AI_ATTR);
+  const aiValue = ai !== null && ai !== "1" ? aiValueOf(ai) : undefined;
+  return {
+    ...(of !== null && of !== "" && of.length <= 512 ? { answerOf: of } : {}),
+    ...(ai === "1" || aiValue ? { aiApplied: true } : {}),
+    ...(aiValue ? { aiValue } : {}),
+  };
+}
+
+/** The value AI_ATTR records (a JSON list of strings, as applyProposal writes it), or undefined when it is not one. */
+function aiValueOf(s: string): string[] | undefined {
+  if (s.length > 64_000) return undefined;
+  try {
+    const v: unknown = JSON.parse(s);
+    return Array.isArray(v) && v.length <= 50 && v.every(x => typeof x === "string" && x.length <= 8000) ? (v as string[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `f` with Review's tags as `el` carries them now. A FieldInfo from a scan taken before Review's Apply has none, and
+ * one from before an undo still has them: the element is the record.
+ */
+export function withReviewTags(f: FieldInfo, el: Pick<Element, "getAttribute"> | undefined): FieldInfo {
+  const out: FieldInfo = { ...f };
+  delete out.answerOf;
+  delete out.aiApplied;
+  delete out.aiValue;
+  return Object.assign(out, reviewTags(el));
 }
 
 /** The wording last inserted, when the attribute is short enough to be that wording. */
@@ -443,14 +595,17 @@ export function ownedListbox(el: HTMLElement): HTMLElement | null {
  * Where a library shows the chosen value. A button or div widget shows it
  * inside itself. A search input (React-Select) sits beside it: climb a few
  * levels, but never into an ancestor that holds another control, or another
- * widget's value would be read as this one's.
+ * widget's value would be read as this one's. A chip's own remove button is
+ * part of this widget's value, not another control (job-boards.greenhouse.io
+ * puts a <button> in each chip of a multi-select).
  */
 function valueScope(el: HTMLElement): HTMLElement | null {
   const has = (n: HTMLElement) => n.querySelector(`${SINGLE}, ${MULTI}`) !== null;
   if (el.localName !== "input") return has(el) ? el : null;
+  const other = (c: Element) => c !== el && c.closest(MULTI) === null;
   let n: HTMLElement | null = el;
   for (let d = 0; n && d < 4; d++, n = parentOf(n)) {
-    if (n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]").length > 1) return null;
+    if (Array.from(n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]")).filter(other).length > 0) return null;
     if (has(n)) return n;
   }
   return null;
@@ -487,6 +642,9 @@ function selectedOptions(lb: Element): string[] {
 
 /** What a combobox/listbox/button dropdown currently shows as chosen; placeholder text is not a value. */
 export function readWidgetValue(el: HTMLElement): string[] {
+  // A Workday prompt's answer is its chips; the text in its search box is a query and is never a value.
+  const chips = promptValue(el);
+  if (chips) return chips;
   const t = el.localName;
   if (el.getAttribute("role") === "listbox") return selectedOptions(el);
   if (t === "input" || t === "textarea") {
@@ -580,6 +738,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   const claimed = new Set<Element>();
   const scopeIds: Scopes = { ids: new WeakMap<object, number>(), next: 1 };
   const nativeGroups = new Map<string, FieldRef>();
+  const panels = new Map<Element, WdEntry[]>(); // the entries of each Workday section met so far (wdsections.panelOf)
   const ariaGroups = new Map<Element, FieldRef>();
   const finalize: Array<() => void> = [];
   let unread = 0;
@@ -588,10 +747,23 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   for (const el of w.cands) {
     try {
       if (claimed.has(el) || !el.isConnected) continue;
+      // The popup of a Workday prompt (its list and the radio/checkbox inside each option) is not a question; its field reads it.
+      if (inPromptPopup(el)) continue;
       const t = el.localName;
       const role = el.getAttribute("role") ?? "";
       if ((el as HTMLInputElement).disabled === true || el.getAttribute("aria-disabled") === "true") continue;
+      // Workday's page chrome (the language menu), not a question on the form.
+      if (el.closest("[data-automation-id]")?.getAttribute("data-automation-id") === "utilityMenuButton") continue;
       const combo = isCombo(el) && t !== "select";
+
+      if (t === "input" && isPromptInput(el)) {
+        if (!visible(el) || full()) continue;
+        const info = base(el, "select", labelOf(el));
+        info.value = readWidgetValue(el);
+        if (promptIsMulti(promptBox(el)!)) info.multi = true;
+        out.push({ info, els: [el], widget: "combobox", manual: "" });
+        continue;
+      }
 
       if (!combo && (t === "input" || t === "select" || t === "textarea")) {
         const i = el as HTMLInputElement;
@@ -601,7 +773,9 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         const kind = kindOf(el);
         if (requiredProxy(el, kind)) continue;
         if (kind === "radio" || (kind === "checkbox" && t === "input" && i.name)) {
-          const key = `${kind}|${scopeId(i.form ?? el.getRootNode(), scopeIds)}|${i.name}`;
+          // Workday gives every entry's box the same name ("currentlyWorkHere"): the entry is part of the group's identity.
+          const panel = panelOf(el, panels);
+          const key = `${kind}|${scopeId(i.form ?? el.getRootNode(), scopeIds)}|${panel ? scopeId(panel.entry, scopeIds) : 0}|${i.name}`;
           const g = nativeGroups.get(key);
           if (g) { g.els.push(el); continue; }
           if (full()) continue;
@@ -689,7 +863,8 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
 
       if (role === "listbox") {
         // An inline list (not the popup of a combobox, which reads through its trigger).
-        if ((el.id && owned.has(el.id)) || el.closest("[role=combobox]") || !visible(el)) continue;
+        // Nor the selected-items list of a multi-select (Workday's selectedItemList): its owning widget reads those values.
+        if ((el.id && owned.has(el.id)) || el.closest("[role=combobox], [data-automation-id=selectedItemList]") || !visible(el)) continue;
         if (!el.querySelector("[role=option]")) continue;
         if (full()) continue;
         const info = base(el, "select", widgetLabel(el));
@@ -720,12 +895,59 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   for (const f of finalize) { try { f(); } catch { /* group member detached */ } }
 
   const refs = mergeSplits(out);
-  assignSections(refs.map(r => r.info));
+  numberRefs(refs, panels);
   for (const r of refs) {
     const by = filledBy(r.els[0], r.info.value);
     if (by) r.info.filledBy = by;
   }
   return { refs, roots: w.roots, capped: w.capped || unread > 0, unread, nodesCapped: w.capped };
+}
+
+/**
+ * The name of the section a Workday entry is in, from its heading (the element whose id is the section's aria-labelledby),
+ * else from that id ("Work-Experience-section" is "Work Experience").
+ */
+/** Longest section name put in a label: a long heading would push the legend past normalizeLabel's cut and make From and To one key. */
+const MAX_SECTION_NAME = 40;
+
+function sectionName(section: Element): string {
+  const id = sectionIdOf(section);
+  return clean(byId(section, id)?.textContent).slice(0, MAX_SECTION_NAME).trim() || id.replace(/-section$/, "").replace(/-+/g, " ").slice(0, MAX_SECTION_NAME).trim();
+}
+
+/**
+ * Number the fields of a scan by entry (sections.assignSections), given the fields in document order.
+ *
+ * A field inside one of Workday's repeatable-section entries is entry n of that section, n being the entry's position among
+ * its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of the page
+ * does). Its date is named for the section ("Work Experience From": a bare "From" or "Year" is asked by Work Experience and
+ * by Education alike), and a label that appears more than once in one entry takes its occurrence ("Description 2") and is
+ * marked `repeated`. Every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
+ */
+export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = new Map()): void {
+  const ctx: Array<PanelCtx | undefined> = [];
+  const inEntry = new Map<Element, Map<string, FieldRef[]>>();
+  for (const r of refs) {
+    const p = r.els[0] ? panelOf(r.els[0], cache) : null;
+    if (!p) { ctx.push(undefined); continue; }
+    if (r.widget === "split-date") r.info.label = `${sectionName(p.section)} ${r.info.label}`;
+    r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
+    ctx.push({ n: p.ordinal });
+    const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+    const group = inEntry.get(p.entry) ?? new Map<string, FieldRef[]>();
+    inEntry.set(p.entry, group);
+    group.set(key, [...(group.get(key) ?? []), r]);
+  }
+  for (const group of inEntry.values()) {
+    for (const [key, same] of group) {
+      if (same.length < 2 || key.endsWith("|")) continue;
+      same.forEach((r, k) => {
+        r.entry!.repeated = true;
+        if (k > 0) r.info.label = `${stripEntryMark(r.info.label)} ${k + 1}`;
+      });
+    }
+  }
+  assignSections(refs.map(r => r.info), ctx);
 }
 
 export function collectFields(root: ParentNode = document): FieldRef[] {
@@ -770,6 +992,25 @@ function partValue(el: HTMLElement): string {
   return clean((el as HTMLInputElement).value);
 }
 
+/**
+ * Whether a year control is a whole date by itself (Workday's Education From / To): the one control of a fieldset, whose legend
+ * is the date's question. A fieldset with another control is a form section, and its year a question of its own ("Graduation
+ * year" among a school and a degree). A month box that failed to pair with its year (together()) is such a neighbour too, so
+ * the year is not taken alone and no month is left orphaned.
+ */
+function yearAlone(r: FieldRef): boolean {
+  const el = r.els[0]!;
+  // Workday's own shape only: its year part, or any control inside one of its entry panels. Another site's lone "year" box is a question.
+  if (!workdayDatePart(el) && panelOf(el) === null) return false;
+  const set = el.closest("fieldset");
+  return set !== null && set.querySelectorAll(CANDIDATE).length === 1;
+}
+
+/** Workday's date controls: every month, day and year box is "dateSection<Part>-input", whatever date it belongs to. */
+function workdayDatePart(el: Element): boolean {
+  return /^dateSection(Month|Day|Year)-input$/.test(el.getAttribute("data-automation-id") ?? "");
+}
+
 function mergeSplits(refs: FieldRef[]): FieldRef[] {
   const out: FieldRef[] = [];
   for (let i = 0; i < refs.length; i++) {
@@ -789,6 +1030,7 @@ function mergeSplits(refs: FieldRef[]): FieldRef[] {
         i += run.length - 1;
         continue;
       }
+      if (role === "year" && yearAlone(r)) { out.push(dateRef(run, ["year"])); continue; }
     }
     const next = refs[i + 1];
     if (next) {
@@ -800,22 +1042,45 @@ function mergeSplits(refs: FieldRef[]): FieldRef[] {
   return out;
 }
 
+/** Workday ids that structure a date rather than name its field: every date has them, so as an identity they would join all dates into one. */
+const WORKDAY_DATE_STRUCTURE = /^(dateSection(Month|Day|Year)-input|dateInputWrapper)$/;
+
+/** A Workday date part's identity: the form field around it ("formField-startDate"), else the nearest ancestor id that is not a date's own structure; "" when there is none. */
+export function workdayDateId(el: Element): string {
+  let near = "";
+  for (let n = el.parentElement; n; n = n.parentElement) {
+    const id = n.getAttribute("data-automation-id");
+    if (!id) continue;
+    if (id.startsWith("formField-")) return id;
+    if (!near && !WORKDAY_DATE_STRUCTURE.test(id)) near = id;
+  }
+  return near;
+}
+
 function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   const els = run.map(r => r.els[0]!);
   const avoid = ["month", "day", "year", "mm", "dd", "yyyy", "yy", ...run.flatMap(ownHints).map(normalizeLabel)];
-  const container = els[0]!.closest("[data-automation-id]");
-  const label = groupLabel([els[0]!], avoid) || "Date";
+  // Workday: the form field around the date (workdayDateId), never a part's own automation id ("dateSectionYear-input" in every part)
+  // nor the wrapper every date has ("dateInputWrapper"): either would give From and To of every entry one signature.
+  // Another site's parts keep the nearest automation id, their own included.
+  const automationId = workdayDatePart(els[0]!) ? workdayDateId(els[0]!) : els[0]!.closest("[data-automation-id]")?.getAttribute("data-automation-id") ?? "";
+  const label = groupLabel([els[0]!], avoid, true) || "Date";
   const info = base(els[0]!, "date", label);
   delete info.maxChars; // the month box's limit says nothing about the date
   info.name = "";
   info.autocomplete = "";
-  info.automationId = container?.getAttribute("data-automation-id") ?? "";
+  info.automationId = automationId;
   info.required = run.some(r => r.info.required);
-  const v: { y?: string; m?: string; d?: string } = {};
-  els.forEach((el, k) => { const p = roles[k]!; v[p === "year" ? "y" : p === "month" ? "m" : "d"] = partValue(el); });
-  const iso = composeDate(v);
-  info.value = iso ? [iso] : [];
+  info.value = splitDateValue(els, roles);
   return { info, els, widget: "split-date", manual: "", parts: roles };
+}
+
+/** The saved-answer form of a split date's controls now: ISO, or "YYYY" for a date whose only control is a year; [] when incomplete. */
+function splitDateValue(els: readonly HTMLElement[], roles: ReadonlyArray<string | undefined>): string[] {
+  const v: { y?: string; m?: string; d?: string } = {};
+  els.forEach((el, k) => { const p = roles[k]; if (p === "year" || p === "month" || p === "day") v[p === "year" ? "y" : p === "month" ? "m" : "d"] = partValue(el); });
+  const iso = composeDate(v, els.length === 1 && roles[0] === "year");
+  return iso ? [iso] : [];
 }
 
 /** A country-code control next to a phone-number control is one phone answer. */
@@ -823,7 +1088,8 @@ function phonePair(a: FieldRef, b: FieldRef): FieldRef | null {
   for (const [code, num] of [[a, b], [b, a]] as const) {
     const ce = code.els[0]!, ne = num.els[0]!;
     if (code.els.length !== 1 || num.els.length !== 1) continue;
-    const codeOk = (code.widget === "native" && ["text", "select", "tel", "number"].includes(code.info.kind)) || code.widget === "combobox";
+    // A Workday prompt is a search box whose answer is its chips: never a split phone's code control (only the prompt driver writes to it).
+    const codeOk = !isPromptInput(ce) && ((code.widget === "native" && ["text", "select", "tel", "number"].includes(code.info.kind)) || code.widget === "combobox");
     if (!codeOk || num.widget !== "native" || !["tel", "text", "number"].includes(num.info.kind)) continue;
     if (!isPhoneCode({ label: ownHints(code).join(" "), autocomplete: code.info.autocomplete, ids: ids(code) })) continue;
     if (isPhoneCode({ label: ownHints(num).join(" "), autocomplete: num.info.autocomplete, ids: ids(num) })) continue;
@@ -851,12 +1117,7 @@ export function readRefValue(ref: FieldRef): string[] {
   const els = ref.els;
   const first = els[0]!;
   switch (ref.widget) {
-    case "split-date": {
-      const v: { y?: string; m?: string; d?: string } = {};
-      els.forEach((el, k) => { const p = ref.parts?.[k]; if (p === "year" || p === "month" || p === "day") v[p === "year" ? "y" : p === "month" ? "m" : "d"] = partValue(el); });
-      const iso = composeDate(v);
-      return iso ? [iso] : [];
-    }
+    case "split-date": return splitDateValue(els, ref.parts ?? []);
     case "split-phone": {
       const [ce, ne] = els as [HTMLElement, HTMLElement];
       const code = isCombo(ce) && ce.localName !== "select" ? (readWidgetValue(ce)[0] ?? "") : partValue(ce);
@@ -889,7 +1150,7 @@ export function sameValues(a: readonly string[], b: readonly string[]): boolean 
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-interface FillRecord { key: string; review: boolean; value: string[] }
+interface FillRecord { key: string; review: boolean; meaning: boolean; value: string[] }
 
 /**
  * What Fill last wrote into each control: the answer's key, whether it was a review fill, and the
@@ -899,10 +1160,10 @@ interface FillRecord { key: string; review: boolean; value: string[] }
  */
 let fills = new WeakMap<Element, FillRecord>();
 
-/** Remember that Fill wrote `ref`'s current value for answer `key`; returns that value. */
-export function recordFill(ref: FieldRef, key: string, review: boolean): string[] {
+/** Remember that Fill wrote `ref`'s current value for answer `key` (`meaning`: an embedding chose it); returns that value. */
+export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false): string[] {
   const value = readRefValue(ref);
-  fills.set(ref.els[0]!, { key, review, value });
+  fills.set(ref.els[0]!, { key, review, meaning, value });
   return value;
 }
 
@@ -916,10 +1177,10 @@ export function forgetFills(): void {
   fills = new WeakMap();
 }
 
-/** `{key, review}` when `el` was filled by Fill and `value` is still exactly what Fill left in it. */
+/** `{key, review, meaning?}` when `el` was filled by Fill and `value` is still exactly what Fill left in it. */
 export function filledBy(el: Element | undefined, value: readonly string[]): FieldInfo["filledBy"] {
   const rec = el ? fills.get(el) : undefined;
-  return rec && sameValues(rec.value, value) ? { key: rec.key, review: rec.review } : undefined;
+  return rec && sameValues(rec.value, value) ? { key: rec.key, review: rec.review, ...(rec.meaning ? { meaning: true as const } : {}) } : undefined;
 }
 
 /** Whether Fill's record for `el` still matches `value`. none: Fill did not write it. */

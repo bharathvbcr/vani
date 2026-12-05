@@ -93,10 +93,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		return nil, fmt.Errorf("manatal %q: invalid board token", b.Token)
 	}
 	out := make([]posting.Posting, 0)
-	type where struct{ page, item int }
+	type where struct{ page, item, at int }
 	keys := map[posting.Key]where{}
 	rows := srcutil.NewRows(ctx, b, 0)
 	firstTotal := -1
+	repeats := 0 // rows sent again under a key already read
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -134,19 +135,33 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 				continue
 			}
 			if prev, dup := keys[p.Key]; dup {
-				return nil, fmt.Errorf("manatal %q: page %d item %d and page %d item %d share key %s", b.Token, prev.page, prev.item, page, i, p.Key)
+				// The same posting sent twice: offset paging shifted between
+				// pages, or the board repeats a job (talent-insider-7 has sent
+				// one identical row as page 1's item 98 and page 2's item 0
+				// since 2026-11-25: 1158 rows for 1157 jobs). The repeat is
+				// dropped and, since a shift may have pushed another row past
+				// the pages read, held as a shortfall, so no stored posting is
+				// aged by it. Two different postings under one key, no sink to
+				// hold the repeat, or repeats past the bad-row bound still
+				// fail the board.
+				if !rows.CanHold() || !samePosting(out[prev.at], p) || repeats+1 > srcutil.MaxGone(total) {
+					return nil, fmt.Errorf("manatal %q: page %d item %d and page %d item %d share key %s", b.Token, prev.page, prev.item, page, i, p.Key)
+				}
+				repeats++
+				continue
 			}
-			keys[p.Key] = where{page, i}
+			keys[p.Key] = where{page, i, len(out)}
 			out = append(out, p)
 		}
 		if hasNext && len(items) == 0 {
 			return nil, fmt.Errorf("manatal %q: empty page before the list ended", b.Token)
 		}
-		read := len(out) + rows.Skipped()
+		read := len(out) + rows.Skipped() + repeats
 		if read > total || (hasNext && read >= total) || (!hasNext && read != total) {
 			return nil, fmt.Errorf("manatal %q: read %d postings, board says %d (more pages: %v)", b.Token, read, total, hasNext)
 		}
 		if !hasNext {
+			rows.Hold(repeats, repeatWhy)
 			if err := rows.Done(); err != nil {
 				return nil, fmt.Errorf("manatal %q: %w", b.Token, err)
 			}
@@ -158,6 +173,15 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	return nil, fmt.Errorf("manatal %q: more than %d pages", b.Token, maxPages)
 }
+
+// samePosting is whether two rows under one key are the same posting sent
+// twice, not two jobs that share a key.
+func samePosting(a, b posting.Posting) bool {
+	return a.Title == b.Title && a.URL == b.URL && a.Location == b.Location && a.Remote == b.Remote && a.Description == b.Description
+}
+
+// repeatWhy is the shortfall's reason when the listing sent a row twice.
+const repeatWhy = "a row was sent twice across pages; the listing may be short by as many and their stored postings are held"
 
 func (p pageDoc) checked() ([]item, int, bool, error) {
 	if p.Count == nil {

@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // The shadow's backend name carries the model and the question mode, so two
@@ -51,7 +53,7 @@ func TestLocalShadowNameLimit(t *testing.T) {
 		c := valid()
 		c.Decide.Shadow = "local"
 		c.Decide.Local = &Local{
-			Server: &LocalServer{Binary: "/b", ModelPath: "/m/" + model + ".gguf"}, Model: "m"}
+			Server: &LocalServer{Binary: fakepath.Abs("/b"), ModelPath: fakepath.Abs("/m/" + model + ".gguf")}, Model: "m"}
 		return c.Validate()
 	}
 	if err := check("vllm-d3-mini-Q8_0"); err != nil { // local-vllm-d3-mini-q8_0-combined: 32 bytes

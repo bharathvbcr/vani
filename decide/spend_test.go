@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -82,7 +83,9 @@ func TestDailyCapFileModeAndAtomicity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS == "windows" {
+		t.Run("unix mode", func(t *testing.T) { t.Skip("Windows keeps no Unix permission bits") })
+	} else if fi.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %v, want 0600", fi.Mode().Perm())
 	}
 	entries, _ := os.ReadDir(filepath.Dir(path))

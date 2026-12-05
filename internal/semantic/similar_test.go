@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 var labelSynonyms = [][]string{{"linkedin", "linked"}, {"url", "link", "profile"}}
@@ -63,6 +65,72 @@ func TestSimilarPairsFindsAndOrders(t *testing.T) {
 	}
 	if ps == nil {
 		t.Error("nil pairs")
+	}
+}
+
+func TestSimilarCrossComparesOnlyAcrossTheSplit(t *testing.T) {
+	texts := []string{
+		"LinkedIn profile URL", // 0: first side
+		"Years of experience",  // 1: first side
+		"",                     // 2: first side, blank
+		"LinkedIn URL",         // 3: second side
+		"LinkedIn profile",     // 4: second side, close to 3 as well
+		"Years of experience",  // 5: second side, identical to 1
+	}
+	ps, rep, err := SimilarCross(context.Background(), labelSpy(), nil, texts, 3, 0.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := pairSet(ps)
+	for p := range got {
+		if p[0] >= 3 || p[1] < 3 {
+			t.Errorf("pair %v does not cross the split at 3", p)
+		}
+		if p[0] == 2 {
+			t.Errorf("blank text paired: %v", p)
+		}
+	}
+	if got[[2]int{1, 5}] < 0.9999 || got[[2]int{0, 3}] < 0.9 {
+		t.Errorf("missed a cross pair: %v", ps)
+	}
+	// The same texts in SimilarPairs do pair within a side: the split is what leaves 3~4 out.
+	all, _, err := SimilarPairs(context.Background(), labelSpy(), nil, texts, 0.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pairSet(all)[[2]int{3, 4}]; !ok {
+		t.Fatalf("fixture: 3 and 4 should pair in SimilarPairs: %v", all)
+	}
+	if rep.Skipped != 1 {
+		t.Errorf("report %+v", rep)
+	}
+}
+
+func TestSimilarCrossSplitBounds(t *testing.T) {
+	texts := []string{"a question", "another question", "a third"}
+	for _, split := range []int{-1, 0, 3, 4} {
+		ps, _, err := SimilarCross(context.Background(), labelSpy(), nil, texts, split, 0.5)
+		if !errors.Is(err, ErrBounds) || ps != nil {
+			t.Errorf("split %d: %v %v, want ErrBounds and no pairs", split, ps, err)
+		}
+	}
+}
+
+// Within-side pairs never count against MaxSimilarPairs: a long option list compared with one value stays in bounds
+// at any min_cos, where SimilarPairs over the same texts would be over it.
+func TestSimilarCrossWithinSidePairsAreNotCounted(t *testing.T) {
+	n := 500 // 500*499/2 = 124,750 within-side pairs > MaxSimilarPairs
+	texts := make([]string, 0, n+1)
+	texts = append(texts, "the saved value")
+	for i := 0; i < n; i++ {
+		texts = append(texts, fmt.Sprintf("option %d", i))
+	}
+	ps, _, err := SimilarCross(context.Background(), labelSpy(), nil, texts, 1, -1)
+	if err != nil || len(ps) != n {
+		t.Fatalf("got %d pairs, err %v; want %d", len(ps), err, n)
+	}
+	if _, _, err := SimilarPairs(context.Background(), labelSpy(), nil, texts, -1); !errors.Is(err, ErrBounds) {
+		t.Fatalf("fixture: SimilarPairs should be over MaxSimilarPairs here, got %v", err)
 	}
 }
 
@@ -329,6 +397,7 @@ func TestSimilarPairsResumesAfterPartialFailure(t *testing.T) {
 }
 
 func TestSimilarPairsCacheSaveFailureKeepsThePairs(t *testing.T) {
+	ownermode.RequireEnforced(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root writes anywhere")
 	}

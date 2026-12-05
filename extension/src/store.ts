@@ -1,16 +1,22 @@
 // The answer bank's storage. When the Vani Apply Mac app is installed and
 // answers a native-messaging ping, it holds the bank (one file shared with
-// Safari); otherwise the bank stays in chrome.storage.local.
+// Safari); otherwise the bank stays in chrome.storage.local. Once the Mac app
+// has answered, the bank lives there for good: a Mac app that stops answering
+// is an error (BankUnreachableError), never a reason to use the browser's copy.
 import { createLock, isRecord } from "./guards";
 import { type Answer, type Bank, emptyBank } from "./types";
 import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
+import type { FillReport, FillReportMeta } from "./fillreportwire";
 
 export const NATIVE_HOST = "dev.vbcr.vani_apply";
 const KEY = "vaniBank";
 /** The digest of the browser bank last merged into the Mac app ("" or absent: none). See migrate(). */
 const MERGED_KEY = "vaniBankMerged";
+/** Set to HOME_MAC once the Mac app has answered a ping: from then on the bank is the Mac app's. See homeIsMacApp(). */
+const HOME_KEY = "vaniBankHome";
+const HOME_MAC = "mac-app";
 const CALL_TIMEOUT_MS = 5_000;
 const MODE_TTL_MS = 30_000;
 const MAX_ATTEMPTS = 3;
@@ -25,6 +31,9 @@ export interface PatchOutcome {
   /** Set only when a `baseRev` was given and the Mac app's bank had moved on: nothing was written, `rev` is its current one. */
   conflict?: boolean;
 }
+
+/** The most undelivered fill reports counted; the wire's meta.dropped bound (fillreportwire.ts). */
+const MAX_DROPPED = 1_000_000;
 
 export interface LogEntry {
   event: "capture" | "fill" | "edit" | "delete" | "import" | "settings";
@@ -43,8 +52,15 @@ export interface LocalArea {
   remove(key: string): Promise<void>;
 }
 
-/** The host could not be reached (not installed, disconnected, timed out). */
-class TransportError extends Error {}
+/**
+ * The bank is the Mac app's and the Mac app could not be reached (not running, disconnected, timed out). Nothing was
+ * read from or written to the browser in its place: the caller reports it, and a check that needed the bank fails closed.
+ */
+export class BankUnreachableError extends Error {
+  override name = "BankUnreachableError";
+}
+/** The host could not be reached (not installed, disconnected, timed out). Past a ping that answered, the bank is unreachable. */
+class TransportError extends BankUnreachableError {}
 /** The host answered `{"error": ...}`. Never a reason to fall back: the bank lives there. */
 class NativeError extends Error {}
 /** A chunked bank arrived with a different byte length than the host said it had. Nothing is parsed or written back. */
@@ -142,7 +158,10 @@ function checkedChunkCount(count: unknown, totalBytes: unknown): number {
   return count;
 }
 
-interface Snapshot { rev: number; bank: Bank }
+/** What one bank read spent in the Mac app: time inside its native calls (every get and getChunk, retries included) and how many replies came back. */
+export interface BankReadTiming { ms: number; chunks: number }
+
+interface Snapshot { rev: number; bank: Bank; native?: BankReadTiming }
 
 function snapshot(r: Record<string, unknown>): Snapshot {
   if (!isRev(r.rev)) throw new NativeError("native reply has no valid rev");
@@ -189,6 +208,9 @@ export function createStore(opts: StoreOptions = {}) {
   let mergedHere = ""; // digest of the browser bank this worker merged into the Mac app (see migrate)
   let note: string | null = null;
   let pingPromise: Promise<boolean> | null = null;
+  let homeUnstored = false; // the Mac app answered but HOME_KEY could not be written: this worker still knows
+  let fillReportsDropped = 0; // fill reports not delivered since the last one that was (a count, never a report)
+  let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
   let migratePromise: Promise<void> | null = null;
 
   const serializeWrite = createLock();
@@ -220,23 +242,35 @@ export function createStore(opts: StoreOptions = {}) {
    * caller reports, not a loop.
    */
   async function getSnapshot(): Promise<Snapshot> {
+    const native: BankReadTiming = { ms: 0, chunks: 0 };
     for (let read = 0; read < MAX_SNAPSHOT_READS; read++) {
-      const snap = await readSnapshot();
-      if (snap !== "moved") return snap;
+      const snap = await readSnapshot(native);
+      if (snap !== "moved") return { ...snap, native };
     }
     throw new NativeError(`the answer bank kept changing while it was being read (${MAX_SNAPSHOT_READS} tries); try again`);
   }
 
+  /** One native call, its time and its reply added to `native` whether it answered, refused or failed. */
+  async function timedCall(msg: object, native: BankReadTiming): Promise<Record<string, unknown>> {
+    const started = now();
+    try {
+      return await call(msg);
+    } finally {
+      native.ms += Math.max(0, now() - started);
+      native.chunks++;
+    }
+  }
+
   /** One read of the bank, or "moved" when the host's revision changed under a chunked transfer. */
-  async function readSnapshot(): Promise<Snapshot | "moved"> {
-    const r = await call({ op: "get" });
+  async function readSnapshot(native: BankReadTiming): Promise<Snapshot | "moved"> {
+    const r = await timedCall({ op: "get" }, native);
     if (r.chunked === true) {
       const rev = r.rev;
       if (!isRev(rev)) throw new NativeError("chunked get reply has no valid rev");
       const chunkCount = checkedChunkCount(r.chunkCount, r.totalBytes);
       const chunks: string[] = [typeof r.chunk === "string" ? r.chunk : ""];
       for (let i = 1; i < chunkCount; i++) {
-        const next = await call({ op: "getChunk", rev, chunkIndex: i });
+        const next = await timedCall({ op: "getChunk", rev, chunkIndex: i }, native);
         if (next.conflict === true) return "moved";
         if (next.rev !== rev || typeof next.chunk !== "string") {
           throw new NativeError("chunked transfer rev mismatch or missing chunk");
@@ -333,9 +367,9 @@ export function createStore(opts: StoreOptions = {}) {
    *  - The digest is recorded and the removal fails (or the worker dies): the next call sees the copy's digest in
    *    MERGED_KEY, skips the merge and only retries the removal. This worker also keeps the digest in memory, so a
    *    failed digest write does not re-merge within its lifetime.
-   * A copy with other content (an answer saved while the Mac app was unreachable) has another digest and is merged.
-   * localWrite clears MERGED_KEY in the write that changes the browser bank, and localLoad reads a bank whose digest
-   * is recorded as empty, so a leftover copy is neither built on nor merged later.
+   * A copy with other content (a browser-only install's bank, or one an older build wrote during an outage) has another
+   * digest and is merged. localWrite clears MERGED_KEY in the write that changes the browser bank. A leftover copy is
+   * never built on: once the Mac app has answered, useNative() never lets a read or write reach the browser bank.
    */
   async function migrate(): Promise<void> {
     if (migrated) return;
@@ -381,7 +415,34 @@ export function createStore(opts: StoreOptions = {}) {
     return migratePromise;
   }
 
-  /** True when the Mac app answers a ping (cached for 30 s). Only an unreachable host means "no". */
+  /** Write HOME_KEY unless it is already there. A failure is kept in memory and the write is tried again at the next ping. */
+  async function recordHome(): Promise<void> {
+    try {
+      if ((await local.get(HOME_KEY))[HOME_KEY] !== HOME_MAC) await local.set({ [HOME_KEY]: HOME_MAC });
+      homeUnstored = false;
+    } catch (e) {
+      homeUnstored = true;
+      console.error(`Vani: could not record that the answers are kept by the Mac app: ${msgOf(e)}`);
+    }
+  }
+
+  /**
+   * Whether this install's bank is the Mac app's: it has answered a ping (HOME_KEY, which outlives the worker), or an
+   * older build merged a browser bank into it (a non-empty MERGED_KEY, written only after that merge). A storage area
+   * that cannot be read rejects: that is not evidence of a browser-only install.
+   */
+  async function homeIsMacApp(): Promise<boolean> {
+    if (homeUnstored) return true;
+    if ((await local.get(HOME_KEY))[HOME_KEY] === HOME_MAC) return true;
+    const merged = (await local.get(MERGED_KEY))[MERGED_KEY];
+    return typeof merged === "string" && merged !== "";
+  }
+
+  /**
+   * True when the Mac app answers a ping (cached for 30 s). An unreachable host means "no" only on an install whose
+   * bank has never been the Mac app's; on one that has, it is a BankUnreachableError, so no read or write falls back
+   * to the browser's copy (which is empty there, or holds only what an outage left).
+   */
   async function useNative(): Promise<boolean> {
     if (now() < nativeUntil) { await migrate(); return true; } // no-op once migrated; retries a failed one
     if (pingPromise) return pingPromise;
@@ -391,10 +452,12 @@ export function createStore(opts: StoreOptions = {}) {
         try {
           r = await call({ op: "ping" });
         } catch (e) {
-          if (e instanceof TransportError) return false;
-          throw e;
+          if (!(e instanceof TransportError)) throw e;
+          if (await homeIsMacApp()) throw new BankUnreachableError(`your saved answers are kept by the Vani Apply Mac app, which did not answer (${msgOf(e)})`);
+          return false;
         }
         if (r.ok !== true || r.protocol !== 1) throw new NativeError(`unsupported Mac app protocol ${String(r.protocol)}`);
+        await recordHome();
         await migrate();
         nativeUntil = now() + ttl;
         return true;
@@ -408,9 +471,6 @@ export function createStore(opts: StoreOptions = {}) {
   async function localLoad(): Promise<Bank> {
     const raw = (await local.get(KEY))[KEY];
     if (raw === undefined) return emptyBank();
-    // A copy the Mac app already has (its removal failed): its rows may have been deleted there since, so it is not built on.
-    const merged = await mergedDigests();
-    if (merged.length > 0 && merged.includes(await digestOf(raw))) return emptyBank();
     try {
       return parseBank(JSON.stringify(raw)).bank;
     } catch (e) {
@@ -426,8 +486,7 @@ export function createStore(opts: StoreOptions = {}) {
     // New content, so no earlier merge covers it: the marker is cleared in the same write.
     await local.set({ [KEY]: bank, [MERGED_KEY]: "" });
     mergedHere = "";
-    // Written while the Mac app was unreachable: move it over at the next
-    // native contact, even if an earlier migration already ran.
+    // Only a browser-only install writes here: if the Mac app is installed later, move it over at the first contact.
     migrated = false;
   }
 
@@ -436,13 +495,18 @@ export function createStore(opts: StoreOptions = {}) {
    * read from the Mac app in the last `freshMs` is served again without a native call, and concurrent
    * reads share one; `fresh` always asks (use it before a read-modify-write that sends no baseRev).
    */
-  async function loadSnapshot(o: { fresh?: boolean } = {}): Promise<{ bank: Bank; rev: number | null }> {
+  async function loadSnapshot(o: { fresh?: boolean } = {}): Promise<{ bank: Bank; rev: number | null; native?: BankReadTiming }> {
     if (!o.fresh) {
       // Held only because the Mac app answered moments ago. Not while a migration is owed: useNative() retries it.
       const held = migrated ? memo.peek() : undefined;
-      if (held) return held;
+      if (held) return { bank: held.bank, rev: held.rev };
     }
-    if (await useNative()) return o.fresh ? memo.fresh() : memo.get();
+    if (await useNative()) {
+      // The read's own timing rides only on a read this call asked for: a memoised copy was timed for someone else.
+      if (o.fresh) { const s = await memo.fresh(); return { bank: s.bank, rev: s.rev, ...(s.native ? { native: s.native } : {}) }; }
+      const s = await memo.get();
+      return { bank: s.bank, rev: s.rev };
+    }
     return { bank: await serializeWrite(async () => localLoad()), rev: null };
   }
 
@@ -481,6 +545,25 @@ export function createStore(opts: StoreOptions = {}) {
     logActivity(entry: LogEntry): Promise<void> {
       if (now() >= nativeUntil) return Promise.resolve();
       return call({ op: "log", entry }).then(() => undefined, () => undefined);
+    },
+
+    /**
+     * Fire-and-forget fill report (fillreportwire.ts). Mac app only; never throws, never rejects. A report that cannot
+     * be delivered (the Mac app is not reachable, it refused, or it is too old to know the op) is counted, never kept:
+     * page labels must not rest in a second place. The count rides on the next delivered report's meta.dropped and
+     * is taken off only after the Mac app accepted that report. After "unknown op" this worker stops trying.
+     */
+    async logFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
+      const drop = (): void => { fillReportsDropped = Math.min(fillReportsDropped + 1, MAX_DROPPED); };
+      if (fillReportsUnsupported || now() >= nativeUntil) return drop();
+      const dropped = fillReportsDropped;
+      try {
+        await call({ op: "fillReport", report, meta: { ...meta, dropped } });
+        fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
+      } catch (e) {
+        if (e instanceof NativeError && /^unknown op\b/.test(e.message)) fillReportsUnsupported = true;
+        drop();
+      }
     },
 
     /**
@@ -543,4 +626,5 @@ export const replaceBank = store.replaceBank;
 export const storageMode = store.storageMode;
 export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
+export const logFillReport = store.logFillReport;
 export const patchAnswers = store.patchAnswers;

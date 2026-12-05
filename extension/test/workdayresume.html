@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Vani Workday resume tests</title>
+<style>body{font:13px system-ui;margin:16px} pre{background:#f4f4f4;padding:8px}</style>
+</head>
+<body>
+<h1>Vani Workday resume tests</h1>
+<pre id="results">running…</pre>
+<!--
+  A synthetic Workday My Experience "Resume/CV" section, shaped as a live NVIDIA step was read (Safari, 2026-12-04, read-only,
+  no file chosen): [role=group][aria-labelledby="Resume/CV-section"] holding elements with data-automation-id
+  attachments-FileUpload, file-upload-drop-zone and select-files (the visible "Select files" button), and ONE input[type=file]
+  (data-automation-id=file-upload-input-ref) that has no client rects.
+  INFERRED, not read: an uploaded file is a [data-automation-id=file-upload-item] holding the name and a delete button, and
+  Workday clears the input once it has the file. window.__mount(mode) renders the section (and a Cover Letter and a Transcript one, built alike) in one of these behaviours:
+    clean     on change, the item appears 150 ms later and the input is emptied;
+    existing  the Resume/CV section already shows an uploaded file;
+    ignore    the page does nothing with the file (the input keeps it);
+    late      the item appears 1.2 s after the change, the input keeps the file;
+    altmarker the file shows as a row with another automation id and a Remove button (no file-upload-item), the input is emptied;
+    reject    the page empties the input at once and shows nothing.
+  A Work Experience section (with an Add button) is beside it, so the entries code has something to run on.
+  The runner (test/workdayresume-runner.ts) drives the real scan, fill, undo and entries code against it.
+-->
+<form id="app" action="#"></form>
+<script>
+window.__log = [];
+const SECTIONS = [
+  { slug: "Resume/CV", dom: "resume", label: "Resume/CV" },
+  { slug: "Cover-Letter", dom: "cover", label: "Cover Letter" },
+  { slug: "Transcript", dom: "transcript", label: "Transcript" },
+];
+window.__mount = (mode) => {
+  const app = document.getElementById("app");
+  app.innerHTML = "";
+  window.__log.length = 0;
+  for (const s of SECTIONS) {
+    const t = document.createElement("template");
+    t.innerHTML = '<div role="group" aria-labelledby="' + s.slug + '-section" id="' + s.dom + '-section"><h4 id="' + s.slug + '-section">' + s.label + '</h4>' +
+      '<div data-automation-id="attachments-FileUpload"><div data-automation-id="file-upload-drop-zone" style="border:1px dashed #888;padding:8px">' +
+      '<button type="button" data-automation-id="select-files">Select files</button></div>' +
+      '<input type="file" data-automation-id="file-upload-input-ref" id="' + s.dom + '-input" style="display:none"></div>' +
+      '<div data-automation-id="file-upload-items"></div></div>';
+    const items = t.content.querySelector('[data-automation-id="file-upload-items"]');
+    const input = t.content.querySelector("input");
+    const addItem = (name) => {
+      const item = document.createElement("div");
+      item.setAttribute("data-automation-id", "file-upload-item");
+      item.innerHTML = "<span></span> <button type=\"button\" data-automation-id=\"delete-file\" aria-label=\"Delete\">Delete</button>";
+      item.querySelector("span").textContent = name;
+      item.querySelector("button").addEventListener("click", () => { window.__log.push("delete-file"); item.remove(); });
+      items.append(item);
+    };
+    // A different marker: a row with its own automation id and a Remove button (no file-upload-item).
+    const addRow = (name) => {
+      const row = document.createElement("div");
+      row.setAttribute("data-automation-id", "attachment-row");
+      row.innerHTML = "<span></span> <button type=\"button\" aria-label=\"Remove\">x</button>";
+      row.querySelector("span").textContent = name;
+      row.querySelector("button").addEventListener("click", () => { window.__log.push("delete-file"); row.remove(); });
+      items.append(row);
+    };
+    if (mode === "existing" && s.dom === "resume") addItem("Earlier_Resume.pdf");
+    input.addEventListener("change", () => {
+      const n = input.files ? input.files.length : 0;
+      window.__log.push("change:" + s.dom + ":" + n);
+      if (n === 0) return;
+      const name = input.files[0].name;
+      if (mode === "clean") setTimeout(() => { addItem(name); input.value = ""; }, 150);
+      else if (mode === "late") setTimeout(() => addItem(name), 1200);          // the input keeps the file
+      else if (mode === "altmarker") setTimeout(() => { addRow(name); input.value = ""; }, 150);
+      else if (mode === "reject") input.value = "";                              // emptied, nothing shown
+      // ignore: nothing happens
+    });
+    app.append(t.content);
+  }
+  const wx = document.createElement("div");
+  wx.innerHTML = '<div role="group" aria-labelledby="Work-Experience-section"><h4 id="Work-Experience-section">Work Experience</h4><button type="button" data-automation-id="add-button">Add</button></div>';
+  wx.querySelector("button").addEventListener("click", () => window.__log.push("add"));
+  app.append(wx.firstElementChild);
+};
+</script>
+<script>
+  // ?plain: the page alone; without it the in-page runner runs.
+  if (!location.search.includes("plain")) { const s = document.createElement("script"); s.src = "../dist-test/workdayresume-runner.js"; document.body.append(s); }
+</script>
+</body>
+</html>

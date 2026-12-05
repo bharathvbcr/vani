@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/resume"
 	"github.com/bharathvbcr/Vani/internal/rkbexec"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
 // A synthetic bank: no real person, no real employer.
@@ -256,7 +257,7 @@ func TestKBSyncRefusals(t *testing.T) {
 }
 
 func TestKBSyncAppliesAndRemembers(t *testing.T) {
-	bank, rkb, _ := kbApprovedSimple(t, "/opt/devprism/devprism")
+	bank, rkb, _ := kbApprovedSimple(t, fakepath.Abs("/opt/devprism/devprism"))
 	f := &fakeDevPrism{confirm: map[string]bool{"beta-proj": true}}
 	fakeStart(t, f)
 	o, _ := mustCode(t, 0, "kb", "sync", "--bank", bank, "--rkb", rkb)
@@ -290,7 +291,7 @@ func (f *fakeDevPrism) blocksFor(t *testing.T, ids ...string) []json.RawMessage 
 }
 
 func TestKBSyncDevPrismStartFailure(t *testing.T) {
-	bank, rkb, _ := kbApprovedSimple(t, "/opt/devprism/devprism")
+	bank, rkb, _ := kbApprovedSimple(t, fakepath.Abs("/opt/devprism/devprism"))
 	old := startKB
 	startKB = func(context.Context, resume.Config) (kbClient, error) { return nil, errors.New("boom") }
 	t.Cleanup(func() { startKB = old })
@@ -310,7 +311,7 @@ const lockedAlpha = `{"id":"alpha-job","kind":"work","title":"Engineer","org":"A
 var lockedAlphaState = base64.StdEncoding.EncodeToString([]byte(`{"tool":"career_upsert_block","blockId":"alpha-job","droppedBulletIds":[],"droppedFactIds":[],"modifiedLockedBullets":["alpha-job/b1"],"timestamp":1,"__nonce":"n1"}`))
 
 func TestKBSyncConfirm(t *testing.T) {
-	bank, rkb, _ := kbApprovedSimple(t, "/opt/devprism/devprism")
+	bank, rkb, _ := kbApprovedSimple(t, fakepath.Abs("/opt/devprism/devprism"))
 	f := &fakeDevPrism{confirm: map[string]bool{"alpha-job": true}, state: lockedAlphaState, blocks: []json.RawMessage{json.RawMessage(lockedAlpha)}}
 	fakeStart(t, f)
 	o, _ := mustCode(t, 0, "kb", "sync", "--confirm", "--bank", bank, "--rkb", rkb)
@@ -333,7 +334,7 @@ func TestKBSyncConfirm(t *testing.T) {
 
 // Without --confirm the run is unchanged: reported, skipped, nothing sent back.
 func TestKBSyncWithoutConfirmSendsNoConfirmation(t *testing.T) {
-	bank, rkb, _ := kbApprovedSimple(t, "/opt/devprism/devprism")
+	bank, rkb, _ := kbApprovedSimple(t, fakepath.Abs("/opt/devprism/devprism"))
 	f := &fakeDevPrism{confirm: map[string]bool{"alpha-job": true}, state: lockedAlphaState, blocks: []json.RawMessage{json.RawMessage(lockedAlpha)}}
 	fakeStart(t, f)
 	o, _ := mustCode(t, 0, "kb", "sync", "--bank", bank, "--rkb", rkb)
@@ -344,7 +345,7 @@ func TestKBSyncWithoutConfirmSendsNoConfirmation(t *testing.T) {
 
 // --dry-run never confirms: with --confirm it is refused before anything runs.
 func TestKBSyncDryRunNeverConfirms(t *testing.T) {
-	bank, rkb, fk := kbSetup(t, "/opt/devprism/devprism")
+	bank, rkb, fk := kbSetup(t, fakepath.Abs("/opt/devprism/devprism"))
 	starts := fakeStart(t, &fakeDevPrism{})
 	_, e := mustCode(t, 2, "kb", "sync", "--dry-run", "--confirm", "--bank", bank, "--rkb", rkb)
 	if !strings.Contains(e, "--confirm cannot be used with --dry-run") {

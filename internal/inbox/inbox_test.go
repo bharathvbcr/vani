@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func job(n int) Job {
@@ -154,7 +155,7 @@ func TestWriteRoundTripAndRefusals(t *testing.T) {
 	if err != nil || b.V != Version || b.ReceivedAt.IsZero() || len(b.Jobs) != 1 {
 		t.Fatalf("%+v, %v", b, err)
 	}
-	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(path); ownermode.Enforced(t) && st.Mode().Perm() != 0o600 {
 		t.Errorf("mode %v", st.Mode())
 	}
 	for name, bad := range map[string]Batch{

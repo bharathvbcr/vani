@@ -9,6 +9,51 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Added
 
+- **Fill reads wordings by meaning with Tessl embeddings** (2026-12-03, the owner's request). The
+  extension's new `similar` native op runs `vani answers similar --json` (now with `split`, compare
+  across two sides only, and `private`, no vector cache for a request that carries a saved value).
+  Fill uses it three ways, each only annotating: a reworded field id whose two wordings read as
+  `likely` fills the id's answer (green, as the Apple-model check did); a question with no saved
+  answer that reads as exactly one saved question fills that answer **yellow**; and a saved choice
+  that none of a field's options says ("Hybrid") picks the clearly closest option ("Mix of remote and
+  office"), **yellow**, in a native select or while Fill has a custom dropdown open (on 28 synthetic
+  reachable cases: 8 picks beyond word matching's 8, 0 wrong; cutoffs not held out). Legal, sponsorship,
+  clearance, self-identification, contact basics, essays, files and passwords are never read by
+  meaning. A by-meaning fill saved unchanged does not mark its answer for review. This replaces the
+  Apple on-device `sameQuestion` op (`SameQuestion.swift`, `career.same_question`), and there is no
+  longer a "different" verdict. extension README "By meaning"; macos/README "Similar wordings".
+
+  Opus review fixes (same day): the gate is now fieldtriage's own guard words (a test fails when the
+  extension's copy drifts from Go's) plus screening history, clearances, export rules and age, so "Will
+  you require H-1B transfer support?" or "TS/SCI" is never read by meaning or turned green; in a
+  type-to-search box the site's search for the saved value runs before the embedding reads the list;
+  a phase that ran out of time asks no option while Fill opens lists (up to 64 s held open before);
+  and a check that stopped partway says what it filled.
+- **AI review of a filled form: Claude Code, Antigravity or Manvi** (2026-12-02, the owner's request).
+  The extension's **Review** button sends the form and the saved answers to `vani autofill`, which
+  asks the provider chosen in the popup (`autofill.provider`; Claude Code by default, on its own
+  login) to fix fills that answer the wrong question, map values onto options, and fill questions
+  the bank answers under other wording. Every proposal is checked in Go (`internal/autofill`)
+  before the panel previews it; nothing is written without Apply. The CLIs run isolated
+  (`internal/agentcli`; Antigravity with tool deny rules, its saved conversation deleted after each
+  run). Apply all takes choices and exact copies of saved answers; an applied copy teaches Fill the
+  page's wording, and an AI-built value is saved for review only, never beside a confident answer.
+  The owner waived "no personal data in a model prompt" for this feature: saved answers (not
+  secrets or self-ID) go to the chosen provider. docs/RUNTIME.md, "Reviewing a filled form".
+
+- **`vani jobs shortlist`: what to apply to, for an agent** (2026-12-02, the owner's request). The
+  top roles of a `jobs list` selection, grouped by company. Each company carries the application
+  limits its own postings state, read without a model by `internal/applylimit`: caps such as "3
+  applications within a 90 day period" or "no more than 3 in any 90 days", "once every six months",
+  and same-role or company-wide waits such as "wait 180 days before re-applying". Each limit is
+  quoted, and counted against the roles marked applied there (`samecompany.Index.Applications`),
+  with what is used and left and when a slot frees. A cap with no stated period counts open
+  applications, and a wait timed from a rejection or an interview counts from that recorded stage.
+  Same-role limits sit apart (`role_limits`), older wording a newer posting replaced is marked
+  `superseded`, and a `summary` counts companies with limits, full or flagged. Roles over a limit,
+  inside a same-role wait or relisted are flagged, never left out (Rule 7). The new skill `skills/vani-apply-picks` has an agent
+  read it, open the finalists with `jobs show`, and recommend apply, skip or later.
+
 - **ZipRecruiter, Dice and Adzuna boards, and Indeed through Claude** (2026-11-25, the owner's request;
   LinkedIn left out). `zr` and `dc` read the boards' own job-search MCP servers with no sign-in,
   through a new Streamable-HTTP MCP client (`internal/sources/mcphttp`) that keeps every request in
@@ -440,6 +485,37 @@ were ported with notice. Source files do not carry an upstream copyright header.
   the pre-submit audit reports values over a limit.
 
 ### Fixed
+
+- **Fill and Review on real ATS dropdowns** (2026-12-02, the owner's report on a Greenhouse form: 3
+  of its fields filled). Contact fields no longer stay empty when Jarvis cannot be asked (Safari, no
+  Jarvis set up): Fill takes the basic from the answer bank, green when no Jarvis is set up and
+  yellow when it is or holds the contacts (the host says which: `jarvis_owns_contacts`), and the
+  popup saves basics there when Jarvis did not store them; with neither, the field is still "not
+  run". A Jarvis contact for a dropdown is chosen as one of its options instead of typed into it.
+  "Location (City)", "City of residence" and "Location (State)" read as the City and State basics,
+  so an old answer saved under that wording no longer fills green over a newer city, while a value
+  saved as "City, State, Country" stays out of plain City and State fields. A place saved as "City,
+  State" takes the one option that begins with it, yellow, and an option that shares only most of
+  its words with the saved value is now yellow too (it was green). With no Jarvis set up, saving
+  basics no longer says Jarvis could not be reached, and a `jarvis.json` whose binary moved counts as
+  a Jarvis that holds the contacts; a dropdown that says its size is unknown (`aria-setsize` -1)
+  stays "unknown" for Review.
+  Self-identification "No"/"Yes" answers map onto the form's sentences ("No, I am not Hispanic or
+  Latino", "I am not a protected veteran"), yellow; a fuzzy option match never crosses a negation, and
+  a run-together saved value ("YesIamauthorized…") still finds its option. The popup's "type into
+  search fields" setting is kept and used by the panel, the shortcut and Review's Apply, and a search
+  box left empty says why. Review opens each dropdown that lists its options only when opened (at
+  most 40, 6 s) to give the provider real options (a list cut short stays "unknown"), and an inferred choice is never taken as a copy of
+  a saved answer. A multi-select whose chips hold a remove button (Greenhouse) is no longer read as
+  "fill by hand". On the same form Fill went from 3 fields to 12 (13 with search fields on), and
+  Review's Apply set the clearance, employment-history and race questions , and the city from a saved location (headless
+  Chrome with the real answer bank; Safari picks this up once Vani Apply.app is rebuilt).
+
+- **The idle warm retries at once when the embedding model moves** (2026-12-03). A backoff after
+  the model failed to load (up to 4 h, kept in `semantic-idle.json`) now records the
+  `semantic.snapshot` it was set under, and a different configured snapshot is tried on the next
+  check. The live snapshot moved out of the Hugging Face cache, which lost the model twice, into
+  `~/Library/Application Support/Vani/models/` (docs/SETUP.md).
 
 - **Jobs export runs in the resident serve, within the app's limit** (2026-11-29). `vani jobs export`
   read the ledger with its descriptions on a path of its own, and its dry run took about 22 s at

@@ -7,16 +7,22 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/selffake"
 )
 
-// The test binary doubles as a fake llama-server when LOCALSERVER_FAKE is set:
-// it parses --port and behaves as the mode says.
+// fakePrefix starts the name of a copy of the test binary that plays a fake
+// llama-server (selffake): it parses --port and behaves as the rest of its
+// name says.
+const fakePrefix = "llama-server-fake-"
+
 func TestMain(m *testing.M) {
-	if mode := os.Getenv("LOCALSERVER_FAKE"); mode != "" {
+	if mode, ok := selffake.Role(fakePrefix); ok {
 		fakeServer(mode)
 		return
 	}
@@ -31,6 +37,16 @@ func fakeServer(mode string) {
 		}
 	}
 	switch mode {
+	case "exit0":
+		os.Exit(0)
+	case "noise-exit0":
+		fmt.Fprintln(os.Stderr, "boom")
+		os.Exit(0)
+	case "exit255":
+		os.Exit(255)
+	case "sleep":
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	case "crash":
 		fmt.Fprintln(os.Stderr, "load_model: unsupported decision model type: lfm2-d1")
 		os.Exit(1)
@@ -73,21 +89,10 @@ func fakeServer(mode string) {
 	_ = srv.ListenAndServe()
 }
 
-// fakeBinary is a tiny shell wrapper so Start's absolute-path binary runs this
-// test executable in fake mode (Start passes a minimal env, so the mode is
-// baked into the wrapper).
+// fakeBinary is a copy of this test binary that plays a llama-server in mode.
 func fakeBinary(t *testing.T, mode string) string {
 	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(t.TempDir(), "llama-server")
-	script := fmt.Sprintf("#!/bin/sh\nLOCALSERVER_FAKE=%s exec %q \"$@\"\n", mode, self)
-	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return selffake.Program(t, t.TempDir(), fakePrefix, mode)
 }
 
 func model(t *testing.T) string {
@@ -127,6 +132,9 @@ func TestCrashIsReportedWithStderr(t *testing.T) {
 func TestExitedChildIsReportedAtOnceWithItsStatus(t *testing.T) {
 	for mode, want := range map[string]string{"exit3": "exit status 3", "sigkill": "signal: killed"} {
 		t.Run(mode, func(t *testing.T) {
+			if mode == "sigkill" && runtime.GOOS == "windows" {
+				t.Skip("a killed process exits with status 1 on Windows; there are no signals")
+			}
 			start := time.Now()
 			_, err := Start(context.Background(), Config{Binary: fakeBinary(t, mode), Model: model(t), StartTimeout: time.Minute})
 			if err == nil || !strings.Contains(err.Error(), "exited before it was ready") || !strings.Contains(err.Error(), want) {

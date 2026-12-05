@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/filelock"
+	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
 func line(key string, terms ...string) Line {
@@ -48,7 +49,7 @@ func TestHandoffAppendsOneLinePerCallAs0600(t *testing.T) {
 	if len(ls) != 2 || ls[0].Key != "gh:a:1" || ls[1].Key != "gh:b:2" || ls[0].Company != "Acme" {
 		t.Errorf("lines = %+v", ls)
 	}
-	if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(p); err != nil || (ownermode.Enforced(t) && st.Mode().Perm() != 0o600) {
 		t.Errorf("mode = %v, %v", st.Mode(), err)
 	}
 }
@@ -155,7 +156,7 @@ func TestHandoffReplacesAFileItCannotReadWhole(t *testing.T) {
 	if ls := readLines(t, q); len(ls) != 2 || ls[0].Key != "old" {
 		t.Errorf("lines = %+v", ls)
 	}
-	if st, _ := os.Stat(q); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(q); ownermode.Enforced(t) && st.Mode().Perm() != 0o600 {
 		t.Errorf("mode = %v", st.Mode())
 	}
 }

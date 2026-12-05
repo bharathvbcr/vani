@@ -8,9 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
 // Eligibility is the one rule for which bank bullets may leave the career
@@ -111,7 +112,7 @@ const MaxSelectionBytes = 1 << 20
 // LoadSelection reads one rkb selection file strictly: bounded, one object,
 // no duplicate keys, ids well formed.
 func LoadSelection(path string) (Selection, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		return Selection{}, fmt.Errorf("%w: selection: %v", ErrBank, err)
 	}

@@ -131,9 +131,10 @@ const CONTACT_LABELS: ReadonlyArray<readonly [string, RegExp]> = [
   ["full name", /^(?:your|my|legal) (?:full )?name$/],
   ["email", contact("(?:personal )?e ?mail(?: address)?")],
   ["phone", contact("(?:phone|telephone|tel|mobile|cell)(?: phone)?(?: number| no)?")],
-  ["city", contact("(?:current |home )?city(?: or town| town)?|town")],
-  ["state", contact("state(?: (?:or )?(?:province|region))?|province")],
-  ["country", contact("country(?: (?:or )?region| of residence)?")],
+  // "Location (City)" and "City of residence" are the same basic; "Preferred location (city)" is not (a wish, not where you live).
+  ["city", contact("(?:location )?(?:current |home )?city(?: or town| town| of residence| location)?|town")],
+  ["state", contact("(?:location )?state(?: (?:or )?(?:province|region))?(?: of residence)?|province")],
+  ["country", contact("(?:location )?country(?: (?:or )?region| of residence)?")],
   ["postal code", contact("(?:zip|postal|post) ?code|postcode|zip|pin ?code|zip (?:or )?postal(?: code)?|postal (?:or )?zip(?: code)?")],
   // A handle or username is the account name, not the URL: "GitHub username" is no more the "github" basic (a URL)
   // than "Twitter handle" is "Twitter URL". Answers saved under such a wording are still found by that wording.
@@ -141,6 +142,14 @@ const CONTACT_LABELS: ReadonlyArray<readonly [string, RegExp]> = [
   ["github", contact("(?:github|git hub)(?: (?:profile|url|link|page|account|profile url))?")],
   ["website", contact("(?:personal )?(?:website|web site)(?: (?:url|link|address))?|personal site")],
 ];
+
+/**
+ * Whether a saved value can answer a contact basic as a whole. City and state are one place name: a value saved as
+ * "City, State, Country" (a location picker's option) answers its own question, never a plain City or State field.
+ */
+export function fitsContact(meaning: string, value: readonly string[]): boolean {
+  return (meaning !== "city" && meaning !== "state") || value.every(v => !v.includes(","));
+}
 
 /** The contact basic a question is, as the key it is stored under ("email", "postal code"), or "". */
 export function contactOf(label: string): string {

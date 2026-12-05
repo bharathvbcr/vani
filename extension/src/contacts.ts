@@ -4,8 +4,9 @@
 import type { Bank, FieldInfo } from "./types";
 import { BASICS, basicsValues } from "./basics";
 import { classify } from "./classify";
-import { intentOf } from "./intents";
+import { genericFollowUp, intentOf } from "./intents";
 import { autocompleteKey, contactOf, normalizeLabel } from "./normalize";
+import { bankIndexFor } from "./bankindex";
 
 /** How many unmatched fields on one page may ask the model. */
 export const MAX_CONTACT_ASKS = 8;
@@ -59,6 +60,51 @@ export function jarvisKeyOf(field: Pick<FieldInfo, "label" | "autocomplete">): s
   return MEANING_TO_JARVIS[meaning] ?? "";
 }
 
+/** Labels (normalized) of a search box that asks for where the person lives, and nothing narrower or about somewhere else. */
+const CITY_PICKER_LABELS = new Set(["location", "current location", "your location", "where are you located", "city", "location city", "current city"]);
+
+/**
+ * A field whose saved city may be typed into a search-as-you-type box: its label is exactly one of the plain location
+ * wordings above, or it is a city contact field. "Preferred location", "work location", "office location" and
+ * relocation questions are not: they ask about somewhere else. Used only by that decision; contact lookups still go
+ * through jarvisKeyOf.
+ */
+export function isCityPicker(field: Pick<FieldInfo, "label" | "autocomplete">): boolean {
+  return jarvisKeyOf(field) === "city" || CITY_PICKER_LABELS.has(normalizeLabel(field.label));
+}
+
+/**
+ * A saved city widened to the "City, State" places a city search may list it under, from the owner's own saved state and
+ * from a saved location answer ("City, State, Country") whose first part is that city. Nothing for a city that already names
+ * more than one part, and nothing when the bank has no state: a bare city begins many places, so it is not guessed among
+ * them. The result is for picking among options the page shows (match.ts mapChoiceFor reads a state's postal code as its
+ * name); what is typed into the search stays the bare city.
+ */
+export function cityPlaces(bank: Bank, city: string): string[] {
+  const c = city.trim();
+  if (c === "" || c.includes(",") || c.length > 80) return [];
+  const idx = bankIndexFor(bank);
+  const usable = (i: number): boolean => idx.answers[i]!.sensitivity === "standard";
+  const out = new Set<string>();
+  for (const i of idx.byContact.get("state") ?? []) {
+    if (!usable(i)) continue;
+    for (const v of idx.answers[i]!.value) {
+      const s = v.trim();
+      if (s !== "" && s.length <= 40 && !s.includes(",")) out.add(`${c}, ${s}`);
+    }
+  }
+  for (const label of CITY_PICKER_LABELS) {
+    for (const i of idx.byKeyOrLabel.get(label) ?? []) {
+      if (!usable(i)) continue;
+      for (const v of idx.answers[i]!.value) {
+        const parts = v.split(",").map(p => p.trim()).filter(p => p !== "");
+        if (parts.length >= 2 && normalizeLabel(parts[0]!) === normalizeLabel(c) && parts[1]!.length <= 40) out.add(`${c}, ${parts[1]!}`);
+      }
+    }
+  }
+  return [...out];
+}
+
 /**
  * A text field Fill may ask the model about. Known contact labels are resolved
  * in code. Work authorization, consent, self-identification and secrets are not.
@@ -68,7 +114,7 @@ export function mayAskContactKey(field: Pick<FieldInfo, "kind" | "label" | "name
   if (field.kind !== "text" && field.kind !== "email" && field.kind !== "tel" && field.kind !== "url") return false;
   if (classify(field) !== "standard") return false;
   if (SECRET_EXTRA.test(normalizeLabel(field.label))) return false;
-  if (intentOf(field.label)) return false;
+  if (intentOf(field.label) || genericFollowUp(field.label)) return false;
   if (CONSENT.test(normalizeLabel(field.label))) return false;
   return true;
 }
@@ -77,6 +123,16 @@ export interface ContactGet {
   status: "value" | "missing" | "not_run";
   text?: string;
   note?: string;
+  /**
+   * On not_run: whether Jarvis holds the contacts here (set up, or given them by an import), so the answer bank's
+   * copy may be the older one. Undefined when the host did not say (an older host, a failed message): not known.
+   */
+  owned?: boolean;
+  /**
+   * On not_run: no Jarvis is set up behind this host at all (it answered "unsupported" with jarvis_owns_contacts false, as
+   * Safari's does), so nothing was skipped: a field the bank cannot answer is a new question, not a check that did not run.
+   */
+  absent?: boolean;
 }
 
 export interface ContactChoice {
@@ -85,6 +141,8 @@ export interface ContactChoice {
   text?: string;
   review?: boolean;
   note?: string;
+  /** On not_run: no Jarvis is set up behind this host (see ContactGet.absent). */
+  absent?: boolean;
 }
 
 function record(reply: unknown): Record<string, unknown> | null {
@@ -95,18 +153,30 @@ function notRun(note = NOT_RUN_NOTE): { status: "not_run"; note: string } {
   return { status: "not_run", note };
 }
 
+/** A contacts reply from a host with no Jarvis behind it: "unsupported", and Jarvis says it holds no contacts. Nothing else is. */
+function noJarvisBehindHost(reply: unknown): boolean {
+  const r = record(reply);
+  return r !== null && r.code === "unsupported" && r.jarvis_owns_contacts === false;
+}
+
 /** A host reply for get. Anything that is not a string value is missing or did not run, never a fill. */
 export function readGet(reply: unknown): ContactGet {
+  const got = readGetReply(reply);
+  return got.status === "not_run" && noJarvisBehindHost(reply) ? { ...got, absent: true } : got;
+}
+
+function readGetReply(reply: unknown): ContactGet {
   const r = record(reply);
   if (!r) return notRun();
+  const owned = typeof r.jarvis_owns_contacts === "boolean" ? { owned: r.jarvis_owns_contacts } : {};
   if (typeof r.error === "string" || typeof r.code === "string") {
     const msg = typeof r.error === "string" ? r.error : "";
     if (msg.includes("not stored")) return { status: "missing" };
-    if (msg.includes("bank executable is missing")) return notRun(`${NOT_RUN_NOTE}: bank executable is missing`);
-    return notRun(msg.includes(NOT_RUN_NOTE) ? msg : NOT_RUN_NOTE);
+    if (msg.includes("bank executable is missing")) return { ...notRun(`${NOT_RUN_NOTE}: bank executable is missing`), ...owned };
+    return { ...notRun(msg.includes(NOT_RUN_NOTE) ? msg : NOT_RUN_NOTE), ...owned };
   }
   if (typeof r.text === "string" && r.text !== "") return { status: "value", text: r.text };
-  if (r.status === "not_run") return notRun(typeof r.note === "string" ? r.note : NOT_RUN_NOTE);
+  if (r.status === "not_run") return { ...notRun(typeof r.note === "string" ? r.note : NOT_RUN_NOTE), ...owned };
   if (r.status === "missing") return { status: "missing" };
   return notRun();
 }
@@ -115,6 +185,11 @@ const CHOICES = new Set(["filled", "none", "refused", "not_run", "empty", "skipp
 
 /** A host reply for choose. A missing or unknown status did not run. */
 export function readChoice(reply: unknown): ContactChoice {
+  const choice = readChoiceReply(reply);
+  return choice.status === "not_run" && noJarvisBehindHost(reply) ? { ...choice, absent: true } : choice;
+}
+
+function readChoiceReply(reply: unknown): ContactChoice {
   const r = record(reply);
   if (!r) return notRun();
   if (typeof r.error === "string" && r.status === undefined) {
@@ -130,6 +205,32 @@ export function readChoice(reply: unknown): ContactChoice {
   }
   if (status === "not_run") return notRun(typeof r.note === "string" && r.note.includes(NOT_RUN_NOTE) ? r.note : NOT_RUN_NOTE);
   return { status: status as ContactChoice["status"], note: typeof r.note === "string" ? r.note : undefined };
+}
+
+/** Whether the host stored a contact put: only an explicit `stored: true` did; an error, a timeout or no reply did not. */
+export function putStored(reply: unknown): boolean {
+  return record(reply)?.stored === true;
+}
+
+/** Whether a contacts reply says no Jarvis is set up here (jarvis_owns_contacts: false); undefined says nothing. */
+export function noJarvisHere(reply: unknown): boolean {
+  return record(reply)?.jarvis_owns_contacts === false;
+}
+
+/**
+ * The popup's basics a failed Jarvis put leaves to the answer bank: the contact fields among `fields` whose basic id
+ * Jarvis did not store, and the line that says so (null when every contact was stored). Saved as answers, they are
+ * what Fill reads when Jarvis cannot be asked, so a contact typed in the popup is never lost.
+ */
+export function contactFallback(fields: readonly FieldInfo[], unstored: ReadonlySet<string>, noJarvis = false): { fields: FieldInfo[]; note: string | null } {
+  const out = fields.filter(f => {
+    const b = BASICS.find(x => x.label === f.label);
+    return b?.group === "contact" && unstored.has(b.id);
+  });
+  if (out.length === 0) return { fields: [], note: null };
+  // With no Jarvis set up the answers are where contacts belong: nothing went wrong, so nothing to say.
+  if (noJarvis) return { fields: out, note: null };
+  return { fields: out, note: `Jarvis could not be reached, so ${out.length === 1 ? "1 contact value was" : `${out.length} contact values were`} saved with your answers.` };
 }
 
 export interface ContactEdit {
