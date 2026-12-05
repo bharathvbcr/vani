@@ -177,6 +177,53 @@ var (
 	broaderRE = regexp.MustCompile(`(?i)\b(date of birth|birth ?date|dob|national origin|pregnan\w*|felony|arrest(ed|s)?|social security|ssn|passport)\b`)
 )
 
+// Personal data under the repository rule (CLAUDE.md: personal data, meaning
+// name, contact and work authorization, never enters a model prompt, log line,
+// ledger annotation or test fixture). Work authorization and the
+// self-identification subjects are Sensitive's; personalRE adds names and
+// contact details: how to reach the person and where they live. It reads words,
+// so it can miss a wording; text it cannot read at all is reported personal.
+var (
+	personalRE = regexp.MustCompile(`(?i)\b(e-?mails?|phones?|mobile|cell|cellphone|tel|telephone|fax|contact|address|street|city|town|state|province|county|country|region|location|zip|zipcode|postal|postcode|linkedin|github|gitlab|twitter|website|portfolio|url|urls|link|links|names?|surname|firstname|lastname|fullname|username|nickname|initials|signature)\b`)
+	// The shapes of a contact value whatever it is filed under: an email
+	// address, a web address, or seven or more digits (a phone number).
+	emailShapeRE = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`)
+	urlShapeRE   = regexp.MustCompile(`(?i)\b(https?://|www\.)`)
+	phoneShapeRE = regexp.MustCompile(`\d(?:[\s().+-]*\d){6,}`)
+	personalSeps = strings.NewReplacer("_", " ", "-", " ", ".", " ")
+)
+
+// Personal reports whether a label, key or other wording names personal data:
+// a name or contact detail (personalRE) or anything Sensitive pins (work
+// authorization, self-identification, consent and the broader subjects). It
+// reads text as written and with "_", "-" and "." as spaces, after folding
+// lookalike characters, so "Email_Address" and "first-name" are read as words.
+// Text it cannot read (empty is fine; not UTF-8, or over MaxLabelRunes) is
+// reported personal: a wording the check cannot see must not reach a prompt.
+func Personal(text string) bool {
+	if !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxLabelRunes {
+		return true
+	}
+	for _, t := range []string{text, personalSeps.Replace(text)} {
+		if Sensitive(t) != "" {
+			return true
+		}
+		for _, form := range folds(t) {
+			if personalRE.MatchString(form) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PersonalValue reports whether a saved value is personal data by its words
+// (Personal) or by its shape: an email address, a web address or a phone
+// number, whatever key or label it is filed under.
+func PersonalValue(value string) bool {
+	return Personal(value) || emailShapeRE.MatchString(value) || urlShapeRE.MatchString(value) || phoneShapeRE.MatchString(value)
+}
+
 // Sensitive returns the category a label is pinned to by Guard, SelfID for a
 // label only the broader pattern flags, or "" when no pattern matches. A
 // field Sensitive flags is never drafted, whatever a model read it as.

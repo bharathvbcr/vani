@@ -13,9 +13,16 @@
 // more than decide.MaxOptions options is never asked here. Both rules are
 // owner-reserved until a later registration retires or scopes them.
 //
-// The input family puts saved personal values into a question, so it takes a
+// The input family puts saved answers into a question, so it takes a
 // *lappi.Backend (answers on this Mac) and never a decide.Decider or Router,
-// whose shadow and escalation fan out to cloud backends.
+// whose shadow and escalation fan out to cloud backends. Even so, no personal
+// data enters that question (the repository rule has no local-model
+// exception): a saved answer whose key, label or value is a name, a contact
+// detail, work authorization or another guarded subject is never a candidate,
+// and a field whose own label asks for one reads not_asked (personal_field)
+// without retrieval or a call (fieldtriage.Personal is the one classifier).
+// The select family's question holds only the page's own label and options,
+// never a saved value.
 package fielddecide
 
 import (
@@ -197,6 +204,11 @@ func (a *Asker) Input(ctx context.Context, f fieldtriage.Field, bank []autofill.
 	}
 	if sensitive(l) {
 		return InputResult{Proposal: notAsked(p, "sensitive")}
+	}
+	// A field asking for personal data (name, contact) is the applicant's to
+	// fill: nothing is retrieved for it and nothing is asked.
+	if fieldtriage.Personal(l) {
+		return InputResult{Proposal: notAsked(p, "personal_field")}
 	}
 	cands := retrieve(l, bank)
 	if len(cands) < 2 {

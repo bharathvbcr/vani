@@ -120,7 +120,7 @@ func TestOffReadsNotAskedAndTouchesNothing(t *testing.T) {
 	b := &fake{reply: pick(0)}
 	a := newAsker(false, b, dir)
 	sel := a.Select(context.Background(), choiceField("Team?", opts(3)))
-	in := a.Input(context.Background(), fieldtriage.Field{ID: "x", Label: "Phone", Kind: fieldtriage.KindText}, bank3())
+	in := a.Input(context.Background(), fieldtriage.Field{ID: "x", Label: "Notice period", Kind: fieldtriage.KindText}, bank3())
 	for _, p := range []Proposal{sel, in.Proposal} {
 		if p.Reading != decide.NotAsked || p.Detail != "disabled" || p.Index != -1 {
 			t.Errorf("off proposal = %+v", p)
@@ -218,29 +218,29 @@ func TestDuplicateOrOversizeOptionsAreNotAskedWithAFixedToken(t *testing.T) {
 
 func bank3() []autofill.Answer {
 	return []autofill.Answer{
-		{Key: "phone", Labels: []string{"Phone number", "Mobile"}, Value: []string{"+1 555 0100"}},
-		{Key: "phone_work", Labels: []string{"Work phone number"}, Value: []string{"+1 555 0199"}},
-		{Key: "email", Labels: []string{"Email address"}, Value: []string{"a@example.test"}},
+		{Key: "notice", Labels: []string{"Notice period", "Notice"}, Value: []string{"two weeks"}},
+		{Key: "notice_current", Labels: []string{"Current notice period"}, Value: []string{"one month"}},
+		{Key: "relocate", Labels: []string{"Willing to relocate"}, Value: []string{"Open to it"}},
 	}
 }
 
 func TestInputAsksOverRetrievedBankCandidates(t *testing.T) {
 	b := &fake{reply: pick(0)}
 	a := newAsker(true, b, t.TempDir())
-	r := a.Input(context.Background(), fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, bank3())
+	r := a.Input(context.Background(), fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, bank3())
 	if r.Reading != decide.Answered || r.Index != 0 || r.Family != FamilyInput || r.Options != 2 || len(r.Candidates) != 2 {
 		t.Fatalf("result = %+v", r)
 	}
-	if r.Candidates[0].Key != "phone" || r.Candidates[0].Value != "+1 555 0100" || r.Candidates[1].Key != "phone_work" {
+	if r.Candidates[0].Key != "notice" || r.Candidates[0].Value != "two weeks" || r.Candidates[1].Key != "notice_current" {
 		t.Fatalf("candidates = %+v", r.Candidates)
 	}
 	q := b.asked[0]
-	if q.Task != TaskInput || strings.Join(q.Slots[0].Options, "|") != "+1 555 0100|+1 555 0199" {
+	if q.Task != TaskInput || strings.Join(q.Slots[0].Options, "|") != "two weeks|one month" {
 		t.Fatalf("question = %+v", q)
 	}
 	// Retrieval is deterministic.
 	for i := 0; i < 20; i++ {
-		r2 := a.Input(context.Background(), fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, bank3())
+		r2 := a.Input(context.Background(), fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, bank3())
 		if fmt.Sprint(r2.Candidates) != fmt.Sprint(r.Candidates) {
 			t.Fatalf("run %d: %+v", i, r2.Candidates)
 		}
@@ -250,41 +250,41 @@ func TestInputAsksOverRetrievedBankCandidates(t *testing.T) {
 func TestInputNotAskedCases(t *testing.T) {
 	b := &fake{reply: pick(0)}
 	a := newAsker(true, b, t.TempDir())
-	one := []autofill.Answer{{Key: "phone", Labels: []string{"Phone number"}, Value: []string{"+1 555 0100"}}}
+	one := []autofill.Answer{{Key: "notice", Labels: []string{"Notice period"}, Value: []string{"two weeks"}}}
 	same := []autofill.Answer{
-		{Key: "phone", Labels: []string{"Phone number"}, Value: []string{"+1 555 0100"}},
-		{Key: "phone2", Labels: []string{"Phone number"}, Value: []string{"+1 555 0100"}},
+		{Key: "notice", Labels: []string{"Notice period"}, Value: []string{"two weeks"}},
+		{Key: "notice2", Labels: []string{"Notice period"}, Value: []string{"two weeks"}},
 	}
 	multi := []autofill.Answer{
-		{Key: "phone", Labels: []string{"Phone number"}, Value: []string{"a", "b"}},
-		{Key: "phone2", Labels: []string{"Phone number"}, Value: []string{"+1 555 0199"}},
+		{Key: "notice", Labels: []string{"Notice period"}, Value: []string{"a", "b"}},
+		{Key: "notice2", Labels: []string{"Notice period"}, Value: []string{"one month"}},
 	}
 	review := []autofill.Answer{
-		{Key: "phone", Labels: []string{"Phone number"}, Value: []string{"+1 555 0100"}, Review: true},
-		{Key: "phone2", Labels: []string{"Phone number"}, Value: []string{"+1 555 0199"}},
+		{Key: "notice", Labels: []string{"Notice period"}, Value: []string{"two weeks"}, Review: true},
+		{Key: "notice2", Labels: []string{"Notice period"}, Value: []string{"one month"}},
 	}
 	big := []autofill.Answer{
-		{Key: "phone", Labels: []string{"Phone number"}, Value: []string{strings.Repeat("x", decide.MaxOptionBytes+1)}},
-		{Key: "phone2", Labels: []string{"Phone number"}, Value: []string{"+1 555 0199"}},
+		{Key: "notice", Labels: []string{"Notice period"}, Value: []string{strings.Repeat("x", decide.MaxOptionBytes+1)}},
+		{Key: "notice2", Labels: []string{"Notice period"}, Value: []string{"one month"}},
 	}
 	sens := []autofill.Answer{
-		{Key: "visa_status", Labels: []string{"Phone number"}, Value: []string{"H-1B"}},
-		{Key: "phone2", Labels: []string{"Phone number"}, Value: []string{"+1 555 0199"}},
+		{Key: "visa_status", Labels: []string{"Notice period"}, Value: []string{"H-1B"}},
+		{Key: "notice2", Labels: []string{"Notice period"}, Value: []string{"one month"}},
 	}
 	for name, tc := range map[string]struct {
 		f    fieldtriage.Field
 		bank []autofill.Answer
 		why  string
 	}{
-		"empty bank":         {fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, nil, "too_few_candidates"},
-		"one candidate":      {fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, one, "too_few_candidates"},
-		"duplicate values":   {fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, same, "too_few_candidates"},
-		"multi-value answer": {fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, multi, "too_few_candidates"},
-		"review answer":      {fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, review, "too_few_candidates"},
-		"oversize value":     {fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, big, "too_few_candidates"},
-		"sensitive answer":   {fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, sens, "too_few_candidates"},
+		"empty bank":         {fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, nil, "too_few_candidates"},
+		"one candidate":      {fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, one, "too_few_candidates"},
+		"duplicate values":   {fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, same, "too_few_candidates"},
+		"multi-value answer": {fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, multi, "too_few_candidates"},
+		"review answer":      {fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, review, "too_few_candidates"},
+		"oversize value":     {fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, big, "too_few_candidates"},
+		"sensitive answer":   {fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, sens, "too_few_candidates"},
 		"unrelated label":    {fieldtriage.Field{ID: "p", Label: "Favourite colour", Kind: fieldtriage.KindText}, bank3(), "too_few_candidates"},
-		"choice field":       {choiceField("Phone number", opts(3)), bank3(), "not_input_field"},
+		"choice field":       {choiceField("Notice period", opts(3)), bank3(), "not_input_field"},
 		"empty label":        {fieldtriage.Field{ID: "p", Label: "  ", Kind: fieldtriage.KindText}, bank3(), "invalid_label"},
 	} {
 		r := a.Input(context.Background(), tc.f, tc.bank)
@@ -300,10 +300,10 @@ func TestInputNotAskedCases(t *testing.T) {
 func TestInputKeepsAtMostMaxOptionsBestCandidates(t *testing.T) {
 	var bank []autofill.Answer
 	for i := 0; i < 40; i++ {
-		bank = append(bank, autofill.Answer{Key: fmt.Sprintf("k%02d", i), Labels: []string{"Phone number"}, Value: []string{fmt.Sprintf("v%02d", i)}})
+		bank = append(bank, autofill.Answer{Key: fmt.Sprintf("k%02d", i), Labels: []string{"Notice period"}, Value: []string{fmt.Sprintf("v%02d", i)}})
 	}
 	b := &fake{reply: pick(0)}
-	r := newAsker(true, b, t.TempDir()).Input(context.Background(), fieldtriage.Field{ID: "p", Label: "Phone number", Kind: fieldtriage.KindText}, bank)
+	r := newAsker(true, b, t.TempDir()).Input(context.Background(), fieldtriage.Field{ID: "p", Label: "Notice period", Kind: fieldtriage.KindText}, bank)
 	if r.Options != decide.MaxOptions || len(r.Candidates) != decide.MaxOptions || r.Candidates[0].Key != "k00" {
 		t.Fatalf("%+v", r)
 	}
@@ -372,7 +372,7 @@ func TestInputReturnsCandidatesOnlyWhenItAsked(t *testing.T) {
 func TestSensitiveAnswerReadsLabelSeparatorsAsSpaces(t *testing.T) {
 	for _, l := range []string{"work_authorization", "work-authorization", "work.authorization"} {
 		a := autofill.Answer{Key: "notes", Labels: []string{l}, Value: []string{"yes"}}
-		if !sensitiveAnswer(a, "yes") {
+		if !personalAnswer(a, "yes") {
 			t.Errorf("label %q is not read as sensitive", l)
 		}
 	}

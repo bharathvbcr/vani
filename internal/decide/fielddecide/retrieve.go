@@ -28,8 +28,9 @@ var keyWords = strings.NewReplacer("_", " ", "-", " ", ".", " ")
 // retrieve returns up to MaxCandidates bank values for label, best first, ties
 // by key then value, so the same bank and label give the same list. An answer
 // is skipped when it is multi-valued, a file or password, flagged for review,
-// empty or too long to be an option, sensitive by key, wording or value, or a
-// value an earlier candidate already holds.
+// empty or too long to be an option, personal data by key, wording or value
+// (personalAnswer), or a value an earlier candidate already holds. A personal
+// answer is dropped here, before anything is built for a question.
 func retrieve(label string, bank []autofill.Answer) []Candidate {
 	want := textsim.TokenSet(textsim.Words(label, maxWordBytes))
 	if len(want) == 0 {
@@ -48,14 +49,14 @@ func retrieve(label string, bank []autofill.Answer) []Candidate {
 			continue
 		}
 		v := strings.TrimSpace(a.Value[0])
-		if v == "" || len(v) > decide.MaxOptionBytes || !utf8.ValidString(v) {
+		if v == "" || len(v) > decide.MaxOptionBytes || !utf8.ValidString(v) || personalAnswer(a, v) {
 			continue
 		}
 		s := textsim.Jaccard(want, textsim.TokenSet(textsim.Words(keyWords.Replace(a.Key), maxWordBytes)))
 		for _, l := range a.Labels {
 			s = max(s, textsim.Jaccard(want, textsim.TokenSet(textsim.Words(l, maxWordBytes))))
 		}
-		if s < minScore || sensitiveAnswer(a, v) {
+		if s < minScore {
 			continue
 		}
 		all = append(all, scored{Candidate{Key: a.Key, Value: v}, s})
@@ -86,19 +87,27 @@ func retrieve(label string, bank []autofill.Answer) []Candidate {
 	return out
 }
 
-// sensitiveAnswer reports whether an answer's key, wording or value is one a
-// guard pattern pins (work authorization, self-identification, consent). The
-// key and each wording are read as written and with their separators as
-// spaces: the patterns anchor on words, so "work_authorization" is pinned only
-// once its underscore is a space.
-func sensitiveAnswer(a autofill.Answer, value string) bool {
-	if fieldtriage.Sensitive(keyWords.Replace(a.Key)) != "" || fieldtriage.Sensitive(value) != "" {
+// personalAnswer reports whether an answer may never be offered to a model
+// because it is personal data under the repository rule (name, contact, work
+// authorization) or a subject the guard pins: its kind is a contact kind, its
+// key or any label names one (fieldtriage.Personal, which reads separators as
+// spaces), or its value has a personal word or a contact shape
+// (fieldtriage.PersonalValue). It fails closed: an answer with no key or label
+// to read, or a key or label the classifier cannot read, is treated as personal.
+func personalAnswer(a autofill.Answer, value string) bool {
+	switch a.Kind {
+	case "email", "tel", "url":
+		return true
+	}
+	named := strings.TrimSpace(a.Key) != ""
+	if fieldtriage.Personal(a.Key) || fieldtriage.PersonalValue(value) {
 		return true
 	}
 	for _, l := range a.Labels {
-		if fieldtriage.Sensitive(l) != "" || fieldtriage.Sensitive(keyWords.Replace(l)) != "" {
+		if fieldtriage.Personal(l) {
 			return true
 		}
+		named = named || strings.TrimSpace(l) != ""
 	}
-	return false
+	return !named
 }
