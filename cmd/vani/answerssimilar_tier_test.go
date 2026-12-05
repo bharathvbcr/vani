@@ -45,6 +45,16 @@ func TestAnswersSimilarTiersAreUnchanged(t *testing.T) {
 	}
 }
 
+// No pair reaching min_cos is still a successful reply with an empty list.
+func TestAnswersSimilarWithNoPairsIsAvailableAndEmpty(t *testing.T) {
+	similarSetup(t)
+	min := 0.99
+	r, out, _ := askSimilar(t, reqJSON(t, []string{"Years of experience", "Mailing address"}, &min), 0)
+	if !r.Available || r.Reason != "" || len(r.Pairs) != 0 || !strings.Contains(out, `"pairs":[]`) {
+		t.Fatalf("%s", out)
+	}
+}
+
 // A deadline that passes while the pairs are being tiered gives the same
 // unavailable reply the embedding stage gives, never a partial list.
 func TestAnswersSimilarOutOfTimeInTheTierPassIsUnavailable(t *testing.T) {

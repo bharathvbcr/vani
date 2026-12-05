@@ -251,14 +251,15 @@ const tierCheckEvery = 128
 // pairs[i] over texts. A text that appears in many pairs is prepared once, and
 // only when a pair that reaches the veto names it. The context is checked every
 // tierCheckEvery pairs; when it is done TierPairs returns no tiers and the
-// context's error, never a partial list.
+// context's error, never a partial list. It checks once more before returning,
+// so a deadline that passes in the last block, or with no pairs, is reported.
 func TierPairs(ctx context.Context, texts []string, pairs []Pair) ([]string, error) {
 	tiers := make([]string, len(pairs))
-	prepared := make([]*PreparedLabel, len(texts))
-	prep := func(i int) *PreparedLabel {
-		if prepared[i] == nil {
-			p := PrepareLabel(texts[i])
-			prepared[i] = &p
+	prepared := make([]PreparedLabel, len(texts))
+	have := make([]bool, len(texts)) // a label with no tokens is still prepared
+	prep := func(i int) PreparedLabel {
+		if !have[i] {
+			prepared[i], have[i] = PrepareLabel(texts[i]), true
 		}
 		return prepared[i]
 	}
@@ -269,10 +270,13 @@ func TierPairs(ctx context.Context, texts []string, pairs []Pair) ([]string, err
 			}
 		}
 		t := cosineTier(p.Cos)
-		if t == "likely" && prep(p.A).Veto(*prep(p.B)) != "" {
+		if t == "likely" && prep(p.A).Veto(prep(p.B)) != "" {
 			t = "possible"
 		}
 		tiers[i] = t
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return tiers, nil
 }
