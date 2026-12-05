@@ -2,6 +2,7 @@ package fielddecide
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,5 +113,27 @@ func TestEventLogIsBoundedAndRotates(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, EventDir, EventRotated)); err != nil {
 		t.Fatalf("no rotated generation: %v", err)
+	}
+}
+
+// A log whose size cannot be read is an error, and the handle opened for it
+// is closed, not leaked.
+func TestAppendClosesTheLogWhenItsSizeCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	var opened *os.File
+	prev := statLog
+	statLog = func(f *os.File) (os.FileInfo, error) {
+		opened = f
+		return nil, errors.New("stat failed")
+	}
+	t.Cleanup(func() { statLog = prev })
+	if err := newAsker(true, nil, dir).Record(answered(FamilySelect, 1, 3), 1); err == nil {
+		t.Fatal("a failed stat recorded the event")
+	}
+	if opened == nil {
+		t.Fatal("the log was never opened")
+	}
+	if err := opened.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("the log handle was left open (Close = %v)", err)
 	}
 }

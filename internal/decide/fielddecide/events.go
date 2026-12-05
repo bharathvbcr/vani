@@ -54,6 +54,9 @@ var eventLockWait = 2 * time.Second
 // now is the event clock, replaceable in tests.
 var now = time.Now
 
+// statLog reads the open log's size; tests replace it to make it fail.
+var statLog = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
+
 // eventFor is the Event for the owner's final choice on p, or an error when p
 // was not a proposal (not asked, failed) or anything is out of range. chosen
 // is the index of the option the owner kept, or -1 for an answer outside them.
@@ -130,18 +133,30 @@ func appendEvent(stateDir string, ev Event) error {
 	if err != nil {
 		return err
 	}
-	st, err := f.Stat()
-	if err == nil && st.Size() > 0 && st.Size()+int64(len(line)) > MaxEventBytes {
-		if err = f.Close(); err == nil {
-			if err = atomicfile.Rename(live, filepath.Join(dir, EventRotated)); err == nil {
-				f, err = openLog(live)
-			}
+	// f is closed on every return; a rotation closes it first and sets it to
+	// nil, so it is never closed twice.
+	defer func() {
+		if f != nil {
+			_ = f.Close()
 		}
-	}
+	}()
+	st, err := statLog(f)
 	if err != nil {
 		return fmt.Errorf("fielddecide: event log: %w", err)
 	}
-	defer func() { _ = f.Close() }()
+	if st.Size() > 0 && st.Size()+int64(len(line)) > MaxEventBytes {
+		err = f.Close()
+		f = nil
+		if err == nil {
+			err = atomicfile.Rename(live, filepath.Join(dir, EventRotated))
+		}
+		if err == nil {
+			f, err = openLog(live)
+		}
+		if err != nil {
+			return fmt.Errorf("fielddecide: event log: %w", err)
+		}
+	}
 	torn, err := atomicfile.TornTail(f)
 	if err != nil {
 		return fmt.Errorf("fielddecide: event log: %w", err)
