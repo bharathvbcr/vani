@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,5 +232,44 @@ func TestReadSkipsEventsThatBreakTheFormat(t *testing.T) {
 	evs, skipped, err := ReadEvents(dir)
 	if err != nil || len(evs) != 1 || skipped != len(bad) {
 		t.Fatalf("got %d events, %d skipped (want 1, %d): %v", len(evs), skipped, len(bad), err)
+	}
+}
+
+// The event time is taken once the log lock is held, so the log's order is
+// its time order: a decision that waited for the lock is not stamped with the
+// moment it started waiting.
+func TestEventTimeIsTakenUnderTheLock(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, EventDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var tick atomic.Int64
+	tick.Store(1)
+	var called atomic.Bool
+	prev := now
+	now = func() time.Time { called.Store(true); return time.Unix(tick.Load()*3600, 0) }
+	t.Cleanup(func() { now = prev })
+	held, err := filelock.Acquire(context.Background(), filepath.Join(dir, EventDir, EventFile)+".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- newAsker(true, nil, dir).Record(answered(FamilySelect, 1, 3), 1) }()
+	for deadline := time.Now().Add(300 * time.Millisecond); !called.Load() && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	tick.Store(5)
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	evs, _, err := ReadEvents(dir)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("%v %+v", err, evs)
+	}
+	if want := time.Unix(5*3600, 0).UTC().Format(time.RFC3339); evs[0].Time != want {
+		t.Fatalf("event time %s, want %s (the time the lock was taken)", evs[0].Time, want)
 	}
 }

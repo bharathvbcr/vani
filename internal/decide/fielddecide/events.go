@@ -92,13 +92,16 @@ func eventFor(p Proposal, chosen int) (Event, error) {
 	default:
 		return Event{}, errors.New("fielddecide: event: the field was not proposed")
 	}
-	ev := Event{V: 1, Time: now().UTC().Format(time.RFC3339), Family: p.Family, FieldKind: p.FieldKind,
+	ev := Event{V: 1, Time: stamp(), Family: p.Family, FieldKind: p.FieldKind,
 		Options: p.Options, Proposed: p.Index, Chosen: chosen, Result: res}
 	if err := validEvent(ev); err != nil {
 		return Event{}, err
 	}
 	return ev, nil
 }
+
+// stamp is the event time as the log writes it.
+func stamp() string { return now().UTC().Format(time.RFC3339) }
 
 // familyKind reports whether family asks fields of kind: select asks choice
 // fields, input asks text and long-text fields (Select, Input).
@@ -154,16 +157,12 @@ func (a *Asker) Record(p Proposal, chosen int) error {
 
 // appendEvent appends ev to the bounded log: a line that would pass
 // MaxEventBytes first moves the live file to events.jsonl.1 (replacing the older
-// one). The size check, rotation and write are one step under events.jsonl.lock.
+// one). The time stamp, size check, rotation and write are one step under
+// events.jsonl.lock.
 func appendEvent(stateDir string, ev Event) error {
 	if stateDir == "" {
 		return errors.New("fielddecide: no state directory to record the event in")
 	}
-	line, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	line = append(line, '\n')
 	dir := filepath.Join(stateDir, EventDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("fielddecide: event log: %w", err)
@@ -176,6 +175,14 @@ func appendEvent(stateDir string, ev Event) error {
 		return fmt.Errorf("fielddecide: event log lock: %w", err)
 	}
 	defer func() { _ = lock.Release() }()
+	// Stamped here, under the lock, so append order is time order; eventFor's
+	// stamp only proved the event valid.
+	ev.Time = stamp()
+	line, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
 	f, err := openLog(live)
 	if err != nil {
 		return err
