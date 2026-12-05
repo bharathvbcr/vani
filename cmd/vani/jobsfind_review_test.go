@@ -159,6 +159,17 @@ func TestFileFactsSkipsAnOlderText(t *testing.T) {
 	if got, ok := res.store.Get(key, jobfacts.InputOf(cur.Posting, fp)); !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("a read of the current text did not file its facts: %v %+v", ok, got)
 	}
+
+	// The older read again, now that the newer text's facts are filed: its
+	// record still holds its own text, and is answered from that text, not
+	// from the facts filed under the Reader's newer fingerprint.
+	tf = &textFacts{m: map[posting.Key]jobfacts.Facts{}}
+	if _, err := fileFacts(res.rd, res.store, voc, before, one, false, tf); err != nil {
+		t.Fatal(err)
+	}
+	if got := tf.m[key]; !reflect.DeepEqual(got, jobfacts.Derive(voc, old.Posting)) {
+		t.Fatalf("a record holding the older text was given the newer text's facts: %+v", got)
+	}
 }
 
 // A replacement of the config that keeps its size and its modification time
@@ -256,3 +267,127 @@ type errorBox struct {
 
 func (b *errorBox) set(err error) { b.mu.Lock(); defer b.mu.Unlock(); b.err = err }
 func (b *errorBox) get() error    { b.mu.Lock(); defer b.mu.Unlock(); return b.err }
+
+// A find that waits for a refresh answers from records at least as new as a
+// view's read that returned meanwhile: a read that advanced the Reader while
+// the refresh built its view outside mu leaves that view older than the read,
+// and the find goes round once more instead of answering from it.
+func TestServeFindWaitsPastAViewTheReadOvertook(t *testing.T) {
+	e, l := findFixture(t)
+	s, res, clk := keptFindServer(t, e)
+	askServed(t, s, e, "https://boards.greenhouse.io/acme/jobs/1", true)
+	late := findCase{key: "gh:acme:late", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/late", desc: "Appended while a refresh built its view."}
+	var once sync.Once
+	res.viewHook = func() {
+		once.Do(func() {
+			if err := l.Append(context.Background(), findFixtureEvent(late, jobsT0)); err != nil {
+				t.Error(err)
+			}
+			if _, _, err := res.read(); err != nil { // a list's read
+				t.Error(err)
+			}
+		})
+	}
+	// A change for the refresh to fold, so that it builds a view (and runs
+	// viewHook) rather than renewing the one it has.
+	early := findCase{key: "gh:acme:early", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/early", desc: "Appended before the find."}
+	if err := l.Append(context.Background(), findFixtureEvent(early, jobsT0)); err != nil {
+		t.Fatal(err)
+	}
+	clk.add(findStaleMax + time.Second) // the find waits for a refresh
+	if out := askServed(t, s, e, late.url, true); out.Job == nil || out.Job.Key != posting.Key(late.key) {
+		t.Fatalf("a find after a read that counted the posting missed it: %+v", out)
+	}
+	res.mu.Lock()
+	gen, read := res.finds.gen, res.readGen
+	res.mu.Unlock()
+	if gen < read {
+		t.Fatalf("the find view is of generation %d, older than the read's %d", gen, read)
+	}
+}
+
+// gateWriter blocks every Write until gate closes, saying on entered that one
+// began.
+type gateWriter struct {
+	entered chan struct{}
+	gate    chan struct{}
+	buf     syncBuffer
+}
+
+func (w *gateWriter) Write(p []byte) (int, error) {
+	select {
+	case w.entered <- struct{}{}:
+	default:
+	}
+	<-w.gate
+	return w.buf.Write(p)
+}
+
+// A refresh is seen to have ended (gone from the resident, its done closed)
+// only once its warning is written: a test or a caller that waits for it
+// then reads stderr whole.
+func TestServeFindRefreshEndsAfterItsWarning(t *testing.T) {
+	e, _ := findFixture(t)
+	w := &gateWriter{entered: make(chan struct{}, 1), gate: make(chan struct{})}
+	e.stderr = w
+	s, res, clk := keptFindServer(t, e)
+	const page = "https://boards.greenhouse.io/acme/jobs/1"
+	askServed(t, s, e, page, false)
+	res.refreshHook = func() error { return errors.New("the disk went away") }
+	clk.add(findRefreshAfter + time.Second)
+	askServed(t, s, e, page, false) // starts the refresh that fails
+	select {
+	case <-w.entered:
+	case <-time.After(10 * time.Second):
+		close(w.gate)
+		t.Fatal("the failed refresh wrote nothing")
+	}
+	settled := make(chan struct{})
+	go func() { settle(res); close(settled) }()
+	select {
+	case <-settled:
+		close(w.gate)
+		t.Fatal("the refresh looked ended while its warning was still being written")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(w.gate)
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the refresh never ended after its warning was written")
+	}
+	if !strings.Contains(w.buf.String(), "the disk went away") {
+		t.Fatalf("the warning: %q", w.buf.String())
+	}
+}
+
+// parseConfig answers as readConfig does for the same bytes (a config, one
+// with deprecated names, a refused one), and a file of configKeyMax bytes is
+// within the size config.Load reads, so a config the server parses itself is
+// never one the command refuses for its size.
+func TestParseConfigIsReadConfig(t *testing.T) {
+	e, _ := findFixture(t)
+	good, err := os.ReadFile(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFindLegacyConfig(t, e.configPath)
+	legacy, err := os.ReadFile(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padded := append(bytes.Clone(good), bytes.Repeat([]byte(" "), configKeyMax-len(good))...)
+	for name, data := range map[string][]byte{"config": good, "old names": legacy, "refused": []byte("{"), "at configKeyMax": padded} {
+		if err := os.WriteFile(e.configPath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wc, wo, werr := readConfig(e.configPath)
+		gc, gold, gerr := parseConfig(data)
+		if !reflect.DeepEqual(gc, wc) || !reflect.DeepEqual(gold, wo) || (gerr == nil) != (werr == nil) || (gerr != nil && gerr.Error() != werr.Error()) {
+			t.Errorf("%s: parseConfig %v %v, readConfig %v %v", name, gold, gerr, wo, werr)
+		}
+		if name == "at configKeyMax" && werr != nil {
+			t.Errorf("a config of configKeyMax bytes is refused by the command: %v", werr)
+		}
+	}
+}
