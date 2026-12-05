@@ -45,7 +45,9 @@ const (
 	// MaxRequirementRunes bounds the requirement text of one question.
 	MaxRequirementRunes = 600
 
-	maxWordBytes = 2048
+	// maxWordBytes is how much of a text the shortlist tokenises: all of the
+	// longest requirement requirementText allows (every rune at its widest).
+	maxWordBytes = MaxRequirementRunes * utf8.UTFMax
 )
 
 const (

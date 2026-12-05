@@ -18,12 +18,15 @@ import (
 	"github.com/bharathvbcr/decide"
 )
 
+// Invented canaries, not credentials or personal data: each is the shared
+// marker ZQXV, the word canary, what it stands for and a serial number, so a
+// hit in any sink names the place it came from.
 const (
-	secretValue  = "ZQXV-bank-value-7741"
-	secretLabel  = "ZQXV-label-text-8852"
-	secretOption = "ZQXV-option-text-9963"
-	secretID     = "ZQXV-field-id-1174"
-	secretKey    = "ZQXV-bank-key-2285"
+	canaryValue  = "ZQXV-canary-bank-value-0001"
+	canaryLabel  = "ZQXV-canary-label-text-0002"
+	canaryOption = "ZQXV-canary-option-text-0003"
+	canaryID     = "ZQXV-canary-field-id-0004"
+	canaryKey    = "ZQXV-canary-bank-key-0005"
 )
 
 // The recognisable strings below are seeded everywhere a caller can put text,
@@ -40,30 +43,30 @@ func TestNoBankValueLabelOptionOrIdLeavesTheAsker(t *testing.T) {
 	var errs []string
 
 	bank := []autofill.Answer{
-		{Key: secretKey, Labels: []string{secretLabel + " phone"}, Value: []string{secretValue}},
-		{Key: secretKey + "2", Labels: []string{secretLabel + " phone"}, Value: []string{secretValue + "-b"}},
-		{Key: secretKey + "3", Labels: []string{secretLabel + " phone"}, Value: []string{secretValue}},                      // duplicate value
-		{Key: secretKey + "4", Labels: []string{secretLabel + " phone"}, Value: []string{strings.Repeat(secretValue, 100)}}, // oversize
+		{Key: canaryKey, Labels: []string{canaryLabel + " phone"}, Value: []string{canaryValue}},
+		{Key: canaryKey + "2", Labels: []string{canaryLabel + " phone"}, Value: []string{canaryValue + "-b"}},
+		{Key: canaryKey + "3", Labels: []string{canaryLabel + " phone"}, Value: []string{canaryValue}},                      // duplicate value
+		{Key: canaryKey + "4", Labels: []string{canaryLabel + " phone"}, Value: []string{strings.Repeat(canaryValue, 100)}}, // oversize
 	}
-	inField := fieldtriage.Field{ID: secretID, Label: secretLabel + " phone", Kind: fieldtriage.KindText}
-	selField := fieldtriage.Field{ID: secretID, Label: secretLabel, Kind: fieldtriage.KindChoice, Options: []string{secretOption + "-a", secretOption + "-b", secretOption + "-c"}}
-	dupField := fieldtriage.Field{ID: secretID, Label: secretLabel, Kind: fieldtriage.KindChoice, Options: []string{secretOption, secretOption}}
-	bigField := fieldtriage.Field{ID: secretID, Label: secretLabel, Kind: fieldtriage.KindChoice, Options: []string{secretOption, strings.Repeat(secretOption, 100)}}
+	inField := fieldtriage.Field{ID: canaryID, Label: canaryLabel + " phone", Kind: fieldtriage.KindText}
+	selField := fieldtriage.Field{ID: canaryID, Label: canaryLabel, Kind: fieldtriage.KindChoice, Options: []string{canaryOption + "-a", canaryOption + "-b", canaryOption + "-c"}}
+	dupField := fieldtriage.Field{ID: canaryID, Label: canaryLabel, Kind: fieldtriage.KindChoice, Options: []string{canaryOption, canaryOption}}
+	bigField := fieldtriage.Field{ID: canaryID, Label: canaryLabel, Kind: fieldtriage.KindChoice, Options: []string{canaryOption, strings.Repeat(canaryOption, 100)}}
 
 	replies := map[string]func(decide.Question) (decide.Answer, error){
 		"answers":  pick(1),
 		"abstains": pick(-1),
 		"error": func(q decide.Question) (decide.Answer, error) {
-			return decide.Answer{}, errors.New(secretValue + secretLabel)
+			return decide.Answer{}, errors.New(canaryValue + canaryLabel)
 		},
 		"non-option": func(q decide.Question) (decide.Answer, error) {
-			return decide.Answer{Slots: map[string]decide.SlotReading{SlotChoice: {Reading: decide.Answered, Value: secretValue + "-made-up", Detail: secretValue}}}, nil
+			return decide.Answer{Slots: map[string]decide.SlotReading{SlotChoice: {Reading: decide.Answered, Value: canaryValue + "-made-up", Detail: canaryValue}}}, nil
 		},
 		"leaky detail": func(q decide.Question) (decide.Answer, error) {
-			return decide.Answer{Slots: map[string]decide.SlotReading{SlotChoice: {Reading: decide.Failed, Detail: secretOption + " " + secretValue}}}, nil
+			return decide.Answer{Slots: map[string]decide.SlotReading{SlotChoice: {Reading: decide.Failed, Detail: canaryOption + " " + canaryValue}}}, nil
 		},
 		"invalid": func(q decide.Question) (decide.Answer, error) {
-			return decide.Answer{}, errors.Join(decide.ErrInvalidQuestion, errors.New(secretOption))
+			return decide.Answer{}, errors.Join(decide.ErrInvalidQuestion, errors.New(canaryOption))
 		},
 	}
 	for _, r := range replies {
@@ -75,6 +78,13 @@ func TestNoBankValueLabelOptionOrIdLeavesTheAsker(t *testing.T) {
 		}
 		in := a.Input(context.Background(), inField, bank)
 		props = append(props, in.Proposal)
+		// The whole result, not only its proposal: a candidate that became
+		// marshallable would carry the bank value into any sink that writes it.
+		whole, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, whole)
 		for _, p := range props {
 			b, err := json.Marshal(p)
 			if err != nil {
@@ -92,17 +102,22 @@ func TestNoBankValueLabelOptionOrIdLeavesTheAsker(t *testing.T) {
 	// The bank value is usable by the caller through the candidate, which is
 	// not part of what is marshalled or logged.
 	in := newAsker(true, &fake{reply: pick(0)}, dir).Input(context.Background(), inField, bank)
-	if len(in.Candidates) == 0 || in.Candidates[0].Value != secretValue {
+	if len(in.Candidates) == 0 || in.Candidates[0].Value != canaryValue {
 		t.Fatalf("seed bank value is not a candidate: %+v", in.Candidates)
 	}
+	whole, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, whole)
 
 	seeds := []string{"ZQXV"}
 	var hay [][]byte
 	hay = append(hay, out...)
 	hay = append(hay, []byte(strings.Join(errs, "\n")), logs.Bytes())
-	evs, err := ReadEvents(dir)
-	if err != nil {
-		t.Fatal(err)
+	evs, skipped, err := ReadEvents(dir)
+	if err != nil || skipped != 0 {
+		t.Fatal(err, skipped)
 	}
 	if len(evs) == 0 {
 		t.Fatal("no events were recorded: the test is not exercising the log")

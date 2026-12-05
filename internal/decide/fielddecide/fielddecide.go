@@ -83,7 +83,8 @@ type Candidate struct {
 }
 
 // InputResult is an input question's proposal and the candidates its Index
-// points into (nil when nothing was asked).
+// points into: nil when the reading is not_asked, kept for any other reading
+// (an abstention included) so the owner's choice can be recorded against them.
 type InputResult struct {
 	Proposal
 	Candidates []Candidate `json:"-"`
@@ -228,7 +229,11 @@ func (a *Asker) Input(ctx context.Context, f fieldtriage.Field, bank []autofill.
 	for i, c := range cands {
 		values[i] = c.Value
 	}
-	return InputResult{Proposal: a.ask(ctx, p, TaskInput, inputPrompt, fmt.Sprintf(contextFm, l), values), Candidates: cands}
+	p = a.ask(ctx, p, TaskInput, inputPrompt, fmt.Sprintf(contextFm, l), values)
+	if p.Reading == decide.NotAsked {
+		return InputResult{Proposal: p}
+	}
+	return InputResult{Proposal: p, Candidates: cands}
 }
 
 // ask puts one single-slot question to the backend and maps its reply onto a

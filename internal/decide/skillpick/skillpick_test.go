@@ -273,3 +273,25 @@ func TestNoSkillOrRequirementTextLeavesThePicker(t *testing.T) {
 		t.Errorf("Result marshals its skills: %s", raw)
 	}
 }
+
+// The shortlist reads every word of a requirement requirementText allows:
+// MaxRequirementRunes of four-byte letters is past 2048 bytes, and a term after
+// that point still counts.
+func TestShortlistReadsTheWholeAllowedRequirement(t *testing.T) {
+	req := strings.Repeat("\U0001D41A", 540) + " kubernetes"
+	if _, ok := requirementText(req); !ok {
+		t.Fatal("the requirement is not one requirementText allows")
+	}
+	if len(req) <= 2048 {
+		t.Fatalf("requirement is %d bytes; the test needs one past 2048", len(req))
+	}
+	skills := make([]string, 0, MaxOptions+4)
+	for i := 0; i < MaxOptions+3; i++ {
+		skills = append(skills, fmt.Sprintf("skill%02d", i))
+	}
+	skills = append(skills, "Kubernetes")
+	got := Shortlist(req, skills)
+	if !slices.Contains(got, "Kubernetes") {
+		t.Fatalf("Kubernetes, the one skill the requirement names, is not shortlisted: %v", got)
+	}
+}
