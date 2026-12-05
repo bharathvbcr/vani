@@ -43,12 +43,12 @@ func TestNoBankValueLabelOptionOrIdLeavesTheAsker(t *testing.T) {
 	var errs []string
 
 	bank := []autofill.Answer{
-		{Key: canaryKey, Labels: []string{canaryLabel + " phone"}, Value: []string{canaryValue}},
-		{Key: canaryKey + "2", Labels: []string{canaryLabel + " phone"}, Value: []string{canaryValue + "-b"}},
-		{Key: canaryKey + "3", Labels: []string{canaryLabel + " phone"}, Value: []string{canaryValue}},                      // duplicate value
-		{Key: canaryKey + "4", Labels: []string{canaryLabel + " phone"}, Value: []string{strings.Repeat(canaryValue, 100)}}, // oversize
+		{Key: canaryKey, Labels: []string{canaryLabel + " notice period"}, Value: []string{canaryValue}},
+		{Key: canaryKey + "2", Labels: []string{canaryLabel + " notice period"}, Value: []string{canaryValue + "-b"}},
+		{Key: canaryKey + "3", Labels: []string{canaryLabel + " notice period"}, Value: []string{canaryValue}},                      // duplicate value
+		{Key: canaryKey + "4", Labels: []string{canaryLabel + " notice period"}, Value: []string{strings.Repeat(canaryValue, 100)}}, // oversize
 	}
-	inField := fieldtriage.Field{ID: canaryID, Label: canaryLabel + " phone", Kind: fieldtriage.KindText}
+	inField := fieldtriage.Field{ID: canaryID, Label: canaryLabel + " notice period", Kind: fieldtriage.KindText}
 	selField := fieldtriage.Field{ID: canaryID, Label: canaryLabel, Kind: fieldtriage.KindChoice, Options: []string{canaryOption + "-a", canaryOption + "-b", canaryOption + "-c"}}
 	dupField := fieldtriage.Field{ID: canaryID, Label: canaryLabel, Kind: fieldtriage.KindChoice, Options: []string{canaryOption, canaryOption}}
 	bigField := fieldtriage.Field{ID: canaryID, Label: canaryLabel, Kind: fieldtriage.KindChoice, Options: []string{canaryOption, strings.Repeat(canaryOption, 100)}}
@@ -144,6 +144,69 @@ func TestNoBankValueLabelOptionOrIdLeavesTheAsker(t *testing.T) {
 			if bytes.Contains(h, []byte(s)) {
 				t.Errorf("seeded text %q found in sink %d: %.200s", s, i, h)
 			}
+		}
+	}
+}
+
+// Personal data under the repo rule (name, contact, work authorization) never
+// enters an input question: a personal saved answer is never a candidate, and
+// a field whose own label is personal is not asked. The check is on what the
+// backend is handed, not only on what comes back.
+func TestPersonalAnswersNeverReachTheQuestion(t *testing.T) {
+	neutral := []autofill.Answer{
+		{Key: "preferred_topic", Value: []string{"distributed systems"}},
+		{Key: "topic_preference", Labels: []string{"Preferred topic area"}, Value: []string{"compilers"}},
+	}
+	personal := []autofill.Answer{
+		{Key: "preferred_name", Labels: []string{"Preferred topic"}, Value: []string{"PERS-1"}},         // personal key, neutral label
+		{Key: "preferred_topic_2", Labels: []string{"Email-Address"}, Value: []string{"PERS-2"}},        // neutral key, personal label (hyphen, mixed case)
+		{Key: "Preferred_Topic_PHONE", Value: []string{"PERS-3"}},                                       // underscored, mixed case
+		{Key: "preferred-topic-3", Labels: []string{""}, Value: []string{"pers-4@example.test"}},        // empty label, contact-shaped value
+		{Key: "preferred topic 4", Labels: []string{"LinkedIn"}, Value: []string{"PERS-5"}},             // personal label
+		{Key: "preferred topic 5", Labels: []string{"Mobile_Number"}, Value: []string{"PERS-6"}},        // underscored label
+		{Key: "preferred topic 6", Labels: []string{"preferred topic \xff"}, Value: []string{"PERS-7"}}, // a label the classifier cannot read
+		{Key: "preferred topic 7", Labels: []string{"preferred topic " + strings.Repeat("x", fieldtriage.MaxLabelRunes)}, Value: []string{"PERS-8"}},
+		{Key: "preferred topic 8", Labels: []string{"work_authorization"}, Value: []string{"PERS-9"}},
+	}
+	leaks := func(t *testing.T, f *fake, res InputResult) {
+		t.Helper()
+		for _, q := range f.asked {
+			hay := string(q.Context) + "\n" + q.Prompt
+			for _, s := range q.Slots {
+				hay += "\n" + strings.Join(s.Options, "\n")
+			}
+			if strings.Contains(hay, "PERS") || strings.Contains(strings.ToLower(hay), "pers-4@") {
+				t.Errorf("a personal saved answer is in the question handed to the backend:\n%s", hay)
+			}
+		}
+		for _, c := range res.Candidates {
+			if strings.Contains(strings.ToLower(c.Value), "pers") {
+				t.Errorf("a personal saved answer is a candidate: %q (key %q)", c.Value, c.Key)
+			}
+		}
+	}
+
+	// Personal answers beside neutral ones: only the neutral ones are offered.
+	f := &fake{reply: pick(0)}
+	res := newAsker(true, f, t.TempDir()).Input(context.Background(), fieldtriage.Field{ID: "f", Label: "Preferred topic", Kind: fieldtriage.KindText}, append(append([]autofill.Answer{}, personal...), neutral...))
+	if f.calls() != 1 || len(res.Candidates) != 2 {
+		t.Fatalf("want one question over the two neutral answers: %d calls, candidates %v", f.calls(), res.Candidates)
+	}
+	leaks(t, f, res)
+
+	// A pool where every candidate is personal is too small to ask.
+	f = &fake{reply: pick(0)}
+	res = newAsker(true, f, t.TempDir()).Input(context.Background(), fieldtriage.Field{ID: "f", Label: "Preferred topic", Kind: fieldtriage.KindText}, personal)
+	if res.Proposal.Reading != decide.NotAsked || res.Proposal.Detail != "too_few_candidates" || f.calls() != 0 || res.Candidates != nil {
+		t.Errorf("an all-personal pool: %+v, %d calls, candidates %v", res.Proposal, f.calls(), res.Candidates)
+	}
+
+	// A field whose own label is personal is not asked at all.
+	for _, l := range []string{"First name", "Your First_Name", "E-MAIL", "home-address", "Phone number", "LinkedIn profile URL"} {
+		f = &fake{reply: pick(0)}
+		res = newAsker(true, f, t.TempDir()).Input(context.Background(), fieldtriage.Field{ID: "f", Label: l, Kind: fieldtriage.KindText}, append(append([]autofill.Answer{}, personal...), neutral...))
+		if res.Proposal.Reading != decide.NotAsked || res.Proposal.Detail != "personal_field" || f.calls() != 0 || res.Candidates != nil {
+			t.Errorf("%q: %+v, %d calls, candidates %v", l, res.Proposal, f.calls(), res.Candidates)
 		}
 	}
 }
