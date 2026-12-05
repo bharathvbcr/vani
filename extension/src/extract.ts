@@ -1288,6 +1288,24 @@ export function fillWriting(): boolean {
   return fillPasses > 0;
 }
 
+/**
+ * How many of Fill's (or Undo's) own calls that make the browser fire TRUSTED events are running now. Each fires them synchronously,
+ * inside the call: click() or a synthetic click (fill.realClick) on a checkbox, a radio or a label that activates one fires a trusted
+ * input and change; execCommand fires a trusted beforeinput and input. No event of the person's can land inside a synchronous call
+ * (their input is a task of its own, run only once the call has returned), so every trusted event heard while one runs is Fill's:
+ * fill.notePerson and the tracker's touch/settle pass it over. Every such call in fill.ts goes through byFill.
+ */
+let fillActs = 0;
+export function byFill<T>(fn: () => T): T {
+  fillActs++;
+  try { return fn(); } finally { fillActs--; }
+}
+
+/** Whether one of Fill's own trusted-event calls (byFill) is running now. */
+export function fillActing(): boolean {
+  return fillActs > 0;
+}
+
 /** Told once the last running Fill pass has ended (its writes recorded): see onFillPassEnd. */
 const passEndListeners = new Set<() => void>();
 

@@ -1973,6 +1973,60 @@ async function provenanceAndUndo(): Promise<void> {
   }
 }
 
+/**
+ * Fill's own clicks and execCommand make the browser fire trusted input/change events. In a real Chrome, with the tracker's real
+ * trust test, a capture made right after Fill returns, or while its pass still runs, sends what Fill ticked and picked tagged
+ * filledBy, never as the person's own answer; and what Undo unticks is not learned as the person's "no".
+ */
+async function fillOwnTrustedEvents(): Promise<void> {
+  const host = "x.example";
+  const saved = emptyBank();
+  for (const [key, value] of [["willing to relocate", ["yes"]], ["remote only", ["No"]], ["ft city", ["Springfield"]], ["ft about", ["Builds things."]]] as Array<[string, string[]]>) saved.answers[key] = { key, labels: [key], kind: "text", value, sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2025-01-01T00:00:00Z", review: false };
+  const LABELS = ["Willing to relocate", "Remote only"];
+  for (const phase of ["after Fill returns", "while the pass runs"] as const) {
+    const box = document.createElement("form");
+    box.innerHTML = `
+      <div class="field"><label><input type="checkbox" name="ft-cb"> Willing to relocate</label></div>
+      <fieldset><legend>Remote only</legend><label><input type="radio" name="ft-r" value="1"> Yes</label><label><input type="radio" name="ft-r" value="0"> No</label></fieldset>
+      <div class="field"><label for="ft-c">Ft city</label><input id="ft-c" name="ft-city"></div>
+      <div class="field"><label for="ft-a">Ft about</label><div id="ft-a" contenteditable="true" role="textbox" aria-labelledby="ft-al"></div><span id="ft-al">Ft about</span></div>`;
+    document.body.append(box);
+    const cb = box.querySelector("input[name=ft-cb]") as HTMLInputElement;
+    const trusted: string[] = [];
+    const note = (e: Event) => { if (e.isTrusted) trusted.push(e.type); };
+    for (const t of ["input", "change"]) cb.addEventListener(t, note);
+    const sent: FieldInfo[] = [];
+    // The real trust test (the page's other checks pass trust to every event a script makes): only a browser-fired event counts.
+    const t = createRealTracker({ doc: document, host, getBank: async () => emptyBank(), send: async f => { sent.push(...f); return { added: f.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; } });
+    const own = () => sent.filter(f => LABELS.includes(f.label) && f.filledBy === undefined).map(f => `${f.label}=${f.value.join(",")}`);
+    try {
+      beginFill();
+      let done = false;
+      const pass = fillAll(scanForm(box).refs, saved, host, { overwrite: true }).then(o => { done = true; return o; });
+      if (phase === "while the pass runs") {
+        for (let i = 0; i < 400 && !cb.checked && !done; i++) await new Promise(r => setTimeout(r, 5));
+        const during = !done;
+        await t.flush("route change");
+        check(`fill's trusted events (${phase}): the capture ran inside the pass, after its click`, during && cb.checked, JSON.stringify({ during, checked: cb.checked }));
+      }
+      const out = await pass;
+      check(`fill's trusted events (${phase}): Fill ticked the box and picked the radio`, LABELS.every(l => out.some(o => o.label === l && o.filled)), JSON.stringify(out.map(o => [o.label, o.filled, o.reason])));
+      await t.flush("route change");
+      check(`fill's trusted events (${phase}): the browser fired them trusted`, trusted.includes("change"), trusted.join(","));
+      check(`fill's trusted events (${phase}): a capture sends Fill's tick and pick with filledBy, never as the person's own`, own().length === 0, JSON.stringify(sent.map(f => [f.label, f.value, f.filledBy?.key ?? null])));
+      sent.length = 0;
+      const rep = await undoFill();
+      await new Promise(r => setTimeout(r, 300)); // past the tracker's commit delay
+      await t.flush("route change");
+      check(`fill's trusted events (${phase}): what Undo unticks is not learned as the person's answer`, rep.restored >= 2 && !cb.checked && own().length === 0, JSON.stringify({ rep, sent: sent.map(f => [f.label, f.value, f.filledBy?.key ?? null]) }));
+    } finally {
+      t.dispose();
+      box.remove();
+      clearMarks(document);
+    }
+  }
+}
+
 async function main(): Promise<void> {
   for (const [name, fn] of [
     ["resume attach", resumeAttach],
@@ -2009,6 +2063,7 @@ async function main(): Promise<void> {
     ["field limits", fieldLimits],
     ["fill waits", fillWaits],
     ["provenance and undo", provenanceAndUndo],
+    ["fill's own trusted events", fillOwnTrustedEvents],
     ["dependent fields", dependentFields],
     ["dependent fields in a shadow root", dependentFieldsInShadow],
   ] as const) {

@@ -12,7 +12,7 @@ import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
 import { BANK_FULL, answerKey, hostDisabled, mergeCapture } from "./bank";
 import { classify } from "./classify";
-import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, readRefValue, scanForm, withReviewTags, workdayDate, writeStatus } from "./extract";
+import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, readRefValue, scanForm, withReviewTags, workdayDate, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
@@ -373,9 +373,11 @@ export function createTracker(d: TrackerDeps): Tracker {
    * A flush that ran while dates it would have read were still deferred (the pass had started on them): run again once the pass is
    * over, as that flush would have run (its reason, its page read, Save's explicit and a final Submit's final), so the person's date
    * is not left waiting for a second Save or Next, and a date Fill wrote is re-read as Fill's for a final Submit (submitted).
-   * Two such flushes in one pass keep the wider of each: Save over Next, a final over a step.
+   * Two such flushes in one pass keep the wider of each: Save over Next, a final over a step. A final keeps where it was pressed
+   * (`at`: the page's address and the Submit control): the re-run runs later, and on a page that has moved to another step since
+   * (another address, or the control gone) it runs as a step, so submit authority never attaches to a read of a different form.
    */
-  let owed: { reason: string; explicit: boolean; read: "none" | "operated" | "all"; final: boolean } | null = null;
+  let owed: { reason: string; explicit: boolean; read: "none" | "operated" | "all"; final: boolean; at?: { href: string; anchor: Element } } | null = null;
   const READS = ["none", "operated", "all"] as const;
   const offPass = onFillPassEnd(() => {
     const rs = [...deferred];
@@ -387,7 +389,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     }
     const o = owed;
     owed = null;
-    if (o && !disposed) void flushWith(o.reason, o.explicit, o.read, o.final);
+    if (o && !disposed) void flushWith(o.reason, o.explicit, o.read, o.final && (!o.at || (win.location.href === o.at.href && o.at.anchor.isConnected)));
   });
   /**
    * Read now the deferred dates the running pass has not started on: they hold no Fill work. One it has started on stays deferred
@@ -457,7 +459,9 @@ export function createTracker(d: TrackerDeps): Tracker {
    * so what the user typed or chose is held before any script can rewrite it.
    */
   function touch(ev: Event): void {
-    if (!isTrusted(ev)) return;
+    // A trusted event fired inside one of Fill's or Undo's own calls (byFill: a click on a checkbox or radio, an execCommand) is
+    // Fill's write, not the person's: their own events cannot land inside a synchronous call.
+    if (!isTrusted(ev) || fillActing()) return;
     // keyup is read for a Workday date only (the value its widget set in its own keydown handler, with no input event, is there by
     // now): one released anywhere else is passed over before any lookup, a listbox's owner search (originsOf) included.
     if (ev.type === "keyup") {
@@ -483,7 +487,7 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   /** The same event after the page's own handlers ran: an input mask has finished rewriting the value by now. */
   function settle(ev: Event): void {
-    if (!isTrusted(ev)) return;
+    if (!isTrusted(ev) || fillActing()) return; // as touch
     for (const o of originsOf(ev)) { const r = fieldOf(o); if (r && live(r) && !skipFocusout(ev, r) && !notTheirs(ev, r)) absorb(r); }
   }
 
@@ -495,6 +499,9 @@ export function createTracker(d: TrackerDeps): Tracker {
   function fromDom(read: "none" | "operated" | "all"): void {
     try {
       const scan = rescan();
+      // Save reads every date below: a deferred read of one the pass has not started on is dropped here, or readUntouched would read it
+      // again after Save and, finding it equal to its untouched baseline, take back the value Save has just folded in.
+      if (read === "all") for (const r of [...deferred]) if (!r.els.some(e => fillTouched(e))) deferred.delete(r);
       // Whether this is a form must not depend on which questions are visible enough to capture.
       peak = Math.max(peak, scan.refs.length);
       if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanForm(d.doc).refs.length);
@@ -624,18 +631,19 @@ export function createTracker(d: TrackerDeps): Tracker {
    * not re-read, so a page's rewrite after the user's last event is never taken for their answer. One a page can
    * cause (a route change, a script's pagehide) reads nothing; Save reads everything.
    */
-  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false): Promise<FlushResult | null> {
+  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false, anchor?: Element): Promise<FlushResult | null> {
     fromDom(read);
     if (readUntouched()) {
       const wider = owed !== null && READS.indexOf(owed.read) > READS.indexOf(read) ? owed.read : read;
-      owed = { reason, explicit: explicit || owed?.explicit === true, read: wider, final: final || owed?.final === true };
+      const at = final && anchor ? { href: win.location.href, anchor } : owed?.at;
+      owed = { reason, explicit: explicit || owed?.explicit === true, read: wider, final: final || owed?.final === true, ...(at ? { at } : {}) };
     }
     const p = chain.then(() => run(reason, explicit, final));
     chain = p.catch(() => undefined); // flushes run one at a time, or two would both see an empty bank
     return p;
   }
   const flush = (reason: string, explicit = false): Promise<FlushResult | null> => flushWith(reason, explicit, explicit ? "all" : "none");
-  const flushByUser = (reason: string, final = false): Promise<FlushResult | null> => flushWith(reason, false, "operated", final);
+  const flushByUser = (reason: string, final = false, anchor?: Element): Promise<FlushResult | null> => flushWith(reason, false, "operated", final, anchor);
   /** A route change: saved as before, and reported as a step. */
   const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
 
@@ -686,7 +694,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (adv && isAdvance(adv)) {
       const final = isFinalSubmit(controlLabel(adv)) && adv.getAttribute("data-vani-suppress-applied") !== "1";
       const label = (adv.textContent || "advance").trim().toLowerCase().slice(0, 40);
-      void flushByUser(label, final);
+      void flushByUser(label, final, adv);
       if (final) d.onSubmit?.();
       else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
       return;

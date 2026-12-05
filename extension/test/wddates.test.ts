@@ -568,6 +568,12 @@ describe("PR review: each claim reproduced, then fixed", () => {
   test("Undo puts From back, then the person enters a new From while Undo waits on To: counted edited, not restored, and learned at Next", () => {
     expect(rv().editAfterRestore).toEqual({ afterFill: ["05/2019", "06/2021"], rep: { restored: 1, edited: 1, manual: 0, gone: 0 }, afterUndo: ["07/2018", "MM/YYYY"], sent: ["Work Experience From|2018-07|own"] });
   });
+  test("a date changed with no event on it (a calendar pick) after Undo put it back, while Undo waits on another: edited, not restored", () => {
+    expect(rv().pickAfterRestore).toEqual({ rep: { restored: 1, edited: 1, manual: 0, gone: 0 }, edited: ["Work Experience From"], afterUndo: ["07/2018", "MM/YYYY"] });
+  });
+  test("the final Submit pressed while a pass holds the date, then the page moves to another step before the pass ends: the re-run is a step, not final", () => {
+    expect(rv().finalMoved).toEqual({ afterPass: ["Work Experience From|2019-05|fill|step"] });
+  });
   test("the person's own date, overwritten by Fill and put back by Undo, is still theirs and learned at Next", () => {
     expect(rv().ownRestored).toEqual({ afterFill: "05/2019", rep: { restored: 1, edited: 0, manual: 0, gone: 0 }, afterUndo: "07/2018", sent: ["Work Experience From|2018-07|own"] });
   });
@@ -584,10 +590,10 @@ describe("PR review: each claim reproduced, then fixed", () => {
     expect(rv().displaySwapped).toEqual({ res: { filled: false, reason: "manual", detail: "the page did not keep the value" }, afterFill: ["MM", "YYYY"] });
   });
   test("Save while Fill writes another date, on a prefilled date the person clicked and left: the Save itself captures it, as outside a pass", () => {
-    expect(rv().saveUntouched).toEqual({ outside: ["Work Experience From|2018-03|own"], during: ["Work Experience From|2018-03|own"] });
+    expect(rv().saveUntouched).toEqual({ outside: ["Work Experience From|2018-03|own"], during: ["Work Experience From|2018-03|own"], clickDuring: ["Work Experience From|2018-03|own"] });
   });
   test("a hidden tab: a date the late check accepted, then taken back while another date is put back, is checked again: not filled, put back", () => {
-    expect(rv().lateAfterRollback).toEqual({ fromCleared: true, outcomes: ["Work Experience From|manual", "Work Experience To|manual"], shown: ["MM/YYYY", "MM/YYYY"] });
+    expect(rv().lateAfterRollback).toEqual({ checkpoint: "late check", fromCleared: true, outcomes: ["Work Experience From|manual", "Work Experience To|manual"], shown: ["MM/YYYY", "MM/YYYY"] });
   });
   test("a calendar pick, then pagehide before the delayed commit: the pick is sent", () => {
     expect(rv().calendarHide).toEqual({ shown: "05/2019", sent: ["Work Experience From|2019-05|own"] });

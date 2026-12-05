@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey } from "./contacts";
@@ -138,17 +138,6 @@ export function realClick(el: HTMLElement, pointer = true): void {
   });
 }
 
-/**
- * How many of Fill's (or Undo's) own calls that make the browser fire TRUSTED events are running now. Each fires them synchronously,
- * inside the call: click() or a synthetic click (realClick) on a checkbox, a radio or a label that activates one fires a trusted
- * input and change; execCommand fires a trusted beforeinput and input. No event of the person's can land inside a synchronous call,
- * so every trusted event heard while one runs is Fill's (notePerson). Every such call in this file goes through byFill.
- */
-let fillActing = 0;
-function byFill<T>(fn: () => T): T {
-  fillActing++;
-  try { return fn(); } finally { fillActing--; }
-}
 
 function key(el: HTMLElement, k: string): void {
   const w = winOf(el);
@@ -1267,6 +1256,20 @@ function displaysAgree(ref: FieldRef): boolean {
 }
 
 /** Whether the box shows `want` (a zero-padded "05" is shown "05" or "5"). */
+/** A split date's inputs and what its parts' boxes show, as one string to compare; null when it cannot be read. */
+function shownSnapshot(ref: FieldRef): string | null {
+  try {
+    return JSON.stringify(ref.els.map(e => { const d = e.localName === "input" ? partDisplay(e) : null; return [(e as HTMLInputElement).value ?? "", d ? shownDigits(d) : null]; }));
+  } catch { return null; }
+}
+
+/** Whether a date no longer shows `snap` (shownSnapshot); one with no snapshot, or unreadable now, is left to the final check. */
+function changedSince(ref: FieldRef, snap: string | undefined): boolean {
+  if (snap === undefined) return false;
+  const now = shownSnapshot(ref);
+  return now !== null && now !== snap;
+}
+
 const shows = (display: HTMLElement, want: string): boolean => { const s = shownDigits(display); return s !== "" && Number(s) === Number(want); };
 
 /** One typed character as script can send it: the events a keystroke makes, in order. The value is not set here (a page that wants the key sets it). */
@@ -1905,7 +1908,7 @@ const PERSON_EVENTS = ["keydown", "input", "paste", "drop", "change", "pointerdo
 function notePerson(ev: Event): void {
   // A trusted event fired inside one of Fill's own calls (byFill: its click on a checkbox or radio, its execCommand) is Fill's write.
   // Any other trusted input or change is the person's, with or without a key or pointer press (voice control, a browser's autofill).
-  if (!ev.isTrusted || fillActing > 0) return;
+  if (!ev.isTrusted || fillActing()) return;
   const t = ev.composedPath()[0] as Element | undefined;
   if (!t?.closest) return;
   const seq = ++personSeq;
@@ -2011,7 +2014,7 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
   const todo = lastFill;
   lastFill = [];
   const report: UndoReport = { restored: 0, edited: 0, manual: 0, gone: 0 };
-  const attempted: Array<{ w: Written; seq: number; put?: boolean }> = [];
+  const attempted: Array<{ w: Written; seq: number; put?: boolean; snap?: string }> = [];
   // A Workday date's put-back waits on the page: the person's own input in a field meanwhile stops it and leaves the field theirs.
   // The watch runs through the final check below: an edit after a field's put-back, while Undo waits on a later one, is theirs too.
   const unwatch = watchPerson(todo.map(w => w.ref));
@@ -2027,14 +2030,18 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
         const putting = w.restore(theirs);
         const put = putting instanceof Promise ? await putting : undefined; // only a Workday date's keystroke put-back is waited for
         if (theirs()) { report.edited++; onEdited?.(w.ref); continue; }
-        attempted.push(put === undefined ? { w, seq } : { w, seq, put });
+        // A Workday date: what its inputs and boxes show as its put-back returns, for the final check (a pick in its calendar popup
+        // changes it with no event on the date itself).
+        const snap = put === undefined ? null : shownSnapshot(w.ref);
+        attempted.push(put === undefined ? { w, seq } : { w, seq, put, ...(snap !== null ? { snap } : {}) });
       } catch { report.manual++; }
     }
     if (attempted.length > 0) await settle(attempted[0]!.w.ref.els[0]!); // a widget answers a click a moment later
-    for (const { w, seq, put } of attempted) {
+    for (const { w, seq, put, snap } of attempted) {
       // The person entered the field after Undo put it back (while it waited on another): theirs, never reported restored, and
-      // never made the tracker's untouched baseline (putBackDone).
-      if (personSince(w.ref, seq, true)) { report.edited++; onEdited?.(w.ref); continue; }
+      // never made the tracker's untouched baseline (putBackDone). A date that no longer shows what was put back is changed too, by
+      // whatever changed it (a calendar pick fires nothing on the date): it is judged by what it shows, not by who was seen.
+      if (personSince(w.ref, seq, true) || changedSince(w.ref, snap)) { report.edited++; onEdited?.(w.ref); continue; }
       await verifyUndone(w, put);
     }
   } finally { unwatch(); }
