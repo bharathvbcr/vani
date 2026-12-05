@@ -94,13 +94,14 @@ func setEmbedLateCloseNotes(w io.Writer) (restore func()) {
 	}
 }
 
-// reportLateCloseError counts a failed deferred close and writes it as one
-// bounded line: the model's own close error, nothing else.
+// reportLateCloseError writes a failed deferred close as one bounded line (the
+// model's own close error, nothing else) and then counts it, both under the
+// notes lock, so a reader that sees the count sees the line.
 func reportLateCloseError(err error) {
-	embedLateCloseErrors.Add(1)
 	embedLateCloseNotes.Lock()
 	defer embedLateCloseNotes.Unlock()
 	fmt.Fprintf(embedLateCloseNotes.w, "vani: embedding model: deferred close failed: %s\n", oneLine(err.Error(), 200))
+	embedLateCloseErrors.Add(1)
 }
 
 // openJoinedEmbedder is how every caller opens the model: openEmbedder's
