@@ -226,7 +226,7 @@ export interface OfferStore {
 
 export interface BrokerDeps {
   /** One bounded native call; an unreachable host is a coded reply, never a throw. */
-  native(msg: object): Promise<unknown>;
+  native(msg: object, opts?: { fresh?: boolean }): Promise<unknown>;
   now?(): number;
   store?: OfferStore;
 }
@@ -235,8 +235,8 @@ export type SignalReply = { offer: Offer | null; shownInTop?: boolean } | { erro
 export type MarkReply = { ok: true; offer: Offer } | { error: string; code: string };
 
 export interface Broker {
-  /** A page pressed Submit (or the popup was opened on it): find its job and keep the offer for this tab. */
-  signal(tabId: number | undefined, url: unknown): Promise<SignalReply>;
+  /** A page pressed Submit (`fresh`, the default: a current answer) or the popup was opened on it (`fresh: false`: an answer kept a minute will do): find its job and keep the offer for this tab. */
+  signal(tabId: number | undefined, url: unknown, opts?: { fresh?: boolean }): Promise<SignalReply>;
   /** The offer waiting for this tab, if it has not expired. */
   pending(tabId: number | undefined): Promise<Offer | null>;
   /** The user said yes: mark the job this tab was offered, and no other. */
@@ -271,13 +271,13 @@ export function createBroker(d: BrokerDeps): Broker {
   const slot = (tabId: number | undefined): string | null => (tabId === undefined || !Number.isInteger(tabId) ? null : String(tabId));
 
   return {
-    async signal(tabId, url) {
+    async signal(tabId, url, opts) {
       const k = slot(tabId);
       if (k === null) return { error: "not from a tab", code: "bad_request" };
       const page = pageKey(url);
       if (page === null) return { offer: null };
       let outcome: FindOutcome;
-      try { outcome = parseFind(await d.native({ op: "jobFind", url: page })); } catch {
+      try { outcome = parseFind(await d.native({ op: "jobFind", url: page }, { fresh: opts?.fresh !== false })); } catch {
         return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
       }
       if (!outcome.ok) return { error: outcome.error, code: outcome.code };

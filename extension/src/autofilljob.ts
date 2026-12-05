@@ -9,7 +9,7 @@
 // motivation essays ("Why us?") are left to Draft. Pure: no DOM, no chrome APIs.
 import { classify } from "./classify";
 import { clean, clip, isRecord } from "./guards";
-import { motivationEssay } from "./intents";
+import { genericFollowUp, motivationEssay } from "./intents";
 import { mapChoiceFor, reviewHeld } from "./match";
 import { normalizeLabel } from "./normalize";
 import { type JobFailure, jobError } from "./suggestjob";
@@ -152,7 +152,7 @@ export function fieldExcluded(info: Pick<FieldInfo, "kind" | "label" | "name" | 
   if (NEVER_SENT.has(info.kind)) return true;
   const s = classify(info);
   if (s === "secret" || (s === "self_id" && !captureSelfId)) return true;
-  return motivationEssay(info.label);
+  return motivationEssay(info.label) || genericFollowUp(info.label); // a follow-up means what the question above it asked: only its own site field answers it
 }
 
 /**
@@ -166,7 +166,7 @@ export function answerExcluded(a: Pick<Answer, "key" | "labels" | "kind" | "sens
     if (typeof l !== "string") return true;
     const s = classify({ kind: a.kind, label: l, name: "", autocomplete: l.toLowerCase() });
     if (s === "secret" || (s === "self_id" && !captureSelfId)) return true;
-    if (motivationEssay(l)) return true;
+    if (motivationEssay(l) || genericFollowUp(l)) return true;
   }
   return false;
 }

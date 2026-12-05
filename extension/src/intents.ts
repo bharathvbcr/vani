@@ -198,6 +198,23 @@ export function motivationEssay(question: string): boolean {
   return q !== "" && MOTIVATION.some(p => p.test(q));
 }
 
+/**
+ * A follow-up question that means only what the question above it asked ("Please specify", "If yes, please explain", "Other",
+ * "Comments"). The same words follow different questions on different forms, so a saved answer to one is no answer to
+ * another: match.ts matches such a label only through the site's own field signature, and neither an embedding nor Jarvis's
+ * contact ask settles it (similar.ts, fill.ts mayAskContactKey).
+ */
+const GENERIC_FOLLOWUP: readonly RegExp[] = [
+  /^(please )?(specify|explain|elaborate|describe|clarify)( below| here| further)?$/,
+  /^if( [a-z]{1,12}){0,4} (please )?(specify|explain|elaborate|describe|clarify)( below| here| further)?$/,
+  /^(other|explain|comments?)( please (specify|explain))?$/,
+];
+
+export function genericFollowUp(label: string): boolean {
+  const q = normalizeLabel(label);
+  return q !== "" && GENERIC_FOLLOWUP.some(p => p.test(q));
+}
+
 export function intentByKey(key: string): Intent | undefined {
   return BY_KEY.get(key);
 }

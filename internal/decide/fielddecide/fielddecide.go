@@ -35,8 +35,8 @@ import (
 // Provisional task names. A task is asked of Lappi only once it is configured
 // and trained; until then the backend reads not_asked (not_served).
 const (
-	TaskSelect = "career.field_select"
-	TaskInput  = "career.field_input"
+	TaskSelect = "form.field_select"
+	TaskInput  = "form.field_input"
 	// SlotChoice is the one slot of both questions.
 	SlotChoice = "choice"
 

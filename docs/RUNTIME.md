@@ -855,6 +855,20 @@ load every description a view reads, as the rule must see the text. `show` loads
 descriptions of the shown posting's company only (`rowScope`). None of them reads a key or writes
 the ledger.
 
+The Safari agent (`vani-apply-agent`) runs its own `vani jobs serve` for one op, `find`: the
+browser's per-page "is this a posting Vani tracks?" lookup (`vani jobs find --json --url URL` as a
+request; the reply is the command's). It starts on the first find or the first draft, ingest,
+mark-applied or similar-answers request (not on the app's `identity` call), a find waits for its
+hello within the call's 4 s instead of starting the command beside it, and it ends with the agent
+(300 idle seconds). Serve answers a find from a view of the ledger that may be stale: up to 5 s
+(`findRefreshAfter`) as it is, and up to 60 s (`findStaleMax`) while one refresh runs in the
+background; older views, and finds sent with `--fresh`, wait for a refresh. The agent sends
+`--fresh` on the first find after one of its own ingests. Marks are read on every find, and the
+config is re-read whenever the file changes. A serve that refuses a find (`E_BAD_REQUEST`) has
+answered it; one that is busy, has died or does not offer `find` gets the command run instead,
+when at least 2 s of the call are left (`findCommandReserve`). The Chrome host still runs the
+command.
+
 The Mac app runs one `vani jobs serve` per vani binary, config and state folder
 (`JobsServeClient` in `VaniApplyKit`), with the same environment as its other `vani` calls.
 It answers `list`, `stats`, `gaps`, `show` and `export` (the one op that writes; see "Exporting

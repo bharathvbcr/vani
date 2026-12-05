@@ -43,7 +43,8 @@ const ADVANCE_ID = /(next|continue|submit|save)/i;
 export interface TrackerDeps {
   doc: Document;
   host: string;
-  getBank(): Promise<Bank | null>;
+  /** The bank to compare against. `fresh`: the Mac app's copy as it is now (an explicit save); without it a copy under 2 s old will do. */
+  getBank(fresh?: boolean): Promise<Bank | null>;
   /** Send fields for storage; resolves with the counts, `{ error }` when the background refused them with a reason, or null if it did not answer. */
   send(fields: FieldInfo[], ctx?: { final: boolean }): Promise<CaptureReply | { error: string } | null>;
   /** The page changed shape (debounced, with a maximum wait so a mutation storm cannot starve it). */
@@ -127,6 +128,12 @@ export interface Tracker {
 
 function controlLabel(t: Element): string {
   return (t.textContent || (t as HTMLInputElement).value || t.getAttribute("aria-label") || "").trim();
+}
+
+/** A load event whose element is a frame: the elements extract.ts descends into (an iframe or frame). */
+function isFrameLoad(ev: Event): boolean {
+  const t = ev.composedPath?.()[0] as Element | undefined;
+  return t?.localName === "iframe" || t?.localName === "frame";
 }
 
 function isAdvance(t: Element): boolean {
@@ -409,7 +416,7 @@ export function createTracker(d: TrackerDeps): Tracker {
   async function run(reason: string, explicit: boolean, final: boolean): Promise<FlushResult | null> {
     if (pending.size === 0) return null;
     if (!explicit && peak < MIN_FORM_FIELDS) return null; // not a form: only Save keeps it
-    const read = await d.getBank().catch(() => null);
+    const read = await d.getBank(true).catch(() => null);
     if (read) lastBank = read; // a failed read never erases a bank this tracker already knows
     const bank = read ?? lastBank;
     // A bank this tracker knows says the host is disabled: nothing leaves the page. With no bank at all the
@@ -556,7 +563,8 @@ export function createTracker(d: TrackerDeps): Tracker {
     on("keydown", ev => { touch(ev); onKey(ev); });
     on("change", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); });   // `change` and `focusout` are separate events, and
     on("focusout", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); }); // only focusout crosses a shadow boundary
-    on("load", () => commitSoon(50));                      // an iframe finished loading: scan it, wire it
+    // A load does not bubble, so this capture listener hears every image, script and stylesheet too: only a frame's is ours.
+    on("load", ev => { if (isFrameLoad(ev)) commitSoon(50); }); // a frame finished loading: scan it, wire it
     if (observers.length < MAX_OBSERVED_ROOTS) {
       const mo = new MutationObserver(() => { indexStale = true; missed = new WeakSet(); markDom(); });
       mo.observe(root, { childList: true, subtree: true });

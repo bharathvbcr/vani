@@ -331,3 +331,13 @@ func TestPathsThatWouldHandBackAFilePathOrWritableStateAreNotUsed(t *testing.T) 
 		t.Fatal("wrote through the symlink")
 	}
 }
+
+// TestWireTaskNames pins the task strings Vani asks of Lappi. They are the
+// families the model registers (Lappi-decision qd-prep synth_form.rs
+// FIELD_SELECT_FAMILY and FIELD_INPUT_FAMILY), so a rename on either side must
+// change both.
+func TestWireTaskNames(t *testing.T) {
+	if TaskSelect != "form.field_select" || TaskInput != "form.field_input" {
+		t.Fatalf("wire task names = %q, %q; want form.field_select, form.field_input", TaskSelect, TaskInput)
+	}
+}
