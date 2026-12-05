@@ -555,8 +555,13 @@ func growthError(sample func(k int) time.Duration, runs int, limit float64, ceil
 		}
 	}
 	small, full := slices.Min(smalls), slices.Min(fulls)
-	if small <= 0 {
-		return fmt.Sprintf("smallest small-size sample is %s, so no growth ratio can be computed; samples small %v full %v", small, smalls, fulls)
+	for _, m := range []struct {
+		name string
+		min  time.Duration
+	}{{"small", small}, {"full", full}} {
+		if m.min <= 0 {
+			return fmt.Sprintf("smallest %s-size sample is %s, so no growth ratio can be computed; samples small %v full %v", m.name, m.min, smalls, fulls)
+		}
 	}
 	if ratio := float64(full) / float64(small); ratio > limit {
 		return fmt.Sprintf("4x the adversarial inputs took %.1fx as long (%s -> %s); linear is about 4x, quadratic 16x; samples small %v full %v", ratio, small, full, smalls, fulls)
@@ -740,7 +745,16 @@ func TestGrowthCheckWithoutARatioIsAnError(t *testing.T) {
 		}
 		return time.Millisecond
 	}
-	if msg := growthError(zeroSmall, 5, 8, time.Minute); !strings.Contains(msg, "no growth ratio") {
-		t.Errorf("zero small minimum: got %q, want a no-ratio error", msg)
+	if msg := growthError(zeroSmall, 5, 8, time.Minute); !strings.Contains(msg, "smallest small-size") || !strings.Contains(msg, "no growth ratio") {
+		t.Errorf("zero small minimum: got %q, want a no-ratio error naming small", msg)
+	}
+	zeroFull := func(k int) time.Duration {
+		if k == 4 {
+			return 0
+		}
+		return time.Millisecond
+	}
+	if msg := growthError(zeroFull, 5, 8, time.Minute); !strings.Contains(msg, "smallest full-size") || !strings.Contains(msg, "no growth ratio") {
+		t.Errorf("zero full minimum: got %q, want a no-ratio error naming full", msg)
 	}
 }
