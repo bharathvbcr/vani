@@ -648,6 +648,19 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 		sinceSave = 0
 		return st.Save()
 	}
+	// keep puts an answer into the store; it is the one place an answer is
+	// kept, whether the run goes on or stops on a teacher-row failure.
+	keep := func(c kbmatchCandidate, v kbmatch.Verdict) error {
+		mode := kbmatch.ModeFull
+		if v.Focused {
+			mode = kbmatch.ModeFocused
+		}
+		if err := st.Put(string(c.rec.Key), kbmatch.Entry{Value: v.Value, Model: model, KB: d.SHA256, Text: c.text, At: now(), P: v.P, Backend: backend, Mode: mode}); err != nil {
+			return err
+		}
+		sinceSave++
+		return nil
+	}
 	for _, c := range cands {
 		if ctx.Err() != nil {
 			stopped = "interrupted"
@@ -657,8 +670,15 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 		rec.begin(c.rec.Posting)
 		v, err := j.Ask(ctx, c.rec.Posting)
 		if rerr := rec.commit(); rerr != nil {
+			// The model answered and was paid: keep that answer before
+			// stopping on the teacher row, so the next run does not ask again.
+			if err == nil {
+				if kerr := keep(c, v); kerr != nil {
+					return errors.Join(rerr, kerr)
+				}
+			}
 			if serr := save(); serr != nil {
-				return serr
+				return errors.Join(rerr, serr)
 			}
 			return rerr
 		}
@@ -686,16 +706,14 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 			continue
 		}
 		streak = 0
-		mode := kbmatch.ModeFull
 		if v.Focused {
-			mode = kbmatch.ModeFocused
 			focused++
 		}
-		if err := st.Put(string(c.rec.Key), kbmatch.Entry{Value: v.Value, Model: model, KB: d.SHA256, Text: c.text, At: now(), P: v.P, Backend: backend, Mode: mode}); err != nil {
+		if err := keep(c, v); err != nil {
 			return err
 		}
 		counts[v.Value]++
-		if sinceSave++; sinceSave >= kbMatchSaveEvery {
+		if sinceSave >= kbMatchSaveEvery {
 			if err := save(); err != nil {
 				return err
 			}

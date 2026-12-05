@@ -107,3 +107,28 @@ func TestKBMatchRecordingWithRetrievalIsRefusedBeforeAsking(t *testing.T) {
 		t.Error("the model was asked before the refusal")
 	}
 }
+
+// A teacher row that cannot be written fails the run, but the answer the
+// model already gave (and was paid for) is kept in kbmatch.json first, so the
+// next run does not ask and pay for it again.
+func TestKBMatchKeepsAPaidAnswerWhenItsTeacherRowCannotBeWritten(t *testing.T) {
+	k := twoPostings(t)
+	k.cfg.KBMatch.RecordReadings = true
+	k.save(t)
+	teacher := filepath.Join(k.state, eval.TeacherFile)
+	if err := os.WriteFile(teacher, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	useFake(t, &fakeKB{answer: byTitle(map[string]string{"Inference Engineer": "core", "Marketing Lead": "core"})})
+	_, e := mustCode(t, 1, "kbmatch", "run", "--no-retrieve")
+	if !strings.Contains(e, "record reading") {
+		t.Errorf("the run does not say the teacher row failed:\n%s", e)
+	}
+	st, err := kbmatch.OpenStore(filepath.Join(k.state, kbmatch.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Len() != 1 {
+		t.Fatalf("kbmatch.json keeps %d answers, want the 1 the model gave before the teacher row failed", st.Len())
+	}
+}
