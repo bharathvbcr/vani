@@ -278,13 +278,25 @@ func AppendImpressions(ctx context.Context, stateDir string, rows []Impression) 
 	if err != nil {
 		return 0, err
 	}
+	// Read before the write: a log that ends mid-row (a crash mid-append) would
+	// glue the first new row onto that fragment and lose both. The newline that
+	// repairs it counts toward the rotation bound.
+	torn := false
 	if !created {
 		st, serr := f.Stat()
 		if serr != nil {
 			_ = f.Close()
 			return 0, fmt.Errorf("feedback: stat %s: %w", ImpressionsFile, serr)
 		}
-		if st.Size()+int64(buf.Len()) > maxLogBytes {
+		if torn, err = atomicfile.TornTail(f); err != nil {
+			_ = f.Close()
+			return 0, fmt.Errorf("feedback: %s: %w", ImpressionsFile, err)
+		}
+		need := int64(buf.Len())
+		if torn {
+			need++
+		}
+		if st.Size()+need > maxLogBytes {
 			if rerr := refuseLeafSwap(live, st); rerr != nil {
 				_ = f.Close()
 				return 0, fmt.Errorf("feedback: rotate %s: %w", ImpressionsFile, rerr)
@@ -299,16 +311,10 @@ func AppendImpressions(ctx context.Context, stateDir string, rows []Impression) 
 			if err != nil {
 				return 0, err
 			}
+			torn = false // the torn tail moved with the rotated generation
 		}
 	}
-	// Read before the write: a log that ends mid-row (a crash mid-append) would
-	// glue the first new row onto that fragment and lose both.
 	data := buf.Bytes()
-	torn, err := atomicfile.TornTail(f)
-	if err != nil {
-		_ = f.Close()
-		return 0, fmt.Errorf("feedback: %s: %w", ImpressionsFile, err)
-	}
 	if torn {
 		data = append([]byte{'\n'}, data...)
 	}

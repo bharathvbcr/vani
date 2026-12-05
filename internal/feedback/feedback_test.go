@@ -304,3 +304,105 @@ func TestAppendHonoursCancelledContextWhenBusy(t *testing.T) {
 		t.Fatal("append went ahead while the lock was held and the context cancelled")
 	}
 }
+
+// withLogBytes lowers the rotation bound for one test.
+func withLogBytes(t *testing.T, n int64) {
+	t.Helper()
+	old := maxLogBytes
+	maxLogBytes = n
+	t.Cleanup(func() { maxLogBytes = old })
+}
+
+// seedLive writes raw as the live impression log of a fresh state dir.
+func seedLive(t *testing.T, raw []byte) (dir, live string) {
+	t.Helper()
+	dir = t.TempDir()
+	if err := os.MkdirAll(Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live = filepath.Join(Dir(dir), ImpressionsFile)
+	if err := os.WriteFile(live, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, live
+}
+
+// rowBytes is the size of one imp row as logged, newline included.
+func rowBytes(t *testing.T) int {
+	t.Helper()
+	probe := t.TempDir()
+	appendN(t, probe, imp("gh:a:1", 1))
+	st, err := os.Stat(filepath.Join(Dir(probe), ImpressionsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return int(st.Size())
+}
+
+// The newline that repairs a torn tail counts toward the rotation bound: a torn
+// log one row short of the bound rotates, with the fragment, instead of growing
+// past it.
+func TestATornTailAtTheSizeBoundStillRotates(t *testing.T) {
+	n := rowBytes(t)
+	withLogBytes(t, 2000)
+	dir, live := seedLive(t, []byte(strings.Repeat("x", int(maxLogBytes)-n)))
+	appendN(t, dir, imp("gh:a:1", 1))
+	st, err := os.Stat(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > maxLogBytes {
+		t.Fatalf("the log grew past its bound: %d bytes, max %d", st.Size(), maxLogBytes)
+	}
+	old, err := os.Stat(filepath.Join(Dir(dir), RotatedFile))
+	if err != nil || old.Size() != maxLogBytes-int64(n) {
+		t.Fatalf("the torn fragment did not move with the rotated generation: %v, %v", old, err)
+	}
+	got, err := ReadImpressions(dir)
+	if err != nil || len(got.Rows) != 1 || got.Skipped != 1 {
+		t.Fatalf("rows %d skipped %d err %v; want the row and the torn fragment", len(got.Rows), got.Skipped, err)
+	}
+}
+
+// Around the repair byte: an empty or fragment-only log takes the row, a clean
+// tail exactly at the bound still takes a row that fits, a torn log that fits
+// exactly with its repair byte does not rotate, and a row longer than the bound
+// is still written (to a fresh log, which is never rotated before its first row).
+func TestAppendAtTheBoundEdges(t *testing.T) {
+	n := rowBytes(t)
+	withLogBytes(t, 2000)
+	rotated := func(dir string) bool {
+		_, err := os.Stat(filepath.Join(Dir(dir), RotatedFile))
+		return err == nil
+	}
+	for name, tc := range map[string]struct {
+		seed        string
+		wantRotated bool
+		wantSize    int
+		wantSkipped int
+	}{
+		"empty file":         {"", false, n, 0},
+		"only a fragment":    {"{\"v\":1,\"su", false, len("{\"v\":1,\"su") + 1 + n, 1},
+		"clean, fits":        {strings.Repeat("x", int(maxLogBytes)-n-1) + "\n", false, int(maxLogBytes), 1},
+		"clean, one over":    {strings.Repeat("x", int(maxLogBytes)-n) + "\n", true, n, 0},
+		"torn, exactly fits": {strings.Repeat("x", int(maxLogBytes)-n-1), false, int(maxLogBytes), 1},
+	} {
+		dir, live := seedLive(t, []byte(tc.seed))
+		appendN(t, dir, imp("gh:a:1", 1))
+		st, _ := os.Stat(live)
+		if int(st.Size()) != tc.wantSize || rotated(dir) != tc.wantRotated {
+			t.Errorf("%s: live %d bytes (want %d), rotated %v (want %v)", name, st.Size(), tc.wantSize, rotated(dir), tc.wantRotated)
+		}
+		got, err := ReadImpressions(dir)
+		if err != nil || len(got.Rows) < 1 || (!tc.wantRotated && got.Skipped != tc.wantSkipped) {
+			t.Errorf("%s: rows %d skipped %d err %v", name, len(got.Rows), got.Skipped, err)
+		}
+	}
+
+	withLogBytes(t, int64(n)/2)
+	dir := t.TempDir()
+	appendN(t, dir, imp("gh:a:1", 1))
+	if got, err := ReadImpressions(dir); err != nil || len(got.Rows) != 1 {
+		t.Fatalf("a row longer than the bound into a fresh log: rows %d err %v", len(got.Rows), err)
+	}
+}
