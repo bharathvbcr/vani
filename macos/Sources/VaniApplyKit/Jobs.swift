@@ -1585,8 +1585,9 @@ public struct JobsClient: Sendable {
     let timeout: TimeInterval
     /// How long an export or its dry run may take; `timeout` unless the client was given one.
     let exportTimeout: TimeInterval
-    /// The app's resident `vani jobs serve` (`JobsServeClient.shared`), which answers list,
-    /// stats, gaps, show and export without a process per call; nil runs every command.
+    /// The resident `vani jobs serve` (`JobsServeClient.shared`), which answers list, stats, gaps,
+    /// show, export and find without a process per call; nil runs every command. The app's Jobs tab
+    /// and the vani agent (find only) each hold one.
     public let serve: JobsServeClient?
 
     public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil, halfLifeDays: Double? = nil,
@@ -1723,7 +1724,7 @@ public struct JobsClient: Sendable {
     /// Runs `vani <args>` and decodes its reply, with `input` as its stdin. `jobs
     /// list|stats|gaps|show|export --json` go to the resident serve when there is one and it can
     /// answer (its reply is the command's, read the same way); otherwise, and for every other
-    /// command, the command runs. `writes` marks a call that writes (an export that is not a dry
+    /// command, the command runs. `find` takes its own route to serve (`find(url:)`). `writes` marks a call that writes (an export that is not a dry
     /// run): once serve has taken it, it is never run a second time as the command. `timeout`
     /// replaces the client's for this call.
     func call<T: Decodable>(_ args: [String], maxOutputBytes: Int = JobsClient.maxOutputBytes,
@@ -1734,20 +1735,32 @@ public struct JobsClient: Sendable {
         if let serve, args.count >= 3, args[0] == "jobs", args[2] == "--json", JobsServeClient.ops.contains(args[1]),
            let answer = try serve.ask(op: args[1], args: Array(args.dropFirst(3)), input: input.map { String(decoding: $0, as: UTF8.self) },
                                       writes: writes, timeout: timeout, cancellation: cancellation) {
-            let name = "vani jobs \(args[1])"
-            switch answer {
-            case .failed(let message):
-                throw BankError(message)
-            case .reply(let reply):
-                guard reply.count <= maxOutputBytes else { throw VaniProcess.tooLarge(maxOutputBytes) }
-                return try VaniProcess.decodeReply(reply, name: name, decoder: Self.decoder) {
-                    BankError("\(name) sent a reply this app cannot read")
-                }
+            return try Self.decode(answer, name: "vani jobs \(args[1])", maxOutputBytes: maxOutputBytes)
+        }
+        return try command(args, maxOutputBytes: maxOutputBytes, tooOld: tooOld, input: input, timeout: timeout,
+                           cancellation: cancellation)
+    }
+
+    /// Runs `vani <args>` as a command, never through serve, and decodes its reply.
+    func command<T: Decodable>(_ args: [String], maxOutputBytes: Int = JobsClient.maxOutputBytes,
+                               tooOld: String = "this vani is too old for Jobs; rebuild the app",
+                               input: Data? = nil, timeout: TimeInterval, cancellation: CancelFlag? = nil) throws -> T {
+        try VaniProcess.call(vaniBinary, args, configPath: configPath, stateDir: stateDir, input: input,
+                             timeout: timeout, maxOutputBytes: maxOutputBytes, decoder: Self.decoder,
+                             tooOld: tooOld, cancellation: cancellation)
+    }
+
+    /// Serve's answer read as the command's: its reply decoded, or its failure thrown.
+    static func decode<T: Decodable>(_ answer: JobsServeClient.Answer, name: String, maxOutputBytes: Int) throws -> T {
+        switch answer {
+        case .failed(let message):
+            throw BankError(message)
+        case .reply(let reply):
+            guard reply.count <= maxOutputBytes else { throw VaniProcess.tooLarge(maxOutputBytes) }
+            return try VaniProcess.decodeReply(reply, name: name, decoder: decoder) {
+                BankError("\(name) sent a reply this app cannot read")
             }
         }
-        return try VaniProcess.call(vaniBinary, args, configPath: configPath, stateDir: stateDir, input: input,
-                                    timeout: timeout, maxOutputBytes: maxOutputBytes, decoder: Self.decoder,
-                                    tooOld: tooOld, cancellation: cancellation)
     }
 
     /// Go writes RFC 3339 times with optional fractional seconds and an offset.

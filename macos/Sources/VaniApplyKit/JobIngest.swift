@@ -97,13 +97,17 @@ extension JobsClient {
     /// outlasts the short ceiling the Chrome host puts on `jobs find`.
     public static let ingestTimeout: TimeInterval = 30
 
-    /// `vani jobs ingest --json` with `payload` on stdin; vani's JSON reply, unchanged.
+    /// `vani jobs ingest --json` with `payload` on stdin; vani's JSON reply, unchanged. It always
+    /// runs the command. It may have written the ledger whatever it answered (a timeout or a failure
+    /// can follow a drain), so a resident serve is told after every run, and its next find reads the
+    /// ledger first (`JobsServeClient.ledgerWritten`).
     public func ingest(payload: Data) throws -> Data {
         try ingest(payload: payload, timeout: Self.ingestTimeout)
     }
 
     func ingest(payload: Data, timeout: TimeInterval) throws -> Data {
-        try VaniProcess.callRaw(vaniBinary, ["jobs", "ingest", "--json"], configPath: configPath, stateDir: stateDir,
+        defer { serve?.ledgerWritten() }
+        return try VaniProcess.callRaw(vaniBinary, ["jobs", "ingest", "--json"], configPath: configPath, stateDir: stateDir,
                                 input: payload, timeout: timeout, maxOutputBytes: Self.maxIngestReplyBytes,
                                 tooOld: "this vani is too old to ingest jobs, or no job in the batch was valid")
     }

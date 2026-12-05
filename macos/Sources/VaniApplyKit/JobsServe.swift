@@ -1,7 +1,8 @@
 import Foundation
 
-/// `vani jobs serve`, kept running for the Jobs tab: one process per vani binary, config and state
-/// folder, answering `jobs list|stats|gaps|show|export` over NDJSON on its stdin and stdout
+/// `vani jobs serve`, kept running for the Jobs tab and, in the vani agent, for the browser's page
+/// lookups: one process per vani binary, config and state folder, answering
+/// `jobs list|stats|gaps|show|export|find` over NDJSON on its stdin and stdout
 /// (`cmd/vani/jobsserve.go`). Its result for a request is byte for byte the reply
 /// `vani jobs <op> --json` prints, so a reply decodes exactly as the command's does.
 ///
@@ -16,12 +17,28 @@ import Foundation
 /// `export` writes. A write is asked of serve only when serve's hello offers it, and once it has
 /// been sent it never falls back to the command: a serve that dies with it open, or fails inside,
 /// may have written the file, so `ask` throws instead of letting the command export again.
+///
+/// `find` (the browser's "is this page a posting Vani tracks?") is the vani agent's, and goes
+/// through `find(args:timeout:)`, not `ask`: a find that arrives while serve is starting waits for
+/// its hello instead of starting a second vani beside it (each holds a gigabyte or more), and runs
+/// the command only when serve will not answer it. After the ledger was written outside serve
+/// (`ledgerWritten`), the next find serve answers is asked with `--fresh`, so serve reads the
+/// ledger before matching instead of answering from the view it keeps.
 public final class JobsServeClient: @unchecked Sendable {
     /// The ops a serve must offer to be asked anything.
     static let requiredOps: Set<String> = ["list", "stats", "gaps", "show"]
     /// The ops serve may answer; anything else always runs the command. One past `requiredOps`
-    /// is asked only of a serve whose hello offers it.
-    public static let ops: Set<String> = requiredOps.union(["export"])
+    /// is asked only of a serve whose hello offers it, so an older vani still answers the rest.
+    public static let ops: Set<String> = requiredOps.union(["export", "find"])
+    /// The find flag that has serve read the ledger before it matches. Hello names ops but no flags,
+    /// and the flag is to ship in the same vani as serve's find op, so a serve that offers find is
+    /// taken to know it; one that does not refuses the request (E_BAD_REQUEST) and the command
+    /// answers, which reads the ledger anyway. The command is never given it.
+    static let freshFlag = "--fresh"
+    /// How long a find waits before asking a busy serve once more; a second E_BUSY runs the command.
+    static let busyRetryDelay: TimeInterval = 0.1
+    /// How often a find waiting for serve's hello looks again.
+    static let helloPoll: TimeInterval = 0.025
     /// The longest request line sent (`serveMaxLine` in jobsserve.go); a longer request runs the
     /// command, so serve never refuses a line it cannot route back.
     static let maxRequestBytes = 4 << 20
@@ -62,6 +79,10 @@ public final class JobsServeClient: @unchecked Sendable {
     private var diedAt: Date?
     private var disabled: String?
     private var answeredCount = 0
+    /// Ledger writes made outside serve (`ledgerWritten`), and how many of them a find serve answered
+    /// with `--fresh` has covered; while the first is ahead, finds are asked fresh.
+    private var ledgerWrites = 0
+    private var freshThrough = 0
 
     /// One running `vani jobs serve`.
     private final class Running: @unchecked Sendable {
@@ -122,6 +143,41 @@ public final class JobsServeClient: @unchecked Sendable {
     /// Stops serve: its stdin is closed, so it exits once it has answered what it holds, and is
     /// terminated if it has not after the grace period. Waiting requests run the command.
     public func stop() {
+        guard let p = detach() else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + VaniProcess.terminationGrace) {
+            if p.isRunning { p.terminate() }
+        }
+    }
+
+    /// Stops serve as `stop` does and waits for it to exit: `grace` to act on its closed stdin, then
+    /// SIGTERM and `grace` again, then SIGKILL and `grace` once more. For a process about to exit,
+    /// which must not leave a serve holding its memory with no one to ask it anything. True when no
+    /// serve of this client is left running.
+    @discardableResult
+    public func stopAndWait(grace: TimeInterval = VaniProcess.terminationGrace) -> Bool {
+        guard let p = detach() else { return true }
+        if Self.waitExit(p, grace) { return true }
+        if p.isRunning { p.terminate() }
+        if Self.waitExit(p, grace) { return true }
+        // Foundation reaps the child before isRunning turns false, so a running p's pid is still its own.
+        if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        return Self.waitExit(p, grace)
+    }
+
+    /// Stops the shared serve, if there is one, and waits for it to exit (`stopAndWait`). The vani
+    /// agent calls it before it exits.
+    @discardableResult
+    public static func stopShared(grace: TimeInterval = VaniProcess.terminationGrace) -> Bool {
+        sharedLock.lock()
+        let client = current?.1
+        current = nil
+        sharedLock.unlock()
+        return client?.stopAndWait(grace: grace) ?? true
+    }
+
+    /// Takes the running serve out of use, closes its stdin and releases every waiting request;
+    /// returns its process, still to be waited for.
+    private func detach() -> Process? {
         lock.lock()
         let r = running
         running = nil
@@ -130,12 +186,36 @@ public final class JobsServeClient: @unchecked Sendable {
         pending = [:]
         lock.unlock()
         for w in waiting.values { w.done.signal() }
-        guard let r else { return }
+        guard let r else { return nil }
         r.closeInput()
-        let p = r.process
-        DispatchQueue.global().asyncAfter(deadline: .now() + VaniProcess.terminationGrace) {
-            if p.isRunning { p.terminate() }
+        return r.process
+    }
+
+    /// Whether `p` exits within `seconds`.
+    private static func waitExit(_ p: Process, _ seconds: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while p.isRunning {
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.02)
         }
+        return true
+    }
+
+    /// Begins starting serve in the background when none is running, so the first request meets a
+    /// serve already loading. Never waits for it; does nothing once serve is disabled, while it is
+    /// backing off after a death, or once its starts are used up.
+    public func start() {
+        lock.lock()
+        if running == nil, disabled == nil { startLocked() }
+        lock.unlock()
+    }
+
+    /// The ledger was written outside serve (an ingest ran the command), so the view serve keeps
+    /// may predate it: the next find serve answers is asked with `--fresh`.
+    public func ledgerWritten() {
+        lock.lock()
+        ledgerWrites += 1
+        lock.unlock()
     }
 
     // MARK: asking
@@ -152,8 +232,82 @@ public final class JobsServeClient: @unchecked Sendable {
         if cancellation?.isSet == true { throw VaniCallCancelled(command: name) }
         var params: [String: Any] = ["args": args]
         if let input { params["input"] = input }
-        guard Self.ops.contains(op), let (id, waiter) = send(op: op, params: params) else { return nil }
+        guard Self.ops.contains(op),
+              let (id, line) = try exchange(op: op, params: params, name: name, writes: writes,
+                                            deadline: Date().addingTimeInterval(timeout), timeout: timeout,
+                                            cancellation: cancellation) else { return nil }
+        return try settle(line, id: id, name: name, timeout: timeout, writes: writes)
+    }
+
+    /// Asks serve for `vani jobs find --json <args>` within `timeout`, for a caller that must not
+    /// start a second vani beside a serve that is still starting (the agent: a find may arrive while
+    /// the serve it began at launch loads). Unlike `ask`, it starts serve when none is running and
+    /// waits for its hello. Nil means serve will not answer this find and the caller runs the command
+    /// in the time left: serve is disabled, backing off after a death, could not start, died or was
+    /// stopped before its hello or with the request open, does not offer find, was busy twice, or
+    /// refused the request. Throws the command's timeout when the time runs out while serve starts or
+    /// computes, `VaniCallCancelled` when `cancellation` is set, and as `ask` for serve's answers.
+    public func find(args: [String], timeout: TimeInterval, cancellation: CancelFlag? = nil) throws -> Answer? {
+        let name = "vani jobs find"
         let deadline = Date().addingTimeInterval(timeout)
+        if cancellation?.isSet == true { throw VaniCallCancelled(command: name) }
+        guard try awaitHello(until: deadline, name: name, timeout: timeout, cancellation: cancellation) else { return nil }
+        lock.lock()
+        let offered = served.contains("find"), writes = ledgerWrites, fresh = ledgerWrites > freshThrough
+        lock.unlock()
+        guard offered else { return nil }
+        let params: [String: Any] = ["args": fresh ? args + [Self.freshFlag] : args]
+        func exchangeOnce() throws -> (String, Data)? {
+            try exchange(op: "find", params: params, name: name, writes: false, deadline: deadline, timeout: timeout,
+                         cancellation: cancellation)
+        }
+        var exchanged = try exchangeOnce()
+        // Busy is serve's four requests running: once more after a pause, never in a loop.
+        if let (id, line) = exchanged, Self.isBusy(line, id: id), deadline.timeIntervalSinceNow > Self.busyRetryDelay {
+            Thread.sleep(forTimeInterval: Self.busyRetryDelay)
+            exchanged = try exchangeOnce()
+        }
+        guard let (id, line) = exchanged else { return nil }
+        let answer = try settle(line, id: id, name: name, timeout: timeout, writes: false)
+        if answer != nil, fresh {
+            // Serve read the ledger for this find: the writes counted when it was sent are covered.
+            lock.lock()
+            freshThrough = max(freshThrough, writes)
+            lock.unlock()
+        }
+        return answer
+    }
+
+    /// Waits until serve has said hello, starting it when none is running. False when serve will not
+    /// answer now: disabled, backing off after a death, its start failed, or the serve this call waited
+    /// for died, was stopped or gave up before its hello. Throws the command's timeout when `deadline`
+    /// passes while serve is still starting.
+    private func awaitHello(until deadline: Date, name: String, timeout: TimeInterval, cancellation: CancelFlag?) throws -> Bool {
+        lock.lock()
+        if running == nil, disabled == nil { startLocked() }
+        guard let generation = running?.generation else {
+            lock.unlock()
+            return false
+        }
+        lock.unlock()
+        while true {
+            lock.lock()
+            let alive = disabled == nil && running?.generation == generation, isReady = ready
+            lock.unlock()
+            if !alive { return false }
+            if isReady { return true }
+            if cancellation?.isSet == true { throw VaniCallCancelled(command: name) }
+            if Date() >= deadline { throw BankError("\(name) did not finish within \(Int(timeout)) s") }
+            Thread.sleep(forTimeInterval: Self.helloPoll)
+        }
+    }
+
+    /// Sends a request to a serve that has said hello and waits for its line until `deadline`. Nil
+    /// when serve was not asked (see `send`) or, for a read, died with the request open. `timeout` is
+    /// the call's own, named in its timeout error.
+    private func exchange(op: String, params: [String: Any], name: String, writes: Bool, deadline: Date,
+                          timeout: TimeInterval, cancellation: CancelFlag?) throws -> (String, Data)? {
+        guard let (id, waiter) = send(op: op, params: params) else { return nil }
         while waiter.done.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
             if cancellation?.isSet == true {
                 forget(id)
@@ -169,6 +323,11 @@ public final class JobsServeClient: @unchecked Sendable {
             if writes { throw Self.unsettled(name, "vani jobs serve stopped before it answered") }
             return nil
         }
+        return (id, line)
+    }
+
+    /// Reads serve's line for request `id` (`answer`) and counts it when serve answered.
+    private func settle(_ line: Data, id: String, name: String, timeout: TimeInterval, writes: Bool) throws -> Answer? {
         let answer = try Self.answer(line, id: id, name: name, timeout: timeout, writes: writes)
         if answer != nil {
             lock.lock()
@@ -176,6 +335,12 @@ public final class JobsServeClient: @unchecked Sendable {
             lock.unlock()
         }
         return answer
+    }
+
+    /// Whether `line` is serve's E_BUSY refusal of request `id`.
+    static func isBusy(_ line: Data, id: String) -> Bool {
+        guard let r = try? JSONDecoder().decode(ServeResponse.self, from: line) else { return false }
+        return r.id == id && !r.ok && r.error?.code == "E_BUSY"
     }
 
     /// The error for a write serve took and did not settle: it may have written its file.
@@ -331,7 +496,7 @@ public final class JobsServeClient: @unchecked Sendable {
     private func startLocked() {
         if let diedAt, Date().timeIntervalSince(diedAt) < Self.restartBackoff { return }
         guard starts < Self.maxStarts else {
-            disabled = "vani jobs serve stopped twice; the Jobs tab runs each command instead"
+            disabled = "vani jobs serve stopped twice; each Jobs request runs its command instead"
             return
         }
         starts += 1

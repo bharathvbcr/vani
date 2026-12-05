@@ -32,10 +32,14 @@ let jobs = AgentJobs { kind, request in
 // AgentJobs is itself lock-guarded.
 final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Sendable {
     let jobs: AgentJobs
+    let jobsBackends: AgentJobsBackends
     let lastUse = NSLock()
     nonisolated(unsafe) var last = Date()
 
-    init(jobs: AgentJobs) { self.jobs = jobs }
+    init(jobs: AgentJobs, jobsBackends: AgentJobsBackends) {
+        self.jobs = jobs
+        self.jobsBackends = jobsBackends
+    }
 
     func touch() { lastUse.lock(); last = Date(); lastUse.unlock() }
 
@@ -68,28 +72,26 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
     }
 
     // Safari's route to the Jobs tab's marks. `vani jobs` reads local files and spends
-    // nothing, so these run at once beside a draft. Settings are re-read per call, and the
-    // timeout stays under the client's XPC call timeout so a hung vani is an error, not silence.
-    private var jobsOps: AgentJobsOps {
-        AgentJobsOps(jobs: DraftSettings.jobsBackend(loadingFrom: storeDir, vaniBinary: vaniBinary, timeout: XPCAgentClient.callTimeout - 1))
-    }
-
+    // nothing, so these run at once beside a draft. Settings are re-read per call, and a find's or
+    // mark's timeout stays under the client's XPC call timeout so a hung vani is an error, not
+    // silence. A find goes to this agent's resident `vani jobs serve` (AgentJobsBackends).
     func find(url: String, reply: @escaping (Data?, String?) -> Void) {
         touch()
-        let r = jobsOps.find(url: url)
+        let r = jobsBackends.find.find(url: url)
         reply(r.match, r.error)
     }
 
     func markApplied(key: String, reply: @escaping (String?) -> Void) {
         touch()
-        reply(jobsOps.markApplied(key: key))
+        reply(jobsBackends.markApplied.markApplied(key: key))
     }
 
     // Queueing scraped jobs may drain the inbox into the ledger, so it gets its own ceiling
-    // (JobsClient.ingestTimeout), which the client's longer ingest call timeout covers.
+    // (JobsClient.ingestTimeout), which the client's longer ingest call timeout covers. It runs the
+    // command; the next find asks serve to read the ledger first.
     func ingest(payload: Data, reply: @escaping (Data?, String?) -> Void) {
         touch()
-        let r = AgentJobsOps(jobs: DraftSettings.jobsBackend(loadingFrom: storeDir, vaniBinary: vaniBinary, timeout: JobsClient.ingestTimeout)).ingest(payload: payload)
+        let r = jobsBackends.ingest.ingest(payload: payload)
         reply(r.reply, r.error)
     }
 
@@ -109,16 +111,26 @@ final class Service: NSObject, AgentXPC, NSXPCListenerDelegate, @unchecked Senda
     }
 }
 
-let service = Service(jobs: jobs)
+let jobsBackends = AgentJobsBackends(storeDir: storeDir, vaniBinary: vaniBinary)
+let service = Service(jobs: jobs, jobsBackends: jobsBackends)
 let listener = NSXPCListener(machServiceName: AgentConstants.machService)
 listener.delegate = service
 listener.resume()
+// launchd starts this agent when a browser first connects, and a find usually follows: begin
+// loading serve now, off the listener's way, so that find meets a serve already starting.
+jobsBackends.warm()
 
+// exit(0) alone does not end serve: the kernel's closing of this process's end of serve's stdin
+// would, but only if no other process held a copy. Serve is asked to exit (stdin closed) and is
+// waited for, terminated, then killed, before the agent goes.
 let idleLimit = 300.0
 Thread.detachNewThread { [service] in
     while true {
         Thread.sleep(forTimeInterval: 15)
-        if service.idleSeconds() > idleLimit, !service.jobs.hasWork { exit(0) }
+        if service.idleSeconds() > idleLimit, !service.jobs.hasWork {
+            AgentJobsBackends.stopServe()
+            exit(0)
+        }
     }
 }
 RunLoop.main.run()
