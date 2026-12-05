@@ -47,7 +47,11 @@ GOWORK=off go -C /Users/bharath/Code/apps/Vani/decide test ./...
 - Decision answers only annotate (Rule 7). Dropping a posting is an engine rule keyed on an
   annotation, and an uncertain reading keeps the posting (status `unsure`).
 - Personal data (name, contact, work authorization) never enters a model prompt, log line,
-  ledger annotation or test fixture.
+  ledger annotation or test fixture. One exception, the owner's own (2026-12-02): `vani autofill`
+  sends saved answers, contact details and work authorization included, to the review provider
+  the request names (docs/RUNTIME.md, "The owner waived the personal-data rule for this command").
+  Secret answers never go, self-ID only with its setting on. Do not widen the exception to another
+  command, and do not narrow it, without asking the owner.
 - Every behaviour ships with tests, including adversarial inputs (empty, oversized, malformed,
   duplicate, timeout, dependency down). A check that could not run must not look like a pass.
 - Bound every timeout, retry, body read and fan-out. Propagate `context.Context`.
