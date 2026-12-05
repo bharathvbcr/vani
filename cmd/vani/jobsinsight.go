@@ -564,7 +564,11 @@ func newInsightWith(cfg config.Config, err error, stateDir string, halfLife floa
 	if in.manual != nil {
 		in.manual.facts = in.storedFacts
 	}
-	in.keepBlends(cfg, err == nil, kb, kbOK, len(snap.Records))
+	// A find (learn set) enriches its one row at index -1, which reads no kept
+	// Blend: it keeps none, so it neither allocates nor replaces a view's.
+	if learn == nil {
+		in.keepBlends(cfg, err == nil, kb, kbOK, len(snap.Records))
+	}
 	// One walk of the resume store, not a probe per job. An unusable store shows
 	// per job (jobview.ResumeOf), so it can never look like "no resume".
 	rs, rerr := resumestore.Open(stateDir)

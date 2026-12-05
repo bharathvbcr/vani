@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,73 +71,329 @@ func askServed(t *testing.T, s *jobsServer, e *env, page string, parity bool) jo
 	return out
 }
 
-// A find under serve reads the ledger no staler than findRefreshAfter: within
-// the bound it serves the view it has (a link moved a moment ago still finds
-// the posting, and the new one not yet), and the first find past it advances
-// and answers from the moved link, the old one finding nothing. Past the bound
-// with nothing appended, it advances and rebuilds nothing. A view's read
-// advances the Reader too, and the next find, within its bound, reads what
-// that read did; a clock that went back is not trusted to bound anything.
-func TestServeFindStaysWithinItsStalenessBound(t *testing.T) {
+// askServedWith is askServed with more find flags (--fresh); with parity the
+// reply must be the command's with the same flags, and the command's without
+// them.
+func askServedWith(t *testing.T, s *jobsServer, e *env, page string, parity bool, flags ...string) jobFindJSON {
+	t.Helper()
+	args := append([]string{"--url", page}, flags...)
+	resp := s.runOp("f", serveOps["find"], args)
+	if !resp.OK {
+		t.Fatalf("%s %v: %+v", page, flags, resp.Error)
+	}
+	if parity {
+		want := cliReply(t, e, (*env).jobsFind, args...)
+		if plain := cliReply(t, e, (*env).jobsFind, "--url", page); plain != want {
+			t.Fatalf("%s: the command answers %v differently:\n%s\n%s", page, flags, want, plain)
+		}
+		if string(resp.Result) != want {
+			t.Fatalf("%s %v:\nserve: %s\nfind:  %s", page, flags, resp.Result, want)
+		}
+	}
+	var out jobFindJSON
+	decodeJSON(t, resp.Result, &out)
+	return out
+}
+
+// settle waits for the find view's refresh in flight, if any.
+func settle(res *jobsResident) {
+	res.mu.Lock()
+	f := res.refresh
+	res.mu.Unlock()
+	if f != nil {
+		<-f.done
+	}
+}
+
+// counts is the resident's refreshes started and find views built.
+func counts(res *jobsResident) (refreshes, builds int) {
+	res.mu.Lock()
+	defer res.mu.Unlock()
+	return res.refreshes, res.findBuilds
+}
+
+// A find under serve answers by the find view's age: up to findRefreshAfter
+// as it is; past it, up to findStaleMax, as it is while a refresh runs in the
+// background, whose view the next find reads; with no view, past
+// findStaleMax, behind a view's read or with a clock gone back, after a
+// refresh it waits for; with --fresh, after a refresh whatever the age. A
+// moved link is followed under both bounds.
+func TestServeFindAnswersByTheViewsAge(t *testing.T) {
 	e, l := findFixture(t)
 	s, res, clk := keptFindServer(t, e)
+	appendCase := func(c findCase) {
+		t.Helper()
+		if err := l.Append(context.Background(), findFixtureEvent(c, jobsT0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(what string, refreshes, builds int) {
+		t.Helper()
+		if r, b := counts(res); r != refreshes || b != builds {
+			t.Fatalf("%s: %d refreshes, %d views built; want %d, %d", what, r, b, refreshes, builds)
+		}
+	}
 	const page = "https://boards.greenhouse.io/acme/jobs/1"
 	if out := askServed(t, s, e, page, true); out.Job == nil {
 		t.Fatalf("first find: %+v", out)
 	}
+	want("no view yet: a refresh waited for", 1, 1)
+
 	moved := findFixtureCases[0]
 	moved.url = "https://boards.greenhouse.io/acme/jobs/1-moved"
-	if err := l.Append(context.Background(), findFixtureEvent(moved, jobsT0)); err != nil {
-		t.Fatal(err)
-	}
-	clk.add(findRefreshAfter - time.Millisecond)
+	appendCase(moved)
+	clk.add(findRefreshAfter)
 	if out := askServed(t, s, e, page, false); out.Job == nil || out.Job.Key != posting.Key(moved.key) {
-		t.Fatalf("within the bound, the view before the move: the old link should still find it: %+v", out)
+		t.Fatalf("at findRefreshAfter, the view before the move: the old link should still find it: %+v", out)
 	}
-	if out := askServed(t, s, e, moved.url, false); out.Job != nil {
-		t.Fatalf("within the bound, the moved link is found already: %+v", out.Job)
-	}
-	if res.findBuilds != 1 {
-		t.Fatalf("%d find views built within the bound, want 1", res.findBuilds)
-	}
+	want("a view findRefreshAfter old", 1, 1)
+
 	clk.add(time.Millisecond)
+	if out := askServed(t, s, e, page, false); out.Job == nil {
+		t.Fatalf("past findRefreshAfter, the find waited for the refresh: %+v", out)
+	}
+	settle(res)
+	want("past findRefreshAfter: one background refresh, one view", 2, 2)
 	if out := askServed(t, s, e, page, true); out.Job != nil || out.Matches != 0 {
-		t.Fatalf("past the bound, the old link still finds the moved posting: %+v", out)
+		t.Fatalf("after the background refresh, the old link still finds the moved posting: %+v", out)
 	}
 	if out := askServed(t, s, e, moved.url, true); out.Job == nil || out.Job.Key != posting.Key(moved.key) {
-		t.Fatalf("past the bound, the moved link does not find it: %+v", out)
-	}
-	if res.findBuilds != 2 {
-		t.Fatalf("%d find views built after one move, want 2", res.findBuilds)
-	}
-	clk.add(3 * findRefreshAfter)
-	askServed(t, s, e, moved.url, true)
-	if res.findBuilds != 2 {
-		t.Fatalf("a find past the bound rebuilt an unchanged view (%d builds)", res.findBuilds)
+		t.Fatalf("after the background refresh, the moved link does not find it: %+v", out)
 	}
 
-	add := findCase{key: "gh:acme:late", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/late", desc: "Appended between finds."}
-	if err := l.Append(context.Background(), findFixtureEvent(add, jobsT0)); err != nil {
-		t.Fatal(err)
+	clk.add(findRefreshAfter + time.Second)
+	askServed(t, s, e, moved.url, true)
+	settle(res)
+	want("a refresh of an unchanged ledger renews the view and builds none", 3, 2)
+
+	back := moved
+	back.url = findFixtureCases[0].url
+	appendCase(back)
+	clk.add(findStaleMax + time.Second)
+	if out := askServed(t, s, e, moved.url, true); out.Job != nil {
+		t.Fatalf("past findStaleMax, the find answered from the old view: %+v", out.Job)
 	}
+	want("past findStaleMax: a refresh waited for", 4, 3)
+
+	late := findCase{key: "gh:acme:late", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/late", desc: "Appended between finds."}
+	appendCase(late)
 	if _, _, err := res.read(); err != nil { // what a list, show or mark reads first
 		t.Fatal(err)
 	}
-	if out := askServed(t, s, e, add.url, true); out.Job == nil || out.Job.Key != posting.Key(add.key) {
-		t.Fatalf("a view's read advanced the Reader, but the find within its bound missed it: %+v", out)
+	if out := askServed(t, s, e, late.url, true); out.Job == nil || out.Job.Key != posting.Key(late.key) {
+		t.Fatalf("a view's read saw the posting, but the next find did not: %+v", out)
 	}
-	if res.findBuilds != 3 {
-		t.Fatalf("%d find views built, want 3", res.findBuilds)
+	want("behind a view's read: a refresh waited for", 5, 4)
+
+	gone := late
+	gone.key, gone.url = "gh:acme:back", "https://boards.greenhouse.io/acme/jobs/back"
+	appendCase(gone)
+	clk.add(-time.Hour)
+	if out := askServed(t, s, e, gone.url, true); out.Job == nil {
+		t.Fatalf("after the clock went back, a find trusted the old view: %+v", out)
+	}
+	want("a clock gone back: a refresh waited for", 6, 5)
+
+	ingested := late
+	ingested.key, ingested.url = "gh:acme:ingested", "https://boards.greenhouse.io/acme/jobs/ingested"
+	appendCase(ingested)
+	if out := askServed(t, s, e, ingested.url, false); out.Job != nil {
+		t.Fatalf("a fresh view found a posting appended after it: %+v", out.Job)
+	}
+	if out := askServedWith(t, s, e, ingested.url, true, "--fresh"); out.Job == nil || out.Job.Key != posting.Key(ingested.key) {
+		t.Fatalf("--fresh does not find a posting appended a moment before: %+v", out)
+	}
+	want("--fresh: a refresh waited for", 7, 6)
+}
+
+// One refresh runs at a time: concurrent finds past findRefreshAfter are all
+// answered from the view they have while a single background refresh runs,
+// and concurrent finds past findStaleMax all wait for a single one. A --fresh
+// find arriving while a refresh runs waits for one started after it.
+func TestServeFindRefreshesOneAtATime(t *testing.T) {
+	e, l := findFixture(t)
+	s, res, clk := keptFindServer(t, e)
+	gate := make(chan struct{})
+	var block atomic.Bool
+	res.refreshHook = func() error {
+		if block.Load() {
+			<-gate
+		}
+		return nil
+	}
+	const page = "https://boards.greenhouse.io/acme/jobs/1"
+	askServed(t, s, e, page, true)
+	block.Store(true)
+	clk.add(findRefreshAfter + time.Second)
+	const n = 8
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r := s.runOp("f", serveOps["find"], []string{"--url", page}); !r.OK {
+				t.Errorf("a find while a refresh runs: %+v", r.Error)
+			}
+		}()
+	}
+	wg.Wait() // none waits for the blocked refresh
+	if r, _ := counts(res); r != 2 {
+		t.Fatalf("%d concurrent finds past findRefreshAfter started %d refreshes in all, want 2", n, r)
 	}
 
-	back := add
-	back.key, back.url = "gh:acme:back", "https://boards.greenhouse.io/acme/jobs/back"
-	if err := l.Append(context.Background(), findFixtureEvent(back, jobsT0)); err != nil {
+	late := findCase{key: "gh:acme:late", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/late", desc: "Appended during a refresh."}
+	if err := l.Append(context.Background(), findFixtureEvent(late, jobsT0)); err != nil {
 		t.Fatal(err)
 	}
-	clk.add(-time.Hour)
-	if out := askServed(t, s, e, back.url, true); out.Job == nil {
-		t.Fatalf("after the clock went back, a find trusted the old view: %+v", out)
+	clk.add(findStaleMax)
+	found := make(chan jobFindJSON, n+1)
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := s.runOp("f", serveOps["find"], []string{"--url", late.url})
+			var out jobFindJSON
+			if !r.OK || json.Unmarshal(r.Result, &out) != nil {
+				t.Errorf("a find past findStaleMax: %+v", r.Error)
+			}
+			found <- out
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r := s.runOp("f", serveOps["find"], []string{"--url", late.url, "--fresh"})
+		var out jobFindJSON
+		if !r.OK || json.Unmarshal(r.Result, &out) != nil {
+			t.Errorf("a --fresh find during a refresh: %+v", r.Error)
+		}
+		found <- out
+	}()
+	// Every find is waiting on the one refresh in flight (blocked since
+	// before the append): let it through.
+	for {
+		res.mu.Lock()
+		f := res.refresh
+		res.mu.Unlock()
+		if f != nil {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if r, _ := counts(res); r != 2 {
+		t.Fatalf("finds past findStaleMax started a refresh beside the one in flight (%d in all)", r)
+	}
+	block.Store(false)
+	close(gate)
+	wg.Wait()
+	close(found)
+	for out := range found {
+		if out.Job == nil || out.Job.Key != posting.Key(late.key) {
+			t.Errorf("a find that waited for the refresh: %+v", out)
+		}
+	}
+	if r, _ := counts(res); r != 3 {
+		t.Fatalf("%d refreshes in all, want 3: the blocked one, and one the --fresh find started after it", r)
+	}
+}
+
+// A background refresh that fails leaves the view it would have replaced,
+// with its age: finds go on reading it up to findStaleMax, and the first after
+// that waits for a refresh and answers its error, never the old view as if
+// fresh. Once the ledger reads again, so does the find.
+func TestServeFindAfterAFailedRefresh(t *testing.T) {
+	e, _ := findFixture(t)
+	s, res, clk := keptFindServer(t, e)
+	var fail atomic.Bool
+	res.refreshHook = func() error {
+		if fail.Load() {
+			return errors.New("jobs: read the ledger: the disk went away")
+		}
+		return nil
+	}
+	const page = "https://boards.greenhouse.io/acme/jobs/1"
+	askServed(t, s, e, page, true)
+	res.mu.Lock()
+	at := res.finds.at
+	res.mu.Unlock()
+	fail.Store(true)
+	clk.add(findRefreshAfter + time.Second)
+	if out := askServed(t, s, e, page, false); out.Job == nil {
+		t.Fatalf("within findStaleMax, the find did not answer from the view it has: %+v", out)
+	}
+	settle(res)
+	res.mu.Lock()
+	failed, still := res.refreshErr, res.finds.at
+	res.mu.Unlock()
+	if failed == nil || !still.Equal(at) {
+		t.Fatalf("after a failed refresh: error %v, view taken %s (was %s)", failed, still, at)
+	}
+	clk.add(findStaleMax)
+	r := s.runOp("f", serveOps["find"], []string{"--url", page})
+	if r.OK || r.Error == nil || !strings.Contains(r.Error.Message, "the disk went away") {
+		t.Fatalf("past findStaleMax with the refresh failing: %+v %s", r.Error, r.Result)
+	}
+	fail.Store(false)
+	askServed(t, s, e, page, true)
+}
+
+// Close ends the find view's refreshes: one in flight is waited for, and
+// finds the resident closed, installing nothing; one that outlives
+// closeWait is reported, still installs nothing once it ends, and touches no
+// closed Reader.
+func TestServeFindRefreshAtShutdown(t *testing.T) {
+	for _, outlives := range []bool{false, true} {
+		t.Run(fmt.Sprint("outlives close: ", outlives), func(t *testing.T) {
+			e, _ := findFixture(t)
+			s, res, clk := keptFindServer(t, e)
+			gate := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			var block atomic.Bool
+			res.refreshHook = func() error {
+				if block.Load() {
+					entered <- struct{}{}
+					<-gate
+				}
+				return nil
+			}
+			res.closeWait = 50 * time.Millisecond
+			const page = "https://boards.greenhouse.io/acme/jobs/1"
+			askServed(t, s, e, page, true)
+			block.Store(true)
+			clk.add(findRefreshAfter + time.Second)
+			askServed(t, s, e, page, false)
+			<-entered
+			res.mu.Lock()
+			f := res.refresh
+			_, builds := res.refreshes, res.findBuilds
+			res.mu.Unlock()
+			if f == nil {
+				t.Fatal("no refresh in flight")
+			}
+			closed := make(chan error, 1)
+			go func() { closed <- res.Close() }()
+			if !outlives {
+				time.Sleep(10 * time.Millisecond)
+				close(gate)
+			}
+			err := <-closed
+			if outlives {
+				if err == nil {
+					t.Fatal("Close did not report the refresh that outlived its wait")
+				}
+				close(gate)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			<-f.done
+			if !errors.Is(f.err, errResidentClosed) {
+				t.Fatalf("the refresh after Close: %v, want errResidentClosed", f.err)
+			}
+			if _, b := counts(res); b != builds {
+				t.Fatalf("a refresh installed a view after Close (%d builds, was %d)", b, builds)
+			}
+		})
 	}
 }
 
@@ -175,7 +437,7 @@ func TestServeFindReusesTheStoredFacts(t *testing.T) {
 	if err := l.Append(context.Background(), findFixtureEvent(changed, jobsT0)); err != nil {
 		t.Fatal(err)
 	}
-	clk.add(findRefreshAfter)
+	clk.add(findStaleMax + time.Second)
 	askServed(t, s, e, page, true)
 	if got := res.store.Changes() - c2; got != 1 {
 		t.Fatalf("one changed description: %d facts derived, want 1", got)
@@ -192,7 +454,7 @@ func TestServeFindReusesTheStoredFacts(t *testing.T) {
 	if err := l.Append(context.Background(), findFixtureEvent(gone, jobsT0)); err != nil {
 		t.Fatal(err)
 	}
-	clk.add(findRefreshAfter)
+	clk.add(findStaleMax + time.Second)
 	c3 := res.store.Changes()
 	for range 2 {
 		if out := askServed(t, s, e, gone.url, true); out.Job == nil || out.Job.Status != posting.Dropped {
@@ -275,4 +537,147 @@ func TestServeFindReadsTheConfigOncePerEdit(t *testing.T) {
 	askServed(t, s, e, page, true)
 	askServed(t, s, e, page, true)
 	reads(7, "a missing config, read (and refused) by every find")
+}
+
+// Finds under serve match at once: the resident's lock is held only to pick
+// the view, so two finds are inside their match together, and a view's read
+// (list, show...) does not wait for a find that is still matching.
+func TestServeFindsMatchAtOnce(t *testing.T) {
+	e, _ := findFixture(t)
+	s, res, _ := keptFindServer(t, e)
+	const page = "https://boards.greenhouse.io/acme/jobs/1"
+	want := askServed(t, s, e, page, true)
+	var inside atomic.Int32
+	both, release := make(chan struct{}), make(chan struct{})
+	var once, freed sync.Once
+	free := func() { freed.Do(func() { close(release) }) }
+	defer free()
+	res.mu.Lock()
+	res.matchHook = func() {
+		if inside.Add(1) == 2 {
+			once.Do(func() { close(both) })
+		}
+		<-release
+	}
+	res.mu.Unlock()
+	var wg sync.WaitGroup
+	got := make(chan serveResponse, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got <- s.runOp("f", serveOps["find"], []string{"--url", page})
+		}()
+	}
+	select {
+	case <-both:
+	case <-time.After(10 * time.Second):
+		free()
+		wg.Wait()
+		t.Fatalf("two finds were never inside their match at once (%d entered)", inside.Load())
+	}
+	read := make(chan error, 1)
+	go func() {
+		_, _, err := res.read()
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		free()
+		wg.Wait()
+		t.Fatal("a view's read waited for finds that were matching")
+	}
+	free()
+	wg.Wait()
+	close(got)
+	for r := range got {
+		var out jobFindJSON
+		if !r.OK || json.Unmarshal(r.Result, &out) != nil || out.Job == nil || out.Job.Key != want.Job.Key {
+			t.Errorf("a find that matched beside another: %+v %s", r.Error, r.Result)
+		}
+	}
+}
+
+// writeFindLegacyConfig rewrites the config at path with the old decide key
+// names (jev_model, jev_key_env), which load with a deprecation warning.
+func writeFindLegacyConfig(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := m["decide"].(map[string]any)
+	if d == nil {
+		d = map[string]any{}
+	}
+	delete(d, "openrouter_model")
+	delete(d, "openrouter_key_env")
+	d["jev_model"] = "openai/gpt-oss-20b"
+	d["jev_key_env"] = "OPENROUTER_API_KEY"
+	m["decide"] = d
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A server says a deprecated config key once over its finds, not on every
+// matched page; again only when the set of old keys changes (the key fixed,
+// then used again). A touch that re-reads the same set says nothing new.
+func TestServeFindWarnsOfADeprecatedKeyOnce(t *testing.T) {
+	e, _ := findFixture(t)
+	var stderr bytes.Buffer
+	e.stderr = &stderr
+	writeFindLegacyConfig(t, e.configPath)
+	s, _, _ := keptFindServer(t, e)
+	const page = "https://boards.greenhouse.io/acme/jobs/1"
+	warned := func(want int, why string) {
+		t.Helper()
+		if n := strings.Count(stderr.String(), "jev_model"); n != want {
+			t.Fatalf("%s: warned %d times, want %d:\n%s", why, n, want, stderr.String())
+		}
+	}
+	for range 4 {
+		if out := askServed(t, s, e, page, false); out.Job == nil {
+			t.Fatalf("a find under the old key names: %+v", out)
+		}
+	}
+	askServed(t, s, e, "https://example.com/not-tracked", false)
+	warned(1, "four matched finds")
+
+	fi, err := os.Stat(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := fi.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(e.configPath, later, later); err != nil {
+		t.Fatal(err)
+	}
+	askServed(t, s, e, page, false)
+	warned(1, "the same old keys read again")
+
+	cfg, err := config.Load(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(e.configPath, cfg); err != nil { // the new names
+		t.Fatal(err)
+	}
+	askServed(t, s, e, page, false)
+	warned(1, "the keys fixed")
+	writeFindLegacyConfig(t, e.configPath)
+	askServed(t, s, e, page, false)
+	askServed(t, s, e, page, false)
+	warned(2, "the old keys used again")
 }

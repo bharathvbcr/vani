@@ -285,6 +285,7 @@ func BenchmarkLiveServeFind(b *testing.B) {
 		for range 5 {
 			res.mu.Lock()
 			res.gen++
+			res.readGen = res.gen // as after a view's read: the next find refreshes first
 			res.mu.Unlock()
 			t := time.Now()
 			askFind(b, s, pages[0].page, pages[0].want)
@@ -296,6 +297,7 @@ func BenchmarkLiveServeFind(b *testing.B) {
 		for range 5 {
 			res.mu.Lock()
 			res.gen++
+			res.readGen = res.gen // as after a view's read: the next find refreshes first
 			res.mu.Unlock()
 			var wg sync.WaitGroup
 			for range 3 {
@@ -433,8 +435,9 @@ func BenchmarkLiveServeFindGrowing(b *testing.B) {
 				}
 			}
 		}()
-		// paced asks the matched page every gap, for the given number of finds.
-		paced := func(callers, finds int, gap time.Duration) []time.Duration {
+		// paced asks the matched page every gap, for the given number of finds
+		// per caller (flags: more find flags, as --fresh).
+		paced := func(callers, finds int, gap time.Duration, flags ...string) []time.Duration {
 			var mu sync.Mutex
 			var ds []time.Duration
 			var wg sync.WaitGroup
@@ -444,7 +447,9 @@ func BenchmarkLiveServeFindGrowing(b *testing.B) {
 					defer wg.Done()
 					for range finds {
 						t := time.Now()
-						askFind(b, s, urls[0], true)
+						if r := s.runOp("b", serveOps["find"], append([]string{"--url", urls[0]}, flags...)); !r.OK {
+							b.Errorf("find %v: %+v", flags, r.Error)
+						}
 						d := time.Since(t)
 						mu.Lock()
 						ds = append(ds, d)
@@ -456,27 +461,48 @@ func BenchmarkLiveServeFindGrowing(b *testing.B) {
 			wg.Wait()
 			return ds
 		}
-		builds0 := res.findBuilds
-		first := paced(1, 1, 0)
+		res.mu.Lock()
+		builds0, refreshes0 := res.findBuilds, res.refreshes
+		res.mu.Unlock()
+		// The view is older than findRefreshAfter by now: the first find
+		// starts the refresh that folds the 9 MiB (and saves the checkpoint).
+		catchUp := paced(1, 5, time.Second)
+		settleRefresh := func() {
+			res.mu.Lock()
+			f := res.refresh
+			res.mu.Unlock()
+			if f != nil {
+				<-f.done
+			}
+		}
+		settleRefresh()
 		after, err := os.Stat(ckpt)
 		if err != nil {
 			b.Fatal(err)
 		}
+		const slow = findRefreshAfter + time.Second
 		one := paced(1, 25, time.Second)
-		three := paced(3, 15, time.Second)
-		spaced := paced(1, 4, findRefreshAfter+time.Second)
+		three := paced(3, 8, time.Second)
+		oneSlow := paced(1, 6, slow)
+		threeSlow := paced(3, 6, slow)
+		fresh := paced(1, 5, time.Second, "--fresh")
 		close(stop)
 		writer.Wait()
+		settleRefresh()
 		over := 0
-		for _, d := range slices.Concat(first, one, three, spaced) {
+		for _, d := range slices.Concat(one, three, oneSlow, threeSlow) {
 			if d > time.Second {
 				over++
 			}
 		}
-		b.Logf("the first find past 9 MiB appended (folds them; checkpoint saved by it: %t): %s", !after.ModTime().Equal(before.ModTime()), spread(first))
-		b.Logf("while a posting is appended every 100 ms: one caller, a find a second %s; three callers %s; a find every %s (each past the bound) %s",
-			spread(one), spread(three), findRefreshAfter+time.Second, spread(spaced))
-		b.Logf("%d finds over 1 s; %d postings appended; %d find views built", over, n.Load(), res.findBuilds-builds0)
+		res.mu.Lock()
+		builds, refreshes := res.findBuilds-builds0, res.refreshes-refreshes0
+		res.mu.Unlock()
+		b.Logf("catching up on 9 MiB appended, a find a second (the checkpoint saved meanwhile: %t): %s", !after.ModTime().Equal(before.ModTime()), spread(catchUp))
+		b.Logf("warm, a posting appended every 100 ms: a find a second: one caller %s; three callers %s", spread(one), spread(three))
+		b.Logf("warm, a posting appended every 100 ms: a find every %s: one caller %s; three callers %s", slow, spread(oneSlow), spread(threeSlow))
+		b.Logf("--fresh, a find a second: %s", spread(fresh))
+		b.Logf("%d warm plain finds over 1 s of %d; %d postings appended; %d refreshes, %d find views built", over, len(one)+len(three)+len(oneSlow)+len(threeSlow), n.Load(), refreshes, builds)
 		l.Close()
 		res.Close()
 	}
