@@ -83,7 +83,11 @@ export async function nonWorkdayCapture(newDoc: () => Doc, createTracker: Create
   const grid = doc.el("div", { role: "grid" }, doc.el("div", { role: "gridcell" }, "16"));
   // A list no field owns: an option in it is field-like (tracker FIELDISH) but never indexed.
   const list = doc.el("div", { role: "listbox" }, doc.el("div", { role: "option", tabindex: "0" }, "Remote"));
-  doc.body.append(form, dialog, grid, list);
+  // The same with an id, which no combobox names: a lookup for its owner would search the whole page (tracker popupOwner).
+  const namedList = doc.el("div", { role: "listbox", id: "lb-hybrid" }, doc.el("div", { role: "option", tabindex: "0" }, "Hybrid"));
+  // An option in no listbox at all: no field holds it, so any lookup for it would rescan the page.
+  const looseOption = doc.el("div", { role: "option", tabindex: "0" }, "Onsite");
+  doc.body.append(form, dialog, grid, list, namedList, looseOption);
   let queries = 0;
   const qsa = doc.querySelectorAll.bind(doc);
   doc.querySelectorAll = (sel: string) => { queries++; return qsa(sel); };
@@ -118,6 +122,9 @@ export async function nonWorkdayCapture(newDoc: () => Doc, createTracker: Create
   byId("g1").value = "07";
   userEvent(byId("g1"), "keyup", { key: "Tab" });
   userEvent(list.querySelector("[role=option]")!, "keyup", { key: "Tab" });
+  // The same on the named list's option and on the loose one: main does no lookup for either.
+  userEvent(namedList.querySelector("[role=option]")!, "keyup", { key: "Tab" });
+  userEvent(looseOption, "keyup", { key: "Tab" });
   await new Promise(r => setTimeout(r, 200));
   userEvent(form, "submit");
   await new Promise(r => setTimeout(r, 60));

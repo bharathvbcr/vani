@@ -19,7 +19,7 @@ import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoic
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
-import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker } from "./tracker";
+import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker, flushNotice } from "./tracker";
 import {
   UNDRAFTED_NOTE, type DraftOffer, askableChoice, choiceMatch, currentText, draftEnabled, draftOffer, newTally, pickOrdinal, postingTooShort, splitUnknown, suggest,
   suggestMessage, tallyChoice, tallyInsert,
@@ -135,15 +135,8 @@ const NOTHING: CaptureReply = { added: 0, updated: 0, skippedSecret: 0, skippedS
 let tracker: Tracker;
 
 function announce(r: FlushResult): void {
-  const saved = r.added + r.updated;
-  // A date the person left half entered (a month, no year) is never saved: say so rather than drop it without a word.
-  const halfDates = r.incompleteDates > 0 ? `${r.incompleteDates} date${r.incompleteDates === 1 ? "" : "s"} not saved: incomplete` : "";
-  if (r.refused) toast(`Not saved: ${r.refused}`);
-  else if (r.failed) toast("Could not save answers: the extension's storage did not accept them");
-  else if (saved > 0) toast(`Saved ${saved} answers (${r.reason})` + (r.skippedSecret ? `; ${r.skippedSecret} sensitive fields not saved` : "") + (r.skippedFull ? `; ${r.skippedFull} not saved: ${BANK_FULL}` : "") + (r.notSent ? `; ${r.notSent} more waiting for the next save` : "") + (halfDates ? `; ${halfDates}` : ""));
-  else if (r.skippedFull) toast(`Not saved: ${BANK_FULL}`);
-  else if (halfDates) toast(`Not saved: ${halfDates}`);
-  else if (r.reason === "saved") toast(`Nothing new to save (${r.unchanged} answers already saved)`);
+  const notice = flushNotice(r);
+  if (notice) toast(notice);
 }
 
 async function capture(reason: string): Promise<CaptureReply> {

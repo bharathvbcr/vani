@@ -56,6 +56,9 @@ describe("A: a date the person did not enter is never learned", () => {
   test("dates the resume parser put there, untouched", () => { expect(cap("prefilledUntouched").sent).toEqual([]); });
   test("the same dates with the person tabbing through them", () => { expect(cap("prefilledTabbed").sent).toEqual([]); });
   test("a page script's values and events", () => { expect(cap("scriptOnly").sent).toEqual([]); });
+  test("the control: the same whole date with trusted events is learned (so trust, not the date, is what the line above tests)", () => {
+    expect(cap("scriptTrusted").sent).toEqual(["Work Experience From|date|2019-05|formField-startDate"]);
+  });
   test("a prefilled date the person changed is learned, and only that one", () => {
     expect(cap("prefilledEdited").sent).toEqual(["Work Experience From|date|2018-07|formField-startDate"]);
   });
@@ -122,6 +125,9 @@ describe("C: a Workday date is reported filled only when the widget shows it", (
   });
   test("with the tracker attached, Fill's own focus moves never make its values the person's; a hand entry afterwards is theirs", () => {
     const ft = got.fillTracked as Record<string, Record<string, string[]>>;
+    // First that Fill did what the attribution is about: wrote the date on the keys widget, and could not on the inert one.
+    expect(ft.keys!.shownAfterFill).toEqual(["05/2019"]);
+    expect(ft.inert!.shownAfterFill).toEqual(["MM/YYYY"]);
     for (const b of ["keys", "inert"]) expect(ft[b]!.afterFill!.filter(s => s.endsWith("|own")), b).toEqual([]);
     expect(ft.inert!.afterHand).toEqual(["Work Experience From|2017-09|own"]);
     expect(ft.keys!.afterHand).toEqual(["Work Experience From|2017-09|own"]);
@@ -248,6 +254,11 @@ describe("Fill's value is Fill's on every flush path, even on a date the person 
     }
     for (const trigger of ["route", "pagehide"]) {
       test(`${via}, then ${trigger}: nothing held as the person's (these flushes read no page)`, () => { expect(tf()[`${via}_${trigger}`]).toEqual([]); });
+    }
+    for (const trigger of ["next", "submit", "route", "pagehide"]) {
+      test(`${via}, then ${trigger}: Fill did write the date (so the attribution above is about Fill's value)`, () => {
+        expect((got.touchFirstShown as Record<string, string>)[`${via}_${trigger}`]).toBe("05/2019");
+      });
     }
   }
 });
@@ -422,6 +433,7 @@ describe("a Fill or Undo pass that outlasts the tracker's delayed read: the pers
   for (const trigger of ["next", "route", "pagehide", "submit"]) {
     test(`click the empty date, Fill held past commitMs, then ${trigger}: never sent as the person's`, () => {
       const h = hp(`fill_${trigger}`);
+      expect(h.from).toBe("5-2019"); // Fill wrote the date: the attribution below is about its value
       expect(h.passMs).toBeGreaterThan(h.commitMs);
       expect(h.sent.some(s => s.endsWith("|own"))).toBe(false);
       // A click or a submit reads the page again, so the date goes out as Fill's (learn-on-submit rules); a route change or
@@ -462,4 +474,91 @@ describe("Undo's own focus moves are Fill's too: touch first, Fill, Undo, then e
       expect(tu()[`stuck_${trigger}`]!.sent).toEqual([]);
     });
   }
+});
+
+
+describe("PR review: each claim reproduced, then fixed", () => {
+  type U = { res: Record<string, unknown>; afterFill: string[]; rep: Record<string, number>; afterUndo: string[] };
+  const rv = (): Record<string, unknown> => got.review as Record<string, unknown>;
+  test("the person types the month while Fill still writes the year: the date is theirs, and Undo leaves it", () => {
+    const r = rv().stampDuring as U;
+    // Fill stops at the person's keys and does not claim the date: it is theirs, as a date that held a value.
+    expect(r.res).toEqual({ filled: false, reason: "has_value", detail: "" });
+    expect(r.afterFill).toEqual(["07", "2019"]);
+    expect(r.rep).toEqual({ restored: 0, edited: 0, manual: 0, gone: 0 });
+    expect(r.afterUndo).toEqual(["07", "2019"]);
+  });
+  test("the person types the year while Fill still writes the month: Fill stops and never types over their year", () => {
+    const r = rv().stopDuring as U;
+    expect(r.res).toEqual({ filled: false, reason: "has_value", detail: "" });
+    // The month Fill had written stays on screen (Fill writes nothing more in a date the person is entering); the year is theirs.
+    expect(r.afterFill).toEqual(["05", "2024"]);
+    expect(r.rep).toEqual({ restored: 0, edited: 0, manual: 0, gone: 0 });
+    expect(r.afterUndo).toEqual(["05", "2024"]);
+  });
+  test("a text field the person retypes while Fill's write settles: their text is not recorded as Fill's, and Undo keeps it", () => {
+    expect(rv().textSettle).toEqual({ hooked: true, outcome: ["filled"], afterFill: null, rep: { restored: 0, edited: 0, manual: 0, gone: 0 }, afterUndo: "Alex" });
+  });
+  test("a year whose last digit clears the month (INFERRED widget): not reported filled, and the date is put back", () => {
+    expect(rv().yearResets).toEqual({ res: { filled: false, reason: "manual", detail: "the page did not keep the value" }, afterFill: ["MM", "YYYY"] });
+  });
+  test("a hidden tab whose page clears the year before the late check: not filled, and Fill's month is put back too", () => {
+    expect(rv().lateLost).toEqual({ res: { filled: false, reason: "manual", detail: "the page did not keep the value" }, afterFill: ["MM", "YYYY"] });
+  });
+  test("boxes showing 03/2018 over empty inputs: Overwrite, then Undo shows 03/2018 again", () => {
+    const r = rv().shownUndo as U;
+    expect(r.afterFill).toEqual(["05", "2019"]);
+    expect(r.rep).toEqual({ restored: 1, edited: 0, manual: 0, gone: 0 });
+    expect(r.afterUndo).toEqual(["03", "2018"]);
+  });
+  test("the person types while Undo puts the date back: Undo stops, keeps their month, and counts the date edited", () => {
+    const r = rv().undoDuring as U;
+    expect(r.afterFill).toEqual(["05", "2019"]);
+    expect(r.rep).toEqual({ restored: 0, edited: 1, manual: 0, gone: 0 });
+    // The year Undo had already put back stays put back; the month is the person's.
+    expect(r.afterUndo).toEqual(["08", "YYYY"]);
+  });
+  test("a prefilled date Fill overwrote, clicked once, then Undo: the prefilled date is not learned as the person's", () => {
+    expect(rv().undoBaseline).toEqual({ afterFill: "05/2019", rep: { restored: 2, edited: 0, manual: 0, gone: 0 }, afterUndo: "03/2018", sent: [] });
+  });
+  test("a prefilled date changed, saved, then changed back: the return is learned too", () => {
+    expect(rv().aba).toEqual(["Work Experience From|2018-07|own", "Work Experience From|2018-03|own"]);
+  });
+  test("a date Fill visited and left, edited by the person while the pass runs, then pagehide: their date is sent", () => {
+    const r = rv().skippedTouched as { outcomes: string[]; sent: string[] };
+    expect(r.outcomes.slice(0, 2)).toEqual(["Work Experience From|has_value", "Work Experience To|filled"]);
+    expect(r.sent).toEqual(["Work Experience From|2018-07|own"]);
+  });
+  test("the person enters another date while Fill holds its pass, then Next: their date is sent at Next", () => {
+    const r = rv().nextDuring as { outcomes: string[]; atNext: string[]; afterPass: string[] };
+    expect(r.outcomes.slice(0, 2)).toEqual(["Work Experience From|filled", "Work Experience To|has_value"]);
+    expect(r.atNext).toEqual(["Work Experience To|2018-07|own"]);
+    expect(r.afterPass).toEqual(["Work Experience To|2018-07|own"]);
+  });
+  test("the person retypes the date Fill just wrote, then Next while the pass runs: sent once the pass is over, with no second Next", () => {
+    expect(rv().nextTouched).toEqual({ atNext: [], afterPass: ["Work Experience From|2018-07|own"] });
+  });
+  test("Save between the month and the year of Fill's overwrite: the new month with the old year is never sent", () => {
+    // mid proves the Save landed on the mix; Fill's finished date is its own, never the person's.
+    expect(rv().saveDuring).toEqual({ mid: "05/2018", shown: "05/2019", sent: [] });
+  });
+  test("a split date whose question says \"current value is\" before \"date of birth\" is still secret (its name is cut, its sensitivity is not)", () => {
+    expect(got.dobDate).toEqual(["If the current value is wrong, enter your date of birth|secret", "Date of birth|secret", "Graduation date|standard"]);
+  });
+  test("a half date typed while a batch is being sent is reported by that flush, and again by the next flush of the same step", () => {
+    expect(rv().halfDuringSend).toEqual({ typedDuringSend: true, halves: [1, 1] });
+  });
+  test("a calendar pick, then pagehide before the delayed commit: the pick is sent", () => {
+    expect(rv().calendarHide).toEqual({ shown: "05/2019", sent: ["Work Experience From|2019-05|own"] });
+  });
+  test("the half-date notice is said with a refusal, a failure and a full bank, and alone", () => {
+    const n = rv().notice as string[];
+    expect(n.slice(0, 4).every(s => s.endsWith("; 1 date not saved: incomplete"))).toBe(true);
+    expect(n[0]).toStartWith("Not saved: the host is disabled");
+    expect(n[1]).toStartWith("Could not save answers");
+    expect(n[2]).toStartWith("Not saved: the answer bank is full");
+    expect(n[3]).toStartWith("Saved 1 answers (next)");
+    expect(n[4]).toBe("Not saved: 1 date not saved: incomplete");
+    expect(n[5]).toBe("");
+  });
 });

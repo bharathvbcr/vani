@@ -283,6 +283,10 @@ async function workdayDateWidgets(): Promise<void> {
   const dates = (root: string): string[] => scanForm(q<HTMLElement>(document, root), { strict: true }).refs.filter(r => r.widget === "split-date").map(r => r.info.label);
   check("workday dates (H1, real CSS): a transparent part over its box and a 0 px part off screen are found by the strict scan", dates("#sdh").join("|") === "From|To", dates("#sdh").join("|"));
   check("workday dates (H1, real CSS): the same date in a wrapper that is not displayed is not", dates("#sdh-off").length === 0, dates("#sdh-off").join("|"));
+  // Capture never learns a date Fill's own scan cannot find: the two scans agree on every Workday date here.
+  const fillDates = (root: string): string[] => scanForm(q<HTMLElement>(document, root)).refs.filter(r => r.widget === "split-date").map(r => r.info.label);
+  check("workday dates (H1, real CSS): Fill's scan finds the transparent and the 0 px date too", fillDates("#sdh").join("|") === "From|To", fillDates("#sdh").join("|"));
+  check("workday dates (H1, real CSS): parts that are visibility:hidden in a visible wrapper are found by neither scan", dates("#sdv").length === 0 && fillDates("#sdv").length === 0, `strict:${dates("#sdv").join("|")} fill:${fillDates("#sdv").join("|")}`);
   const all = scanForm(q<HTMLElement>(document, "#sdh"), { strict: true }).refs.map(r => r.info.label);
   check("workday dates (H1, real CSS): inputs that are not date parts, with the same styles, are not found (the control)", all.join("|") === "From|To", all.join("|"));
   const g = scanForm(q<HTMLElement>(document, "#sdg")).refs.map(r => `${r.widget}:${r.info.label}:${(r.parts ?? []).join("/")}`);

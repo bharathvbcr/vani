@@ -6,6 +6,7 @@
 // another window's constructors.
 import type { FieldInfo, FieldKind } from "./types";
 import { normalizeLabel } from "./normalize";
+import { classify } from "./classify";
 import { maxLengthOf } from "./guards";
 import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } from "./workdayprompt";
 import {
@@ -333,8 +334,9 @@ function visibleEl(el: HTMLElement, strict: boolean): boolean {
     // A Workday date part is typed into through the box the person sees: third-party notes (claimed, unverified live) say the
     // input itself is transparent under a "-display" box, or 0 px wide outside the viewport. Its date's wrapper being on the
     // page is what this test asks of it; the display box is not required (only claimed). Capture still reads such a date only
-    // after a person's own event in it (tracker.ts).
-    if (workdayDatePart(el)) {
+    // after a person's own event in it (tracker.ts). The part must still pass Fill's own test (visibleEl, not strict): capture never
+    // learns a date Fill's scan cannot find (a visibility:hidden or unrendered part).
+    if (workdayDatePart(el) && visibleEl(el, false)) {
       const wrapper = el.closest<HTMLElement>(WD_DATE_WRAPPER);
       if (wrapper && trulyVisible(wrapper)) return true;
     }
@@ -1144,7 +1146,14 @@ function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   // Another site's parts keep the nearest automation id, their own included.
   const automationId = workdayDatePart(els[0]!) ? workdayDateId(els[0]!) : els[0]!.closest("[data-automation-id]")?.getAttribute("data-automation-id") ?? "";
   // No question text at all: the form field's id still names the end of the period, so From and To never share "Date".
-  const label = groupLabel([els[0]!], avoid, true, dateGroupText) || dateIdLabel(automationId) || "Date";
+  // The name is cut at "current value is" (dateGroupText); the sensitivity is not. A question whose secret or self-ID words come
+  // after those words ("If the current value is wrong, enter your date of birth") keeps its whole text, so it is classified as
+  // what it asks for and never stored as a plain date.
+  const cut = groupLabel([els[0]!], avoid, true, dateGroupText);
+  const whole = groupLabel([els[0]!], avoid, true);
+  const sense = (label: string) => classify({ kind: "date", label, name: "", autocomplete: "" });
+  const named = sense(whole) !== "standard" && sense(whole) !== sense(cut) ? whole : cut;
+  const label = named || dateIdLabel(automationId) || "Date";
   const info = base(els[0]!, "date", label);
   delete info.maxChars; // the month box's limit says nothing about the date
   info.name = "";
@@ -1284,6 +1293,20 @@ const passEndListeners = new Set<() => void>();
 export function onFillPassEnd(fn: () => void): () => void {
   passEndListeners.add(fn);
   return () => { passEndListeners.delete(fn); };
+}
+
+/** Told each time Undo has put a field back as it was before Fill (fill.undoFill): see onPutBack. */
+const putBackListeners = new Set<(ref: FieldRef) => void>();
+
+/** Call `fn` with each field Undo puts back; returns the unsubscribe. A listener that throws does not stop the others. */
+export function onPutBack(fn: (ref: FieldRef) => void): () => void {
+  putBackListeners.add(fn);
+  return () => { putBackListeners.delete(fn); };
+}
+
+/** Undo has put `ref` back: what it holds now is neither Fill's nor the person's. */
+export function putBackDone(ref: FieldRef): void {
+  for (const fn of [...putBackListeners]) { try { fn(ref); } catch { /* one listener's failure is its own */ } }
 }
 
 /** Run one Fill pass, from its first write to remember(): fillWriting() is true throughout, whatever it throws. */

@@ -204,6 +204,15 @@
   <div style="position:relative;width:120px;height:24px"><span aria-hidden="true">Control</span><input id="sdh-c1" aria-label="Transparent control" style="position:absolute;inset:0;width:100%;height:100%;opacity:0"></div>
   <div style="position:relative;width:120px;height:24px"><input id="sdh-c2" aria-label="Off-screen control" style="position:absolute;left:-10000px;top:0;width:0;padding:0;border:0"></div>
 </div>
+<!-- #sdv: a Workday-shaped date whose part inputs are visibility:hidden inside a visible wrapper. INFERRED shape, not read live (no
+     notes claim it); it pins that capture's strict scan and Fill's scan agree: a part Fill cannot reach is not one capture learns. -->
+<div id="sdv">
+  <div data-automation-id="formField-startDate"><fieldset><legend><label><span>Since</span></label></legend>
+    <div role="group" data-automation-id="dateInputWrapper" style="position:relative;display:inline-flex;gap:4px;height:24px"><div tabindex="-1" style="display:inline-flex;gap:4px">
+      <div style="position:relative;width:32px;height:24px"><div data-automation-id="dateSectionMonth-display" aria-hidden="true">MM</div><input role="spinbutton" aria-label="Month" id="sdv-m" data-automation-id="dateSectionMonth-input" style="position:absolute;inset:0;width:100%;height:100%;visibility:hidden"></div><div>/</div>
+      <div style="position:relative;width:48px;height:24px"><div data-automation-id="dateSectionYear-display" aria-hidden="true">YYYY</div><input role="spinbutton" aria-label="Year" id="sdv-y" data-automation-id="dateSectionYear-input" style="position:absolute;inset:0;width:100%;height:100%;visibility:hidden"></div>
+    </div></div></fieldset></div>
+</div>
 <div id="sdh-off" style="display:none">
   <div data-automation-id="formField-startDate"><fieldset><legend><label><span>From</span></label></legend>
     <div role="group" data-automation-id="dateInputWrapper" style="position:relative;display:inline-flex;gap:4px;height:24px"><div tabindex="-1" style="display:inline-flex;gap:4px">

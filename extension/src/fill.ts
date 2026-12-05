@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey } from "./contacts";
@@ -1324,7 +1324,7 @@ async function writeShownPart(el: HTMLInputElement, display: HTMLElement, want: 
  * and `was` typed; only while the box still shows what it showed before, the setter. Judged by the display box: true only when
  * it shows `was` (its mask for ""), and then the input reads `was` too. Never claims a part back that the widget still shows.
  */
-async function putBackShownPart(el: HTMLInputElement, display: HTMLElement, was: string): Promise<boolean> {
+async function putBackShownPart(el: HTMLInputElement, display: HTMLElement, was: string, stop?: () => boolean): Promise<boolean> {
   if (!el.isConnected) return false;
   if (showsValue(display, was)) { if (el.value !== was) setText(el, was); return true; }
   const start = (display.textContent ?? "").trim();
@@ -1335,11 +1335,13 @@ async function putBackShownPart(el: HTMLInputElement, display: HTMLElement, was:
   clearShownPart(el, display);
   for (const ch of was) typeChar(el, ch);
   await settle(el);
+  if (stop?.()) { refocus(prev, el); return false; } // the person typed meanwhile: no setter over their entry
   if (!showsValue(display, was) && (display.textContent ?? "").trim() === start) {
     setText(el, was);
     await settle(el);
   }
   refocus(prev, el);
+  if (stop?.()) return false;
   const back = showsValue(display, was);
   // The input that hasValue, undo and capture read must agree with the box: `was` when it shows that, else what it read before.
   if (back && el.value !== was) setText(el, was);
@@ -1353,9 +1355,10 @@ async function putBackShownPart(el: HTMLInputElement, display: HTMLElement, was:
  * can then be left half written, e.g. "05/YYYY"): the caller never reports it filled or restored. True only when every part reads
  * back as it was (a Workday part by its box).
  */
-async function putBackDate(ref: FieldRef, was: readonly string[]): Promise<boolean> {
+async function putBackDate(ref: FieldRef, was: readonly string[], stop?: () => boolean): Promise<boolean> {
   let all = true;
   for (let i = ref.els.length - 1; i >= 0; i--) {
+    if (stop?.()) return false; // the person is in the date now: what they typed is never written over
     const e = ref.els[i]!;
     const v = was[i] ?? "";
     if (!e.isConnected) { all = false; continue; }
@@ -1368,7 +1371,7 @@ async function putBackDate(ref: FieldRef, was: readonly string[]): Promise<boole
     if (e.localName !== "input") continue;
     const input = e as HTMLInputElement;
     const display = partDisplay(input);
-    if (display) { if (!await putBackShownPart(input, display, v)) all = false; continue; }
+    if (display) { if (!await putBackShownPart(input, display, v, stop)) all = false; continue; }
     if (input.value !== v) setText(input, v);
     if (input.value !== v) all = false;
   }
@@ -1381,17 +1384,19 @@ async function putBackDate(ref: FieldRef, was: readonly string[]): Promise<boole
  * the channel it takes (putBackDate). `gone`: a part left the page before its write; the parts already written are put back the
  * same way and nothing is claimed. `recheck`: in a hidden tab, the display boxes are read again once the pass is done (confirmLate).
  */
-async function fillSplitDate(ref: FieldRef, saved: string): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; recheck?: () => boolean }> {
+async function fillSplitDate(ref: FieldRef, saved: string, edited?: () => boolean): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; recheck?: () => boolean }> {
   const p = parseDate(saved);
   if (!p) return { ok: false, partial: false };
   if (p.m === "" && ref.parts?.includes("month")) return { ok: false, partial: false }; // a year alone is no month and year: never half a date
   let any = false, partial = false;
   let long: string | undefined;
-  const before = ref.els.map(e => (e as HTMLInputElement).value);
+  const before = shownValues(ref);
   const shown: Array<{ display: HTMLElement; want: string }> = [];
   for (const [k, el] of ref.els.entries()) {
+    // The person typed in the date while Fill waited on a part: Fill stops, and writes nothing more there, a put-back included.
+    if (edited?.()) return { ok: false, partial, edited: true };
     // Fill waits for the widget between parts: a part the page removed meanwhile is not written, and the date is not filled.
-    if (!el.isConnected) { await putBackDate(ref, before); return { ok: false, partial, gone: true }; }
+    if (!el.isConnected) { await putBackDate(ref, before, edited); return { ok: false, partial, gone: true }; }
     const role = ref.parts?.[k] ?? "";
     const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
     if (!want) { partial = true; continue; }
@@ -1399,14 +1404,23 @@ async function fillSplitDate(ref: FieldRef, saved: string): Promise<{ ok: boolea
     if (tooBig) { partial = true; long ??= tooBig; continue; } // a part that will not fit its box is left for review, not cut
     const display = el.localName === "input" ? partDisplay(el) : null;
     if (!display) { if (setPart(el, role, want)) any = true; continue; }
-    if (await writeShownPart(el as HTMLInputElement, display, want) === "lost") {
-      await putBackDate(ref, before);
+    const wrote = await writeShownPart(el as HTMLInputElement, display, want);
+    if (edited?.()) return { ok: false, partial, edited: true };
+    if (wrote === "lost") {
+      await putBackDate(ref, before, edited);
       return { ok: false, partial, lost: true };
     }
     shown.push({ display, want });
     any = true;
   }
-  if (ref.els.some(e => !e.isConnected)) { await putBackDate(ref, before); return { ok: false, partial, gone: true }; } // gone while the last part settled: not filled
+  if (ref.els.some(e => !e.isConnected)) { await putBackDate(ref, before, edited); return { ok: false, partial, gone: true }; } // gone while the last part settled: not filled
+  // Each part was checked as it was written; a later part's write can still undo an earlier one (a year that resets its month).
+  // Every written part is read again now: a date that no longer shows all of them is put back and never reported filled.
+  if (!shown.every(s => shows(s.display, s.want))) {
+    if (edited?.()) return { ok: false, partial, edited: true };
+    await putBackDate(ref, before, edited);
+    return { ok: false, partial, lost: true };
+  }
   const hidden = ref.els[0]?.ownerDocument.hidden === true && shown.length > 0;
   const out = { ok: any, partial, ...(hidden ? { recheck: () => shown.every(s => shows(s.display, s.want)) } : {}) };
   return long === undefined ? out : { ...out, long };
@@ -1541,6 +1555,13 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
     unmark(target);
     marked.delete(target);
     lost.add(w);
+    // A split date the page took back only in part (its year cleared, Fill's month still there) is put back whole, as a failed
+    // write is, unless the person has entered it since Fill began (then it is theirs). Any other field the page took back is the
+    // page's own value again.
+    if (w.ref.widget === "split-date" && w.restore) {
+      const seq0 = w.seq0 ?? personSeq;
+      try { await w.restore(() => personSince(w.ref, seq0, true)); } catch { /* a part that will not go back stays: never reported filled */ }
+    }
   }
   return lost;
 }
@@ -1557,6 +1578,8 @@ interface Typing {
   /** The owner's saved city widened to "City, State" candidates (contacts.ts cityPlaces), to pick among a city search's options. */
   places?: (city: string) => string[];
   memo: SearchMemo; host: string; overwrite: boolean; budget: PromptBudget; excluding?: FillOptions["excluding"];
+  /** Whether the person has edited this field since Fill began writing it: a split date stops there (fillSplitDate). */
+  edited?: () => boolean;
 }
 
 async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: FillOptions["pickOption"], typing: Typing): Promise<Result> {
@@ -1592,7 +1615,8 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
     case "split-date": {
-      const r = await fillSplitDate(ref, m.value[0] ?? "");
+      const r = await fillSplitDate(ref, m.value[0] ?? "", typing.edited);
+      if (r.edited) return { ok: false, reason: "has_value" }; // the person is entering the date: it is theirs, as one that held a value
       if (r.ok) return { ok: true, review: r.partial, ...(r.long ? { detail: r.long } : {}), ...(r.recheck ? { recheck: r.recheck } : {}) };
       if (r.lost) return { ok: false, reason: "manual", detail: KEPT_NOT }; // the widget does not show it: for the person's hand, never "filled"
       if (r.gone) return { ok: false, reason: "detached" }; // a part left the page while Fill waited: nothing is claimed
@@ -1706,8 +1730,23 @@ export interface FillCalls { get: number; getMs: number; choose: number; chooseM
 // --- undo ---------------------------------------------------------------------------------------
 
 /** What it takes to put a field back as it was before Fill wrote it, or null when it cannot be done safely. */
-/** An undo closure: a Workday date part is put back through the keystrokes its write took, which is awaited. */
-type Restore = () => void | Promise<void>;
+/**
+ * An undo closure: a Workday date part is put back through the keystrokes its write took, which is awaited and says whether every
+ * part shows its old value again. `stop`: the person's own input reached the field meanwhile, so no further part is written.
+ */
+type Restore = (stop?: () => boolean) => void | Promise<boolean>;
+
+/**
+ * What each part of a split date holds as the person sees it: its input's value, or, for a Workday part whose input reads "" while
+ * its display box shows digits (the box is the widget's state), those digits. What Fill's rollback and Undo put back.
+ */
+function shownValues(ref: FieldRef): string[] {
+  return ref.els.map(e => {
+    const v = (e as HTMLInputElement).value ?? "";
+    const d = v === "" && e.localName === "input" ? partDisplay(e) : null;
+    return d ? shownDigits(d) : v;
+  });
+}
 
 function restoreFor(ref: FieldRef): Restore | null {
   const els = ref.els;
@@ -1727,9 +1766,13 @@ function restoreFor(ref: FieldRef): Restore | null {
     }
     case "split-date": case "split-phone": {
       if (els.some(p => p.getAttribute("role") === "combobox" || p.getAttribute("aria-haspopup") === "listbox")) return null;
+      // A Workday date whose parts show in display boxes goes back the way it was written, to what its boxes showed, and is judged
+      // by the boxes (undoFill).
+      if (ref.widget === "split-date" && els.some(p => p.localName === "input" && partDisplay(p) !== null)) {
+        const shown = shownValues(ref);
+        return async (stop?: () => boolean) => putBackDate(ref, shown, stop);
+      }
       const was = els.map(p => (p as HTMLInputElement).value);
-      // A Workday date whose parts show in display boxes goes back the way it was written, judged by the boxes (undoFill).
-      if (ref.widget === "split-date" && els.some(p => p.localName === "input" && partDisplay(p) !== null)) return async () => { await putBackDate(ref, was); };
       return () => els.forEach((p, i) => {
         if (p.localName === "select") { (p as HTMLSelectElement).value = was[i]!; fire(p, "input"); fire(p, "change"); }
         else setText(p as HTMLInputElement, was[i]!);
@@ -1773,6 +1816,10 @@ interface Written {
   after: string[];
   /** What the field read the moment its write returned, and the person-event count then (stampWrite): see remember. */
   wrote?: { value: string[]; seq: number };
+  /** The person-event count as Fill began writing the field (stampWrite). */
+  seq0?: number;
+  /** The person edited the field while Fill was writing it: it is theirs (stampWrite, remember). */
+  during?: true;
   /** Set for a write made in a hidden tab, whose "kept" is provisional until confirmLate has read it again. */
   recheck?: () => boolean;
 }
@@ -1809,17 +1856,33 @@ export function undoCount(): number {
  */
 let personSeq = 0;
 const personAt = new WeakMap<object, number>();
+/** The same, for the events that can change a value (every type but pointerdown). */
+const personEditAt = new WeakMap<object, number>();
 const PERSON_EVENTS = ["keydown", "input", "paste", "drop", "change", "pointerdown"] as const;
+/**
+ * The count at the person's last press (every type but input and change). A browser fires a trusted input and change for a
+ * script's own click on a radio or checkbox, so Fill's and Undo's clicks look like the person's; a value change counts as theirs
+ * only after a press of theirs. Residual: a press anywhere in the page while Fill clicks a field makes that click look like theirs.
+ */
+let personPressSeq = 0;
+/**
+ * Known residual: an event in a popup the page put outside its field (a combobox's listbox elsewhere in the page, the calendar a
+ * Workday date's icon opens) is counted on the popup only, not on the field it changes. A combobox names its listbox (aria-controls),
+ * but no test here can check a fix yet: the test DOM that sends trusted events cannot drive a combobox fill, and the one that drives
+ * comboboxes sends no trusted events. A Workday calendar names nothing in any markup seen. So a pick made there after Fill wrote the
+ * field and before its pass ends is recorded as Fill's value, and Undo may put it back.
+ */
 function notePerson(ev: Event): void {
   if (!ev.isTrusted) return;
   const t = ev.composedPath()[0] as Element | undefined;
   if (!t?.closest) return;
   const seq = ++personSeq;
-  personAt.set(t, seq);
-  const wrapper = t.closest(WD_DATE_WRAPPER);
-  if (wrapper) personAt.set(wrapper, seq);
-  const root = t.closest("[role=combobox], [contenteditable=true], [contenteditable='']");
-  if (root) personAt.set(root, seq);
+  const edit = ev.type !== "pointerdown";
+  if (ev.type !== "input" && ev.type !== "change") personPressSeq = seq;
+  const at = (o: Element | null): void => { if (!o) return; personAt.set(o, seq); if (edit) personEditAt.set(o, seq); };
+  at(t);
+  at(t.closest(WD_DATE_WRAPPER));
+  at(t.closest("[role=combobox], [contenteditable=true], [contenteditable='']"));
 }
 /** Passes watching each document now: its listeners go only when the last one ends (passes overlap: a panel's fillRef inside a fillAll's hold). */
 const watchers = new WeakMap<Document, number>();
@@ -1854,13 +1917,20 @@ function watchPerson(refs: readonly FieldRef[]): () => void {
     }
   };
 }
-/** What `w`'s field reads as its write returns: what Fill wrote, before anything later in the pass. */
+/**
+ * What `w`'s field reads as its write returns: what Fill wrote, before anything later in the pass. A write waits on the page
+ * (a kept-text check, a date part's box), so the person can type in the field before it returns: an edit of theirs since the write
+ * began (w.seq0) makes the field theirs (w.during), and the value read now is never taken for Fill's.
+ */
 function stampWrite(w: Written): void {
+  if (w.seq0 !== undefined && personSince(w.ref, w.seq0, true)) { w.during = true; return; }
   try { w.wrote = { value: readRefValue(w.ref), seq: personSeq }; } catch { /* unreadable now: remember reads it at the end */ }
 }
-/** Whether the person's own input reached `ref` after its write. */
-function personSince(ref: FieldRef, seq: number): boolean {
-  const after = (o: Element | null): boolean => o !== null && (personAt.get(o) ?? 0) > seq;
+/** Whether the person's own input (`edits`: one that can change a value) reached `ref` after event count `seq`. */
+function personSince(ref: FieldRef, seq: number, edits = false): boolean {
+  if (personSeq <= seq || (edits && personPressSeq <= seq)) return false;
+  const map = edits ? personEditAt : personAt;
+  const after = (o: Element | null): boolean => o !== null && (map.get(o) ?? 0) > seq;
   return ref.els.some(e => after(e) || after(e.closest(WD_DATE_WRAPPER)) || after(e.closest("[role=combobox], [contenteditable=true], [contenteditable='']")));
 }
 
@@ -1872,6 +1942,8 @@ function personSince(ref: FieldRef, seq: number): boolean {
  */
 function remember(ws: Written[]): void {
   for (const w of ws) {
+    // The person typed in it while Fill wrote it: it is theirs. Not recorded as Fill's, not Undo's to put back, and unoutlined.
+    if (w.during) { const target = markTarget(w.ref); unmark(target); marked.delete(target); continue; }
     try {
       const now = readRefValue(w.ref);
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);
@@ -1908,31 +1980,40 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
   const todo = lastFill;
   lastFill = [];
   const report: UndoReport = { restored: 0, edited: 0, manual: 0, gone: 0 };
-  const attempted: Written[] = [];
-  for (const w of todo) {
-    try {
-      if (w.ref.els.some(e => !e.isConnected)) { report.gone++; continue; }
-      if (!sameValues(readRefValue(w.ref), w.after)) { report.edited++; onEdited?.(w.ref); continue; }
-      if (!w.restore) { report.manual++; continue; }
-      fillTouching(w.ref);
-      const putting = w.restore();
-      if (putting instanceof Promise) await putting; // only a Workday date's keystroke put-back is waited for
-      attempted.push(w);
-    } catch { report.manual++; }
-  }
-  if (attempted.length > 0) await settle(attempted[0]!.ref.els[0]!); // a widget answers a click a moment later
-  for (const w of attempted) {
+  const attempted: Array<{ w: Written; put?: boolean }> = [];
+  // A Workday date's put-back waits on the page: the person's own input in a field meanwhile stops it and leaves the field theirs.
+  const unwatch = watchPerson(todo.map(w => w.ref));
+  try {
+    for (const w of todo) {
+      try {
+        if (w.ref.els.some(e => !e.isConnected)) { report.gone++; continue; }
+        if (!sameValues(readRefValue(w.ref), w.after)) { report.edited++; onEdited?.(w.ref); continue; }
+        if (!w.restore) { report.manual++; continue; }
+        fillTouching(w.ref);
+        const seq = personSeq;
+        const theirs = (): boolean => personSince(w.ref, seq, true);
+        const putting = w.restore(theirs);
+        const put = putting instanceof Promise ? await putting : undefined; // only a Workday date's keystroke put-back is waited for
+        if (theirs()) { report.edited++; onEdited?.(w.ref); continue; }
+        attempted.push(put === undefined ? { w } : { w, put });
+      } catch { report.manual++; }
+    }
+  } finally { unwatch(); }
+  if (attempted.length > 0) await settle(attempted[0]!.w.ref.els[0]!); // a widget answers a click a moment later
+  for (const { w, put } of attempted) {
     let back = false;
     const first = w.ref.els[0]!;
     // A Workday prompt removes a chip a little after its charm is clicked.
     if (isPromptInput(first)) { try { await waitFor(() => sameValues(readRefValue(w.ref), w.before), PROMPT_TIMING.chip, widgetRoots(first)); } catch { /* read below */ } }
-    // A Workday date is back only when its boxes show it too: its input can read back what the widget never took.
-    try { back = sameValues(readRefValue(w.ref), w.before) && displaysAgree(w.ref); } catch { /* counted below */ }
+    // A Workday date is back only when its boxes show what they showed before (put, judged part by part by the boxes) and its
+    // inputs agree with them; any other field when it reads what it read before.
+    try { back = put !== undefined ? put && displaysAgree(w.ref) : sameValues(readRefValue(w.ref), w.before) && displaysAgree(w.ref); } catch { /* counted below */ }
     if (!back) { report.manual++; continue; }
     const target = markTarget(w.ref);
     unmark(target);
     marked.delete(target);
     forgetFill(w.ref);
+    putBackDone(w.ref);
     // A Suggest answer filled here was tagged a draft, and a Review apply tagged with its answer or as the provider's;
     // with it undone, what the person writes next is their own.
     for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", AI_ATTR, ANSWER_OF_ATTR]) e.removeAttribute(a);
@@ -1953,6 +2034,9 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
   if (ref.els.some(e => !e.isConnected)) return no({ label, filled: false, reason: "detached", key });
   try {
     if (!opts.overwrite && hasValue(ref)) return no({ label, filled: false, reason: "has_value", key });
+    // From here Fill writes the field: a field it only visits and leaves (above) is never marked as one it is writing.
+    fillTouching(ref);
+    const seq0 = personSeq;
     let before: string[] = [];
     let restore: Restore | null = null;
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
@@ -1960,6 +2044,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     const typing: Typing = {
       city, cityField: isCityPicker(ref.info), memo: opts.searchBoxes ?? searchBoxes, host: opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "",
       overwrite: opts.overwrite === true, budget: opts.promptBudget ?? newPromptBudget(), ...(opts.excluding ? { excluding: opts.excluding } : {}),
+      edited: () => personSince(ref, seq0, true),
       ...(opts.cityPlaces ? { places: opts.cityPlaces } : {}),
     };
     const r = await fillOne(ref, m, opts.typeahead === true || city, opts.pickOption, typing);
@@ -1974,7 +2059,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
     const meaning = m.meaning === true || (r.meaning === true && !m.review);
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], seq0, ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
     // An exception anywhere in the drive: the field is left as it was, and the report says so (never the page's own message).
     return no({ label, filled: false, reason: "manual", code: "fill_error", key });
@@ -1985,7 +2070,6 @@ export async function fillRef(ref: FieldRef, m: Match, opts: FillOptions = {}): 
   return asFillPass(async () => {
     const unwatch = watchPerson([ref]);
     try {
-      fillTouching(ref);
       const { outcome, written } = await fillTracked(ref, m, opts);
       if (!written) return outcome;
       stampWrite(written);
@@ -2140,6 +2224,8 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   const el = ref.els[0];
   if (!el || ref.els.length !== 1 || (ref.widget !== "native" && ref.widget !== undefined)) return no({ label, filled: false, reason: "manual", key });
   if (hasValue(ref)) return no({ label, filled: false, reason: "has_value", key });
+  fillTouching(ref);
+  const seq0 = personSeq;
   let before: string[] = [];
   let restore: Restore | null = null;
   try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* undo will say so */ }
@@ -2153,7 +2239,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   mark(ref, review, review ? "a model chose this contact key" : "contact");
   return {
     outcome: { label, filled: true, via: "autocomplete", review, key },
-    written: { ref, key, review, before, restore, after: [], ...(kept.recheck ? { recheck: kept.recheck } : {}) },
+    written: { ref, key, review, before, restore, after: [], seq0, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
   };
 }
 
@@ -2259,7 +2345,6 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       for (let i = 0; i < refs.length; i++) {
         if (take(refs[i]!) && driven(refs[i]!) === wave) {
           const t0 = now();
-          fillTouching(refs[i]!);
           out[i] = await one(refs[i]!);
           ms[i] = Math.max(0, now() - t0);
           if (!wroteFirst && out[i]!.filled) {

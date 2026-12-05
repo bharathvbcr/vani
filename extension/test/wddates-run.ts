@@ -18,7 +18,7 @@ import type { Behaviour, DateWidget, Layout, Page, PageOpts } from "./wdpage";
 
 installGlobals();
 const { scanForm, readRefValue, visibleForCapture } = await import("../src/extract");
-const { createTracker } = await import("../src/tracker");
+const { createTracker, flushNotice } = await import("../src/tracker");
 const { mergeCapture } = await import("../src/bank");
 const { matchField } = await import("../src/match");
 const { fillRef, fillAll, beginFill, undoFill } = await import("../src/fill");
@@ -99,9 +99,21 @@ out.prefilledEdited = view(await capture(base({ behaviour: "keys", layout: "offs
   userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "click"); p.doc.activeElement = w.parts[0]!;
   typeKey(p.doc, w.parts[0]!, "0"); typeKey(p.doc, w.parts[0]!, "7"); userEvent(w.parts[0]!, "focusout");
 }));
-out.scriptOnly = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), p => {
-  for (const w of [p.we[0]!.from]) w.parts.forEach(part => { part.value = "05"; for (const t of ["keydown", "input", "change", "focusout"]) part.dispatchEvent(new FEvent(t, { bubbles: true })); });
-}));
+// A whole, valid date (05/2019) written with a script's events; the control writes the same date the same way with trusted events, so
+// the only difference between the two runs is the events' trust.
+const scriptDate = (trusted: boolean) => (p: Page): void => {
+  const w = p.we[0]!.from;
+  w.parts.forEach((part, i) => {
+    const role = w.roles[i]!;
+    const ev = (t: string): void => { if (trusted) userEvent(part, t); else part.dispatchEvent(new FEvent(t, { bubbles: true })); };
+    ev("keydown");
+    part.value = held(role, role === "year" ? "2019" : "05");
+    sync(w, p.doc);
+    for (const t of ["input", "change", "focusout"]) ev(t);
+  });
+};
+out.scriptOnly = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), scriptDate(false)));
+out.scriptTrusted = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), scriptDate(true)));
 // Incomplete: the month typed, the year left empty.
 out.incomplete = view(await capture(base({ behaviour: "keys", layout: "offscreen" }), p => {
   const w = p.we[0]!.from;
@@ -209,12 +221,13 @@ async function fillWithTracker(behaviour: Behaviour): Promise<Record<string, str
   p.doc.defaultView.location.href += "/step2"; p.doc.defaultView.run(new FEvent("popstate"), "bubble");
   await new Promise(r => setTimeout(r, 60));
   const afterFill = [...sent];
+  const shownAfterFill = p.we[0]!.from.displays.map(d => d.textContent).join("/");
   enter(p.doc, p.we[0]!.from, "2017-09", "type", "offscreen");
   await new Promise(r => setTimeout(r, 30));
   userEvent(p.next, "pointerdown"); userEvent(p.next, "click");
   await new Promise(r => setTimeout(r, 60));
   t.dispose();
-  return { afterFill, afterHand: sent.slice(afterFill.length) };
+  return { afterFill, afterHand: sent.slice(afterFill.length), shownAfterFill: [shownAfterFill] };
 }
 out.fillTracked = { keys: await fillWithTracker("keys"), inert: await fillWithTracker("inert") };
 
@@ -249,6 +262,22 @@ const WORDINGS = [
 out.phrases = WORDINGS.map(s => [s, withoutAnnouncement(s), dateGroupText(s)]);
 // The four announcement wordings the date widget is known to say, bare (the aria-hidden div's own text, read from a saved live page,
 // 2026-12-05, plus the empty month+year wording from the fill reports), and after a section or legend name.
+// A split date whose question uses the words "current value is" before its subject: the date's name is cut at the words, but its
+// sensitivity is read from the whole question, so a date of birth stays secret. Synthetic generic markup.
+{
+  const { classify } = await import("../src/classify");
+  const rows: string[] = [];
+  for (const legend of ["If the current value is wrong, enter your date of birth", "Date of birth", "Graduation date"]) {
+    const doc = new FDocument();
+    doc.body.append(doc.el("fieldset", {}, doc.el("legend", {}, legend),
+      doc.el("label", { for: "a" }, "MM"), doc.el("input", { id: "a", type: "text", name: "q_a" }),
+      doc.el("label", { for: "b" }, "DD"), doc.el("input", { id: "b", type: "text", name: "q_b" }),
+      doc.el("label", { for: "c" }, "YYYY"), doc.el("input", { id: "c", type: "text", name: "q_c" })));
+    const r = scanForm(doc as unknown as ParentNode).refs.find(x => x.widget === "split-date");
+    rows.push(r ? `${r.info.label}|${classify(r.info)}` : "none");
+  }
+  out.dobDate = rows;
+}
 const REAL_WORDINGS = ["current value is 6/2020", "current value is 12/2020", "current value is YYYY", "current value is MM/YYYY"];
 out.realPhrases = REAL_WORDINGS.flatMap(s => [s, `Work Experience ${s}`, `From ${s}`]).map(s => [s, withoutAnnouncement(s), dateGroupText(s)]);
 
@@ -274,6 +303,8 @@ function attribution(p: Page, sent: string[], commitMs = 10) {
 // Item 4: the person clicks the empty From date (no typing), presses Fill, and the step ends by each trigger. Fill's value must never
 // go out as the person's.
 const touchFirst: Record<string, string[]> = {};
+/** What the From date's boxes showed once Fill was done, per run: the proof Fill wrote the date the attribution is about. */
+const touchFirstShown: Record<string, string> = {};
 for (const via of ["fillAll", "fillRef"] as const) {
   for (const trigger of ["next", "route", "pagehide", "submit"] as const) {
     const p = page(mk({}));
@@ -287,6 +318,7 @@ for (const via of ["fillAll", "fillRef"] as const) {
     beginFill();
     if (via === "fillAll") await fillAll(refs, bankWith(), B_HOST, { host: B_HOST });
     else for (const r of refs) { const m = matchField(r.info, bankWith(), B_HOST, Date.parse("2026-12-05T00:00:00Z"), null); if (m) await fillRef(r, m, { host: B_HOST }); }
+    touchFirstShown[`${via}_${trigger}`] = w.displays.map(d => d.textContent).join("/");
     if (trigger === "next") { userEvent(p.next, "pointerdown"); userEvent(p.next, "click"); }
     else if (trigger === "route") { p.doc.defaultView.location.href += "/step2"; p.doc.defaultView.run(new FEvent("popstate"), "bubble"); }
     else if (trigger === "pagehide") p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
@@ -297,6 +329,7 @@ for (const via of ["fillAll", "fillRef"] as const) {
   }
 }
 out.touchFirst = touchFirst;
+out.touchFirstShown = touchFirstShown;
 
 /** Fill the first From date of a fresh page; then the parts and the boxes. */
 async function fillFirst(o: Partial<PageOpts>, overwrite = false, arm?: (w: DateWidget) => void): Promise<{ p: Page; res: Record<string, unknown>; values: string[]; displays: string[] }> {
@@ -309,6 +342,8 @@ async function fillFirst(o: Partial<PageOpts>, overwrite = false, arm?: (w: Date
   const res = await fillRef(ref, m, { host: B_HOST, ...(overwrite ? { overwrite: true } : {}) });
   return { p, res: { filled: res.filled, reason: res.reason ?? "", detail: res.detail ?? "" }, values: w.parts.map(x => x.value), displays: w.displays.map(d => d.textContent) };
 }
+/** The fake document a widget lives in. */
+const r0doc = (w: DateWidget): FDocument => w.parts[0]!.ownerDocument as unknown as FDocument;
 const shown = (p: Page): { values: string[]; displays: string[] } => ({ values: p.we[0]!.from.parts.map(x => x.value), displays: p.we[0]!.from.displays.map(d => d.textContent) });
 
 // Item 5a: the month takes keys, the year takes nothing: not filled, and the month is put back through its keys.
@@ -472,16 +507,18 @@ for (const mode of ["fill", "undo", "editAfter"] as const) {
       await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, overwrite: true });
       userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
       t0 = performance.now();
-      const undoing = undoFill();
       const mixed = (): boolean => w.parts[0]!.value === "5" && w.parts[1]!.value === "2017";
-      const until = performance.now() + 2000;
-      while (!mixed() && performance.now() < until) await new Promise(r => setTimeout(r, 0));
-      // Inside the window: give the read made due by the click (commitMs 1) its turn, then end the step.
-      const due = performance.now() + 20;
-      while (mixed() && t.pendingCount() === 0 && performance.now() < due) await new Promise(r => setTimeout(r, 0));
-      window_ = mixed();
-      await endStep(p, trigger);
-      await undoing;
+      // Undo puts the year back first; its first key into the month starts the month's put-back. The step ends right there, inside the
+      // window, from Undo's own event (no clock): the click's read (commitMs 1) has run during the year's put-back by then.
+      let ended: Promise<void> | null = null;
+      // Heard on the wrapper in the capture phase: before the widget's own handler on the month has acted on the key.
+      w.wrapper.addEventListener("keydown", e => {
+        if (ended || e.trusted || e.target !== w.parts[0]) return;
+        window_ = mixed();
+        ended = endStep(p, trigger);
+      }, true);
+      await undoFill();
+      await (ended ?? endStep(p, trigger));
     } else {
       const first = refs[0];
       await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === first, hold: () => new Promise(r => setTimeout(r, 400)) });
@@ -754,6 +791,225 @@ out.duringPass = duringPass;
     orders[order.join("")] = counts;
   }
   out.overlapWatch = { rows, orders };
+}
+
+// --- PR review: each claim reproduced on the fake widget ------------------------------------------------------------------
+{
+  const review: Record<string, unknown> = {};
+  const box = (w: DateWidget): string => w.displays.map(d => d.textContent).join("/");
+  /** The next untrusted keydown on `el` (one of Fill's or Undo's own keys) runs `fn` first, once. */
+  const onNextScriptKey = (el: FInput, fn: () => void): void => {
+    let done = false;
+    el.addEventListener("keydown", e => { if (done || e.trusted) return; done = true; fn(); });
+  };
+  { // The person types the month while Fill is still writing the year: their month is theirs, and Undo leaves it.
+    const r = await fillFirst({}, false, w => onNextScriptKey(w.parts[1]!, () => { for (const ch of "07") typeKey(r0doc(w), w.parts[0]!, ch); }));
+    const rep = await undoFill();
+    review.stampDuring = { res: r.res, afterFill: r.displays, rep, afterUndo: shown(r.p).displays };
+  }
+  { // The person types the year while Fill is still writing the month: Fill stops, and never types over their year.
+    const r = await fillFirst({}, false, w => onNextScriptKey(w.parts[0]!, () => { for (const ch of "2024") typeKey(r0doc(w), w.parts[1]!, ch); }));
+    const rep = await undoFill();
+    review.stopDuring = { res: r.res, afterFill: r.displays, rep, afterUndo: shown(r.p).displays };
+  }
+  { // A plain text field: the person retypes it while Fill's write settles. Their text is never recorded as Fill's, and Undo keeps it.
+    const { filledBy } = await import("../src/extract");
+    const doc = new FDocument();
+    const name = doc.el("input", { id: "pn", type: "text", name: "pn" }) as FInput;
+    doc.body.append(doc.el("div", {}, doc.el("label", { for: "pn" }, "Preferred name"), name));
+    const bank = emptyBank();
+    bank.answers["preferred name"] = { key: "preferred name", labels: [], kind: "text", value: ["Sam"], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-01-01T00:00:00Z", review: false };
+    let hooked = false;
+    name.addEventListener("input", e => {
+      if (hooked || e.trusted) return;
+      hooked = true;
+      queueMicrotask(() => { doc.activeElement = name; name.value = ""; userEvent(name, "input", { inputType: "deleteContentBackward" }); for (const ch of "Alex") typeKey(doc, name, ch); });
+    });
+    const refs = scanForm(doc as unknown as ParentNode).refs;
+    beginFill();
+    const outs = await fillAll(refs, bank, "jobs.example.test", { host: "jobs.example.test" });
+    const fb = filledBy(name as unknown as Element, readRefValue(refs[0]!)) ?? null;
+    const rep = await undoFill();
+    review.textSettle = { hooked, outcome: outs.map(o => `${o.filled ? "filled" : o.reason ?? ""}`), afterFill: fb, rep, afterUndo: name.value };
+  }
+  { // The year's last digit clears the month (INFERRED widget shape): the date is not reported filled, and is put back.
+    const r = await fillFirst({ yearResetsMonth: true });
+    review.yearResets = { res: r.res, afterFill: r.displays };
+  }
+  { // A hidden tab: the page clears the year after Fill's first check, before its late one. Not filled, and the month put back too.
+    const r = await fillFirst({}, false, w => {
+      const doc = r0doc(w);
+      doc.hidden = true;
+      const yi = w.roles.indexOf("year");
+      w.parts[yi]!.addEventListener("keydown", e => {
+        if (e.trusted || w.typed[yi]!.length !== 4) return;
+        setTimeout(() => { w.typed[yi] = ""; w.parts[yi]!.value = held("year", ""); sync(w, doc); }, 20);
+      });
+    });
+    r0doc(r.p.we[0]!.from).hidden = false;
+    review.lateLost = { res: r.res, afterFill: r.displays };
+  }
+  { // The boxes show 03/2018 while the inputs read "": Overwrite, then Undo puts 03/2018 back on screen.
+    const r = await fillFirst({}, true, w => { w.displays[0]!.textContent = "03"; w.displays[1]!.textContent = "2018"; });
+    const rep = await undoFill();
+    review.shownUndo = { res: r.res, afterFill: r.displays, rep, afterUndo: shown(r.p).displays };
+  }
+  { // The person types while Undo puts the date back: Undo stops and leaves their month.
+    const r = await fillFirst({});
+    const w = r.p.we[0]!.from;
+    onNextScriptKey(w.parts[1]!, () => { for (const ch of "08") typeKey(r.p.doc, w.parts[0]!, ch); });
+    const rep = await undoFill();
+    review.undoDuring = { res: r.res, afterFill: r.displays, rep, afterUndo: shown(r.p).displays };
+  }
+  { // A resume-prefilled date Fill overwrote, clicked by the person for the first time, then Undo: never learned as theirs.
+    const p = page(mk({ prefill: { "workExperience-3--startDate": "2018-03" } }));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const w = p.we[0]!.from;
+    beginFill();
+    await fillAll(scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date"), bankWith(), B_HOST, { host: B_HOST, overwrite: true });
+    const afterFill = box(w);
+    userEvent(w.displays[0]!, "pointerdown"); userEvent(w.displays[0]!, "mousedown"); userEvent(w.displays[0]!, "click");
+    await new Promise(r => setTimeout(r, 30));
+    const rep = await undoFill();
+    await new Promise(r => setTimeout(r, 30));
+    userEvent(p.next, "pointerdown"); userEvent(p.next, "click");
+    await new Promise(r => setTimeout(r, 80));
+    review.undoBaseline = { afterFill, rep, afterUndo: box(w), sent: [...sent] };
+    t.dispose();
+  }
+  { // A prefilled date changed by the person, saved, then changed back: the return is learned too.
+    const p = page(mk({ prefill: { "workExperience-3--startDate": "2018-03" } }));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const w = p.we[0]!.from;
+    for (const iso of ["2018-07", "2018-03"]) {
+      enter(p.doc, w, iso, "type", "offscreen");
+      await new Promise(r => setTimeout(r, 30));
+      userEvent(p.next, "pointerdown"); userEvent(p.next, "click");
+      await new Promise(r => setTimeout(r, 80));
+    }
+    review.aba = [...sent];
+    t.dispose();
+  }
+  { // Fill visits a prefilled date and leaves it (has_value); the person edits it while the pass still runs; the page goes.
+    const p = page(mk({ prefill: { "workExperience-3--startDate": "2018-03" } }));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const w = p.we[0]!.from;
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    const fromRef = refs.find(r => r.els[0] === w.parts[0]);
+    beginFill();
+    const outs = await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === fromRef, hold: async () => {
+      enter(p.doc, w, "2018-07", "type", "offscreen");
+      await new Promise(r => setTimeout(r, 30));
+      p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+    } });
+    await new Promise(r => setTimeout(r, 80));
+    review.skippedTouched = { outcomes: outs.map(o => `${o.label}|${o.filled ? "filled" : o.reason ?? ""}`), sent: [...sent] };
+    t.dispose();
+  }
+  { // The person enters the To date while Fill works on From, and presses Next before the pass ends: their date is sent.
+    const p = page(mk({}));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const from = p.we[0]!.from, to = p.we[0]!.to;
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    const fromRef = refs.find(r => r.els[0] === from.parts[0]);
+    let atNext: string[] = [];
+    beginFill();
+    const outs = await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === fromRef, hold: async () => {
+      enter(p.doc, to, "2018-07", "type", "offscreen");
+      await new Promise(r => setTimeout(r, 30));
+      userEvent(p.next, "pointerdown"); userEvent(p.next, "click");
+      await new Promise(r => setTimeout(r, 80));
+      atNext = [...sent];
+    } });
+    await new Promise(r => setTimeout(r, 80));
+    review.nextDuring = { outcomes: outs.map(o => `${o.label}|${o.filled ? "filled" : o.reason ?? ""}`), atNext, afterPass: [...sent] };
+    t.dispose();
+  }
+  { // The person retypes the From date Fill just wrote, and presses Next before the pass ends: sent once the pass is over.
+    const p = page(mk({}));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const from = p.we[0]!.from;
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    const fromRef = refs.find(r => r.els[0] === from.parts[0]);
+    let atNext: string[] = [];
+    beginFill();
+    await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === fromRef, hold: async () => {
+      enter(p.doc, from, "2018-07", "type", "offscreen");
+      await new Promise(r => setTimeout(r, 30));
+      userEvent(p.next, "pointerdown"); userEvent(p.next, "click");
+      await new Promise(r => setTimeout(r, 80));
+      atNext = [...sent];
+    } });
+    await new Promise(r => setTimeout(r, 80));
+    review.nextTouched = { atNext, afterPass: [...sent] };
+    t.dispose();
+  }
+  { // Save pressed while Fill overwrites a prefilled date, between its month and its year: the mix is never sent.
+    const p = page(mk({ prefill: { "workExperience-3--startDate": "2018-03" } }));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const w = p.we[0]!.from;
+    let mid = "";
+    // Fill's own click on the year's box starts its year write: the month is Fill's by then, the year still the prefill's.
+    w.displays[1]!.addEventListener("click", e => { if (mid || e.trusted) return; mid = box(w); void t.flush("save", true); });
+    beginFill();
+    await fillAll(scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date"), bankWith(), B_HOST, { host: B_HOST, overwrite: true });
+    await new Promise(r => setTimeout(r, 80));
+    review.saveDuring = { mid, shown: box(w), sent: [...sent] };
+    t.dispose();
+  }
+  { // A half date typed while the step's batch is being sent is reported by the next flush, not by the one already sending.
+    const p = page(mk({}));
+    const halves: number[] = [];
+    let typedDuringSend = false;
+    const to = p.we[0]!.to;
+    const t = createTracker({
+      doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
+      isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+      onResult: r => { halves.push(r.incompleteDates); },
+      send: async (fields: FieldInfo[]) => {
+        if (!typedDuringSend) {
+          typedDuringSend = true;
+          userEvent(to.displays[0]!, "pointerdown"); userEvent(to.displays[0]!, "click"); p.doc.activeElement = to.parts[0]!;
+          typeKey(p.doc, to.parts[0]!, "0"); typeKey(p.doc, to.parts[0]!, "5"); userEvent(to.parts[0]!, "focusout");
+          await new Promise(r => setTimeout(r, 30));
+        }
+        return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+      },
+    });
+    enter(p.doc, p.we[0]!.from, "2019-05", "type", "offscreen");
+    await new Promise(r => setTimeout(r, 30));
+    for (let i = 0; i < 2; i++) { userEvent(p.next, "pointerdown"); userEvent(p.next, "click"); await new Promise(r => setTimeout(r, 80)); }
+    review.halfDuringSend = { typedDuringSend, halves };
+    t.dispose();
+  }
+  { // A calendar pick, then the page goes before the delayed commit (150 ms) has run.
+    const p = page(mk({}));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    enter(p.doc, p.we[0]!.from, "2019-05", "calendar", "offscreen");
+    p.doc.defaultView.run(new FEvent("pagehide"), "bubble");
+    await new Promise(r => setTimeout(r, 80));
+    review.calendarHide = { shown: box(p.we[0]!.from), sent: [...sent] };
+    t.dispose();
+  }
+  { // The half-date notice is said alongside a refusal, a failure and a full bank.
+    const base = { added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, unchanged: 0, reason: "next", failed: false, notSent: 0, incompleteDates: 1 };
+    review.notice = [
+      flushNotice({ ...base, refused: "the host is disabled" }),
+      flushNotice({ ...base, failed: true }),
+      flushNotice({ ...base, skippedFull: 2 }),
+      flushNotice({ ...base, added: 1 }),
+      flushNotice(base),
+      flushNotice({ ...base, incompleteDates: 0, reason: "route change" }),
+    ];
+  }
+  out.review = review;
 }
 
 console.log(JSON.stringify(out));
