@@ -838,7 +838,24 @@ func (e *env) loadConfig() (config.Config, error) {
 // and validated, and the deprecated key names it used (old, which loadConfig
 // warns of whether or not the config was refused after it was read).
 func readConfig(path string) (cfg config.Config, old []string, err error) {
-	cfg, old, err = config.LoadWithDeprecations(path)
+	return checkedConfig(config.LoadWithDeprecations(path))
+}
+
+// parseConfig is readConfig of a config file's bytes already read (a find
+// under `vani jobs serve`, jobsResident.config): config.Parse and the
+// deprecated names, as config.LoadWithDeprecations returns them once it has
+// read the file, then readConfig's own check.
+func parseConfig(data []byte) (config.Config, []string, error) {
+	cfg, err := config.Parse(data)
+	if err != nil {
+		return checkedConfig(config.Config{}, nil, err)
+	}
+	return checkedConfig(cfg, config.Deprecations(data), nil)
+}
+
+// checkedConfig is the check readConfig and parseConfig make of a config
+// loaded (cfg, old) or refused (err).
+func checkedConfig(cfg config.Config, old []string, err error) (config.Config, []string, error) {
 	if err != nil {
 		return config.Config{}, nil, err
 	}

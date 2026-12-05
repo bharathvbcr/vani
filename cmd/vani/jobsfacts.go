@@ -128,8 +128,10 @@ type jobsResident struct {
 	stderr      io.Writer
 	refreshSaid string
 	// matchHook (nil: none) runs in each find just before its match, with mu
-	// released. Tests set it.
+	// released; viewHook (nil: none) in a refresh between its snapshot and
+	// its view's install, with mu released. Tests set them.
 	matchHook func()
+	viewHook  func()
 
 	// cfgMu guards cfg, the config a find read last (jobsResident.config), and
 	// configReads, how many times a find read and validated the file.
@@ -218,12 +220,19 @@ func (r *jobsResident) startRefresh() *findRefresh {
 	go func() {
 		err := r.refreshView()
 		r.mu.Lock()
-		f.err, r.refreshErr, r.refresh = err, err, nil
+		f.err, r.refreshErr = err, err
 		say := r.noteRefresh(err)
 		r.mu.Unlock()
+		// Said before the refresh is unregistered and done closes, outside
+		// mu (a slow stderr never holds up a find): whoever sees the refresh
+		// ended (gone from r.refresh, or done closed) sees its warning
+		// written. Finds that join it meanwhile wait on done, as for any.
 		if say != "" && r.stderr != nil {
 			fmt.Fprintf(r.stderr, "vani: jobs serve: the find view was not refreshed, and finds answer from the one before it (at most %s old, then they fail): %s\n", findStaleMax, say)
 		}
+		r.mu.Lock()
+		r.refresh = nil
+		r.mu.Unlock()
 		close(f.done)
 	}()
 	return f
@@ -263,6 +272,9 @@ func (r *jobsResident) refreshView() error {
 	}
 	snap, gen := r.rd.Snapshot(), r.gen
 	r.mu.Unlock()
+	if r.viewHook != nil {
+		r.viewHook()
+	}
 	v := newFindView(snap, gen)
 	v.at = at
 	r.mu.Lock()
@@ -292,20 +304,29 @@ func (r *jobsResident) find(page string, m map[posting.Key]marks.Entry, wholeTex
 	v := r.finds
 	switch {
 	case fresh || v == nil || v.gen < r.readGen || now.Before(v.at) || now.Sub(v.at) > findStaleMax:
-		if fresh && r.refresh != nil {
-			// It may have read the events file before this find arrived.
-			prev := r.refresh
+		for round := 0; ; round++ {
+			if (fresh || round > 0) && r.refresh != nil {
+				// It may have read the events file before this find arrived.
+				prev := r.refresh
+				r.mu.Unlock()
+				<-prev.done
+				r.mu.Lock()
+			}
+			f := r.startRefresh()
 			r.mu.Unlock()
-			<-prev.done
+			<-f.done
+			if f.err != nil {
+				return findView{}, jobFindJSON{}, nil, nil, f.err
+			}
 			r.mu.Lock()
+			// A view's read that advanced the Reader while the refresh built
+			// its view outside mu leaves that view older than the records the
+			// read returned. Once more, then, with a refresh started now,
+			// whose advance comes after that read: two rounds at most.
+			if round > 0 || r.closed || r.finds == nil || r.finds.gen >= r.readGen {
+				break
+			}
 		}
-		f := r.startRefresh()
-		r.mu.Unlock()
-		<-f.done
-		if f.err != nil {
-			return findView{}, jobFindJSON{}, nil, nil, f.err
-		}
-		r.mu.Lock()
 	case now.Sub(v.at) > findRefreshAfter:
 		r.startRefresh()
 	}
@@ -546,6 +567,12 @@ func fileFacts(rd *ledger.Reader, store *jobfacts.Store, v *jobinsight.Vocab, re
 			continue
 		}
 		if fp, ok := rd.BodyFP(r.Key); ok {
+			if !r.BodyEvicted {
+				// A record that kept its text (a line the Reader could not
+				// cut it from) is looked up under that text's fingerprint,
+				// which is older than the Reader's when the read is.
+				fp = descriptionFP(r.Posting.Description)
+			}
 			if f, ok := store.Get(r.Key, jobfacts.InputOf(r.Posting, fp)); ok {
 				tf.m[r.Key] = f
 				tf.Served++

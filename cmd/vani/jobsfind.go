@@ -294,35 +294,41 @@ type keptConfig struct {
 }
 
 // configKeyMax bounds the bytes a find reads to compare the config with the
-// one it kept; a larger file is never kept (readConfig refuses it anyway).
-const configKeyMax = 4 << 20
+// one it kept, and parses itself (parseConfig). It is below the config's own
+// size limit (config.Load refuses a larger file; a test pins the order), so a
+// config read here is never one the command would refuse for its size. A
+// larger file is read by readConfig on every find and never kept.
+const configKeyMax = 512 << 10
 
 // config is readConfig(path) for a find under `vani jobs serve`: the config
-// read last while the file still holds the bytes it was read from, else read
-// and validated again, and kept. Comparing the bytes costs a read of the file
-// per find (about 27 µs for a 150 KB config, measured alone; an unmatched
-// find takes 0.4 to 0.6 ms, and interleaved runs could not tell the two
-// keys apart), and sees every edit, a replacement that keeps the size and
-// the modification time too. One config is kept (the server reads one path).
-// It is kept only when the file held the same bytes before and after
-// readConfig read it, so a config is never kept under bytes it was not read
-// from; a file that cannot be read (missing, not a regular file, too large)
-// is read by every find, so its error is the read's own. A refused config is
-// kept too: its error is the answer until the file changes. Callers only
-// read the config they get: its slices and maps are shared between finds.
+// read last while the file still holds the bytes it was read from, else
+// parsed and validated again from the bytes just read, and kept. One read of
+// the file is both the key and what is parsed, so a config is never kept
+// under bytes it was not read from. Comparing the bytes costs that read per
+// find (about 27 µs for a 150 KB config, measured alone; an unmatched find
+// takes 0.4 to 0.6 ms, and interleaved runs could not tell the two keys
+// apart), and sees every edit, a replacement that keeps the size and the
+// modification time too. One config is kept (the server reads one path). A
+// file that cannot be read here (missing, not a regular file, larger than
+// configKeyMax) is read by readConfig on every find, so its error is the
+// command's own. A refused config is kept too: its error is the answer until
+// the file changes. Callers only read the config they get: its slices and
+// maps are shared between finds.
 func (r *jobsResident) config(path string) (config.Config, []string, error) {
 	data, ok := configBytes(path)
 	r.cfgMu.Lock()
 	defer r.cfgMu.Unlock()
-	if k := r.cfg; ok && k != nil && k.path == path && bytes.Equal(k.data, data) {
+	if !ok {
+		r.configReads++
+		r.cfg = nil
+		return readConfig(path)
+	}
+	if k := r.cfg; k != nil && k.path == path && bytes.Equal(k.data, data) {
 		return k.cfg, k.old, k.err
 	}
 	r.configReads++
-	cfg, old, err := readConfig(path)
-	r.cfg = nil
-	if after, same := configBytes(path); ok && same && bytes.Equal(data, after) {
-		r.cfg = &keptConfig{path: path, data: data, cfg: cfg, old: old, err: err}
-	}
+	cfg, old, err := parseConfig(data)
+	r.cfg = &keptConfig{path: path, data: data, cfg: cfg, old: old, err: err}
 	return cfg, old, err
 }
 
