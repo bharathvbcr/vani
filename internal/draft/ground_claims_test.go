@@ -562,9 +562,10 @@ func growthError(sample func(k int) time.Duration, runs int, limit float64, ceil
 // quadratic. The 8x threshold leaves a factor of two either way; a 2x step did
 // not (linear 2x against quadratic 4x, and a noisy runner read 3.1x). Sizes are
 // sampled interleaved, five each, and compared at their minimum (growthError):
-// the earlier three-then-three order read 9.2x on a CI runner whose load rose
-// during the full-size phase only. A full-size run keeps a 1-minute ceiling for
-// a catastrophic blowup.
+// the earlier three-then-three order read 9.2x once on a CI runner (inferred:
+// load that rose during the full-size phase; the guard itself measures 3.6x to
+// 4.4x idle, under GOGC=10 and under a 256 MiB memory limit). A full-size run
+// keeps a 1-minute ceiling for a catastrophic blowup.
 func TestGuardIsBoundedOnAdversarialText(t *testing.T) {
 	if msg := growthError(adversarialRun, 5, 8, time.Minute); msg != "" {
 		t.Error(msg)
