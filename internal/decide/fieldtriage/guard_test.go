@@ -165,8 +165,8 @@ func TestAllocatedIgnoresOneOffNoise(t *testing.T) {
 			sink = make([]byte, 1<<20)
 		}
 	}
-	if got := allocated(noisy); got > 2<<10 {
-		t.Errorf("allocated = %d B, want about 1 KiB: the first-call spike leaked into the reading", got)
+	if got := allocated(noisy); got < 1<<10 || got > 2<<10 {
+		t.Errorf("allocated = %d B, want 1 KiB to 2 KiB: under it the samples were dropped, over it the first-call spike leaked into the reading", got)
 	}
 	// The old single-sample reading of the same function sees the spike.
 	calls = 0
