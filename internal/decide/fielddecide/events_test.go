@@ -34,9 +34,9 @@ func TestRecordAcceptedAndCorrected(t *testing.T) {
 	if err := a.Record(answered(FamilyInput, 1, 3), -1); err != nil {
 		t.Fatal(err)
 	}
-	evs, err := ReadEvents(dir)
-	if err != nil || len(evs) != 4 {
-		t.Fatalf("%v %+v", err, evs)
+	evs, skipped, err := ReadEvents(dir)
+	if err != nil || len(evs) != 4 || skipped != 0 {
+		t.Fatalf("%v %d %+v", err, skipped, evs)
 	}
 	want := []struct {
 		res           string
@@ -135,5 +135,32 @@ func TestAppendClosesTheLogWhenItsSizeCannotBeRead(t *testing.T) {
 	}
 	if err := opened.Close(); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("the log handle was left open (Close = %v)", err)
+	}
+}
+
+func TestATornLineDoesNotHideTheLog(t *testing.T) {
+	dir := t.TempDir()
+	a := newAsker(true, nil, dir)
+	if err := a.Record(answered(FamilySelect, 1, 3), 1); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, EventDir, EventFile), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"v":1,"time":"20`); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if evs, skipped, err := ReadEvents(dir); err != nil || len(evs) != 1 || skipped != 1 {
+		t.Fatalf("after a torn write: %v skipped=%d %+v", err, skipped, evs)
+	}
+	if err := a.Record(answered(FamilySelect, 0, 3), 2); err != nil {
+		t.Fatal(err)
+	}
+	// The fragment is still a line of its own, skipped and counted; the event
+	// after it is whole.
+	if evs, skipped, err := ReadEvents(dir); err != nil || len(evs) != 2 || skipped != 1 {
+		t.Fatalf("after the next record: %v skipped=%d %+v", err, skipped, evs)
 	}
 }

@@ -100,9 +100,9 @@ func TestNoBankValueLabelOptionOrIdLeavesTheAsker(t *testing.T) {
 	var hay [][]byte
 	hay = append(hay, out...)
 	hay = append(hay, []byte(strings.Join(errs, "\n")), logs.Bytes())
-	evs, err := ReadEvents(dir)
-	if err != nil {
-		t.Fatal(err)
+	evs, skipped, err := ReadEvents(dir)
+	if err != nil || skipped != 0 {
+		t.Fatal(err, skipped)
 	}
 	if len(evs) == 0 {
 		t.Fatal("no events were recorded: the test is not exercising the log")

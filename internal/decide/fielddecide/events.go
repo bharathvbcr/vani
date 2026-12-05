@@ -188,46 +188,54 @@ func openLog(live string) (*os.File, error) {
 }
 
 // ReadEvents returns the recorded events, oldest first (the rotated generation,
-// then the live file). A missing log is empty; a file over MaxEventBytes or a
-// line that is not an Event is an error.
-func ReadEvents(stateDir string) ([]Event, error) {
+// then the live file), and how many lines it skipped because they were not
+// events: a torn last line left by a crash mid-append (appendEvent starts the
+// next row on a new line, so the fragment stays a line of its own) or a hand
+// edit. A caller shows skipped beside the events: a log that was partly
+// unreadable is not a whole one. A missing log is empty; a file over
+// MaxEventBytes is an error.
+func ReadEvents(stateDir string) ([]Event, int, error) {
 	var out []Event
+	skipped := 0
 	for _, name := range []string{EventRotated, EventFile} {
-		evs, err := readLog(filepath.Join(stateDir, EventDir, name))
+		evs, n, err := readLog(filepath.Join(stateDir, EventDir, name))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, evs...)
+		skipped += n
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
-func readLog(path string) ([]Event, error) {
+func readLog(path string) ([]Event, int, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("fielddecide: event log: %w", err)
+		return nil, 0, fmt.Errorf("fielddecide: event log: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(f, MaxEventBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("fielddecide: event log: %w", err)
+		return nil, 0, fmt.Errorf("fielddecide: event log: %w", err)
 	}
 	if len(raw) > MaxEventBytes {
-		return nil, fmt.Errorf("fielddecide: event log is over %d bytes", MaxEventBytes)
+		return nil, 0, fmt.Errorf("fielddecide: event log is over %d bytes", MaxEventBytes)
 	}
 	var out []Event
+	skipped := 0
 	for _, ln := range bytes.Split(raw, []byte{'\n'}) {
 		if len(bytes.TrimSpace(ln)) == 0 {
 			continue
 		}
 		var ev Event
 		if err := json.Unmarshal(ln, &ev, json.RejectUnknownMembers(true)); err != nil {
-			return nil, errors.New("fielddecide: event log has a line that is not an event")
+			skipped++
+			continue
 		}
 		out = append(out, ev)
 	}
-	return out, nil
+	return out, skipped, nil
 }
