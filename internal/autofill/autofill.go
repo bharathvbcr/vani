@@ -5,6 +5,12 @@
 // the "rework" pass after the deterministic Fill, and it fills the questions
 // the bank answers under a wording Fill did not recognise.
 //
+// Personal data (name, contact, work authorization) never enters the prompt
+// (personal.go): such a saved answer goes as its key, wordings and kind with
+// value_withheld, a field holding such a value goes without it, and a reply
+// that uses a withheld answer names it by key and carries no value; the
+// extension fills that value from its own bank.
+//
 // The model only proposes. Every proposal is validated here before it leaves:
 // a choice is an index into the field's own options, a text value fits the
 // field's limit, every value names the bank answers it came from, a value
@@ -24,6 +30,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 )
 
 // Bounds on one request.
@@ -107,6 +115,9 @@ type Field struct {
 	// opened, so none were read: it takes a saved answer's text as it is, which
 	// Fill maps onto an option when it opens the list.
 	OptionsUnknown bool `json:"options_unknown,omitempty"`
+	// ValueWithheld marks a field whose current value is personal data the
+	// extension did not send (Value is then empty).
+	ValueWithheld bool `json:"value_withheld,omitempty"`
 }
 
 // Answer is one saved answer from the bank.
@@ -117,6 +128,9 @@ type Answer struct {
 	Kind      string   `json:"kind,omitempty"`
 	UpdatedAt string   `json:"updated_at,omitempty"`
 	Review    bool     `json:"review,omitempty"`
+	// ValueWithheld marks a saved answer whose value is personal data the
+	// extension did not send (Value is then empty): a reply may name it by key.
+	ValueWithheld bool `json:"value_withheld,omitempty"`
 }
 
 // Request is one page.
@@ -247,6 +261,10 @@ type Proposal struct {
 	Basis      string `json:"basis,omitempty"`
 	Confidence string `json:"confidence,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	// ValueWithheld is a set from one saved answer the model was not shown
+	// (From names it alone, basis "bank"): it carries no value, and the
+	// extension fills the saved one from its own bank.
+	ValueWithheld bool `json:"value_withheld,omitempty"`
 }
 
 // Rejected is a proposal that failed validation.
@@ -260,6 +278,8 @@ type Result struct {
 	Fields   []Proposal `json:"fields"`
 	Kept     int        `json:"kept"`
 	Rejected []Rejected `json:"rejected,omitempty"`
+	// Withheld counts the personal values kept out of the prompt (Withheld).
+	Withheld int `json:"withheld,omitempty"`
 }
 
 // Asker asks the model once: system and user prompts in, reply text out.
@@ -279,7 +299,12 @@ func Run(ctx context.Context, req Request, ask Asker) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Check(req, text)
+	res, err := Check(req, text)
+	if err != nil {
+		return Result{}, err
+	}
+	res.Withheld = Withheld(req)
+	return res, nil
 }
 
 // ErrNotJSON is a reply that holds no proposal object.
@@ -321,6 +346,7 @@ func Check(req Request, text string) (Result, error) {
 	for _, a := range req.Bank {
 		bank[a.Key] = a
 	}
+	held := withheldIn(req)
 	out := Result{Fields: []Proposal{}}
 	done := map[string]bool{}
 	for _, rawP := range *reply.Fields {
@@ -336,7 +362,7 @@ func Check(req Request, text string) (Result, error) {
 		}
 		f, ok := fields[p.ID]
 		switch {
-		case !ok:
+		case !ok || held.omitted[p.ID]:
 			out.Rejected = append(out.Rejected, Rejected{ID: clipID(p.ID), Why: "no such field"})
 			continue
 		case done[p.ID]:
@@ -344,7 +370,7 @@ func Check(req Request, text string) (Result, error) {
 			continue
 		}
 		done[p.ID] = true
-		prop, keep, why := checkOne(f, bank, p)
+		prop, keep, why := checkOne(f, bank, held.answers, p)
 		switch {
 		case why != "":
 			out.Rejected = append(out.Rejected, Rejected{ID: p.ID, Why: why})
@@ -357,7 +383,7 @@ func Check(req Request, text string) (Result, error) {
 	return out, nil
 }
 
-func checkOne(f Field, bank map[string]Answer, p raw) (Proposal, bool, string) {
+func checkOne(f Field, bank map[string]Answer, withheld map[string]bool, p raw) (Proposal, bool, string) {
 	reason := clipText(strings.TrimSpace(p.Reason), MaxReasonChars)
 	switch p.Action {
 	case ActionKeep:
@@ -397,6 +423,19 @@ func checkOne(f Field, bank map[string]Answer, p raw) (Proposal, bool, string) {
 		conf = "low" // a derived value is never confident
 	}
 	prop := Proposal{ID: f.ID, Action: ActionSet, From: slices.Clone(p.From), Basis: basis, Confidence: conf, Reason: reason}
+	if slices.ContainsFunc(p.From, func(k string) bool { return withheld[k] }) {
+		// The model was not shown this answer's value: it may only name it, alone and as it is saved.
+		switch {
+		case len(p.From) != 1:
+			return Proposal{}, false, "a saved answer the model was not shown can only be named alone"
+		case basis != "bank":
+			return Proposal{}, false, "a value built from a saved answer the model was not shown"
+		case strings.TrimSpace(p.Text) != "" || len(p.OptionIndexes) > 0:
+			return Proposal{}, false, "a value for a saved answer the model was not shown: only its key may be named"
+		}
+		prop.ValueWithheld = true
+		return prop, false, ""
+	}
 	if f.IsChoice() && f.OptionsUnknown {
 		// The options were not read: only a saved answer copied as it is, which Fill maps when it opens the list.
 		if basis != "bank" || strings.TrimSpace(p.Text) == "" || len(p.OptionIndexes) > 0 {
@@ -582,9 +621,11 @@ You get today's date, the posting, every field on the form, and the applicant's 
 
 Return one entry per field you have something to say about, in {"fields":[...]}:
 - action "keep": the current value is right (you may leave such fields out).
-- action "set": put a better value in. Choice fields: "option_indexes" with the index(es) of the field's own options; never invent an option. For a multiple-choice field the indexes are the whole selection, not an addition to it. A choice field marked "options_unknown" lists its options only when opened: set it only with "text" copied exactly from one saved answer (basis "bank"), else flag it. Text fields: "text"; a field of kind "date" takes YYYY-MM-DD. Always list in "from" the bank answer keys the value comes from. "basis" is "bank" when the value is one saved answer copied as it is (for text, exactly that answer's value) and "derived" when you built it from saved answers (a full name from first and last name, "City, State" from city and state, a phone number reformatted, a date reformatted to the field's format, a yes/no read from a saved answer to the same question). "confidence" is "high" only when the saved answer clearly answers exactly this question.
+- action "set": put a better value in. Choice fields: "option_indexes" with the index(es) of the field's own options; never invent an option. For a multiple-choice field the indexes are the whole selection, not an addition to it. A choice field marked "options_unknown" lists its options only when opened: set it only with "text" copied exactly from one saved answer (basis "bank"), else flag it. Text fields: "text"; a field of kind "date" takes YYYY-MM-DD. Always list in "from" the bank answer keys the value comes from. "basis" is "bank" when the value is one saved answer copied as it is (for text, exactly that answer's value) and "derived" when you built it from saved answers you were shown (a date reformatted to the field's format, a yes/no read from a saved answer to the same question). "confidence" is "high" only when the saved answer clearly answers exactly this question.
 - Every entry has a short "reason" (under 20 words) the applicant reads in a preview before anything is applied.
 - action "flag": the field needs the applicant (wrong or doubtful value you cannot fix from the bank, a required field the bank does not answer, an answer that may be out of date). Give the reason.
+
+Personal details (names, contact details, addresses, links, work authorization) are never shown to you. A saved answer with "value_withheld": true has its key, wordings and kind but no value; a field with "value_withheld": true holds a value you are not shown. To put a withheld answer in a field, use action "set" with "from" naming that one key alone, basis "bank", and no "text" and no "option_indexes": the applicant's browser fills the saved value in. Never guess, rebuild, reformat or combine a withheld value.
 
 Rules:
 - Use only the bank. Never invent facts about the applicant: no names, dates, numbers, employers, degrees, salaries, legal answers or anything else the bank does not hold. When the bank does not answer a question, flag it if it is required, else leave it out.
@@ -615,25 +656,52 @@ func UserPrompt(req Request) (string, error) {
 		Required bool     `json:"required,omitempty"`
 		MaxChars int      `json:"max_chars,omitempty"`
 		Value    []string `json:"current_value,omitempty"`
+		Withheld bool     `json:"value_withheld,omitempty"`
 		Fill     Fill     `json:"fill"`
 	}
+	// A saved answer as the model reads it: a personal one without its value.
+	type answer struct {
+		Key       string   `json:"key"`
+		Labels    []string `json:"labels,omitempty"`
+		Value     []string `json:"value,omitempty"`
+		Withheld  bool     `json:"value_withheld,omitempty"`
+		Kind      string   `json:"kind,omitempty"`
+		UpdatedAt string   `json:"updated_at,omitempty"`
+		Review    bool     `json:"review,omitempty"`
+	}
+	held := withheldIn(req)
 	fs := make([]field, 0, len(req.Fields))
 	for _, f := range req.Fields {
-		if slices.Contains(untouchable, f.Kind) {
+		if slices.Contains(untouchable, f.Kind) || held.omitted[f.ID] {
 			continue
 		}
 		opts := make([]option, len(f.Options))
 		for i, o := range f.Options {
+			if fieldtriage.PersonalShape(o) {
+				o = withheldOption
+			}
 			opts[i] = option{Index: i, Label: o}
 		}
-		fs = append(fs, field{ID: f.ID, Question: f.Label, Kind: f.Kind, Options: opts, Unknown: f.OptionsUnknown, Auto: f.Autocomplete, Name: f.Name, Multi: f.Multi, Required: f.Required, MaxChars: f.MaxChars, Value: f.Value, Fill: f.Fill})
+		pf := field{ID: f.ID, Question: f.Label, Kind: f.Kind, Options: opts, Unknown: f.OptionsUnknown, Auto: f.Autocomplete, Name: f.Name, Multi: f.Multi, Required: f.Required, MaxChars: f.MaxChars, Value: f.Value, Fill: f.Fill}
+		if held.fields[f.ID] {
+			pf.Value, pf.Withheld = nil, len(f.Value) > 0 || f.ValueWithheld
+		}
+		fs = append(fs, pf)
+	}
+	bank := make([]answer, 0, len(req.Bank))
+	for _, a := range req.Bank {
+		pa := answer{Key: a.Key, Labels: a.Labels, Value: a.Value, Kind: a.Kind, UpdatedAt: a.UpdatedAt, Review: a.Review}
+		if held.answers[a.Key] {
+			pa.Value, pa.Withheld = nil, true
+		}
+		bank = append(bank, pa)
 	}
 	page := struct {
 		Today  string   `json:"today"`
 		Job    Job      `json:"posting"`
 		Fields []field  `json:"fields"`
-		Bank   []Answer `json:"saved_answers"`
-	}{today(), req.Job, fs, req.Bank}
+		Bank   []answer `json:"saved_answers"`
+	}{today(), req.Job, fs, bank}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)

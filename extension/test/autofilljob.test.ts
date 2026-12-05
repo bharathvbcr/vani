@@ -79,19 +79,19 @@ describe("fill state", () => {
 describe("request", () => {
   test("shape: ids, label, options, limits, values, posting URL without query or fragment, provider", () => {
     const b = build([
-      src(info("Email", { kind: "email", required: true, maxChars: 80, value: ["a@b.c"] }), { filledBy: { key: "email", review: false } }),
+      src(info("Years of Go", { required: true, maxChars: 80, value: ["7"] }), { filledBy: { key: "years of go", review: false } }),
       src(info("Country", { kind: "select", options: ["", "Canada", "Canada", "India"], multi: false })),
       src(info("Skills", { kind: "checkbox", options: ["Go", "Rust"] })),
-    ], bankOf([answer("email", ["a@b.c"])]));
+    ], bankOf([answer("years of go", ["7"])]));
     expect(b.request).toEqual({
       v: 1, provider: "claude-code",
       job: { company: "Acme", title: "Engineer", description: "Build things.", url: "https://boards.greenhouse.io/acme/jobs/1" },
       fields: [
-        { id: "a0", label: "Email", kind: "email", required: true, max_chars: 80, value: ["a@b.c"], fill: { state: "confident", key: "email" } },
+        { id: "a0", label: "Years of Go", kind: "text", required: true, max_chars: 80, value: ["7"], fill: { state: "confident", key: "years of go" } },
         { id: "a1", label: "Country", kind: "select", options: ["Canada", "India"], fill: { state: "none" } },
         { id: "a2", label: "Skills", kind: "checkbox", options: ["Go", "Rust"], multi: true, fill: { state: "none" } },
       ],
-      bank: [{ key: "email", labels: ["email"], value: ["a@b.c"], kind: "text", updated_at: NOW }],
+      bank: [{ key: "years of go", labels: ["years of go"], value: ["7"], kind: "text", updated_at: NOW }],
     });
     expect([...b.index]).toEqual([["a0", 0], ["a1", 1], ["a2", 2]]);
   });
@@ -152,8 +152,9 @@ describe("request", () => {
     expect(trimmedNote(b.trimmed)).toBe("10 fields past the limit not sent; 20 older saved answers not sent (too many to send at once)");
   });
   test("the byte cap: oldest answers go first, then the last fields", () => {
-    const big = "y".repeat(7900);
-    const answers = Array.from({ length: 200 }, (_, i) => answer(`k${i}`, [big], { updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString() }));
+    // Eight values of 990 characters: each short enough to read for personal data (fieldtriage.MaxLabelRunes), about 8 KB an answer.
+    const big = Array.from({ length: 8 }, (_, k) => `${k}${"y".repeat(989)}`);
+    const answers = Array.from({ length: 200 }, (_, i) => answer(`k${i}`, big, { updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString() }));
     const b = build([src(info("City"))], bankOf(answers));
     expect(b.bytes).toBeLessThanOrEqual(REQUEST_BYTE_BUDGET);
     expect(REQUEST_BYTE_BUDGET).toBeLessThan(MAX_REQUEST_BYTES);
@@ -170,14 +171,16 @@ describe("request", () => {
     expect(f.trimmed.fields).toBe(150 - f.request.fields.length);
     expect(f.request.fields[0]!.id).toBe("a0");
   });
-  test("labels, values and descriptions are clipped to vani's bounds", () => {
+  test("labels and descriptions are clipped to vani's bounds; a value too long to read for personal data is withheld", () => {
     const b = buildAutofillRequest([src(info("L".repeat(1200), { kind: "textarea", value: ["v".repeat(9000)] }))], {
       provider: "", job: { ...JOB, description: "d".repeat(30_000) }, href: "javascript:alert(1)", bank: bankOf([]),
     });
     if (!b.ok) throw new Error(b.error);
     const f = b.built.request.fields[0]!;
     expect(f.label.length).toBe(1000);
-    expect(f.value![0]!.length).toBe(8000);
+    expect(f.value).toBeUndefined();
+    expect(f.value_withheld).toBe(true);
+    expect(JSON.stringify(b.built.request)).not.toContain("v".repeat(1001));
     expect(b.built.request.job.description.length).toBe(20_000);
     expect(b.built.request.job.url).toBe("");
   });
@@ -205,21 +208,22 @@ describe("request", () => {
 });
 
 describe("reply", () => {
+  // No personal data here: autofill-personal.test.ts covers withheld answers and fields.
   const sent = build([
-    src(info("Full name"), {}),                                                        // a0 text, empty
-    src(info("Country", { kind: "select", options: ["Canada", "India", "United States"] })), // a1 choice
-    src(info("Short", { maxChars: 5 })),                                               // a2 text with a limit
-    src(info("Nickname", { value: ["Ace"] })),                                         // a3 typed
-    src(info("Tools", { kind: "checkbox", options: ["Go", "Rust", "Zig"] })),           // a4 multi
-  ], bankOf([answer("first name", ["Ada"]), answer("last name", ["Lovelace"]), answer("country", ["United States"]), answer("short", ["abc"])]));
-  const set = (over: Record<string, unknown>) => ({ action: "set", from: ["first name"], basis: "derived", confidence: "low", reason: "r", ...over });
+    src(info("Notice period and start"), {}),                                                   // a0 text, empty
+    src(info("Work arrangement", { kind: "select", options: ["Hybrid", "On site", "Fully remote"] })), // a1 choice
+    src(info("Short", { maxChars: 5 })),                                                         // a2 text with a limit
+    src(info("Preferred team", { value: ["Ace"] })),                                             // a3 typed
+    src(info("Tools", { kind: "checkbox", options: ["Go", "Rust", "Zig"] })),                     // a4 multi
+  ], bankOf([answer("notice", ["Two weeks"]), answer("start", ["2027-01-04"]), answer("arrangement", ["Fully remote"]), answer("short", ["abc"])]));
+  const set = (over: Record<string, unknown>) => ({ action: "set", from: ["notice"], basis: "derived", confidence: "low", reason: "r", ...over });
 
   test("a good reply", () => {
     const r = parseAutofillReply({
       provider: "claude-code", model: "opus", ms: 1234, kept: 2, rejected: [{ id: "a9", why: "no such field" }],
       fields: [
-        set({ id: "a0", text: "Ada Lovelace", from: ["first name", "last name"], confidence: "high" }),
-        { id: "a1", action: "set", option_indexes: [2], values: ["United States"], from: ["country"], basis: "bank", confidence: "high", reason: "saved country" },
+        set({ id: "a0", text: "Two weeks; from 2027-01-04", from: ["notice", "start"], confidence: "high" }),
+        { id: "a1", action: "set", option_indexes: [2], values: ["Fully remote"], from: ["arrangement"], basis: "bank", confidence: "high", reason: "saved arrangement" },
         { id: "a2", action: "flag", reason: "required, no saved answer" },
         { id: "a4", action: "keep" },
       ],
@@ -228,8 +232,8 @@ describe("reply", () => {
     expect(r).toMatchObject({ provider: "claude-code", model: "opus", ms: 1234, kept: 2, rejected: [{ id: "a9", why: "no such field" }], dropped: [] });
     expect(r.proposals).toEqual([
       // A derived value is never sure, whatever the provider said.
-      { id: "a0", action: "set", text: "Ada Lovelace", from: ["first name", "last name"], basis: "derived", confidence: "low", reason: "r", copy: false },
-      { id: "a1", action: "set", values: ["United States"], from: ["country"], basis: "bank", confidence: "high", reason: "saved country", copy: true },
+      { id: "a0", action: "set", text: "Two weeks; from 2027-01-04", from: ["notice", "start"], basis: "derived", confidence: "low", reason: "r", copy: false },
+      { id: "a1", action: "set", values: ["Fully remote"], from: ["arrangement"], basis: "bank", confidence: "high", reason: "saved arrangement", copy: true },
       { id: "a2", action: "flag", from: [], basis: "derived", confidence: "low", reason: "required, no saved answer", copy: false },
     ]);
     // a9 was never sent, so no sent field is unused: the two left are what vani counted as kept.
@@ -265,45 +269,45 @@ describe("reply", () => {
     return { kept: r.proposals.map(p => p.id), why: r.dropped.map(d => `${d.id}: ${d.why}`) };
   };
   test("unknown and repeated ids are dropped", () => {
-    expect(drops([set({ id: "zz", text: "x" }), set({ id: "a0", text: "Ada" }), set({ id: "a0", text: "Ada" }), "junk"])).toEqual({
+    expect(drops([set({ id: "zz", text: "x" }), set({ id: "a0", text: "Two weeks" }), set({ id: "a0", text: "Two weeks" }), "junk"])).toEqual({
       kept: ["a0"], why: ["zz: no such field", "a0: a second proposal for the same field", ": not a proposal"],
     });
   });
   test("options out of range, repeated, several for a single choice, or values that disagree", () => {
     expect(drops([
-      set({ id: "a1", option_indexes: [3], from: ["country"] }),
+      set({ id: "a1", option_indexes: [3], from: ["arrangement"] }),
     ]).why).toEqual(["a1: an option index out of range or repeated"]);
-    expect(drops([set({ id: "a1", option_indexes: [-1], from: ["country"] })]).kept).toEqual([]);
-    expect(drops([set({ id: "a1", option_indexes: [0, 1], from: ["country"] })]).why).toEqual(["a1: several options for a single choice"]);
-    expect(drops([set({ id: "a1", option_indexes: [1], values: ["Canada"], from: ["country"] })]).why).toEqual(["a1: its option texts do not match its option indexes"]);
-    expect(drops([set({ id: "a1", option_indexes: [], from: ["country"] })]).why).toEqual(["a1: a choice with no options"]);
-    expect(drops([set({ id: "a4", option_indexes: [0, 0], from: ["country"] })]).why).toEqual(["a4: an option index out of range or repeated"]);
-    expect(drops([set({ id: "a4", option_indexes: [0, 2], from: ["country"] })]).kept).toEqual(["a4"]);
+    expect(drops([set({ id: "a1", option_indexes: [-1], from: ["arrangement"] })]).kept).toEqual([]);
+    expect(drops([set({ id: "a1", option_indexes: [0, 1], from: ["arrangement"] })]).why).toEqual(["a1: several options for a single choice"]);
+    expect(drops([set({ id: "a1", option_indexes: [1], values: ["Hybrid"], from: ["arrangement"] })]).why).toEqual(["a1: its option texts do not match its option indexes"]);
+    expect(drops([set({ id: "a1", option_indexes: [], from: ["arrangement"] })]).why).toEqual(["a1: a choice with no options"]);
+    expect(drops([set({ id: "a4", option_indexes: [0, 0], from: ["arrangement"] })]).why).toEqual(["a4: an option index out of range or repeated"]);
+    expect(drops([set({ id: "a4", option_indexes: [0, 2], from: ["arrangement"] })]).kept).toEqual(["a4"]);
   });
   test("text over the field's limit, empty text, or a bank value that is not the answer", () => {
     expect(drops([set({ id: "a2", text: "abcdef", from: ["short"] })]).why).toEqual(["a2: the value is 6 characters and the field takes 5"]);
     expect(drops([set({ id: "a0", text: "   " })]).why).toEqual(["a0: an empty value"]);
     expect(drops([set({ id: "a0", text: "x".repeat(8001) })]).why).toEqual(["a0: a value over 8000 characters"]);
-    expect(drops([set({ id: "a0", text: "Grace", basis: "bank" })]).why).toEqual(["a0: basis is bank but the value is not one of the named saved answers"]);
+    expect(drops([set({ id: "a0", text: "Three months", basis: "bank" })]).why).toEqual(["a0: basis is bank but the value is not one of the named saved answers"]);
     expect(drops([set({ id: "a0" })]).why).toEqual(["a0: a text field with no text"]);
   });
   test("a flag needs a reason; a set needs sent answers and a basis; a typed field is never set", () => {
     expect(drops([{ id: "a0", action: "flag", reason: "  " }]).why).toEqual(["a0: a flag with no reason"]);
-    expect(drops([set({ id: "a0", text: "Ada", from: ["ssn"] })]).why).toEqual(["a0: it does not name saved answers that were sent"]);
-    expect(drops([set({ id: "a0", text: "Ada", from: [] })]).why).toEqual(["a0: it does not name saved answers that were sent"]);
-    expect(drops([set({ id: "a0", text: "Ada", basis: "guess" })]).why).toEqual(["a0: no basis"]);
-    expect(drops([set({ id: "a3", text: "Ada" })]).why).toEqual(["a3: the person typed this value"]);
+    expect(drops([set({ id: "a0", text: "Two weeks", from: ["ssn"] })]).why).toEqual(["a0: it does not name saved answers that were sent"]);
+    expect(drops([set({ id: "a0", text: "Two weeks", from: [] })]).why).toEqual(["a0: it does not name saved answers that were sent"]);
+    expect(drops([set({ id: "a0", text: "Two weeks", basis: "guess" })]).why).toEqual(["a0: no basis"]);
+    expect(drops([set({ id: "a3", text: "Two weeks" })]).why).toEqual(["a3: the person typed this value"]);
     expect(drops([{ id: "a3", action: "flag", reason: "looks wrong" }]).kept).toEqual(["a3"]);
     expect(drops([{ id: "a0", action: "delete", reason: "x" }]).why).toEqual(["a0: an action that is neither set nor flag"]);
   });
   test("a bank copy is checked: case and punctuation aside, the text is the answer's value", () => {
-    const r = parseAutofillReply({ fields: [set({ id: "a0", text: "ADA", from: ["first name"], basis: "bank", confidence: "high" })] }, sent, "manvi");
+    const r = parseAutofillReply({ fields: [set({ id: "a0", text: "TWO WEEKS", from: ["notice"], basis: "bank", confidence: "high" })] }, sent, "manvi");
     if (!r.ok) throw new Error(r.error);
     expect(r.proposals[0]).toMatchObject({ basis: "bank", confidence: "high", copy: true });
     // A choice whose option Fill would not pick from the named answer is not a copy, so not saved as one.
-    const c = parseAutofillReply({ fields: [set({ id: "a1", option_indexes: [0], from: ["country"], basis: "bank", confidence: "high" })] }, sent, "manvi");
+    const c = parseAutofillReply({ fields: [set({ id: "a1", option_indexes: [0], from: ["arrangement"], basis: "bank", confidence: "high" })] }, sent, "manvi");
     if (!c.ok) throw new Error(c.error);
-    expect(c.proposals[0]).toMatchObject({ values: ["Canada"], copy: false });
+    expect(c.proposals[0]).toMatchObject({ values: ["Hybrid"], copy: false });
     expect(saveAs(c.proposals[0]!)).toBe("review");
   });
 });
@@ -405,17 +409,17 @@ describe("what an applied value turned out to be (settleApply)", () => {
 
 describe("the preview's header and rows", () => {
   const sentReq = build([
-    src(info("Full name", { required: true })),             // a0 required, empty, set below
+    src(info("Notice period", { required: true })),         // a0 required, empty, set below
     src(info("Phone", { required: true })),                 // a1 required, empty, nothing proposed
     src(info("Middle name")),                               // a2 empty, not required, nothing proposed
     src(info("City", { value: ["Paris"] })),                // a3 typed
     src(info("Cover note", { required: true })),            // a4 required, empty, flagged
     src(info("Start date", { required: true })),            // a5 required, empty, rejected by vani
-  ], bankOf([answer("first name", ["Ada"])]));
+  ], bankOf([answer("notice", ["Two weeks"])]));
   const reply = (kept: number) => parseAutofillReply({
     provider: "claude-code", kept, rejected: [{ id: "a5", why: "x" }, { id: "a9", why: "no such field" }],
     fields: [
-      { id: "a0", action: "set", text: "Ada", from: ["first name"], basis: "bank", confidence: "high", reason: "r" },
+      { id: "a0", action: "set", text: "Two weeks", from: ["notice"], basis: "bank", confidence: "high", reason: "r" },
       { id: "a4", action: "flag", reason: "write it" },
     ],
   }, sentReq, "claude-code");
@@ -442,9 +446,9 @@ describe("the preview's header and rows", () => {
     if (!r.ok) throw new Error(r.error);
     const set = r.proposals[0]!;
     const sent = sentReq.fields.get("a0")!;
-    expect(changeText(set, sent, ["Ad"])).toBe("Ad → Ada");
-    expect(changeText(set, sent, [])).toBe("(empty) → Ada");
-    expect(changeText(set, { ...sent, value: ["sent"] }, null)).toBe("sent → Ada");
+    expect(changeText(set, sent, ["Two"])).toBe("Two → Two weeks");
+    expect(changeText(set, sent, [])).toBe("(empty) → Two weeks");
+    expect(changeText(set, { ...sent, value: ["sent"] }, null)).toBe("sent → Two weeks");
   });
 });
 
@@ -488,21 +492,21 @@ describe("machine hints and lazily listed options", () => {
     expect(f.map(x => x.options_unknown === true)).toEqual([true, true, false, false, false]);
     expect(f[0]!.options).toBeUndefined();
   });
-  const lazy = build([src(info("Country", { kind: "select" }))], bankOf([answer("country", ["United States"]), answer("city", ["Paris"])]));
-  const ask = (p: Record<string, unknown>) => parseAutofillReply({ fields: [{ id: "a0", action: "set", from: ["country"], basis: "bank", confidence: "high", reason: "saved", ...p }] }, lazy, "manvi");
+  const lazy = build([src(info("Work arrangement", { kind: "select" }))], bankOf([answer("arrangement", ["Fully remote"]), answer("team", ["Platform"])]));
+  const ask = (p: Record<string, unknown>) => parseAutofillReply({ fields: [{ id: "a0", action: "set", from: ["arrangement"], basis: "bank", confidence: "high", reason: "saved", ...p }] }, lazy, "manvi");
   test("such a field takes a saved answer's text as it is, applied by Fill and in Apply all", () => {
-    const r = ask({ text: "United States" });
+    const r = ask({ text: "Fully remote" });
     if (!r.ok) throw new Error(r.error);
-    expect(r.proposals).toEqual([{ id: "a0", action: "set", text: "United States", from: ["country"], basis: "bank", confidence: "high", reason: "saved", copy: true }]);
-    expect(proposedValue(r.proposals[0]!)).toEqual(["United States"]);
+    expect(r.proposals).toEqual([{ id: "a0", action: "set", text: "Fully remote", from: ["arrangement"], basis: "bank", confidence: "high", reason: "saved", copy: true }]);
+    expect(proposedValue(r.proposals[0]!)).toEqual(["Fully remote"]);
     expect(inApplyAll(r.proposals[0]!)).toBe(true);
     expect(saveAs(r.proposals[0]!)).toBe("answer");
   });
   test("and nothing else: built text, indexes, a value not in the named answers, or no text", () => {
     const why = (p: Record<string, unknown>) => { const r = ask(p); if (!r.ok) throw new Error(r.error); expect(r.proposals).toEqual([]); return r.dropped[0]?.why; };
-    expect(why({ text: "United States", basis: "derived" })).toBeString();
-    expect(why({ text: "United States", option_indexes: [0] })).toBeString();
-    expect(why({ text: "Paris" })).toBeString();
+    expect(why({ text: "Fully remote", basis: "derived" })).toBeString();
+    expect(why({ text: "Fully remote", option_indexes: [0] })).toBeString();
+    expect(why({ text: "Platform" })).toBeString();
     expect(why({ text: "  " })).toBeString();
     expect(why({})).toBeString();
   });
@@ -510,12 +514,29 @@ describe("machine hints and lazily listed options", () => {
 
 describe("reply: a choice Fill would only infer is not a copy", () => {
   const yn = build([
-    src(info("Are you Hispanic/Latino?", { kind: "select", options: ["Yes", "No", "Decline To Self Identify"] })), // a0
-  ], bankOf([answer("ethnicity", ["Asian (Not Hispanic or Latino)"], { sensitivity: "self_id" })], true));
-  test("the provider's No from a saved category is checked, not saved as a copy", () => {
-    const r = parseAutofillReply({ fields: [{ id: "a0", action: "set", option_indexes: [1], from: ["ethnicity"], basis: "bank", confidence: "high", reason: "r" }] }, yn, "claude-code");
+    src(info("Do you have a Go certification?", { kind: "select", options: ["Yes", "No", "In progress"] })), // a0
+  ], bankOf([answer("certifications", ["AWS Solutions Architect"])]));
+  test("the provider's No from a saved list is checked, not saved as a copy", () => {
+    const r = parseAutofillReply({ fields: [{ id: "a0", action: "set", option_indexes: [1], from: ["certifications"], basis: "bank", confidence: "high", reason: "r" }] }, yn, "claude-code");
     if (!r.ok) throw new Error(r.error);
     expect(r.proposals[0]).toMatchObject({ values: ["No"], copy: false });
     expect(saveAs(r.proposals[0]!)).toBe("review");
+  });
+});
+
+describe("reply: self-identification (setting on) is never shown to the provider", () => {
+  const yn = build([
+    src(info("Are you Hispanic/Latino?", { kind: "select", options: ["Yes", "No", "Decline To Self Identify"] })), // a0
+  ], bankOf([answer("ethnicity", ["Asian (Not Hispanic or Latino)"], { sensitivity: "self_id" })], true));
+  test("the answer goes without its value; a pick by index is dropped, and so is a pick by key Fill would only infer", () => {
+    expect(yn.request.bank).toEqual([{ key: "ethnicity", labels: ["ethnicity"], value_withheld: true, kind: "text", updated_at: NOW }]);
+    const byIndex = parseAutofillReply({ fields: [{ id: "a0", action: "set", option_indexes: [1], from: ["ethnicity"], basis: "bank", confidence: "high", reason: "r" }] }, yn, "claude-code");
+    if (!byIndex.ok) throw new Error(byIndex.error);
+    expect(byIndex.proposals).toEqual([]);
+    expect(byIndex.dropped).toEqual([{ id: "a0", why: "a value for a saved answer the provider was not shown" }]);
+    const byKey = parseAutofillReply({ fields: [{ id: "a0", action: "set", value_withheld: true, from: ["ethnicity"], basis: "bank", confidence: "high", reason: "r" }] }, yn, "claude-code");
+    if (!byKey.ok) throw new Error(byKey.error);
+    expect(byKey.proposals).toEqual([]);
+    expect(byKey.dropped).toEqual([{ id: "a0", why: "the saved answer is none of the field's options" }]);
   });
 });

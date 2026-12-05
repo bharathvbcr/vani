@@ -1,0 +1,159 @@
+{
+  "_comment": "Synthetic. Containment: which saved answers' values are looked for inside other text (whole words, and each word of a saved name), and whether a text holds one. Read by extension/test/autofill-personal.test.ts and internal/autofill/personal_test.go.",
+  "bank": [
+    {
+      "key": "q_1",
+      "labels": [
+        "Full name"
+      ],
+      "kind": "text",
+      "value": [
+        "Zqadaname Zqlovesurname"
+      ]
+    },
+    {
+      "key": "q_2",
+      "labels": [
+        "Please state your full legal name"
+      ],
+      "kind": "text",
+      "value": [
+        "Zqbeaname Zqcorsurname"
+      ]
+    },
+    {
+      "key": "q_3",
+      "labels": [
+        "Name as shown on your state ID"
+      ],
+      "kind": "text",
+      "value": [
+        "Zqcalname"
+      ]
+    },
+    {
+      "key": "q_4",
+      "labels": [
+        "City"
+      ],
+      "kind": "text",
+      "value": [
+        "Zqtownplace"
+      ]
+    },
+    {
+      "key": "country",
+      "labels": [
+        "Country"
+      ],
+      "kind": "text",
+      "value": [
+        "Zqlandplace"
+      ]
+    },
+    {
+      "key": "q_5",
+      "labels": [
+        "Are you legally authorized to work here?"
+      ],
+      "kind": "text",
+      "value": [
+        "Yes"
+      ]
+    },
+    {
+      "key": "q_6",
+      "labels": [
+        "Q6"
+      ],
+      "kind": "email",
+      "value": [
+        "zq7mail@example.invalid"
+      ]
+    },
+    {
+      "key": "q_7",
+      "labels": [
+        "Referral note"
+      ],
+      "kind": "text",
+      "value": [
+        "Referred by Zqadaname"
+      ]
+    },
+    {
+      "key": "years of go",
+      "labels": [
+        "Years of Go"
+      ],
+      "kind": "text",
+      "value": [
+        "7"
+      ]
+    }
+  ],
+  "withheld_answers": [
+    "q_1",
+    "q_2",
+    "q_3",
+    "q_4",
+    "country",
+    "q_5",
+    "q_6",
+    "q_7"
+  ],
+  "texts": [
+    {
+      "text": "Thanks Zqadaname, what is your notice period?",
+      "holds": true
+    },
+    {
+      "text": "ZQLOVESURNAME",
+      "holds": true
+    },
+    {
+      "text": "I am zqbeaname.",
+      "holds": true
+    },
+    {
+      "text": "Zqcorsurname",
+      "holds": true
+    },
+    {
+      "text": "zqcalname",
+      "holds": true
+    },
+    {
+      "text": "write to zq7mail@example.invalid",
+      "holds": true
+    },
+    {
+      "text": "write to zq7mail at example dot invalid",
+      "holds": false
+    },
+    {
+      "text": "Zqadanameplus",
+      "holds": false
+    },
+    {
+      "text": "happy to relocate to Zqtownplace",
+      "holds": false
+    },
+    {
+      "text": "Zqlandplace",
+      "holds": false
+    },
+    {
+      "text": "Yes",
+      "holds": false
+    },
+    {
+      "text": "Will you require sponsorship?",
+      "holds": false
+    },
+    {
+      "text": "",
+      "holds": false
+    }
+  ]
+}
