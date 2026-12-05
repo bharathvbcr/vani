@@ -594,9 +594,14 @@ func TestAnswersServeEndsAfterAPassThatRanOutOfTimeWithNativeWorkBusy(t *testing
 	if n := embeds.Load(); n != 1 {
 		t.Fatalf("%d Embed calls, want 1: no request may queue behind the busy model", n)
 	}
-	// Entered and still blocked: the exit path ran the close, and did not wait for it.
+	// Entered and still blocked: the exit path ran the close, and did not wait for it. When the pass's goroutine is
+	// released a moment after serve ends, the close is the deferred one and starts on a goroutine of its own, so it
+	// gets a bounded wait to be entered.
+	for entered := time.Now().Add(2 * time.Second); closeEntered.Load() == 0 && time.Now().Before(entered); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if n := closeEntered.Load(); n != 1 {
-		t.Fatalf("the model's close was entered %d times by the time serve ended, want 1", n)
+		t.Fatalf("the model's close was entered %d times within 2s of serve ending, want 1", n)
 	}
 	if closes.Load() != 0 {
 		t.Fatalf("the model's close returned while its native work was busy")
