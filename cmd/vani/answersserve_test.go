@@ -1,0 +1,640 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/semantic"
+)
+
+// modelCounter replaces openEmbedder with emb and counts the opens and the closes.
+type modelCounter struct {
+	opens, closes atomic.Int32
+}
+
+func countModel(t *testing.T, emb semantic.Embedder) *modelCounter {
+	t.Helper()
+	c := &modelCounter{}
+	openEmbedder = func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
+		c.opens.Add(1)
+		return emb, func() error { c.closes.Add(1); return nil }, nil
+	}
+	return c
+}
+
+// ansServe is one running answers server: requests go in through pw, responses come out of out, idle fires its
+// idle clock, and done has serve's return.
+type ansServe struct {
+	t      *testing.T
+	pw     *io.PipeWriter
+	out    *lineReader
+	idle   chan time.Time
+	done   chan struct{} // closed when serve has returned err
+	err    error
+	stderr *syncBuffer
+	cancel context.CancelFunc
+}
+
+func startAnswersServe(t *testing.T, timeout time.Duration) *ansServe {
+	t.Helper()
+	e := &env{configPath: os.Getenv("VANI_CONFIG"), stateDir: os.Getenv("VANI_STATE_DIR"), stdout: io.Discard}
+	a := &ansServe{t: t, out: newLineReader(t), idle: make(chan time.Time), done: make(chan struct{}), stderr: &syncBuffer{}}
+	e.stderr = a.stderr
+	var pr *io.PipeReader
+	pr, a.pw = io.Pipe()
+	s := newAnswersServer(e, timeout, a.out.w)
+	s.after = func(time.Duration) <-chan time.Time { return a.idle }
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancel = cancel
+	go func() {
+		a.err = s.serve(ctx, pr)
+		close(a.done)
+	}()
+	// The server ends before the test's other cleanups put back the globals it reads (openEmbedder, similarTiers,
+	// idleEmbedJoin).
+	t.Cleanup(func() {
+		cancel()
+		a.pw.Close()
+		select {
+		case <-a.done:
+		case <-time.After(10 * time.Second):
+			t.Error("serve did not end at the test's end")
+		}
+	})
+	return a
+}
+
+func (a *ansServe) send(line string) {
+	a.t.Helper()
+	if _, err := fmt.Fprintln(a.pw, line); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func (a *ansServe) next() (answersResponse, string) {
+	a.t.Helper()
+	raw := a.out.nextRaw(a.t)
+	var r answersResponse
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		a.t.Fatalf("%q: %v", raw, err)
+	}
+	return r, raw
+}
+
+// ask sends one similar request and returns its response.
+func (a *ansServe) ask(id string, params string) answersResponse {
+	a.t.Helper()
+	a.send(fmt.Sprintf(`{"id":%q,"op":"similar","params":%s}`, id, params))
+	r, raw := a.next()
+	if r.ID != id {
+		a.t.Fatalf("response for %q, want %q: %s", r.ID, id, raw)
+	}
+	return r
+}
+
+// ended waits for serve to return.
+func (a *ansServe) ended(within time.Duration) error {
+	a.t.Helper()
+	select {
+	case <-a.done:
+		return a.err
+	case <-time.After(within):
+		a.t.Fatalf("serve did not end within %v", within)
+	}
+	return nil
+}
+
+func simReplyOf(t *testing.T, r answersResponse) simReply {
+	t.Helper()
+	if !r.OK {
+		t.Fatalf("not ok: %+v", r.Error)
+	}
+	var s simReply
+	if err := json.Unmarshal(r.Result, &s); err != nil {
+		t.Fatalf("%s: %v", r.Result, err)
+	}
+	return s
+}
+
+// Every request serve answers is the one-shot's reply byte for byte, the malformed ones included (as error.reply).
+func TestAnswersServeRepliesAsTheOneShotDoes(t *testing.T) {
+	similarSetup(t)
+	many := make([]string, semantic.MaxSimilarTexts+1)
+	for i := range many {
+		many[i] = fmt.Sprint("w", i)
+	}
+	tooMany, _ := json.Marshal(map[string]any{"texts": many})
+	long := strings.Repeat("字", 300)
+	cases := []string{
+		`{"texts":["LinkedIn profile URL","Years of experience","LinkedIn URL","","LinkedIn profile URL"]}`,
+		`{"texts":["LinkedIn profile URL","LinkedIn URL","LinkedIn profile","Years of experience"],"split":1,"min_cos":0.5}`,
+		`{"texts":["Master's degree","Masters","Bachelors"],"split":1,"private":true,"min_cos":0.1}`,
+		`{"texts":["alpha beta","gamma delta"],"min_cos":-1}`,
+		`{"texts":[]}`,
+		`{"texts":["only one"],"private":true}`,
+		`{"texts":["",""]}`,
+		fmt.Sprintf(`{"texts":[%q,%q,"other"]}`, long, long+"x"),
+		string(tooMany),
+	}
+	malformed := []string{
+		`{"texts":["a","b","c"],"split":3}`,
+		`{"texts":["a","b"],"min_cos":2}`,
+		`{"texts":"no"}`,
+	}
+	a := startAnswersServe(t, similarDefaultTimeout)
+	for i, c := range cases {
+		_, want, _ := askSimilar(t, c, 0)
+		got := a.ask(fmt.Sprint("c", i), c)
+		if !got.OK || got.Warm == nil {
+			t.Fatalf("case %d: %+v", i, got)
+		}
+		if string(got.Result) != strings.TrimSpace(want) {
+			t.Errorf("case %d:\nserve:    %s\none-shot: %s", i, got.Result, strings.TrimSpace(want))
+		}
+	}
+	for i, c := range malformed {
+		_, want, _ := askSimilar(t, c, 1)
+		got := a.ask(fmt.Sprint("m", i), c)
+		if got.OK || got.Error == nil || got.Error.Code != serveErrBadRequest || string(got.Error.Reply) != strings.TrimSpace(want) {
+			t.Errorf("malformed %d: %+v\none-shot: %s", i, got.Error, want)
+		}
+	}
+}
+
+// The model opens on the first request that needs one and is kept: hello and a request of fewer than two texts open
+// nothing, and warm says whether the model was loaded when the request arrived.
+func TestAnswersServeOpensTheModelLazilyAndOnce(t *testing.T) {
+	_, emb := similarSetup(t)
+	c := countModel(t, emb)
+	a := startAnswersServe(t, similarDefaultTimeout)
+	a.send(`{"id":"h","op":"hello"}`)
+	h, raw := a.next()
+	var hello answersHello
+	if err := json.Unmarshal(h.Result, &hello); err != nil || !h.OK || hello.Protocol != answersServeProtocol ||
+		hello.IdleExitMS != answersServeIdle.Milliseconds() || hello.OpLimits["similar"].DeadlineMS != similarDefaultTimeout.Milliseconds() {
+		t.Fatalf("hello %s (%v)", raw, err)
+	}
+	if r := a.ask("1", `{"texts":["one"]}`); !r.OK || *r.Warm {
+		t.Fatalf("%+v", r)
+	}
+	if c.opens.Load() != 0 {
+		t.Fatalf("opened %d times before a request needed the model", c.opens.Load())
+	}
+	r := a.ask("2", `{"texts":["LinkedIn URL","LinkedIn profile URL"]}`)
+	if s := simReplyOf(t, r); !s.Available || *r.Warm {
+		t.Fatalf("first: %+v warm %v", s, *r.Warm)
+	}
+	for i := range 3 {
+		r := a.ask(fmt.Sprint("w", i), `{"texts":["Years of experience","LinkedIn URL"],"private":true}`)
+		if s := simReplyOf(t, r); !s.Available || !*r.Warm {
+			t.Fatalf("warm request %d: %+v warm %v", i, s, *r.Warm)
+		}
+	}
+	if c.opens.Load() != 1 || c.closes.Load() != 0 {
+		t.Fatalf("opens %d closes %d, want 1 and 0 while serving", c.opens.Load(), c.closes.Load())
+	}
+	a.pw.Close()
+	if err := a.ended(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if c.closes.Load() != 1 {
+		t.Errorf("closed %d times at the end of input, want 1", c.closes.Load())
+	}
+}
+
+// A model that fails to open is not kept: the request says why and the next one tries again.
+func TestAnswersServeRetriesAFailedOpen(t *testing.T) {
+	_, emb := similarSetup(t)
+	var opens atomic.Int32
+	openEmbedder = func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
+		if opens.Add(1) == 1 {
+			return nil, nil, fmt.Errorf("%w: synthetic load failure", semantic.ErrUnavailable)
+		}
+		return emb, func() error { return nil }, nil
+	}
+	a := startAnswersServe(t, similarDefaultTimeout)
+	if s := simReplyOf(t, a.ask("1", `{"texts":["a b","c d"]}`)); s.Available || !strings.Contains(s.Reason, "could not be loaded") {
+		t.Fatalf("%+v", s)
+	}
+	if s := simReplyOf(t, a.ask("2", `{"texts":["a b","c d"]}`)); !s.Available {
+		t.Fatalf("%+v", s)
+	}
+	if opens.Load() != 2 {
+		t.Errorf("opens %d, want 2", opens.Load())
+	}
+}
+
+// With no request for answersServeIdle the process closes the model once and ends; a request in flight holds the
+// idle exit off until it is answered.
+func TestAnswersServeExitsWhenIdle(t *testing.T) {
+	_, emb := similarSetup(t)
+	c := countModel(t, emb)
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	emb.hook = func(ctx context.Context, _ []string) ([][]float32, error, bool) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, nil, false
+	}
+	a := startAnswersServe(t, 10*time.Second)
+	a.send(`{"id":"1","op":"similar","params":{"texts":["a b","c d"],"private":true}}`)
+	<-entered
+	select {
+	case a.idle <- time.Now(): // the idle clock fires with a request in flight: ignored
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve is not waiting on its idle clock")
+	}
+	select {
+	case <-a.done:
+		t.Fatalf("serve ended with a request in flight: %v", a.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	r, _ := a.next()
+	if s := simReplyOf(t, r); !s.Available {
+		t.Fatalf("%+v", s)
+	}
+	a.idle <- time.Now()
+	if err := a.ended(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if c.opens.Load() != 1 || c.closes.Load() != 1 {
+		t.Errorf("opens %d closes %d, want 1 and 1", c.opens.Load(), c.closes.Load())
+	}
+}
+
+// The idle bound is the constant the docs name, and the real clock is what serve uses outside tests.
+func TestAnswersServeIdleIsTwoMinutes(t *testing.T) {
+	if answersServeIdle != 120*time.Second {
+		t.Fatalf("answersServeIdle %v; docs/RUNTIME.md and the Mac app's comments say 120 s", answersServeIdle)
+	}
+	s := newAnswersServer(&env{stderr: io.Discard}, time.Second, io.Discard)
+	if s.idle != answersServeIdle || s.after == nil {
+		t.Fatalf("idle %v", s.idle)
+	}
+}
+
+// The end of input waits for the request in flight, answers it, and closes the model once; a model never opened is
+// never closed.
+func TestAnswersServeStdinCloseAnswersThenClosesOnce(t *testing.T) {
+	t.Run("in flight", func(t *testing.T) {
+		_, emb := similarSetup(t)
+		c := countModel(t, emb)
+		a := startAnswersServe(t, similarDefaultTimeout)
+		if r := a.ask("0", `{"texts":["x y","z w"]}`); !r.OK {
+			t.Fatalf("%+v", r)
+		}
+		release := make(chan struct{})
+		emb.hook = func(ctx context.Context, _ []string) ([][]float32, error, bool) {
+			<-release
+			return nil, nil, false
+		}
+		a.send(`{"id":"1","op":"similar","params":{"texts":["a b","c d"],"private":true}}`)
+		a.pw.Close()
+		time.Sleep(50 * time.Millisecond)
+		close(release)
+		r, _ := a.next()
+		if r.ID != "1" || !r.OK {
+			t.Fatalf("%+v", r)
+		}
+		if err := a.ended(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if c.closes.Load() != 1 {
+			t.Errorf("closes %d, want 1", c.closes.Load())
+		}
+	})
+	t.Run("never opened", func(t *testing.T) {
+		_, emb := similarSetup(t)
+		c := countModel(t, emb)
+		a := startAnswersServe(t, similarDefaultTimeout)
+		a.pw.Close()
+		if err := a.ended(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if c.opens.Load() != 0 || c.closes.Load() != 0 {
+			t.Errorf("opens %d closes %d", c.opens.Load(), c.closes.Load())
+		}
+	})
+	t.Run("a signal", func(t *testing.T) {
+		_, emb := similarSetup(t)
+		c := countModel(t, emb)
+		a := startAnswersServe(t, similarDefaultTimeout)
+		a.ask("0", `{"texts":["x y","z w"]}`)
+		a.cancel()
+		if err := a.ended(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if c.closes.Load() != 1 {
+			t.Errorf("closes %d, want 1", c.closes.Load())
+		}
+	})
+}
+
+// A deadline that passes inside the model or inside the tier pass is the one-shot's "ran out of time" reply, at the
+// deadline; a private request's reason keeps nothing for the next run.
+func TestAnswersServeDeadline(t *testing.T) {
+	inEmbed := func(t *testing.T) {
+		_, emb := similarSetup(t)
+		emb.hook = func(ctx context.Context, _ []string) ([][]float32, error, bool) {
+			<-ctx.Done()
+			return nil, ctx.Err(), true
+		}
+	}
+	inTiers := func(t *testing.T) {
+		similarSetup(t)
+		old := similarTiers
+		similarTiers = func(ctx context.Context, _ []string, _ []semantic.Pair) ([]string, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		t.Cleanup(func() { similarTiers = old })
+	}
+	for name, arrange := range map[string]func(*testing.T){"embed": inEmbed, "tiering": inTiers} {
+		t.Run(name, func(t *testing.T) {
+			arrange(t)
+			a := startAnswersServe(t, time.Second)
+			for _, private := range []bool{false, true} {
+				start := time.Now()
+				r := a.ask(fmt.Sprint(private), fmt.Sprintf(`{"texts":["LinkedIn URL","LinkedIn profile URL"],"private":%v}`, private))
+				if d := time.Since(start); d > 4*time.Second {
+					t.Fatalf("answered after %v with a 1 s deadline", d)
+				}
+				s := simReplyOf(t, r)
+				if s.Available || !strings.Contains(s.Reason, "ran out of time (1s)") {
+					t.Fatalf("%+v", s)
+				}
+				if kept := strings.Contains(s.Reason, "kept for the next run"); kept == private {
+					t.Errorf("private %v: reason %q", private, s.Reason)
+				}
+			}
+		})
+	}
+}
+
+// An Embed that never returns (it ignores its context) holds neither the next request's deadline nor the idle exit:
+// each request is answered at its deadline, and the idle exit closes through the joined closer, which defers the
+// close until that Embed returns.
+func TestAnswersServeAStuckEmbedBlocksNothing(t *testing.T) {
+	_, emb := similarSetup(t)
+	c := countModel(t, emb)
+	shortJoin(t, 100*time.Millisecond)
+	var notes syncBuffer
+	t.Cleanup(setEmbedLateCloseNotes(&notes))
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	emb.hook = func(context.Context, []string) ([][]float32, error, bool) {
+		<-release
+		return nil, errors.New("released"), true
+	}
+	a := startAnswersServe(t, time.Second)
+	for i := range 2 {
+		start := time.Now()
+		s := simReplyOf(t, a.ask(fmt.Sprint(i), `{"texts":["a b","c d"],"private":true}`))
+		if d := time.Since(start); d > 4*time.Second || s.Available || !strings.Contains(s.Reason, "ran out of time") {
+			t.Fatalf("request %d after %v: %+v", i, d, s)
+		}
+	}
+	a.idle <- time.Now()
+	if err := a.ended(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(a.stderr.String(), "embedding still running") {
+		t.Errorf("stderr %q, want the deferred close named", a.stderr.String())
+	}
+	if c.closes.Load() != 0 {
+		t.Fatalf("closed under a running Embed")
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for c.closes.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c.closes.Load() != 1 {
+		t.Errorf("closes %d after the Embed returned, want 1", c.closes.Load())
+	}
+}
+
+// A pass that ignores its deadline is answered answersServeBackstop after it, and the process takes no other
+// request (E_BUSY) until that pass returns.
+func TestAnswersServeBackstopAnswersAPassThatIgnoresItsDeadline(t *testing.T) {
+	similarSetup(t)
+	release := make(chan struct{})
+	old := similarTiers
+	similarTiers = func(_ context.Context, texts []string, pairs []semantic.Pair) ([]string, error) {
+		<-release
+		return old(context.Background(), texts, pairs)
+	}
+	t.Cleanup(func() { similarTiers = old })
+	a := startAnswersServe(t, time.Second)
+	start := time.Now()
+	s := simReplyOf(t, a.ask("1", `{"texts":["LinkedIn URL","LinkedIn profile URL"]}`))
+	if d := time.Since(start); d < time.Second || d > time.Second+answersServeBackstop+2*time.Second || s.Available || !strings.Contains(s.Reason, "ran out of time") {
+		t.Fatalf("after %v: %+v", d, s)
+	}
+	if r := a.ask("2", `{"texts":["a b","c d"]}`); r.OK || r.Error.Code != serveErrBusy || !r.Error.Retryable {
+		t.Fatalf("%+v", r)
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r := a.ask("3", `{"texts":["a b","c d"]}`)
+		if r.OK {
+			break
+		}
+		if r.Error.Code != serveErrBusy || time.Now().After(deadline) {
+			t.Fatalf("%+v", r.Error)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Bad lines are refused as values and the session answers what follows them.
+func TestAnswersServeRefusesBadRequests(t *testing.T) {
+	_, emb := similarSetup(t)
+	c := countModel(t, emb)
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	a := startAnswersServe(t, 10*time.Second)
+
+	a.send(`not json`)
+	if r, _ := a.next(); r.Error == nil || r.Error.Code != serveErrBadRequest || r.ID != "" {
+		t.Fatalf("%+v", r)
+	}
+	a.send(`{"op":"similar","params":{"texts":[]}}`)
+	if r, _ := a.next(); r.Error == nil || r.Error.Code != serveErrBadRequest {
+		t.Fatalf("no id: %+v", r)
+	}
+	a.send(`{"id":"u","op":"list"}`)
+	if r, _ := a.next(); r.ID != "u" || r.Error == nil || r.Error.Code != serveErrBadRequest || !strings.Contains(r.Error.Message, "unknown op") {
+		t.Fatalf("unknown op: %+v", r)
+	}
+	big := fmt.Sprintf(`{"id":"big","op":"similar","params":{"texts":[%q]}}`, strings.Repeat("a", answersServeMaxLine))
+	a.send(big)
+	if r, _ := a.next(); r.ID != "big" || r.Error == nil || r.Error.Code != serveErrTooLarge {
+		t.Fatalf("oversized: %+v", r)
+	}
+	if r := a.ask("e", `{"texts":[]}`); !r.OK || !simReplyOf(t, r).Available {
+		t.Fatalf("empty texts: %+v", r)
+	}
+	if r := a.ask("p", `{"texts":["a","b"],"min_cos":"x"}`); r.Error == nil || r.Error.Code != serveErrBadRequest {
+		t.Fatalf("bad params: %+v", r)
+	}
+	many := make([]string, semantic.MaxSimilarTexts+1)
+	for i := range many {
+		many[i] = "w"
+	}
+	b, _ := json.Marshal(map[string]any{"texts": many})
+	if s := simReplyOf(t, a.ask("many", string(b))); s.Available || !strings.Contains(s.Reason, "at most") {
+		t.Fatalf("over MaxSimilarTexts: %+v", s)
+	}
+
+	// While one request runs: the same id again is refused as a duplicate, another id is E_BUSY, hello answers.
+	emb.hook = func(ctx context.Context, _ []string) ([][]float32, error, bool) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil, nil, false
+	}
+	a.send(`{"id":"run","op":"similar","params":{"texts":["a b","c d"],"private":true}}`)
+	<-entered
+	a.send(`{"id":"run","op":"similar","params":{"texts":["a b","c d"]}}`)
+	if r, _ := a.next(); r.ID != "run" || r.Error == nil || r.Error.Code != serveErrBadRequest || !strings.Contains(r.Error.Message, "already running") {
+		t.Fatalf("duplicate id: %+v", r)
+	}
+	a.send(`{"id":"other","op":"similar","params":{"texts":["a b","c d"]}}`)
+	if r, _ := a.next(); r.ID != "other" || r.Error == nil || r.Error.Code != serveErrBusy {
+		t.Fatalf("busy: %+v", r)
+	}
+	a.send(`{"id":"h","op":"hello"}`)
+	if r, _ := a.next(); r.ID != "h" || !r.OK {
+		t.Fatalf("hello while busy: %+v", r)
+	}
+	close(release)
+	if r, _ := a.next(); r.ID != "run" || !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	// An id already answered may be used again.
+	emb.hook = nil
+	if r := a.ask("run", `{"texts":["a b","c d"]}`); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if c.opens.Load() != 1 {
+		t.Errorf("opens %d", c.opens.Load())
+	}
+}
+
+// A private request leaves nothing behind it: no vector cache, no line on stderr, nothing a later request can find.
+func TestAnswersServePrivateLeavesNothingBehind(t *testing.T) {
+	stateDir, emb := similarSetup(t)
+	a := startAnswersServe(t, similarDefaultTimeout)
+	secret := []string{"Synthetic saved value one", "Synthetic saved value two", "Synthetic option"}
+	priv, _ := json.Marshal(map[string]any{"texts": secret, "split": 2, "private": true, "min_cos": 0.1})
+	r := a.ask("p", string(priv))
+	var got struct {
+		simReply
+		Private bool `json:"private"`
+	}
+	if err := json.Unmarshal(r.Result, &got); err != nil || !got.Available || !got.Private {
+		t.Fatalf("%s", r.Result)
+	}
+	n := emb.count()
+	if _, err := os.Stat(filepath.Join(semanticDir(stateDir), "semantic-vectors.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a private request wrote the vector cache (stat err %v)", err)
+	}
+	// The same texts asked again, private or not, are embedded again: nothing of the first is kept.
+	a.ask("p2", string(priv))
+	if emb.count() == n {
+		t.Error("a second private request was served from something kept")
+	}
+	n = emb.count()
+	plain, _ := json.Marshal(map[string]any{"texts": secret})
+	a.ask("o", string(plain))
+	if emb.count() == n {
+		t.Error("an ordinary request found the private texts kept")
+	}
+	a.pw.Close()
+	if err := a.ended(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range secret {
+		if strings.Contains(a.stderr.String(), s) || strings.Contains(r.String(), s) {
+			t.Errorf("%q is in stderr or the reply", s)
+		}
+	}
+	if a.stderr.String() != "" {
+		t.Errorf("stderr %q, want nothing", a.stderr.String())
+	}
+}
+
+// String is the response as the test saw it, for a containment check.
+func (r answersResponse) String() string {
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+// A request under another configured snapshot is refused E_RESTART and the process ends: it never holds two models.
+func TestAnswersServeEndsWhenTheSnapshotChanges(t *testing.T) {
+	_, emb := similarSetup(t)
+	c := countModel(t, emb)
+	a := startAnswersServe(t, similarDefaultTimeout)
+	a.ask("1", `{"texts":["a b","c d"]}`)
+	cfgPath := os.Getenv("VANI_CONFIG")
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Semantic.Snapshot = filepath.Join(t.TempDir(), "other-snapshot")
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	r := a.ask("2", `{"texts":["a b","c d"]}`)
+	if r.OK || r.Error.Code != serveErrRestart || !r.Error.Retryable {
+		t.Fatalf("%+v", r)
+	}
+	if err := a.ended(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if c.opens.Load() != 1 || c.closes.Load() != 1 {
+		t.Errorf("opens %d closes %d", c.opens.Load(), c.closes.Load())
+	}
+}
+
+func TestAnswersServeFlags(t *testing.T) {
+	setup(t)
+	for _, args := range [][]string{{"answers", "serve", "extra"}, {"answers", "serve", "--timeout", "0s"}, {"answers", "serve", "--timeout", "3m"}, {"answers", "bogus"}} {
+		mustCode(t, 2, args...)
+	}
+}
+
+// shortJoin shortens the joined closer's wait for an abandoned Embed.
+func shortJoin(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := idleEmbedJoin
+	idleEmbedJoin = d
+	t.Cleanup(func() { idleEmbedJoin = old })
+}

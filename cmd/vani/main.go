@@ -402,6 +402,8 @@ commands:
   answers similar [--json]   which question wordings read alike, by embedding: {"texts":[...],
                              "min_cos"?} on stdin, {"available","pairs":[{a,b,cos,tier}]} on
                              stdout; wordings only, never answer values (-h lists the bounds)
+  answers serve              answer similar requests for the Mac app from one process that keeps
+                             the model loaded (NDJSON on stdin/stdout; exits on EOF or idle)
   draft                      draft one application answer: JSON request on stdin, JSON reply
                              on stdout (spends from the daily llm budget)
   suggest                    triage a form's new fields with the decision model and draft the

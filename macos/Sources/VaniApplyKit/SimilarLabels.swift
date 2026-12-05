@@ -35,12 +35,17 @@ public struct SimilarLabels: Sendable {
     public let configPath: String?
     public let stateDir: String?
     let timeout: TimeInterval
+    /// The vani agent's resident `vani answers serve` (SimilarResident.swift), asked first by the `similar` op; nil
+    /// runs `vani answers similar` for each request (the Chrome host, the off switch, `find(in:)` always).
+    public let resident: SimilarResident?
 
-    public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil, timeout: TimeInterval = SimilarLabels.timeout) {
+    public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil, timeout: TimeInterval = SimilarLabels.timeout,
+                resident: SimilarResident? = nil) {
         self.vaniBinary = vaniBinary
         self.configPath = configPath
         self.stateDir = stateDir
         self.timeout = timeout
+        self.resident = resident
     }
 
     struct Request {
@@ -316,13 +321,39 @@ public protocol SimilarBackend: Sendable {
 }
 
 extension SimilarLabels: SimilarBackend {
-    /// Blocks until vani exits or `SimilarOp.processSeconds` pass; call it off the main thread. The reply carries the
-    /// call's own time (`SimilarOp.Timing`, via oneshot), whatever it says.
+    /// Blocks until vani answers or `SimilarOp.processSeconds` pass; call it off the main thread. The reply carries the
+    /// call's own time (`SimilarOp.Timing`), whatever it says: via oneshot without a resident; resident (with warm) when
+    /// the resident process answered; fallback when it failed and the one-shot ran once in what was left of the same
+    /// budget, or could not (under `minFallbackSeconds` left: the check did not run).
     public func similar(_ request: SimilarOp.Request) -> [String: Any] {
         let start = DispatchTime.now()
-        let reply = oneShot(request, timeout: min(timeout, SimilarOp.processSeconds), vaniSeconds: SimilarOp.vaniSeconds)
-        return SimilarOp.timed(reply, SimilarOp.Timing(since: start, via: .oneshot))
+        let budget = min(timeout, SimilarOp.processSeconds)
+        guard let resident else {
+            let reply = oneShot(request, timeout: budget, vaniSeconds: SimilarOp.vaniSeconds)
+            return SimilarOp.timed(reply, SimilarOp.Timing(since: start, via: .oneshot))
+        }
+        let hardLimit = start + budget
+        let why: String
+        switch resident.ask(request, vaniSeconds: SimilarOp.vaniSeconds, until: hardLimit) {
+        case .answered(let object, let warm):
+            return SimilarOp.timed(SimilarOp.checked(object, for: request), SimilarOp.Timing(since: start, via: .resident, warm: warm))
+        case .failed(let reason):
+            why = reason
+        }
+        let left = Double(Int64(hardLimit.uptimeNanoseconds) - Int64(DispatchTime.now().uptimeNanoseconds)) / 1e9
+        guard left >= Self.minFallbackSeconds else {
+            return SimilarOp.timed(SimilarOp.unavailable("\(why), and no time was left to run vani on its own"),
+                                   SimilarOp.Timing(since: start, via: .fallback))
+        }
+        // vani's own deadline keeps the one-shot's 2 s of slack under the kill where the budget allows it.
+        let vaniSeconds = max(1, min(SimilarOp.vaniSeconds, Int(left) - 2))
+        let reply = oneShot(request, timeout: left, vaniSeconds: vaniSeconds)
+        return SimilarOp.timed(reply, SimilarOp.Timing(since: start, via: .fallback))
     }
+
+    /// The least time left in a request's budget for which the fallback one-shot is still started: vani's shortest
+    /// deadline (`--timeout 1s`).
+    static let minFallbackSeconds: Double = 1
 
     /// `vani answers similar` as a process of its own: `vaniSeconds` is vani's own deadline, `timeout` when it is killed.
     func oneShot(_ request: SimilarOp.Request, timeout: TimeInterval, vaniSeconds: Int) -> [String: Any] {
