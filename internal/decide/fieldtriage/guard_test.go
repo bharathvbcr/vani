@@ -1,6 +1,8 @@
 package fieldtriage
 
 import (
+	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"testing"
@@ -101,31 +103,102 @@ func bestOf3(fn func()) time.Duration {
 	return best
 }
 
-// allocated returns the heap bytes fn allocates. Unlike wall-clock time it does
-// not move with machine speed, -race or load, so a ratio of two of them is a
-// stable measure of how the work grows with the input.
+// allocSamples is how many times allocated runs fn; the minimum is reported.
+const allocSamples = 5
+
+// allocated returns the fewest heap bytes fn allocated over allocSamples runs.
+// Unlike wall-clock time it does not move with machine speed, -race or load, so
+// a ratio of two of them is a stable measure of how the work grows with the
+// input. A garbage collection that lands inside a run empties sync.Pool, so the
+// pooled regexp machines and buffers are allocated again and counted: noise only
+// ever adds bytes, so the minimum is the honest reading (the same reasoning as
+// bestOf3). A single sample measured 8x input at ratios up to 14.7 under GOGC=1.
 func allocated(fn func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	fn()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
+	best := uint64(math.MaxUint64)
+	for i := 0; i < allocSamples; i++ {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		fn()
+		runtime.ReadMemStats(&after)
+		best = min(best, after.TotalAlloc-before.TotalAlloc)
+	}
+	return best
+}
+
+// linearityError reports whether fn(big) allocated more than 12x fn(small) for
+// an 8x input, as an error (nil when linear). Linear work gives at most 8 (fixed
+// overhead only lowers it); repeated concatenation or per-rune re-copying gives
+// 64 or more.
+func linearityError(name string, smallLen, bigLen int, as, ab uint64) error {
+	const maxRatio = 12
+	if as == 0 || float64(ab)/float64(as) > maxRatio {
+		return fmt.Errorf("%s is super-linear: %d bytes allocated %d B, %d bytes allocated %d B (max ratio %d for an 8x input)",
+			name, smallLen, as, bigLen, ab, maxRatio)
+	}
+	return nil
 }
 
 // assertLinear fails when fn on 8x the input allocates more than 12x what it
-// allocates on the small input. Linear work gives at most 8 (fixed overhead
-// only lowers it); repeated concatenation or per-rune re-copying gives 64 or
-// more. The regexp engine is linear by construction (RE2, no backtracking), so
+// allocates on the small input (see linearityError). The regexp engine is linear by construction (RE2, no backtracking), so
 // the allocation count is what a string-handling regression would move.
 func assertLinear(t *testing.T, name string, small, big string, fn func(string)) {
 	t.Helper()
 	fn(small) // warm regexp machines and allocator pools
 	as := allocated(func() { fn(small) })
 	ab := allocated(func() { fn(big) })
-	const maxRatio = 12
-	if as == 0 || float64(ab)/float64(as) > maxRatio {
-		t.Errorf("%s is super-linear: %d bytes allocated %d B, %d bytes allocated %d B (max ratio %d for an 8x input)",
-			name, len(small), as, len(big), ab, maxRatio)
+	if err := linearityError(name, len(small), len(big), as, ab); err != nil {
+		t.Error(err)
+	}
+}
+
+// sink keeps the synthetic allocations in the tests below from being optimised away.
+var sink []byte
+
+// A one-off extra allocation (what a GC-emptied sync.Pool refill looks like: a
+// fixed cost on some run, not tied to the input) must not move the reading.
+func TestAllocatedIgnoresOneOffNoise(t *testing.T) {
+	calls := 0
+	noisy := func() {
+		calls++
+		sink = make([]byte, 1<<10)
+		if calls == 1 {
+			sink = make([]byte, 1<<20)
+		}
+	}
+	if got := allocated(noisy); got > 2<<10 {
+		t.Errorf("allocated = %d B, want about 1 KiB: the first-call spike leaked into the reading", got)
+	}
+	// The old single-sample reading of the same function sees the spike.
+	calls = 0
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	noisy()
+	runtime.ReadMemStats(&after)
+	if single := after.TotalAlloc - before.TotalAlloc; single < 1<<20 {
+		t.Fatalf("test premise broken: single sample saw only %d B", single)
+	}
+}
+
+// The comparison must be able to fail: linear work passes, genuinely quadratic
+// growth is reported, and an unmeasurable (zero) small reading is not a pass.
+func TestLinearityCheckCanFail(t *testing.T) {
+	linear := func(n int) func() {
+		return func() { sink = make([]byte, 1000+n*10) }
+	}
+	quadratic := func(n int) func() {
+		return func() { sink = make([]byte, 1000+n*n/8) }
+	}
+	measure := func(f func(int) func()) error {
+		return linearityError("synthetic", 128, 1024, allocated(f(128)), allocated(f(1024)))
+	}
+	if err := measure(linear); err != nil {
+		t.Errorf("linear work reported super-linear: %v", err)
+	}
+	if err := measure(quadratic); err == nil {
+		t.Error("quadratic work was not reported as super-linear")
+	}
+	if err := linearityError("zero", 1, 8, 0, 100); err == nil {
+		t.Error("a zero-byte small reading must fail, not pass")
 	}
 }
 
