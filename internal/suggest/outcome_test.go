@@ -243,3 +243,83 @@ func TestAFullPageOutcomeFitsTheLineBound(t *testing.T) {
 		t.Errorf("a page of %d maximal fields is %d bytes: %v", MaxFields, len(line), err)
 	}
 }
+
+// outcomeLogWith seeds the live log with raw and returns its path.
+func outcomeLogWith(t *testing.T, raw []byte) (dir, live string) {
+	t.Helper()
+	dir = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, OutcomeDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	live = filepath.Join(dir, OutcomeDir, OutcomeFile)
+	if err := os.WriteFile(live, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, live
+}
+
+// The newline that repairs a torn tail counts toward the size bound: a torn log
+// one record short of the bound rotates, with the fragment, instead of growing
+// to MaxOutcomeBytes+1.
+func TestATornTailAtTheSizeBoundStillRotates(t *testing.T) {
+	o := FailureOutcome(OpSuggest, time.Now(), "provider")
+	line, err := o.line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, live := outcomeLogWith(t, bytes.Repeat([]byte{'x'}, MaxOutcomeBytes-len(line)))
+	if err := AppendOutcome(dir, o); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > MaxOutcomeBytes {
+		t.Fatalf("the log grew past its bound: %d bytes, max %d", st.Size(), MaxOutcomeBytes)
+	}
+	outs, bad := readOutcomes(t, dir)
+	if len(outs) != 1 || bad != 0 {
+		t.Fatalf("live log holds %d records, %d broken; want the one new record", len(outs), bad)
+	}
+	old, err := os.Stat(filepath.Join(dir, OutcomeDir, OutcomeRotated))
+	if err != nil || old.Size() != int64(MaxOutcomeBytes-len(line)) {
+		t.Fatalf("the torn fragment did not move with the rotated generation: %v, %v", old, err)
+	}
+}
+
+// Around the repair byte: an empty log and a log that is only a short fragment
+// take the record without rotating; a clean tail exactly at the bound still
+// takes a record that fits, and one byte more rotates.
+func TestOutcomeAppendAtTheBoundEdges(t *testing.T) {
+	o := FailureOutcome(OpSuggest, time.Now(), "provider")
+	line, _ := o.line()
+	rotated := func(dir string) bool {
+		_, err := os.Stat(filepath.Join(dir, OutcomeDir, OutcomeRotated))
+		return err == nil
+	}
+	for name, tc := range map[string]struct {
+		seed        []byte
+		wantRotated bool
+		wantSize    int
+		wantBad     int
+	}{
+		"empty file":         {nil, false, len(line), 0},
+		"only a fragment":    {[]byte(`{"v":1,"op":"dra`), false, len(`{"v":1,"op":"dra`) + 1 + len(line), 1},
+		"clean, fits":        {append(bytes.Repeat([]byte{'x'}, MaxOutcomeBytes-len(line)-1), '\n'), false, MaxOutcomeBytes, 1},
+		"clean, one over":    {append(bytes.Repeat([]byte{'x'}, MaxOutcomeBytes-len(line)), '\n'), true, len(line), 0},
+		"torn, exactly fits": {bytes.Repeat([]byte{'x'}, MaxOutcomeBytes-len(line)-1), false, MaxOutcomeBytes, 1},
+	} {
+		dir, live := outcomeLogWith(t, tc.seed)
+		if err := AppendOutcome(dir, o); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		st, _ := os.Stat(live)
+		if st.Size() != int64(tc.wantSize) || rotated(dir) != tc.wantRotated {
+			t.Errorf("%s: live %d bytes (want %d), rotated %v (want %v)", name, st.Size(), tc.wantSize, rotated(dir), tc.wantRotated)
+		}
+		if _, bad := readOutcomes(t, dir); bad != tc.wantBad {
+			t.Errorf("%s: %d broken lines, want %d", name, bad, tc.wantBad)
+		}
+	}
+}

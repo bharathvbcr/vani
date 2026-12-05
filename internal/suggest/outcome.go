@@ -212,13 +212,24 @@ func AppendOutcome(stateDir string, o Outcome) error {
 	if err != nil {
 		return err
 	}
+	torn := false
 	if !created {
 		st, serr := f.Stat()
 		if serr != nil {
 			_ = f.Close()
 			return fmt.Errorf("suggest: outcome log: %w", serr)
 		}
-		if st.Size()+int64(len(line)) > MaxOutcomeBytes {
+		// A torn tail is repaired with a newline before the line, and that byte
+		// counts toward the bound.
+		if torn, err = atomicfile.TornTail(f); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("suggest: outcome log: %w", err)
+		}
+		need := int64(len(line))
+		if torn {
+			need++
+		}
+		if st.Size()+need > MaxOutcomeBytes {
 			lst, lerr := os.Lstat(live)
 			if lerr != nil || !os.SameFile(st, lst) {
 				_ = f.Close()
@@ -233,13 +244,10 @@ func AppendOutcome(stateDir string, o Outcome) error {
 			if f, _, err = openOutcomeLog(live); err != nil {
 				return err
 			}
+			torn = false // the torn tail moved with the rotated generation
 		}
 	}
 	defer func() { _ = f.Close() }()
-	torn, err := atomicfile.TornTail(f)
-	if err != nil {
-		return fmt.Errorf("suggest: outcome log: %w", err)
-	}
 	if torn {
 		line = append([]byte{'\n'}, line...)
 	}
