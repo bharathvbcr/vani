@@ -139,7 +139,7 @@ class FEl {
     doc.dispatched.push(e);
     for (const l of docLs) if (l.capture) l.fn(e);
     for (let n: FEl | null = this; n; n = e.bubbles ? n.parent : null) for (const h of n.handlers.get(e.type) ?? []) h(e);
-    for (const l of docLs) if (!l.capture) l.fn(e);
+    if (e.bubbles) for (const l of docLs) if (!l.capture) l.fn(e); // a non-bubbling event reaches the document in capture only
     if (onPage && e.bubbles) for (const h of doc.winListeners.get(e.type) ?? []) h(e);
     return true;
   }
@@ -162,8 +162,8 @@ class FDoc {
     Event: Evt, InputEvent: Evt, MouseEvent: Evt, PointerEvent: Evt, KeyboardEvent: Evt, MutationObserver: FakeMO, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
     location: { href: "https://tenant.example/apply" },
     navigation: {
-      addEventListener: (_t: string, f: Handler): void => { this.navHandlers.push(f); },
-      removeEventListener: (_t: string, f: Handler): void => { this.navHandlers = this.navHandlers.filter(h => h !== f); },
+      addEventListener: (t: string, f: Handler): void => { if (t !== "navigate") throw new Error("unexpected navigation listener: " + t); this.navHandlers.push(f); },
+      removeEventListener: (t: string, f: Handler): void => { if (t !== "navigate") throw new Error("unexpected navigation listener: " + t); this.navHandlers = this.navHandlers.filter(h => h !== f); },
     },
     addEventListener: (t: string, f: Handler): void => { this.winListeners.set(t, [...(this.winListeners.get(t) ?? []), f]); },
     removeEventListener: (t: string, f: Handler): void => { this.winListeners.set(t, (this.winListeners.get(t) ?? []).filter(h => h !== f)); },
@@ -954,6 +954,12 @@ const fireWindow = (doc: FDoc, type: string): void => { const e = new Evt(type);
 /** The Navigation API's navigate event (a pushState or a link the SPA follows), where the browser has one. */
 const fireNavigate = (doc: FDoc): void => { const e = new Evt("navigate"); e.isTrusted = true; for (const h of [...doc.navHandlers]) h(e); };
 /** The SPA moves to another pathname (no hash), and renders the next step: the DOM changes. Which event follows is the caller's. */
+/** Polls (short ticks) until `done()` holds or the deadline passes; resolves whether it held. A test asserts on the result, so it still fails if nothing ever happens. */
+async function until(done: () => boolean, deadlineMs = 5000): Promise<boolean> {
+  const end = Date.now() + deadlineMs;
+  while (!done() && Date.now() < end) await tick(10);
+  return done();
+}
 const advancePath = (doc: FDoc, path: string): void => { doc.defaultView.location.href = "https://" + HOST_A + path; };
 
 interface Session {
@@ -975,7 +981,7 @@ interface Session {
 }
 
 let mo: unknown;
-function session(host: string, label: string, setup: Setup = {}, bank: Bank = emptyBank()): Session {
+function session(host: string, label: string, setup: Setup = {}, bank: Bank = emptyBank(), timing: { domMs?: number } = {}): Session {
   const doc = new FDoc();
   const p = workday(doc, setup);
   const others = ["Example Question One", "Example Question Two"].map(l => ({ l, el: doc.body.append(new FEl(doc, "input", { id: "q-" + l, type: "text" })) }));
@@ -988,7 +994,7 @@ function session(host: string, label: string, setup: Setup = {}, bank: Bank = em
   })) as never);
   const s = { doc, p, bank, sent: [] as FieldInfo[][], finals: [] as boolean[] } as Session;
   const tracker = createTracker({
-    doc: doc as never, host, getBank: async () => s.bank,
+    doc: doc as never, host, ...timing, getBank: async () => s.bank,
     send: async (fields, ctx) => {
       s.sent.push(fields.map(f => ({ ...f, value: [...f.value] })));
       s.finals.push(ctx?.final === true);
@@ -1046,21 +1052,29 @@ describe("a hand-picked Type to Add Skills is saved and filled on another tenant
   beforeAll(() => { mo = (globalThis as Record<string, unknown>)["MutationObserver"]; (globalThis as Record<string, unknown>)["MutationObserver"] = FakeMO; });
   afterAll(() => { (globalThis as Record<string, unknown>)["MutationObserver"] = mo; });
 
-  const triggers: Array<[string, (s: Session) => Promise<void>, boolean]> = [
+  const triggers: Array<[string, (s: Session) => Promise<void>, boolean, { domMs?: number }?]> = [
     ["Save and Continue (a step, not the submit)", async s => { await s.click("Save and Continue"); }, false],
     ["the final Submit click", async s => { await s.click("Submit"); }, true],
     ["a route change (the SPA moves to the next step)", async s => { s.doc.defaultView.location.href = "https://" + HOST_A + "/apply/step2"; fireWindow(s.doc, "hashchange"); await tick(60); }, false],
     // A Workday step advances the PATHNAME with history.pushState: no hashchange and no popstate. src/tracker.ts hears it two ways only: the
     // Navigation API's "navigate" event (tracker.ts:589-591), and, where the browser lacks it, the href check after the DOM settles
-    // (markDom -> fireDom -> checkRoute, tracker.ts:501-504, debounced by domMs = 800 ms).
+    // (markDom -> fireDom -> checkRoute, tracker.ts:501-504, debounced by domMs, 800 ms by default). The last case injects domMs = 50
+    // through createTracker's options and waits for the send itself (polling, 5 s deadline) instead of a fixed sleep.
     ["a pathname change heard through the Navigation API (pushState: no hashchange, no popstate)", async s => { advancePath(s.doc, "/apply/step2"); fireNavigate(s.doc); await tick(60); }, false],
-    ["a pathname change with no event at all: the next step renders and the debounced href check sees it", async s => { advancePath(s.doc, "/apply/step2"); mutate(); await tick(1100); }, false],
+    ["a pathname change with no event at all: an element for the next step is added and the debounced href check sees it", async s => {
+      const before = s.sent.length;
+      advancePath(s.doc, "/apply/step2");
+      // FakeMO does not watch appends by itself: the append is real, and mutate() is the notification a MutationObserver would then deliver.
+      s.doc.body.append(new FEl(s.doc, "h2", { "data-automation-id": "step2Heading" }, "Next Step"));
+      mutate();
+      expect(await until(() => s.sent.length > before)).toBe(true);
+    }, false, { domMs: 50 }],
     ["pagehide", async s => { fireWindow(s.doc, "pagehide"); await tick(60); }, false],
   ];
 
-  for (const [name, trigger, final] of triggers) {
+  for (const [name, trigger, final, timing] of triggers) {
     test("steps 1 and 2: three picks, then " + name + ": one bank answer holds the chips in order", async () => {
-      const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA, GAMMA, "Skill Delta"].map(label => ({ label })) });
+      const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA, GAMMA, "Skill Delta"].map(label => ({ label })) }, emptyBank(), timing);
       try {
         for (const k of [ALPHA, BETA, GAMMA]) await s.pick(k);
         expect(s.p.chips()).toEqual([ALPHA, BETA, GAMMA]);
