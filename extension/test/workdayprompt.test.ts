@@ -5,8 +5,13 @@
 // Enter after typing renders the prompt for this container's id with search results; a click on a leaf option adds
 // (single: replaces) a chip, and on a checked option of a multi-select removes it; a click outside closes the popup;
 // blur clears the search text. The real-browser twin is test/workdayprompt.html. Every value here is synthetic.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Answer, FieldInfo, Match } from "../src/types";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { type Answer, type Bank, type FieldInfo, type Match, emptyBank } from "../src/types";
+import * as extractMod from "../src/extract";
+import { createTracker } from "../src/tracker";
+import { answerKey, mergeCapture } from "../src/bank";
+import { CONFIDENT, matchField } from "../src/match";
+import { promptBox, promptIsMulti } from "../src/workdayprompt";
 import { type FieldRef, readRefValue, readWidgetValue } from "../src/extract";
 import { PROMPT_TIMING, beginFill, fillRef, peekLazyOptions, undoFill } from "../src/fill";
 import * as fillMod from "../src/fill";
@@ -19,6 +24,7 @@ class Evt {
   key: string;
   target: FEl | null = null;
   constructor(public type: string, init: { bubbles?: boolean; key?: string } = {}) { this.bubbles = init.bubbles === true; this.key = init.key ?? ""; }
+  composedPath(): FEl[] { return this.target ? [this.target] : []; }
 }
 
 class FakeMO {
@@ -131,7 +137,18 @@ class FDoc {
   hidden = false;
   activeElement: FEl | null = null;
   body: FEl;
-  defaultView = { Event: Evt, InputEvent: Evt, MouseEvent: Evt, PointerEvent: Evt, KeyboardEvent: Evt, MutationObserver: FakeMO, HTMLInputElement: class {}, HTMLTextAreaElement: class {} };
+  /** The document's own listeners (the tracker wires capture and bubble ones) and its window's, for fire()/fireWindow(). */
+  listeners = new Map<string, { fn: Handler; capture: boolean }[]>();
+  winListeners = new Map<string, Handler[]>();
+  visibilityState = "visible";
+  defaultView = {
+    Event: Evt, InputEvent: Evt, MouseEvent: Evt, PointerEvent: Evt, KeyboardEvent: Evt, MutationObserver: FakeMO, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
+    location: { href: "https://tenant.example/apply" },
+    addEventListener: (t: string, f: Handler): void => { this.winListeners.set(t, [...(this.winListeners.get(t) ?? []), f]); },
+    removeEventListener: (t: string, f: Handler): void => { this.winListeners.set(t, (this.winListeners.get(t) ?? []).filter(h => h !== f)); },
+  };
+  addEventListener(t: string, fn: Handler, capture = false): void { this.listeners.set(t, [...(this.listeners.get(t) ?? []), { fn, capture }]); }
+  removeEventListener(t: string, fn: Handler, capture = false): void { this.listeners.set(t, (this.listeners.get(t) ?? []).filter(l => l.fn !== fn || l.capture !== capture)); }
   constructor() { this.body = new FEl(this, "body"); }
   getElementById(id: string): FEl | null { return this.body.querySelector("[id=\"" + id + "\"]"); }
   querySelector(sel: string): FEl | null { return this.body.querySelector(sel); }
@@ -875,3 +892,337 @@ describe("a prompt left undone says why, as the fill report names it", () => {
     for (const c of given) expect((DETAILS as readonly string[]).includes(c)).toBe(true);
   });
 });
+
+// ---- A saved Type to Add Skills answer, end to end: hand picks -> real tracker -> real mergeCapture -> another tenant's page
+// -> real matchField -> real fill. Real: createTracker, readRefValue/readWidgetValue, pendingDiff, mergeCapture, matchField,
+// fillRef, drivePrompt. Stood in for: the page scan only (scanForm is replaced by one that returns this page's prompt as the
+// FieldRef the live scan builds for it: kind select, widget combobox, multi from promptIsMulti, name "skills--skills", plus
+// two other questions so the page counts as a form: tracker.MIN_FORM_FIELDS), and the background, which is mergeCapture
+// against an in-memory bank. Every skill name is invented.
+const HOST_A = "tenant-a.wd5.myworkdayjobs.com";
+const HOST_B = "tenant-b.wd1.myworkdayjobs.com";
+const SKILLS = "Type to Add Skills";
+const [ALPHA, BETA, GAMMA] = ["Skill Alpha", "Skill Beta", "Skill Gamma"] as const;
+
+function skillInfo(input: FEl, label: string): FieldInfo {
+  const el = input as unknown as HTMLElement;
+  return {
+    kind: "select", label, name: "skills--skills", autocomplete: "", automationId: "", options: [], required: false,
+    value: readWidgetValue(el), ...(promptIsMulti(promptBox(el)!) ? { multi: true } : {}),
+  };
+}
+const skillRef = (input: FEl, label: string): FieldRef => ({ info: skillInfo(input, label), els: [input as unknown as HTMLElement], widget: "combobox", manual: "" });
+/** What the live scan adds last (extract.scanForm): filledBy, while the field still holds exactly what Fill wrote. */
+function scanned(r: FieldRef): FieldRef {
+  const by = extractMod.filledBy(r.els[0], r.info.value);
+  return by ? { ...r, info: { ...r.info, filledBy: by } } : r;
+}
+
+/** One user event the way a browser delivers it: capture listeners on the document, the target's own handlers and bubbling, then the document's bubble listeners. */
+function fire(doc: FDoc, el: FEl, type: string, key = ""): void {
+  const e = new Evt(type, { bubbles: true, key });
+  e.target = el;
+  const ls = doc.listeners.get(type) ?? [];
+  for (const l of ls) if (l.capture) l.fn(e);
+  el.dispatchEvent(e);
+  for (const l of ls) if (!l.capture) l.fn(e);
+}
+const fireWindow = (doc: FDoc, type: string): void => { for (const h of doc.winListeners.get(type) ?? []) h(new Evt(type)); };
+
+interface Session {
+  doc: FDoc;
+  p: Prompt;
+  bank: Bank;
+  /** Every batch the tracker sent, and whether the send said it was the final submit. */
+  sent: FieldInfo[][];
+  finals: boolean[];
+  pick(label: string): Promise<void>;
+  /** The person types into the box and presses Enter, then closes without choosing. */
+  searchOnly(text: string): Promise<void>;
+  leaveField(): Promise<void>;
+  click(text: string): Promise<void>;
+  end(): void;
+}
+
+let mo: unknown;
+let scanSpy: ReturnType<typeof spyOn> | undefined;
+function session(host: string, label: string, setup: Setup = {}, bank: Bank = emptyBank()): Session {
+  const doc = new FDoc();
+  const p = workday(doc, setup);
+  const others = ["Example Question One", "Example Question Two"].map(l => ({ l, el: doc.body.append(new FEl(doc, "input", { id: "q-" + l, type: "text" })) }));
+  scanSpy = spyOn(extractMod, "scanForm").mockImplementation((() => ({
+    roots: [],
+    refs: [
+      scanned(skillRef(p.input, label)),
+      ...others.map(o => ({ info: { kind: "text", label: o.l, name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] } as FieldInfo, els: [o.el as unknown as HTMLElement], widget: "native", manual: "" })),
+    ],
+  })) as never);
+  const s = { doc, p, bank, sent: [] as FieldInfo[][], finals: [] as boolean[] } as Session;
+  const tracker = createTracker({
+    doc: doc as never, host, isTrusted: () => true, getBank: async () => s.bank,
+    send: async (fields, ctx) => {
+      s.sent.push(fields.map(f => ({ ...f, value: [...f.value] })));
+      s.finals.push(ctx?.final === true);
+      // background.ts: the message carries submitted only for the final submit (content.ts), and the bank takes it through mergeCapture.
+      const { bank: next, ...counts } = mergeCapture(s.bank, fields, host, new Date(), null, ctx?.final === true);
+      s.bank = next;
+      return counts;
+    },
+  });
+  const leaf = (text: string): FEl => p.popup()!.querySelectorAll("[data-automation-id=promptLeafNode]").find(l => l.textContent === text)!;
+  const typeAndEnter = async (text: string): Promise<void> => {
+    p.input.focus();
+    fire(doc, p.input, "pointerdown");
+    p.input.value = text;
+    fire(doc, p.input, "input");
+    fire(doc, p.input, "keydown", "Enter");
+    // The tracker's own Enter flush runs 150 ms later (tracker.onKey): a person takes longer than that to click a result.
+    await tick(200);
+  };
+  s.pick = async label => {
+    await typeAndEnter(label);
+    const target = leaf(label).querySelector("[data-automation-id=promptOption]")!;
+    for (const t of ["mousedown", "mouseup", "click"]) fire(doc, target, t);
+  };
+  s.searchOnly = async text => {
+    await typeAndEnter(text);
+    fire(doc, doc.body, "click"); // outside the popup: it closes
+    await tick(20);
+  };
+  s.leaveField = async () => {
+    p.input.blur();
+    fire(doc, p.input, "focusout");
+    await tick(300); // past the tracker's commitSoon
+  };
+  s.click = async text => {
+    const b = doc.body.append(new FEl(doc, "button", { "data-automation-id": "pageFooterNextButton" }, text));
+    fire(doc, b, "click");
+    await tick(60);
+  };
+  s.end = () => { tracker.dispose(); scanSpy?.mockRestore(); scanSpy = undefined; };
+  return s;
+}
+
+const skillsAnswers = (b: Bank): Answer[] => Object.values(b.answers);
+
+describe("a hand-picked Type to Add Skills is saved and filled on another tenant", () => {
+  beforeAll(() => { mo = (globalThis as Record<string, unknown>)["MutationObserver"]; (globalThis as Record<string, unknown>)["MutationObserver"] = FakeMO; });
+  afterAll(() => { (globalThis as Record<string, unknown>)["MutationObserver"] = mo; });
+
+  const triggers: Array<[string, (s: Session) => Promise<void>, boolean]> = [
+    ["Save and Continue (a step, not the submit)", async s => { await s.click("Save and Continue"); }, false],
+    ["the final Submit click", async s => { await s.click("Submit"); }, true],
+    ["a route change (the SPA moves to the next step)", async s => { s.doc.defaultView.location.href = "https://" + HOST_A + "/apply/step2"; fireWindow(s.doc, "hashchange"); await tick(60); }, false],
+    ["pagehide", async s => { fireWindow(s.doc, "pagehide"); await tick(60); }, false],
+  ];
+
+  for (const [name, trigger, final] of triggers) {
+    test("steps 1 and 2: three picks, then " + name + ": one bank answer holds the chips in order", async () => {
+      const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA, GAMMA, "Skill Delta"].map(label => ({ label })) });
+      try {
+        for (const k of [ALPHA, BETA, GAMMA]) await s.pick(k);
+        expect(s.p.chips()).toEqual([ALPHA, BETA, GAMMA]);
+        // Before any step trigger the last pick is not in the bank: each Enter flushes the chips picked before it.
+        const before = skillsAnswers(s.bank);
+        expect(before.length).toBe(1);
+        expect(before[0]!.value).toEqual([ALPHA, BETA]);
+        await trigger(s);
+        const answers = skillsAnswers(s.bank);
+        expect(answers.length).toBe(1);
+        const a = answers[0]!;
+        expect(a).toMatchObject({ kind: "select", value: [ALPHA, BETA, GAMMA], review: false, sensitivity: "standard" });
+        expect(a.key).toBe(answerKey(skillInfo(s.p.input, SKILLS)));
+        expect(a.labels).toContain(a.key);
+        expect(s.finals.at(-1)).toBe(final);
+        // The text typed into the box is never an answer.
+        expect(JSON.stringify(s.sent)).not.toContain("half");
+      } finally { s.end(); }
+    });
+  }
+
+  test("leaving the field alone saves nothing more: focusout only commits the page's pending set", async () => {
+    const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA].map(label => ({ label })) });
+    try {
+      for (const k of [ALPHA, BETA]) await s.pick(k);
+      const batches = s.sent.length;
+      await s.leaveField();
+      expect(s.sent.length).toBe(batches);
+      expect(skillsAnswers(s.bank)[0]!.value).toEqual([ALPHA]);
+    } finally { s.end(); }
+  });
+
+  /** Steps 1 and 2, as the other tenant's page then sees them. */
+  async function learnedBank(): Promise<Bank> {
+    const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA, GAMMA].map(label => ({ label })) });
+    try {
+      for (const k of [ALPHA, BETA, GAMMA]) await s.pick(k);
+      await s.click("Save and Continue");
+      return s.bank;
+    } finally { s.end(); }
+  }
+  const tenantB = (chips: string[] = []): Setup => ({ mode: "multiselect", items: [ALPHA, GAMMA, "Skill Delta", "Skill Epsilon"].map(label => ({ label })), chips });
+
+  // Two ways tenant B's field meets the saved answer: by the site id (name "skills--skills" is the same on every Workday tenant, and
+  // normalize.siteKey keeps only the last two host labels, so tenant-a.wd5.myworkdayjobs.com and tenant-b.wd1.myworkdayjobs.com are one
+  // site: via "signature"), and by the wording alone when the page gives no usable id (via "label", the case the owner asked about).
+  for (const [how, id] of [["signature", "skills--skills"], ["label", ""]] as const) {
+    test("step 3: on tenant B the field matches by " + how + ", confident, with every saved value; the fill adds what the tenant offers and checks the rest", async () => {
+      const bank = await learnedBank();
+      const p = workday(new FDoc(), tenantB());
+      const field = { ...skillInfo(p.input, SKILLS), name: id };
+      expect(field.multi).toBe(true); // an empty prompt is treated as multi (workdayprompt.promptIsMulti)
+      const m = matchField(field, bank, HOST_B)!;
+      expect(m).not.toBeNull();
+      expect(m.via).toBe(how);
+      expect(m.score).toBeGreaterThanOrEqual(CONFIDENT);
+      expect(m.value).toEqual([ALPHA, BETA, GAMMA]);
+      expect(m.review).toBe(false);
+      const out = await fillRef({ ...skillRef(p.input, SKILLS), info: field }, m);
+      expect(p.chips()).toEqual([ALPHA, GAMMA]);
+      expect(out).toMatchObject({ filled: true, review: true });
+      expect(clicks(p)).toEqual(["click:" + ALPHA, "click:" + GAMMA]);
+    });
+  }
+
+  test("step 3: a tenant that offers none of them is a manual fill, never a wrong pick", async () => {
+    const bank = await learnedBank();
+    const p = workday(new FDoc(), { items: [{ label: "Skill Delta" }, { label: "Skill Epsilon" }] });
+    const m = matchField(skillInfo(p.input, SKILLS), bank, HOST_B)!;
+    const out = await fillRef(skillRef(p.input, SKILLS), m);
+    expect(out.filled).toBe(false);
+    expect(p.chips()).toEqual([]);
+    expect(clicks(p)).toEqual([]);
+  });
+
+  test("4a: a chip the person removed before leaving is not captured", async () => {
+    const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA, GAMMA].map(label => ({ label })) });
+    try {
+      for (const k of [ALPHA, BETA, GAMMA]) await s.pick(k);
+      const charm = s.p.box.querySelectorAll("[data-automation-id=selectedItem]").find(c => c.textContent === BETA)!.querySelector("[data-automation-id=DELETE_charm]")!;
+      fire(s.doc, charm, "click");
+      expect(s.p.chips()).toEqual([ALPHA, GAMMA]);
+      await s.leaveField();
+      await s.click("Save and Continue");
+      expect(skillsAnswers(s.bank)[0]!.value).toEqual([ALPHA, GAMMA]);
+    } finally { s.end(); }
+  });
+
+  test("4a: the Save and Continue click itself re-reads a widget the person operated, with no wait after the removal", async () => {
+    const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA, GAMMA].map(label => ({ label })) });
+    try {
+      for (const k of [ALPHA, BETA, GAMMA]) await s.pick(k);
+      const charm = s.p.box.querySelectorAll("[data-automation-id=selectedItem]").find(c => c.textContent === BETA)!.querySelector("[data-automation-id=DELETE_charm]")!;
+      fire(s.doc, charm, "click");
+      await s.click("Save and Continue");
+      expect(skillsAnswers(s.bank)[0]!.value).toEqual([ALPHA, GAMMA]);
+    } finally { s.end(); }
+  });
+
+  test("4b: Vani's own fill, left alone, is not captured; touched and Saved it is not learned; only the final submit learns the site's id", async () => {
+    const bank0 = await learnedBank();
+    const before = JSON.stringify(skillsAnswers(bank0));
+    const run = async (touch: boolean, button: string): Promise<{ s: Session; fillOut: Awaited<ReturnType<typeof fillRef>> }> => {
+      const s = session(HOST_B, SKILLS, tenantB(), bank0);
+      const m = matchField(skillInfo(s.p.input, SKILLS), bank0, HOST_B)!;
+      const fillOut = await fillRef(skillRef(s.p.input, SKILLS), m);
+      if (touch) fire(s.doc, s.p.input, "pointerdown"); // the person clicks into the field and changes nothing
+      await s.click(button);
+      return { s, fillOut };
+    };
+    // Untouched: no trusted event ever lands on the field, so it is never in the pending set.
+    const a = await run(false, "Submit");
+    try {
+      expect(a.fillOut).toMatchObject({ filled: true, review: true });
+      expect(a.s.sent).toEqual([]);
+      expect(JSON.stringify(skillsAnswers(a.s.bank))).toBe(before);
+    } finally { a.s.end(); }
+    // Touched (the person clicks into the field and leaves it as Fill wrote it), then a step or the submit. The tenant lacked one
+    // skill, so Fill was yellow (filledBy.review); a yellow fill that comes back unchanged demotes the saved answer to review
+    // (bank.mergeCapture, filledBy branch) and the value is never overwritten with the tenant's shorter list. learnFromSubmit does
+    // not rescue it: this site id and this wording are already on the answer, so nothing is learned. No use is counted either way.
+    for (const button of ["Save and Continue", "Submit"]) {
+      const b = await run(true, button);
+      try {
+        expect(b.s.sent.length).toBe(1);
+        expect(b.s.finals).toEqual([button === "Submit"]);
+        const [after] = skillsAnswers(b.s.bank);
+        const [was] = skillsAnswers(bank0);
+        expect(after).toEqual({ ...was, review: true });
+        expect(after!.value).toEqual([ALPHA, BETA, GAMMA]);
+      } finally { b.s.end(); }
+    }
+  });
+
+  test("4b: a fill that was green (every saved value offered) and left alone changes nothing, and the final submit learns this site's id only if it was new", async () => {
+    const bank0 = await learnedBank();
+    const s = session(HOST_B, SKILLS, { mode: "multiselect", items: [ALPHA, BETA, GAMMA].map(label => ({ label })) }, bank0);
+    try {
+      const m = matchField(skillInfo(s.p.input, SKILLS), bank0, HOST_B)!;
+      expect(await fillRef(skillRef(s.p.input, SKILLS), m)).toMatchObject({ filled: true, review: false });
+      expect(s.p.chips()).toEqual([ALPHA, BETA, GAMMA]);
+      fire(s.doc, s.p.input, "pointerdown");
+      await s.click("Submit");
+      expect(s.sent).toEqual([]); // the value equals the saved one, wording and site: pendingDiff has nothing to send
+      expect(skillsAnswers(s.bank)).toEqual(skillsAnswers(bank0));
+    } finally { s.end(); }
+  });
+
+  test("4d: a chip label of 301+ characters is clipped to 300 in the capture; 201 chips are cut to 200", async () => {
+    const long = "L".repeat(400);
+    const s = session(HOST_A, SKILLS, { mode: "multiselect", chips: [ALPHA, long] });
+    try {
+      fire(s.doc, s.p.input, "pointerdown");
+      await s.click("Save and Continue");
+      const [a] = skillsAnswers(s.bank);
+      expect(a!.value).toEqual([ALPHA, "L".repeat(300)]);
+    } finally { s.end(); }
+    const many = Array.from({ length: 201 }, (_, i) => "Skill " + String(i).padStart(3, "0"));
+    const t = session(HOST_A, SKILLS, { mode: "multiselect", chips: many });
+    try {
+      fire(t.doc, t.p.input, "pointerdown");
+      await t.click("Save and Continue");
+      const [a] = skillsAnswers(t.bank);
+      expect(a!.value).toEqual(many.slice(0, 200));
+    } finally { t.end(); }
+  });
+
+  test("4d: the bank itself keeps at most 200 values of a field, whatever sent them", () => {
+    const f = { ...skillInfo(workday(new FDoc()).input, SKILLS), value: Array.from({ length: 250 }, (_, i) => "Skill " + i) };
+    const [a] = skillsAnswers(mergeCapture(emptyBank(), [f], HOST_A, new Date()).bank);
+    expect(a!.value.length).toBe(200);
+    expect(a!.value[199]).toBe("Skill 199");
+  });
+
+  test("4e: label wording on tenant B: case, spacing, a required star and trailing punctuation still match by label (0.9), a near wording only fuzzily", async () => {
+    const bank = await learnedBank();
+    const p = workday(new FDoc(), tenantB());
+    const seen: Record<string, unknown> = {};
+    for (const label of [SKILLS, "Type to add skills", "TYPE TO ADD SKILLS", "Type  to   Add Skills", "Type to Add Skills*", "Type to Add Skills :", "Type to Add Skills (required)", "Type to Add Skill", "Add Skills"]) {
+      const m = matchField({ ...skillInfo(p.input, label), name: "" }, bank, HOST_B);
+      seen[label] = m ? { via: m.via, score: m.score, review: m.review } : null;
+    }
+    // Every wording that normalizes to the saved key is a label match at 0.9 (>= CONFIDENT 0.85): green. The one-word-off wording is a
+    // fuzzy 0.85, still confident; a shorter wording is a fuzzy 0.733: matched, but yellow (review).
+    const same = { via: "label", score: 0.9, review: false };
+    expect(seen).toEqual({
+      [SKILLS]: same, "Type to add skills": same, "TYPE TO ADD SKILLS": same, "Type  to   Add Skills": same,
+      "Type to Add Skills*": same, "Type to Add Skills :": same, "Type to Add Skills (required)": same,
+      "Type to Add Skill": { via: "fuzzy", score: 0.85, review: false },
+      "Add Skills": { via: "fuzzy", score: 0.7333333333333333, review: true },
+    });
+  });
+
+  test("4c: a search whose popup is closed without a pick captures nothing", async () => {
+    const s = session(HOST_A, SKILLS, { mode: "multiselect", items: [ALPHA, BETA].map(label => ({ label })) });
+    try {
+      await s.searchOnly("Skill Al");
+      expect(s.p.popup()).toBeNull();
+      expect(s.p.chips()).toEqual([]);
+      await s.leaveField();
+      await s.click("Save and Continue");
+      expect(s.sent).toEqual([]);
+      expect(skillsAnswers(s.bank)).toEqual([]);
+    } finally { s.end(); }
+  });
+});
+
