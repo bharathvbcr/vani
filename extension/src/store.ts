@@ -52,6 +52,12 @@ export interface LocalArea {
   remove(key: string): Promise<void>;
 }
 
+/** The slice of chrome.storage.session the store uses: a second place for the bank-home marker. It outlives a stopped worker, not the browser. */
+export interface SessionArea {
+  get(key: string): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+}
+
 /**
  * The bank is the Mac app's and the Mac app could not be reached (not running, disconnected, timed out). Nothing was
  * read from or written to the browser in its place: the caller reports it, and a check that needed the bank fails closed.
@@ -124,6 +130,13 @@ export function currentNativeTransport(): Transport {
 /** Chosen when this module is first evaluated. Safari and a Chrome without connectNative are `spawnTransport` itself. */
 export const nativeTransport: Transport = hostIsPerMessage() ? spawnTransport : chromePortTransport();
 
+/** chrome.storage.session, or undefined where the browser has none (or there is no chrome at all). */
+function chromeSession(): SessionArea | undefined {
+  if (typeof chrome === "undefined") return undefined;
+  const s = chrome.storage?.session;
+  return s ? { get: k => s.get(k), set: i => s.set(i) } : undefined;
+}
+
 const chromeLocal: LocalArea = {
   get: k => chrome.storage.local.get(k),
   set: i => chrome.storage.local.set(i),
@@ -185,6 +198,8 @@ async function digestOf(raw: unknown): Promise<string> {
 export interface StoreOptions {
   transport?: Transport;
   local?: LocalArea;
+  /** Second home of the bank-home marker. Default: chrome.storage.session when the browser has it; null: none. */
+  session?: SessionArea | null;
   timeoutMs?: number;
   modeTtlMs?: number;
   /** How long a bank read from the Mac app is served again without asking (default BANK_FRESH_MS). */
@@ -195,6 +210,7 @@ export interface StoreOptions {
 export function createStore(opts: StoreOptions = {}) {
   const transport = opts.transport ?? nativeTransport;
   const local = opts.local ?? chromeLocal;
+  const session = opts.session === undefined ? chromeSession() : opts.session ?? undefined;
   const timeoutMs = opts.timeoutMs ?? CALL_TIMEOUT_MS;
   const ttl = opts.modeTtlMs ?? MODE_TTL_MS;
   const now = opts.now ?? Date.now;
@@ -208,7 +224,7 @@ export function createStore(opts: StoreOptions = {}) {
   let mergedHere = ""; // digest of the browser bank this worker merged into the Mac app (see migrate)
   let note: string | null = null;
   let pingPromise: Promise<boolean> | null = null;
-  let homeUnstored = false; // the Mac app answered but HOME_KEY could not be written: this worker still knows
+  let homeUnstored = false; // the Mac app answered but HOME_KEY could not be written to either area: this worker still knows
   let fillReportsDropped = 0; // fill reports not delivered since the last one that was (a count, never a report)
   let fillReportsUnsupported = false; // the Mac app answered "unknown op": stop for this worker's lifetime
   let migratePromise: Promise<void> | null = null;
@@ -415,25 +431,35 @@ export function createStore(opts: StoreOptions = {}) {
     return migratePromise;
   }
 
-  /** Write HOME_KEY unless it is already there. A failure is kept in memory and the write is tried again at the next ping. */
+  /**
+   * Remember that the Mac app answered: write HOME_KEY to chrome.storage.local and, where the browser has it, to
+   * chrome.storage.session, each unless it is already there. One area taking the write is enough: a worker restarted
+   * after a failed local write finds the marker in the session area. A failed write is logged and tried again at the
+   * next ping; only when neither area took it does the marker live in memory alone (homeUnstored).
+   * Not covered: both writes fail and the browser then restarts, or the worker restarts before any ping answered.
+   */
   async function recordHome(): Promise<void> {
-    try {
-      if ((await local.get(HOME_KEY))[HOME_KEY] !== HOME_MAC) await local.set({ [HOME_KEY]: HOME_MAC });
-      homeUnstored = false;
-    } catch (e) {
-      homeUnstored = true;
-      console.error(`Vani: could not record that the answers are kept by the Mac app: ${msgOf(e)}`);
+    let stored = false;
+    for (const area of session ? [local, session] : [local]) {
+      try {
+        if ((await area.get(HOME_KEY))[HOME_KEY] !== HOME_MAC) await area.set({ [HOME_KEY]: HOME_MAC });
+        stored = true;
+      } catch (e) {
+        console.error(`Vani: could not record that the answers are kept by the Mac app: ${msgOf(e)}`);
+      }
     }
+    homeUnstored = !stored;
   }
 
   /**
-   * Whether this install's bank is the Mac app's: it has answered a ping (HOME_KEY, which outlives the worker), or an
-   * older build merged a browser bank into it (a non-empty MERGED_KEY, written only after that merge). A storage area
-   * that cannot be read rejects: that is not evidence of a browser-only install.
+   * Whether this install's bank is the Mac app's: it has answered a ping (HOME_KEY in either area, which outlives the
+   * worker), or an older build merged a browser bank into it (a non-empty MERGED_KEY, written only after that merge).
+   * A storage area that cannot be read rejects: that is not evidence of a browser-only install.
    */
   async function homeIsMacApp(): Promise<boolean> {
     if (homeUnstored) return true;
     if ((await local.get(HOME_KEY))[HOME_KEY] === HOME_MAC) return true;
+    if (session && (await session.get(HOME_KEY))[HOME_KEY] === HOME_MAC) return true;
     const merged = (await local.get(MERGED_KEY))[MERGED_KEY];
     return typeof merged === "string" && merged !== "";
   }
