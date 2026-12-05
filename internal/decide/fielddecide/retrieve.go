@@ -88,13 +88,15 @@ func retrieve(label string, bank []autofill.Answer) []Candidate {
 
 // sensitiveAnswer reports whether an answer's key, wording or value is one a
 // guard pattern pins (work authorization, self-identification, consent). The
-// key is read with its separators as spaces: the patterns anchor on words.
+// key and each wording are read as written and with their separators as
+// spaces: the patterns anchor on words, so "work_authorization" is pinned only
+// once its underscore is a space.
 func sensitiveAnswer(a autofill.Answer, value string) bool {
 	if fieldtriage.Sensitive(keyWords.Replace(a.Key)) != "" || fieldtriage.Sensitive(value) != "" {
 		return true
 	}
 	for _, l := range a.Labels {
-		if fieldtriage.Sensitive(l) != "" {
+		if fieldtriage.Sensitive(l) != "" || fieldtriage.Sensitive(keyWords.Replace(l)) != "" {
 			return true
 		}
 	}

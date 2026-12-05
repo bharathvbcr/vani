@@ -365,3 +365,15 @@ func TestInputReturnsCandidatesOnlyWhenItAsked(t *testing.T) {
 		t.Fatalf("abstained: reading %s, %d candidates", in.Reading, len(in.Candidates))
 	}
 }
+
+// An answer's wordings are read with their separators as spaces, as its key
+// is: the guard patterns anchor on words, and "work_authorization" is one word
+// to them until the underscore is a space.
+func TestSensitiveAnswerReadsLabelSeparatorsAsSpaces(t *testing.T) {
+	for _, l := range []string{"work_authorization", "work-authorization", "work.authorization"} {
+		a := autofill.Answer{Key: "notes", Labels: []string{l}, Value: []string{"yes"}}
+		if !sensitiveAnswer(a, "yes") {
+			t.Errorf("label %q is not read as sensitive", l)
+		}
+	}
+}
