@@ -768,8 +768,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (kept !== undefined) { ended?.("cache"); return kept; }
       // The Mac app's timing is read here and taken off: the page and the cache get the reply without it.
       const { reply, timing } = splitSimilarTiming(await native({ op: "similar", texts: msg.texts, split: msg.split, private: msg.private, min_cos: msg.minCos }, SIMILAR_MS));
-      ended?.(timing);
-      await similarCache.set(req, reply);
+      // The call ends when the page gets its reply: after the cache write it waits for, recorded even if that write fails.
+      try {
+        await similarCache.set(req, reply);
+      } finally {
+        ended?.(timing);
+      }
       return reply;
     }
     case "appliedSignal": {

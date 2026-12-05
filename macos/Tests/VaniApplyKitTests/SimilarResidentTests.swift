@@ -11,9 +11,10 @@ final class SimilarResidentTests: XCTestCase {
     static let reply = #"{"available":true,"model":"m","split":1,"private":true,"pairs":[{"a":0,"b":1,"cos":0.93,"tier":"possible"}]}"#
 
     /// A fake vani in a directory of its own. As `answers serve` it appends its pid to `pids` and its arguments to
-    /// `serveargs`, answers hello as the file `hello` says (ok, proto2, nosimilar, die), and each similar request as
-    /// the file `mode` says at that moment (answer, slow, die, hang, hangterm, malformed, error, restart), appending the
-    /// request line to `requests`; its first answer says warm false, the later ones true. As `answers similar` it
+    /// `serveargs`, answers hello as the file `hello` says (ok, slow: a second late, stubborn: ignores SIGTERM and
+    /// stays a while after its stdin closes, proto2, nosimilar, die), and each similar request as the file `mode` says
+    /// at that moment (answer, slow, held: once the file `release` exists, die, hang, hangterm, malformed, error,
+    /// restart), appending the request line to `requests`; its first answer says warm false, the later ones true. As `answers similar` it
     /// appends its arguments to `oneshots` and prints the reply.
     struct Fake {
         let dir: URL
@@ -40,13 +41,15 @@ final class SimilarResidentTests: XCTestCase {
           echo $$ >> "$d/pids"
           printf '%s\n' "$*" >> "$d/serveargs"
           hello=$(cat "$d/hello" 2>/dev/null || echo ok)
+          [ "$hello" = stubborn ] && trap '' TERM
           n=0
           while IFS= read -r line; do
             id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
             case "$line" in
               *'"op":"hello"'*)
                 case "$hello" in
-                  ok) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello","similar"],"idle_exit_ms":120000}}\n' "$id" ;;
+                  ok|stubborn) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello","similar"],"idle_exit_ms":120000}}\n' "$id" ;;
+                  slow) /bin/sleep 1; printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello","similar"],"idle_exit_ms":120000}}\n' "$id" ;;
                   proto2) printf '{"id":"%s","ok":true,"result":{"protocol":2,"ops":["hello","similar"]}}\n' "$id" ;;
                   nosimilar) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello"]}}\n' "$id" ;;
                   die) exit 1 ;;
@@ -58,6 +61,7 @@ final class SimilarResidentTests: XCTestCase {
                 case "$mode" in
                   answer) \#(ok) ;;
                   slow) /bin/sleep 2; \#(ok) ;;
+                  held) while [ ! -f "$d/release" ]; do /bin/sleep 0.05; done; \#(ok) ;;
                   die) exit 1 ;;
                   hang) exec /bin/sleep 30 ;;
                   hangterm) trap '' TERM; exec /bin/sleep 30 ;;
@@ -68,6 +72,7 @@ final class SimilarResidentTests: XCTestCase {
             esac
           done
           echo eof >> "$d/eof"
+          [ "$hello" = stubborn ] && exec /bin/sleep 30
           exit 0
         fi
         printf '%s\n' "$*" >> "$d/oneshots"
@@ -180,7 +185,7 @@ final class SimilarResidentTests: XCTestCase {
         let res = resident(f)
         let labels = SimilarLabels(vaniBinary: f.vani, timeout: SimilarOp.processSeconds, resident: res)
         XCTAssertEqual(timing(labels.similar(r3))?.via, .resident) // started and warm
-        try f.set("mode", "slow")
+        try f.set("mode", "held")
         let first = expectation(description: "the slow request")
         let firstReply = ReplyBox()
         Thread.detachNewThread {
@@ -194,6 +199,7 @@ final class SimilarResidentTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 1.5, "the second request waited for the first")
         XCTAssertEqual(timing(second)?.via, .fallback)
         XCTAssertEqual(second["available"] as? Bool, true)
+        try f.set("release", "go") // the first is answered only now, after the second was checked
         wait(for: [first], timeout: 10)
         XCTAssertEqual(timing(firstReply.value)?.via, .resident)
         XCTAssertEqual(f.oneshots.count, 1)
@@ -297,6 +303,101 @@ final class SimilarResidentTests: XCTestCase {
         XCTAssertTrue(gone(ownedPid), "a dropped resident was left running")
     }
 
+    /// stop() while a start waits for its hello: the started process is ended, never published, and the request fails.
+    func testAStopDuringAStartEndsTheStartedProcess() throws {
+        let f = try fake()
+        try f.set("hello", "slow")
+        let res = resident(f)
+        let request = r3
+        let done = expectation(description: "the request")
+        let outcome = OutcomeBox()
+        Thread.detachNewThread {
+            outcome.set(res.ask(request, vaniSeconds: SimilarOp.vaniSeconds, until: .now() + SimilarOp.processSeconds))
+            done.fulfill()
+        }
+        let end = Date().addingTimeInterval(5)
+        while f.pids.isEmpty, Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        let pid = try XCTUnwrap(f.pids.first, "the start did not spawn")
+        res.stop()
+        wait(for: [done], timeout: 10)
+        XCTAssertEqual(outcome.reason?.contains("stopped while it started"), true, "\(String(describing: outcome.reason))")
+        XCTAssertNil(res.pid, "a process started before the stop was published after it")
+        XCTAssertTrue(gone(pid), "the process started before the stop was left running")
+    }
+
+    /// The sweep during a start from a file that has since been replaced ends that start's process too.
+    func testASweepDuringAStartFromAReplacedBinaryEndsIt() throws {
+        let f = try fake()
+        try f.set("hello", "slow")
+        let res = resident(f)
+        let request = r3
+        let done = expectation(description: "the request")
+        let outcome = OutcomeBox()
+        Thread.detachNewThread {
+            outcome.set(res.ask(request, vaniSeconds: SimilarOp.vaniSeconds, until: .now() + SimilarOp.processSeconds))
+            done.fulfill()
+        }
+        let end = Date().addingTimeInterval(5)
+        while f.pids.isEmpty, Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        let pid = try XCTUnwrap(f.pids.first, "the start did not spawn")
+        try replace(f, version: "2")
+        res.stopIfReplaced()
+        wait(for: [done], timeout: 10)
+        XCTAssertEqual(outcome.reason?.contains("stopped while it started"), true, "\(String(describing: outcome.reason))")
+        XCTAssertNil(res.pid)
+        XCTAssertTrue(gone(pid), "the process from the replaced binary was left running")
+    }
+
+    /// A newline-terminated line over maxLineBytes, read whole in one go, is never handed on as a line.
+    func testAnOversizedCompleteLineIsNeverHandedOn() throws {
+        let pipe = Pipe()
+        let lines = SimilarResident.Lines()
+        var payload = Data(#"{"id":"a","ok":true}"#.utf8) + Data([0x0A])
+        payload.append(Data(repeating: UInt8(ascii: "x"), count: SimilarResident.maxLineBytes + 1))
+        payload.append(0x0A)
+        payload.append(Data(#"{"id":"b","ok":true}"#.utf8) + Data([0x0A]))
+        let reader = pipe.fileHandleForReading
+        let done = expectation(description: "the reader")
+        Thread.detachNewThread {
+            SimilarResident.read(reader.fileDescriptor, into: lines)
+            done.fulfill()
+        }
+        XCTAssertTrue(JobsServeClient.writeAll(payload, to: pipe.fileHandleForWriting.fileDescriptor))
+        try pipe.fileHandleForWriting.close()
+        wait(for: [done], timeout: 10)
+        guard case .line = lines.next(until: .now() + 1, id: "a") else { return XCTFail("the first line was lost") }
+        switch lines.next(until: .now() + 1, id: "b") {
+        case .tooLong: break
+        case .line(let d): XCTFail("a line of \(d.count) bytes was handed on")
+        case let other: XCTFail("\(other)")
+        }
+    }
+
+    /// Turning the resident off stops one already running off the request's path: the request does not wait out the
+    /// graces of a process that ignores its stdin closing and SIGTERM, and that process still ends.
+    func testTheOffSwitchDoesNotHoldTheRequest() throws {
+        let suite = "dev.vbcr.vani.apply.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        let f = try fake()
+        try f.set("hello", "stubborn")
+        let settings = try tempDir(self)
+        try DraftSettings(vaniStateDir: f.dir.appendingPathComponent("state").path).save(to: settings)
+        SimilarResident.clearExiting()
+        addTeardownBlock { SimilarResident.stopShared(); SimilarResident.clearExiting() }
+        defaults.set(true, forKey: SimilarResident.defaultsKey)
+        let on = DraftSettings.similar(loadingFrom: settings, vaniBinary: f.vani, resident: true, defaults: defaults).similar(r3)
+        XCTAssertEqual(timing(on)?.via, .resident)
+        let pid = try XCTUnwrap(f.pids.first)
+
+        defaults.set(false, forKey: SimilarResident.defaultsKey)
+        let started = Date()
+        let backend = DraftSettings.similar(loadingFrom: settings, vaniBinary: f.vani, resident: true, defaults: defaults)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.75, "the off switch waited for the resident to stop")
+        XCTAssertEqual(timing(backend.similar(r3))?.via, .oneshot)
+        XCTAssertTrue(gone(pid, within: 10), "the resident was left running")
+    }
+
     /// The hello this client accepts, and the ones it does not.
     func testHelloProblems() {
         func line(_ s: String) -> Data { Data(s.utf8) }
@@ -308,6 +409,19 @@ final class SimilarResidentTests: XCTestCase {
                     "not json", ""] {
             XCTAssertNotNil(SimilarResident.helloProblem(line(bad)), bad)
         }
+    }
+}
+
+private final class OutcomeBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcome: SimilarResident.Outcome?
+    func set(_ o: SimilarResident.Outcome) { lock.lock(); outcome = o; lock.unlock() }
+    /// The failure's reason, or nil when it answered (or has not returned).
+    var reason: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .failed(let why) = outcome { return why }
+        return nil
     }
 }
 

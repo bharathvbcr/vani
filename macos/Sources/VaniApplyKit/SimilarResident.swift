@@ -50,6 +50,10 @@ public final class SimilarResident: @unchecked Sendable {
 
     private let lock = NSLock()
     private var running: Running?
+    /// Bumped by `stop` and `stopIfReplaced`: a start that began before a bump ends its process instead of publishing it.
+    private var generation = 0
+    /// The file a start in progress spawned from, so `stopIfReplaced` can tell a start from a replaced binary.
+    private var starting: BinaryIdentity?
     private var busy = false
     private var nextID = 0
     private var startsCount = 0
@@ -124,22 +128,29 @@ public final class SimilarResident: @unchecked Sendable {
     }
 
     /// Stops the process, if one runs, and waits for it to exit: stdin closed, then SIGTERM, then SIGKILL, `grace` apart.
+    /// A start in progress ends its process instead of publishing it.
     public func stop() {
         lock.lock()
         let r = running
         running = nil
+        generation += 1
         lock.unlock()
         if let r { Self.end(r, grace: grace, closeFirst: true) }
     }
 
-    /// Stops the process when it was started from a file the binary's path no longer names.
+    /// Stops the process when it was started from a file the binary's path no longer names, and a start in progress
+    /// from such a file.
     func stopIfReplaced() {
+        let now = BinaryIdentity(binary)
         lock.lock()
+        if let s = starting, s != now { generation += 1 }
         let r = running
-        lock.unlock()
-        guard let r, BinaryIdentity(binary) != r.identity else { return }
-        lock.lock()
-        if running === r { running = nil }
+        guard let r, now != r.identity else {
+            lock.unlock()
+            return
+        }
+        running = nil
+        generation += 1
         lock.unlock()
         Self.end(r, grace: grace, closeFirst: true)
     }
@@ -166,15 +177,21 @@ public final class SimilarResident: @unchecked Sendable {
         return r
     }
 
-    /// Stops the shared resident and waits for it to exit. With `exiting` (the agent's call before it exits) none
-    /// starts again in this process.
-    public static func stopShared(exiting: Bool = false) {
+    /// Stops the shared resident. With `wait` (the default) it returns once the process has exited; without, the stop
+    /// runs on a thread of its own and the call returns at once (the off switch, on a request's path). With `exiting`
+    /// (the agent's call before it exits) none starts again in this process.
+    public static func stopShared(exiting: Bool = false, wait: Bool = true) {
         sharedLock.lock()
         if exiting { self.exiting = true }
         let r = current?.1
         current = nil
         sharedLock.unlock()
-        r?.stop()
+        guard let r else { return }
+        if wait {
+            r.stop()
+        } else {
+            Thread.detachNewThread { r.stop() }
+        }
     }
 
     /// The agent's periodic check: stops the shared resident if its binary was replaced.
@@ -291,6 +308,11 @@ public final class SimilarResident: @unchecked Sendable {
         p.standardError = FileHandle.nullDevice
         let exited = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in exited.signal() }
+        lock.lock()
+        let gen = generation
+        starting = identity
+        lock.unlock()
+        defer { lock.lock(); starting = nil; lock.unlock() }
         do { try p.run() } catch {
             return .failure(StartError(reason: "the resident process did not start: \(error.localizedDescription)"))
         }
@@ -319,9 +341,13 @@ public final class SimilarResident: @unchecked Sendable {
                 reason = why
             } else {
                 lock.lock()
-                running = r
+                let current = generation == gen
+                if current { running = r }
                 lock.unlock()
-                return .success(r)
+                if current { return .success(r) }
+                // stop() or stopIfReplaced() ran while it started: it must not outlive them.
+                detachAndEnd(r)
+                return .failure(StartError(reason: "the resident process was stopped while it started"))
             }
         case .eof: reason = "the resident process ended before its hello"
         case .tooLong: reason = "the resident process's hello was not a line it sends"
@@ -410,8 +436,9 @@ public final class SimilarResident: @unchecked Sendable {
         var value: Bool { lock.lock(); defer { lock.unlock() }; return ok }
     }
 
-    /// Reads lines until the process's stdout ends or sends a line longer than `maxLineBytes`.
-    private static func read(_ fd: Int32, into lines: Lines) {
+    /// Reads lines until the process's stdout ends or sends a line longer than `maxLineBytes`: a complete line is
+    /// measured before it is handed on, and so is the unfinished one left in the buffer.
+    static func read(_ fd: Int32, into lines: Lines) {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
@@ -420,6 +447,10 @@ public final class SimilarResident: @unchecked Sendable {
             if n <= 0 { break }
             buffer.append(contentsOf: chunk.prefix(n))
             while let nl = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                guard nl - buffer.startIndex <= maxLineBytes else {
+                    lines.finish(.tooLong)
+                    return
+                }
                 lines.push(buffer.subdata(in: buffer.startIndex..<nl))
                 buffer.removeSubrange(buffer.startIndex...nl)
             }

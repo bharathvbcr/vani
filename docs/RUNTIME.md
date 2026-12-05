@@ -529,9 +529,12 @@ first `similar` request (never on the app's launch-time call to the agent), load
 first request that needs one, and exits after 120 s with no request, when its stdin closes (the agent
 exiting, however it exits) and before the agent's own idle exit; the memory comes back only by that
 exit. Each request keeps the one-shot's bounds (vani 5 s, hard limit 7 s); a process that has not
-answered by the hard limit is terminated, then killed, and the next request starts a fresh one. A
-request that finds another in flight, and any failure (start, hello, broken pipe, a malformed line,
-an error reply, a replaced vani binary), runs the one-shot once in what is left of the same 7 s, and
+answered by the hard limit is terminated, then killed, and the next request starts a fresh one. The
+process also ends by itself after a request whose model call outlived its deadline (the call is
+answered "ran out of time" first), and after one the model failed (unavailable, a bad answer, a
+panic: that request is refused `E_RESTART` and runs the one-shot), so a stuck or broken model is
+never asked again. A request that finds another in flight, and any failure (start, hello, broken
+pipe, a malformed line, an error reply, a replaced vani binary), runs the one-shot once in what is left of the same 7 s, and
 the fill report shows it as `fallback`. A private request leaves nothing in it: no vector cache, no
 log line. The Chrome host stays one-shot: it is a process per native message. Turn the resident
 process off (every request one-shot) with

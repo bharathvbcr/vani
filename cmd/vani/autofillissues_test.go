@@ -331,6 +331,28 @@ func TestAutofillIssuesTimingShowsTheMeaningCheckSplit(t *testing.T) {
 	if !strings.Contains(js, `"similar_native":{"reports":1,"made":4,"entries":3,"n":2,`) {
 		t.Errorf("JSON lacks the meaning-check split:\n%s", js)
 	}
+	// Only entries with no native time: the outcome counts, never medians of nothing printed as 0 ms.
+	untimed := issuesLine(t, "2026-12-05T10:00:00.000Z", "b1", "jobs.example", func(_, rep map[string]any) {
+		rep["ms"].(map[string]any)["similar"] = []any{
+			map[string]any{"via": "cache", "wall": 4},
+			map[string]any{"via": "untimed", "wall": 900},
+			map[string]any{"via": "pending", "wall": 5000},
+		}
+		rep["calls"].(map[string]any)["similar"] = 3
+	})
+	writeIssuesLog(t, home, untimed)
+	notTimed, _ := x.mustCode(t, exitOK, "autofill", "issues", "--timing")
+	for _, want := range []string{
+		"meaning check calls over 1 reports: 3 of 3 calls reported, none timed in the Mac app",
+		"cached 1, untimed 1, unanswered at the report 1",
+	} {
+		if !strings.Contains(notTimed, want) {
+			t.Errorf("--timing lacks %q:\n%s", want, notTimed)
+		}
+	}
+	if strings.Contains(notTimed, "native median 0 ms") || strings.Contains(notTimed, "overhead median 0 ms") {
+		t.Errorf("no call was timed, yet medians print:\n%s", notTimed)
+	}
 	only := issuesLine(t, "2026-12-05T10:00:00.000Z", "b1", "jobs.example", nil)
 	writeIssuesLog(t, home, only)
 	none, _ := x.mustCode(t, exitOK, "autofill", "issues", "--timing")

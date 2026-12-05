@@ -388,13 +388,13 @@ func TestAnswersServeDeadline(t *testing.T) {
 	}
 }
 
-// An Embed that never returns (it ignores its context) holds neither the next request's deadline nor the idle exit:
-// each request is answered at its deadline, and the idle exit closes through the joined closer, which defers the
-// close until that Embed returns.
-func TestAnswersServeAStuckEmbedBlocksNothing(t *testing.T) {
+// An Embed that never returns (it ignores its context) is never joined by a second one: the request is answered at
+// its deadline, and the process then ends by itself (no stdin close, no idle clock) instead of taking the next
+// request into the same model. The close is not run under that Embed: it is deferred until it returns.
+func TestAnswersServeEndsAfterAnEmbedItLeftRunning(t *testing.T) {
 	_, emb := similarSetup(t)
 	c := countModel(t, emb)
-	shortJoin(t, 100*time.Millisecond)
+	shortJoin(t, 10*time.Second) // the ending process must not wait this out
 	var notes syncBuffer
 	t.Cleanup(setEmbedLateCloseNotes(&notes))
 	release := make(chan struct{})
@@ -405,21 +405,23 @@ func TestAnswersServeAStuckEmbedBlocksNothing(t *testing.T) {
 			close(release)
 		}
 	})
+	var embeds atomic.Int32
 	emb.hook = func(context.Context, []string) ([][]float32, error, bool) {
+		embeds.Add(1)
 		<-release
 		return nil, errors.New("released"), true
 	}
 	a := startAnswersServe(t, time.Second)
-	for i := range 2 {
-		start := time.Now()
-		s := simReplyOf(t, a.ask(fmt.Sprint(i), `{"texts":["a b","c d"],"private":true}`))
-		if d := time.Since(start); d > 4*time.Second || s.Available || !strings.Contains(s.Reason, "ran out of time") {
-			t.Fatalf("request %d after %v: %+v", i, d, s)
-		}
+	start := time.Now()
+	s := simReplyOf(t, a.ask("0", `{"texts":["a b","c d"],"private":true}`))
+	if d := time.Since(start); d > time.Second+answersServeBackstop+time.Second || s.Available || !strings.Contains(s.Reason, "ran out of time") {
+		t.Fatalf("after %v: %+v", d, s)
 	}
-	a.idle <- time.Now()
-	if err := a.ended(5 * time.Second); err != nil {
+	if err := a.ended(2 * time.Second); err != nil {
 		t.Fatal(err)
+	}
+	if n := embeds.Load(); n != 1 {
+		t.Fatalf("%d Embed calls entered the model, want 1", n)
 	}
 	if !strings.Contains(a.stderr.String(), "embedding still running") {
 		t.Errorf("stderr %q, want the deferred close named", a.stderr.String())
@@ -437,8 +439,66 @@ func TestAnswersServeAStuckEmbedBlocksNothing(t *testing.T) {
 	}
 }
 
+// A pass the model fails (an error, a panic) is E_RESTART with the model's reply in error.reply, and the process
+// closes the model and ends: the next request starts a fresh process with a fresh model, as a one-shot would load one.
+func TestAnswersServeEndsAfterTheModelFails(t *testing.T) {
+	for name, hook := range map[string]func(context.Context, []string) ([][]float32, error, bool){
+		"error": func(context.Context, []string) ([][]float32, error, bool) {
+			return nil, errors.New("synthetic poisoned runtime"), true
+		},
+		"panic": func(context.Context, []string) ([][]float32, error, bool) { panic("synthetic native panic") },
+		"bad rows": func(context.Context, []string) ([][]float32, error, bool) {
+			return [][]float32{{1, 0}}, nil, true
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, emb := similarSetup(t)
+			c := countModel(t, emb)
+			emb.hook = hook
+			a := startAnswersServe(t, similarDefaultTimeout)
+			r := a.ask("1", `{"texts":["a b","c d"],"private":true}`)
+			if r.OK || r.Error == nil || r.Error.Code != serveErrRestart || !r.Error.Retryable {
+				t.Fatalf("%+v", r)
+			}
+			var reply simReply
+			if err := json.Unmarshal(r.Error.Reply, &reply); err != nil || reply.Available || reply.Reason == "" {
+				t.Fatalf("error.reply %s (%v)", r.Error.Reply, err)
+			}
+			if err := a.ended(5 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if c.opens.Load() != 1 || c.closes.Load() != 1 {
+				t.Errorf("opens %d closes %d, want 1 and 1", c.opens.Load(), c.closes.Load())
+			}
+		})
+	}
+}
+
+// An Embed that returns a little after its deadline (within answersServeAbandonWait) is not left running: the
+// process answers and goes on taking requests.
+func TestAnswersServeKeepsServingAfterALateEmbedReturns(t *testing.T) {
+	_, emb := similarSetup(t)
+	var calls atomic.Int32
+	emb.hook = func(ctx context.Context, _ []string) ([][]float32, error, bool) {
+		if calls.Add(1) > 1 {
+			return nil, nil, false
+		}
+		<-ctx.Done()
+		time.Sleep(answersServeAbandonWait / 5)
+		return nil, ctx.Err(), true
+	}
+	a := startAnswersServe(t, time.Second)
+	if s := simReplyOf(t, a.ask("0", `{"texts":["a b","c d"]}`)); s.Available || !strings.Contains(s.Reason, "ran out of time") {
+		t.Fatalf("%+v", s)
+	}
+	if s := simReplyOf(t, a.ask("1", `{"texts":["a b","c d"]}`)); !s.Available {
+		t.Fatalf("%+v", s)
+	}
+}
+
 // A pass that ignores its deadline is answered answersServeBackstop after it, and the process takes no other
-// request (E_BUSY) until that pass returns.
+// request (E_BUSY) until that pass returns. Its warm is the model's state when the request was accepted: cold here,
+// though the pass opened the model before it stuck.
 func TestAnswersServeBackstopAnswersAPassThatIgnoresItsDeadline(t *testing.T) {
 	similarSetup(t)
 	release := make(chan struct{})
@@ -450,9 +510,13 @@ func TestAnswersServeBackstopAnswersAPassThatIgnoresItsDeadline(t *testing.T) {
 	t.Cleanup(func() { similarTiers = old })
 	a := startAnswersServe(t, time.Second)
 	start := time.Now()
-	s := simReplyOf(t, a.ask("1", `{"texts":["LinkedIn URL","LinkedIn profile URL"]}`))
-	if d := time.Since(start); d < time.Second || d > time.Second+answersServeBackstop+2*time.Second || s.Available || !strings.Contains(s.Reason, "ran out of time") {
+	r1 := a.ask("1", `{"texts":["LinkedIn URL","LinkedIn profile URL"]}`)
+	s := simReplyOf(t, r1)
+	if d := time.Since(start); d < time.Second || d > time.Second+answersServeBackstop+time.Second || s.Available || !strings.Contains(s.Reason, "ran out of time") {
 		t.Fatalf("after %v: %+v", d, s)
+	}
+	if *r1.Warm {
+		t.Errorf("backstop reply says warm; the model was cold when the request was accepted")
 	}
 	if r := a.ask("2", `{"texts":["a b","c d"]}`); r.OK || r.Error.Code != serveErrBusy || !r.Error.Retryable {
 		t.Fatalf("%+v", r)

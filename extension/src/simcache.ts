@@ -219,13 +219,14 @@ export type SimilarTimings = ReturnType<typeof createSimilarTimings>;
  */
 export function withSimilarCalls(report: FillReport, calls: readonly SimilarCall[]): FillReport {
   if (!report.ms) return report;
+  const utf8 = new TextEncoder();
   const { similar: _page, ...ms } = report.ms;
   const bare: FillReport = { ...report, ms };
   if (report.trigger !== "fill" || calls.length === 0) return bare;
   let keep = Math.min(calls.length, MAX_SIMILAR_CALLS);
   while (keep > 0) {
     const r: FillReport = { ...report, ms: { ...ms, similar: calls.slice(0, keep) } };
-    if (new TextEncoder().encode(JSON.stringify(r)).length <= MAX_REPORT_BYTES) {
+    if (utf8.encode(JSON.stringify(r)).length <= MAX_REPORT_BYTES) {
       const checked = validateFillReport(r);
       if (checked !== null) return checked;
     }

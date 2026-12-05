@@ -215,8 +215,9 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     /// unreadable file every request is unavailable, with the reason: never the default config.
     ///
     /// `resident` (the vani agent's) asks the agent's shared `vani answers serve` first (SimilarResident.swift) unless
-    /// `defaults` (the app's domain) turns it off, in which case a resident already running is stopped, so its memory comes
-    /// back now rather than at its idle exit. The Chrome host passes false: it is a process per message.
+    /// `defaults` (the app's domain) turns it off, in which case a resident already running is stopped on a thread of its
+    /// own (its graces would otherwise come out of this request's budget), so its memory comes back now rather than at
+    /// its idle exit. The Chrome host passes false: it is a process per message.
     public static func similar(loadingFrom directory: URL, vaniBinary: URL, resident: Bool = false,
                                defaults: UserDefaults? = UserDefaults(suiteName: SimilarResident.defaultsDomain)) -> SimilarBackend {
         do {
@@ -227,7 +228,7 @@ public struct DraftSettings: Codable, Equatable, Sendable {
                 if SimilarResident.isEnabled(defaults) {
                     kept = SimilarResident.shared(binary: vaniBinary, configPath: config, stateDir: state)
                 } else {
-                    SimilarResident.stopShared()
+                    SimilarResident.stopShared(wait: false)
                 }
             }
             return SimilarLabels(vaniBinary: vaniBinary, configPath: config, stateDir: state, timeout: SimilarOp.processSeconds,

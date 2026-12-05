@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -102,23 +103,89 @@ type SimilarCall struct {
 	Warm   *bool  `json:"warm"`
 }
 
-// similarCall reads one entry the way fillreportwire.ts keeps it: a native time exactly where the via is timed (warm
-// too for the resident process), nothing of the sort elsewhere. Anything else is an untimed call of unknown wall time.
+// maxSimilarMs is the longest time an entry may carry (fillreportwire.ts MAX_MS).
+const maxSimilarMs = 600_000
+
+// similarCall reads one entry exactly as fillreportwire.ts similarCall keeps it: an object of only via, wall, native
+// and warm; via a string of 1 to 24 lowercase letters and underscores; wall an integer from 0 to maxSimilarMs; and,
+// for a known via, a native time of the same bounds exactly where the via is timed and warm (a boolean) exactly for
+// the resident process. A via of that shape the reader does not know is untimed with its wall, as the extension keeps
+// it. An entry the extension would refuse is an untimed call of unknown wall time here: it is counted, never timed.
 func similarCall(raw jsontext.Value) SimilarCall {
-	var c SimilarCall
-	if json.Unmarshal(raw, &c) != nil || c.Wall < 0 {
-		return SimilarCall{Via: "untimed"}
+	refused := SimilarCall{Via: "untimed"}
+	var fields map[string]jsontext.Value
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return refused
 	}
-	timed := c.Via == "oneshot" || c.Via == "resident" || c.Via == "fallback"
-	switch {
-	case timed && (c.Native == nil || *c.Native < 0 || (c.Via == "resident") != (c.Warm != nil)):
-		return SimilarCall{Via: "untimed", Wall: c.Wall}
-	case !timed && (c.Native != nil || c.Warm != nil):
-		return SimilarCall{Via: "untimed", Wall: c.Wall}
-	case !timed && c.Via != "cache" && c.Via != "pending":
-		c.Via = "untimed"
+	for k := range fields {
+		if k != "via" && k != "wall" && k != "native" && k != "warm" {
+			return refused
+		}
 	}
+	var via string
+	if v, ok := fields["via"]; !ok || v.Kind() != '"' || json.Unmarshal(v, &via) != nil || !similarViaShape(via) {
+		return refused
+	}
+	wall, ok := similarMs(fields, "wall")
+	if !ok {
+		return refused
+	}
+	_, hasNative := fields["native"]
+	warmRaw, hasWarm := fields["warm"]
+	switch via {
+	case "cache", "untimed", "pending":
+		if hasNative || hasWarm {
+			return refused
+		}
+		return SimilarCall{Via: via, Wall: wall}
+	case "oneshot", "resident", "fallback":
+	default:
+		return SimilarCall{Via: "untimed", Wall: wall}
+	}
+	native, ok := similarMs(fields, "native")
+	if !ok {
+		return refused
+	}
+	c := SimilarCall{Via: via, Wall: wall, Native: &native}
+	if via != "resident" {
+		if hasWarm {
+			return refused
+		}
+		return c
+	}
+	var warm bool
+	if !hasWarm || (warmRaw.Kind() != 't' && warmRaw.Kind() != 'f') || json.Unmarshal(warmRaw, &warm) != nil {
+		return refused
+	}
+	c.Warm = &warm
 	return c
+}
+
+// similarViaShape is fillreportwire.ts VIA_SHAPE: 1 to 24 of a-z and underscore.
+func similarViaShape(s string) bool {
+	if len(s) == 0 || len(s) > 24 {
+		return false
+	}
+	for i := range len(s) {
+		if b := s[i]; (b < 'a' || b > 'z') && b != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// similarMs is fillreportwire.ts strictInt(x, MAX_MS) on fields[key]: a JSON number that is a whole number from 0 to
+// maxSimilarMs (1.0 is one, as in JavaScript); absent, null or anything else is not.
+func similarMs(fields map[string]jsontext.Value, key string) (int, bool) {
+	v, ok := fields[key]
+	if !ok || v.Kind() != '0' {
+		return 0, false
+	}
+	var f float64
+	if json.Unmarshal(v, &f) != nil || f != math.Trunc(f) || f < 0 || f > maxSimilarMs {
+		return 0, false
+	}
+	return int(f), true
 }
 
 // ErrInfo is the error a report carries, page-influenced text.

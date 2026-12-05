@@ -5321,6 +5321,189 @@
       "out": null
     },
     {
+      "name": "similar oneshot without wall refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "oneshot",
+              "native": 900
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar wall over the ms cap refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "resident",
+              "wall": 600001,
+              "native": 900,
+              "warm": true
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
+      "name": "similar fallback with a null native refused",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "workday",
+        "scan": {
+          "fields": 14,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 11,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "no_option",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about us?",
+            "name": "source",
+            "automationId": "sourceDropdown",
+            "autocomplete": "",
+            "required": true,
+            "options": 12
+          }
+        ],
+        "ms": {
+          "total": 9400,
+          "firstWrite": 6100,
+          "bank": 2100,
+          "scan": 120,
+          "meaning": 5900,
+          "contacts": 800,
+          "choose": 0,
+          "rounds": [
+            {
+              "fill": 2100,
+              "settle": 600
+            }
+          ],
+          "bankNative": 1900,
+          "bankChunks": 3,
+          "similar": [
+            {
+              "via": "fallback",
+              "wall": 1200,
+              "native": null
+            }
+          ]
+        },
+        "calls": {
+          "contacts": 1,
+          "choose": 0,
+          "similar": 4
+        }
+      },
+      "out": null
+    },
+    {
       "name": "a Workday prompt left undone names why",
       "in": {
         "v": 1,
