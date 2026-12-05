@@ -1,6 +1,7 @@
 package fielddecide
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -271,5 +272,38 @@ func TestEventTimeIsTakenUnderTheLock(t *testing.T) {
 	}
 	if want := time.Unix(5*3600, 0).UTC().Format(time.RFC3339); evs[0].Time != want {
 		t.Fatalf("event time %s, want %s (the time the lock was taken)", evs[0].Time, want)
+	}
+}
+
+// The newline that repairs a torn tail counts toward the size bound: a torn log
+// one record short of the bound rotates instead of growing past what ReadEvents
+// will read.
+func TestATornTailAtTheSizeBoundStillRotates(t *testing.T) {
+	probe := t.TempDir()
+	if err := newAsker(true, nil, probe).Record(answered(FamilySelect, 0, 3), 2); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(filepath.Join(probe, EventDir, EventFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := int(st.Size()) // one record's line, its newline included; the time stamp is fixed width
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, EventDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, EventDir, EventFile), bytes.Repeat([]byte{'x'}, MaxEventBytes-n), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := newAsker(true, nil, dir).Record(answered(FamilySelect, 0, 3), 2); err != nil {
+		t.Fatal(err)
+	}
+	evs, skipped, err := ReadEvents(dir)
+	if err != nil {
+		t.Fatalf("the log grew past its bound: %v", err)
+	}
+	if len(evs) != 1 || skipped != 1 {
+		t.Fatalf("got %d events, %d skipped; want the record and the torn fragment", len(evs), skipped)
 	}
 }
