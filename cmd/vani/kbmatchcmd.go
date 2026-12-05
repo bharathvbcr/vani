@@ -630,12 +630,15 @@ func (r *kbmatchRecorder) commit() error {
 // way. A model that abstained on one thin posting is not such a failure.
 func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store, cands []kbmatchCandidate, d kbmatch.Digest, backend, model string, rec *kbmatchRecorder, res *kbmatchAskResult) error {
 	counts := map[string]int{}
-	var asked, unread, streak, sinceSave, focused int
+	var asked, answered, unread, streak, sinceSave, focused int
 	var stopped string
-	// Whatever the run's end, say when Save let paid answers go: the store
-	// reports it, and the owner is told here, to the stream the other progress
-	// lines use (stderr under --json) and in the JSON result.
+	// Whatever the run's end (an error return included, which --json still
+	// prints), the result says what was asked, answered and kept; and when Save
+	// let paid answers go, the store reports it and the owner is told here, to
+	// the stream the other progress lines use (stderr under --json) and in the
+	// JSON result.
 	defer func() {
+		*res = kbmatchAskResult{Asked: asked, Answered: answered, ByValue: counts, NotRead: unread, Focused: focused, Stopped: stopped}
 		if n := st.Dropped(); n > 0 {
 			res.Dropped = n
 			fmt.Fprintf(e.stdout, "kbmatch: dropped %d oldest answer(s) to keep the store under %d MiB\n", n, kbmatch.MaxFileBytes>>20)
@@ -648,8 +651,8 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 		sinceSave = 0
 		return st.Save()
 	}
-	// keep puts an answer into the store; it is the one place an answer is
-	// kept, whether the run goes on or stops on a teacher-row failure.
+	// keep puts an answer into the store and counts it; it is the one place an
+	// answer is kept, whether the run goes on or stops on a teacher-row failure.
 	keep := func(c kbmatchCandidate, v kbmatch.Verdict) error {
 		mode := kbmatch.ModeFull
 		if v.Focused {
@@ -659,6 +662,11 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 			return err
 		}
 		sinceSave++
+		answered++
+		counts[v.Value]++
+		if v.Focused {
+			focused++
+		}
 		return nil
 	}
 	for _, c := range cands {
@@ -676,6 +684,8 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 				if kerr := keep(c, v); kerr != nil {
 					return errors.Join(rerr, kerr)
 				}
+			} else {
+				unread++
 			}
 			if serr := save(); serr != nil {
 				return errors.Join(rerr, serr)
@@ -706,13 +716,9 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 			continue
 		}
 		streak = 0
-		if v.Focused {
-			focused++
-		}
 		if err := keep(c, v); err != nil {
 			return err
 		}
-		counts[v.Value]++
 		if sinceSave >= kbMatchSaveEvery {
 			if err := save(); err != nil {
 				return err
@@ -726,8 +732,7 @@ func (e *env) kbmatchAsk(ctx context.Context, j kbmatch.Judge, st *kbmatch.Store
 	for _, o := range jobinsight.KBMatchOrder {
 		parts = append(parts, fmt.Sprintf("%s %d", o, counts[o]))
 	}
-	*res = kbmatchAskResult{Asked: asked, Answered: asked - unread, ByValue: counts, NotRead: unread, Focused: focused, Stopped: stopped}
-	fmt.Fprintf(e.stdout, "kbmatch: asked %d, answered %d (%s), not read %d; %d of the questions carried embedding-picked evidence\n", asked, asked-unread, strings.Join(parts, ", "), unread, focused)
+	fmt.Fprintf(e.stdout, "kbmatch: asked %d, answered %d (%s), not read %d; %d of the questions carried embedding-picked evidence\n", asked, answered, strings.Join(parts, ", "), unread, focused)
 	if rec != nil {
 		fmt.Fprintf(e.stdout, "kbmatch: kept %d new teacher row(s) in %s\n", rec.recorded, eval.TeacherFile)
 	}
