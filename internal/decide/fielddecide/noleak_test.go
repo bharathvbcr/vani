@@ -210,3 +210,44 @@ func TestPersonalAnswersNeverReachTheQuestion(t *testing.T) {
 		}
 	}
 }
+
+// A site can render the applicant's own emails or phones as a select's
+// options; an option with a contact shape (fieldtriage.PersonalShape: email,
+// web address, phone) or one the check cannot read keeps the whole field out
+// of a question. The label is not read for names or places: "Country" is
+// asked, and so are options that are numbers but not phone numbers.
+func TestPersonalShapedOptionsNeverReachTheSelectQuestion(t *testing.T) {
+	for name, o := range map[string][]string{
+		"email among neutral":   {"Remote", "pers-1@example.test", "Hybrid"},
+		"phone among neutral":   {"Remote", "+1 555 010 0199", "Hybrid"},
+		"email and phone":       {"PERS-A@Example.Test", "(555) 010-0199"},
+		"padded mixed-case url": {"Remote", "  WWW.Example.Test/pers  "},
+		"ten digits":            {"Remote", "5550100199"},
+		"local number":          {"Remote", "555-0100"},
+		"not UTF-8":             {"Remote", "pers \xff"},
+		"over the label cap":    {"Remote", strings.Repeat("x", fieldtriage.MaxLabelRunes+1)},
+	} {
+		f := &fake{reply: pick(0)}
+		p := newAsker(true, f, t.TempDir()).Select(context.Background(), choiceField("Contact preference", o))
+		if p.Reading != decide.NotAsked || p.Detail != "personal_field" || f.calls() != 0 {
+			t.Errorf("%s: %+v, %d calls", name, p, f.calls())
+		}
+		for _, q := range f.asked {
+			t.Errorf("%s: a personal-shaped option reached the backend: %q", name, q.Slots[0].Options)
+		}
+	}
+	// Numbers that are not phone numbers, and place names, are still asked.
+	for name, o := range map[string][]string{
+		"years":      {"2019", "2020", "2021"},
+		"small":      {"10", "25", "100"},
+		"year range": {"2019-2023", "2024-2026"},
+		"salary":     {"100000", "120000", "140000"},
+		"countries":  {"Canada", "Mexico", "United States"},
+	} {
+		f := &fake{reply: pick(0)}
+		p := newAsker(true, f, t.TempDir()).Select(context.Background(), choiceField("Country", o))
+		if p.Reading != decide.Answered || f.calls() != 1 {
+			t.Errorf("%s: %+v, %d calls; want it asked", name, p, f.calls())
+		}
+	}
+}

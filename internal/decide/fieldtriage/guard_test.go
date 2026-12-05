@@ -213,3 +213,24 @@ func TestPersonalValueReadsContactShapes(t *testing.T) {
 		}
 	}
 }
+
+// PersonalShape reads shape only: what the phone shape is (a leading "+" and
+// six or more digits, ten or more digits, or a 3-4 local number) and what it
+// is not (a year, a small number, a year range, a salary).
+func TestPersonalShapeReadsShapeNotWords(t *testing.T) {
+	for _, s := range []string{"x@example.test", "  WWW.Example.Test  ", "https://example.test", "+1 555 010 0199", "+44 20 7946 0000",
+		"(555) 010-0199", "5550100199", "555-0100", "555.0100", "pre\xffferred",
+		strings.Repeat("x", MaxLabelRunes+1),
+		"120000-140000", // known over-breadth: ten or more digits with separators reads as a phone
+	} {
+		if !PersonalShape(s) {
+			t.Errorf("PersonalShape(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"", "2019", "10", "2019-2023", "2019 - 2023", "100000", "1,000,000",
+		"Email", "Phone", "Country", "State", "First name", "Remote"} {
+		if PersonalShape(s) {
+			t.Errorf("PersonalShape(%q) = true, want false", s)
+		}
+	}
+}
