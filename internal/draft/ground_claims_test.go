@@ -537,8 +537,14 @@ func adversarialRun(k int) time.Duration {
 // limit times the best small-size time, else a message with every sample. A
 // burst of machine load then lands on both sizes instead of inflating only the
 // phase it happened to hit, and the minimum per size is the estimate noise
-// disturbs least. A full-size sample over ceiling is reported at once.
+// disturbs least. A full-size sample over ceiling is reported at once. A check
+// that cannot compute a ratio (no runs, or a small-size minimum that is not
+// positive, which would give +Inf or NaN and NaN > limit is false) is an error
+// message, never a pass.
 func growthError(sample func(k int) time.Duration, runs int, limit float64, ceiling time.Duration) string {
+	if runs <= 0 {
+		return "no samples: runs must be positive"
+	}
 	var smalls, fulls []time.Duration
 	for i := 0; i < runs; i++ {
 		smalls = append(smalls, sample(1))
@@ -549,6 +555,9 @@ func growthError(sample func(k int) time.Duration, runs int, limit float64, ceil
 		}
 	}
 	small, full := slices.Min(smalls), slices.Min(fulls)
+	if small <= 0 {
+		return fmt.Sprintf("smallest small-size sample is %s, so no growth ratio can be computed; samples small %v full %v", small, smalls, fulls)
+	}
 	if ratio := float64(full) / float64(small); ratio > limit {
 		return fmt.Sprintf("4x the adversarial inputs took %.1fx as long (%s -> %s); linear is about 4x, quadratic 16x; samples small %v full %v", ratio, small, full, smalls, fulls)
 	}
@@ -603,12 +612,25 @@ func TestGrowthCheckCanFail(t *testing.T) {
 	if msg := growthError(linear, 5, 8, time.Minute); msg != "" {
 		t.Errorf("a linear workload failed the check: %s", msg)
 	}
-	msg := growthError(quadratic, 5, 8, time.Minute)
+	var smalls, fulls []time.Duration
+	recording := func(k int) time.Duration {
+		d := quadratic(k)
+		if k == 1 {
+			smalls = append(smalls, d)
+		} else {
+			fulls = append(fulls, d)
+		}
+		return d
+	}
+	msg := growthError(recording, 5, 8, time.Minute)
 	if msg == "" {
 		t.Fatal("a quadratic workload passed the check")
 	}
-	if !strings.Contains(msg, "samples small") || !strings.Contains(msg, "full [") {
-		t.Errorf("the failure does not list every sample of both sizes: %s", msg)
+	if len(smalls) != 5 || len(fulls) != 5 {
+		t.Fatalf("sampled %d small and %d full, want 5 each", len(smalls), len(fulls))
+	}
+	if want := fmt.Sprintf("samples small %v full %v", smalls, fulls); !strings.Contains(msg, want) {
+		t.Errorf("the failure does not list all five samples of both sizes, want %q in: %s", want, msg)
 	}
 	if msg := growthError(linear, 5, 8, time.Nanosecond); !strings.Contains(msg, "ceiling") {
 		t.Errorf("a full-size run over the ceiling was not reported: %q", msg)
@@ -618,17 +640,22 @@ func TestGrowthCheckCanFail(t *testing.T) {
 // One load burst that inflates a single full-size sample does not fail the
 // check (the minimum ignores it); a slowdown on every full-size sample does.
 func TestGrowthCheckIgnoresOneOffNoise(t *testing.T) {
-	calls := 0
+	fullCalls := 0
 	burst := func(k int) time.Duration {
-		calls++
 		d := time.Duration(k) * time.Millisecond
-		if k == 4 && calls == 4 {
-			d *= 20
+		if k == 4 {
+			fullCalls++
+			if fullCalls == 3 {
+				d *= 20
+			}
 		}
 		return d
 	}
 	if msg := growthError(burst, 5, 8, time.Minute); msg != "" {
 		t.Errorf("one noisy sample failed the check: %s", msg)
+	}
+	if fullCalls != 5 {
+		t.Errorf("%d full-size samples, want 5 (the burst was injected on the third)", fullCalls)
 	}
 	always := func(k int) time.Duration {
 		if k == 4 {
@@ -638,5 +665,82 @@ func TestGrowthCheckIgnoresOneOffNoise(t *testing.T) {
 	}
 	if msg := growthError(always, 5, 8, time.Minute); msg == "" {
 		t.Error("a consistent 20x slowdown passed the check")
+	}
+}
+
+// The sampling order is the point of growthError: sizes alternate small, full.
+func TestGrowthCheckSamplesInterleaved(t *testing.T) {
+	var sizes []int
+	growthError(func(k int) time.Duration {
+		sizes = append(sizes, k)
+		return time.Duration(k) * time.Millisecond
+	}, 5, 8, time.Minute)
+	if want := []int{1, 4, 1, 4, 1, 4, 1, 4, 1, 4}; !slices.Equal(sizes, want) {
+		t.Fatalf("sampled sizes %v, want %v", sizes, want)
+	}
+}
+
+// growthErrorGrouped is the earlier order (every small, then every full),
+// kept here only to show on a synthetic clock what interleaving buys.
+func growthErrorGrouped(sample func(k int) time.Duration, runs int, limit float64) string {
+	var smalls, fulls []time.Duration
+	for i := 0; i < runs; i++ {
+		smalls = append(smalls, sample(1))
+	}
+	for i := 0; i < runs; i++ {
+		fulls = append(fulls, sample(4))
+	}
+	if ratio := float64(slices.Min(fulls)) / float64(slices.Min(smalls)); ratio > limit {
+		return fmt.Sprintf("ratio %.1f", ratio)
+	}
+	return ""
+}
+
+// A perfectly linear workload on a machine whose load doubles every duration
+// from the sixth call on: interleaved sampling puts early (unloaded) calls in
+// both sizes and reads 4x; grouped sampling puts all unloaded calls in the
+// small size and all loaded ones in the full size and reads 8x. Synthetic
+// durations, no sleeps.
+func TestGrowthCheckLoadRampOnlyFoolsGroupedSampling(t *testing.T) {
+	clock := func() func(k int) time.Duration {
+		calls := 0
+		return func(k int) time.Duration {
+			calls++
+			d := time.Duration(k) * time.Millisecond
+			if calls > 5 {
+				d *= 2
+			}
+			return d
+		}
+	}
+	const limit = 6
+	if msg := growthError(clock(), 5, limit, time.Minute); msg != "" {
+		t.Errorf("interleaved sampling failed a linear workload under a load ramp: %s", msg)
+	}
+	if msg := growthErrorGrouped(clock(), 5, limit); msg == "" {
+		t.Error("grouped sampling passed the load ramp; the scenario no longer shows what interleaving buys")
+	}
+}
+
+// A check that cannot compute a ratio reports it; it never passes.
+func TestGrowthCheckWithoutARatioIsAnError(t *testing.T) {
+	ms := func(k int) time.Duration { return time.Duration(k) * time.Millisecond }
+	for _, runs := range []int{0, -1} {
+		if msg := growthError(ms, runs, 8, time.Minute); !strings.Contains(msg, "no samples") {
+			t.Errorf("runs=%d: got %q, want a no-samples error", runs, msg)
+		}
+	}
+	zero := func(k int) time.Duration { return 0 }
+	if msg := growthError(zero, 5, 8, time.Minute); !strings.Contains(msg, "no growth ratio") {
+		t.Errorf("all-zero samples: got %q, want a no-ratio error", msg)
+	}
+	zeroSmall := func(k int) time.Duration {
+		if k == 1 {
+			return 0
+		}
+		return time.Millisecond
+	}
+	if msg := growthError(zeroSmall, 5, 8, time.Minute); !strings.Contains(msg, "no growth ratio") {
+		t.Errorf("zero small minimum: got %q, want a no-ratio error", msg)
 	}
 }
