@@ -55,6 +55,12 @@ public final class SimilarResident: @unchecked Sendable {
     /// The file a start in progress spawned from, so `stopIfReplaced` can tell a start from a replaced binary.
     private var starting: BinaryIdentity?
     private var busy = false
+    /// Set when the shared registry drops this resident (`stopShared`, or `shared` for other paths): `ask` then fails
+    /// without starting anything, so a caller still holding it cannot bring a process back. A plain `stop` does not
+    /// retire: the next request starts a fresh process.
+    private var retired = false
+    /// Called by `ask` after it has taken the request and before it starts a process. Tests only.
+    var beforeStart: (() -> Void)?
     private var nextID = 0
     private var startsCount = 0
 
@@ -77,12 +83,19 @@ public final class SimilarResident: @unchecked Sendable {
     /// and returns by `hardLimit` whatever happens. Blocks; call it off the main thread.
     public func ask(_ request: SimilarOp.Request, vaniSeconds: Int, until hardLimit: DispatchTime) -> Outcome {
         lock.lock()
+        if retired {
+            lock.unlock()
+            return .failed("the resident process was retired (turned off or replaced); this request is one-shot")
+        }
         if busy {
             lock.unlock()
             return .failed("the resident process is answering another request")
         }
         busy = true
         var r = running
+        // Read with running: a stop() after this point, however soon, is seen by the start below.
+        let gen = generation
+        let hook = beforeStart
         lock.unlock()
         defer { lock.lock(); busy = false; lock.unlock() }
 
@@ -95,7 +108,8 @@ public final class SimilarResident: @unchecked Sendable {
             r = nil
         }
         if r == nil {
-            switch start(identity: identity, vaniSeconds: vaniSeconds, until: hardLimit) {
+            hook?()
+            switch start(identity: identity, generation: gen, vaniSeconds: vaniSeconds, until: hardLimit) {
             case .success(let started): r = started
             case .failure(let e): return .failed(e.reason)
             }
@@ -138,6 +152,14 @@ public final class SimilarResident: @unchecked Sendable {
         if let r { Self.end(r, grace: grace, closeFirst: true) }
     }
 
+    /// Takes this resident out of use for good: `ask` fails from now on and starts nothing. The caller stops it.
+    private func retire() {
+        lock.lock()
+        retired = true
+        generation += 1
+        lock.unlock()
+    }
+
     /// Stops the process when it was started from a file the binary's path no longer names, and a start in progress
     /// from such a file.
     func stopIfReplaced() {
@@ -171,7 +193,10 @@ public final class SimilarResident: @unchecked Sendable {
         defer { sharedLock.unlock() }
         if exiting { return nil }
         if let (have, r) = current, have == key { return r }
-        if let old = current?.1 { DispatchQueue.global().async { old.stop() } }
+        if let old = current?.1 {
+            old.retire()
+            DispatchQueue.global().async { old.stop() }
+        }
         let r = SimilarResident(binary: binary, configPath: configPath, stateDir: stateDir)
         current = (key, r)
         return r
@@ -187,6 +212,7 @@ public final class SimilarResident: @unchecked Sendable {
         current = nil
         sharedLock.unlock()
         guard let r else { return }
+        r.retire()
         if wait {
             r.stop()
         } else {
@@ -297,7 +323,7 @@ public final class SimilarResident: @unchecked Sendable {
 
     /// Spawns `vani answers serve --timeout <vaniSeconds>s` and waits for its hello by `hardLimit`. A hello of another
     /// protocol, or one without `similar`, stops it.
-    private func start(identity: BinaryIdentity, vaniSeconds: Int, until hardLimit: DispatchTime) -> Result<Running, StartError> {
+    private func start(identity: BinaryIdentity, generation gen: Int, vaniSeconds: Int, until hardLimit: DispatchTime) -> Result<Running, StartError> {
         let p = Process()
         p.executableURL = binary
         p.arguments = ["answers", "serve", "--timeout", "\(vaniSeconds)s"]
@@ -309,7 +335,6 @@ public final class SimilarResident: @unchecked Sendable {
         let exited = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in exited.signal() }
         lock.lock()
-        let gen = generation
         starting = identity
         lock.unlock()
         defer { lock.lock(); starting = nil; lock.unlock() }

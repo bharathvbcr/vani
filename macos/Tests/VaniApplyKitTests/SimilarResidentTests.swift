@@ -11,7 +11,7 @@ final class SimilarResidentTests: XCTestCase {
     static let reply = #"{"available":true,"model":"m","split":1,"private":true,"pairs":[{"a":0,"b":1,"cos":0.93,"tier":"possible"}]}"#
 
     /// A fake vani in a directory of its own. As `answers serve` it appends its pid to `pids` and its arguments to
-    /// `serveargs`, answers hello as the file `hello` says (ok, slow: a second late, stubborn: ignores SIGTERM and
+    /// `serveargs`, answers hello as the file `hello` says (ok, held: once the file `hellorelease` exists, stubborn: ignores SIGTERM and
     /// stays a while after its stdin closes, mute: never answers and is as stubborn, proto2, nosimilar, die), and each similar request as the file `mode` says
     /// at that moment (answer, slow, held: once the file `release` exists, die, hang, hangterm, malformed, error,
     /// restart), appending the request line to `requests`; its first answer says warm false, the later ones true. As `answers similar` it
@@ -50,7 +50,7 @@ final class SimilarResidentTests: XCTestCase {
                 case "$hello" in
                   ok|stubborn) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello","similar"],"idle_exit_ms":120000}}\n' "$id" ;;
                   mute) ;;
-                  slow) /bin/sleep 1; printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello","similar"],"idle_exit_ms":120000}}\n' "$id" ;;
+                  held) while [ ! -f "$d/hellorelease" ]; do /bin/sleep 0.02; done; printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello","similar"],"idle_exit_ms":120000}}\n' "$id" ;;
                   proto2) printf '{"id":"%s","ok":true,"result":{"protocol":2,"ops":["hello","similar"]}}\n' "$id" ;;
                   nosimilar) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello"]}}\n' "$id" ;;
                   die) exit 1 ;;
@@ -307,7 +307,7 @@ final class SimilarResidentTests: XCTestCase {
     /// stop() while a start waits for its hello: the started process is ended, never published, and the request fails.
     func testAStopDuringAStartEndsTheStartedProcess() throws {
         let f = try fake()
-        try f.set("hello", "slow")
+        try f.set("hello", "held")
         let res = resident(f)
         let request = r3
         let done = expectation(description: "the request")
@@ -319,7 +319,8 @@ final class SimilarResidentTests: XCTestCase {
         let end = Date().addingTimeInterval(5)
         while f.pids.isEmpty, Date() < end { Thread.sleep(forTimeInterval: 0.01) }
         let pid = try XCTUnwrap(f.pids.first, "the start did not spawn")
-        res.stop()
+        res.stop() // while the hello is held
+        try f.set("hellorelease", "go")
         wait(for: [done], timeout: 10)
         XCTAssertEqual(outcome.reason?.contains("stopped while it started"), true, "\(String(describing: outcome.reason))")
         XCTAssertNil(res.pid, "a process started before the stop was published after it")
@@ -329,7 +330,7 @@ final class SimilarResidentTests: XCTestCase {
     /// The sweep during a start from a file that has since been replaced ends that start's process too.
     func testASweepDuringAStartFromAReplacedBinaryEndsIt() throws {
         let f = try fake()
-        try f.set("hello", "slow")
+        try f.set("hello", "held")
         let res = resident(f)
         let request = r3
         let done = expectation(description: "the request")
@@ -342,11 +343,62 @@ final class SimilarResidentTests: XCTestCase {
         while f.pids.isEmpty, Date() < end { Thread.sleep(forTimeInterval: 0.01) }
         let pid = try XCTUnwrap(f.pids.first, "the start did not spawn")
         try replace(f, version: "2")
-        res.stopIfReplaced()
+        res.stopIfReplaced() // while the hello is held
+        try f.set("hellorelease", "go")
         wait(for: [done], timeout: 10)
         XCTAssertEqual(outcome.reason?.contains("stopped while it started"), true, "\(String(describing: outcome.reason))")
         XCTAssertNil(res.pid)
         XCTAssertTrue(gone(pid), "the process from the replaced binary was left running")
+    }
+
+    /// A stop() that lands after ask() took the request and before its start began is seen: the process started after
+    /// it is ended, never published.
+    func testAStopBeforeTheStartBeginsIsSeen() throws {
+        let f = try fake()
+        let res = resident(f)
+        res.beforeStart = { [unowned res] in res.stop() }
+        let outcome = res.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: .now() + SimilarOp.processSeconds)
+        res.beforeStart = nil
+        guard case .failed(let why) = outcome else { return XCTFail("a process started after a stop answered: \(outcome)") }
+        XCTAssertTrue(why.contains("stopped while it started"), why)
+        XCTAssertNil(res.pid, "a process started after the stop was published")
+        let pid = try XCTUnwrap(f.pids.first)
+        XCTAssertTrue(gone(pid), "the process started after the stop was left running")
+        // The stop did not retire it: the next request starts afresh.
+        guard case .answered = res.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: .now() + SimilarOp.processSeconds) else {
+            return XCTFail("a plain stop retired the resident")
+        }
+        XCTAssertEqual(f.pids.count, 2)
+    }
+
+    /// A resident the shared registry dropped (stopShared, or shared() for other paths) never starts a process again for
+    /// a caller that still holds it; a resident only stopped does.
+    func testARetiredResidentStartsNothing() throws {
+        let f = try fake()
+        SimilarResident.clearExiting()
+        defer { SimilarResident.stopShared(); SimilarResident.clearExiting() }
+        let deadline = { DispatchTime.now() + SimilarOp.processSeconds }
+
+        let a = try XCTUnwrap(SimilarResident.shared(binary: f.vani, configPath: nil, stateDir: "/tmp/a"))
+        guard case .answered = a.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: deadline()) else { return XCTFail("a did not answer") }
+        let aPid = try XCTUnwrap(f.pids.last)
+        SimilarResident.stopShared()
+        guard case .failed(let why) = a.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: deadline()) else {
+            return XCTFail("a resident dropped by stopShared answered")
+        }
+        XCTAssertTrue(why.contains("retired"), why)
+        XCTAssertEqual(f.pids.count, 1, "a dropped resident started a process")
+        XCTAssertTrue(gone(aPid))
+
+        let b = try XCTUnwrap(SimilarResident.shared(binary: f.vani, configPath: nil, stateDir: "/tmp/b"))
+        guard case .answered = b.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: deadline()) else { return XCTFail("b did not answer") }
+        let bPid = try XCTUnwrap(f.pids.last)
+        _ = SimilarResident.shared(binary: f.vani, configPath: nil, stateDir: "/tmp/c")
+        guard case .failed = b.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: deadline()) else {
+            return XCTFail("a resident replaced in the registry answered")
+        }
+        XCTAssertEqual(f.pids.count, 2, "a replaced resident started a process")
+        XCTAssertTrue(gone(bPid))
     }
 
     /// A newline-terminated line over maxLineBytes, read whole in one go, is never handed on as a line.

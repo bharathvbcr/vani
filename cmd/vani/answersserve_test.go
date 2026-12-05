@@ -212,25 +212,36 @@ func TestAnswersServeOpensTheModelLazilyAndOnce(t *testing.T) {
 	}
 }
 
-// A model that fails to open is not kept: the request says why and the next one tries again.
-func TestAnswersServeRetriesAFailedOpen(t *testing.T) {
-	_, emb := similarSetup(t)
-	var opens atomic.Int32
-	openEmbedder = func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
-		if opens.Add(1) == 1 {
+// A model that fails to open, or whose open runs out of time, is not kept and the process does not try again: the
+// request is answered as the one-shot answers it, and the process ends, so the next request starts a fresh one.
+func TestAnswersServeEndsAfterAFailedOpen(t *testing.T) {
+	for name, open := range map[string]func(context.Context, config.Config) (semantic.Embedder, func() error, error){
+		"fails": func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
 			return nil, nil, fmt.Errorf("%w: synthetic load failure", semantic.ErrUnavailable)
-		}
-		return emb, func() error { return nil }, nil
-	}
-	a := startAnswersServe(t, similarDefaultTimeout)
-	if s := simReplyOf(t, a.ask("1", `{"texts":["a b","c d"]}`)); s.Available || !strings.Contains(s.Reason, "could not be loaded") {
-		t.Fatalf("%+v", s)
-	}
-	if s := simReplyOf(t, a.ask("2", `{"texts":["a b","c d"]}`)); !s.Available {
-		t.Fatalf("%+v", s)
-	}
-	if opens.Load() != 2 {
-		t.Errorf("opens %d, want 2", opens.Load())
+		},
+		"runs out of time": func(ctx context.Context, _ config.Config) (semantic.Embedder, func() error, error) {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			similarSetup(t)
+			var opens atomic.Int32
+			openEmbedder = func(ctx context.Context, cfg config.Config) (semantic.Embedder, func() error, error) {
+				opens.Add(1)
+				return open(ctx, cfg)
+			}
+			a := startAnswersServe(t, time.Second)
+			if s := simReplyOf(t, a.ask("1", `{"texts":["a b","c d"]}`)); s.Available || !strings.Contains(s.Reason, "could not be loaded") {
+				t.Fatalf("%+v", s)
+			}
+			if err := a.ended(2 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if opens.Load() != 1 {
+				t.Errorf("opens %d, want 1", opens.Load())
+			}
+		})
 	}
 }
 
@@ -369,8 +380,9 @@ func TestAnswersServeDeadline(t *testing.T) {
 	for name, arrange := range map[string]func(*testing.T){"embed": inEmbed, "tiering": inTiers} {
 		t.Run(name, func(t *testing.T) {
 			arrange(t)
-			a := startAnswersServe(t, time.Second)
+			// A pass that ran out of time ends the process, so each request has a process of its own.
 			for _, private := range []bool{false, true} {
+				a := startAnswersServe(t, time.Second)
 				start := time.Now()
 				r := a.ask(fmt.Sprint(private), fmt.Sprintf(`{"texts":["LinkedIn URL","LinkedIn profile URL"],"private":%v}`, private))
 				if d := time.Since(start); d > 4*time.Second {
@@ -382,6 +394,9 @@ func TestAnswersServeDeadline(t *testing.T) {
 				}
 				if kept := strings.Contains(s.Reason, "kept for the next run"); kept == private {
 					t.Errorf("private %v: reason %q", private, s.Reason)
+				}
+				if err := a.ended(2 * time.Second); err != nil {
+					t.Fatal(err)
 				}
 			}
 		})
@@ -474,41 +489,132 @@ func TestAnswersServeEndsAfterTheModelFails(t *testing.T) {
 	}
 }
 
-// An Embed that returns a little after its deadline (within answersServeAbandonWait) is not left running: the
-// process answers and goes on taking requests.
-func TestAnswersServeKeepsServingAfterALateEmbedReturns(t *testing.T) {
+// The model is kept only after a pass that finished, or a request answered before any pass. A finished pass, an early
+// reply (fewer than two texts), a malformed request, and a request over a bound for its own input (semantic.ErrBounds)
+// all leave the process serving with the one model. A pass whose Embed came back only after the deadline (it was late,
+// not stuck) did not finish: it is answered "ran out of time" and the process ends. This replaces the test that a late
+// Embed kept the process serving: the tracker sees such an Embed return, but a native model keeps working after its
+// caller's deadline in ways the tracker cannot see, so a pass that ran out of time never keeps the model.
+func TestAnswersServeKeepsTheModelOnlyAfterAPassThatFinished(t *testing.T) {
 	_, emb := similarSetup(t)
-	var calls atomic.Int32
+	c := countModel(t, emb)
+	var late atomic.Bool
 	emb.hook = func(ctx context.Context, _ []string) ([][]float32, error, bool) {
-		if calls.Add(1) > 1 {
+		if !late.Load() {
 			return nil, nil, false
 		}
 		<-ctx.Done()
-		time.Sleep(answersServeAbandonWait / 5)
+		time.Sleep(50 * time.Millisecond)
 		return nil, ctx.Err(), true
 	}
+	oldBounds := similarTiers
+	similarTiers = func(ctx context.Context, texts []string, pairs []semantic.Pair) ([]string, error) {
+		if len(texts) == 3 && texts[2] == "over a bound" {
+			return nil, fmt.Errorf("%w: synthetic", semantic.ErrBounds)
+		}
+		return oldBounds(ctx, texts, pairs)
+	}
+	t.Cleanup(func() { similarTiers = oldBounds })
 	a := startAnswersServe(t, time.Second)
-	if s := simReplyOf(t, a.ask("0", `{"texts":["a b","c d"]}`)); s.Available || !strings.Contains(s.Reason, "ran out of time") {
+	if s := simReplyOf(t, a.ask("finished", `{"texts":["LinkedIn URL","LinkedIn profile URL"]}`)); !s.Available {
 		t.Fatalf("%+v", s)
 	}
-	if s := simReplyOf(t, a.ask("1", `{"texts":["a b","c d"]}`)); !s.Available {
+	if s := simReplyOf(t, a.ask("early", `{"texts":["only one"]}`)); !s.Available {
 		t.Fatalf("%+v", s)
+	}
+	if r := a.ask("malformed", `{"texts":"no"}`); r.OK || r.Error.Code != serveErrBadRequest {
+		t.Fatalf("%+v", r)
+	}
+	if s := simReplyOf(t, a.ask("bound", `{"texts":["a b","c d","over a bound"]}`)); s.Available || !strings.Contains(s.Reason, "over a bound") {
+		t.Fatalf("%+v", s)
+	}
+	select {
+	case <-a.done:
+		t.Fatalf("serve ended after a request that finished: %v", a.err)
+	default:
+	}
+	late.Store(true)
+	if s := simReplyOf(t, a.ask("late", `{"texts":["Start date","Available from"]}`)); s.Available || !strings.Contains(s.Reason, "ran out of time") {
+		t.Fatalf("%+v", s)
+	}
+	if err := a.ended(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// The late Embed was still inside the model at the end, so its close ran when it returned.
+	deadline := time.Now().Add(2 * time.Second)
+	for c.closes.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c.opens.Load() != 1 || c.closes.Load() != 1 {
+		t.Errorf("opens %d closes %d, want 1 and 1", c.opens.Load(), c.closes.Load())
 	}
 }
 
-// A pass that ignores its deadline is answered answersServeBackstop after it, and the process takes no other
-// request (E_BUSY) until that pass returns. Its warm is the model's state when the request was accepted: cold here,
-// though the pass opened the model before it stuck.
+// The Tessl binding's shape: Embed returns context.DeadlineExceeded at its deadline while its native worker keeps
+// going, so the tracker drains, and Close blocks until that work stops. The pass is answered "ran out of time" and the
+// process ends within a bound well under a second, though the model's close is still blocked, and takes no other
+// request.
+func TestAnswersServeEndsAfterAPassThatRanOutOfTimeWithNativeWorkBusy(t *testing.T) {
+	_, emb := similarSetup(t)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	var embeds, closes atomic.Int32
+	emb.hook = func(ctx context.Context, _ []string) ([][]float32, error, bool) {
+		embeds.Add(1)
+		native := make(chan struct{})
+		go func() { <-release; close(native) }() // the worker, which nothing interrupts
+		select {
+		case <-native:
+			return nil, nil, false
+		case <-ctx.Done():
+			return nil, ctx.Err(), true // the caller is released; the worker is not
+		}
+	}
+	openEmbedder = func(context.Context, config.Config) (semantic.Embedder, func() error, error) {
+		return emb, func() error { <-release; closes.Add(1); return nil }, nil
+	}
+	a := startAnswersServe(t, time.Second)
+	s := simReplyOf(t, a.ask("1", `{"texts":["a b","c d"],"private":true}`))
+	answered := time.Now()
+	if s.Available || !strings.Contains(s.Reason, "ran out of time") {
+		t.Fatalf("%+v", s)
+	}
+	if err := a.ended(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(answered); d > exitCloseBound+300*time.Millisecond {
+		t.Errorf("serve took %v after its answer to end; the close must not hold it", d)
+	}
+	if n := embeds.Load(); n != 1 {
+		t.Fatalf("%d Embed calls, want 1: no request may queue behind the busy model", n)
+	}
+	if closes.Load() != 0 {
+		t.Fatalf("the model's close returned while its native work was busy")
+	}
+}
+
+// A pass that ignores its deadline is answered answersServeBackstop after it, and the process ends then, without
+// waiting for that pass. Its warm is the model's state when the request was accepted: cold here, though the pass
+// opened the model before it stuck.
 func TestAnswersServeBackstopAnswersAPassThatIgnoresItsDeadline(t *testing.T) {
 	similarSetup(t)
 	release := make(chan struct{})
+	entered := make(chan struct{}) // the pass has read similarTiers, which the cleanup puts back
 	old := similarTiers
 	similarTiers = func(_ context.Context, texts []string, pairs []semantic.Pair) ([]string, error) {
+		close(entered)
 		<-release
 		return old(context.Background(), texts, pairs)
 	}
 	t.Cleanup(func() { similarTiers = old })
 	a := startAnswersServe(t, time.Second)
+	t.Cleanup(func() { close(release) })
 	start := time.Now()
 	r1 := a.ask("1", `{"texts":["LinkedIn URL","LinkedIn profile URL"]}`)
 	s := simReplyOf(t, r1)
@@ -518,21 +624,10 @@ func TestAnswersServeBackstopAnswersAPassThatIgnoresItsDeadline(t *testing.T) {
 	if *r1.Warm {
 		t.Errorf("backstop reply says warm; the model was cold when the request was accepted")
 	}
-	if r := a.ask("2", `{"texts":["a b","c d"]}`); r.OK || r.Error.Code != serveErrBusy || !r.Error.Retryable {
-		t.Fatalf("%+v", r)
+	if err := a.ended(time.Second); err != nil {
+		t.Fatal(err)
 	}
-	close(release)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		r := a.ask("3", `{"texts":["a b","c d"]}`)
-		if r.OK {
-			break
-		}
-		if r.Error.Code != serveErrBusy || time.Now().After(deadline) {
-			t.Fatalf("%+v", r.Error)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	<-entered
 }
 
 // Bad lines are refused as values and the session answers what follows them.

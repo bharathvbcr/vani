@@ -236,12 +236,25 @@ func (e *env) similarConfig() (config.Config, *similarReply) {
 	return cfg, nil
 }
 
+// similarOutcome is how one similarity pass ended.
+type similarOutcome int
+
+const (
+	// similarFinished: the pass answered, or refused the request for its own input (semantic.ErrBounds). The model
+	// is idle.
+	similarFinished similarOutcome = iota
+	// similarOutOfTime: the pass's deadline ended it. The model may still be working: a loaded model finishes a call
+	// it has begun whatever its caller's context says.
+	similarOutOfTime
+	// similarModelFailed: the model was unavailable, answered badly or panicked, or the pass did not run.
+	similarModelFailed
+)
+
 // embedSimilar answers a checked request with an open model, within ctx (whose deadline is timeout, named in the
 // reason when it runs out). A private request neither reads nor writes the vector cache, and its reason does not
-// count wordings kept for the next run: none are. modelFailed says the pass failed for a reason that is neither its
-// deadline nor its own input (semantic.ErrBounds): the model was unavailable, answered badly or panicked, or the pass
-// did not run. A process that keeps the model (answers serve) does not use that model again.
-func (e *env) embedSimilar(ctx context.Context, timeout time.Duration, emb semantic.Embedder, job similarJob) (reply similarReply, modelFailed bool) {
+// count wordings kept for the next run: none are. The outcome says how the pass ended, for a process that keeps the
+// model (answers serve), which uses it again only after similarFinished.
+func (e *env) embedSimilar(ctx context.Context, timeout time.Duration, emb semantic.Embedder, job similarJob) (reply similarReply, outcome similarOutcome) {
 	var note string
 	var cache *semantic.VectorCache
 	if !job.private {
@@ -262,25 +275,25 @@ func (e *env) embedSimilar(ctx context.Context, timeout time.Duration, emb seman
 	}
 	if err != nil {
 		reason := "the similarity pass did not run"
-		modelFailed = true
+		outcome = similarModelFailed
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
 			reason = fmt.Sprintf("the similarity pass ran out of time (%v)", timeout)
 			if !job.private {
 				reason += fmt.Sprintf("; %d of its wordings were embedded and are kept for the next run", rep.Scored)
 			}
-			err, modelFailed = nil, false
+			err, outcome = nil, similarOutOfTime
 		case errors.Is(err, semantic.ErrUnavailable):
 			reason = "the embedding model is unavailable"
 		case errors.Is(err, semantic.ErrBounds):
 			reason = "the request is over a bound"
-			modelFailed = false
+			outcome = similarFinished
 		case errors.Is(err, semantic.ErrEmbed):
 			reason = "the embedding model answered badly"
 		}
 		r := unavailableSimilar(reason, err)
 		r.Model, r.Truncated = emb.Model(), job.truncated
-		return r, modelFailed
+		return r, outcome
 	}
 	if rep.Err != "" {
 		note = oneLine(joinNote(note, rep.Err), 200)
@@ -293,7 +306,7 @@ func (e *env) embedSimilar(ctx context.Context, timeout time.Duration, emb seman
 		}
 		out[i] = similarPairJSON{A: p.A, B: p.B, Cos: p.Cos, Tier: tier}
 	}
-	return similarReply{Available: true, Model: emb.Model(), Pairs: out, Truncated: job.truncated, Note: note, Split: job.split, Private: job.private}, false
+	return similarReply{Available: true, Model: emb.Model(), Pairs: out, Truncated: job.truncated, Note: note, Split: job.split, Private: job.private}, similarFinished
 }
 
 // similarCache opens the shared vector cache, starting an unreadable one again. A cache that cannot be opened
