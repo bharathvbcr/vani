@@ -12,7 +12,7 @@ final class SimilarResidentTests: XCTestCase {
 
     /// A fake vani in a directory of its own. As `answers serve` it appends its pid to `pids` and its arguments to
     /// `serveargs`, answers hello as the file `hello` says (ok, slow: a second late, stubborn: ignores SIGTERM and
-    /// stays a while after its stdin closes, proto2, nosimilar, die), and each similar request as the file `mode` says
+    /// stays a while after its stdin closes, mute: never answers and is as stubborn, proto2, nosimilar, die), and each similar request as the file `mode` says
     /// at that moment (answer, slow, held: once the file `release` exists, die, hang, hangterm, malformed, error,
     /// restart), appending the request line to `requests`; its first answer says warm false, the later ones true. As `answers similar` it
     /// appends its arguments to `oneshots` and prints the reply.
@@ -41,7 +41,7 @@ final class SimilarResidentTests: XCTestCase {
           echo $$ >> "$d/pids"
           printf '%s\n' "$*" >> "$d/serveargs"
           hello=$(cat "$d/hello" 2>/dev/null || echo ok)
-          [ "$hello" = stubborn ] && trap '' TERM
+          case "$hello" in stubborn|mute) trap '' TERM ;; esac
           n=0
           while IFS= read -r line; do
             id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
@@ -49,6 +49,7 @@ final class SimilarResidentTests: XCTestCase {
               *'"op":"hello"'*)
                 case "$hello" in
                   ok|stubborn) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello","similar"],"idle_exit_ms":120000}}\n' "$id" ;;
+                  mute) ;;
                   slow) /bin/sleep 1; printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello","similar"],"idle_exit_ms":120000}}\n' "$id" ;;
                   proto2) printf '{"id":"%s","ok":true,"result":{"protocol":2,"ops":["hello","similar"]}}\n' "$id" ;;
                   nosimilar) printf '{"id":"%s","ok":true,"result":{"protocol":1,"ops":["hello"]}}\n' "$id" ;;
@@ -72,7 +73,7 @@ final class SimilarResidentTests: XCTestCase {
             esac
           done
           echo eof >> "$d/eof"
-          [ "$hello" = stubborn ] && exec /bin/sleep 30
+          case "$hello" in stubborn|mute) exec /bin/sleep 30 ;; esac
           exit 0
         fi
         printf '%s\n' "$*" >> "$d/oneshots"
@@ -396,6 +397,24 @@ final class SimilarResidentTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.75, "the off switch waited for the resident to stop")
         XCTAssertEqual(timing(backend.similar(r3))?.via, .oneshot)
         XCTAssertTrue(gone(pid, within: 10), "the resident was left running")
+    }
+
+    /// A start whose hello never comes fails by the hard limit, not two graces after it: the process, which ignores both
+    /// its stdin closing and SIGTERM, is ended on a thread of its own, and is gone once the graces have run.
+    func testAFailedStartReturnsByTheHardLimit() throws {
+        let f = try fake()
+        try f.set("hello", "mute")
+        let res = resident(f)
+        let limit = 0.8
+        let started = Date()
+        let outcome = res.ask(r3, vaniSeconds: SimilarOp.vaniSeconds, until: .now() + limit)
+        let took = Date().timeIntervalSince(started)
+        guard case .failed(let why) = outcome else { return XCTFail("a mute process answered: \(outcome)") }
+        XCTAssertTrue(why.contains("did not say hello by the hard limit"), why)
+        XCTAssertLessThan(took, limit + 0.4, "the failed start held the caller past its hard limit")
+        XCTAssertNil(res.pid)
+        let pid = try XCTUnwrap(f.pids.first)
+        XCTAssertTrue(gone(pid, within: 3 * VaniProcess.terminationGrace + 2), "the failed start's process was left running")
     }
 
     /// The hello this client accepts, and the ones it does not.
