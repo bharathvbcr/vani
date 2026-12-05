@@ -54,6 +54,9 @@ var eventLockWait = 2 * time.Second
 // now is the event clock, replaceable in tests.
 var now = time.Now
 
+// statLog reads the open log's size; tests replace it to make it fail.
+var statLog = func(f *os.File) (os.FileInfo, error) { return f.Stat() }
+
 // eventFor is the Event for the owner's final choice on p, or an error when p
 // was not a proposal (not asked, failed) or anything is out of range. chosen
 // is the index of the option the owner kept, or -1 for an answer outside them.
@@ -63,6 +66,8 @@ func eventFor(p Proposal, chosen int) (Event, error) {
 		return Event{}, errors.New("fielddecide: event: unknown family")
 	case p.FieldKind != fieldtriage.KindText && p.FieldKind != fieldtriage.KindLong && p.FieldKind != fieldtriage.KindChoice:
 		return Event{}, errors.New("fielddecide: event: unknown field kind")
+	case !familyKind(p.Family, p.FieldKind):
+		return Event{}, errors.New("fielddecide: event: the family does not ask that field kind")
 	case p.Options < 2 || p.Options > MaxOptions:
 		return Event{}, fmt.Errorf("fielddecide: event: %d options", p.Options)
 	case chosen < -1 || chosen >= p.Options:
@@ -78,14 +83,62 @@ func eventFor(p Proposal, chosen int) (Event, error) {
 			res = ResultAccepted
 		}
 	case decide.Abstained:
+		if p.Index != -1 {
+			return Event{}, errors.New("fielddecide: event: an abstain carries no index")
+		}
 		if chosen == -1 {
 			return Event{}, errors.New("fielddecide: event: an abstain and no choice is not a decision")
 		}
 	default:
 		return Event{}, errors.New("fielddecide: event: the field was not proposed")
 	}
-	return Event{V: 1, Time: now().UTC().Format(time.RFC3339), Family: p.Family, FieldKind: p.FieldKind,
-		Options: p.Options, Proposed: p.Index, Chosen: chosen, Result: res}, nil
+	ev := Event{V: 1, Time: stamp(), Family: p.Family, FieldKind: p.FieldKind,
+		Options: p.Options, Proposed: p.Index, Chosen: chosen, Result: res}
+	if err := validEvent(ev); err != nil {
+		return Event{}, err
+	}
+	return ev, nil
+}
+
+// stamp is the event time as the log writes it.
+func stamp() string { return now().UTC().Format(time.RFC3339) }
+
+// familyKind reports whether family asks fields of kind: select asks choice
+// fields, input asks text and long-text fields (Select, Input).
+func familyKind(family, kind string) bool {
+	switch family {
+	case FamilySelect:
+		return kind == fieldtriage.KindChoice
+	case FamilyInput:
+		return kind == fieldtriage.KindText || kind == fieldtriage.KindLong
+	}
+	return false
+}
+
+// validEvent is the event format both ends keep: eventFor checks every event
+// it builds against it and readLog skips (and counts) a line that breaks it.
+func validEvent(ev Event) error {
+	_, terr := time.Parse(time.RFC3339, ev.Time)
+	switch {
+	case ev.V != 1:
+		return errors.New("fielddecide: event: unknown version")
+	case terr != nil:
+		return errors.New("fielddecide: event: the time is not RFC 3339")
+	case !familyKind(ev.Family, ev.FieldKind):
+		return errors.New("fielddecide: event: unknown family or field kind")
+	case ev.Options < 2 || ev.Options > MaxOptions:
+		return errors.New("fielddecide: event: options out of range")
+	case ev.Proposed < -1 || ev.Proposed >= ev.Options || ev.Chosen < -1 || ev.Chosen >= ev.Options:
+		return errors.New("fielddecide: event: index out of range")
+	case ev.Proposed == -1 && ev.Chosen == -1:
+		return errors.New("fielddecide: event: no proposal and no choice")
+	}
+	accepted := ev.Proposed >= 0 && ev.Chosen == ev.Proposed
+	switch {
+	case ev.Result == ResultAccepted && accepted, ev.Result == ResultCorrected && !accepted:
+		return nil
+	}
+	return errors.New("fielddecide: event: the result does not match the indexes")
 }
 
 // Record logs the owner's decision on p: chosen is the index of the option they
@@ -104,16 +157,12 @@ func (a *Asker) Record(p Proposal, chosen int) error {
 
 // appendEvent appends ev to the bounded log: a line that would pass
 // MaxEventBytes first moves the live file to events.jsonl.1 (replacing the older
-// one). The size check, rotation and write are one step under events.jsonl.lock.
+// one). The time stamp, size check, rotation and write are one step under
+// events.jsonl.lock.
 func appendEvent(stateDir string, ev Event) error {
 	if stateDir == "" {
 		return errors.New("fielddecide: no state directory to record the event in")
 	}
-	line, err := json.Marshal(ev)
-	if err != nil {
-		return err
-	}
-	line = append(line, '\n')
 	dir := filepath.Join(stateDir, EventDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("fielddecide: event log: %w", err)
@@ -126,22 +175,42 @@ func appendEvent(stateDir string, ev Event) error {
 		return fmt.Errorf("fielddecide: event log lock: %w", err)
 	}
 	defer func() { _ = lock.Release() }()
+	// Stamped here, under the lock, so append order is time order; eventFor's
+	// stamp only proved the event valid.
+	ev.Time = stamp()
+	line, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
 	f, err := openLog(live)
 	if err != nil {
 		return err
 	}
-	st, err := f.Stat()
-	if err == nil && st.Size() > 0 && st.Size()+int64(len(line)) > MaxEventBytes {
-		if err = f.Close(); err == nil {
-			if err = atomicfile.Rename(live, filepath.Join(dir, EventRotated)); err == nil {
-				f, err = openLog(live)
-			}
+	// f is closed on every return; a rotation closes it first and sets it to
+	// nil, so it is never closed twice.
+	defer func() {
+		if f != nil {
+			_ = f.Close()
 		}
-	}
+	}()
+	st, err := statLog(f)
 	if err != nil {
 		return fmt.Errorf("fielddecide: event log: %w", err)
 	}
-	defer func() { _ = f.Close() }()
+	if st.Size() > 0 && st.Size()+int64(len(line)) > MaxEventBytes {
+		err = f.Close()
+		f = nil
+		if err == nil {
+			err = atomicfile.Rename(live, filepath.Join(dir, EventRotated))
+		}
+		if err == nil {
+			f, err = openLog(live)
+		}
+		if err != nil {
+			return fmt.Errorf("fielddecide: event log: %w", err)
+		}
+	}
 	torn, err := atomicfile.TornTail(f)
 	if err != nil {
 		return fmt.Errorf("fielddecide: event log: %w", err)
@@ -173,46 +242,66 @@ func openLog(live string) (*os.File, error) {
 }
 
 // ReadEvents returns the recorded events, oldest first (the rotated generation,
-// then the live file). A missing log is empty; a file over MaxEventBytes or a
-// line that is not an Event is an error.
-func ReadEvents(stateDir string) ([]Event, error) {
+// then the live file), and how many lines it skipped because they were not
+// events (validEvent): a torn last line left by a crash mid-append (appendEvent starts the
+// next row on a new line, so the fragment stays a line of its own) or a hand
+// edit. A caller shows skipped beside the events: a log that was partly
+// unreadable is not a whole one. A missing log is empty; a file over
+// MaxEventBytes is an error. It reads under the writer's lock (waiting at most
+// eventLockWait), so a rotation cannot land between its two files.
+func ReadEvents(stateDir string) ([]Event, int, error) {
+	dir := filepath.Join(stateDir, EventDir)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), eventLockWait)
+	defer cancel()
+	lock, err := filelock.Acquire(ctx, filepath.Join(dir, EventFile)+".lock")
+	if err != nil {
+		return nil, 0, fmt.Errorf("fielddecide: event log lock: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
 	var out []Event
+	skipped := 0
 	for _, name := range []string{EventRotated, EventFile} {
-		evs, err := readLog(filepath.Join(stateDir, EventDir, name))
+		evs, n, err := readLog(filepath.Join(stateDir, EventDir, name))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, evs...)
+		skipped += n
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
-func readLog(path string) ([]Event, error) {
+func readLog(path string) ([]Event, int, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("fielddecide: event log: %w", err)
+		return nil, 0, fmt.Errorf("fielddecide: event log: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(f, MaxEventBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("fielddecide: event log: %w", err)
+		return nil, 0, fmt.Errorf("fielddecide: event log: %w", err)
 	}
 	if len(raw) > MaxEventBytes {
-		return nil, fmt.Errorf("fielddecide: event log is over %d bytes", MaxEventBytes)
+		return nil, 0, fmt.Errorf("fielddecide: event log is over %d bytes", MaxEventBytes)
 	}
 	var out []Event
+	skipped := 0
 	for _, ln := range bytes.Split(raw, []byte{'\n'}) {
 		if len(bytes.TrimSpace(ln)) == 0 {
 			continue
 		}
 		var ev Event
-		if err := json.Unmarshal(ln, &ev, json.RejectUnknownMembers(true)); err != nil {
-			return nil, errors.New("fielddecide: event log has a line that is not an event")
+		if json.Unmarshal(ln, &ev, json.RejectUnknownMembers(true)) != nil || validEvent(ev) != nil {
+			skipped++
+			continue
 		}
 		out = append(out, ev)
 	}
-	return out, nil
+	return out, skipped, nil
 }
