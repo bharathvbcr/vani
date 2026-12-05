@@ -16,8 +16,14 @@ import (
 	"github.com/bharathvbcr/decide"
 )
 
+// answered is a proposal the asker could have made: select asks choice fields
+// and input asks text fields.
 func answered(family string, idx, n int) Proposal {
-	return Proposal{Family: family, FieldKind: fieldtriage.KindChoice, Reading: decide.Answered, Index: idx, Options: n}
+	kind := fieldtriage.KindChoice
+	if family == FamilyInput {
+		kind = fieldtriage.KindText
+	}
+	return Proposal{Family: family, FieldKind: kind, Reading: decide.Answered, Index: idx, Options: n}
 }
 
 func TestRecordAcceptedAndCorrected(t *testing.T) {
@@ -59,14 +65,17 @@ func TestRecordRefusesWhatIsNotAProposalOrIsOutOfRange(t *testing.T) {
 		p      Proposal
 		chosen int
 	}{
-		"not asked":            {Proposal{Family: FamilySelect, FieldKind: "choice", Reading: decide.NotAsked, Index: -1, Options: 3}, 1},
-		"abstain, none chosen": {Proposal{Family: FamilySelect, FieldKind: "choice", Reading: decide.Abstained, Index: -1, Options: 3}, -1},
-		"chosen past options":  {answered(FamilySelect, 0, 3), 3},
-		"chosen below -1":      {answered(FamilySelect, 0, 3), -2},
-		"index past options":   {answered(FamilySelect, 5, 3), 0},
-		"options past cap":     {answered(FamilySelect, 0, decide.MaxOptions+1), 0},
-		"unknown family":       {answered("other", 0, 3), 0},
-		"unknown field kind":   {Proposal{Family: FamilySelect, FieldKind: "free text!", Reading: decide.Answered, Index: 0, Options: 3}, 0},
+		"not asked":              {Proposal{Family: FamilySelect, FieldKind: "choice", Reading: decide.NotAsked, Index: -1, Options: 3}, 1},
+		"abstain, none chosen":   {Proposal{Family: FamilySelect, FieldKind: "choice", Reading: decide.Abstained, Index: -1, Options: 3}, -1},
+		"chosen past options":    {answered(FamilySelect, 0, 3), 3},
+		"chosen below -1":        {answered(FamilySelect, 0, 3), -2},
+		"index past options":     {answered(FamilySelect, 5, 3), 0},
+		"options past cap":       {answered(FamilySelect, 0, decide.MaxOptions+1), 0},
+		"unknown family":         {answered("other", 0, 3), 0},
+		"unknown field kind":     {Proposal{Family: FamilySelect, FieldKind: "free text!", Reading: decide.Answered, Index: 0, Options: 3}, 0},
+		"select of a text kind":  {Proposal{Family: FamilySelect, FieldKind: fieldtriage.KindText, Reading: decide.Answered, Index: 0, Options: 3}, 0},
+		"input of a choice kind": {Proposal{Family: FamilyInput, FieldKind: fieldtriage.KindChoice, Reading: decide.Answered, Index: 0, Options: 3}, 0},
+		"abstain with an index":  {Proposal{Family: FamilySelect, FieldKind: fieldtriage.KindChoice, Reading: decide.Abstained, Index: 2, Options: 3}, 1},
 	}
 	for name, tc := range bad {
 		if err := a.Record(tc.p, tc.chosen); err == nil {
@@ -191,5 +200,36 @@ func TestReadEventsWaitsForTheWriterLock(t *testing.T) {
 	}
 	if evs, _, err := ReadEvents(dir); err != nil || len(evs) != 1 {
 		t.Fatalf("after release: %v %+v", err, evs)
+	}
+}
+
+// A line that decodes but breaks the event's own rules is skipped and counted
+// like a torn one: the reader keeps the writer's invariants.
+func TestReadSkipsEventsThatBreakTheFormat(t *testing.T) {
+	dir := t.TempDir()
+	if err := newAsker(true, nil, dir).Record(answered(FamilySelect, 1, 3), 1); err != nil {
+		t.Fatal(err)
+	}
+	bad := []string{
+		`{"v":1,"time":"2026-12-05T00:00:00Z","family":"other","field_kind":"choice","options":3,"proposed":0,"chosen":0,"result":"accepted"}`,
+		`{"v":1,"time":"2026-12-05T00:00:00Z","family":"select","field_kind":"text","options":3,"proposed":0,"chosen":0,"result":"accepted"}`,
+		`{"v":1,"time":"2026-12-05T00:00:00Z","family":"select","field_kind":"choice","options":3,"proposed":0,"chosen":1,"result":"accepted"}`,
+		`{"v":1,"time":"2026-12-05T00:00:00Z","family":"select","field_kind":"choice","options":3,"proposed":-1,"chosen":-1,"result":"corrected"}`,
+		`{"v":1,"time":"2026-12-05T00:00:00Z","family":"select","field_kind":"choice","options":3,"proposed":0,"chosen":7,"result":"corrected"}`,
+		`{"v":2,"time":"2026-12-05T00:00:00Z","family":"select","field_kind":"choice","options":3,"proposed":0,"chosen":0,"result":"accepted"}`,
+		`{"v":1,"time":"yesterday","family":"select","field_kind":"choice","options":3,"proposed":0,"chosen":0,"result":"accepted"}`,
+		`{"v":1,"time":"2026-12-05T00:00:00Z","family":"select","field_kind":"choice","options":3,"proposed":0,"chosen":0,"result":"maybe"}`,
+	}
+	f, err := os.OpenFile(filepath.Join(dir, EventDir, EventFile), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Join(bad, "\n") + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	evs, skipped, err := ReadEvents(dir)
+	if err != nil || len(evs) != 1 || skipped != len(bad) {
+		t.Fatalf("got %d events, %d skipped (want 1, %d): %v", len(evs), skipped, len(bad), err)
 	}
 }

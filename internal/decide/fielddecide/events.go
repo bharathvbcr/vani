@@ -66,6 +66,8 @@ func eventFor(p Proposal, chosen int) (Event, error) {
 		return Event{}, errors.New("fielddecide: event: unknown family")
 	case p.FieldKind != fieldtriage.KindText && p.FieldKind != fieldtriage.KindLong && p.FieldKind != fieldtriage.KindChoice:
 		return Event{}, errors.New("fielddecide: event: unknown field kind")
+	case !familyKind(p.Family, p.FieldKind):
+		return Event{}, errors.New("fielddecide: event: the family does not ask that field kind")
 	case p.Options < 2 || p.Options > MaxOptions:
 		return Event{}, fmt.Errorf("fielddecide: event: %d options", p.Options)
 	case chosen < -1 || chosen >= p.Options:
@@ -81,14 +83,59 @@ func eventFor(p Proposal, chosen int) (Event, error) {
 			res = ResultAccepted
 		}
 	case decide.Abstained:
+		if p.Index != -1 {
+			return Event{}, errors.New("fielddecide: event: an abstain carries no index")
+		}
 		if chosen == -1 {
 			return Event{}, errors.New("fielddecide: event: an abstain and no choice is not a decision")
 		}
 	default:
 		return Event{}, errors.New("fielddecide: event: the field was not proposed")
 	}
-	return Event{V: 1, Time: now().UTC().Format(time.RFC3339), Family: p.Family, FieldKind: p.FieldKind,
-		Options: p.Options, Proposed: p.Index, Chosen: chosen, Result: res}, nil
+	ev := Event{V: 1, Time: now().UTC().Format(time.RFC3339), Family: p.Family, FieldKind: p.FieldKind,
+		Options: p.Options, Proposed: p.Index, Chosen: chosen, Result: res}
+	if err := validEvent(ev); err != nil {
+		return Event{}, err
+	}
+	return ev, nil
+}
+
+// familyKind reports whether family asks fields of kind: select asks choice
+// fields, input asks text and long-text fields (Select, Input).
+func familyKind(family, kind string) bool {
+	switch family {
+	case FamilySelect:
+		return kind == fieldtriage.KindChoice
+	case FamilyInput:
+		return kind == fieldtriage.KindText || kind == fieldtriage.KindLong
+	}
+	return false
+}
+
+// validEvent is the event format both ends keep: eventFor checks every event
+// it builds against it and readLog skips (and counts) a line that breaks it.
+func validEvent(ev Event) error {
+	_, terr := time.Parse(time.RFC3339, ev.Time)
+	switch {
+	case ev.V != 1:
+		return errors.New("fielddecide: event: unknown version")
+	case terr != nil:
+		return errors.New("fielddecide: event: the time is not RFC 3339")
+	case !familyKind(ev.Family, ev.FieldKind):
+		return errors.New("fielddecide: event: unknown family or field kind")
+	case ev.Options < 2 || ev.Options > MaxOptions:
+		return errors.New("fielddecide: event: options out of range")
+	case ev.Proposed < -1 || ev.Proposed >= ev.Options || ev.Chosen < -1 || ev.Chosen >= ev.Options:
+		return errors.New("fielddecide: event: index out of range")
+	case ev.Proposed == -1 && ev.Chosen == -1:
+		return errors.New("fielddecide: event: no proposal and no choice")
+	}
+	accepted := ev.Proposed >= 0 && ev.Chosen == ev.Proposed
+	switch {
+	case ev.Result == ResultAccepted && accepted, ev.Result == ResultCorrected && !accepted:
+		return nil
+	}
+	return errors.New("fielddecide: event: the result does not match the indexes")
 }
 
 // Record logs the owner's decision on p: chosen is the index of the option they
@@ -189,7 +236,7 @@ func openLog(live string) (*os.File, error) {
 
 // ReadEvents returns the recorded events, oldest first (the rotated generation,
 // then the live file), and how many lines it skipped because they were not
-// events: a torn last line left by a crash mid-append (appendEvent starts the
+// events (validEvent): a torn last line left by a crash mid-append (appendEvent starts the
 // next row on a new line, so the fragment stays a line of its own) or a hand
 // edit. A caller shows skipped beside the events: a log that was partly
 // unreadable is not a whole one. A missing log is empty; a file over
@@ -243,7 +290,7 @@ func readLog(path string) ([]Event, int, error) {
 			continue
 		}
 		var ev Event
-		if err := json.Unmarshal(ln, &ev, json.RejectUnknownMembers(true)); err != nil {
+		if json.Unmarshal(ln, &ev, json.RejectUnknownMembers(true)) != nil || validEvent(ev) != nil {
 			skipped++
 			continue
 		}
