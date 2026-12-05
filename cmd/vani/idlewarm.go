@@ -67,7 +67,9 @@ var (
 	idleYieldWait = semantic.DefaultTesslCallTimeout + 15*time.Second
 	// idleEmbedJoin is how long the window itself waits for that abandoned
 	// Embed before it gives up on Close. It is the Tessl call bound, so the
-	// wait fits inside idleYieldWait.
+	// wait fits inside idleYieldWait. Every closer from openJoinedEmbedder
+	// (the run's warm and near-duplicate stage, answers, what-if, kbmatch)
+	// waits with this same bound.
 	idleEmbedJoin = semantic.DefaultTesslCallTimeout
 	// idlePowerTimeout bounds the power probe.
 	idlePowerTimeout = 5 * time.Second
@@ -565,22 +567,20 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 	defer wcancel()
 
 	lctx, lcancel := context.WithTimeout(wctx, idleLoadTimeout)
-	emb, closeEmb, err := openEmbedder(lctx, cfg)
+	emb, closeEmb, err := openJoinedEmbedder(lctx, cfg)
 	lcancel()
 	if err != nil {
 		return w.stopped(ctx, wctx, st, "the embedding model could not be loaded: "+oneLine(err.Error(), 200))
 	}
-	tracked := semantic.TrackEmbedder(emb)
-	// Wait out here, before Close. Close must not be entered while Embed is
-	// still running; skipping it is recorded and the window still ends.
+	// closeEmb waits out an abandoned Embed before Close (openJoinedEmbedder).
+	// Close must not be entered while Embed is still running; skipping it is
+	// recorded and the window still ends.
 	defer func() {
-		if !tracked.Wait(idleEmbedJoin) {
-			fmt.Fprintf(w.stderr, "vani: idle warm: embedding still running after %s; model close skipped\n", idleEmbedJoin)
-			return
+		if err := closeEmb(); errors.Is(err, errEmbedStillRunning) {
+			fmt.Fprintf(w.stderr, "vani: idle warm: %s\n", err)
 		}
-		_ = closeEmb()
 	}()
-	m, _, err := openScoreCache(tracked, prof, semanticDir(w.stateDir))
+	m, _, err := openScoreCache(emb, prof, semanticDir(w.stateDir))
 	if err != nil {
 		return w.stopped(ctx, wctx, st, "the score cache could not be opened: "+oneLine(err.Error(), 200))
 	}

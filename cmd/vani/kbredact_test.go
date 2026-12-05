@@ -79,10 +79,10 @@ func TestKBMatchRunRemovesTermsFromTheEmbeddingPickedLines(t *testing.T) {
 	useFake(t, f)
 	k.cfg.Semantic.Snapshot = filepath.Join(filepath.Dir(k.cfgPath), "snapshot")
 	k.save(t)
-	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func(), error) {
+	kbmatchFocus = func(context.Context, config.Config, string, semantic.Profile) (func(context.Context, posting.Posting) ([]kbmatch.Focus, error), func() error, error) {
 		return func(context.Context, posting.Posting) ([]kbmatch.Focus, error) {
 			return []kbmatch.Focus{{Label: "LLM Inference Runtime", Text: "Built a request batching scheduler in Rust"}}, nil
-		}, func() {}, nil
+		}, func() error { return nil }, nil
 	}
 	mustCode(t, 0, "kbmatch", "run")
 	for _, c := range f.contexts {

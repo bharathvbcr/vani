@@ -311,8 +311,9 @@ func TestSemanticWarmSaysWhenMarksAreUnreadable(t *testing.T) {
 	}
 }
 
-// A context that ends mid-warm returns promptly with a canceled report, even
-// when the embedder ignores the context.
+// A context that ends mid-warm returns promptly with a canceled report. An
+// embedder that ignored the context would add at most idleEmbedJoin at the
+// close (openJoinedEmbedder; TestEmbedCloseWarmSkipsCloseUnderStuckEmbed).
 func TestSemanticWarmTimeoutMidWarm(t *testing.T) {
 	cfgPath, state := semanticSetup(t)
 	semanticWarmTimeout = 100 * time.Millisecond
