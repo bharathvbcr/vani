@@ -1182,6 +1182,12 @@ disabled with `VANI_NO_IDLE_WARM=1`):
   value; contact, identity, organisation, date and location wordings are barred, as in
   `internal/semantic`) and eligible skill terms are embedded; their vectors are kept in
   `semantic/semantic-vectors.json` (hash-keyed, no text). Off, nothing is read, embedded or written.
+  Measured 2026-12-05 on lane E's synthetic persona rows (EmbeddingGemma 2, query and document
+  prompts; `recall_real_test.go` in both packages): ranking the same allowed answers for 288
+  field-input rows (24 distinct label and key pairs) recall@1 is 0.729 by word overlap and 0.851 by
+  embedding, recall@4 0.882 and 1.000; ranking the 32-skill catalog for 96 skill rows recall@1 is
+  0.469 and 0.823, recall@4 0.583 and 0.969, recall@16 0.760 and 0.990. Synthetic wordings, not the
+  owner's bank; the flag stays off until that is checked.
 
 ## Compatibility: renamed keys (2026-10-19)
 
