@@ -270,14 +270,31 @@ func validRow(v []float32, dim int) ([]float32, bool) {
 // TrackedEmbedder wraps an Embedder so a closer can wait until Embed calls
 // that have started have returned. callEmbed pins one hold before its
 // goroutine and still returns on ctx.Done without waiting; Embed keeps that
-// hold until the inner Embed returns. The only added cost on that path is
-// the WaitGroup.
+// hold until the inner Embed returns. The holds are a count under mu: when it
+// leaves zero a drain channel is made, and when it returns to zero that
+// channel is closed and the callbacks AfterDrain registered are started. So
+// Wait and AfterDrain never park a goroutine, the count may rise again at any
+// time (a later drain gets a new channel), and no lock is held while a
+// callback or another tracker is called.
+//
+// A closer seals the tracker before it closes the model (SealIfIdle, or
+// SealAtDrain to seal at the instant the count next reaches zero). A sealed
+// tracker takes no new hold: pin reserves nothing and Embed returns an error
+// wrapping ErrUnavailable without calling the inner Embed, so no call can
+// enter a model that is being closed. Sealing is for good.
 type TrackedEmbedder struct {
 	Embedder
-	mu   sync.Mutex
-	pins int // reservations not yet inside Embed
-	wg   sync.WaitGroup
+	mu         sync.Mutex
+	pins       int           // reservations not yet inside Embed
+	holds      int           // pins plus Embed calls inside; zero is drained
+	drained    chan struct{} // non-nil while holds > 0; closed when it returns to zero
+	after      []func()      // run when holds next returns to zero
+	sealed     bool          // no new hold is taken
+	sealAtZero bool          // seal when holds next returns to zero
 }
+
+// errSealed is what Embed returns on a sealed tracker.
+var errSealed = fmt.Errorf("%w: embedder is closed", ErrUnavailable)
 
 // TrackEmbedder returns a tracker around e. A tracker is returned as itself.
 func TrackEmbedder(e Embedder) *TrackedEmbedder {
@@ -290,18 +307,64 @@ func TrackEmbedder(e Embedder) *TrackedEmbedder {
 	return &TrackedEmbedder{Embedder: e}
 }
 
+// hold adds one to the count; mu is held.
+func (t *TrackedEmbedder) hold() {
+	if t.holds == 0 {
+		t.drained = make(chan struct{})
+	}
+	t.holds++
+}
+
+// drop takes one from the count; mu is held. At zero it closes the drain
+// channel, seals the tracker if SealAtDrain asked for it, and hands back the
+// callbacks to start once mu is released.
+func (t *TrackedEmbedder) drop() []func() {
+	if t.holds == 0 {
+		panic("semantic: TrackedEmbedder released more holds than it took")
+	}
+	t.holds--
+	if t.holds > 0 {
+		return nil
+	}
+	close(t.drained)
+	t.drained = nil
+	if t.sealAtZero {
+		t.sealed, t.sealAtZero = true, false
+	}
+	fs := t.after
+	t.after = nil
+	return fs
+}
+
+// startAll starts each callback in its own goroutine.
+func startAll(fs []func()) {
+	for _, f := range fs {
+		go f()
+	}
+}
+
 // pin reserves one hold before callEmbed's goroutine enters Embed. When t
 // wraps another tracker the reservation is made there too: the call that
 // enters t.Embed then enters the inner Embed with its own pin to consume, so
 // it never takes a pin another user of the inner tracker made. Neither lock
-// is held while the other tracker is called.
+// is held while the other tracker is called. A sealed tracker reserves
+// nothing, and gives back the inner reservation it made on the way (a sealed
+// inner tracker made none).
 func (t *TrackedEmbedder) pin() {
-	if in, ok := t.Embedder.(*TrackedEmbedder); ok {
+	in, _ := t.Embedder.(*TrackedEmbedder)
+	if in != nil {
 		in.pin()
 	}
 	t.mu.Lock()
+	if t.sealed {
+		t.mu.Unlock()
+		if in != nil {
+			in.unpin()
+		}
+		return
+	}
 	t.pins++
-	t.wg.Add(1)
+	t.hold()
 	t.mu.Unlock()
 }
 
@@ -314,50 +377,72 @@ func (t *TrackedEmbedder) unpin() {
 		return
 	}
 	t.pins--
-	t.wg.Done()
+	fs := t.drop()
 	t.mu.Unlock()
+	startAll(fs)
 	if in, ok := t.Embedder.(*TrackedEmbedder); ok {
 		in.unpin()
 	}
 }
 
 // begin turns a pin into Embed's hold, or adds one when Embed was not pinned.
-func (t *TrackedEmbedder) begin() {
+// On a sealed tracker it takes nothing and reports false (a sealed tracker has
+// no pin left: it sealed with none held and reserves none after).
+func (t *TrackedEmbedder) begin() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.pins > 0 {
 		t.pins--
-		return
+		return true
 	}
-	t.wg.Add(1)
+	if t.sealed {
+		return false
+	}
+	t.hold()
+	return true
 }
 
-// Embed holds the WaitGroup until the inner Embed returns.
+// end drops Embed's hold.
+func (t *TrackedEmbedder) end() {
+	t.mu.Lock()
+	fs := t.drop()
+	t.mu.Unlock()
+	startAll(fs)
+}
+
+// Embed keeps its hold until the inner Embed returns, or panics. On a sealed
+// tracker it returns an error wrapping ErrUnavailable and calls nothing.
 func (t *TrackedEmbedder) Embed(ctx context.Context, texts []string, kind Kind) ([][]float32, error) {
-	t.begin()
-	defer t.wg.Done()
+	if !t.begin() {
+		return nil, errSealed
+	}
+	defer t.end()
 	return t.Embedder.Embed(ctx, texts, kind)
 }
 
 // Wait reports whether every pinned or in-flight Embed has returned within d.
-// The bound is the caller's; Wait does not call Close.
+// With none it answers true at once; with a bound of zero or less and one
+// still held it answers false at once. Otherwise it waits for the drain or
+// the bound, whichever comes first, and starts no goroutine. The bound is the
+// caller's; Wait does not call Close.
 func (t *TrackedEmbedder) Wait(d time.Duration) bool {
-	done := make(chan struct{})
-	go func() {
-		t.wg.Wait()
-		close(done)
-	}()
-	if d < 0 {
-		d = 0
+	t.mu.Lock()
+	ch := t.drained
+	t.mu.Unlock()
+	if ch == nil {
+		return true
+	}
+	if d <= 0 {
+		return false
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-ch:
 		return true
 	case <-timer.C:
 		select {
-		case <-done:
+		case <-ch:
 			return true
 		default:
 			return false
@@ -365,16 +450,56 @@ func (t *TrackedEmbedder) Wait(d time.Duration) bool {
 	}
 }
 
-// AfterDrain runs f in one new goroutine once every pinned or in-flight Embed
-// has returned; it does not wait itself. It is how a closer that gave up
-// waiting still closes the model later, never under a running Embed. As with
-// Wait, no Embed may start on t while it waits from a count of zero (its
-// callers have stopped embedding, or hold a gate that keeps the next call out).
+// AfterDrain runs f exactly once, in a new goroutine, when the count of
+// pinned and in-flight Embed calls next reaches zero: at once if it is zero
+// now. Nothing waits meanwhile; f is kept in a list until that drain. It does
+// not seal: a call that starts after the drain is not waited for and may run
+// beside f (the Ranker lets its gate go this way, rank.go release). A closer
+// uses SealAtDrain instead.
 func (t *TrackedEmbedder) AfterDrain(f func()) {
-	go func() {
-		t.wg.Wait()
-		f()
-	}()
+	t.mu.Lock()
+	if t.holds == 0 {
+		t.mu.Unlock()
+		go f()
+		return
+	}
+	t.after = append(t.after, f)
+	t.mu.Unlock()
+}
+
+// SealIfIdle seals t if nothing is pinned or inside Embed, in one step under
+// its lock, and reports whether t is sealed: true if it sealed now or was
+// sealed before, false (and nothing changed) if a call is held. After true no
+// Embed can start on t, so the model under it may be closed.
+func (t *TrackedEmbedder) SealIfIdle() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.sealed {
+		return true
+	}
+	if t.holds > 0 {
+		return false
+	}
+	t.sealed = true
+	return true
+}
+
+// SealAtDrain seals t at the instant the count of pinned and in-flight Embed
+// calls next reaches zero (at once if it is zero now, or if t is sealed) and
+// then runs f exactly once in a new goroutine, so f may close the model: no
+// Embed starts between the drain and f. Calls that start before that drain
+// are let in and waited for. Nothing waits meanwhile.
+func (t *TrackedEmbedder) SealAtDrain(f func()) {
+	t.mu.Lock()
+	if t.sealed || t.holds == 0 {
+		t.sealed = true
+		t.mu.Unlock()
+		go f()
+		return
+	}
+	t.sealAtZero = true
+	t.after = append(t.after, f)
+	t.mu.Unlock()
 }
 
 // callEmbed calls e.Embed once and checks the row count. The call runs in its

@@ -1130,8 +1130,9 @@ func (o *orderEmbedder) Embed(ctx context.Context, texts []string, k semantic.Ki
 }
 
 // Close stays uncalled while the posting Embed is inside, then runs after
-// that Embed returns. When the join bound expires first, Close is skipped,
-// the skip line is logged, and the window still ends.
+// that Embed returns. When the join bound expires first, the close is deferred
+// until that Embed returns, the deferral line is logged, and the window still
+// ends after the join bound; the deferred close then runs once.
 func TestIdleWarmCloseDoesNotRaceEmbed(t *testing.T) {
 	t.Run("close after embed returns", func(t *testing.T) {
 		f := newIdleFixture(t, 2)
@@ -1207,7 +1208,7 @@ func TestIdleWarmCloseDoesNotRaceEmbed(t *testing.T) {
 		}
 	})
 
-	t.Run("join expiry skips close and ends the window", func(t *testing.T) {
+	t.Run("join expiry defers close and ends the window", func(t *testing.T) {
 		f := newIdleFixture(t, 2)
 		old := idleEmbedJoin
 		idleEmbedJoin = 150 * time.Millisecond

@@ -192,6 +192,9 @@ func TestEmbedCloseWarmClosesOnceAfterEmbedReturns(t *testing.T) {
 	}()
 
 	rep, took := runWarmBounded(t, cfgPath, state, 15*time.Second)
+	if !rep.Canceled {
+		t.Fatalf("warm was not canceled by its deadline (note %q): the Embed returned before the abandonment path ran", rep.Note)
+	}
 	if n := j.closedInside.Load(); n != 0 {
 		t.Fatalf("the model was closed %d time(s) while an Embed was inside", n)
 	}
@@ -554,4 +557,99 @@ func TestEmbedCloseDeferredCloseErrorIsNotRetried(t *testing.T) {
 	if err, _ := closeBounded(t, closeEmb, 5*time.Second); err != nil || j.closes.Load() != 1 {
 		t.Fatalf("a later call: err %v, %d closes, want nil and 1", err, j.closes.Load())
 	}
+}
+
+// A process that replies and exits has nothing to gain from waiting for an
+// Embed that outlived its --timeout: `answers similar` returns its explained
+// reply at the timeout, however long the join bound for a daemon is. The model
+// is never closed under the running Embed; the one deferred close runs when
+// that Embed returns.
+func TestEmbedCloseAnswersSimilarRepliesAtTimeoutUnderStuckEmbed(t *testing.T) {
+	_, _ = semanticSetup(t)
+	j := newJoinEmbedder(t)
+	openEmbedder = j.opener()
+	setEmbedJoin(t, time.Hour)
+	// A regression waits for the join: this releases the Embed so the test
+	// fails with a message instead of hanging for an hour.
+	var rescued atomic.Bool
+	rescue := time.AfterFunc(4*time.Second, func() { rescued.Store(true); j.letGo() })
+	defer rescue.Stop()
+
+	lateBefore := embedLateCloses.Load()
+	start := time.Now()
+	r, out, errOut := askSimilar(t, reqJSON(t, []string{"LinkedIn URL", "LinkedIn profile URL"}, nil), 0, "--timeout", "1s")
+	took := time.Since(start)
+	if rescued.Load() || took > 3*time.Second {
+		t.Fatalf("the reply took %v with --timeout 1s (held back by the join: %v)\n%s", took, rescued.Load(), out)
+	}
+	if r.Available || !strings.Contains(r.Reason, "ran out of time") {
+		t.Fatalf("reply %s", out)
+	}
+	if n, in := j.closes.Load(), j.closedInside.Load(); n != 0 || in != 0 {
+		t.Fatalf("%d closes (%d under a running Embed) while the Embed was inside", n, in)
+	}
+	if got := strings.Count(errOut, "model close deferred until it returns"); got != 1 {
+		t.Errorf("stderr has %d deferred-close lines, want 1: %q", got, errOut)
+	}
+	if strings.Contains(errOut, "after 0s") {
+		t.Errorf("stderr names a zero wait: %q", errOut)
+	}
+	if n := embedLateCloses.Load() - lateBefore; n != 1 {
+		t.Errorf("%d deferred closes arranged, want 1", n)
+	}
+	j.letGo()
+	j.waitIdle(t)
+	j.waitClosedOnce(t)
+}
+
+// A reply-then-exit closer with nothing in flight closes at once, before
+// similarOnce returns, and arranges no deferred close.
+func TestEmbedCloseAnswersSimilarNothingInFlightClosesBeforeReply(t *testing.T) {
+	_, _ = semanticSetup(t)
+	j := newJoinEmbedder(t)
+	j.letGo()
+	openEmbedder = j.opener()
+	setEmbedJoin(t, time.Hour)
+
+	lateBefore := embedLateCloses.Load()
+	r, out, errOut := askSimilar(t, reqJSON(t, []string{"LinkedIn URL", "LinkedIn profile URL"}, nil), 0)
+	if !r.Available {
+		t.Fatalf("reply %s", out)
+	}
+	if n := j.closes.Load(); n != 1 || j.closedInside.Load() != 0 {
+		t.Fatalf("%d closes (%d under an Embed) by the time the reply returned, want 1 (0)", n, j.closedInside.Load())
+	}
+	if n := embedLateCloses.Load() - lateBefore; n != 0 || strings.Contains(errOut, "deferred") {
+		t.Errorf("%d deferred closes, stderr %q", n, errOut)
+	}
+}
+
+// With a zero bound the closer does not wait for an abandoned Embed at all,
+// defers the close once, and its message does not read as a zero-second wait.
+func TestEmbedCloseZeroBoundDefersWithoutWaiting(t *testing.T) {
+	j := newJoinEmbedder(t)
+	old := openEmbedder
+	t.Cleanup(func() { openEmbedder = old })
+	openEmbedder = j.opener()
+	setEmbedJoin(t, time.Hour)
+
+	emb, closeEmb, err := openEmbedderForExit(context.Background(), config.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	abandonOne(t, emb, j)
+	err, took := closeBounded(t, closeEmb, 5*time.Second)
+	if !errors.Is(err, errEmbedStillRunning) || strings.Contains(err.Error(), "0s") ||
+		!strings.Contains(err.Error(), "embedding still running; model close deferred until it returns") {
+		t.Fatalf("close err %v", err)
+	}
+	if took > time.Second {
+		t.Errorf("a zero bound waited %v", took)
+	}
+	if j.closes.Load() != 0 {
+		t.Fatal("closed while the Embed was inside")
+	}
+	j.letGo()
+	j.waitIdle(t)
+	j.waitClosedOnce(t)
 }
