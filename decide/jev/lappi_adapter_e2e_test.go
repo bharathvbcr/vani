@@ -2,7 +2,8 @@ package jev
 
 // The real Jev client against Lappi's qd-runtime Jev HTTP adapter (Lappi-decision,
 // crates/qd-runtime/src/jev_http.rs). The adapter runs a scripted stub model there; this file
-// runs here, so it is gated on QD_JEV_ENDPOINT and SKIPs without it. The Lappi side
+// runs here, so it is gated on QD_JEV_ENDPOINT and SKIPs without it. The endpoint must
+// name a loopback host and no redirect is followed: the test sends QD_JEV_TOKEN there. The Lappi side
 // (cargo test -p qd-runtime --test jev_http -- --ignored) starts the adapter, sets the
 // variables, runs this test, and FAILS if any subtest skipped or did not pass: a skip is not a
 // result.
@@ -23,6 +24,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"sync"
 	"testing"
@@ -60,13 +62,37 @@ func (d *netDoer) first() int {
 	return d.statuses[0]
 }
 
-func adapterBackend(t *testing.T, key string) (*Backend, *netDoer) {
-	t.Helper()
-	endpoint := os.Getenv("QD_JEV_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("QD_JEV_ENDPOINT is not set: no Lappi adapter to talk to")
+// adapterEndpoint returns QD_JEV_ENDPOINT, checked as New checks an endpoint,
+// when it names a loopback host. The adapter serves only on loopback (it
+// refuses any other bind) and the test sends QD_JEV_TOKEN to this endpoint,
+// while New accepts https to any host, so any other host is refused here
+// before a request leaves.
+func adapterEndpoint(raw string) (string, error) {
+	u, err := checkEndpoint(raw)
+	if err != nil {
+		return "", err
 	}
-	d := &netDoer{c: &http.Client{Timeout: 15 * time.Second}}
+	if !isLoopbackHost(u.Hostname()) {
+		return "", errors.New("QD_JEV_ENDPOINT must name a loopback host: the Lappi adapter serves only there, and the test sends its token to it")
+	}
+	return u.String(), nil
+}
+
+// adapterClient sends the test's requests and follows no redirect, so a
+// loopback endpoint cannot hand a request and its bearer token to another
+// address.
+func adapterClient() *http.Client {
+	return &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("the adapter test follows no redirect")
+		},
+	}
+}
+
+func adapterBackend(t *testing.T, endpoint, key string) (*Backend, *netDoer) {
+	t.Helper()
+	d := &netDoer{c: adapterClient()}
 	b, err := New(Config{
 		Endpoint:    endpoint,
 		Model:       "lappi-test",
@@ -89,12 +115,20 @@ func adapterQuestion(task, text string, slots ...decide.Slot) decide.Question {
 }
 
 func TestLappiAdapter(t *testing.T) {
+	raw := os.Getenv("QD_JEV_ENDPOINT")
+	if raw == "" {
+		t.Skip("QD_JEV_ENDPOINT is not set: no Lappi adapter to talk to")
+	}
+	endpoint, err := adapterEndpoint(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	token := os.Getenv("QD_JEV_TOKEN")
 	roleFit := decide.Slot{Name: "role_fit", Options: []string{"strong", "weak", "none"}}
 	ctx := context.Background()
 
 	t.Run("Answered", func(t *testing.T) {
-		b, _ := adapterBackend(t, token)
+		b, _ := adapterBackend(t, endpoint, token)
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub role_fit=strong@0.8\nposting", roleFit))
 		if err != nil {
 			t.Fatal(err)
@@ -109,7 +143,7 @@ func TestLappiAdapter(t *testing.T) {
 	})
 
 	t.Run("Abstained", func(t *testing.T) {
-		b, _ := adapterBackend(t, token)
+		b, _ := adapterBackend(t, endpoint, token)
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub role_fit=noul\nposting", roleFit))
 		if err != nil {
 			t.Fatalf("an abstention is not a transport fault: %v", err)
@@ -124,7 +158,7 @@ func TestLappiAdapter(t *testing.T) {
 	})
 
 	t.Run("Mixed", func(t *testing.T) {
-		b, _ := adapterBackend(t, token)
+		b, _ := adapterBackend(t, endpoint, token)
 		x := decide.Slot{Name: "a", Options: []string{"x", "y"}}
 		y := decide.Slot{Name: "b", Options: []string{"x", "y"}}
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub a=y\n@stub b=noul\nposting", x, y))
@@ -140,7 +174,7 @@ func TestLappiAdapter(t *testing.T) {
 	})
 
 	t.Run("Refused", func(t *testing.T) {
-		b, d := adapterBackend(t, token)
+		b, d := adapterBackend(t, endpoint, token)
 		// "noul" is qd's reserved abstain label, so an option of that name is a refusal of the
 		// whole request (reserved_option_name) that this client's own validation lets through.
 		reserved := decide.Slot{Name: "role_fit", Options: []string{"noul", "other"}}
@@ -171,7 +205,7 @@ func TestLappiAdapter(t *testing.T) {
 		if token == "" {
 			t.Skip("QD_JEV_TOKEN is not set: the adapter is not asking for a token")
 		}
-		b, d := adapterBackend(t, token+"-wrong")
+		b, d := adapterBackend(t, endpoint, token+"-wrong")
 		a, err := b.Decide(ctx, adapterQuestion("career.jd_triage", "@stub role_fit=strong\nposting", roleFit))
 		if !errors.Is(err, ErrAuth) {
 			t.Fatalf("want ErrAuth for a wrong token, got %v", err)
@@ -186,4 +220,45 @@ func TestLappiAdapter(t *testing.T) {
 			t.Fatal("a rejected key must switch this backend off, as it does for OpenRouter")
 		}
 	})
+}
+
+// The test sends QD_JEV_TOKEN to QD_JEV_ENDPOINT, and New accepts https to any
+// host. The adapter serves only on loopback, so any other endpoint is refused
+// before a request leaves.
+func TestAdapterEndpointIsLoopbackOnly(t *testing.T) {
+	for _, ok := range []string{"http://127.0.0.1:41000/v1/decisions", "http://[::1]:41000/v1/decisions", "http://localhost:41000/v1/decisions"} {
+		if _, err := adapterEndpoint(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"https://example.com/v1/decisions", "https://10.0.0.1/v1/decisions", "https://127.0.0.1.example.com/v1/decisions",
+		"http://192.0.2.1/v1/decisions", "https://user:pw@127.0.0.1/v1/decisions", "ftp://127.0.0.1/v1/decisions", "not a url"} {
+		if _, err := adapterEndpoint(bad); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
+// A loopback endpoint must not hand the request, and its bearer token, on to
+// another address by redirecting.
+func TestAdapterClientFollowsNoRedirect(t *testing.T) {
+	var reached int
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached++ }))
+	defer other.Close()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer first.Close()
+	req, err := http.NewRequest(http.MethodPost, first.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer canary-not-a-token")
+	resp, err := adapterClient().Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil || reached != 0 {
+		t.Fatalf("the redirect was followed (err %v, the other server reached %d times)", err, reached)
+	}
 }
