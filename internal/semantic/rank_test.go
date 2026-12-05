@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // countEmbedder wraps an Embedder and records every text and kind it is given.
@@ -234,4 +235,54 @@ func TestStubTesslRankerIsUnavailable(t *testing.T) {
 	if _, err := r.Rank(context.Background(), "q", []string{"d"}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("%v", err)
 	}
+}
+
+// blockEmbedder signals each call on started and then waits for release or
+// for the call's own context to end.
+type blockEmbedder struct {
+	Embedder
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockEmbedder) Embed(ctx context.Context, texts []string, kind Kind) ([][]float32, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return b.Embedder.Embed(ctx, texts, kind)
+}
+
+// A Rank waiting behind another one keeps its own deadline: it returns when
+// its context ends, not when the Rank ahead of it lets go.
+func TestRankWaitingForAnotherRankKeepsItsOwnDeadline(t *testing.T) {
+	b := &blockEmbedder{Embedder: NewFakeEmbedder(64, nil), started: make(chan struct{}, 1), release: make(chan struct{})}
+	defer close(b.release)
+	r := NewRanker(b, "", KindQuery, KindDocument)
+	first, cancelFirst := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelFirst()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = r.Rank(first, "query", []string{"held doc"})
+	}()
+	<-b.started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := r.Rank(ctx, "query", []string{"waiting doc"})
+	if waited := time.Since(start); waited > time.Second {
+		t.Errorf("the second Rank waited %v for the first to let go; its deadline was 100ms", waited)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the waiting Rank's deadline", err)
+	}
+	cancelFirst()
+	<-done
 }

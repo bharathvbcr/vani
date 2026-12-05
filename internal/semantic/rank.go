@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sync"
 	"time"
 )
 
@@ -23,14 +22,18 @@ import (
 //
 // A Ranker opens its embedder and cache on the first Rank, never at
 // construction, so one that is never asked reads and writes nothing. It is safe
-// for concurrent use.
+// for concurrent use: one Rank embeds at a time, and a Rank waiting for its turn
+// returns its context's error when that context ends first.
 type Ranker struct {
 	open func(ctx context.Context) (Embedder, func() error, error)
 	dir  string
 	qk   Kind
 	dk   Kind
 
-	mu         sync.Mutex
+	// gate holds the embedder and cache for one caller at a time. It is a
+	// channel, not a mutex, so a caller waiting for it still sees its own
+	// context end.
+	gate       chan struct{}
 	e          Embedder
 	closeFn    func() error
 	cache      *VectorCache
@@ -65,14 +68,14 @@ func NewTesslRanker(c TesslConfig, dir string, query, doc Kind) *Ranker {
 }
 
 func newRanker(open func(context.Context) (Embedder, func() error, error), dir string, query, doc Kind) *Ranker {
-	return &Ranker{open: open, dir: dir, qk: query, dk: doc}
+	return &Ranker{open: open, dir: dir, qk: query, dk: doc, gate: make(chan struct{}, 1)}
 }
 
 // Close releases the embedder if Rank opened one. A Ranker that was never asked
 // closes nothing.
 func (r *Ranker) Close() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.gate <- struct{}{}
+	defer func() { <-r.gate }()
 	f := r.closeFn
 	r.e, r.closeFn = nil, nil
 	if f == nil {
@@ -136,8 +139,12 @@ func (r *Ranker) Rank(ctx context.Context, query string, docs []string) ([]float
 		ctx, cancel = context.WithTimeout(ctx, SimilarDeadline)
 		defer cancel()
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	select {
+	case r.gate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-r.gate }()
 	if err := r.ensure(ctx); err != nil {
 		return nil, err
 	}
