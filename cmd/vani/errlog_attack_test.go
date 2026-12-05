@@ -113,6 +113,42 @@ func TestAttackTrimAgainstAppender(t *testing.T) {
 	}
 }
 
+// A trim that catches the file with an unfinished last line (a writer's append
+// seen part-way, which Linux allows: a write that crosses a page boundary grows
+// the file in two steps) keeps whole lines only. Kept, the fragment would run
+// into the next appended line.
+func TestAttackTrimDropsAnUnfinishedLastLine(t *testing.T) {
+	e, _, start, _ := advEnv(t)
+	p := attackLogPath(t, e)
+	attackFill(t, p, errLogMax+4096, true)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("APPENDED " + strings.Repeat("z", 73)); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, err := e.reloadConfig(reloadApp(), start, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 || len(got) > errLogKeep {
+		t.Fatalf("trimmed log is %d bytes, want 1..%d", len(got), errLogKeep)
+	}
+	if got[len(got)-1] != '\n' {
+		t.Fatalf("trimmed log ends mid-line: %q", got[len(got)-40:])
+	}
+	for i, l := range strings.Split(strings.TrimSuffix(string(got), "\n"), "\n") {
+		if l != strings.Repeat("y", 79) {
+			t.Fatalf("line %d is not a whole line: %q", i, l)
+		}
+	}
+}
+
 // Two stat-sized trims in sequence on the same file (daemon + CLI): the second
 // one sees the already-trimmed file.
 func TestAttackTwoTrimsSequential(t *testing.T) {

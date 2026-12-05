@@ -22,8 +22,10 @@ import { createSimilarCache } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from "./applied";
 import { parseFindRow } from "./jobrow";
+import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
 import { runCover } from "./cover";
+import { budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 
 const draft = createDrafter();
@@ -302,7 +304,29 @@ const offerStore: OfferStore | undefined = chrome.storage.session
     save: offers => chrome.storage.session!.set({ [OFFERS_KEY]: offers }),
   }
   : undefined;
-const applied = createBroker({ native, store: offerStore });
+/** Every jobFind of this worker (the panel's row, the resume offer's key, the Submit signal) goes through one lookup per page. Exported for the tests to clear. */
+export const findCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
+
+/**
+ * The broker's native calls. A Submit signal asks for a current answer, so its jobFind skips a remembered reply (and
+ * still joins a lookup already running); the popup's open reads an answer kept a minute (`fresh: false`). A mark or ingest changes what the Mac app would answer, so what the
+ * cache holds is dropped once it has been sent, whatever its outcome.
+ */
+async function brokerNative(msg: object, opts?: { fresh?: boolean }): Promise<unknown> {
+  const m = msg as { op?: unknown; url?: unknown };
+  if (m.op === "jobFind" && typeof m.url === "string") return findCache.find(m.url, { fresh: opts?.fresh !== false });
+  const r = await native(msg);
+  if (m.op === "jobMark") findCache.clear();
+  return r;
+}
+
+/** An ingest adds postings the cache may have answered "not tracked" for. */
+function ingested(reply: unknown): unknown {
+  findCache.clear();
+  return reply;
+}
+
+const applied = createBroker({ native: brokerNative, store: offerStore });
 
 // The frames of each tab whose content script started, for the popup to ask one by one (frames.ts).
 const FRAMES_KEY = "vani.frames";
@@ -689,7 +713,9 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         : msg.op === "list" ? { op: "list" }
         : msg.op === "choose" ? { op: "choose", label: msg.label, kind: msg.kind }
         : { op: "import", items: msg.items };
-      const reply = await native({ op: "contacts", request }, ms);
+      // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
+      const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
+      const reply = await call({ op: "contacts", request }, ms);
       if ((msg.op === "get" || msg.op === "choose") && hasNoJarvis(reply)) noJarvis = reply;
       return reply;
     }
@@ -736,10 +762,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "appliedSignal": {
       const tabId = ctx.tabId;
       const subframe = ctx.kind === "subframe";
-      let r = await applied.signal(tabId, pageURL(ctx, msg));
+      const fresh = isPageKind(ctx.kind); // the popup opening on a page reads a kept answer; a page's Submit wants a current one
+      let r = await applied.signal(tabId, pageURL(ctx, msg), { fresh });
       // A form in a frame has a URL of its own (a Greenhouse embed maps to its posting); the page around it may
       // be the one Vani tracks. The tab's URL is known only where the extension has access to the page.
-      if ("offer" in r && r.offer === null && subframe && ctx.tabURL) r = await applied.signal(tabId, ctx.tabURL);
+      if ("offer" in r && r.offer === null && subframe && ctx.tabURL) r = await applied.signal(tabId, ctx.tabURL, { fresh });
       if ("offer" in r && r.offer && tabId !== undefined) {
         if (isPageKind(ctx.kind)) void badge(tabId, true); // the popup is open: no need to flag the button
         if (subframe) r = { ...r, shownInTop: await askTopToShow(tabId) };
@@ -751,13 +778,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobRow": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      return parseFindRow(await native({ op: "jobFind", url }));
+      return parseFindRow(await findCache.find(url));
     }
     case "jobKey": {
       // The same jobFind as jobRow, read for the posting's key (which every tracked job has, scored or not).
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return url;
-      const f = parseFindKey(await native({ op: "jobFind", url }));
+      const f = parseFindKey(await findCache.find(url));
       return f.ok ? (f.ambiguous ? { key: null, ambiguous: true } : { key: f.key }) : { error: f.error, code: f.code };
     }
     case "appliedMark": {
@@ -792,7 +819,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "ingestJobs":
       // Only the contract's fields go to the host, whatever else the message carried.
-      return native({
+      return ingested(await native({
         op: "jobsIngest",
         page: { url: msg.page.url, title: msg.page.title },
         save_search: msg.saveSearch,
@@ -800,13 +827,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.snippet,
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
-      }, INGEST_CALL_MS);
+      }, INGEST_CALL_MS));
     case "coverGet":
     case "coverInfo":
     case "coverOpen": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      return runCover({ type: msg.type, url }, native);
+      const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
+      return runCover({ type: msg.type, url }, op => call(op, JOB_CALL_MS));
     }
     case "resumeRecent":
       // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
@@ -821,10 +849,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The popup is in no tab and names the page in the message (Choose and Remove).
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const r = await runResume({ ...msg, url }, native);
+      // A Fill's resumeGet carries the time the Fill has left: its legacy-key lookup and the tab's lookup below draw on the same budget.
+      const call = budgeted(native, msg.type === "resumeGet" ? msg.budgetMs : undefined);
+      const nativeOp = (op: object): Promise<unknown> => call(op, JOB_CALL_MS);
+      const r = await runResume({ ...msg, url }, nativeOp);
       // A form in a frame has a URL of its own; the resume may be bound to the page around it (as for appliedSignal).
       if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && resumeKey(ctx.tabURL)) {
-        return runResume({ type: "resumeGet", url: ctx.tabURL }, native);
+        return runResume({ type: "resumeGet", url: ctx.tabURL }, nativeOp);
       }
       return r;
     }

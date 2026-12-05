@@ -3983,6 +3983,206 @@
           }
         ]
       }
+    },
+    {
+      "name": "a combobox left undone names why and how many options it showed",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "greenhouse",
+        "scan": {
+          "fields": 4,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Location (City)",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "list_empty"
+          },
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Degree",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 12,
+            "detail": "no_option_matched"
+          },
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Discipline",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 35,
+            "detail": "kept_not"
+          },
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about this job?",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "fill_error"
+          }
+        ]
+      },
+      "out": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "greenhouse",
+        "scan": {
+          "fields": 4,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Location (City)",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "list_empty"
+          },
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Degree",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 12,
+            "detail": "no_option_matched"
+          },
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Discipline",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 35,
+            "detail": "kept_not"
+          },
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "How did you hear about this job?",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "fill_error"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a combobox search the budget cut short is search_slow",
+      "in": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "greenhouse",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Location (City)",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "search_slow"
+          }
+        ]
+      },
+      "out": {
+        "v": 1,
+        "trigger": "fill",
+        "exit": "done",
+        "portal": "greenhouse",
+        "scan": {
+          "fields": 1,
+          "capped": false,
+          "nodesCapped": false,
+          "unread": 0
+        },
+        "filled": 0,
+        "rowsDropped": 0,
+        "rows": [
+          {
+            "reason": "manual",
+            "kind": "select",
+            "widget": "combobox",
+            "cls": "standard",
+            "label": "Location (City)",
+            "name": "",
+            "automationId": "",
+            "autocomplete": "",
+            "required": false,
+            "options": 0,
+            "detail": "search_slow"
+          }
+        ]
+      }
     }
   ],
   "meta": [
