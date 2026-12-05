@@ -338,6 +338,94 @@ func TestServeFindFollowsTheLedgerAndTheMarks(t *testing.T) {
 	if res.findBuilds != 3 {
 		t.Fatalf("%d find views built after two appends, want 3", res.findBuilds)
 	}
+	// A config edit (an exclusion) shows in the next find, with no rebuild:
+	// the config is read per find.
+	const excluded = "https://jobs.ashbyhq.com/acme/uuid-3/application"
+	if out := find(excluded); out.Job == nil || out.Job.Status != posting.Digested {
+		t.Fatalf("before the exclusion: %+v", out.Job)
+	}
+	cfg, err := e.loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Exclude.Descriptions = append(cfg.Exclude.Descriptions, "platform tooling")
+	if err := config.Save(e.configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if out := find(excluded); out.Job == nil || out.Job.Status != posting.Dropped {
+		t.Fatalf("an exclusion added after a find does not show: %+v", out.Job)
+	}
+	if res.findBuilds != 3 {
+		t.Fatalf("a config edit rebuilt the find view (%d builds): it reads no config", res.findBuilds)
+	}
+}
+
+// Finds share one resident with the views (list, stats, show), whose kept
+// lookups, groups, manual readings and Blends a find's row insight reads: in
+// any order and at once (run with -race), every reply is the command's, and
+// a find does not replace the Blends a list kept (its insight files them
+// under the same key, and ranks its one row at index -1, never reading them).
+func TestServeFindAmongTheViews(t *testing.T) {
+	e, _ := findFixture(t)
+	type ask struct {
+		op   string
+		args []string
+	}
+	asks := []ask{
+		{"list", []string{"--view", "all"}},
+		{"find", []string{"--url", findFixturePages[0]}},
+		{"list", []string{"--view", "all"}},
+		{"show", []string{"gh:acme:1"}},
+		{"find", []string{"--url", "https://jobs.lever.co/acme/uuid-2/apply"}},
+		{"find", []string{"--url", "https://example.org/jobs/11"}},
+		{"stats", []string{"--view", "new"}},
+		{"list", []string{"--view", "new", "--sort", "company"}},
+		{"find", []string{"--url", "https://nothing.example/x"}},
+	}
+	want := make([]string, len(asks))
+	for i, a := range asks {
+		want[i] = cliReply(t, e, serveOps[a.op], a.args...)
+	}
+	res, err := e.openJobsResident()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Close()
+	s := newJobsServer(e, res, io.Discard)
+	var missesAfterList int64
+	for i, a := range asks {
+		r := s.runOp("seq", serveOps[a.op], a.args)
+		if !r.OK || string(r.Result) != want[i] {
+			t.Fatalf("%s %v: %+v\nserve: %s\ncmd:   %s", a.op, a.args, r.Error, r.Result, want[i])
+		}
+		switch i {
+		case 0:
+			missesAfterList = res.blends.misses.Load()
+		case 2:
+			if m := res.blends.misses.Load(); m != missesAfterList {
+				t.Errorf("the list after a find computed %d Blends again: the find replaced the kept ones", m-missesAfterList)
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan string, 3*len(asks))
+	for round := range 3 {
+		for i, a := range asks {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				r := s.runOp(fmt.Sprintf("%d-%d", round, i), serveOps[a.op], a.args)
+				if !r.OK || string(r.Result) != want[i] {
+					errs <- fmt.Sprintf("%s %v: %+v %s", a.op, a.args, r.Error, firstDiff(string(r.Result), want[i]))
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	close(errs)
+	for m := range errs {
+		t.Error(m)
+	}
 }
 
 // Page text is untrusted: an empty, oversized or malformed URL is refused as

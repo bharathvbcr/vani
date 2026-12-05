@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -129,7 +131,7 @@ func BenchmarkLiveServe(b *testing.B) {
 // askFind is one serve find of page, checked to answer and to match a job
 // exactly when want says it should (a benchmark of a find that silently
 // stopped matching would time the cheap path).
-func askFind(b *testing.B, s *jobsServer, page string, want bool) {
+func askFind(b *testing.B, s *jobsServer, page string, want bool) jobFindJSON {
 	b.Helper()
 	resp := s.runOp("bench", serveOps["find"], []string{"--url", page})
 	if !resp.OK {
@@ -143,6 +145,7 @@ func askFind(b *testing.B, s *jobsServer, page string, want bool) {
 		b.Fatalf("find: job %v, want a job: %v", out.Job != nil, want)
 	}
 	s.write(resp)
+	return out
 }
 
 // BenchmarkServeFind is a warm `vani jobs serve` find (the request path:
@@ -180,8 +183,10 @@ func BenchmarkServeFind(b *testing.B) {
 // opened (from the jobs checkpoint), its first find (which builds the find
 // view), then warm finds alternating the pages VANI_BENCH_FIND_URLS names (one
 // per line; the first must match a posting, the second must not), alone and
-// from three callers at once, with wall time per find (min, median, max) and
-// the process's peak RSS. It reads the state as `jobs serve` does, and the
+// from three callers at once, with wall time per find (min, median, max), the
+// matched company's record count (what a matched find reads whole), the live
+// heap after a collection and the process's peak RSS. The heap limit is set
+// as serve sets it. It reads the state as `jobs serve` does, and the
 // resident may save the jobs checkpoint as serve does; point it at a copy of
 // the state. Skipped unless VANI_BENCH_STATE and VANI_BENCH_FIND_URLS are set:
 //
@@ -205,10 +210,16 @@ func BenchmarkLiveServeFind(b *testing.B) {
 		}
 		opened := time.Since(t0)
 		s := newJobsServer(e, res, io.Discard)
+		s.limit = serveLimitFunc(os.Getenv)
 		t1 := time.Now()
-		askFind(b, s, pages[0].page, pages[0].want)
+		got := askFind(b, s, pages[0].page, pages[0].want)
 		first := time.Since(t1)
-		b.Logf("open %s, first find (builds the find view) %s", opened.Round(time.Millisecond), first.Round(time.Millisecond))
+		s.limitAfter("find") // as compute does once a find has answered
+		res.mu.Lock()
+		rows := len(res.finds.ix.company[companyKey(got.Job.Company)])
+		res.mu.Unlock()
+		b.Logf("open %s, first find (builds the find view) %s; %d records; the matched company has %d",
+			opened.Round(time.Millisecond), first.Round(time.Millisecond), got.Records, rows)
 
 		const n = 20
 		var alone, hit, miss []time.Duration
@@ -250,7 +261,11 @@ func BenchmarkLiveServeFind(b *testing.B) {
 		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
 			b.Fatal(err)
 		}
-		b.Logf("find views built %d; peak RSS %d MiB (ru_maxrss)", res.findBuilds, maxRSSBytes(ru)>>20)
+		runtime.GC()
+		live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		metrics.Read(live)
+		b.Logf("find views built %d; live heap after GC %d MiB; heap limit %d MiB; peak RSS %d MiB (ru_maxrss)",
+			res.findBuilds, live[0].Value.Uint64()>>20, debug.SetMemoryLimit(-1)>>20, maxRSSBytes(ru)>>20)
 		res.Close()
 	}
 }

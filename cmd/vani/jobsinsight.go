@@ -564,12 +564,7 @@ func newInsightWith(cfg config.Config, err error, stateDir string, halfLife floa
 	if in.manual != nil {
 		in.manual.facts = in.storedFacts
 	}
-	// Only a view's read (facts) ranks records by their index, which is what a
-	// kept Blend is filed under; a row insight (jobs find under serve) ranks
-	// its one row at index -1, and must not replace the view's kept Blends.
-	if facts != nil {
-		in.keepBlends(cfg, err == nil, kb, kbOK, len(snap.Records))
-	}
+	in.keepBlends(cfg, err == nil, kb, kbOK, len(snap.Records))
 	// One walk of the resume store, not a probe per job. An unusable store shows
 	// per job (jobview.ResumeOf), so it can never look like "no resume".
 	rs, rerr := resumestore.Open(stateDir)
