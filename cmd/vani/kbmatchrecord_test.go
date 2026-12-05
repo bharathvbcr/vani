@@ -192,3 +192,33 @@ func TestKBMatchJSONResultCountsThePaidAnswerWhenItsTeacherRowCannotBeWritten(t 
 		t.Errorf("result = asked %d answered %d not_read %d by_value %v, want 1 asked, 1 answered, 0 not read, core 1:\n%s", r.Asked, r.Answered, r.NotRead, r.ByValue, o)
 	}
 }
+
+// The model abstains (Ask returns an error, but the backend did answer, so an
+// abstention row is due) and that row cannot be written: nothing was answered,
+// the question counts as not read, and the run still returns the teacher-row
+// error. Asked equals answered plus not read.
+func TestKBMatchJSONResultCountsAnAbstentionWhenItsTeacherRowCannotBeWritten(t *testing.T) {
+	k := twoPostings(t)
+	k.cfg.KBMatch.RecordReadings = true
+	k.save(t)
+	teacher := filepath.Join(k.state, eval.TeacherFile)
+	if err := os.WriteFile(teacher, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	useFake(t, &fakeKB{answer: byTitle(nil)})
+	o, _ := mustCode(t, 1, "--json", "kbmatch", "run", "--no-retrieve")
+	var got kbmatchRunReply
+	if err := json.Unmarshal([]byte(o), &got); err != nil {
+		t.Fatalf("stdout is not one JSON object: %v\n%s", err, o)
+	}
+	if !strings.Contains(got.Error, "record reading") {
+		t.Errorf("the reply does not carry the teacher-row error:\n%s", o)
+	}
+	if got.Result == nil {
+		t.Fatalf("the failed run reports no result:\n%s", o)
+	}
+	r := got.Result
+	if r.Asked != 1 || r.Answered != 0 || r.NotRead != 1 || len(r.ByValue) != 0 {
+		t.Errorf("result = asked %d answered %d not_read %d by_value %v, want 1, 0, 1, empty:\n%s", r.Asked, r.Answered, r.NotRead, r.ByValue, o)
+	}
+}
