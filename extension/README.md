@@ -251,8 +251,9 @@ in the status line.
   page's `autocomplete` and name hints, the value each field holds now, how Fill handled each
   one (filled and sure, filled for review, left empty and why, or typed by you), the posting
   (company, title, description, and the page address without its query or fragment), **and your
-  saved answers**. Unlike Suggest and Draft, Review sends saved answers to the provider, **but never
-  a personal value**: an answer that is a name, contact detail (email, phone, address and its
+  saved answers**. Unlike Suggest and Draft, Review sends saved answers to the provider, **but withholds
+  personal values** (by pattern and word checks with known gaps: docs/RUNTIME.md, "Reviewing a
+  filled form"): an answer that is a name, contact detail (email, phone, address and its
   parts, LinkedIn, GitHub or website) or work authorization (authorised to work, sponsorship,
   visa or citizenship) goes as its question wording only, and a field holding such a value goes
   without it. A question or option that contains your saved name or contact detail is left out,

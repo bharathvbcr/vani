@@ -423,9 +423,10 @@ merely holds a contact word ("Phone Device Type" = "Mobile", "Preferred contact 
 "Email", "Location" = "Remote", "Address type" = "Home") is still withheld as an answer but its
 value is not searched for, so "Mobile development experience?" stays (a field whose current value is such a saved value, say a
 "Work arrangement" select that holds "Remote", is still sent, but without its current value). The
-contact wording is read whole, with a leading "what is your" and bracketed parts ignored; a decorated
-wording that holds more than that ("Where do you live?", "Current residence") is not read as a
-contact detail, so a shapeless value saved under it is not searched for. A wording with a name word is the applicant's own name when it is just "name" or carries one of
+contact wording is read whole, with a leading "what is your" and bracketed parts ignored; a contact
+wording that holds more than that ("Portfolio / Website", "Present address", "LinkedIn or GitHub")
+is not read as a contact detail, so a value saved under it that has no email, web-address or phone
+shape is still withheld as an answer but is not searched for inside other text. A wording with a name word is the applicant's own name when it is just "name" or carries one of
 first, last, given, family, middle, full, legal, preferred, additional or "your" (or is surname,
 forename, nickname), and it names no other person or party (contact, emergency, reference,
 referee, referrer, employee, employer, manager, company, school, university, position, role,
@@ -459,7 +460,13 @@ and last, "City, State"), reformat one, or judge whether a personal value alread
 right. The extension leaves out secret answers always and self-ID answers unless self-ID capture
 is on.
 
-Known limits of these checks (not fixed yet): a web address written without `http` or `www`;
+Known limits of these checks (not fixed yet): a contact value saved under a wording that holds no
+contact word ("Where do you live?", "Current residence") is not read as personal, so the answer and
+a field holding it are sent with the value; a contact value with no email, web-address or phone
+shape saved under a decorated contact wording ("Portfolio / Website", "Present address") is
+withheld as an answer but not searched for inside other text; a short everyday value saved under a
+contact wording ("Preferred phone" = "Mobile", "Website" = "N/A") is searched for and hides the
+fields that hold that word; a web address written without `http` or `www`;
 a phone number written with en-dashes or non-breaking hyphens; a hyphenated or apostrophe name
 is not split into words; a name under three letters is not looked for; a name that is a common
 word hides a field; an own name worded in a way the lists miss (for example "Applicant" or

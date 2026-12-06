@@ -471,7 +471,7 @@ were ported with notice. Source files do not carry an upstream copyright header.
   decision; it ends the waiver of 2026-12-02). The checks are patterns and word matches, with known
   gaps (a web address without `http` or `www`, a phone with en-dashes or non-breaking hyphens,
   hyphenated or apostrophe names not split into words, names under three letters, a name that is
-  a common word hiding a field, an own name worded outside the own-name lists, a shapeless contact value saved under a wording that is not whole a contact detail ("Where do you live?"), a description line
+  a common word hiding a field, an own name worded outside the own-name lists, a contact value saved under a wording with no contact word ("Where do you live?") sent as it is, a contact value with no email, web-address or phone shape under a decorated contact wording ("Portfolio / Website", "Present address") withheld as an answer but not searched for in other text, a short everyday value under a contact wording ("Preferred phone" = "Mobile") hiding the fields that hold that word, a description line
   with ten or more digits such as a salary range dropped as phone-shaped, an empty option sent by
   the extension where vani writes a placeholder), so this is "checked out", not "cannot get
   through". Every string
