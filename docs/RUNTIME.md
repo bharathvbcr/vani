@@ -514,7 +514,8 @@ began during that frame's fill to its `fill` report (at most 16; `calls.similar`
 of them). Each entry has the background's whole wait (`wall`) and what answered it (`via`): `oneshot`
 (`vani answers similar` as a process of its own), `resident` (the agent's `vani answers serve`, with
 `warm` when its model was already loaded), `fallback` (the resident process failed and the one-shot
-answered), `cache` (the background's own cache), `untimed` (a reply with no timing: an older Mac app,
+answered, or under 1 s was left and the check did not run),
+`cache` (the background's own cache), `untimed` (a reply with no timing: an older Mac app,
 an error) or `pending` (no answer yet when the report was sent). The first three also carry `native`,
 the time the Mac app spent in vani (`SimilarOp.Timing`, taken off the reply before the page sees it).
 The output gives the native median and max (the process start and model load are inside native), the
