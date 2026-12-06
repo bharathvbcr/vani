@@ -251,8 +251,14 @@ in the status line.
   page's `autocomplete` and name hints, the value each field holds now, how Fill handled each
   one (filled and sure, filled for review, left empty and why, or typed by you), the posting
   (company, title, description, and the page address without its query or fragment), **and your
-  saved answers**. That last part is new: unlike Suggest and Draft, Review sends saved answers to
-  the provider. Secret fields and answers (passwords, ID and card numbers, date of birth and the
+  saved answers**. Unlike Suggest and Draft, Review sends saved answers to the provider, **but never
+  a personal value**: an answer that is a name, contact detail (email, phone, address and its
+  parts, LinkedIn, GitHub or website) or work authorization (authorised to work, sponsorship,
+  visa or citizenship) goes as its question wording only, and a field holding such a value goes
+  without it. A question or option that contains your saved name or contact detail is left out,
+  and a typed answer that contains one goes without its value. The provider can still choose such an answer for a field by naming it, and the
+  extension fills the saved value itself; it cannot build one (a full name from first and last).
+  Self-identification answers are treated the same way when that setting is on. Secret fields and answers (passwords, ID and card numbers, date of birth and the
   rest of "Never stored or filled" below) are never sent. Self-identification questions and
   answers are sent only when that setting is on. File, password and hidden fields are never sent,
   and "why this company" essays are left to Draft. A review answer saved for another posting is
@@ -647,10 +653,15 @@ flowchart LR
   driver's-licence fields; bank, routing and IBAN fields; date of birth; security questions; one-time
   codes; captchas. Recognition uses input type, `autocomplete` and label words. An import cannot
   bring them in either: they are dropped and counted.
-- **Review sends saved answers:** **Review** is the one feature that sends your saved answers (and the
-  page's current values) off this browser: through the Vani Apply agent and `vani autofill` to the
-  provider you chose (see "Review with Claude Code, Antigravity or Manvi"). Secret fields and answers
-  never go, and self-identification only when that setting is on. It runs only when you press Review.
+- **Review sends saved answers, minus personal ones:** **Review** is the one feature that sends your saved
+  answers (and the page's current values) off this browser: through the Vani Apply agent and `vani autofill`
+  to the provider you chose (see "Review with Claude Code, Antigravity or Manvi"). Secret fields and answers
+  never go, and self-identification only when that setting is on. Personal data (name, contact details,
+  work authorization) is checked out by shape and by your saved values: such an answer goes as its key and
+  wordings with no value, such a field without its value, and a question, wording, key or posting line that
+  holds your saved name or a contact detail is left out (vani applies the same check again). The checks are
+  patterns and word matches, with gaps listed in docs/RUNTIME.md ("Reviewing a filled form"). It runs only
+  when you press Review.
 - **Opt-in:** voluntary self-identification (gender, race/ethnicity, veteran, disability,
   orientation) is saved and filled only if you turn it on in the popup. It's shown masked in the
   list.

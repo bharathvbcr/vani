@@ -258,25 +258,10 @@ func barredWording(s string) bool {
 
 // personalAnswer reports whether an answer may never be offered to a model
 // because it is personal data under the repository rule (name, contact, work
-// authorization) or a subject the guard pins: its kind is a contact kind, its
-// key or any label names one (fieldtriage.Personal, which reads separators as
-// spaces), or its value has a contact shape or names a guarded subject
-// (fieldtriage.PersonalValue). It fails closed: an answer with no key or label
-// to read, or a key or label the classifier cannot read, is treated as personal.
+// authorization) or a subject the guard pins: autofill.PersonalAnswer, the one
+// reading of a saved answer that the autofill review shares, or the value
+// offered here has a contact shape or names a guarded subject
+// (fieldtriage.PersonalValue). It fails closed as PersonalAnswer does.
 func personalAnswer(a autofill.Answer, value string) bool {
-	switch a.Kind {
-	case "email", "tel", "url":
-		return true
-	}
-	named := strings.TrimSpace(a.Key) != ""
-	if fieldtriage.Personal(a.Key) || fieldtriage.PersonalValue(value) {
-		return true
-	}
-	for _, l := range a.Labels {
-		if fieldtriage.Personal(l) {
-			return true
-		}
-		named = named || strings.TrimSpace(l) != ""
-	}
-	return !named
+	return autofill.PersonalAnswer(a) || fieldtriage.PersonalValue(value)
 }

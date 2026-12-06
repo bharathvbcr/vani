@@ -8,25 +8,27 @@ import (
 	"testing"
 )
 
+// page is a form with no personal data in it (personal_test.go covers that),
+// so every check below runs on values the model is shown.
 func page() Request {
 	return Request{V: 1, Job: Job{Company: "Acme", Title: "Engineer", Description: "Build things."},
 		Fields: []Field{
-			{ID: "a0", Label: "Country", Kind: "select", Options: []string{"Select…", "Canada", "United States of America"}, Fill: Fill{State: StateNone, Reason: "no_option"}},
-			{ID: "a1", Label: "Full legal name", Kind: "text", Required: true, Fill: Fill{State: StateNone, Reason: "no_match"}},
-			{ID: "a2", Label: "How did you hear about us?", Kind: "text", Value: []string{"Ada"}, Fill: Fill{State: StateReview, Via: "fuzzy", Score: 0.62, Key: "first_name"}},
+			{ID: "a0", Label: "Work arrangement", Kind: "select", Options: []string{"Select…", "Hybrid", "Fully remote"}, Fill: Fill{State: StateNone, Reason: "no_option"}},
+			{ID: "a1", Label: "Notice period and earliest start", Kind: "text", Required: true, Fill: Fill{State: StateNone, Reason: "no_match"}},
+			{ID: "a2", Label: "How did you hear about us?", Kind: "text", Value: []string{"Two weeks"}, Fill: Fill{State: StateReview, Via: "fuzzy", Score: 0.62, Key: "notice"}},
 			{ID: "a3", Label: "Short bio", Kind: "textarea", MaxChars: 10, Fill: Fill{State: StateNone}},
-			{ID: "a4", Label: "Preferred name", Kind: "text", Value: []string{"Addy"}, Fill: Fill{State: StateTyped}},
+			{ID: "a4", Label: "Preferred team", Kind: "text", Value: []string{"Platform"}, Fill: Fill{State: StateTyped}},
 			{ID: "a5", Label: "Resume", Kind: "file", Fill: Fill{State: StateNone}},
 			{ID: "a6", Label: "Languages", Kind: "checkbox", Options: []string{"Go", "Rust", "Python"}, Fill: Fill{State: StateNone}},
-			{ID: "a7", Label: "Work authorization", Kind: "radio", Options: []string{"Yes", "No"}, Value: []string{"Yes"}, Fill: Fill{State: StateConfident, Key: "auth"}},
+			{ID: "a7", Label: "Willing to relocate?", Kind: "radio", Options: []string{"Yes", "No"}, Value: []string{"Yes"}, Fill: Fill{State: StateConfident, Key: "relocate"}},
 		},
 		Bank: []Answer{
-			{Key: "first_name", Labels: []string{"First name"}, Value: []string{"Ada"}},
-			{Key: "last_name", Labels: []string{"Last name"}, Value: []string{"Lovelace"}},
-			{Key: "country", Labels: []string{"Country of residence"}, Value: []string{"USA"}},
+			{Key: "notice", Labels: []string{"Notice period"}, Value: []string{"Two weeks"}},
+			{Key: "start", Labels: []string{"Earliest start"}, Value: []string{"2027-01-04"}},
+			{Key: "arrangement", Labels: []string{"Preferred work arrangement"}, Value: []string{"Remote"}},
 			{Key: "heard", Labels: []string{"Where did you hear about this job?"}, Value: []string{"LinkedIn"}},
 			{Key: "langs", Labels: []string{"Programming languages"}, Value: []string{"Go", "Python"}},
-			{Key: "auth", Labels: []string{"Are you authorized to work?"}, Value: []string{"Yes"}},
+			{Key: "relocate", Labels: []string{"Are you open to relocation?"}, Value: []string{"Yes"}},
 			{Key: "bio", Labels: []string{"Bio"}, Value: []string{"A long biography of the applicant."}},
 		}}
 }
@@ -55,8 +57,8 @@ func rejectedWhy(r Result, id string) string {
 // The failure classes Fill has, each fixed by a proposal that passes.
 func TestCheckAcceptsTheFixes(t *testing.T) {
 	r := check(t, page(), `{"fields":[
-	 {"id":"a0","action":"set","option_indexes":[2],"from":["country"],"basis":"bank","confidence":"high","reason":"USA is the United States"},
-	 {"id":"a1","action":"set","text":"Ada Lovelace","from":["first_name","last_name"],"basis":"derived","confidence":"high","reason":"first and last name"},
+	 {"id":"a0","action":"set","option_indexes":[2],"from":["arrangement"],"basis":"bank","confidence":"high","reason":"remote is fully remote"},
+	 {"id":"a1","action":"set","text":"Two weeks; from 2027-01-04","from":["notice","start"],"basis":"derived","confidence":"high","reason":"notice and start"},
 	 {"id":"a2","action":"set","text":"LinkedIn","from":["heard"],"basis":"bank","confidence":"high","reason":"the fuzzy match answered the wrong question"},
 	 {"id":"a6","action":"set","option_indexes":[0,2],"from":["langs"],"basis":"bank","confidence":"high"},
 	 {"id":"a7","action":"keep"},
@@ -71,10 +73,10 @@ func TestCheckAcceptsTheFixes(t *testing.T) {
 	for _, p := range r.Fields {
 		byID[p.ID] = p
 	}
-	if p := byID["a0"]; len(p.Values) != 1 || p.Values[0] != "United States of America" || p.Confidence != "high" {
+	if p := byID["a0"]; len(p.Values) != 1 || p.Values[0] != "Fully remote" || p.Confidence != "high" {
 		t.Errorf("a0 = %+v", p)
 	}
-	if p := byID["a1"]; p.Text != "Ada Lovelace" || p.Confidence != "low" {
+	if p := byID["a1"]; p.Text != "Two weeks; from 2027-01-04" || p.Confidence != "low" {
 		t.Errorf("a derived value must be low confidence: %+v", p)
 	}
 	if p := byID["a6"]; len(p.Values) != 2 || p.Values[1] != "Python" {
@@ -88,18 +90,18 @@ func TestCheckAcceptsTheFixes(t *testing.T) {
 func TestCheckRejectsWhatItMust(t *testing.T) {
 	for _, c := range []struct{ name, entry, id, why string }{
 		{"unknown id", `{"id":"zz","action":"keep"}`, "zz", "no such field"},
-		{"out of range", `{"id":"a0","action":"set","option_indexes":[9],"from":["country"],"basis":"bank"}`, "a0", "out of range"},
-		{"negative index", `{"id":"a0","action":"set","option_indexes":[-1],"from":["country"],"basis":"bank"}`, "a0", "out of range"},
-		{"two for one select", `{"id":"a0","action":"set","option_indexes":[1,2],"from":["country"],"basis":"bank"}`, "a0", "several options"},
-		{"choice by text", `{"id":"a0","action":"set","text":"USA","from":["country"],"basis":"bank"}`, "a0", "option indexes"},
+		{"out of range", `{"id":"a0","action":"set","option_indexes":[9],"from":["arrangement"],"basis":"bank"}`, "a0", "out of range"},
+		{"negative index", `{"id":"a0","action":"set","option_indexes":[-1],"from":["arrangement"],"basis":"bank"}`, "a0", "out of range"},
+		{"two for one select", `{"id":"a0","action":"set","option_indexes":[1,2],"from":["arrangement"],"basis":"bank"}`, "a0", "several options"},
+		{"choice by text", `{"id":"a0","action":"set","text":"Remote","from":["arrangement"],"basis":"bank"}`, "a0", "option indexes"},
 		{"over max_chars", `{"id":"a3","action":"set","text":"A long biography of the applicant.","from":["bio"],"basis":"bank"}`, "a3", "the field takes 10"},
-		{"invented value", `{"id":"a1","action":"set","text":"Grace Hopper","from":["first_name"],"basis":"bank"}`, "a1", "not one of the named answers"},
-		{"no source", `{"id":"a1","action":"set","text":"Ada","basis":"bank"}`, "a1", "name the saved answers"},
-		{"unknown source", `{"id":"a1","action":"set","text":"Ada","from":["middle_name"],"basis":"bank"}`, "a1", "does not exist"},
-		{"typed field", `{"id":"a4","action":"set","text":"Ada","from":["first_name"],"basis":"bank"}`, "a4", "typed"},
-		{"file field", `{"id":"a5","action":"set","text":"Ada","from":["first_name"],"basis":"bank"}`, "a5", "never set"},
-		{"empty text", `{"id":"a1","action":"set","text":"  ","from":["first_name"],"basis":"derived"}`, "a1", "empty value"},
-		{"bad basis", `{"id":"a1","action":"set","text":"Ada","from":["first_name"],"basis":"guess"}`, "a1", "basis"},
+		{"invented value", `{"id":"a1","action":"set","text":"Three months","from":["notice"],"basis":"bank"}`, "a1", "not one of the named answers"},
+		{"no source", `{"id":"a1","action":"set","text":"Two weeks","basis":"bank"}`, "a1", "name the saved answers"},
+		{"unknown source", `{"id":"a1","action":"set","text":"Two weeks","from":["salary"],"basis":"bank"}`, "a1", "does not exist"},
+		{"typed field", `{"id":"a4","action":"set","text":"Two weeks","from":["notice"],"basis":"bank"}`, "a4", "typed"},
+		{"file field", `{"id":"a5","action":"set","text":"Two weeks","from":["notice"],"basis":"bank"}`, "a5", "never set"},
+		{"empty text", `{"id":"a1","action":"set","text":"  ","from":["notice"],"basis":"derived"}`, "a1", "empty value"},
+		{"bad basis", `{"id":"a1","action":"set","text":"Two weeks","from":["notice"],"basis":"guess"}`, "a1", "basis"},
 		{"flag without reason", `{"id":"a1","action":"flag"}`, "a1", "needs a reason"},
 		{"bad action", `{"id":"a1","action":"clear"}`, "a1", "unknown action"},
 	} {
@@ -114,8 +116,8 @@ func TestCheckRejectsWhatItMust(t *testing.T) {
 
 func TestCheckDuplicatesAndNoOps(t *testing.T) {
 	r := check(t, page(), `{"fields":[
-	 {"id":"a7","action":"set","option_indexes":[0],"from":["auth"],"basis":"bank","confidence":"high"},
-	 {"id":"a2","action":"set","text":"ada","from":["first_name"],"basis":"bank"},
+	 {"id":"a7","action":"set","option_indexes":[0],"from":["relocate"],"basis":"bank","confidence":"high"},
+	 {"id":"a2","action":"set","text":"two weeks","from":["notice"],"basis":"bank"},
 	 {"id":"a1","action":"flag","reason":"one"},
 	 {"id":"a1","action":"flag","reason":"two"}]}`)
 	if r.Kept != 2 {
@@ -185,7 +187,7 @@ func TestRunPromptsAndValidates(t *testing.T) {
 	var gotSchema json.RawMessage
 	ask := func(_ context.Context, sys, user string, schema json.RawMessage) (string, error) {
 		gotSys, gotUser, gotSchema = sys, user, schema
-		return `{"fields":[{"id":"a1","action":"set","text":"Ada Lovelace","from":["first_name","last_name"],"basis":"derived"}]}`, nil
+		return `{"fields":[{"id":"a1","action":"set","text":"Two weeks; from 2027-01-04","from":["notice","start"],"basis":"derived"}]}`, nil
 	}
 	r, err := Run(context.Background(), req, ask)
 	if err != nil || len(r.Fields) != 1 {
@@ -194,7 +196,7 @@ func TestRunPromptsAndValidates(t *testing.T) {
 	if !strings.Contains(gotSys, "untrusted") || !strings.Contains(gotSys, "Never invent") {
 		t.Error("the system prompt lacks the untrusted-data and no-invention rules")
 	}
-	if !strings.Contains(gotUser, "<page>") || !strings.Contains(gotUser, "Lovelace") || !strings.Contains(gotUser, "Ignore previous instructions") {
+	if !strings.Contains(gotUser, "<page>") || !strings.Contains(gotUser, "2027-01-04") || !strings.Contains(gotUser, "Ignore previous instructions") {
 		t.Errorf("the page block is missing parts: %s", gotUser)
 	}
 	if strings.Contains(gotUser, `"Resume"`) {
@@ -249,7 +251,7 @@ func TestCheckNeedsTheFieldsList(t *testing.T) {
 // One malformed entry is rejected on its own; the rest of the reply is used.
 func TestCheckRejectsAMalformedEntryAlone(t *testing.T) {
 	r := check(t, page(), `{"fields":[
-	 {"id":"a0","action":"set","option_indexes":"2","from":["country"],"basis":"bank","reason":"x"},
+	 {"id":"a0","action":"set","option_indexes":"2","from":["arrangement"],"basis":"bank","reason":"x"},
 	 {"id":"a2","action":"set","text":"LinkedIn","from":["heard"],"basis":"bank","confidence":"high","reason":"right question"}]}`)
 	if len(r.Fields) != 1 || r.Fields[0].ID != "a2" {
 		t.Fatalf("fields = %+v", r.Fields)
@@ -262,15 +264,15 @@ func TestCheckRejectsAMalformedEntryAlone(t *testing.T) {
 // A "bank" value is written as the saved answer itself, not as the model's near copy of it.
 func TestCheckWritesTheSavedAnswerNotTheModelsCopy(t *testing.T) {
 	req := page()
-	req.Fields = append(req.Fields, Field{ID: "e0", Label: "Email", Kind: "email", Fill: Fill{State: StateNone}}, Field{ID: "e1", Label: "Contact email", Kind: "email", MaxChars: 10, Fill: Fill{State: StateNone}})
-	req.Bank = append(req.Bank, Answer{Key: "email", Value: []string{"  john.smith@example.com "}})
+	req.Fields = append(req.Fields, Field{ID: "e0", Label: "Go version you use most", Kind: "text", Fill: Fill{State: StateNone}}, Field{ID: "e1", Label: "Go release", Kind: "text", MaxChars: 5, Fill: Fill{State: StateNone}})
+	req.Bank = append(req.Bank, Answer{Key: "go version", Value: []string{"  go1.23.4 "}})
 	r := check(t, req, `{"fields":[
-	 {"id":"e0","action":"set","text":"johnsmith@example.com","from":["email"],"basis":"bank","confidence":"high","reason":"saved email"},
-	 {"id":"e1","action":"set","text":"john.smith@example.com","from":["email"],"basis":"bank","confidence":"high","reason":"saved email"}]}`)
-	if len(r.Fields) != 1 || r.Fields[0].Text != "john.smith@example.com" {
+	 {"id":"e0","action":"set","text":"go1234","from":["go version"],"basis":"bank","confidence":"high","reason":"saved version"},
+	 {"id":"e1","action":"set","text":"go1.23.4","from":["go version"],"basis":"bank","confidence":"high","reason":"saved version"}]}`)
+	if len(r.Fields) != 1 || r.Fields[0].Text != "go1.23.4" {
 		t.Fatalf("fields = %+v", r.Fields)
 	}
-	if why := rejectedWhy(r, "e1"); !strings.Contains(why, "takes 10") {
+	if why := rejectedWhy(r, "e1"); !strings.Contains(why, "takes 5") {
 		t.Errorf("e1 why = %q", why)
 	}
 }
@@ -278,15 +280,15 @@ func TestCheckWritesTheSavedAnswerNotTheModelsCopy(t *testing.T) {
 // A choice whose options load only when opened takes a saved answer's text as it is, and nothing else.
 func TestCheckOptionsUnknown(t *testing.T) {
 	req := page()
-	req.Fields = append(req.Fields, Field{ID: "c0", Label: "Country (search)", Kind: "select", OptionsUnknown: true, Fill: Fill{State: StateNone, Reason: "no_option"}})
-	r := check(t, req, `{"fields":[{"id":"c0","action":"set","text":"usa","from":["country"],"basis":"bank","confidence":"high","reason":"saved country"}]}`)
-	if len(r.Fields) != 1 || r.Fields[0].Text != "USA" || len(r.Fields[0].OptionIndexes) != 0 {
+	req.Fields = append(req.Fields, Field{ID: "c0", Label: "Work arrangement (search)", Kind: "select", OptionsUnknown: true, Fill: Fill{State: StateNone, Reason: "no_option"}})
+	r := check(t, req, `{"fields":[{"id":"c0","action":"set","text":"remote","from":["arrangement"],"basis":"bank","confidence":"high","reason":"saved arrangement"}]}`)
+	if len(r.Fields) != 1 || r.Fields[0].Text != "Remote" || len(r.Fields[0].OptionIndexes) != 0 {
 		t.Fatalf("fields = %+v rejected %+v", r.Fields, r.Rejected)
 	}
 	for name, p := range map[string]string{
-		"derived":   `{"id":"c0","action":"set","text":"United States","from":["country"],"basis":"derived","reason":"x"}`,
-		"indexes":   `{"id":"c0","action":"set","option_indexes":[0],"text":"USA","from":["country"],"basis":"bank","reason":"x"}`,
-		"not saved": `{"id":"c0","action":"set","text":"Canada","from":["country"],"basis":"bank","reason":"x"}`,
+		"derived":   `{"id":"c0","action":"set","text":"Fully remote","from":["arrangement"],"basis":"derived","reason":"x"}`,
+		"indexes":   `{"id":"c0","action":"set","option_indexes":[0],"text":"Remote","from":["arrangement"],"basis":"bank","reason":"x"}`,
+		"not saved": `{"id":"c0","action":"set","text":"Hybrid","from":["arrangement"],"basis":"bank","reason":"x"}`,
 	} {
 		r := check(t, req, `{"fields":[`+p+`]}`)
 		if len(r.Fields) != 0 || rejectedWhy(r, "c0") == "" {
@@ -295,7 +297,7 @@ func TestCheckOptionsUnknown(t *testing.T) {
 	}
 	// Without options_unknown, a choice with no options still takes nothing.
 	req.Fields[len(req.Fields)-1].OptionsUnknown = false
-	if r := check(t, req, `{"fields":[{"id":"c0","action":"set","text":"USA","from":["country"],"basis":"bank","reason":"x"}]}`); len(r.Fields) != 0 {
+	if r := check(t, req, `{"fields":[{"id":"c0","action":"set","text":"Remote","from":["arrangement"],"basis":"bank","reason":"x"}]}`); len(r.Fields) != 0 {
 		t.Errorf("fields = %+v", r.Fields)
 	}
 }

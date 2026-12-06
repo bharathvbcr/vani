@@ -242,6 +242,16 @@ func PersonalShape(text string) bool {
 	return emailShapeRE.MatchString(text) || urlShapeRE.MatchString(text) || phoneShapeRE.MatchString(text)
 }
 
+// ContactShape is PersonalShape without the web address: text shaped like an
+// email address or a phone number (emailShapeRE, phoneShapeRE), or unreadable.
+// A posting is full of company links, so it is read with this one.
+func ContactShape(text string) bool {
+	if !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxLabelRunes {
+		return true
+	}
+	return emailShapeRE.MatchString(text) || phoneShapeRE.MatchString(text)
+}
+
 // Sensitive returns the category a label is pinned to by Guard, SelfID for a
 // label only the broader pattern flags, or "" when no pattern matches. A
 // field Sensitive flags is never drafted, whatever a model read it as.

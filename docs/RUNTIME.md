@@ -402,10 +402,72 @@ and returns validated proposals: `set` a field (a choice by index into the field
 a text value within its limit), or `flag` it for the person, each with a short reason. The
 extension previews them; nothing is written until the person applies them.
 
-**The owner waived the personal-data rule for this command (2026-12-02):** unlike `suggest` and
-`draft`, it sends saved answers (contact details and work authorization included) to the
-review provider: the one the request names, else `autofill.provider`. The extension leaves out
-secret answers always and self-ID answers unless self-ID capture is on.
+**Personal data is checked out of the prompt, by shape and by what is saved** (the repository rule:
+name, contact details and work authorization; the owner ended the waiver of 2026-12-02 on
+2026-12-05). The checks below are patterns and word matches, so they have gaps, listed at the end
+of this section; "withheld" means a check caught it, not that nothing personal can get through. It sends saved answers,
+but a personal one (`autofill.PersonalAnswer`, reading `fieldtriage.Personal` and
+`PersonalValue`: its kind, key, wordings or value; self-identification too) goes as its key,
+wordings and kind with `value_withheld` and no value, and a field whose question, name or
+autocomplete hint, Fill key or value is personal goes without its current value. A question or
+option shaped like an email address, web address or phone number is left out (an option is
+replaced in place, so indexes hold). A saved name or contact value is also looked for inside
+other text, as whole words (and each word of a saved name): a question, name attribute or option
+that holds one leaves its field out of the prompt, and a typed value or saved answer that holds
+one is withheld. Only the applicant's own name or a contact detail is looked for this way, by
+allow-list: a saved value is searched for when its wording names the applicant's own name, or,
+whole, a contact detail (email, phone, street address, postal code, LinkedIn, GitHub, website, a
+handle; an autocomplete token such as `address-line1` reads as its words), or when the value
+itself is shaped like an email address, web address or phone number. Any other wording that
+merely holds a contact word ("Phone Device Type" = "Mobile", "Preferred contact method" =
+"Email", "Location" = "Remote", "Address type" = "Home") is still withheld as an answer but its
+value is not searched for, so "Mobile development experience?" stays (a field whose current value is such a saved value, say a
+"Work arrangement" select that holds "Remote", is still sent, but without its current value). The
+contact wording is read whole, with a leading "what is your" and bracketed parts ignored; a decorated
+wording that holds more than that ("Where do you live?", "Current residence") is not read as a
+contact detail, so a shapeless value saved under it is not searched for. A wording with a name word is the applicant's own name when it is just "name" or carries one of
+first, last, given, family, middle, full, legal, preferred, additional or "your" (or is surname,
+forename, nickname), and it names no other person or party (contact, emergency, reference,
+referee, referrer, employee, employer, manager, company, school, university, position, role,
+job, title, file, document, user, login and the like). So "Legal name" and "Full name as shown on
+your license" are searched for, and "Emergency contact name", "Name of referring employee",
+"school name" and "Position name" are not: "Will you relocate?" and "Which university did you
+attend?" stay. The lists are in `personal.go` and `autofilljob.ts`, pinned to each other by
+`personal-containment.json` (`own_names`, `contact_wordings`, `scenarios`). A saved place (city, state, country) or a
+work-authorization value is not looked for inside text either, since it is everyday option text.
+Every string of the request passes one check (`withholding.scrub`) before the prompt is written:
+a string that holds a saved name or contact value as whole words, or an email- or phone-shaped
+token, is blanked, so a field added to the request later is covered too. A saved answer's wording
+that is shaped like a contact value or holds a saved name or contact value is dropped from its
+wordings (the answer still goes with its key); an answer whose key is so shaped or holds one is
+left out of the prompt whole (Fill still fills it by its own match), and the model cannot name
+it. In the posting, a company or title that holds one is sent empty, and each description line
+that holds one, or an email- or phone-shaped token, is dropped; a web address alone is allowed.
+The extension scrapes the posting from the page (the JSON-LD posting, the rendered posting
+block, `og:description` or the meta description, or LinkedIn's detail pane: `jobinfo.ts`), so
+page text, not the application form, is what it carries. A long value (up to 8000 characters,
+the clip) is read like any other, in overlapping 1000-character windows, and sent when it is
+not personal. A saved first or last name that is also a common word ("Will") leaves a field such
+as "Will you relocate?" out: withholding wins, and there is no capitalisation rule. The extension withholds by the same reading
+(`extension/src/legal.ts`, pinned by `extension/test/vectors/personal.json`) and vani applies it
+again before it builds the prompt, whatever the request says. To use a withheld answer the model
+names its key alone (basis `bank`, no text, no option indexes); vani passes that on as a
+`value_withheld` proposal and the extension fills the saved value (a choice only when Fill itself
+would pick that option). The reply and `state/autofill/outcomes.jsonl` carry `withheld`, a count
+only. What the model can no longer do: build a value from personal answers (a full name from first
+and last, "City, State"), reformat one, or judge whether a personal value already on the page is
+right. The extension leaves out secret answers always and self-ID answers unless self-ID capture
+is on.
+
+Known limits of these checks (not fixed yet): a web address written without `http` or `www`;
+a phone number written with en-dashes or non-breaking hyphens; a hyphenated or apostrophe name
+is not split into words; a name under three letters is not looked for; a name that is a common
+word hides a field; an own name worded in a way the lists miss (for example "Applicant" or
+"Candidate name") is still withheld as an answer but is not searched for inside other text; a
+description line with a run of ten or more digits and separators (a salary range, a requisition
+id) reads as phone-shaped and is dropped; for a contact-shaped option the extension sends an empty
+option where vani, given a raw request, writes "[withheld: a contact detail]" (indexes are kept on
+both sides).
 
 Providers (`autofill.provider`, or the request's `provider`; default `claude-code`):
 
