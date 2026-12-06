@@ -850,17 +850,29 @@ out.duringPass = duringPass;
     review.yearResets = { res: r.res, afterFill: r.displays };
   }
   { // A hidden tab: the page clears the year after Fill's first check, before its late one. Not filled, and the month put back too.
+    // No timer: the year is cleared at a checkpoint, the late check's first read of the year box (the check made as it was written
+    // has passed by then), and the checkpoint records that it ran inside the late check.
+    let checkpoint = "";
     const r = await fillFirst({}, false, w => {
       const doc = r0doc(w);
       doc.hidden = true;
       const yi = w.roles.indexOf("year");
-      w.parts[yi]!.addEventListener("keydown", e => {
-        if (e.trusted || w.typed[yi]!.length !== 4) return;
-        setTimeout(() => { w.typed[yi] = ""; w.parts[yi]!.value = held("year", ""); sync(w, doc); }, 20);
+      const yearBox = w.displays[yi]!;
+      const boxText = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(yearBox), "textContent")!;
+      Object.defineProperty(yearBox, "textContent", {
+        configurable: true,
+        get(): string {
+          if (checkpoint === "" && w.typed[yi]!.length === 4 && /confirmLate/.test(new Error().stack ?? "")) {
+            checkpoint = "late check";
+            w.typed[yi] = ""; w.parts[yi]!.value = held("year", ""); sync(w, doc);
+          }
+          return boxText.get!.call(this) as string;
+        },
+        set(t: string) { boxText.set!.call(this, t); },
       });
     });
     r0doc(r.p.we[0]!.from).hidden = false;
-    review.lateLost = { res: r.res, afterFill: r.displays };
+    review.lateLost = { checkpoint, res: r.res, afterFill: r.displays };
   }
   { // Voice control or a browser's own autofill: a trusted input with no key or pointer press lands on the month while Fill writes
     // the year. It is the person's: Fill stops there, and their month is never put back or overwritten.
@@ -1162,6 +1174,35 @@ out.duringPass = duringPass;
     } });
     await new Promise(r => setTimeout(r, 80));
     review.finalDuring = { atSubmit, afterPass: [...sends] };
+    t.dispose();
+  }
+  { // As finalDuring, but the person retypes the date Fill wrote during the hold, then presses the final Submit: their correction is
+    // deferred (the pass is on that date), and once the pass is over it is sent exactly once, as a step (final false).
+    const p = page(mk({}));
+    const sends: string[] = [];
+    const t = createTracker({
+      doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
+      isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
+      send: async (fields: FieldInfo[], ctx?: { final: boolean }) => {
+        for (const f of fields) sends.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}|${ctx?.final === true ? "final" : "step"}`);
+        return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
+      },
+    });
+    const from = p.we[0]!.from;
+    const submit = p.doc.el("button", { type: "button" }, "Submit"); p.doc.body.append(submit);
+    const refs = scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date");
+    const fromRef = refs.find(r => r.els[0] === from.parts[0]);
+    let atSubmit: string[] = [];
+    beginFill();
+    await fillAll(refs, bankWith(), B_HOST, { host: B_HOST, early: r => r === fromRef, hold: async () => {
+      enter(p.doc, from, "2018-07", "type", "offscreen");
+      await new Promise(r => setTimeout(r, 30));
+      userEvent(submit, "pointerdown"); userEvent(submit, "click");
+      await new Promise(r => setTimeout(r, 80));
+      atSubmit = [...sends];
+    } });
+    await new Promise(r => setTimeout(r, 120));
+    review.finalRetyped = { atSubmit, afterPass: sends.filter(s => s.startsWith("Work Experience From")) };
     t.dispose();
   }
   { // As finalDuring, but the page moves to another step before the pass ends (a single-page app: a new address, the Submit gone):

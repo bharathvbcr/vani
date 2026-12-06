@@ -506,7 +506,7 @@ describe("PR review: each claim reproduced, then fixed", () => {
     expect(rv().yearResets).toEqual({ res: { filled: false, reason: "manual", detail: "the page did not keep the value" }, afterFill: ["MM", "YYYY"] });
   });
   test("a hidden tab whose page clears the year before the late check: not filled, and Fill's month is put back too", () => {
-    expect(rv().lateLost).toEqual({ res: { filled: false, reason: "manual", detail: "the page did not keep the value" }, afterFill: ["MM", "YYYY"] });
+    expect(rv().lateLost).toEqual({ checkpoint: "late check", res: { filled: false, reason: "manual", detail: "the page did not keep the value" }, afterFill: ["MM", "YYYY"] });
   });
   test("boxes showing 03/2018 over empty inputs: Overwrite, then Undo shows 03/2018 again", () => {
     const r = rv().shownUndo as U;
@@ -570,6 +570,9 @@ describe("PR review: each claim reproduced, then fixed", () => {
   });
   test("a date changed with no event on it (a calendar pick) after Undo put it back, while Undo waits on another: edited, not restored", () => {
     expect(rv().pickAfterRestore).toEqual({ rep: { restored: 1, edited: 1, manual: 0, gone: 0 }, edited: ["Work Experience From"], afterUndo: ["07/2018", "MM/YYYY"] });
+  });
+  test("the person retypes the date Fill wrote during the hold, then the final Submit: the correction is sent once after the pass, final false", () => {
+    expect(rv().finalRetyped).toEqual({ atSubmit: [], afterPass: ["Work Experience From|2018-07|own|step"] });
   });
   test("the final Submit pressed while a pass holds the date, then the page moves to another step before the pass ends: nothing final is sent", () => {
     expect(rv().finalMoved).toEqual({ afterPass: [] });
