@@ -40,8 +40,11 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"same places, only the remote flag differs", "Austin, TX", "Austin, TX", true, false, placeRemoteFlag},
 		{"different city", "Seattle, WA", "Austin, TX", false, false, placeConflict},
 		{"board names a city the employer does not", "Austin, TX; Seattle, WA", "Austin, TX", false, false, placeConflict},
-		{"parser gap: reversed order", "United States, Washington, Redmond", "Redmond, Washington, USA", false, false, placeConflict},
-		{"parser gap: HQ tag", "Mountain View, California (HQ)", "Mountain View, CA", false, false, placeConflict},
+		// Stage 7: one place written two ways, which the parse does not
+		// equate, fits by the area written in the other side's text (these
+		// two were conflicts before).
+		{"parser gap: reversed order", "United States, Washington, Redmond", "Redmond, Washington, USA", false, false, placeArea},
+		{"parser gap: HQ tag", "Mountain View, California (HQ)", "Mountain View, CA", false, false, placeArea},
 		{"a region that is not a country", "Ontario", "Toronto, ON, Canada", false, false, placeConflict},
 		{"only punctuation", "!!! ;;; ---", "Austin, TX", false, false, placeUnnamed},
 		{"non-UTF-8", "Aus\xfftin, \xc3TX", "Austin, TX", false, false, placeConflict},
@@ -76,7 +79,7 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 		{"remote in another country", "Remote - Canada", "Remote - US", false, ""},
 		{"one city of several", "Austin, Texas, USA", "Austin, TX; Milpitas, CA", true, DupMethodShingleBoard},
 		{"different city", "Seattle, WA", "Austin, TX", false, ""},
-		{"parser gap", "United States, Washington, Redmond", "Redmond, Washington, USA", false, ""},
+		{"parser gap (an area-text fit since stage 7)", "United States, Washington, Redmond", "Redmond, Washington, USA", true, DupMethodShingleBoard},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)

@@ -219,18 +219,51 @@ search API) and `ro` (Remote OK API). Left:
   of the live ledger taken 2026-12-05 (149,554 records) the first run folded 1,614 postings, all of
   them digested job-board ones: Dice 1,072 (966 onto an employer posting, 106 onto another job-board
   one), Himalayas 508, Remote OK 34; 859 of them by the widened place test. None waited for an
-  undigested survivor. A second run wrote nothing. Residuals, not fixed:
-  - Of 7,970 digested Dice postings, 6,898 stay unfolded. 5,413 have no employer posting with the
-    same role title and text (no twin watched, or a different title); 429 are only candidates; 282
-    are siblings of another job board's posting.
-  - 275 are siblings of an employer posting at what reads as one place written two ways (a place
-    word of one side appears in the other's text; `internal/location`: "Mountain View, California
-    (HQ)", "US - Foster City, CA", a bare "San Francisco", a street address); 42 are at a different
-    place or country. The split is a text heuristic, not a hand check.
-  - 457 match an employer posting's role and text (0.90 or more) under another company name, which
-    `looseCompany` keeps apart: spellings ("AMD (Advanced Micro Devices)" vs "AMD", "Adobe Systems"
-    vs "Adobe", "HP Development Company, L.P." vs "HP Inc.") and staffing agencies listing an employer's role under
-    their own name.
+  undigested survivor. A second run wrote nothing. Since the job-board widenings (a related company
+  name, a place written another way, full-text containment, a Himalayas cut title) the first run on
+  that copy folds 2,799: Dice 2,117 (2,019 onto an employer posting, 98 onto another job-board one),
+  Himalayas 644, Remote OK 38; 1,196 of them needed a widening (company 517, place 371, text 459,
+  title 8, some several). A second run writes nothing. That count is a replay that reads no
+  owner's-work store; the binary on a copy taken a few hours later (2026-12-06) folded 2,770 and
+  kept 28 as the owner's work (26 that alone carry a re-triage reading, 2 marked or drafted), and
+  one copy's survivor had closed in between. Residuals, not fixed (an in-memory replay,
+  every count verified by it):
+  - Of 7,970 digested Dice postings, 5,853 stay unfolded. 5,295 have no employer posting with the
+    same role title and text (no twin watched, or a different title); 183 are only candidates (40 of
+    an employer posting, 143 of a job board's); 250 are siblings of another job board's posting.
+  - 26 copies stay because only the copy carries a re-triage reading (measured with the binary on
+    a clone of the live state, 2026-12-06; 2 more are kept for a mark, label, resume or letter, and
+    69 with a reading fold because their survivor has a reading or a mark). Carrying the copy's
+    reading over to its survivor would release them.
+  - The board-excerpt guard (a board text of at least 0.4 of the employer's words before the
+    board's window is looked up in the employer's text) keeps 4 copies apart that containment alone
+    would fold: board texts of 101, 129, 130 and 340 words inside employer texts of 493, 685, 907
+    and 909 (Himalayas 3, Dice 1). They may be excerpts of the same job; the guard is on purpose.
+  - 63 are siblings of an employer posting at another place; the place oracle (state fit and area
+    text) reads none of the remaining siblings as one place written two ways. 29 more match an
+    employer posting of a related name, role and text at a place that conflicts.
+  - 24 match an employer posting's role and text (0.90 or more, window or containment) under an
+    unrelated company name, which is left apart on purpose: mostly staffing agencies listing an
+    employer's role under their own name, the weakest evidence.
+  - 9 match a digested employer posting of the same name, role, text and place and do not fold:
+    1 is among the 4 excerpts above, and 8 the stage never compares. 7 are copies of one employer with 499 open
+    postings: by a count of the stage's ordering (title overlap, then rank), 50 to 57 of its postings
+    come before the twin, so the twin is past the 50-candidate cap (`candidates_capped`, 63 on the
+    copy). 1 has the twin's role title, but its loose title words overlap the twin's by 0.60, under
+    the 0.8 the candidate lookup needs.
+  - Related names are found through a word or a 4-character prefix they share, so names that share
+    only a generic first word ("The ...", "General ...") are all related, and many of them under one
+    role would cost comparing. A word or prefix shared by more than 2 employer names no longer
+    relates them, and a copy related to more than 2 names is compared with none
+    (`NearDupRelatedMaxNames`, `related_skipped`: 9 copies on the live copy; the guard cost none
+    of the 517 related-company folds). `BenchmarkNearDupStageGenericFirstWord` (every name "Company N") now
+    takes 0.23 s, is not partial and folds 1,300. A copy whose employer is related to a third
+    name through a shared word is not folded by the relation.
+  - A Himalayas title cut at 80 characters folds only onto a same-company employer posting whose
+    title it is cut from and whose loose title overlaps by 0.8; all 8 such copies on the copy fold.
+    A cut title under a related company name is not looked for. A natural title of exactly 80
+    characters whose employer twin Vani does not watch ("... Engineer I" when only "... Engineer
+    II" is listed) still folds onto the longer title: no rule can tell the two apart.
   - The country rule keeps apart what it cannot place: of the 16 folds the earlier rule made that it
     now refuses, 7 are a region against a country inside it ("Europe" vs "Remote - Poland", "Asia" vs
     "Remote - India") and 3 a list with a place no table knows against a country it names; those may

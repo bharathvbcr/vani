@@ -28,6 +28,8 @@ func TestClosedOrDroppedSplitsDuplicatesByMethod(t *testing.T) {
 		{posting.Dead, map[string]string{pipeline.AnnDupMethod: "shingle"}, "closed:dead"},
 		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: pipeline.DupMethodShingle}, "closed:duplicate:shingle"},
 		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: pipeline.DupMethodShingleBoard}, "closed:duplicate:shingle-board"},
+		// A fold that widened the company, text or title gate is its own stratum.
+		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: pipeline.DupMethodBoardFit, pipeline.AnnDupWidened: "company,text"}, "closed:duplicate:board-fit"},
 		{posting.Duplicate, nil, "closed:duplicate:other"},
 		{posting.Duplicate, map[string]string{pipeline.DuplicateOfKey: "gh:y:1"}, "closed:duplicate:other"},
 		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: ""}, "closed:duplicate:other"},

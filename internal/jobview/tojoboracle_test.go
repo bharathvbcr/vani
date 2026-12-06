@@ -82,9 +82,11 @@ func toJobOracle(r ledger.Record, entry marks.Entry) Job {
 	j.DupOf = CleanText(ann[pipeline.DuplicateOfKey], FieldRunes, false)
 	j.DupCandidateOf = CleanText(ann[pipeline.AnnDupCandidateOf], FieldRunes, false)
 	j.DupSiblingOf = CleanText(ann[pipeline.AnnDupSiblingOf], FieldRunes, false)
-	if s := ann[pipeline.AnnDupScore]; s != "" {
-		if f, err := strconv.ParseFloat(s, 64); err == nil && f >= 0 && f <= 1 {
-			j.DupScore = f
+	for _, k := range []string{pipeline.AnnDupScore, pipeline.AnnDupContainment} {
+		if s := ann[k]; s != "" {
+			if f, err := strconv.ParseFloat(s, 64); err == nil && f >= 0 && f <= 1 && f > j.DupScore {
+				j.DupScore = f
+			}
 		}
 	}
 	return j

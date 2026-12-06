@@ -1,0 +1,250 @@
+package pipeline
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
+)
+
+// Inputs a review of the job-board widenings found the stage mishandled: a
+// short or boilerplate text inside another job's, an area named in another
+// state, a title that is naturally as long as a cut, a capped cut-title
+// lookup, names that relate to everything, and a survivor chosen on weaker
+// evidence.
+
+// Containment is guarded per direction. The employer's window inside the
+// board's text needs NearDupContainMinWords words and no size ratio (the
+// board copy is the posting plus a wrapper); the board's window inside the
+// employer's text also needs a board text of NearDupContainMinRatio of the
+// employer's (a short excerpt is the reused opening of a posting).
+func TestNearDupContainmentGuardsByDirection(t *testing.T) {
+	boiler := words("boiler", 40)
+	for _, tc := range []struct {
+		name, own, copyText string
+		wantFold            bool
+	}{
+		{"employer boilerplate inside a board text about another job", boiler, boiler + words("other", 300), false},
+		{"board excerpt inside an employer text about another job", words("other", 300) + boiler, boiler, false},
+		{"wrapper-prefixed copy, ratio 0.7", words("duty", 300), words("wrapper", 130) + words("duty", 300), true},
+		{"130-word board excerpt of a 900-word employer text", words("duty", 900), words("duty", 130), false},
+		{"300-word employer text inside a 1,000-word board copy", words("duty", 300), words("wrapper", 700) + words("duty", 300), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX", tc.own, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Austin, TX", tc.copyText, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if !tc.wantFold {
+				if rep.Duplicates != 0 || rep.TextWidened != 0 {
+					t.Fatalf("report %+v", rep)
+				}
+				r := wantStatus(t, l, copyK, posting.Digested)
+				if r.Annotations[AnnDupContainment] != "" {
+					t.Fatalf("annotations %v", r.Annotations)
+				}
+				return
+			}
+			wantDuplicate(t, l, copyK, own)
+			r := rec(t, l, copyK)
+			if r.Annotations[AnnDupWidened] != "text" || r.Annotations[AnnDupContainment] != "1.00" {
+				t.Fatalf("annotations %v", r.Annotations)
+			}
+		})
+	}
+}
+
+// A Himalayas title as long as a cut is read as one only when it is the
+// employer's title cut there, and only when no employer posting of the
+// company, open or closed, has its role title.
+func TestNearDupCutTitleIsTheCut(t *testing.T) {
+	jd := words("duty", 100)
+	engI := "Widget Platform Team, Rendering and Pipeline Tuning Groups - Software Engineer I"
+	lead := "Gizmo Compiler Toolchain, Kernel Fusion and Graph Lowering Teams - Staff Leader"
+	if n, m := utf8.RuneCountInString(engI), utf8.RuneCountInString(lead); n != 80 || m != 79 {
+		t.Fatalf("titles of %d and %d runes", n, m)
+	}
+	for _, tc := range []struct {
+		name     string
+		employer []struct {
+			title string
+			loc   string
+			st    posting.Status
+		}
+		board string
+	}{
+		{"Engineer I against Engineer II, Engineer I posted elsewhere", []struct {
+			title string
+			loc   string
+			st    posting.Status
+		}{{engI + "I", "Santa Clara, CA", posting.Digested}, {engI, "Denver, CO", posting.Digested}}, engI},
+		{"Engineer I against Engineer II, Engineer I closed", []struct {
+			title string
+			loc   string
+			st    posting.Status
+		}{{engI + "I", "Santa Clara, CA", posting.Digested}, {engI, "Santa Clara, CA", posting.Dead}}, engI},
+		{"a 79-rune title that is a prefix but not the cut", []struct {
+			title string
+			loc   string
+			st    posting.Status
+		}{{lead + ", Group A", "Santa Clara, CA", posting.Digested}}, lead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			for i, e := range tc.employer {
+				ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i+1)), "Acme", e.title, e.loc, jd, t0.Add(time.Duration(i)*time.Minute), e.st)
+			}
+			copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", tc.board, "Santa Clara, CA", jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.TitleWidened != 0 {
+				t.Fatalf("report %+v", rep)
+			}
+			wantStatus(t, l, copyK, posting.Digested)
+		})
+	}
+}
+
+// A cut-title fold needs every employer posting the cut title could be in
+// view: with more title matches than NearDupMaxCandidates it is not made,
+// even when the one it passes against is among those scored.
+func TestNearDupCutTitleNotFoldedWhenCapped(t *testing.T) {
+	jd := words("duty", 100)
+	full := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2027"
+	cut := cutTitle(t, full, 80)
+	l := openLedger(t)
+	own := ndPut(t, l, boardKey(t, "gh", "0"), "Acme", full, "Santa Clara, CA", jd, t0, posting.Digested)
+	for i := range NearDupMaxCandidates + 1 {
+		ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i+1)), "Acme", fmt.Sprintf("%s extra%d", full, i), "Santa Clara, CA",
+			words(fmt.Sprintf("other%dw", i), 100), t0.Add(time.Duration(i+1)*time.Second), posting.Digested)
+	}
+	copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", cut, "Santa Clara, CA", jd, t1, posting.Digested)
+	rep := annotate(t, l, t1, NearDupOptions{})
+	if rep.CandidatesCapped != 1 || rep.Duplicates != 0 || rep.TitleWidened != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	wantStatus(t, l, copyK, posting.Digested)
+	// Without the decoys it folds: the cap, not the pair, kept it apart.
+	l2 := openLedger(t)
+	own2 := ndPut(t, l2, own, "Acme", full, "Santa Clara, CA", jd, t0, posting.Digested)
+	copy2 := ndPut(t, l2, copyK, "Acme", cut, "Santa Clara, CA", jd, t1, posting.Digested)
+	annotate(t, l2, t1, NearDupOptions{})
+	wantDuplicate(t, l2, copy2, own2)
+}
+
+// The reviewer's fan-out: many employers and many newer job-board postings
+// whose names share only a generic first word. Every agency name was related
+// to every employer, so each compared NearDupMaxCandidates texts, the stage
+// ran out of time on them every run, and the older strict copies behind them
+// were never reached. The guard leaves the generic word out, so the run ends
+// in time and the strict copies fold as before.
+func TestNearDupGenericNamesDoNotStallTheStage(t *testing.T) {
+	var recs []ledger.Record
+	put := func(k posting.Key, co, desc string, at time.Time) {
+		recs = append(recs, ledger.Record{Key: k, Status: posting.Digested, FirstSeen: at,
+			Posting: posting.Posting{Key: k, ATS: k.ATS(), Company: co, Title: "Engineer", Location: "Austin, TX", Description: desc}})
+	}
+	text := func(p string, i int) string { return words(fmt.Sprintf("%s%dw", p, i), 100) }
+	for i := range 200 {
+		put(boardKey(t, "gh", fmt.Sprint(i)), fmt.Sprintf("The Emp%d", i), text("e", i), t0.Add(time.Duration(i)*time.Second))
+	}
+	var strict []posting.Key
+	for i := range 10 {
+		k := boardKey(t, "dc", fmt.Sprintf("old%d", i))
+		strict = append(strict, k)
+		put(k, fmt.Sprintf("The Emp%d", i), text("e", i), t1.Add(time.Duration(i)*time.Second))
+	}
+	for i := range 3000 {
+		put(boardKey(t, "dc", fmt.Sprintf("new%d", i)), fmt.Sprintf("The Agency%d", i), text("a", i), t1.Add(time.Hour+time.Duration(i)*time.Second))
+	}
+	l := &eventLedger{recs: recs}
+	rep, err := AnnotateNearDuplicates(context.Background(), l, t1.Add(2*time.Hour), NearDupOptions{Deadline: 500 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folded := map[posting.Key]bool{}
+	for _, e := range l.evs {
+		if e.Status == posting.Duplicate {
+			folded[e.Key] = true
+		}
+	}
+	for _, k := range strict {
+		if !folded[k] {
+			t.Errorf("strict copy %s not folded", k)
+		}
+	}
+	if rep.Partial || rep.Duplicates != len(strict) {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+// A kept or waiting copy that matched only by containment is a candidate
+// whose annotation carries the containment beside the window overlap, so the
+// likeness shown for it is not the window's alone.
+func TestNearDupNotedContainmentCandidate(t *testing.T) {
+	jd := words("duty", 100)
+	all := func(posting.Key, posting.Key) bool { return true }
+	l := openLedger(t)
+	own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX", jd, t0, posting.Digested)
+	copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Austin, TX", words("wrapper", 60)+jd, t1, posting.Digested)
+	rep := annotate(t, l, t1, NearDupOptions{WorkedOn: all})
+	if rep.DigestedBoardKept != 1 || rep.Duplicates != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	r := wantStatus(t, l, copyK, posting.Digested)
+	if r.Annotations[AnnDupCandidateOf] != string(own) || r.Annotations[AnnDupScore] != "0.62" || r.Annotations[AnnDupContainment] != "1.00" {
+		t.Fatalf("annotations %v", r.Annotations)
+	}
+	rerunWritesNothing(t, l, NearDupOptions{WorkedOn: all})
+}
+
+// A digested copy with a strict twin not yet digested waits for it, even when
+// a widened match (here a related company name) is digested: the widened
+// survivor is the weaker evidence.
+func TestNearDupStrictTwinWinsOverWidenedSurvivor(t *testing.T) {
+	jd := words("duty", 100)
+	l := openLedger(t)
+	strict := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX", jd, t0, posting.Live)
+	ndPut(t, l, boardKey(t, "gh", "2"), "Acme Systems", "Engineer", "Austin, TX", jd, t0.Add(time.Minute), posting.Digested)
+	copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Austin, TX", jd, t1, posting.Digested)
+	rep := annotate(t, l, t1, NearDupOptions{})
+	if rep.DigestedBoardWaiting != 1 || rep.Duplicates != 0 {
+		t.Fatalf("report %+v", rep)
+	}
+	r := wantStatus(t, l, copyK, posting.Digested)
+	if r.Annotations[AnnDupCandidateOf] != string(strict) {
+		t.Fatalf("annotations %v", r.Annotations)
+	}
+}
+
+// boardFitMethod is the dup.method a fold with these widened gates carries.
+func boardFitMethod(widened string) string {
+	for _, g := range []string{"company", "text", "title"} {
+		if strings.Contains(widened, g) {
+			return DupMethodBoardFit
+		}
+	}
+	return DupMethodShingleBoard
+}
+
+// The one-role check counts a same-role pass from any employer, a related
+// name's included: "Engineer I" at a related employer name passes on its own
+// role, so the same company's "Engineer II" is not read as its cut title
+// (markCutTitles looks only at the copy's own company name).
+func TestNearDupCutTitleYieldsToARelatedSameRolePass(t *testing.T) {
+	jd := words("duty", 100)
+	engI := "Widget Platform Team, Rendering and Pipeline Tuning Groups - Software Engineer I"
+	l := openLedger(t)
+	ndPut(t, l, boardKey(t, "gh", "1"), "Acme Robotics", engI+"I", "Santa Clara, CA", jd, t0, posting.Digested)
+	related := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", engI, "Santa Clara, CA", jd, t0.Add(time.Minute), posting.Digested)
+	copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme Robotics", engI, "Santa Clara, CA", jd, t1, posting.Digested)
+	rep := annotate(t, l, t1, NearDupOptions{})
+	if rep.Duplicates != 1 || rep.TitleWidened != 0 || rep.CompanyWidened != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	wantDuplicate(t, l, copyK, related)
+}

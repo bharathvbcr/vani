@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ import (
 func TestWorkedOnReadsEachStoreOfTheOwnersWork(t *testing.T) {
 	state := t.TempDir()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	if w := readWorkedOn(state); w.protects("dc:dice:x") || w.note() != "" {
+	if w := readWorkedOn(state); w.protects("dc:dice:x", noSurvivor) || w.note() != "" {
 		t.Fatalf("an empty state protected a posting (note %q)", w.note())
 	}
 	if _, err := marks.SetMark(marks.Dir(state), "dc:dice:marked", marks.Saved, at); err != nil {
@@ -42,12 +43,12 @@ func TestWorkedOnReadsEachStoreOfTheOwnersWork(t *testing.T) {
 	}
 	w := readWorkedOn(state)
 	for _, k := range []posting.Key{"dc:dice:marked", "dc:dice:noted", "dc:dice:labelled", "dc:dice:resume", "dc:dice:letter"} {
-		if !w.protects(k) {
+		if !w.protects(k, noSurvivor) {
 			t.Errorf("%s is not protected", k)
 		}
 	}
 	for _, k := range []posting.Key{"dc:dice:untouched", "gh:acme:1"} {
-		if w.protects(k) {
+		if w.protects(k, noSurvivor) {
 			t.Errorf("%s is protected", k)
 		}
 	}
@@ -84,11 +85,11 @@ func TestWorkedOnToleratesLinesThatNameAPosting(t *testing.T) {
 			tc.break_(t, state)
 			w := readWorkedOn(state)
 			for _, k := range tc.want {
-				if !w.protects(k) {
+				if !w.protects(k, noSurvivor) {
 					t.Errorf("%s is not protected", k)
 				}
 			}
-			if w.protects("dc:dice:untouched") {
+			if w.protects("dc:dice:untouched", noSurvivor) {
 				t.Error("a posting no store names is protected")
 			}
 			if n := w.note(); n != "" {
@@ -143,7 +144,7 @@ func TestWorkedOnUnreadableStoreProtectsEverything(t *testing.T) {
 			state := t.TempDir()
 			tc.break_(t, state)
 			w := readWorkedOn(state)
-			if !w.protects("dc:dice:anything") || !w.protects("gh:acme:2") {
+			if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
 				t.Fatal("an unreadable store let a posting through")
 			}
 			n := w.note()
@@ -184,9 +185,22 @@ func appendStoreFile(t *testing.T, path, content string) {
 // attention.
 func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
 	s := summarizeNearDup(pipeline.NearDupReport{Records: 9, Subjects: 4, Examined: 4, DigestedBoardSubjects: 2,
-		Duplicates: 3, DigestedBoardDuplicates: 1, DigestedBoardKept: 1, DigestedBoardWaiting: 3, PlaceWidened: 2}, nil)
+		Duplicates: 3, DigestedBoardDuplicates: 1, DigestedBoardKept: 1, DigestedBoardWaiting: 3, PlaceWidened: 2,
+		PlaceFitWidened: 1, CompanyWidened: 2, TextWidened: 1, TitleWidened: 1, RelatedCapped: 4, RelatedSkipped: 5}, nil)
 	if s.Subjects != 4 || s.DigestedBoardSubjects != 2 || s.DigestedBoardDuplicates != 1 || s.DigestedBoardKept != 1 || s.DigestedBoardWaiting != 3 || s.PlaceWidened != 2 {
 		t.Fatalf("summary %+v", s)
+	}
+	if s.PlaceFitWidened != 1 || s.CompanyWidened != 2 || s.TextWidened != 1 || s.TitleWidened != 1 || s.RelatedCapped != 4 || s.RelatedSkipped != 5 {
+		t.Fatalf("widened counts %+v", s)
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{`"place_fit_widened":1`, `"company_widened":2`, `"text_widened":1`, `"title_widened":1`, `"related_capped":4`, `"related_skipped":5`} {
+		if !strings.Contains(string(b), k) {
+			t.Fatalf("%s missing from %s", k, b)
+		}
 	}
 	rec := histRec(1, outcomeOK)
 	rec.NearDup = s
@@ -203,4 +217,102 @@ func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
 	if !text.HasFailures || !strings.Contains(text.Text, "owner's work unreadable") {
 		t.Fatalf("an unread check passed:\n%s", text.Text)
 	}
+}
+
+// noSurvivor is a survivor no store names, for the checks that do not depend
+// on the survivor.
+const noSurvivor posting.Key = "gh:acme:survivor"
+
+// The owner's work on a copy is weighed against the survivor it would fold
+// onto. A re-triage reading on the copy alone keeps it (folding would drop the
+// reading that ranks the job); one the survivor also carries, in a reading
+// or a mark, lets it fold. A mark, a label, a resume or a letter on the copy
+// keeps it whatever the survivor has.
+func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	const copyK, surv posting.Key = "dc:dice:copy", "gh:acme:own"
+	reading := func(t *testing.T, state string, k posting.Key) { rtSetReading(t, state, string(k), "Engineer") }
+	mark := func(t *testing.T, state string, k posting.Key) {
+		if _, err := marks.SetMark(marks.Dir(state), k, marks.Applied, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	label := func(t *testing.T, state string, k posting.Key) {
+		putEntry(t, state, eval.Entry{Key: k, Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+	}
+	resume := func(t *testing.T, state string, k posting.Key) { rvSave(t, state, string(k), nil) }
+	letter := func(t *testing.T, state string, k posting.Key) {
+		st, err := letterstore.Open(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Save(context.Background(), string(k), "Letter for Acme.", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type put func(t *testing.T, state string, k posting.Key)
+	for _, tc := range []struct {
+		name       string
+		onCopy     []put
+		onSurvivor []put
+		kept       bool
+	}{
+		{"nothing on either", nil, nil, false},
+		{"reading on the copy only", []put{reading}, nil, true},
+		{"reading on both", []put{reading}, []put{reading}, false},
+		{"reading on the copy, mark on the survivor", []put{reading}, []put{mark}, false},
+		{"reading on the copy, label on the survivor", []put{reading}, []put{label}, true},
+		{"mark on the copy, reading on the survivor", []put{mark}, []put{reading}, true},
+		{"label on the copy, reading and mark on the survivor", []put{label}, []put{reading, mark}, true},
+		{"resume on the copy, reading and mark on the survivor", []put{resume}, []put{reading, mark}, true},
+		{"letter on the copy, reading and mark on the survivor", []put{letter}, []put{reading, mark}, true},
+		{"reading and resume on the copy, reading on the survivor", []put{reading, resume}, []put{reading}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			for _, p := range tc.onCopy {
+				p(t, state, copyK)
+			}
+			for _, p := range tc.onSurvivor {
+				p(t, state, surv)
+			}
+			w := readWorkedOn(state)
+			if got := w.protects(copyK, surv); got != tc.kept {
+				t.Fatalf("protects = %v, want %v", got, tc.kept)
+			}
+			if n := w.note(); n != "" {
+				t.Fatalf("note %q", n)
+			}
+		})
+	}
+	// A store that could not be read keeps every copy and is named, whatever
+	// the survivor carries.
+	t.Run("a store unread", func(t *testing.T) {
+		state := t.TempDir()
+		reading(t, state, copyK)
+		reading(t, state, surv)
+		appendStoreFile(t, manualtriage.File(manualtriage.Dir(state)), "{\"key\":\"not a key\"}\n")
+		w := readWorkedOn(state)
+		if !w.protects(copyK, surv) || !w.protects("dc:dice:other", surv) {
+			t.Fatal("an unreadable store let a copy through")
+		}
+		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: manual triage") {
+			t.Fatalf("note %q", n)
+		}
+	})
+	// A store read by key protects the copies it names, as before, but its
+	// keys release no copy: a line the store's own reader refused is not
+	// evidence that the survivor carries the work.
+	t.Run("a reading read by key releases nothing", func(t *testing.T) {
+		state := t.TempDir()
+		writeStoreFile(t, manualtriage.File(manualtriage.Dir(state)),
+			"{\"v\":1,\"key\":\""+string(copyK)+"\",\"op\":\"unknown\"}\n{\"v\":1,\"key\":\""+string(surv)+"\",\"op\":\"unknown\"}\n")
+		w := readWorkedOn(state)
+		if !w.protects(copyK, surv) {
+			t.Fatal("a survivor known only by key released the copy")
+		}
+		if w.tolerated() != "manual triage: read by key" || w.note() != "" {
+			t.Fatalf("tolerated %q, note %q", w.tolerated(), w.note())
+		}
+	})
 }

@@ -218,13 +218,25 @@ type nearDupSummary struct {
 	// postings judged, demoted, and kept because the owner had worked on them;
 	// DigestedBoardWaiting the ones left as candidates because the posting they
 	// repeat is not yet digested (they fold once it is); PlaceWidened the
-	// duplicates folded by the job-board place rule. Additive.
+	// duplicates folded by the job-board place rule. Additive. Of the
+	// job-board folds, PlaceFitWidened needed a state or area-text place fit,
+	// CompanyWidened a related company name, TextWidened the full-text
+	// containment and TitleWidened a cut title (dup.widened); RelatedCapped
+	// counts the job-board postings whose related-company candidates were
+	// capped, and RelatedSkipped those whose related-company lookup the
+	// generic-name guard cut (not "no match"). Additive.
 	Subjects                int `json:"subjects,omitempty"`
 	DigestedBoardSubjects   int `json:"digested_board_subjects,omitempty"`
 	DigestedBoardDuplicates int `json:"digested_board_duplicates,omitempty"`
 	DigestedBoardKept       int `json:"digested_board_kept,omitempty"`
 	DigestedBoardWaiting    int `json:"digested_board_waiting,omitempty"`
 	PlaceWidened            int `json:"place_widened,omitempty"`
+	PlaceFitWidened         int `json:"place_fit_widened,omitempty"`
+	CompanyWidened          int `json:"company_widened,omitempty"`
+	TextWidened             int `json:"text_widened,omitempty"`
+	TitleWidened            int `json:"title_widened,omitempty"`
+	RelatedCapped           int `json:"related_capped,omitempty"`
+	RelatedSkipped          int `json:"related_skipped,omitempty"`
 	// WorkedOnUnread names the owner's-work checks that could not run (a store
 	// not read protected every digested job-board posting). A check that could
 	// not run makes the run need attention; it is not a pass. Additive.
@@ -255,6 +267,8 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		SimilarityFirstError: oneLine(nd.SimilarityFirstError, maxStageNote), SimilarityNoData: nd.SimilarityNoData,
 		Subjects: nd.Subjects, DigestedBoardSubjects: nd.DigestedBoardSubjects, DigestedBoardDuplicates: nd.DigestedBoardDuplicates,
 		DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting, PlaceWidened: nd.PlaceWidened,
+		PlaceFitWidened: nd.PlaceFitWidened, CompanyWidened: nd.CompanyWidened, TextWidened: nd.TextWidened, TitleWidened: nd.TitleWidened,
+		RelatedCapped: nd.RelatedCapped, RelatedSkipped: nd.RelatedSkipped,
 	}
 	if err != nil {
 		s.Note = oneLine(err.Error(), maxStageNote)

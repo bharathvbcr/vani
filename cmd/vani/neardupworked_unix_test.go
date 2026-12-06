@@ -29,7 +29,7 @@ func TestWorkedOnStoreWithoutReadPermission(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := readWorkedOn(state)
-		if !w.protects("dc:dice:anything") || !w.protects("gh:acme:2") {
+		if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
 			t.Fatal("an unreadable store let a posting through")
 		}
 		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: manual triage") {
@@ -47,7 +47,7 @@ func TestWorkedOnStoreWithoutReadPermission(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 		w := readWorkedOn(state)
-		if !w.protects("dc:dice:probe") || !w.protects("dc:dice:other") {
+		if !w.protects("dc:dice:probe", noSurvivor) || !w.protects("dc:dice:other", noSurvivor) {
 			t.Fatal("a failed probe let the posting through")
 		}
 		if n := w.note(); !strings.Contains(n, "unreadable for some postings, kept: letters (2)") || strings.Contains(n, "dc:dice") {

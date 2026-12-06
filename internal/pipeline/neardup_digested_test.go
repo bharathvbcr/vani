@@ -52,16 +52,17 @@ func TestNearDupDigestedJobBoardCopyIsFolded(t *testing.T) {
 func TestNearDupWorkedOnProtectsOnlyDigestedJobBoardPostings(t *testing.T) {
 	jd := words("duty", 100)
 	all := func(posting.Key) bool { return true }
+	allWorked := func(posting.Key, posting.Key) bool { return true }
 	for _, tc := range []struct {
 		name              string
 		copyStatus        posting.Status
 		opt               NearDupOptions
 		wantDup, wantKept bool
 	}{
-		{"digested, worked on", posting.Digested, NearDupOptions{WorkedOn: all}, false, true},
+		{"digested, worked on", posting.Digested, NearDupOptions{WorkedOn: allWorked}, false, true},
 		{"digested, marked", posting.Digested, NearDupOptions{Protected: all}, false, true},
-		{"digested, untouched", posting.Digested, NearDupOptions{WorkedOn: func(posting.Key) bool { return false }}, true, false},
-		{"open, worked on: WorkedOn does not apply", posting.Live, NearDupOptions{WorkedOn: all}, true, false},
+		{"digested, untouched", posting.Digested, NearDupOptions{WorkedOn: func(posting.Key, posting.Key) bool { return false }}, true, false},
+		{"open, worked on: WorkedOn does not apply", posting.Live, NearDupOptions{WorkedOn: allWorked}, true, false},
 		{"open, marked", posting.Live, NearDupOptions{Protected: all}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,7 +297,7 @@ func TestNearDupDigestedJobBoardCopyWaitsForAnUndigestedSurvivor(t *testing.T) {
 	copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
 	own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
 	calls := 0
-	opt := NearDupOptions{WorkedOn: func(posting.Key) bool { calls++; return false }}
+	opt := NearDupOptions{WorkedOn: func(posting.Key, posting.Key) bool { calls++; return false }}
 	rep := annotate(t, l, t1, opt)
 	if rep.Duplicates != 0 || rep.DigestedBoardWaiting != 1 || rep.DigestedBoardKept != 0 || rep.Candidates != 1 || calls != 0 {
 		t.Fatalf("report %+v, WorkedOn calls %d", rep, calls)
@@ -352,7 +353,9 @@ func TestNearDupDigestedJobBoardCopyFoldsOntoTheShownSurvivor(t *testing.T) {
 // The owner's work and marks are asked about a would-be duplicate only: a
 // digested job-board posting with no match, a candidate, a sibling, or one
 // waiting for an undigested survivor is not looked up, nor an open posting
-// with no Duplicate-grade match.
+// with no Duplicate-grade match. WorkedOn gets the copy and the survivor it
+// would fold onto, for a strict fold and for a widened one (a related name
+// at a place written another way).
 func TestNearDupAsksWorkedOnOnlyForWouldBeDuplicates(t *testing.T) {
 	jd := words("duty", 100)
 	l := openLedger(t)
@@ -362,18 +365,22 @@ func TestNearDupAsksWorkedOnOnlyForWouldBeDuplicates(t *testing.T) {
 	ndPut(t, l, boardKey(t, "dc", "3"), "Globex", "Designer", "Remote", words("task", 100), t1, posting.Digested) // nothing
 	ndPut(t, l, boardKey(t, "dc", "4"), "Acme", "Engineer", "Austin, TX", jd, t1, posting.Digested)               // a sibling
 	ndPut(t, l, boardKey(t, "gh", "9"), "Initech", "Analyst", "Remote", words("item", 100), t1, posting.Live)     // open, no match
-	worked, marked := map[posting.Key]int{}, map[posting.Key]int{}
+	other := ndPut(t, l, boardKey(t, "gh", "2"), "Globex", "Analyst", "Denver, CO", words("item", 100), t0, posting.Digested)
+	widened := ndPut(t, l, boardKey(t, "dc", "5"), "Globex Systems", "Analyst", "Denver, Colorado, USA", words("item", 100), t1, posting.Digested)
+	worked, marked := map[[2]posting.Key]int{}, map[posting.Key]int{}
 	rep := annotate(t, l, t1, NearDupOptions{
-		WorkedOn:  func(k posting.Key) bool { worked[k]++; return false },
+		WorkedOn:  func(c, s posting.Key) bool { worked[[2]posting.Key{c, s}]++; return false },
 		Protected: func(k posting.Key) bool { marked[k]++; return false },
 	})
-	if rep.DigestedBoardDuplicates != 1 || rep.Candidates != 1 || rep.Siblings != 1 {
+	if rep.DigestedBoardDuplicates != 2 || rep.CompanyWidened != 1 || rep.Candidates != 1 || rep.Siblings != 1 {
 		t.Fatalf("report %+v", rep)
 	}
-	if !reflect.DeepEqual(worked, map[posting.Key]int{dup: 1}) || !reflect.DeepEqual(marked, map[posting.Key]int{dup: 1}) {
-		t.Fatalf("WorkedOn asked %v, Protected asked %v; want only %s", worked, marked, dup)
+	wantWorked := map[[2]posting.Key]int{{dup, own}: 1, {widened, other}: 1}
+	if !reflect.DeepEqual(worked, wantWorked) || !reflect.DeepEqual(marked, map[posting.Key]int{dup: 1, widened: 1}) {
+		t.Fatalf("WorkedOn asked %v, Protected asked %v; want %v", worked, marked, wantWorked)
 	}
 	wantDuplicate(t, l, dup, own)
+	wantDuplicate(t, l, widened, other)
 }
 
 // decideOrder: the open subjects newest first seen first, then the digested

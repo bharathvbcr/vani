@@ -28,9 +28,18 @@ import (
 //   - marks: any entry, a mark, a note or an application stage;
 //   - eval labels (eval/labels): a would_apply or triage label the owner gave,
 //     the audit's answers included;
-//   - manual triage readings (retriage): a re-triage the owner asked for;
+//   - manual triage readings (retriage): a re-triage reading of the posting;
 //   - resumes: a resume built for the posting (any version);
 //   - cover letters: a letter built for the posting.
+//
+// It is asked about a copy and the survivor it would fold onto. A mark, a
+// label, a resume or a letter on the copy protects it whatever the survivor.
+// A re-triage reading on the copy protects it unless the survivor has its own
+// reading or a mark: then the job's reading, or the owner's decision, already
+// lives on the survivor and folding loses nothing. The survivor's side is
+// read only from a store its own reader read whole (marks.Read,
+// manualtriage.Read): a store read by key protects its copies as before, and
+// releases none.
 //
 // Marks, labels and manual triage are read once; resumes and letters are
 // probed per key, and the answers kept. The stage asks only about a would-be
@@ -49,9 +58,13 @@ import (
 // can quote a posting key or a line of the file, and a stage summary carries
 // no posting key.
 type workedOn struct {
-	keys    map[posting.Key]bool
-	resumes *resumestore.Store
-	letters string // the letters directory
+	keys   map[posting.Key]bool // marks and labels: protect the copy whatever the survivor
+	triage map[posting.Key]bool // re-triage readings: protect the copy unless the survivor has its own
+	// survMarks and survTriage are the marks and readings read whole, which
+	// release a copy whose only work is a reading.
+	survMarks, survTriage map[posting.Key]bool
+	resumes               *resumestore.Store
+	letters               string // the letters directory
 
 	unread []string    // stores that could not be read: every posting is protected
 	stores []storeRead // what each line store gave
@@ -94,7 +107,7 @@ var errOverBound = errors.New("over its bound")
 // default label directory (eval/labels): labels kept elsewhere with
 // --labels are not seen.
 func readWorkedOn(stateDir string) *workedOn {
-	w := &workedOn{keys: map[posting.Key]bool{}, probed: map[posting.Key]bool{}, probeFails: map[string]int{}, letters: letterstore.Dir(stateDir)}
+	w := &workedOn{keys: map[posting.Key]bool{}, triage: map[posting.Key]bool{}, survMarks: map[posting.Key]bool{}, survTriage: map[posting.Key]bool{}, probed: map[posting.Key]bool{}, probeFails: map[string]int{}, letters: letterstore.Dir(stateDir)}
 	w.readMarks(stateDir, true)
 	w.readLabels(stateDir)
 	w.readManualTriage(stateDir)
@@ -115,6 +128,7 @@ func (w *workedOn) readMarks(stateDir string, strict bool) {
 		if m, err := marks.Read(dir); err == nil {
 			for k := range m {
 				w.keys[k] = true
+				w.survMarks[k] = true
 			}
 			sr.Keys = len(m)
 			w.stores = append(w.stores, sr)
@@ -122,9 +136,9 @@ func (w *workedOn) readMarks(stateDir string, strict bool) {
 		}
 	}
 	sr.KeyOnly = true
-	w.readByKey(&sr, filepath.Join(dir, marksFile), marks.MaxFileBytes)
+	w.readByKey(&sr, filepath.Join(dir, marksFile), marks.MaxFileBytes, w.keys)
 	if !sr.Unread {
-		w.readByKey(&sr, filepath.Join(dir, marksStagesFile), marks.MaxStageFileBytes)
+		w.readByKey(&sr, filepath.Join(dir, marksStagesFile), marks.MaxStageFileBytes, w.keys)
 	}
 	w.stores = append(w.stores, sr)
 }
@@ -155,7 +169,7 @@ func (w *workedOn) readLabels(stateDir string) {
 		for k := range labels {
 			sr.seen[k] = true
 		}
-		w.readByKey(&sr, path, maxLabelsFileBytes)
+		w.readByKey(&sr, path, maxLabelsFileBytes, w.keys)
 		if !sr.Unread {
 			sr.Tolerated = bad
 		}
@@ -170,21 +184,22 @@ func (w *workedOn) readManualTriage(stateDir string) {
 	dir := manualtriage.Dir(stateDir)
 	if r, err := manualtriage.Read(dir); err == nil {
 		for k := range r {
-			w.keys[k] = true
+			w.triage[k] = true
+			w.survTriage[k] = true
 		}
 		sr.Keys = len(r)
 	} else {
 		sr.KeyOnly = true
-		w.readByKey(&sr, manualtriage.File(dir), manualtriage.MaxFileBytes)
+		w.readByKey(&sr, manualtriage.File(dir), manualtriage.MaxFileBytes, w.triage)
 	}
 	w.stores = append(w.stores, sr)
 }
 
-// readByKey protects the posting key of every line of path, and adds them to
-// sr.Keys. A missing file has none. A line whose key cannot be read, or a file
+// readByKey protects the posting key of every line of path (into into), and
+// adds them to sr.Keys. A missing file has none. A line whose key cannot be read, or a file
 // that cannot be read or is over maxBytes or maxKeyedLines, protects every
 // posting (sr.Unread).
-func (w *workedOn) readByKey(sr *storeRead, path string, maxBytes int64) {
+func (w *workedOn) readByKey(sr *storeRead, path string, maxBytes int64, into map[posting.Key]bool) {
 	keys, unreadable, err := keysByLine(path, maxBytes)
 	switch {
 	case err != nil:
@@ -196,7 +211,7 @@ func (w *workedOn) readByKey(sr *storeRead, path string, maxBytes int64) {
 			sr.seen = map[posting.Key]bool{}
 		}
 		for _, k := range keys {
-			w.keys[k] = true
+			into[k] = true
 			sr.seen[k] = true
 		}
 		sr.Keys = len(sr.seen)
@@ -283,12 +298,21 @@ func readBoundedLine(r *bufio.Reader, max int) (line string, tooLong bool, err e
 	}
 }
 
-// protects reports whether the owner worked on k, or whether that could not
-// be told. It is safe for concurrent use.
-func (w *workedOn) protects(k posting.Key) bool {
-	if len(w.unread) > 0 || w.keys[k] {
+// protects reports whether copy must stay rather than fold onto survivor:
+// the owner worked on copy in a way survivor does not already carry, or that
+// could not be told. The survivor's side is two map lookups; the copy's
+// resume and letter probes are made once per copy and kept. It is safe for
+// concurrent use.
+func (w *workedOn) protects(copy, survivor posting.Key) bool {
+	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return true
 	}
+	return w.triage[copy] && !w.survTriage[survivor] && !w.survMarks[survivor]
+}
+
+// probedWork reports whether a resume or letter was built for k, or whether
+// that could not be told, probing once per key.
+func (w *workedOn) probedWork(k posting.Key) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if v, ok := w.probed[k]; ok {
