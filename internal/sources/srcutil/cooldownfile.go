@@ -31,9 +31,14 @@ type cooldownDoc struct {
 	Hosts   map[string]json.RawMessage `json:"hosts"`
 }
 
+// cooldownRec is one host on file. Until (the host's stated reopening time,
+// HostCooldown.Until) is optional and omitted when there is none, so a file
+// stays readable by a reader that knows only runs and last, and a file
+// without it reads as before.
 type cooldownRec struct {
-	Runs int    `json:"runs"`
-	Last string `json:"last"`
+	Runs  int    `json:"runs"`
+	Last  string `json:"last"`
+	Until string `json:"until,omitempty"`
 }
 
 // LoadCooldowns reads the cooldowns the last run left in path. It never fails
@@ -42,7 +47,9 @@ type cooldownRec struct {
 // says so. An entry that is malformed, names an invalid host, is older than
 // maxCooldownAge or is beyond the maxThrottleHosts most recent is left out; the
 // warning counts what was dropped. A Last in the future (a clock set back) is
-// read as an entry whose backoff window has just passed.
+// read as an entry whose backoff window has just passed, and its until is
+// dropped. An until is bounded as boundStated says; one that cannot be parsed
+// is ignored (the entry is kept without it) and counted in the warning.
 func LoadCooldowns(path string, at time.Time) (map[string]HostCooldown, string) {
 	out := map[string]HostCooldown{}
 	f, err := atomicfile.Open(path)
@@ -64,7 +71,7 @@ func LoadCooldowns(path string, at time.Time) (map[string]HostCooldown, string) 
 	if err := json.Unmarshal(raw, &doc); err != nil || doc.Version != cooldownVer {
 		return out, fmt.Sprintf("host cooldowns ignored: %s is not a version %d cooldown file", path, cooldownVer)
 	}
-	dropped := 0
+	dropped, badUntil := 0, 0
 	for h, rm := range doc.Hosts {
 		var r cooldownRec
 		if json.Unmarshal(rm, &r) != nil || r.Runs < 1 || !validHost(h) {
@@ -76,6 +83,15 @@ func LoadCooldowns(path string, at time.Time) (map[string]HostCooldown, string) 
 			dropped++
 			continue
 		}
+		var until time.Time
+		if r.Until != "" {
+			u, uerr := time.Parse(time.RFC3339, r.Until)
+			if uerr != nil {
+				badUntil++
+			} else {
+				until = boundStated(u, last, at) // against the stamp on file, before any rewrite below
+			}
+		}
 		if last.After(at) {
 			// The clock was set back: how long ago the 429 was cannot be told, so
 			// the host's backoff window is read as just over and it is probed.
@@ -85,13 +101,17 @@ func LoadCooldowns(path string, at time.Time) (map[string]HostCooldown, string) 
 			dropped++
 			continue
 		}
-		out[h] = HostCooldown{Runs: min(r.Runs, MaxCooldownRuns), Last: last.UTC()}
+		out[h] = HostCooldown{Runs: min(r.Runs, MaxCooldownRuns), Last: last.UTC(), Until: until}
 	}
 	dropped += pruneCooldowns(out)
+	var warn []string
 	if dropped > 0 {
-		return out, fmt.Sprintf("host cooldowns: %d unusable or surplus entries dropped from %s", dropped, path)
+		warn = append(warn, fmt.Sprintf("host cooldowns: %d unusable or surplus entries dropped from %s", dropped, path))
 	}
-	return out, ""
+	if badUntil > 0 {
+		warn = append(warn, fmt.Sprintf("host cooldowns: %d unreadable until times ignored in %s", badUntil, path))
+	}
+	return out, strings.Join(warn, "; ")
 }
 
 // validHost accepts what url.URL.Hostname returns for a request host,
@@ -139,13 +159,17 @@ func SaveCooldowns(path string, m map[string]HostCooldown, at time.Time) error {
 	keep := make(map[string]HostCooldown, len(m))
 	for h, c := range m {
 		if validHost(h) && c.Runs >= 1 && at.Sub(c.Last) <= maxCooldownAge {
-			keep[h] = HostCooldown{Runs: min(c.Runs, MaxCooldownRuns), Last: c.Last}
+			keep[h] = HostCooldown{Runs: min(c.Runs, MaxCooldownRuns), Last: c.Last, Until: boundStated(c.Until, c.Last, at)}
 		}
 	}
 	pruneCooldowns(keep)
 	doc := cooldownDoc{Version: cooldownVer, Hosts: make(map[string]json.RawMessage, len(keep))}
 	for h, c := range keep {
-		b, err := json.Marshal(cooldownRec{Runs: c.Runs, Last: c.Last.UTC().Format(time.RFC3339)})
+		rec := cooldownRec{Runs: c.Runs, Last: c.Last.UTC().Format(time.RFC3339)}
+		if !c.Until.IsZero() {
+			rec.Until = c.Until.UTC().Format(time.RFC3339)
+		}
+		b, err := json.Marshal(rec)
 		if err != nil {
 			return fmt.Errorf("host cooldowns: %w", err)
 		}
