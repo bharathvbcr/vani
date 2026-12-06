@@ -467,8 +467,14 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Changed
 
-- **The AI review of a filled form no longer sends personal data** (2026-12-05, the owner's
-  decision; it ends the waiver of 2026-12-02). `vani autofill` sends a personal saved answer (name,
+- **The AI review of a filled form withholds personal data** (2026-12-05, the owner's
+  decision; it ends the waiver of 2026-12-02). The checks are patterns and word matches, with known
+  gaps (a web address without `http` or `www`, a phone with en-dashes or non-breaking hyphens,
+  hyphenated or apostrophe names not split into words, names under three letters, a name that is
+  a common word hiding a field), so this is "checked out", not "cannot get through". Every string
+  of the request, saved-answer keys and wordings and the posting included, passes one check before
+  the prompt is written; a school or company name is not read as a person's name; a long value is
+  read, not withheld for its length. `vani autofill` sends a personal saved answer (name,
   contact details, work authorization, self-identification) as its key, wordings and kind with
   `value_withheld` and no value, and a personal field without its current value
   (`internal/autofill/personal.go`, reading `fieldtriage.Personal`). A question or option shaped
