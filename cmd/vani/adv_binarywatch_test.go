@@ -116,24 +116,27 @@ func TestAdvStatFileIDErrorStaysQuiet(t *testing.T) {
 	}
 }
 
-// Delete and rewrite the same bytes at the same mtime. Size and mtime match;
+// Replace the file with the same bytes at the same mtime. Size and mtime match;
 // the new file's device or inode (on Windows, the packed file index) must
-// still count, and the line is said once.
+// still count, and the line is said once. The replacement is written under
+// another name while the old file still exists, then renamed over it, so the
+// two files hold different inodes by construction (a delete followed by a
+// create can be handed the just-freed inode back).
 func TestAdvSameSizeMtimeNewFileIsReplacedOnce(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "vani")
 	body := []byte("same-bytes")
 	mtime := time.Unix(1_700_000_000, 0)
-	write := func() {
+	write := func(dst string) {
 		t.Helper()
-		if err := os.WriteFile(path, body, 0o755); err != nil {
+		if err := os.WriteFile(dst, body, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(path, mtime, mtime); err != nil {
+		if err := os.Chtimes(dst, mtime, mtime); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write()
+	write(path)
 	oldPath := executablePath
 	t.Cleanup(func() { executablePath = oldPath })
 	executablePath = func() (string, error) { return path, nil }
@@ -149,18 +152,9 @@ func TestAdvSameSizeMtimeNewFileIsReplacedOnce(t *testing.T) {
 	if w.replaced(&quiet) || quiet.Len() != 0 {
 		t.Fatalf("untouched file: replaced, stderr %q", quiet.String())
 	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	// A filesystem that recycles the just-freed inode would make this rewrite
-	// the same file. Hold another inode across the create so the new file
-	// cannot be handed that one back.
-	burn := path + ".burn"
-	if err := os.WriteFile(burn, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	write()
-	if err := os.Remove(burn); err != nil {
+	next := path + ".next"
+	write(next)
+	if err := os.Rename(next, path); err != nil {
 		t.Fatal(err)
 	}
 	after, err := statExecutable(path)
