@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildAutofillRequest, holdsIdentifying, ownNameWording, identifyingWords, personalAnswer, type ReviewSource } from "../src/autofilljob";
+import { buildAutofillRequest, holdsIdentifying, identifyingWording, ownNameWording, identifyingWords, personalAnswer, type ReviewSource } from "../src/autofilljob";
 import type { Answer, Bank, FieldInfo, Match } from "../src/types";
 
 // The one bug's shape on the wire: a string that reaches the request without passing the personal-data check.
@@ -54,9 +54,10 @@ function plantable(nameKey = "first name", nameLabel = "First name") {
 }
 
 describe("every string that reaches the request has passed the check", () => {
-  // The name is saved under each kind of own-name wording, so the walk covers the rule for each.
-  for (const [key, label] of [["first name", "First name"], ["name", "Name"], ["full name as shown on your license", "Full name as shown on your license"]] as const) {
-    test(`a saved name (saved as "${label}") planted in any input string never reaches the wire request`, () => {
+  // The value is saved under each kind of own-name wording and under contact-detail wordings, so the walk covers the rule for each.
+  for (const [key, label] of [["first name", "First name"], ["name", "Name"], ["full name as shown on your license", "Full name as shown on your license"],
+    ["email address", "Email address"], ["street address", "Street address"], ["postal code", "Postal code"], ["linkedin", "LinkedIn"], ["github", "GitHub profile"], ["website", "Personal website"], ["tel-national", "tel-national"]] as const) {
+    test(`a saved value (saved as "${label}") planted in any input string never reaches the wire request`, () => {
       const n = leaves(plantable(key, label)).length;
       expect(n).toBeGreaterThan(30);
       const leaked: number[] = [];
@@ -74,10 +75,11 @@ describe("every string that reaches the request has passed the check", () => {
 
 interface Scenario {
   bank: { key: string; labels: string[]; kind: string; value: string[] }[];
-  questions: { text: string; sent: boolean }[];
+  questions: { text: string; kind?: string; options?: string[]; value?: string[]; sent: boolean; value_sent?: boolean }[];
   description_lines: { text: string; kept: boolean }[];
 }
 interface Vector {
+  contact_wordings: { text: string; searched: boolean }[];
   own_names: { text: string; own: boolean }[];
   scenarios: Scenario[];
   bank: { key: string; labels: string[]; kind: string; value: string[] }[];
@@ -118,12 +120,26 @@ describe("which saved answers are searched for inside other text: the own-name r
     for (const c of v.scenarios) {
       const who = c.bank[0]!.labels[0]!;
       const job = { company: "Acme", title: "Engineer", description: c.description_lines.map(l => l.text).join("\n") };
-      const b = build(c.questions.map(q => src(info(q.text))), bankOf(c.bank.map(a => answer(a.key, a.value, { labels: a.labels, kind: a.kind }))), job);
+      const b = build(c.questions.map(q => src(info(q.text, { kind: (q.kind ?? "text") as FieldInfo["kind"], options: q.options ?? [], value: q.value ?? [] }))), bankOf(c.bank.map(a => answer(a.key, a.value, { labels: a.labels, kind: a.kind }))), job);
       const sent = b.request.fields.map(f => f.label);
-      for (const q of c.questions) expect([who, q.text, sent.includes(q.text)]).toEqual([who, q.text, q.sent]);
+      // Whether or not a value is searched for in other text, the saved answer itself is withheld.
+      for (const a of b.request.bank) expect([who, a.key, a.value_withheld, a.value ?? []]).toEqual([who, a.key, true, []]);
+      for (const q of c.questions) {
+        expect([who, q.text, sent.includes(q.text)]).toEqual([who, q.text, q.sent]);
+        const f = b.request.fields.find(x => x.label === q.text);
+        if (q.value_sent !== undefined) expect([who, q.text, (f?.value?.length ?? 0) > 0 && f?.value_withheld !== true]).toEqual([who, q.text, q.value_sent]);
+      }
       const got = b.request.job.description.split("\n");
       for (const l of c.description_lines) expect([who, l.text, got.includes(l.text)]).toEqual([who, l.text, l.kept]);
     }
+  });
+});
+
+describe("a wording with no name word is searched for only when it names a contact detail (vani reads the same file)", () => {
+  test("each wording names a contact detail of the applicant, or not, as vani reads it", async () => {
+    const v = await loadVector();
+    expect(v.contact_wordings.length).toBeGreaterThan(49);
+    for (const c of v.contact_wordings) expect([c.text, identifyingWording(c.text)]).toEqual([c.text, c.searched]);
   });
 });
 

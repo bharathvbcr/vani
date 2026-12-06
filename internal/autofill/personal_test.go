@@ -422,6 +422,8 @@ func TestContainmentVector(t *testing.T) {
 		// Scenarios and OwnNames are read by review_leak_test.go.
 		Scenarios json.RawMessage `json:"scenarios"`
 		OwnNames  json.RawMessage `json:"own_names"`
+		// ContactWordings is read by review_leak_test.go.
+		ContactWordings json.RawMessage `json:"contact_wordings"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

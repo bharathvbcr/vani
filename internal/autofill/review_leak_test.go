@@ -91,8 +91,9 @@ func sentinelRequestAs(key, label string) Request {
 // Whatever string of the request holds a saved name, the prompt does not.
 func TestPromptHoldsNoSentinelInAnyRequestString(t *testing.T) {
 	const sentinel = "Zqsentinel"
-	// The name is saved under each kind of own-name wording, so the walk covers the rule for each.
-	for _, w := range [][2]string{{"first name", "First name"}, {"name", "Name"}, {"full name as shown on your license", "Full name as shown on your license"}} {
+	// The value is saved under each kind of own-name wording and under contact-detail wordings, so the walk covers the rule for each.
+	for _, w := range [][2]string{{"first name", "First name"}, {"name", "Name"}, {"full name as shown on your license", "Full name as shown on your license"},
+		{"email address", "Email address"}, {"street address", "Street address"}, {"postal code", "Postal code"}, {"linkedin", "LinkedIn"}, {"github", "GitHub profile"}, {"website", "Personal website"}, {"tel-national", "tel-national"}} {
 		base := sentinelRequestAs(w[0], w[1])
 		var leaves []reflect.Value
 		stringLeaves(reflect.ValueOf(&base).Elem(), &leaves)
@@ -128,6 +129,19 @@ func TestOwnNameWordingVector(t *testing.T) {
 	}
 }
 
+// A wording with no name word is searched for only when it names a contact detail of the applicant; the same cases are read by the extension.
+func TestContactWordingsVector(t *testing.T) {
+	v := loadContainment(t)
+	if len(v.ContactWordings) < 50 {
+		t.Fatalf("vector has %d contact-wording cases", len(v.ContactWordings))
+	}
+	for _, c := range v.ContactWordings {
+		if got := identifyingWording(c.Text); got != c.Searched {
+			t.Errorf("identifyingWording(%q) = %v, want %v", c.Text, got, c.Searched)
+		}
+	}
+}
+
 // Which saved answers are searched for inside other text is decided by the own-name rule, in both directions.
 func TestOwnNameScenariosVector(t *testing.T) {
 	v := loadContainment(t)
@@ -137,7 +151,11 @@ func TestOwnNameScenariosVector(t *testing.T) {
 	for _, c := range v.Scenarios {
 		var fields []Field
 		for i, q := range c.Questions {
-			fields = append(fields, Field{ID: "a" + string(rune('0'+i)), Label: q.Text, Kind: "text", Fill: Fill{State: StateNone}})
+			f := Field{ID: "a" + string(rune('0'+i)), Label: q.Text, Kind: "text", Options: q.Options, Value: q.Value, Fill: Fill{State: StateNone}}
+			if q.Kind != "" {
+				f.Kind = q.Kind
+			}
+			fields = append(fields, f)
 		}
 		var lines []string
 		for _, l := range c.Lines {
@@ -145,12 +163,23 @@ func TestOwnNameScenariosVector(t *testing.T) {
 		}
 		page, _ := pageOf(t, Request{V: 1, Job: Job{Company: "Acme", Title: "Engineer", Description: strings.Join(lines, "\n")}, Fields: fields, Bank: c.Bank})
 		sent := map[string]bool{}
+		valueSent := map[string]bool{}
 		for _, f := range page.Fields {
 			sent[f.Question] = true
+			valueSent[f.Question] = len(f.Value) > 0 && !f.Withheld
+		}
+		// Whether or not a value is searched for in other text, the saved answer itself is withheld.
+		for _, a := range page.Bank {
+			if !a.Withheld || len(a.Value) != 0 {
+				t.Errorf("saved as %q: answer %q went out with its value (withheld %v, value %q)", c.Bank[0].Labels[0], a.Key, a.Withheld, a.Value)
+			}
 		}
 		for _, q := range c.Questions {
 			if sent[q.Text] != q.Sent {
 				t.Errorf("saved as %q: question %q sent %v, want %v", c.Bank[0].Labels[0], q.Text, sent[q.Text], q.Sent)
+			}
+			if q.ValueSent != nil && valueSent[q.Text] != *q.ValueSent {
+				t.Errorf("saved as %q: question %q current value sent %v, want %v", c.Bank[0].Labels[0], q.Text, valueSent[q.Text], *q.ValueSent)
 			}
 		}
 		got := strings.Split(page.Posting.Description, "\n")
@@ -188,6 +217,10 @@ func describeLeaf(req Request, i int) string {
 }
 
 type containmentVector struct {
+	ContactWordings []struct {
+		Text     string `json:"text"`
+		Searched bool   `json:"searched"`
+	} `json:"contact_wordings"`
 	OwnNames []struct {
 		Text string `json:"text"`
 		Own  bool   `json:"own"`
@@ -195,8 +228,12 @@ type containmentVector struct {
 	Scenarios []struct {
 		Bank      []Answer `json:"bank"`
 		Questions []struct {
-			Text string `json:"text"`
-			Sent bool   `json:"sent"`
+			Text      string   `json:"text"`
+			Kind      string   `json:"kind"`
+			Options   []string `json:"options"`
+			Value     []string `json:"value"`
+			Sent      bool     `json:"sent"`
+			ValueSent *bool    `json:"value_sent"`
 		} `json:"questions"`
 		Lines []struct {
 			Text string `json:"text"`

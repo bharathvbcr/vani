@@ -2,6 +2,7 @@ package autofill
 
 import (
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -75,11 +76,6 @@ type withholding struct {
 	idents []string
 }
 
-// places are wordings whose saved value is a place: a city or country is an
-// option in many lists, so it is withheld as an answer but not looked for
-// inside other text.
-var places = []string{"city", "state", "country"}
-
 // Bounds on the identifying words: at most maxIdents, each between
 // minIdentRunes and maxIdentRunes long; a name is split into its words only
 // when it is at most maxNameRunes long.
@@ -100,9 +96,9 @@ func words(s string) string {
 
 // identifying reports whether a personal answer's values identify the person
 // wherever they appear: a contact kind, a value with a contact shape, or a
-// wording that, its place words left out, names personal data for a reason
-// other than a guarded subject (a work-authorization "Yes" is everyday text
-// elsewhere). A place alone is not.
+// wording that names a contact detail of the applicant or the applicant's own
+// name (identifyingWording). A place, a work-authorization "Yes" or a contact
+// word in another wording ("Phone Device Type") is everyday text elsewhere.
 func identifying(a Answer) bool {
 	if slices.Contains(contactKinds, a.Kind) || slices.ContainsFunc(a.Value, contactShaped) {
 		return true
@@ -110,16 +106,23 @@ func identifying(a Answer) bool {
 	return slices.ContainsFunc(append([]string{a.Key}, a.Labels...), identifyingWording)
 }
 
-// The own-name rule. Which saved answers are looked for inside other text (as
-// whole words, each word of a name too) is decided here for a wording that has
-// a name word, by allow-list: it names the APPLICANT'S OWN NAME when it is just
-// "name", or carries an own-name qualifier, and names no other person or party.
-// A wording with no name word keeps the contact reading (fieldtriage.Personal).
-// Only this list decides what is searched for; the value of any answer
-// fieldtriage reads as personal is withheld whatever it says. The extension's
-// copy (extension/src/autofilljob.ts: OWN_NAME_QUALIFIERS, OWN_NAME_WORDS,
-// NAME_WORDS, OTHER_PARTY) must match these lists word for word;
-// extension/test/vectors/personal-containment.json (own_names) is the check.
+// The allow-lists. Which saved answers are looked for inside other text (as
+// whole words, each word of a name too) is decided by allow-list, never by the
+// words fieldtriage reads as personal: that reading withholds a value as an
+// answer, and "Phone Device Type" = "Mobile" is withheld but must not hide a
+// "Mobile development experience?" field. A wording with a name word names the
+// APPLICANT'S OWN NAME when it is just "name", or carries an own-name
+// qualifier, and names no other person or party. A wording with no name word
+// names a contact detail of the applicant when it is, whole, one of
+// contactDetailRE (email, phone, street address, postal code, profile link,
+// website; an autocomplete token such as "address-line1" reads as its words);
+// a value with a contact shape is searched for whatever it is filed under
+// (identifying). Only these decide what is searched for; the value of any
+// answer fieldtriage reads as personal is withheld whatever they say. The
+// extension's copy (extension/src/autofilljob.ts: OWN_NAME_QUALIFIERS,
+// OWN_NAME_WORDS, NAME_WORDS, OTHER_PARTY, CONTACT_DETAIL) must match these
+// word for word; extension/test/vectors/personal-containment.json (own_names,
+// scenarios) is the check.
 var (
 	// ownNameQualifiers make "<qualifier> name" the applicant's name ("your" is
 	// read anywhere in the wording: "Name as shown on your ID").
@@ -160,16 +163,24 @@ func ownNameWording(w string) bool {
 		slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(ownNameQualifiers, p) })
 }
 
+// contactDetailRE is a whole wording (as words) that names a contact detail of
+// the applicant: optional lead words ("what is your", "home", "preferred"), the
+// detail, optional trailing words ("number", "address", "profile", "line 2",
+// "optional"), brackets left out. Whole, so "Phone Device Type", "Address type",
+// "Preferred contact method" and "Work site" are not.
+var contactDetailRE = regexp.MustCompile(`^(?:(?:your|my|primary|secondary|personal|home|current|mailing|permanent|residential|billing|work|business|preferred|legal|contact|alternate|main|what|is|the|please|enter|provide|a|an|optional|required) )*(?:e ?mail|emails|contact number|(?:phone|telephone|tel|mobile|cell|cellphone|fax)|(?:street )?address|street|(?:zip|postal)(?: (?:or )?(?:zip|postal))?(?: ?code)?|(?:post|pin) ?code|linked ?in|git ?hub|git ?lab|twitter|instagram|facebook|mastodon|bluesky|skype|telegram|whatsapp|discord|handle|contact (?:info|information|details?)|web ?site|personal site|homepage|home page|portfolio|url|link|links)(?: (?:optional|required|number|no|phone|handle|address|url|link|profile|page|account|national|line ?[0-9]|[0-9]))*$`)
+
+// asides are the bracketed parts of a wording ("Street address (optional)").
+var asides = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]`)
+
 // identifyingWording reports whether one wording of an answer makes its value
 // searchable inside other text: a name wording by the own-name rule, any other
-// by the contact reading with its place words left out and the guarded
-// subjects excluded (a work-authorization "Yes" is everyday text elsewhere).
+// when it names a contact detail of the applicant (contactDetailRE).
 func identifyingWording(w string) bool {
 	if nameWording(strings.Fields(words(w))) {
 		return ownNameWording(w)
 	}
-	t := withoutPlaces(w)
-	return fieldtriage.Personal(t) && fieldtriage.Sensitive(t) == ""
+	return contactDetailRE.MatchString(words(asides.ReplaceAllString(w, " ")))
 }
 
 // Reading long text. fieldtriage reads text of at most MaxLabelRunes and calls
@@ -228,13 +239,6 @@ func personalValueText(v string) bool {
 		return fieldtriage.PersonalValue(v)
 	}
 	return contactShaped(v) || fieldtriage.Sensitive(v) != "" || fieldtriage.Sensitive(valueSeps.Replace(v)) != ""
-}
-
-// withoutPlaces is a wording as words with its place words left out, so
-// "City" names nothing identifying and "Name as shown on your state ID"
-// still names a name.
-func withoutPlaces(w string) string {
-	return strings.Join(slices.DeleteFunc(strings.Fields(words(w)), func(p string) bool { return slices.Contains(places, p) }), " ")
 }
 
 // identWords are the identifying answers' values as words, longest first:

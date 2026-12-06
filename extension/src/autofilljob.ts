@@ -13,9 +13,9 @@
 import { classify } from "./classify";
 import { clean, clip, isRecord } from "./guards";
 import { genericFollowUp, motivationEssay } from "./intents";
-import { contactShaped, contactToken, personalShape, personalValueText, personalWording, sensitiveWording } from "./legal";
+import { contactShaped, contactToken, personalShape, personalValueText, personalWording } from "./legal";
 import { mapChoiceFor, reviewHeld } from "./match";
-import { autocompleteKey, contactOf, normalizeLabel } from "./normalize";
+import { autocompleteKey, normalizeLabel } from "./normalize";
 import { type JobFailure, jobError } from "./suggestjob";
 import type { JobInfo } from "./draft";
 import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type FieldKind, type Match } from "./types";
@@ -232,8 +232,6 @@ export function personalField(
   return value.some(v => personalValueText(v) || heldValues.has(norm(v)));
 }
 
-/** Contact meanings (normalize.contactOf, AUTOCOMPLETE_KEYS) that are places: everyday page text, so not looked for elsewhere. */
-const PLACES: ReadonlySet<string> = new Set(["city", "state", "country"]);
 /** The values looked for inside other text: at most this many, each this many characters at most and at least. */
 const MAX_IDENT = 200;
 const MAX_IDENT_CHARS = 200;
@@ -246,25 +244,27 @@ function words(s: string): string {
 
 /**
  * Whether a personal answer's values identify the person wherever they appear on a page: a contact kind or a value with
- * a contact shape, or a wording that, its place words left out, names a name or contact detail. Not one that is
- * personal only for its subject (a work-authorization "Yes" is everyday text elsewhere), and not a place alone (a saved
- * city or country is an option in many lists).
+ * a contact shape, or a wording that names the applicant's own name or a contact detail of the applicant
+ * (identifyingWording). Not one that is personal only for its subject (a work-authorization "Yes" is everyday text
+ * elsewhere), not a place (a saved city or country is an option in many lists), and not a contact word in another
+ * wording ("Phone Device Type" = "Mobile").
  */
 function identifyingAnswer(a: Pick<Answer, "key" | "labels" | "kind" | "value">): boolean {
   if (CONTACT_KINDS.has(a.kind) || a.value.some(v => contactShaped(v))) return true;
   const ws = [a.key, ...(Array.isArray(a.labels) ? a.labels : [])].filter((w): w is string => typeof w === "string");
-  return ws.some(w => {
-    if (PLACES.has(contactOf(w)) || PLACES.has(autocompleteKey(w))) return false;
-    return identifyingWording(w);
-  });
+  return ws.some(identifyingWording);
 }
 
 /**
- * The own-name rule (vani's autofill/personal.go: ownNameQualifiers, ownNameWords, nameWords, otherParty; these lists must
- * match its lists word for word, and test/vectors/personal-containment.json, own_names, is the check). For a wording with a
- * name word, which saved answers are looked for inside other text is decided by allow-list: it names the APPLICANT'S OWN
- * NAME when it is just "name", or carries an own-name qualifier, and names no other person or party. A wording with no
- * name word keeps the contact reading. The value of any personal answer is withheld whatever this says.
+ * The allow-lists (vani's autofill/personal.go: ownNameQualifiers, ownNameWords, nameWords, otherParty, contactDetailRE; these
+ * must match its lists word for word, and test/vectors/personal-containment.json, own_names and scenarios, is the check).
+ * Which saved answers are looked for inside other text is decided by allow-list, never by the words personalWording reads
+ * as personal (that reading withholds a value as an answer; "Phone Device Type" = "Mobile" is withheld but must not hide
+ * a "Mobile development experience?" field). A wording with a name word names the APPLICANT'S OWN NAME when it is just
+ * "name", or carries an own-name qualifier, and names no other person or party. A wording with no name word names a
+ * contact detail of the applicant when it is, whole, one of CONTACT_DETAIL (an autocomplete token such as "address-line1"
+ * reads as its words). A value with a contact shape is searched for whatever it is filed under (identifyingAnswer). The
+ * value of any personal answer is withheld whatever this says.
  */
 const OWN_NAME_QUALIFIERS: readonly string[] = ["first", "last", "given", "family", "middle", "full", "legal", "preferred", "additional", "your"];
 const OWN_NAME_WORDS: readonly string[] = ["surname", "forename", "nickname", "firstname", "lastname", "fullname"];
@@ -287,16 +287,21 @@ export function ownNameWording(w: string): boolean {
   return ps.some(p => p === "name" || p === "names") && ps.some(p => OWN_NAME_QUALIFIERS.includes(p));
 }
 
-/** A wording as words with its place words left out, so "City" names nothing identifying and "Name as shown on your state ID" still names a name. */
-function withoutPlaces(w: string): string {
-  return words(w).split(" ").filter(p => !PLACES.has(p)).join(" ");
-}
+/**
+ * A whole wording (as words) that names a contact detail of the applicant: optional lead words ("what is your", "home",
+ * "preferred"), the detail, optional trailing words ("number", "address", "profile", "line 2", "optional"), brackets left
+ * out. Whole, so "Phone Device Type", "Address type", "Preferred contact method" and "Work site" are not. The same pattern
+ * as vani's contactDetailRE.
+ */
+const CONTACT_DETAIL = /^(?:(?:your|my|primary|secondary|personal|home|current|mailing|permanent|residential|billing|work|business|preferred|legal|contact|alternate|main|what|is|the|please|enter|provide|a|an|optional|required) )*(?:e ?mail|emails|contact number|(?:phone|telephone|tel|mobile|cell|cellphone|fax)|(?:street )?address|street|(?:zip|postal)(?: (?:or )?(?:zip|postal))?(?: ?code)?|(?:post|pin) ?code|linked ?in|git ?hub|git ?lab|twitter|instagram|facebook|mastodon|bluesky|skype|telegram|whatsapp|discord|handle|contact (?:info|information|details?)|web ?site|personal site|homepage|home page|portfolio|url|link|links)(?: (?:optional|required|number|no|phone|handle|address|url|link|profile|page|account|national|line ?[0-9]|[0-9]))*$/;
+
+/** The bracketed parts of a wording ("Street address (optional)"); vani's asides. */
+const ASIDES = /\([^)]*\)|\[[^\]]*\]/g;
 
 /** Whether one wording of an answer makes its value searchable inside other text (vani's identifyingWording). */
-function identifyingWording(w: string): boolean {
+export function identifyingWording(w: string): boolean {
   if (wordsOf(w).some(p => NAME_WORDS.includes(p) || OWN_NAME_WORDS.includes(p))) return ownNameWording(w);
-  const t = withoutPlaces(w);
-  return personalToken(t) && !sensitiveWording(t);
+  return CONTACT_DETAIL.test(words(w.replace(ASIDES, " ")));
 }
 
 /**
