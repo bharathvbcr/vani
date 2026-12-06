@@ -182,6 +182,14 @@ srcutil's one retry, throttle and body-cap loop. No account, key or cookie is se
 ZipRecruiter's `connect_account`, Dice's `get_company`, or Indeed's connector (which only Claude can
 use: `skills/indeed-to-vani`).
 
+Dice walks each search term's pages and accepts a last page up to a hundredth short of the search's
+total (rows shift when a job posts or closes mid-walk). The run's `details {...}` line says how that
+went: `Matched` is what the terms counted, `Read` the distinct rows served, `Tolerated` the rows
+accepted short, `Repeated` the rows skipped as already served, `ShortSearches` the searches that
+ended short. When any search tolerated or repeated rows, a second line names up to three with their
+counted and read numbers. These are diagnostics only; they change nothing about the listing or its
+reconciliation, so a run's deaths can be checked against a short read.
+
 ### The identifying-words file gates `target_summary`
 
 With a non-empty `target_summary`, `vani run-once` (`--list-only` included), `vani daemon`,

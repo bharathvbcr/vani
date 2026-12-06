@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -171,6 +172,23 @@ func fetchKey(ats posting.ATS, token string) boardKey {
 // (TestAdapterStatsReachTheBoardFetch) rather than an inline closure.
 func workdayFetch(st workday.Stats) boardFetch {
 	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Short: st.Short, Unanswered: st.Unanswered}
+}
+
+// diceShortLine is the one run-log line for a Dice board whose searches
+// tolerated or repeated rows (dice.Stats.Searches, at most dice.MaxSearchNotes
+// named), or "" when none did. Diagnostic only: diceFetch carries none of it.
+// The terms are the owner's config; no posting text is in it.
+func diceShortLine(b sources.Board, st dice.Stats) string {
+	if st.Tolerated == 0 && st.Repeated == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "board %s/%s: searches read %d of %d counted (%d tolerated in %d short search(es), %d repeated):",
+		b.ATS, b.Token, st.Read, st.Matched, st.Tolerated, st.ShortSearches, st.Repeated)
+	for _, n := range st.Searches {
+		fmt.Fprintf(&sb, " %q counted %d read %d tolerated %d repeated %d;", n.Term, n.Counted, n.Read, n.Tolerated, n.Repeated)
+	}
+	return sb.String()
 }
 
 func diceFetch(st dice.Stats) boardFetch {
