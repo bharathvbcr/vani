@@ -1316,6 +1316,62 @@ out.duringPass = duringPass;
     review.saveScope = { afterPass, control: sent.filter(s => s.startsWith("Team name")) };
     t.dispose();
   }
+  { // A Workday date left as neither Fill's nor as before (INFERRED widgets: a year that takes no key, Backspace ignored, a month write
+    // that moves the year) is nobody's. (a) The person clicked a prefilled From (no change), Fill's overwrite fails partway and so does
+    // its put-back: Next sends nothing. Undo: Fill's write holds, Undo's put-back leaves a mix: the Next after Undo sends nothing.
+    const rows: Record<string, unknown> = {};
+    const cases = [["yearIgnores", { yearIgnores: true }], ["yearIgnores+keysOnly", { yearIgnores: true, keysOnly: true }], ["yearResetsMonth+keysOnly", { yearResetsMonth: true, keysOnly: true }], ["monthSetsYear+keysOnly", { monthSetsYear: "2030", keysOnly: true }]] as const;
+    for (const [name, o] of cases) {
+      const p = page(mk({ prefill: { "workExperience-3--startDate": "2018-07" }, ...o }));
+      const sent: string[] = [];
+      const t = attribution(p, sent);
+      const w = p.we[0]!.from;
+      p.doc.activeElement = w.parts[0]!; userEvent(w.parts[0]!, "pointerdown"); userEvent(w.parts[0]!, "click"); userEvent(w.parts[0]!, "focusout");
+      beginFill();
+      const outs = await fillAll(scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date" && x.els[0] === w.parts[0]), bankWith(), B_HOST, { host: B_HOST, overwrite: true });
+      const afterFill = box(w);
+      await new Promise(r => setTimeout(r, 30));
+      userEvent(p.next, "pointerdown"); userEvent(p.next, "click"); await new Promise(r => setTimeout(r, 150));
+      const atNext = [...sent];
+      const rep = await undoFill();
+      const afterUndo = box(w);
+      await new Promise(r => setTimeout(r, 30));
+      userEvent(p.next, "pointerdown"); userEvent(p.next, "click"); await new Promise(r => setTimeout(r, 150));
+      rows[name] = { outcome: outs.map(x => x.filled ? "filled" : x.reason ?? ""), afterFill, atNext, rep, afterUndo, afterUndoNext: sent.slice(atNext.length) };
+      t.dispose();
+    }
+    review.mixedDate = rows;
+  }
+  { // (b) The person's own typed date, sent at Next; then Fill's overwrite fails and leaves a mix: the mix is never sent. (c) The person
+    // then enters the date again, properly: their own, sent at the next Next.
+    const p = page(mk({ yearIgnores: true, keysOnly: true }));
+    const sent: string[] = [];
+    const t = attribution(p, sent);
+    const w = p.we[0]!.from;
+    const own = (iso: string): void => {
+      // The year part takes no script key (yearIgnores; Backspace is ignored too, keysOnly); the person's own typing reaches it as native input (value and a trusted input).
+      w.roles.forEach((r, i) => {
+        const input = w.parts[i]!;
+        userEvent(w.displays[i]!, "pointerdown"); userEvent(w.displays[i]!, "click"); p.doc.activeElement = input;
+        const v = r === "year" ? iso.slice(0, 4) : iso.slice(5, 7);
+        if (r === "year") { w.typed[i] = v; input.value = held(r, v); sync(w, p.doc); userEvent(input, "input", { inputType: "insertText", data: v }); userEvent(input, "keyup", { key: v.slice(-1) }); }
+        else for (const ch of v) typeKey(p.doc, input, ch);
+        userEvent(input, "focusout");
+      });
+    };
+    const step = async (): Promise<string[]> => { const n = sent.length; await new Promise(r => setTimeout(r, 30)); userEvent(p.next, "pointerdown"); userEvent(p.next, "click"); await new Promise(r => setTimeout(r, 150)); return sent.slice(n); };
+    own("2018-07");
+    const typedBox = box(w);
+    const first = await step();
+    beginFill();
+    const outs = await fillAll(scanForm(p.doc as unknown as ParentNode).refs.filter(x => x.widget === "split-date" && x.els[0] === w.parts[0]), bankWith(), B_HOST, { host: B_HOST, overwrite: true });
+    const afterFill = box(w);
+    const mixed = await step();
+    own("2020-02");
+    const again = await step();
+    review.mixedOwn = { typedBox, first, outcome: outs.map(x => x.filled ? "filled" : x.reason ?? ""), afterFill, mixed, retyped: box(w), again };
+    t.dispose();
+  }
   { // The half-date notice is said alongside a refusal, a failure and a full bank.
     const base = { added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, unchanged: 0, reason: "next", failed: false, notSent: 0, incompleteDates: 1 };
     review.notice = [

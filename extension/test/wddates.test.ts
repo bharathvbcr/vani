@@ -610,6 +610,18 @@ describe("PR review: each claim reproduced, then fixed", () => {
   test("Save during a pass, then a new step with an untouched prefill before the pass ends: the re-run does not capture it (a Save there does)", () => {
     expect(rv().saveScope).toEqual({ afterPass: [], control: ["Team name|Synthetic Team|own"] });
   });
+  test("a date Fill's failed write or Undo's failed put-back leaves as a mix is nobody's: never sent as the person's (INFERRED widgets)", () => {
+    const m = rv().mixedDate as Record<string, { outcome: string[]; atNext: string[]; rep: Record<string, number>; afterUndoNext: string[] }>;
+    // (a) The clicked prefill under a failed overwrite whose put-back fails too (Fill's month over the old year): nothing at Next.
+    expect(m["yearIgnores+keysOnly"]).toMatchObject({ outcome: ["manual"], afterFill: "57/2018", atNext: [], afterUndoNext: [] });
+    // Fill's write holds, Undo's put-back leaves a mix (manual): the Next after Undo sends nothing.
+    expect(m["monthSetsYear+keysOnly"]).toMatchObject({ outcome: ["filled"], atNext: ["Work Experience From|2019-05|fill"], rep: { restored: 0, edited: 0, manual: 1, gone: 0 }, afterUndoNext: [] });
+    // Controls: a put-back that reads as before is not a mix, and sends nothing either.
+    for (const k of ["yearIgnores", "yearResetsMonth+keysOnly"]) expect(m[k]).toMatchObject({ outcome: ["manual"], afterFill: "07/2018", atNext: [], afterUndoNext: [] });
+  });
+  test("the person's own sent date, then a failed overwrite leaves a mix: the mix is not sent; their next own entry is", () => {
+    expect(rv().mixedOwn).toEqual({ typedBox: "07/2018", first: ["Work Experience From|2018-07|own"], outcome: ["manual"], afterFill: "57/2018", mixed: [], retyped: "02/2020", again: ["Work Experience From|2020-02|own"] });
+  });
   test("a calendar pick, then pagehide before the delayed commit: the pick is sent", () => {
     expect(rv().calendarHide).toEqual({ shown: "05/2019", sent: ["Work Experience From|2019-05|own"] });
   });

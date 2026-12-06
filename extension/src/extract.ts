@@ -1315,18 +1315,21 @@ export function onFillPassEnd(fn: () => void): () => void {
   return () => { passEndListeners.delete(fn); };
 }
 
-/** Told each time Undo has put a field back as it was before Fill (fill.undoFill): see onPutBack. */
-const putBackListeners = new Set<(ref: FieldRef) => void>();
+/** Told each time Undo has put a field back as it was before Fill (fill.undoFill), or a Workday date was left unsettled: see onPutBack. */
+const putBackListeners = new Set<(ref: FieldRef, settled: boolean) => void>();
 
-/** Call `fn` with each field Undo puts back; returns the unsubscribe. A listener that throws does not stop the others. */
-export function onPutBack(fn: (ref: FieldRef) => void): () => void {
+/** Call `fn` with each field put back or left unsettled (putBackDone); returns the unsubscribe. A listener that throws does not stop the others. */
+export function onPutBack(fn: (ref: FieldRef, settled: boolean) => void): () => void {
   putBackListeners.add(fn);
   return () => { putBackListeners.delete(fn); };
 }
 
-/** Undo has put `ref` back: what it holds now is neither Fill's nor the person's. */
-export function putBackDone(ref: FieldRef): void {
-  for (const fn of [...putBackListeners]) { try { fn(ref); } catch { /* one listener's failure is its own */ } }
+/**
+ * What `ref` holds now is neither Fill's nor the person's. `settled`: Undo put it back as it was before Fill. Not settled: a Workday
+ * date that Fill's failed write or put-back, or Undo's, left in a state that is neither (a mix such as Fill's month over the old year).
+ */
+export function putBackDone(ref: FieldRef, settled = true): void {
+  for (const fn of [...putBackListeners]) { try { fn(ref, settled); } catch { /* one listener's failure is its own */ } }
 }
 
 /** Run one Fill pass, from its first write to remember(): fillWriting() is true throughout, whatever it throws. */

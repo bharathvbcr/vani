@@ -356,9 +356,13 @@ export function createTracker(d: TrackerDeps): Tracker {
    * its baseline and stays theirs (onPutBack below).
    */
   const changed = new WeakSet<object>();
-  const offPutBack = onPutBack(r => {
+  const offPutBack = onPutBack((r, settled) => {
     const el = r.els[0];
-    if (!el || !before.has(el) || changed.has(el)) return;
+    if (!el) return;
+    // A date left unsettled (a failed write or put-back: neither Fill's nor a restore) is nobody's, even one the person had changed
+    // before: what it shows now is its baseline, and nothing is learned from it until their next own edit there.
+    if (!settled) { before.set(el, partsOf(r)); changed.delete(el); typedIn.delete(el); return; }
+    if (!before.has(el) || changed.has(el)) return;
     before.set(el, partsOf(r));
   });
 

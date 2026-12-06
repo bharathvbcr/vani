@@ -1405,6 +1405,15 @@ async function putBackDate(ref: FieldRef, was: readonly string[], stop?: () => b
   return all && ref.els.every((e, i) => partReads(e, was[i] ?? ""));
 }
 
+/**
+ * fillSplitDate's put-back after a failed write. A date that does not read back as it was before Fill holds a value nobody entered
+ * (Fill's month over the old year, say): the tracker is told (putBackDone, not settled), unless the person is typing in it (theirs).
+ */
+async function putBackAfterFail(ref: FieldRef, was: readonly string[], edited?: () => boolean): Promise<void> {
+  const back = await putBackDate(ref, was, edited);
+  if (!back && !edited?.()) putBackDone(ref, false);
+}
+
 /** Whether one part of a split date reads `v`: a Workday part by its box and its input, any other by its value. */
 function partReads(e: HTMLElement, v: string): boolean {
   if (!e.isConnected) return false;
@@ -1438,7 +1447,7 @@ async function fillSplitDate(ref: FieldRef, saved: string, edited?: () => boolea
     // learned as they leave it), as a text field they retype mid-pass is; putting it back would move focus while they type.
     if (edited?.()) return { ok: false, partial, edited: true };
     // Fill waits for the widget between parts: a part the page removed meanwhile is not written, and the date is not filled.
-    if (!el.isConnected) { await putBackDate(ref, before, edited); return { ok: false, partial, gone: true }; }
+    if (!el.isConnected) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, gone: true }; }
     const role = ref.parts?.[k] ?? "";
     const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
     if (!want) { partial = true; continue; }
@@ -1449,18 +1458,18 @@ async function fillSplitDate(ref: FieldRef, saved: string, edited?: () => boolea
     const wrote = await writeShownPart(el as HTMLInputElement, display, want, edited);
     if (edited?.()) return { ok: false, partial, edited: true };
     if (wrote === "lost") {
-      await putBackDate(ref, before, edited);
+      await putBackAfterFail(ref, before, edited);
       return { ok: false, partial, lost: true };
     }
     shown.push({ el, want });
     any = true;
   }
-  if (ref.els.some(e => !e.isConnected)) { await putBackDate(ref, before, edited); return { ok: false, partial, gone: true }; } // gone while the last part settled: not filled
+  if (ref.els.some(e => !e.isConnected)) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, gone: true }; } // gone while the last part settled: not filled
   // Each part was checked as it was written; a later part's write can still undo an earlier one (a year that resets its month).
   // Every written part is read again now: a date that no longer shows all of them is put back and never reported filled.
   if (!shown.every(stillShows)) {
     if (edited?.()) return { ok: false, partial, edited: true };
-    await putBackDate(ref, before, edited);
+    await putBackAfterFail(ref, before, edited);
     return { ok: false, partial, lost: true };
   }
   const hidden = ref.els[0]?.ownerDocument.hidden === true && shown.length > 0;
@@ -1611,7 +1620,10 @@ async function confirmLate(ws: Written[]): Promise<Set<Written>> {
     if (backs.length === 0) break;
     for (const w of backs) {
       const seq0 = w.seq0 ?? personSeq;
-      try { await w.restore!(() => personSince(w.ref, seq0, true)); } catch { /* a part that will not go back stays: never reported filled */ }
+      const theirs = (): boolean => personSince(w.ref, seq0, true);
+      let back: unknown = false;
+      try { back = await w.restore!(theirs); } catch { /* a part that will not go back stays: never reported filled */ }
+      if (back !== true && !theirs()) putBackDone(w.ref, false); // left as neither Fill's nor as before: nobody's (putBackAfterFail)
     }
   }
   return lost;
@@ -2067,7 +2079,8 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
     // A Workday date is back only when its boxes show what they showed before (put, judged part by part by the boxes) and its
     // inputs agree with them; any other field when it reads what it read before.
     try { back = put !== undefined ? put && displaysAgree(w.ref) : sameValues(readRefValue(w.ref), w.before) && displaysAgree(w.ref); } catch { /* counted below */ }
-    if (!back) { report.manual++; return; }
+    // A Workday date Undo could not put back holds a value nobody entered: the tracker is told (not settled). Its Fill record stays.
+    if (!back) { report.manual++; if (put !== undefined) putBackDone(w.ref, false); return; }
     const target = markTarget(w.ref);
     unmark(target);
     marked.delete(target);
