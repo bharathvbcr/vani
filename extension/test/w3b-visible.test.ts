@@ -34,6 +34,8 @@ function el(box: Box, extra: { visible?: boolean; parent?: Fake; overflow?: stri
     overflow: extra.overflow ?? "visible",
     position: extra.position ?? "static",
     localName: "input",
+    // No attributes: capture asks whether a hidden input is a Workday date part (data-automation-id) before giving up on it.
+    getAttribute: () => null,
     type: extra.type ?? "text",
     scrollLeft: extra.scroll?.[0] ?? 0,
     scrollTop: extra.scroll?.[1] ?? 0,

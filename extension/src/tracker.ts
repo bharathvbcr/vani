@@ -10,9 +10,9 @@
 // messaging are injected so the DOM test page can drive it.
 import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
-import { answerKey, hostDisabled, mergeCapture } from "./bank";
+import { BANK_FULL, answerKey, hostDisabled, mergeCapture } from "./bank";
 import { classify } from "./classify";
-import { type FieldRef, type FormScan, filledBy, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, readRefValue, scanForm, withReviewTags, workdayDate, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
 import { isFinalSubmit } from "./applied";
@@ -94,8 +94,28 @@ const REAL_CLOCK: Clock = {
   clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>),
 };
 
-/** `failed`: the background did not accept the save (nothing was stored). `notSent`: answers over the per-message cap, left for the next flush. */
-export type FlushResult = CaptureReply & { unchanged: number; reason: string; failed: boolean; notSent: number };
+/**
+ * `failed`: the background did not accept the save (nothing was stored). `notSent`: answers over the per-message cap, left for the
+ * next flush. `incompleteDates`: split dates the person touched that read incomplete (a month with no year): not saved, counted.
+ */
+export type FlushResult = CaptureReply & { unchanged: number; reason: string; failed: boolean; notSent: number; incompleteDates: number };
+
+/**
+ * What a flush says on the page, or "" for nothing. A date the person left half entered (a month, no year) is never saved, and the
+ * tracker reports it once: it is said with whatever else the flush says (a refusal, a failure, a full bank), never dropped behind it.
+ */
+export function flushNotice(r: FlushResult): string {
+  const saved = r.added + r.updated;
+  const half = r.incompleteDates > 0 ? `${r.incompleteDates} date${r.incompleteDates === 1 ? "" : "s"} not saved: incomplete` : "";
+  const plus = half ? `; ${half}` : "";
+  if (r.refused) return `Not saved: ${r.refused}` + plus;
+  if (r.failed) return "Could not save answers: the extension's storage did not accept them" + plus;
+  if (saved > 0) return `Saved ${saved} answers (${r.reason})` + (r.skippedSecret ? `; ${r.skippedSecret} sensitive fields not saved` : "") + (r.skippedFull ? `; ${r.skippedFull} not saved: ${BANK_FULL}` : "") + (r.notSent ? `; ${r.notSent} more waiting for the next save` : "") + plus;
+  if (r.skippedFull) return `Not saved: ${BANK_FULL}` + plus;
+  if (half) return `Not saved: ${half}`;
+  if (r.reason === "saved") return `Nothing new to save (${r.unchanged} answers already saved)`;
+  return "";
+}
 
 export interface Tracker {
   /**
@@ -200,6 +220,18 @@ export function createTracker(d: TrackerDeps): Tracker {
     wireRoots(scan.roots);
     index = new Map();
     for (const r of scan.refs) for (const e of r.els) index.set(e, r);
+    // A Workday date is operated through boxes that are not its inputs: the display box over a hidden input, the calendar icon
+    // (third-party notes, unverified live). Its wrapper stands for the date, so an event anywhere in it marks that date, and only
+    // when the wrapper holds no other field. Tracker-side only: FieldRef.els, which fill, undo and readRefValue use, is unchanged.
+    const owners = new Map<Element, FieldRef[]>();
+    for (const r of scan.refs) {
+      const w = r.els[0]?.closest?.(WD_DATE_WRAPPER);
+      if (w) owners.set(w, [...(owners.get(w) ?? []), r]);
+    }
+    for (const [w, rs] of owners) {
+      const r = rs[0]!;
+      if (rs.length === 1 && r.widget === "split-date" && r.els.every(e => w.contains(e)) && !index.has(w)) index.set(w, r);
+    }
     indexStale = false;
     return scan;
   }
@@ -276,7 +308,10 @@ export function createTracker(d: TrackerDeps): Tracker {
    */
   const operated = new WeakSet<object>();
   const WIDGET = "[role=combobox], [aria-haspopup=listbox]";
-  const isWidget = (r: FieldRef): boolean => r.widget === "combobox" || r.els.some(e => e.matches?.(WIDGET) === true);
+  // A Workday date is one too: it may take a keystroke in its own keydown handler and set the value from script with no input
+  // event (H2), or set it from a calendar popup after a click elsewhere (H3), so it is read again at focusout and at the user's
+  // flush. Another site's split date is not (as before).
+  const isWidget = (r: FieldRef): boolean => r.widget === "combobox" || workdayDate(r) || r.els.some(e => e.matches?.(WIDGET) === true);
   const operatedWidget = (r: FieldRef): boolean => isWidget(r) && r.els.some(e => operated.has(e));
 
   /** Fold one field into the pending set: a sensitive one is counted but never held, an emptied one is dropped. */
@@ -296,8 +331,85 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (pending.size > MAX_PENDING) pending.delete(pending.keys().next().value as string);
   }
 
+  /**
+   * What each split date's parts held when the first trusted event landed in it (keyed by its first part). A date is the person's
+   * answer only once it differs from that: tabbing through, or clicking, a date the resume parser filled is not entering it.
+   */
+  const before = new WeakMap<object, string>();
+  const partsOf = (r: FieldRef): string => r.els.map(e => { const v: unknown = Reflect.get(e, "value"); return typeof v === "string" ? v : ""; }).join("\u0000");
+  /** Set once the person operated a Workday date on this page: only then is a click in a dialog or grid read as a calendar pick. */
+  let wdTouched = false;
+  /**
+   * A focusout in a Workday date that is not the person's to read: one before their own first event in it, or one while a Fill pass
+   * writes (its focus()/blur() on a date part fire trusted focus events, and the value is not yet recorded as Fill's).
+   */
+  const notTheirs = (ev: Event, r: FieldRef): boolean => ev.type === "focusout" && workdayDate(r) && (fillWriting() || !before.has(r.els[0]!));
+  /** Workday dates the person typed in (a key, an input, a paste): only these can be their half-entered date. */
+  const typedIn = new WeakSet<object>();
+  const TYPING = new Set(["keydown", "keyup", "input", "paste", "drop"]);
+  /** Split dates the person touched that read incomplete now (a month and no year), by pending key: never stored, counted at flush. */
+  const incomplete = new Set<string>();
+  /**
+   * Workday dates the person has really changed (away from `before`): from then on every value they leave is theirs, a return to
+   * the old value included. Undo putting back a date the person had not changed makes what Undo put back the new `before` (a
+   * prefill Fill overwrote is still not theirs). One they had changed before Fill wrote it is put back as their own date: it keeps
+   * its baseline and stays theirs (onPutBack below).
+   */
+  const changed = new WeakSet<object>();
+  const offPutBack = onPutBack((r, settled) => {
+    const el = r.els[0];
+    if (!el) return;
+    // A date left unsettled (a failed write or put-back: neither Fill's nor a restore) is nobody's, even one the person had changed
+    // before: what it shows now is its baseline, and nothing is learned from it until their next own edit there.
+    if (!settled) { before.set(el, partsOf(r)); changed.delete(el); typedIn.delete(el); return; }
+    if (!before.has(el) || changed.has(el)) return;
+    before.set(el, partsOf(r));
+  });
+
+  /**
+   * Workday dates a read reached while a Fill pass was writing (extract.fillWriting). Fill's value is not yet recorded as Fill's
+   * then (remember() runs at the end of the pass), so no read path (touch, settle, a commit's snapshot, a flush) may fold it: it is
+   * read again once the pass is over. A value Fill wrote and the person left alone is then left to the rules every Fill-written
+   * value follows (re-read at the person's own flush, as Fill's); anything else (their edit, or Undo's put-back) is absorbed.
+   */
+  const deferred = new Set<FieldRef>();
+  /**
+   * The reason of a flush that ran while dates it would have read were still deferred (the pass had started on them). Once the pass
+   * is over, the deferred dates still on the page are read (above) and one step flush sends what they gave, so the person's date is
+   * not left waiting for a second Save or Next. That flush reads nothing else: no rescan, no Save's every-field read, never a final
+   * Submit's authority (the page may be on another step by then). A date Fill wrote and the person left is not re-read here: it
+   * follows the rules of every Fill-written value.
+   */
+  let owed: string | null = null;
+  const offPass = onFillPassEnd(() => {
+    const rs = [...deferred];
+    deferred.clear();
+    for (const r of rs) {
+      if (disposed) return;
+      if (r.els.some(e => !e.isConnected)) continue;
+      try { if (filledBy(r.els[0], readRefValue(r))) continue; } catch { continue; }
+      absorb(r);
+    }
+    const reason = owed;
+    owed = null;
+    if (reason !== null && !disposed) void flushWith(reason, false, "none");
+  });
+  /**
+   * Read now the deferred dates the running pass has not started on: they hold no Fill work. One it has started on stays deferred
+   * (it may hold Fill's half-written value) and is read at the pass end. Returns whether any stays deferred.
+   */
+  function readUntouched(): boolean {
+    for (const r of [...deferred]) {
+      if (r.els.some(e => fillTouched(e))) continue;
+      deferred.delete(r);
+      absorb(r, false);
+    }
+    return deferred.size > 0;
+  }
+
   /** The field's value now, as the user's answer. */
-  function absorb(r: FieldRef): void {
+  function absorb(r: FieldRef, mayDefer = true): void {
+    if (mayDefer && workdayDate(r) && fillWriting()) { if (deferred.size < MAX_PENDING) deferred.add(r); return; }
     try {
       const value = readRefValue(r);
       // r.info is as of the last scan: whether the value is still Vani's own fill is decided on the value read now,
@@ -306,6 +418,16 @@ export function createTracker(d: TrackerDeps): Tracker {
       const f: FieldInfo = { ...withReviewTags(r.info, r.els[0]), value };
       const by = filledBy(r.els[0], value);
       if (by) f.filledBy = by; else delete f.filledBy;
+      if (workdayDate(r) && !by) {
+        const raw = partsOf(r);
+        const k = keyOf(f);
+        // Still what it held before the person's first event (or what Undo put back), and never changed by them: not their answer,
+        // and nothing pending stays for it.
+        if (!changed.has(r.els[0]!) && raw === before.get(r.els[0]!)) { pending.delete(k); incomplete.delete(k); return; }
+        if (before.has(r.els[0]!)) changed.add(r.els[0]!);
+        // A half date is the person's only when they typed in it: one Fill's failed write left is not theirs to finish.
+        if (value.length === 0 && raw.replace(/\u0000/g, "").trim() !== "" && typedIn.has(r.els[0]!)) incomplete.add(k); else incomplete.delete(k);
+      }
       fold(f);
       corrected(r, value);
     } catch { return; /* a control mid-render: the next event reads it again */ }
@@ -340,11 +462,27 @@ export function createTracker(d: TrackerDeps): Tracker {
    * so what the user typed or chose is held before any script can rewrite it.
    */
   function touch(ev: Event): void {
-    if (!isTrusted(ev)) return;
+    // A trusted event fired inside one of Fill's or Undo's own calls (byFill: a click on a checkbox or radio, an execCommand) is
+    // Fill's write, not the person's: their own events cannot land inside a synchronous call.
+    if (!isTrusted(ev) || fillActing()) return;
+    // keyup is read for a Workday date only (the value its widget set in its own keydown handler, with no input event, is there by
+    // now): one released anywhere else is passed over before any lookup, a listbox's owner search (originsOf) included.
+    if (ev.type === "keyup") {
+      const first = ev.composedPath()[0] as Element | undefined;
+      if (first?.nodeType !== 1 || !inWorkdayDate(first)) return;
+    }
     const now = clock.now();
     for (const o of originsOf(ev)) {
+      if (ev.type === "keyup" && !inWorkdayDate(o)) continue;
       const r = fieldOf(o);
       if (!r) continue;
+      if (ev.type === "keyup" && !workdayDate(r)) continue;
+      if (notTheirs(ev, r)) continue;
+      if (workdayDate(r)) {
+        wdTouched = true;
+        if (!before.has(r.els[0]!)) before.set(r.els[0]!, partsOf(r));
+        if (TYPING.has(ev.type)) typedIn.add(r.els[0]!);
+      }
       for (const e of r.els) { marks.set(e, now); operated.add(e); }
       if (!skipFocusout(ev, r)) absorb(r);
     }
@@ -352,8 +490,8 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   /** The same event after the page's own handlers ran: an input mask has finished rewriting the value by now. */
   function settle(ev: Event): void {
-    if (!isTrusted(ev)) return;
-    for (const o of originsOf(ev)) { const r = fieldOf(o); if (r && live(r) && !skipFocusout(ev, r)) absorb(r); }
+    if (!isTrusted(ev) || fillActing()) return; // as touch
+    for (const o of originsOf(ev)) { const r = fieldOf(o); if (r && live(r) && !skipFocusout(ev, r) && !notTheirs(ev, r)) absorb(r); }
   }
 
   /**
@@ -370,7 +508,18 @@ export function createTracker(d: TrackerDeps): Tracker {
       for (const r of scan.refs) {
         const f = withReviewTags(r.info, r.els[0]);
         if (f.kind === "password" || classify(f) === "secret") fold(f);
-        else if (read === "all" || (read === "operated" && operatedWidget(r))) fold(f);
+        else if (read === "operated" && workdayDate(r) && operatedWidget(r)) absorb(r); // held to the person's first-event value
+        // Save reads every date, but not one a Fill pass may be half-way through (a new month over the old year): it is deferred
+        // like any read during a pass, and one the pass has not started on is read at once (readUntouched).
+        // One the pass has not started on holds no Fill work: Save reads it as it reads any field (a clicked, unchanged prefill too).
+        else if (read === "all" && workdayDate(r) && fillWriting() && r.els.some(e => fillTouched(e))) { if (deferred.size < MAX_PENDING) deferred.add(r); }
+        else if (read === "all" || (read === "operated" && operatedWidget(r))) {
+          // A deferred read of the field Save folds here is dropped, or readUntouched would read it again after Save and, finding it
+          // equal to its untouched baseline, take back the value Save has just folded in. One Save does not fold (the page hid it)
+          // stays deferred, for readUntouched.
+          if (read === "all") for (const q of deferred) if (q.els[0] === r.els[0]) deferred.delete(q);
+          fold(f);
+        }
       }
     } catch {
       // A page mid-render must not break capture; the next trigger scans again.
@@ -414,7 +563,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   }
 
   async function run(reason: string, explicit: boolean, final: boolean): Promise<FlushResult | null> {
-    if (pending.size === 0) return null;
+    wdTouched = false; // a flush ends the step: the next step's calendar picks follow a date operated there
+    if (pending.size === 0 && incomplete.size === 0) return null; // an incomplete date alone is still reported
     if (!explicit && peak < MIN_FORM_FIELDS) return null; // not a form: only Save keeps it
     const read = await d.getBank(true).catch(() => null);
     if (read) lastBank = read; // a failed read never erases a bank this tracker already knows
@@ -434,7 +584,9 @@ export function createTracker(d: TrackerDeps): Tracker {
       added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, ...(reply ?? {}),
       ...(refused !== undefined ? { refused } : {}),
       unchanged: diff.unchanged + skipped, reason, failed: batch.length > 0 && reply === null, notSent: diff.send.length - batch.length,
+      incompleteDates: incomplete.size,
     };
+    incomplete.clear(); // said once: a half date whose entry is then deleted must not be reported at every later flush
     if (reply && !res.failed && !res.refused) learned(batch, reply.stored);
     d.onResult?.(res);
     return res;
@@ -459,7 +611,18 @@ export function createTracker(d: TrackerDeps): Tracker {
    * and is the authority on disabledHosts (it checks a fresh bank, failing
    * closed). A known bank that disables this host keeps the page from sending.
    */
-  function flushNow(): void {
+  function flushNow(fresh: boolean): void {
+    // `fresh`: the browser's own pagehide or visibilitychange (trusted). A page can fire either itself, and then only what the person
+    // was already seen to commit leaves: the two fresh reads below run for the browser's only.
+    if (fresh) {
+      // A pick the person's click made (an option, a calendar day) whose delayed read has not run yet: read it now, as it would have
+      // been. Only a pick: a commit a focus move scheduled (Fill's own focus()/blur() among them) still reads nothing here.
+      // It reads only what they operated, and a Workday date a Fill pass is writing is deferred as at any other time (below).
+      if (pickDue) { clearTimeout(commitTimer); pickDue = false; snapshot(); }
+      // The page going away mid-Fill: a date read while the pass ran that the pass has not started on holds no Fill work, so it is
+      // read now. One the pass has started on stays unread (it may hold Fill's half-written value), and is lost with the page.
+      readUntouched();
+    }
     fromDom("none"); // a page can fire pagehide itself: only what the user was seen to commit leaves
     if (pending.size === 0 || peak < MIN_FORM_FIELDS || (lastBank && hostDisabled(lastBank, d.host))) return;
     const base = lastBank ?? emptyBank();
@@ -480,6 +643,7 @@ export function createTracker(d: TrackerDeps): Tracker {
    */
   function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false): Promise<FlushResult | null> {
     fromDom(read);
+    if (readUntouched()) owed = reason;
     const p = chain.then(() => run(reason, explicit, final));
     chain = p.catch(() => undefined); // flushes run one at a time, or two would both see an empty bank
     return p;
@@ -489,9 +653,13 @@ export function createTracker(d: TrackerDeps): Tracker {
   /** A route change: saved as before, and reported as a step. */
   const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
 
-  function commitSoon(ms = commitMs): void {
+  /** A person's pick (onClick) is waiting for commitSoon's read: pagehide reads it at once (flushNow). */
+  let pickDue = false;
+  function commitSoon(ms = commitMs, pick = false): void {
     clearTimeout(commitTimer);
+    if (pick) pickDue = true;
     commitTimer = setTimeout(() => {
+      pickDue = false;
       snapshot();
       // What the flush on pagehide will compare against. A failed or empty read keeps the bank already known.
       void d.getBank().then(b => { if (b) lastBank = b; }, () => undefined);
@@ -537,7 +705,10 @@ export function createTracker(d: TrackerDeps): Tracker {
       else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
       return;
     }
-    if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], input[type=radio], input[type=checkbox], label")) commitSoon(150);
+    if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], input[type=radio], input[type=checkbox], label")) commitSoon(150, true);
+    // A date picked in a calendar popup outside its field (INFERRED for Workday's dateIcon popup, not read live): the click on the
+    // day lands outside every field, so the date the person opened it from is re-read (snapshot reads operated widgets only).
+    else if (wdTouched && t.closest("[role=dialog], [role=grid]")) commitSoon(150, true);
   }
 
   function onKey(ev: Event): void {
@@ -556,7 +727,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     };
     // Provenance first: a user event marks and reads the one field it landed in; the bubble pass reads it again
     // once the page's own handlers (an input mask) have run.
-    for (const type of ["input", "pointerdown", "mousedown"]) on(type, touch);
+    for (const type of ["input", "pointerdown", "mousedown", "keyup"]) on(type, touch);
     for (const type of ["input", "change", "click", "focusout"]) on(type, settle, false);
     on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted"); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
     on("click", ev => { touch(ev); onClick(ev); });
@@ -577,8 +748,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   }
 
   wireRoot(d.doc);
-  const onHide = () => flushNow();
-  const onVis = () => { if (d.doc.visibilityState === "hidden") flushNow(); };
+  const onHide = (ev: Event) => flushNow(isTrusted(ev));
+  const onVis = (ev: Event) => { if (d.doc.visibilityState === "hidden") flushNow(isTrusted(ev)); };
   const onRoute = () => { lastHref = win.location.href; routeChanged(); };
   win.addEventListener("pagehide", onHide);
   d.doc.addEventListener("visibilitychange", onVis);
@@ -607,6 +778,9 @@ export function createTracker(d: TrackerDeps): Tracker {
     observedRoots: () => observers.length,
     dispose() {
       disposed = true;
+      offPass();
+      offPutBack();
+      deferred.clear();
       clearTimeout(commitTimer);
       clock.clearTimer(domTimer);
       for (const o of observers) o.disconnect();

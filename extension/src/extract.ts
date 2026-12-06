@@ -6,6 +6,7 @@
 // another window's constructors.
 import type { FieldInfo, FieldKind } from "./types";
 import { normalizeLabel } from "./normalize";
+import { classify } from "./classify";
 import { maxLengthOf } from "./guards";
 import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } from "./workdayprompt";
 import {
@@ -108,6 +109,51 @@ function byIds(ids: string, el: Element): string {
   const root = el.getRootNode() as DocumentFragment;
   const doc = el.ownerDocument;
   return clean(ids.split(/\s+/).map(id => root.getElementById?.(id) ?? doc.getElementById(id)).filter(Boolean).map(n => ownText(n!)).join(" "));
+}
+
+/** The elements `ids` names, resolved as byIds resolves them. */
+function idTargets(ids: string, el: Element): Element[] {
+  const root = el.getRootNode() as DocumentFragment;
+  const doc = el.ownerDocument;
+  return ids.split(/\s+/).filter(Boolean).map(id => root.getElementById?.(id) ?? doc.getElementById(id)).filter((n): n is HTMLElement => n !== null);
+}
+
+/** A date, or a date's input mask: "05/2020", "6/2026", "2014", "MM/YYYY", "MM/DD/YYYY". */
+const DATE_TOKEN = String.raw`(?:\d{1,4}|mm|dd|yyyy|yy)(?:\s*[/.-]\s*(?:\d{1,4}|mm|dd|yyyy|yy))*`;
+const DATE_ONLY = new RegExp(`^${DATE_TOKEN}$`, "i");
+/**
+ * The screen-reader text a date widget gives its group, at the end of a name: Workday's reads "current value is MM/YYYY" while
+ * empty and "current value is 6/2026" once filled (fill reports 2026-12-05, two Workday tenants: labels "Work Experience current
+ * value is MM/YYYY"; the filled wording is a third party's claim, unverified). Anchored to the end and to a date or mask, so a
+ * question that merely uses the words ("What is the current value of your equity?", "Current value is required") is kept.
+ */
+const VALUE_ANNOUNCEMENT = new RegExp(`\\s*\\bcurrent value is\\s*(?:${DATE_TOKEN})\\s*$`, "i");
+/** In a split date's own group name only: the announcement and whatever follows it in that element ("… June 2026", "… 6/2026 Required"). */
+const ANNOUNCEMENT_ONWARD = /\s*\bcurrent value is\b[\s\S]*$/i;
+
+/** How one element's text becomes question text: every label source reads its text through one. */
+type Phrase = (text: string) => string;
+
+/**
+ * Page text as any question's label: as it reads, less a trailing "current value is <date or mask>" (the value would otherwise
+ * be in the label). Every other text, a short or numeric one included ("2024", "4.0", "MM/DD/YYYY"), is kept as it is.
+ * Exported for the tests.
+ */
+export const withoutAnnouncement: Phrase = text => clean(text).replace(VALUE_ANNOUNCEMENT, "").trim();
+
+/**
+ * Page text as the name of a split date's own group (dateRef only): cut at "current value is", and "" for text that is only a
+ * date or a mask. Either would put the typed value or the mask in the date's label, so its bank key would change between an
+ * empty and a filled date and From and To would share one key. Exported for the tests.
+ */
+export const dateGroupText: Phrase = text => {
+  const t = clean(text).replace(ANNOUNCEMENT_ONWARD, "").trim();
+  return DATE_ONLY.test(t) ? "" : t;
+};
+
+/** The text of the elements `ids` names, each read through `phrase`, so an id naming the announcement drops out alone. */
+function labelByIds(ids: string, el: Element, phrase: Phrase): string {
+  return clean(idTargets(ids, el).map(n => phrase(ownText(n))).filter(Boolean).join(" "));
 }
 
 function kindOf(el: HTMLElement): FieldKind {
@@ -285,6 +331,15 @@ function appDocUpload(el: HTMLElement): boolean {
 function visibleEl(el: HTMLElement, strict: boolean): boolean {
   if (strict) {
     if (trulyVisible(el)) return true;
+    // A Workday date part is typed into through the box the person sees: third-party notes (claimed, unverified live) say the
+    // input itself is transparent under a "-display" box, or 0 px wide outside the viewport. Its date's wrapper being on the
+    // page is what this test asks of it; the display box is not required (only claimed). Capture still reads such a date only
+    // after a person's own event in it (tracker.ts). The part must still pass Fill's own test (visibleEl, not strict): capture never
+    // learns a date Fill's scan cannot find (a visibility:hidden or unrendered part).
+    if (workdayDatePart(el) && visibleEl(el, false)) {
+      const wrapper = el.closest<HTMLElement>(WD_DATE_WRAPPER);
+      if (wrapper && trulyVisible(wrapper)) return true;
+    }
     const lab = labelledControl(el);
     return !!lab && trulyVisible(lab);
   }
@@ -356,11 +411,11 @@ function idLabel(el: HTMLElement): string {
 /** The question text for a single control. */
 export function labelOf(el: HTMLElement): string {
   const lb = el.getAttribute("aria-labelledby");
-  if (lb) { const t = byIds(lb, el); if (t) return t; }
-  const al = clean(el.getAttribute("aria-label"));
+  if (lb) { const t = labelByIds(lb, el, withoutAnnouncement); if (t) return t; }
+  const al = withoutAnnouncement(el.getAttribute("aria-label") ?? "");
   if (al) return al;
   const labels = (el as HTMLInputElement).labels;
-  if (labels && labels.length > 0) { const t = ownText(labels[0]!); if (t) return t; }
+  if (labels && labels.length > 0) { const t = withoutAnnouncement(ownText(labels[0]!)); if (t) return t; }
   const q = containerQuestion(el);
   if (q) return q;
   return clean(el.getAttribute("placeholder")) || clean(el.getAttribute("title")) || idLabel(el);
@@ -413,12 +468,12 @@ function widgetLabel(el: HTMLElement): string {
   let valueOnly = false;
   const lb = el.getAttribute("aria-labelledby");
   if (lb) {
-    const raw = byIds(lb, el);
+    const raw = labelByIds(lb, el, withoutAnnouncement);
     const t = el.id && lb.split(/\s+/).includes(el.id) ? withoutOwnValue(raw, own) : raw;
     if (t) return t;
     valueOnly = raw !== "";
   }
-  const al = clean(el.getAttribute("aria-label"));
+  const al = withoutAnnouncement(el.getAttribute("aria-label") ?? "");
   if (al) {
     const t = withoutOwnValue(al, own);
     if (t) return t;
@@ -426,7 +481,7 @@ function widgetLabel(el: HTMLElement): string {
   }
   const labels = (el as HTMLInputElement).labels;
   if (labels && labels.length > 0) {
-    const t = ownText(labels[0]!);
+    const t = withoutAnnouncement(ownText(labels[0]!));
     if (t && !(valueOnly && PLACEHOLDER_TEXT.test(t))) return t;
   }
   if (valueOnly) {
@@ -438,33 +493,37 @@ function widgetLabel(el: HTMLElement): string {
   return text || labelOf(el);
 }
 
-/** The question shared by a radio/checkbox group (native or ARIA). */
-function groupLabel(els: HTMLElement[], avoid: string[] = [], enclosing = false): string {
+/**
+ * The question shared by a radio/checkbox group (native or ARIA), or by a split date's parts. `phrase` reads each candidate's
+ * text: dateRef passes dateGroupText (a date's own group can be named by its value announcement or a bare mask); every other
+ * caller keeps the default.
+ */
+function groupLabel(els: HTMLElement[], avoid: string[] = [], enclosing = false, phrase: Phrase = withoutAnnouncement): string {
   const first = els[0]!;
   const group = first.closest("fieldset, [role=radiogroup], [role=group]");
   if (group) {
     const lb = group.getAttribute("aria-labelledby");
-    if (lb) { const t = byIds(lb, group); if (t) return t; }
-    const al = clean(group.getAttribute("aria-label"));
+    if (lb) { const t = labelByIds(lb, group, phrase); if (t) return t; }
+    const al = phrase(group.getAttribute("aria-label") ?? "");
     if (al) return al;
     const legend = group.querySelector(":scope > legend");
-    if (legend) { const t = ownText(legend); if (t) return t; }
+    if (legend) { const t = phrase(ownText(legend)); if (t) return t; }
   }
-  return containerQuestion(first, avoid) || (enclosing ? enclosingLabel(first, avoid) : "") || idLabel(first);
+  return containerQuestion(first, avoid, phrase) || (enclosing ? enclosingLabel(first, avoid, phrase) : "") || idLabel(first);
 }
 
 /**
  * The question of the fieldset around a control (its legend), else of the form-field block around it (Workday's
  * formField-*): the places a label sits when it is more than five levels above the control, as a split date's is.
  */
-function enclosingLabel(el: HTMLElement, avoid: string[]): string {
+function enclosingLabel(el: HTMLElement, avoid: string[], phrase: Phrase): string {
   const legend = el.closest("fieldset")?.querySelector(":scope > legend");
-  const fromLegend = legend ? ownText(legend) : "";
+  const fromLegend = legend ? phrase(ownText(legend)) : "";
   if (fromLegend && !avoid.includes(normalizeLabel(fromLegend))) return fromLegend;
   const block = el.closest("[data-automation-id^=formField]");
   for (const cand of Array.from(block?.querySelectorAll("label") ?? [])) {
     if (cand.contains(el)) continue;
-    const t = ownText(cand);
+    const t = phrase(ownText(cand));
     if (t && !avoid.includes(normalizeLabel(t))) return t;
   }
   return "";
@@ -474,14 +533,14 @@ function enclosingLabel(el: HTMLElement, avoid: string[]): string {
 // label-ish text: the shape most ATS forms use when <label for> is missing.
 // `avoid` lists normalized texts that are a control's own label (a date part's
 // "Month"), never the question.
-function containerQuestion(el: HTMLElement, avoid: string[] = []): string {
+function containerQuestion(el: HTMLElement, avoid: string[] = [], phrase: Phrase = withoutAnnouncement): string {
   let node: HTMLElement | null = parentOf(el);
   for (let depth = 0; node && depth < 5; depth++, node = parentOf(node)) {
     const cls = `${node.className && typeof node.className === "string" ? node.className : ""} ${node.id} ${node.getAttribute("data-automation-id") ?? ""} ${node.getAttribute("data-qa") ?? ""} ${node.getAttribute("data-testid") ?? ""}`;
     if (!QUESTION_CONTAINER.test(cls) && node.tagName !== "FIELDSET") continue;
     for (const cand of Array.from(node.querySelectorAll("legend, label, .label, [class*=label], [class*=Label], h3, h4, p"))) {
       if (cand.contains(el)) continue;
-      const t = ownText(cand);
+      const t = phrase(ownText(cand));
       if (t && !avoid.includes(normalizeLabel(t))) return t;
     }
   }
@@ -1002,13 +1061,35 @@ function yearAlone(r: FieldRef): boolean {
   const el = r.els[0]!;
   // Workday's own shape only: its year part, or any control inside one of its entry panels. Another site's lone "year" box is a question.
   if (!workdayDatePart(el) && panelOf(el) === null) return false;
+  // Structural: a Workday year part that is the only date part of its date's wrapper is a year-only date, fieldset or not (a
+  // tenant may give the date no fieldset or legend). A wrapper that also holds a month or day part is not year-only.
+  // Only when no month or day part shares its form field (or, with none, its fieldset, else its wrapper's parent): a date laid out one wrapper per
+  // part is month+year, and taking its year alone would orphan the month (main's rule below then decides).
+  const wrapper = workdayDatePart(el) ? el.closest(WD_DATE_WRAPPER) : null;
+  const field = wrapper ? el.closest("[data-automation-id^=formField-]") ?? el.closest("fieldset") ?? wrapper.parentElement : null;
+  const monthOrDay = (e: Element): boolean => /^dateSection(Month|Day)-input$/.test(e.getAttribute("data-automation-id") ?? "");
+  if (wrapper && Array.from(wrapper.querySelectorAll("input, select")).filter(workdayDatePart).length === 1
+    && !(field && Array.from(field.querySelectorAll("input, select")).some(monthOrDay))) return true;
   const set = el.closest("fieldset");
   return set !== null && set.querySelectorAll(CANDIDATE).length === 1;
 }
 
+/** The element around one Workday date's parts (and, as read by third parties, its display boxes and calendar icon). */
+export const WD_DATE_WRAPPER = "[data-automation-id=dateInputWrapper]";
+
 /** Workday's date controls: every month, day and year box is "dateSection<Part>-input", whatever date it belongs to. */
 function workdayDatePart(el: Element): boolean {
   return /^dateSection(Month|Day|Year)-input$/.test(el.getAttribute("data-automation-id") ?? "");
+}
+
+/** A split date made of Workday's date parts: what the tracker's and Fill's Workday date handling is scoped to. */
+export function workdayDate(r: FieldRef): boolean {
+  return r.widget === "split-date" && r.els.length > 0 && workdayDatePart(r.els[0]!);
+}
+
+/** Whether an event target is in a Workday date: one of its parts, or anything inside its wrapper. Cheap: no scan. */
+export function inWorkdayDate(el: Element): boolean {
+  return workdayDatePart(el) || el.closest?.(WD_DATE_WRAPPER) != null;
 }
 
 function mergeSplits(refs: FieldRef[]): FieldRef[] {
@@ -1064,7 +1145,17 @@ function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   // nor the wrapper every date has ("dateInputWrapper"): either would give From and To of every entry one signature.
   // Another site's parts keep the nearest automation id, their own included.
   const automationId = workdayDatePart(els[0]!) ? workdayDateId(els[0]!) : els[0]!.closest("[data-automation-id]")?.getAttribute("data-automation-id") ?? "";
-  const label = groupLabel([els[0]!], avoid, true) || "Date";
+  // No question text at all: the form field's id still names the end of the period, so From and To never share "Date".
+  // The name is cut at "current value is" (dateGroupText); the sensitivity is not. A question whose secret or self-ID words come
+  // after those words ("If the current value is wrong, enter your date of birth") keeps its whole text, so it is classified as
+  // what it asks for and never stored as a plain date.
+  const cut = groupLabel([els[0]!], avoid, true, dateGroupText);
+  const whole = groupLabel([els[0]!], avoid, true);
+  // The stricter of the two wins (secret over self-ID over standard), so neither text can lower what the other found.
+  const RANK = { standard: 0, self_id: 1, secret: 2 } as const;
+  const rank = (label: string): number => RANK[classify({ kind: "date", label, name: "", autocomplete: "" })];
+  const named = rank(whole) > rank(cut) ? whole : cut;
+  const label = named || dateIdLabel(automationId) || "Date";
   const info = base(els[0]!, "date", label);
   delete info.maxChars; // the month box's limit says nothing about the date
   info.name = "";
@@ -1073,6 +1164,18 @@ function dateRef(run: FieldRef[], roles: DatePart[]): FieldRef {
   info.required = run.some(r => r.info.required);
   info.value = splitDateValue(els, roles);
   return { info, els, widget: "split-date", manual: "", parts: roles };
+}
+
+/**
+ * "From" or "To" for a Workday date's form-field id (formField-startDate, formField-endDate, and Education's year-only
+ * formField-firstYearAttended / formField-lastYearAttended, the latter pair claimed by third-party notes): the words
+ * match.directionOf reads, so the fallback keeps the direction guard. "" for any other id.
+ */
+function dateIdLabel(automationId: string): string {
+  const id = automationId.replace(/^formField-/, "");
+  if (/^(startDate|firstYearAttended)$/.test(id)) return "From";
+  if (/^(endDate|lastYearAttended)$/.test(id)) return "To";
+  return "";
 }
 
 /** The saved-answer form of a split date's controls now: ISO, or "YYYY" for a date whose only control is a year; [] when incomplete. */
@@ -1160,9 +1263,92 @@ interface FillRecord { key: string; review: boolean; meaning: boolean; value: st
  */
 let fills = new WeakMap<Element, FillRecord>();
 
-/** Remember that Fill wrote `ref`'s current value for answer `key` (`meaning`: an embedding chose it); returns that value. */
-export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false): string[] {
-  const value = readRefValue(ref);
+/**
+ * How many Fill passes are writing now (fill.fillAll / fill.fillRef, from their first write to the record of what they wrote).
+ * Fill's own focus moves fire trusted focus events (a Workday date part is focused to take its keystrokes), and a date it has
+ * written is not yet in `fills` while the pass runs: the tracker reads this so such a focusout never takes Fill's value as the
+ * person's.
+ */
+let fillPasses = 0;
+/** Controls the running Fill pass has started on (fillTouching): forgotten when the last pass ends. */
+let passTouched = new WeakSet<Element>();
+
+/** A Fill pass is about to write `ref` (or put it back): from now until the pass ends, what it reads may be Fill's half-done work. */
+export function fillTouching(ref: FieldRef): void {
+  for (const e of ref.els) passTouched.add(e);
+}
+
+/** Whether a running Fill pass has started on `el`. */
+export function fillTouched(el: Element): boolean {
+  return fillPasses > 0 && passTouched.has(el);
+}
+
+/** Whether a Fill pass is writing now. */
+export function fillWriting(): boolean {
+  return fillPasses > 0;
+}
+
+/**
+ * How many of Fill's (or Undo's) own calls that make the browser fire TRUSTED events are running now. Each fires them synchronously,
+ * inside the call: click() or a synthetic click (fill.realClick) on a checkbox, a radio or a label that activates one fires a trusted
+ * input and change; execCommand fires a trusted beforeinput and input. No event of the person's can land inside a synchronous call
+ * (their input is a task of its own, run only once the call has returned), so every trusted event heard while one runs is Fill's:
+ * fill.notePerson and the tracker's touch/settle pass it over. Every such call in fill.ts goes through byFill.
+ */
+let fillActs = 0;
+export function byFill<T>(fn: () => T): T {
+  fillActs++;
+  try { return fn(); } finally { fillActs--; }
+}
+
+/** Whether one of Fill's own trusted-event calls (byFill) is running now. */
+export function fillActing(): boolean {
+  return fillActs > 0;
+}
+
+/** Told once the last running Fill pass has ended (its writes recorded): see onFillPassEnd. */
+const passEndListeners = new Set<() => void>();
+
+/** Call `fn` each time no Fill pass is running any more; returns the unsubscribe. A listener that throws does not stop the others. */
+export function onFillPassEnd(fn: () => void): () => void {
+  passEndListeners.add(fn);
+  return () => { passEndListeners.delete(fn); };
+}
+
+/** Told each time Undo has put a field back as it was before Fill (fill.undoFill), or a Workday date was left unsettled: see onPutBack. */
+const putBackListeners = new Set<(ref: FieldRef, settled: boolean) => void>();
+
+/** Call `fn` with each field put back or left unsettled (putBackDone); returns the unsubscribe. A listener that throws does not stop the others. */
+export function onPutBack(fn: (ref: FieldRef, settled: boolean) => void): () => void {
+  putBackListeners.add(fn);
+  return () => { putBackListeners.delete(fn); };
+}
+
+/**
+ * What `ref` holds now is neither Fill's nor the person's. `settled`: Undo put it back as it was before Fill. Not settled: a Workday
+ * date that Fill's failed write or put-back, or Undo's, left in a state that is neither (a mix such as Fill's month over the old year).
+ */
+export function putBackDone(ref: FieldRef, settled = true): void {
+  for (const fn of [...putBackListeners]) { try { fn(ref, settled); } catch { /* one listener's failure is its own */ } }
+}
+
+/** Run one Fill pass, from its first write to remember(): fillWriting() is true throughout, whatever it throws. */
+export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
+  fillPasses++;
+  try { return await pass(); } finally {
+    fillPasses--;
+    if (fillPasses === 0) {
+      passTouched = new WeakSet();
+      for (const fn of [...passEndListeners]) { try { fn(); } catch { /* one listener's failure is its own */ } }
+    }
+  }
+}
+
+/**
+ * Remember that Fill wrote `value` into `ref` for answer `key` (`meaning`: an embedding chose it); by default the field's current
+ * value. Returns the value recorded.
+ */
+export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref)): string[] {
   fills.set(ref.els[0]!, { key, review, meaning, value });
   return value;
 }
