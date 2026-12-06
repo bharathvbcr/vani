@@ -501,14 +501,14 @@ func TestRetryAfterParsing(t *testing.T) {
 		"1.5":                           {0, false},
 		"soon":                          {0, false},
 		"99999999999999999999":          {0, false},
-		"9223372036854775807":           {maxStatedQuiet, true},
+		"9223372036854775807":           {maxRetryAfterRead, true},
 		"22874":                         {22874 * time.Second, true},
-		"86400":                         {maxStatedQuiet, true},
-		"86401":                         {maxStatedQuiet, true},
-		"315360000":                     {maxStatedQuiet, true}, // ten years
+		"86400":                         {maxRetryAfterRead, true},
+		"86401":                         {maxRetryAfterRead, true},
+		"315360000":                     {maxRetryAfterRead, true}, // ten years
 		"Mon, 19 Oct 2026 18:21:14 GMT": {6*time.Hour + 21*time.Minute + 14*time.Second, true},
-		"Thu, 19 Oct 2036 12:00:00 GMT": {maxStatedQuiet, true},
-		"Fri, 31 Dec 9999 23:59:59 GMT": {maxStatedQuiet, true},
+		"Thu, 19 Oct 2036 12:00:00 GMT": {maxRetryAfterRead, true},
+		"Fri, 31 Dec 9999 23:59:59 GMT": {maxRetryAfterRead, true},
 		"Mon, 19 Oct 2026 12:00:10 GMT": {10 * time.Second, true},
 		"Mon, 19 Oct 2026 11:00:00 GMT": {0, true},
 	} {

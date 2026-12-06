@@ -46,10 +46,12 @@ import (
 // midnight). That time is kept with the host's cooldown (HostCooldown.Until) and
 // no request goes to the host before it, in this run or a later one, so a run
 // does not spend its one probe on a host that has said when to come back. It is
-// bounded by maxStatedQuiet from the 429, whatever the header said, and is
-// ignored when it is past or the clock was set back. Invariant: a host is always
-// probed again within maxStatedQuiet of its last 429 (and of now): a bad clock,
-// a corrupt file or an absurd header can never silence a host for longer. A 429
+// bounded by maxStatedQuiet (maxProbeGap) from the 429, whatever the header
+// said, and is ignored when it is past or the clock was set back. Invariant: a
+// host is always probed again within maxProbeGap of its last 429 (and of now),
+// so a daily run always probes it: a bad clock, a corrupt file or an absurd or
+// bogus header on a shared host (one Greenhouse or Ashby API serves hundreds of
+// boards) can never leave it unread for longer. A 429
 // with no Retry-After, or a short one, states nothing and keeps the schedule
 // above.
 //
@@ -87,8 +89,11 @@ const (
 	maxInRunProbeFailures = 3
 	// maxStatedQuiet bounds how long after a 429 a host's own Retry-After keeps
 	// it unasked (HostCooldown.Until). A longer or absurd value is clamped to
-	// it, never trusted.
-	maxStatedQuiet = 24 * time.Hour
+	// it, never trusted. It is deliberately maxProbeGap, the longest backoff
+	// window, so "a host is probed at least every maxProbeGap, and a daily run
+	// always probes" still holds: a server's say-so never leaves a host unasked
+	// longer than its own repeated 429s would.
+	maxStatedQuiet = maxProbeGap
 )
 
 // probeGap is how long after its last rate-limited run a host with runs

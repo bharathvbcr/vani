@@ -151,6 +151,11 @@ const (
 	// RunRetryBudget is the most a whole run may spend waiting to retry, across
 	// every board (see WithRunRetryBudget).
 	RunRetryBudget = 10 * time.Minute
+
+	// maxRetryAfterRead is the longest Retry-After read (retryAfter): enough
+	// for a daily quota's real duration to be stated in a message. It is not
+	// how long a host is left alone (maxStatedQuiet).
+	maxRetryAfterRead = 24 * time.Hour
 )
 
 // The variables below are the injection points for tests: they never change
@@ -218,8 +223,8 @@ type RateLimitedError struct {
 	// noRequest is set when the host's memory refused the request, so none was
 	// sent: the 429 behind it was seen earlier (this run or a previous one).
 	noRequest bool
-	// ra is the final 429's Retry-After (at most maxStatedQuiet), when it gave
-	// one. It is what the host's in-run cooldown waits for, and a long one is
+	// ra is the final 429's Retry-After (at most maxRetryAfterRead), when it
+	// gave one. It is what the host's in-run cooldown waits for, and a long one is
 	// when the host reopens (HostThrottle).
 	ra    time.Duration
 	hasRA bool
@@ -684,9 +689,10 @@ func readBody(rc io.ReadCloser, req *http.Request, limit int64) ([]byte, error) 
 
 // retryAfter reads a Retry-After header: delay-seconds or an HTTP date. ok is
 // false when it is absent or malformed; a date in the past is a zero wait. A
-// longer delay than maxStatedQuiet, in either form, is read as maxStatedQuiet:
-// the host's memory never trusts more, and a run never waits that long
-// (maxRetryWait, maxInRunCool).
+// longer delay than maxRetryAfterRead, in either form, is read as that: a
+// message can state the real duration of any plausible quota, while a run never
+// waits that long (maxRetryWait, maxInRunCool) and the host's memory keeps at
+// most maxStatedQuiet of it.
 func retryAfter(h http.Header, now time.Time) (time.Duration, bool) {
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
@@ -696,8 +702,8 @@ func retryAfter(h http.Header, now time.Time) (time.Duration, bool) {
 		if n < 0 {
 			return 0, false
 		}
-		if n > int64(maxStatedQuiet/time.Second) { // also keeps the multiplication in range
-			n = int64(maxStatedQuiet / time.Second)
+		if n > int64(maxRetryAfterRead/time.Second) { // also keeps the multiplication in range
+			n = int64(maxRetryAfterRead / time.Second)
 		}
 		return time.Duration(n) * time.Second, true
 	}
@@ -706,7 +712,7 @@ func retryAfter(h http.Header, now time.Time) (time.Duration, bool) {
 		return 0, false
 	}
 	if d := t.Sub(now); d > 0 {
-		return min(d, maxStatedQuiet), true
+		return min(d, maxRetryAfterRead), true
 	}
 	return 0, true
 }
