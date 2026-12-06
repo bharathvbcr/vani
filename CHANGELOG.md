@@ -466,6 +466,51 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Changed
 
+- **Near-duplicates fold job-board copies of employer postings, digested ones included** (2026-12-05).
+  The near-duplicate stage (`internal/pipeline/neardup.go`) now indexes every open posting, digested
+  ones included, as a survivor, and ranks an employer's own posting before any job board's copy
+  (Dice, Himalayas, Remote OK, ZipRecruiter, Adzuna, Indeed batches), then by first seen. Besides the
+  postings not yet digested it judges the digested job-board postings, so stock already shown is
+  cleaned; such a posting folds only onto a digested survivor and otherwise waits as a candidate
+  (`digested_board_waiting`). A job board's copy of an employer's posting folds when the places do
+  not conflict, not only when they are equal (`dup.method` `shingle-board`); a country never
+  matches another country or a place it cannot tell. A digested job-board posting the owner marked,
+  labelled, or built a resume or letter for is kept; one with a re-triage reading is kept only when
+  the posting it would fold onto has neither a reading nor a mark of its own (then the reading or
+  the owner's decision already lives on the survivor, and the copy folds); a store that cannot be read keeps
+  them all and is named on the run record (`near_dup.worked_on_unread`), which `vani runs` and the
+  Mac app count as a failure. A folded digested posting remembers it (`duplicate_from`), and comes
+  back digested, not Live, if its survivor dies or is dropped while its text stands. These rules
+  apply to the decisions the stage makes from now on; a fold made before is not revisited. On a copy
+  of the live ledger (149,554 records) the first run folds 1,614 postings (859 by the place rule) and
+  annotates 1,031 more; a second run writes nothing; no employer posting is demoted onto a job-board
+  one. The stage's deadline is now read from the clock, so a deadline spent before the comparing is
+  seen at once. New run record counts: `subjects`, `digested_board_subjects`,
+  `digested_board_duplicates`, `digested_board_kept`, `digested_board_waiting`, `place_widened`,
+  `worked_on_tolerated`. A job board's copy also folds when only the board's way of writing it
+  differs, each widening named on the event (`dup.widened`, some of `company,place,text,title`):
+  a related company name ("Cerebras Systems" for "Cerebras", "Snapchat" for "Snap"; never an
+  unrelated one, never a candidate or sibling annotation, and never through a word or prefix more
+  than 2 employer names share, nor for a copy related to more than 2 names: `related_skipped`), a place written another way (a
+  state-only place inside the employer's state, or an area written in the other side's location
+  text, unless the two sides give that area different states), a text one side wraps or prefixes
+  (full-text containment of 0.90 for a window of at least 100 words; the board's window inside the
+  employer's text also needs a board text of at least 0.4 of the employer's words; `dup.score` stays the 4,096-byte window overlap and
+  `dup.containment` holds the containment, on the fold and on a candidate), and a Himalayas title
+  that is the employer's title cut at 80 characters, unless an employer posting of that company
+  has the cut title's own role title. These folds are `dup.method` `board-fit` (`shingle-board`
+  stays for a place-only widening), and the Go job view shows the larger of `dup.score` and
+  `dup.containment`. A strict survivor is preferred to a widened one, and a copy whose strict twin
+  is not yet digested waits for it. On the same copy these fold 1,185 more postings (2,799 in all
+  in an in-memory replay that reads no owner's-work store, a second run writing nothing; the binary,
+  which keeps the owner's work, folded 2,770 and kept 28 on a copy taken a few hours later); a ledger first judged with them folds 11 copies the earlier rule made
+  duplicates of another job board's posting onto the employer's posting instead, while on a ledger
+  the earlier rule already judged those keep their survivor. Comparing took 0.48-0.52 s (n=3)
+  against 0.37-0.39 s without the widenings in an earlier session (n=6), not interleaved; in the
+  interleaved benchmark a run takes 0.25 s against 0.15 s. More
+  run record counts: `place_fit_widened`, `company_widened`, `text_widened`, `title_widened`,
+  `related_capped`, `related_skipped`.
+  docs/RUNTIME.md "Near-duplicates".
 - **The Lappi client reads replies with `encoding/json/v2`** (2026-11-16). `decide/lappi/client.go`
   and DevCouncil's copy moved together (DevCouncil `637b754a`, now the `scripts/deps.lock` pin), so
   the drift check still holds. A reply with a repeated member name or invalid UTF-8 is now

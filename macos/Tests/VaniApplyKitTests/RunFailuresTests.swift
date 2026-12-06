@@ -171,6 +171,22 @@ final class RunFailuresTests: XCTestCase {
         }
     }
 
+    /// The owner's work could not be read, so every digested job-board posting was kept: a check that did
+    /// not run, which is a failure here as in `vani runs failures`, and the line says why. A store read in
+    /// part by key, and postings waiting for their survivor, are not failures.
+    func testNearDupOwnersWorkUnreadIsAFailure() throws {
+        let why = "owner's work unreadable, no digested job-board posting demoted: labels"
+        let run = try decodeRun(#"{"ok":true,"state":"ok","near_dup":{"compared":3,"worked_on_unread":"owner's work unreadable, no digested job-board posting demoted: labels"}}"#)
+        XCTAssertEqual(run.nearDup?.workedOnUnread, why)
+        XCTAssertTrue(run.nearDup?.isFailure ?? false)
+        XCTAssertTrue(run.hasFailures)
+        XCTAssertEqual(run.nearDup?.summary, why)
+        let fine = try decodeRun(#"{"ok":true,"state":"ok","near_dup":{"compared":3,"worked_on_unread":"","worked_on_tolerated":"labels: 1 line(s) read by key","digested_board_waiting":2}}"#)
+        XCTAssertFalse(fine.nearDup?.isFailure ?? true)
+        XCTAssertFalse(fine.hasFailures)
+        XCTAssertEqual(fine.nearDup?.summary, "finished (3 compared)")
+    }
+
     /// An older vani sends none of the newer fields: still decodes, and a failed run still has failures.
     func testOlderVaniWithoutTheNewFieldsDecodesLeniently() throws {
         let old = try decodeRun(#"{"ok":true,"state":"failed","started_at":"2026-10-19T12:00:00Z","error":"x"}"#)

@@ -116,7 +116,9 @@ is not `Partial` on the cosine's account. The next run finds the finished vector
 reads further. `NearDupSimilarityBreaker` (3) errors in a row stop the readings for the rest of
 the stage (`SimilarityBreakerOpen:true`); a reading resets the count, and a pair with no data
 (a blank description) neither trips nor resets it. A skipped pair forgets the `dup.cosine` an
-earlier run wrote, so a reading not taken this run never shows as one that was.
+earlier run wrote, so a reading not taken this run never shows as one that was. A digested
+job-board posting (judged since 2026-12-05) takes no reading at all: it keeps a `dup.cosine` it
+already has while its candidate is the same, and forgets it when the candidate changes.
 
 `Partial` still means the stage's own deadline cut it, as before: the postings it did not reach
 keep what they had. `PartialInSimilarity:true` says the cut came during a cosine reading; this
