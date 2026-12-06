@@ -85,12 +85,52 @@ type placeParse struct {
 	side  placeSide
 	keys  []string // placeKeys
 	hay   string   // the location text folded for the area-text fit, padded with spaces
+	// states is each of loc.Places' US state (placeStateOf), aligned with
+	// loc.Places: "" where it names none.
+	states []string
 }
 
 func parsePlace(p posting.Posting) *placeParse {
 	l := location.Parse(p.Location, p.Remote)
+	states := make([]string, len(l.Places))
+	for i, pl := range l.Places {
+		states[i] = placeStateOf(pl)
+	}
 	return &placeParse{loose: looseLocation(p), loc: l, side: readPlaceSide(l), keys: placeKeys(l),
-		hay: " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " "}
+		hay: " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ", states: states}
+}
+
+// placeStateOf is the US state a place names: Place.State, or else the one
+// state internal/location's options read in it. Parse leaves State empty when
+// a tag follows the state ("Springfield, MO (HQ)" has Region "MO, HQ"), and
+// PlaceOptions still reads MO there. Options naming more than one state, or
+// none, give "".
+func placeStateOf(p location.Place) string {
+	if p.State != "" {
+		return p.State
+	}
+	st := ""
+	for _, o := range location.PlaceOptions(p) {
+		switch {
+		case o.State == "" || o.State == st:
+		case st == "":
+			st = o.State
+		default:
+			return ""
+		}
+	}
+	return st
+}
+
+// distinctStates is the distinct non-empty states of a placeParse, in order.
+func distinctStates(states []string) []string {
+	var out []string
+	for _, s := range states {
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // placeFitOf is boardPlaceFit on two parsed sides.
@@ -142,23 +182,24 @@ const minAreaRunes = 3
 // Illinois too). Where the searched side parsed no place with that area (a
 // parse gap such as "US-WA-Bellevue"), the text alone decides.
 func writtenAnotherWay(b, e *placeParse) placeFit {
-	lb, le := b.loc, e.loc
-	inState := func(bp location.Place) bool {
-		if bp.State == "" || bp.Area != "" {
+	lb := b.loc
+	inState := func(i int) bool {
+		if b.states[i] == "" || lb.Places[i].Area != "" {
 			return false
 		}
-		return slices.ContainsFunc(le.Places, func(ep location.Place) bool { return ep.State == bp.State })
+		return slices.Contains(e.states, b.states[i])
 	}
+	sb, se := distinctStates(b.states), distinctStates(e.states)
 	if len(lb.Places) > 1 {
-		if sb, se := lb.States(), le.States(); len(sb) > 0 && len(se) > 0 && !sharesCountry(sb, se) {
+		if len(sb) > 0 && len(se) > 0 && !sharesCountry(sb, se) {
 			return placeConflict
 		}
 		fit := placeState
-		for _, bp := range lb.Places {
-			if inState(bp) || slices.Contains(e.keys, placeKeys(location.Location{Places: []location.Place{bp}})[0]) {
+		for i, bp := range lb.Places {
+			if inState(i) || slices.Contains(e.keys, placeKeys(location.Location{Places: []location.Place{bp}})[0]) {
 				continue
 			}
-			switch found, conflict := areaWrittenIn([]location.Place{bp}, e.hay, le); {
+			switch found, conflict := areaWrittenIn([]location.Place{bp}, b.states[i:i+1], e); {
 			case conflict || !found:
 				return placeConflict
 			default:
@@ -167,14 +208,16 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 		}
 		return fit
 	}
-	if slices.ContainsFunc(lb.Places, inState) {
-		return placeState
+	for i := range lb.Places {
+		if inState(i) {
+			return placeState
+		}
 	}
-	if sb, se := lb.States(), le.States(); len(sb) > 0 && len(se) > 0 && !sharesCountry(sb, se) {
+	if len(sb) > 0 && len(se) > 0 && !sharesCountry(sb, se) {
 		return placeConflict
 	}
-	f1, c1 := areaWrittenIn(lb.Places, e.hay, le)
-	f2, c2 := areaWrittenIn(le.Places, b.hay, lb)
+	f1, c1 := areaWrittenIn(lb.Places, b.states, e)
+	f2, c2 := areaWrittenIn(e.loc.Places, e.states, b)
 	if !c1 && !c2 && (f1 || f2) {
 		return placeArea
 	}
@@ -182,15 +225,16 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 }
 
 // areaWrittenIn reports whether an area of the places from (location.NormArea, at least
-// minAreaRunes) is written as whole words in hay, the other side's folded
-// location text (placeParse.hay), which parses to y. A phrase that is y's own
-// state code, state name or region does not count unless it is also one of
-// y's areas. conflict says a phrase found is the area of one of y's places in
-// another state than the state of the place from that searched for it (both
-// named).
-func areaWrittenIn(from []location.Place, hay string, y location.Location) (found, conflict bool) {
+// minAreaRunes; fromStates their states, placeParse.states) is written as
+// whole words in y.hay, the other side's folded location text. A phrase that
+// is y's own state code, state name or region does not count unless it is
+// also one of y's areas. conflict says a phrase found is the area of one of
+// y's places in another state than the state of the place from that searched
+// for it (both named, by placeStateOf, so a state before a tag counts).
+func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (found, conflict bool) {
+	hay := y.hay
 	var areas, names []string
-	for _, p := range y.Places {
+	for _, p := range y.loc.Places {
 		if a := location.NormArea(p.Area); a != "" {
 			areas = append(areas, a)
 		}
@@ -198,10 +242,10 @@ func areaWrittenIn(from []location.Place, hay string, y location.Location) (foun
 			names = append(names, r)
 		}
 	}
-	for _, s := range y.States() {
+	for _, s := range distinctStates(y.states) {
 		names = append(names, location.NormArea(location.StateName(s)), strings.ToLower(s))
 	}
-	for _, p := range from {
+	for i, p := range from {
 		ar := location.NormArea(p.Area)
 		if utf8.RuneCountInString(ar) < minAreaRunes || !strings.Contains(hay, " "+ar+" ") {
 			continue
@@ -209,8 +253,8 @@ func areaWrittenIn(from []location.Place, hay string, y location.Location) (foun
 		if slices.Contains(names, ar) && !slices.Contains(areas, ar) {
 			continue
 		}
-		for _, q := range y.Places {
-			if q.State != "" && p.State != "" && q.State != p.State && location.NormArea(q.Area) == ar {
+		for j, q := range y.loc.Places {
+			if qs, ps := y.states[j], fromStates[i]; qs != "" && ps != "" && qs != ps && location.NormArea(q.Area) == ar {
 				return false, true
 			}
 		}

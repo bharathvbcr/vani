@@ -237,6 +237,9 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 				if j >= i || n > NearDupMaxCandidates {
 					break
 				}
+				if recs[j].rec.Key == a.rec.Key {
+					continue // never its own survivor (a key listed twice)
+				}
 				out = append(out, dupMatch{j: j})
 			}
 		}

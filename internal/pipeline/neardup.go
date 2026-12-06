@@ -822,8 +822,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 	// A cut title is the employer's role only when every posting it passes
 	// against names one role (none passes with the cut title's own role), and
-	// only when none was left out by the cap.
-	if len(cutPass) > 0 && !capped && !rolePass && !slices.ContainsFunc(cutPass, func(m dupMatch) bool { return d.recs[m.j].role != d.recs[cutPass[0].j].role }) {
+	// only when none was left out: not by the cap, and not by a related-company
+	// lookup capped or skipped, which may have missed a same-role pass.
+	if len(cutPass) > 0 && !capped && !relCapped && !relSkipped && !rolePass && !slices.ContainsFunc(cutPass, func(m dupMatch) bool { return d.recs[m.j].role != d.recs[cutPass[0].j].role }) {
 		for _, m := range cutPass {
 			addDup(m)
 		}
@@ -1100,8 +1101,11 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 		ann[AnnDupContainment] = scoreText(m.contain)
 		detail += ", containment " + ann[AnnDupContainment]
 	}
-	for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupCosine} {
-		if a.rec.Annotations[k] != "" {
+	// The ledger keeps an annotation an event omits: clear what the record
+	// carries from before (a candidate's, or an earlier fold's before a
+	// revive) and this fold does not set.
+	for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupCosine, AnnDupContainment, AnnDupWidened} {
+		if _, set := ann[k]; !set && a.rec.Annotations[k] != "" {
 			ann[k] = ""
 		}
 	}
@@ -1142,7 +1146,9 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) 
 		}
 	}
 	for j, n := range shared {
-		if j >= i {
+		// A key a damaged ledger lists twice is never its own survivor; a
+		// separate posting with the same text still is a candidate.
+		if j >= i || recs[j].rec.Key == a.rec.Key {
 			continue
 		}
 		words := a.title

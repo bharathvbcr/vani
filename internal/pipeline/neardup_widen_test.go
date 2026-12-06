@@ -544,6 +544,18 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"Columbia, South Carolina, USA", "Columbia, MD; Charleston, SC", false},
 		{"Portland, Oregon, USA", "Portland, ME; Eugene, OR", false},
 		{"Kansas City, Missouri, USA", "Kansas City, KS; St. Louis, MO", false},
+		// A state written inside or before a tag is still that place's state.
+		{"Springfield, IL", "Springfield, MO (HQ)", false},
+		{"Springfield, Illinois, USA", "Springfield, MO (HQ)", false},
+		{"Springfield, MO (HQ)", "Springfield, IL", false},
+		{"Springfield, MO (HQ)", "Springfield, Illinois, USA", false},
+		{"Springfield (Main Office)", "Springfield (HQ)", true},      // a tag that names no state, nothing conflicts
+		{"Springfield, Missouri, USA", "Springfield (HQ)", false},    // the country rule: a place whose country cannot be told
+		{"Springfield, Missouri, USA", "Springfield, MO (HQ)", true}, // one state, by name and by code
+		{"Springfield, MO", "Springfield, Missouri (HQ)", true},
+		// A city named as its state, where the other side parsed no area: the
+		// state's own name is not taken for the city, so the copy is kept apart.
+		{"New York, New York, USA", "United States - NY New York", false},
 		{"San Francisco, California, USA", "New York City", false},
 		{"Hoboken, New Jersey, USA", "Jersey City, NJ", false},
 		{"Sunnyvale, California, USA", "San Francisco, CA - US", false},

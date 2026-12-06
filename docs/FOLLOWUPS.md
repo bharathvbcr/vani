@@ -235,6 +235,39 @@ search API) and `ro` (Remote OK API). Left:
     a clone of the live state, 2026-12-06; 2 more are kept for a mark, label, resume or letter, and
     69 with a reading fold because their survivor has a reading or a mark). Carrying the copy's
     reading over to its survivor would release them.
+  - A place's state is read even when a tag follows it ("Springfield, MO (HQ)"), so the same area
+    in two states conflicts whichever way either side writes it. Against the rule before, on a
+    clone of the live state (2026-12-06, old and new binary on identical copies) that folds 5 more
+    copies (a state-only or city place inside an employer's list) and keeps 1 apart that folded:
+    "New York, New York, USA" against "United States - NY New York", where the employer's text
+    parses to no area and "New York" is now read as the state's name. Counting the city when the
+    text names the state a second way (its code) would fold it again.
+  - Raised in review of the change (PR #41) and left as they are, none seen on the live copy:
+    - Work the owner records in the second between the stage reading the stores and appending its
+      events is not seen by that run; the mark or note is kept, on a posting now folded.
+    - A survivor's re-triage reading releases a copy's reading even when the survivor's text has
+      changed since it was read; the copy's side is not checked for currency either.
+    - The owner's-work probes (resume and letter directories) take no context: a stalled state
+      volume holds the stage as it holds the ledger read before it.
+    - Labels kept outside the state directory with `--labels` are not read.
+    - The generic-name guard counts open employer names only, and a first-word relation reached
+      through another, narrow key is not checked against the wide ones. Role, place and a text
+      of 0.90 still have to pass.
+    - The area-text fit takes a city written inside a longer city name of the same state
+      ("Kansas City" in "North Kansas City, MO") for that city. An employer posting at the exact
+      place is preferred when one is open.
+    - A copy that fits an employer posting's place without conflict folds onto it even when an
+      employer posting at its exact place is open but not yet digested.
+    - A chain: a duplicate of a job-board posting that this stage then folds onto an employer
+      posting. When the employer posting dies while the first copy is still listed and the middle
+      one is not, the first copy stays hidden (`survivorGone` reads a Duplicate survivor as
+      present). Related: a revived copy can be retargeted to an exact-identity twin that is not
+      digested.
+    - A Himalayas title cut inside an open bracket is compared on the words before the bracket,
+      so an employer title of the same 80 characters is not a candidate (a missed fold).
+    - Two places with the same city and different remote scopes ("Remote - US", "Remote - Canada")
+      have equal place keys.
+    - Containment counts shingles, so a text that repeats one token passes on one shingle.
   - The board-excerpt guard (a board text of at least 0.4 of the employer's words before the
     board's window is looked up in the employer's text) keeps 4 copies apart that containment alone
     would fold: board texts of 101, 129, 130 and 340 words inside employer texts of 493, 685, 907

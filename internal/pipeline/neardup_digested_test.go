@@ -273,6 +273,11 @@ func TestReviveEventRememberedStatus(t *testing.T) {
 			if cleared := has && v == ""; cleared != tc.wantClear {
 				t.Fatalf("duplicate_from in the event: %q (present %v), want cleared=%v", v, has, tc.wantClear)
 			}
+			// Kept means kept as it was: the event omits it or writes the
+			// remembered value again, never another status.
+			if !tc.wantClear && has && v != tc.from {
+				t.Fatalf("duplicate_from in the event: %q, want it omitted or %q", v, tc.from)
+			}
 		})
 	}
 }

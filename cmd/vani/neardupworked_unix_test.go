@@ -4,9 +4,13 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 )
@@ -52,6 +56,75 @@ func TestWorkedOnStoreWithoutReadPermission(t *testing.T) {
 		}
 		if n := w.note(); !strings.Contains(n, "unreadable for some postings, kept: letters (2)") || strings.Contains(n, "dc:dice") {
 			t.Fatalf("note %q", n)
+		}
+	})
+}
+
+// A labels path that is not a regular file is not read: a FIFO would block
+// the stage on its open, and a symlink is not the store. Either reports the
+// store unread and protects every posting. A missing file stays no labels.
+func TestWorkedOnLabelsPathNotARegularFile(t *testing.T) {
+	labelsPath := func(state string) string {
+		dir := filepath.Join(state, "eval", "labels")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, eval.LabelsFile)
+	}
+	read := func(t *testing.T, state string) *workedOn {
+		t.Helper()
+		done := make(chan *workedOn, 1)
+		go func() { done <- readWorkedOn(state) }()
+		select {
+		case w := <-done:
+			return w
+		case <-time.After(10 * time.Second):
+			t.Fatal("readWorkedOn blocked on the labels path")
+			return nil
+		}
+	}
+	t.Run("fifo", func(t *testing.T) {
+		state := t.TempDir()
+		p := labelsPath(state)
+		if err := syscall.Mkfifo(p, 0o600); err != nil {
+			t.Skipf("mkfifo: %v", err)
+		}
+		// Unblock a reader a regression left waiting on the open.
+		t.Cleanup(func() {
+			if f, err := os.OpenFile(p, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				_ = f.Close()
+			}
+		})
+		w := read(t, state)
+		if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
+			t.Fatal("a labels FIFO let a posting through")
+		}
+		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: labels") {
+			t.Fatalf("note %q", n)
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		state := t.TempDir()
+		real := filepath.Join(t.TempDir(), eval.LabelsFile)
+		if err := os.WriteFile(real, []byte("{\"key\":\"gh:acme:1\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, labelsPath(state)); err != nil {
+			t.Fatal(err)
+		}
+		w := read(t, state)
+		if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
+			t.Fatal("a labels symlink let a posting through")
+		}
+		if n := w.note(); !strings.Contains(n, "no digested job-board posting demoted: labels") {
+			t.Fatalf("note %q", n)
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		state := t.TempDir()
+		labelsPath(state)
+		if w := read(t, state); w.protects("dc:dice:anything", noSurvivor) || w.note() != "" {
+			t.Fatalf("a missing labels file protected a posting (note %q)", w.note())
 		}
 	})
 }

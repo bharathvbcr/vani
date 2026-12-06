@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -250,6 +253,11 @@ func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	note := func(t *testing.T, state string, k posting.Key) {
+		if _, err := marks.SetNote(marks.Dir(state), k, "a note", at); err != nil {
+			t.Fatal(err)
+		}
+	}
 	type put func(t *testing.T, state string, k posting.Key)
 	for _, tc := range []struct {
 		name       string
@@ -262,6 +270,11 @@ func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
 		{"reading on both", []put{reading}, []put{reading}, false},
 		{"reading on the copy, mark on the survivor", []put{reading}, []put{mark}, false},
 		{"reading on the copy, label on the survivor", []put{reading}, []put{label}, true},
+		// A note is not the owner's decision: only a mark on the survivor
+		// carries one over.
+		{"reading on the copy, note only on the survivor", []put{reading}, []put{note}, true},
+		{"reading on the copy, note and mark on the survivor", []put{reading}, []put{note, mark}, false},
+		{"note on the copy, reading and mark on the survivor", []put{note}, []put{reading, mark}, true},
 		{"mark on the copy, reading on the survivor", []put{mark}, []put{reading}, true},
 		{"label on the copy, reading and mark on the survivor", []put{label}, []put{reading, mark}, true},
 		{"resume on the copy, reading and mark on the survivor", []put{resume}, []put{reading, mark}, true},
@@ -315,4 +328,68 @@ func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
 			t.Fatalf("tolerated %q, note %q", w.tolerated(), w.note())
 		}
 	})
+}
+
+// Exactly the line bound is within it, with or without a trailing newline;
+// one more line is over it.
+func TestKeysByLineLineBound(t *testing.T) {
+	const bound = 3
+	line := "{\"key\":\"gh:acme:1\"}\n"
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{"bound lines", strings.Repeat(line, bound-1) + strings.TrimSuffix(line, "\n"), false},
+		{"bound lines, trailing newline", strings.Repeat(line, bound), false},
+		{"bound+1 lines", strings.Repeat(line, bound+1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_"))
+			writeStoreFile(t, p, tc.content)
+			keys, unreadable, err := keysByLine(p, int64(len(tc.content))+1, bound)
+			if tc.wantErr {
+				if !errors.Is(err, errOverBound) {
+					t.Fatalf("err %v, want errOverBound", err)
+				}
+				return
+			}
+			if err != nil || unreadable != 0 || len(keys) != bound {
+				t.Fatalf("keys %d, unreadable %d, err %v", len(keys), unreadable, err)
+			}
+		})
+	}
+}
+
+// A line longer than max keeps no byte past where it went over, even when a
+// later chunk of it would fit again; a last line without a newline is read.
+// A line over maxKeyedLineBytes is unreadable even when the part kept is
+// blank: a key past the cut is not protected, so it must be counted.
+func TestKeysByLineOversizedBlankPrefixIsUnreadable(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "keys.jsonl")
+	content := strings.Repeat(" ", maxKeyedLineBytes+10) + `{"key":"gh:acme:1"}` + "\n"
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, unreadable, err := keysByLine(p, int64(len(content))+1, 10)
+	if err != nil || len(keys) != 0 || unreadable != 1 {
+		t.Fatalf("keys %d, unreadable %d, err %v: want the line unreadable", len(keys), unreadable, err)
+	}
+}
+
+func TestReadBoundedLineDropsPastMax(t *testing.T) {
+	long := strings.Repeat("a", 16) + strings.Repeat("b", 16) + "cccc" // read in chunks of 16, 16, 4
+	r := bufio.NewReaderSize(strings.NewReader(long+"\nlast"), 16)
+	line, tooLong, err := readBoundedLine(r, 20)
+	if err != nil || !tooLong || len(line) > 20 || !strings.HasPrefix(long, line) {
+		t.Fatalf("line %q tooLong %v err %v: want a prefix of at most 20 bytes", line, tooLong, err)
+	}
+	line, tooLong, err = readBoundedLine(r, 20)
+	if line != "last" || tooLong || err != nil {
+		t.Fatalf("last line %q tooLong %v err %v", line, tooLong, err)
+	}
+	if _, _, err := readBoundedLine(r, 20); !errors.Is(err, io.EOF) {
+		t.Fatalf("after the last line: %v", err)
+	}
 }

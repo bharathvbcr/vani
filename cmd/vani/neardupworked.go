@@ -126,9 +126,13 @@ func (w *workedOn) readMarks(stateDir string, strict bool) {
 	dir := marks.Dir(stateDir)
 	if strict {
 		if m, err := marks.Read(dir); err == nil {
-			for k := range m {
-				w.keys[k] = true
-				w.survMarks[k] = true
+			for k, e := range m {
+				w.keys[k] = true // a note on the copy protects it too
+				if e.Mark != marks.None {
+					// Only a mark is the owner's decision on the survivor; a
+					// note alone releases no copy.
+					w.survMarks[k] = true
+				}
 			}
 			sr.Keys = len(m)
 			w.stores = append(w.stores, sr)
@@ -149,7 +153,9 @@ func (w *workedOn) readLabels(stateDir string) {
 	sr := storeRead{Name: "labels"}
 	dir := filepath.Join(stateDir, "eval", "labels")
 	path := filepath.Join(dir, eval.LabelsFile)
-	if st, err := os.Lstat(path); err == nil && st.Size() > maxLabelsFileBytes {
+	// A path that is not a regular file is not opened: a FIFO would block the
+	// stage, and a symlink is not the store. A missing file is no labels.
+	if st, err := os.Lstat(path); err == nil && (!st.Mode().IsRegular() || st.Size() > maxLabelsFileBytes) {
 		w.fail(&sr, "labels")
 		w.stores = append(w.stores, sr)
 		return
@@ -200,7 +206,7 @@ func (w *workedOn) readManualTriage(stateDir string) {
 // that cannot be read or is over maxBytes or maxKeyedLines, protects every
 // posting (sr.Unread).
 func (w *workedOn) readByKey(sr *storeRead, path string, maxBytes int64, into map[posting.Key]bool) {
-	keys, unreadable, err := keysByLine(path, maxBytes)
+	keys, unreadable, err := keysByLine(path, maxBytes, maxKeyedLines)
 	switch {
 	case err != nil:
 		w.fail(sr, sr.Name)
@@ -228,8 +234,8 @@ func (w *workedOn) fail(sr *storeRead, why string) {
 // posting. A missing file has none. unreadable counts the non-blank lines
 // whose key does not read (not JSON, no key, not a posting key, over
 // maxKeyedLineBytes). A file that is not regular, is over maxBytes or holds
-// more than maxKeyedLines lines is an error.
-func keysByLine(path string, maxBytes int64) (keys []posting.Key, unreadable int, err error) {
+// more than maxLines lines is an error.
+func keysByLine(path string, maxBytes int64, maxLines int) (keys []posting.Key, unreadable int, err error) {
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, 0, nil
@@ -250,16 +256,22 @@ func keysByLine(path string, maxBytes int64) (keys []posting.Key, unreadable int
 	defer f.Close()
 	r := bufio.NewReaderSize(io.LimitReader(f, maxBytes+1), 64<<10)
 	var read int64
-	for lines := 0; ; lines++ {
-		if lines >= maxKeyedLines {
-			return nil, 0, errOverBound
-		}
+	for lines := 0; ; {
 		line, tooLong, err := readBoundedLine(r, maxKeyedLineBytes)
+		if err == nil {
+			// A line was read (ReadLine returns a line or an error, never
+			// both): one more than maxLines is over the bound.
+			if lines++; lines > maxLines {
+				return nil, 0, errOverBound
+			}
+		}
 		read += int64(len(line))
 		if read > maxBytes {
 			return nil, 0, errOverBound
 		}
-		if strings.TrimSpace(line) != "" {
+		// A line over the bound is unreadable even when the part kept is
+		// blank: a key past the cut is not read, so it fails closed.
+		if tooLong || strings.TrimSpace(line) != "" {
 			var v struct {
 				Key string `json:"key"`
 			}
@@ -287,7 +299,7 @@ func readBoundedLine(r *bufio.Reader, max int) (line string, tooLong bool, err e
 		if e != nil {
 			return string(b), tooLong, e
 		}
-		if len(b)+len(chunk) > max {
+		if tooLong || len(b)+len(chunk) > max {
 			tooLong = true
 		} else {
 			b = append(b, chunk...)

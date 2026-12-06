@@ -285,8 +285,34 @@ func TestNearDupRepeatedJobBoardKeyIsWrittenOnce(t *testing.T) {
 			t.Fatalf("the employer posting was written: %+v", e)
 		}
 	}
-	if seen[cp.Key] > 1 {
-		t.Fatalf("key written %d times: %v", seen[cp.Key], l.evs)
+	if seen[cp.Key] != 1 {
+		t.Fatalf("key written %d times, want once: %v", seen[cp.Key], l.evs)
+	}
+	for _, e := range l.evs {
+		if e.Key == cp.Key && (e.Status != posting.Duplicate || e.Annotations[DuplicateOfKey] != string(own.Key)) {
+			t.Fatalf("the copy's event %+v, want Duplicate of %s", e, own.Key)
+		}
+	}
+}
+
+// A key listed twice by a damaged ledger, with nothing else to match, is not
+// a candidate for itself: no event at all, never a posting named as its own
+// survivor.
+func TestNearDupRepeatedKeyIsNotItsOwnSurvivor(t *testing.T) {
+	jd := words("duty", 100)
+	for _, st := range []posting.Status{posting.Digested, posting.Live} {
+		t.Run(string(st), func(t *testing.T) {
+			k := boardKey(t, "dc", "1")
+			r := ledger.Record{Key: k, Status: st, FirstSeen: t0,
+				Posting: posting.Posting{Key: k, ATS: k.ATS(), Company: "Acme", Title: "Engineer", Location: "Remote", Description: jd}}
+			l := &eventLedger{recs: []ledger.Record{r, r}}
+			if _, err := AnnotateNearDuplicates(ctx, l, t1, NearDupOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if len(l.evs) != 0 {
+				t.Fatalf("events for a key listed twice: %+v", l.evs)
+			}
+		})
 	}
 }
 

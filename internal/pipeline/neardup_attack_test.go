@@ -184,22 +184,33 @@ func TestNearDupAttackNewestWithEmptyOrWordlessTitle(t *testing.T) {
 }
 
 // A key repeated in the ledger's listing (a corrupt or hand-built ledger): no
-// panic, and a bounded run that writes each key at most once.
+// panic, a bounded run that writes each key at most once, and the same
+// outcome as the listing without the repeats (a copy of a key is never its
+// candidate, so it cannot hold the posting back or be its survivor).
 func TestNearDupAttackRepeatedKeyInTheListing(t *testing.T) {
 	jd := words("duty", 100)
 	first := atkRecord(t, "1", "Acme", "Engineer", jd, t0)
 	newest := atkRecord(t, "2", "Acme", "Engineer", jd, t0.Add(time.Minute))
+	clean := &eventLedger{recs: []ledger.Record{first, newest}}
+	want, err := AnnotateNearDuplicates(ctx, clean, t1, NearDupOptions{Deadline: time.Nanosecond})
+	if err != nil {
+		t.Fatal(err)
+	}
 	l := &eventLedger{recs: []ledger.Record{first, newest, newest, newest}}
 	rep, err := AnnotateNearDuplicates(ctx, l, t1, NearDupOptions{Deadline: time.Nanosecond})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Examined != 1 || !rep.Partial {
-		t.Fatalf("report %+v", rep)
+	if !rep.Partial || rep.Examined != want.Examined || rep.Duplicates != want.Duplicates || rep.Written != want.Written ||
+		!reflect.DeepEqual(l.evs, clean.evs) {
+		t.Fatalf("repeated listing %+v %v, clean listing %+v %v", rep, l.evs, want, clean.evs)
 	}
 	seen := map[posting.Key]int{}
 	for _, e := range l.evs {
 		seen[e.Key]++
+		if e.Annotations[DuplicateOfKey] == string(e.Key) {
+			t.Fatalf("a posting named as its own survivor: %+v", e)
+		}
 	}
 	for k, c := range seen {
 		if c > 1 {

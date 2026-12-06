@@ -136,6 +136,41 @@ func TestNearDupCutTitleNotFoldedWhenCapped(t *testing.T) {
 	wantDuplicate(t, l2, copy2, own2)
 }
 
+// A cut title folds only when no same-role pass could have been missed: a
+// related-company lookup that was capped or skipped may have left out an
+// employer posting with the copy's own role, so the copy stays as it is.
+func TestNearDupCutTitleNotFoldedWhenRelatedLookupCut(t *testing.T) {
+	jd := words("duty", 100)
+	full := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2027"
+	cut := cutTitle(t, full, 80)
+	for _, tc := range []struct {
+		name  string
+		names func(i int) string // the related employers' names
+		n     int
+		want  func(NearDupReport) bool
+	}{
+		{"related capped", func(int) string { return "Acme Labs" }, NearDupMaxCandidates + 1,
+			func(r NearDupReport) bool { return r.RelatedCapped == 1 }},
+		{"related skipped", func(i int) string { return fmt.Sprintf("Acme Unit%d", i) }, NearDupRelatedMaxNames + 1,
+			func(r NearDupReport) bool { return r.RelatedSkipped == 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			ndPut(t, l, boardKey(t, "gh", "0"), "Acme", full, "Santa Clara, CA", jd, t0, posting.Digested)
+			for i := range tc.n {
+				ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i+100)), tc.names(i), cut, "Santa Clara, CA",
+					words(fmt.Sprintf("other%dw", i), 100), t0.Add(time.Duration(i+1)*time.Second), posting.Digested)
+			}
+			copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", cut, "Santa Clara, CA", jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if !tc.want(rep) || rep.Duplicates != 0 || rep.TitleWidened != 0 {
+				t.Fatalf("report %+v", rep)
+			}
+			wantStatus(t, l, copyK, posting.Digested)
+		})
+	}
+}
+
 // The reviewer's fan-out: many employers and many newer job-board postings
 // whose names share only a generic first word. Every agency name was related
 // to every employer, so each compared NearDupMaxCandidates texts, the stage
@@ -247,4 +282,32 @@ func TestNearDupCutTitleYieldsToARelatedSameRolePass(t *testing.T) {
 		t.Fatalf("report %+v", rep)
 	}
 	wantDuplicate(t, l, copyK, related)
+}
+
+// A fold writes the widening annotations it has and clears those the record
+// carries from before (a candidate's dup.containment, an earlier fold's
+// dup.widened before a revive): the ledger keeps an annotation an event
+// omits, and the job view reads dup.containment.
+func TestNearDupFoldClearsStaleWidenAnnotations(t *testing.T) {
+	jd := words("duty", 100)
+	for k, v := range map[string]string{AnnDupContainment: "0.97", AnnDupWidened: "company,text"} {
+		t.Run(k, func(t *testing.T) {
+			l := openLedger(t)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX", jd, t0, posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Austin, TX", jd, t1, posting.Digested)
+			if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t1, Key: copyK, Status: posting.Digested,
+				Annotations: map[string]string{k: v}, Reason: "test"}); err != nil {
+				t.Fatal(err)
+			}
+			annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
+			wantDuplicate(t, l, copyK, own)
+			r := rec(t, l, copyK)
+			if got, ok := r.Annotations[k]; ok && got != "" {
+				t.Fatalf("%s = %q after a strict fold: %v", k, got, r.Annotations)
+			}
+			if r.Annotations[AnnDupMethod] != DupMethodShingle {
+				t.Fatalf("annotations %v", r.Annotations)
+			}
+		})
+	}
 }
