@@ -1,10 +1,12 @@
 package autofill
 
 import (
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 )
@@ -38,7 +40,7 @@ func PersonalAnswer(a Answer) bool {
 		return true
 	}
 	for _, v := range a.Value {
-		if fieldtriage.PersonalValue(v) {
+		if personalValueText(v) {
 			return true
 		}
 	}
@@ -63,6 +65,10 @@ type withholding struct {
 	// heldValues are the personal answers' values (norm), for a field that
 	// holds one under a wording that does not say so.
 	heldValues map[string]bool
+	// leftOut are the answers whose key has the shape of a contact value or
+	// holds an identifying word: the answer is left out of the prompt whole (the
+	// model cannot name it; Fill still fills it by its own match).
+	leftOut map[string]bool
 	// idents are the identifying answers' values as words (identWords): a
 	// field whose question, name or option holds one is left out whole, and
 	// a value that holds one is withheld.
@@ -98,13 +104,102 @@ func words(s string) string {
 // other than a guarded subject (a work-authorization "Yes" is everyday text
 // elsewhere). A place alone is not.
 func identifying(a Answer) bool {
-	if slices.Contains(contactKinds, a.Kind) || slices.ContainsFunc(a.Value, fieldtriage.PersonalShape) {
+	if slices.Contains(contactKinds, a.Kind) || slices.ContainsFunc(a.Value, contactShaped) {
 		return true
 	}
 	return slices.ContainsFunc(append([]string{a.Key}, a.Labels...), func(w string) bool {
-		t := withoutPlaces(w)
+		t := withoutThingName(withoutPlaces(w))
 		return fieldtriage.Personal(t) && fieldtriage.Sensitive(t) == ""
 	})
+}
+
+// thingWords make a "name" the name of a thing or of somebody else, not the
+// applicant's: "school name", "company name", "reference name". Their values
+// are not looked for inside other text ("Which university did you attend?").
+var thingWords = []string{
+	"school", "university", "college", "institution", "institute", "academy", "company", "employer", "organization",
+	"organisation", "business", "firm", "client", "customer", "program", "programme", "degree", "course", "major",
+	"certification", "certificate", "license", "licence", "project", "product", "team", "department", "manager",
+	"supervisor", "reference", "referee", "referrer", "recruiter", "file", "domain", "host", "brand",
+}
+
+// isNameWord reports whether p is the word "name" or "names".
+func isNameWord(p string) bool { return p == "name" || p == "names" }
+
+// withoutThingName is a wording as words, with its name words left out when it
+// names a thing (thingWords), so "school name" says nothing identifying and
+// "first name" still does.
+func withoutThingName(w string) string {
+	ps := strings.Fields(words(w))
+	if !slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(thingWords, p) }) {
+		return strings.Join(ps, " ")
+	}
+	return strings.Join(slices.DeleteFunc(ps, isNameWord), " ")
+}
+
+// personNameWording reports whether a wording asks for a person's name: it has
+// a name word and names no thing (thingWords).
+func personNameWording(w string) bool {
+	ps := strings.Fields(words(w))
+	return slices.ContainsFunc(ps, isNameWord) && !slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(thingWords, p) })
+}
+
+// Reading long text. fieldtriage reads text of at most MaxLabelRunes and calls
+// longer text unreadable, which is right for a label and wrong for an essay. A
+// value is read here up to MaxValueChars, a posting line up to
+// MaxDescriptionChars, in windows of MaxLabelRunes that overlap by half, so a
+// match of up to half a window (an email address, a phone number) lies whole in
+// one window. Each pass is linear in its window (RE2), so the cost is at most
+// MaxDescriptionChars/readStep+1 windows: a bound, not a quadratic scan.
+const (
+	readWindow = fieldtriage.MaxLabelRunes
+	readStep   = readWindow / 2
+)
+
+// windowed applies shape to s, or to each window of s when it is longer than
+// one; text that is not UTF-8 or longer than MaxDescriptionChars is unreadable.
+func windowed(s string, shape func(string) bool) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	r := []rune(s)
+	if len(r) <= readWindow {
+		return shape(s)
+	}
+	if len(r) > MaxDescriptionChars {
+		return true
+	}
+	for start := 0; ; start += readStep {
+		end := min(start+readWindow, len(r))
+		if shape(string(r[start:end])) {
+			return true
+		}
+		if end == len(r) {
+			return false
+		}
+	}
+}
+
+// contactShaped is fieldtriage.PersonalShape over text of any length up to MaxDescriptionChars.
+func contactShaped(s string) bool { return windowed(s, fieldtriage.PersonalShape) }
+
+// contactToken is fieldtriage.ContactShape (email or phone, not a web address) over the same.
+func contactToken(s string) bool { return windowed(s, fieldtriage.ContactShape) }
+
+var valueSeps = strings.NewReplacer("_", " ", "-", " ", ".", " ")
+
+// personalValueText is fieldtriage.PersonalValue for a value of up to
+// MaxValueChars, long ones included: its shape over windows and the guarded
+// subjects over the whole text. A longer value is unreadable, so personal.
+func personalValueText(v string) bool {
+	n := utf8.RuneCountInString(v)
+	switch {
+	case n > MaxValueChars:
+		return true
+	case n <= fieldtriage.MaxLabelRunes:
+		return fieldtriage.PersonalValue(v)
+	}
+	return contactShaped(v) || fieldtriage.Sensitive(v) != "" || fieldtriage.Sensitive(valueSeps.Replace(v)) != ""
 }
 
 // withoutPlaces is a wording as words with its place words left out, so
@@ -134,7 +229,7 @@ func identWords(bank []Answer) []string {
 		}
 		named := false
 		for _, w := range append([]string{a.Key}, a.Labels...) {
-			named = named || slices.ContainsFunc(strings.Fields(words(w)), func(p string) bool { return p == "name" || p == "names" })
+			named = named || personNameWording(w)
 		}
 		for _, v := range a.Value {
 			add(v)
@@ -163,9 +258,12 @@ func (w withholding) holds(text string) bool {
 }
 
 func withheldIn(req Request) withholding {
-	w := withholding{answers: map[string]bool{}, fields: map[string]bool{}, omitted: map[string]bool{}, heldValues: map[string]bool{}}
+	w := withholding{answers: map[string]bool{}, fields: map[string]bool{}, omitted: map[string]bool{}, heldValues: map[string]bool{}, leftOut: map[string]bool{}}
 	w.idents = identWords(slices.DeleteFunc(slices.Clone(req.Bank), func(a Answer) bool { return !PersonalAnswer(a) }))
 	for _, a := range req.Bank {
+		if fieldtriage.PersonalShape(a.Key) || w.holds(a.Key) {
+			w.leftOut[a.Key] = true
+		}
 		if !PersonalAnswer(a) && !slices.ContainsFunc(a.Value, w.holds) {
 			continue
 		}
@@ -178,7 +276,7 @@ func withheldIn(req Request) withholding {
 	}
 	for _, f := range req.Fields {
 		if fieldtriage.PersonalShape(f.Label) || (f.Name != "" && fieldtriage.PersonalShape(f.Name)) ||
-			w.holds(f.Label) || w.holds(f.Name) || slices.ContainsFunc(f.Options, w.holds) {
+			w.holds(f.Label) || w.holds(f.Name) || slices.ContainsFunc(f.Options, w.holds) || w.identityLeaks(f) {
 			w.omitted[f.ID] = true
 		}
 		if w.personalField(f) {
@@ -201,11 +299,11 @@ func (w withholding) personalField(f Field) bool {
 	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(f.Autocomplete) {
 		return true
 	}
-	if k := f.Fill.Key; k != "" && (w.answers[k] || fieldtriage.Personal(k)) {
+	if k := f.Fill.Key; k != "" && (w.answers[k] || w.leftOut[k] || fieldtriage.Personal(k)) {
 		return true
 	}
 	for _, v := range f.Value {
-		if fieldtriage.PersonalValue(v) || w.heldValues[norm(v)] || w.holds(v) {
+		if personalValueText(v) || w.heldValues[norm(v)] || w.holds(v) {
 			return true
 		}
 	}
@@ -218,6 +316,11 @@ func (w withholding) personalField(f Field) bool {
 // value. Counts only: no key, label or value.
 func (w withholding) count(req Request) int {
 	n := len(w.answers)
+	for k := range w.leftOut {
+		if !w.answers[k] {
+			n++
+		}
+	}
 	for _, f := range req.Fields {
 		switch {
 		case w.omitted[f.ID]:
@@ -242,3 +345,85 @@ func Withheld(req Request) int { return withheldIn(req).count(req) }
 // value (an email address, a web address or a phone number), so the other
 // options keep their indexes.
 const withheldOption = "[withheld: a contact detail]"
+
+// leaks reports whether a string of the request would put a saved identifying
+// value (as whole words) or an email- or phone-shaped token into the prompt.
+func (w withholding) leaks(s string) bool { return w.holds(s) || contactToken(s) }
+
+// identityLeaks reports whether a string that names the field (its id, kind,
+// autocomplete token, question, name or an option) holds an identifying word.
+// Its current value and what Fill did (Fill) have their own routes.
+func (w withholding) identityLeaks(f Field) bool {
+	var leaves []reflect.Value
+	stringLeavesExcept(reflect.ValueOf(&f).Elem(), []string{"Value", "Fill"}, &leaves)
+	return slices.ContainsFunc(leaves, func(v reflect.Value) bool { return w.holds(v.String()) })
+}
+
+// stringLeavesExcept collects every string under v at any depth, except under
+// a struct field named in skip.
+func stringLeavesExcept(v reflect.Value, skip []string, out *[]reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		*out = append(*out, v)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if !slices.Contains(skip, v.Type().Field(i).Name) {
+				stringLeavesExcept(v.Field(i), skip, out)
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			stringLeavesExcept(v.Index(i), skip, out)
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			stringLeavesExcept(v.Elem(), skip, out)
+		}
+	}
+}
+
+// scrub is the one place every string of the page passes before the prompt is
+// written: any string that still leaks (leaks) is blanked, whichever field of
+// the request it came from. The reads above decide what is left out whole (a
+// field, an answer, a wording, a posting line); this is what holds when a new
+// field is added and none of them knows it. v must be addressable.
+func (w withholding) scrub(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		if v.CanSet() && w.leaks(v.String()) {
+			v.SetString("")
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			w.scrub(v.Field(i))
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			w.scrub(v.Index(i))
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			w.scrub(v.Elem())
+		}
+	}
+}
+
+// wordings are an answer's labels that may go: one with the shape of a contact
+// value, or holding an identifying word, is dropped.
+func (w withholding) wordings(labels []string) []string {
+	return slices.DeleteFunc(slices.Clone(labels), func(l string) bool { return fieldtriage.PersonalShape(l) || w.holds(l) })
+}
+
+// posting is the job as the prompt reads it: a company or title that leaks is
+// empty, and each description line that leaks is dropped (a web address alone
+// does not leak: postings are full of company links).
+func (w withholding) posting(j Job) Job {
+	if w.leaks(j.Company) {
+		j.Company = ""
+	}
+	if w.leaks(j.Title) {
+		j.Title = ""
+	}
+	j.Description = strings.Join(slices.DeleteFunc(strings.Split(j.Description, "\n"), w.leaks), "\n")
+	return j
+}

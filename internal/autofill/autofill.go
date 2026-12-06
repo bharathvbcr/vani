@@ -5,8 +5,8 @@
 // the "rework" pass after the deterministic Fill, and it fills the questions
 // the bank answers under a wording Fill did not recognise.
 //
-// Personal data (name, contact, work authorization) never enters the prompt
-// (personal.go): such a saved answer goes as its key, wordings and kind with
+// Personal data (name, contact, work authorization) is checked out of the prompt
+// (personal.go; the checks are patterns, with the gaps docs/RUNTIME.md lists): such a saved answer goes as its key, wordings and kind with
 // value_withheld, a field holding such a value goes without it, and a reply
 // that uses a withheld answer names it by key and carries no value; the
 // extension fills that value from its own bank.
@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -257,7 +258,7 @@ type Proposal struct {
 	// From names the bank answers the value came from.
 	From []string `json:"from,omitempty"`
 	// Basis is "bank" (a saved answer as it is) or "derived" (built from saved
-	// answers, such as a full name from first and last).
+	// answers, such as a date reformatted to the field's format).
 	Basis      string `json:"basis,omitempty"`
 	Confidence string `json:"confidence,omitempty"`
 	Reason     string `json:"reason,omitempty"`
@@ -342,11 +343,13 @@ func Check(req Request, text string) (Result, error) {
 	for _, f := range req.Fields {
 		fields[f.ID] = f
 	}
+	held := withheldIn(req)
 	bank := make(map[string]Answer, len(req.Bank))
 	for _, a := range req.Bank {
-		bank[a.Key] = a
+		if !held.leftOut[a.Key] { // the model was never shown it, so it cannot name it
+			bank[a.Key] = a
+		}
 	}
-	held := withheldIn(req)
 	out := Result{Fields: []Proposal{}}
 	done := map[string]bool{}
 	for _, rawP := range *reply.Fields {
@@ -683,6 +686,9 @@ func UserPrompt(req Request) (string, error) {
 			opts[i] = option{Index: i, Label: o}
 		}
 		pf := field{ID: f.ID, Question: f.Label, Kind: f.Kind, Options: opts, Unknown: f.OptionsUnknown, Auto: f.Autocomplete, Name: f.Name, Multi: f.Multi, Required: f.Required, MaxChars: f.MaxChars, Value: f.Value, Fill: f.Fill}
+		if held.leftOut[pf.Fill.Key] {
+			pf.Fill.Key = ""
+		}
 		if held.fields[f.ID] {
 			pf.Value, pf.Withheld = nil, len(f.Value) > 0 || f.ValueWithheld
 		}
@@ -690,7 +696,10 @@ func UserPrompt(req Request) (string, error) {
 	}
 	bank := make([]answer, 0, len(req.Bank))
 	for _, a := range req.Bank {
-		pa := answer{Key: a.Key, Labels: a.Labels, Value: a.Value, Kind: a.Kind, UpdatedAt: a.UpdatedAt, Review: a.Review}
+		if held.leftOut[a.Key] {
+			continue
+		}
+		pa := answer{Key: a.Key, Labels: held.wordings(a.Labels), Value: a.Value, Kind: a.Kind, UpdatedAt: a.UpdatedAt, Review: a.Review}
 		if held.answers[a.Key] {
 			pa.Value, pa.Withheld = nil, true
 		}
@@ -701,7 +710,8 @@ func UserPrompt(req Request) (string, error) {
 		Job    Job      `json:"posting"`
 		Fields []field  `json:"fields"`
 		Bank   []answer `json:"saved_answers"`
-	}{today(), req.Job, fs, bank}
+	}{today(), held.posting(req.Job), fs, bank}
+	held.scrub(reflect.ValueOf(&page).Elem()) // the one choke point: no string reaches the prompt unchecked
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)

@@ -71,8 +71,14 @@ const SHAPES: RegExp[] = [
   ...goGuard(FIELDTRIAGE_PERSONAL.urlShapeRE),
   new RegExp(FIELDTRIAGE_PERSONAL.phoneShapeRE),
 ];
-/** fieldtriage.MaxLabelRunes: longer text cannot be read, so it is personal. */
+/** fieldtriage.MaxLabelRunes: a label, key or wording longer than this cannot be read, so it is personal. */
 const MAX_PERSONAL_RUNES = 1000;
+/** vani's autofill.MaxValueChars: a value is read up to here (in windows of MAX_PERSONAL_RUNES); a longer one is unreadable. */
+export const MAX_VALUE_READ_RUNES = 8000;
+/** vani's autofill.MaxDescriptionChars: a posting line is read up to here, the same way. */
+export const MAX_LINE_READ_RUNES = 20_000;
+/** Windows of MAX_PERSONAL_RUNES that overlap by half, so a match of up to half a window lies whole in one. */
+const READ_STEP = MAX_PERSONAL_RUNES / 2;
 const SEPARATORS = /[_.-]/g;
 const LOOKALIKE = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Coptic}\p{Script=Georgian}]/u;
 
@@ -120,8 +126,51 @@ export function personalShape(s: unknown): boolean {
   return SHAPES.some(re => re.test(s));
 }
 
-/** fieldtriage.PersonalValue: a saved or typed value with a contact shape, or one that names a guarded subject. */
+/** fieldtriage.ContactShape: personalShape without the web address (a posting is full of company links); unreadable text is a contact shape. */
+export function contactNumberShape(s: unknown): boolean {
+  if (!readable(s)) return true;
+  return SHAPES.some((re, i) => i !== 1 && re.test(s));
+}
+
+/**
+ * vani's windowed: shape over text of any length up to MAX_LINE_READ_RUNES, window by window (fieldtriage reads only up to
+ * MAX_PERSONAL_RUNES, which is right for a label and wrong for an essay). Each pass is linear in its window, so the cost
+ * is a bounded number of windows, not a scan per character. Longer text is unreadable.
+ */
+function windowed(s: unknown, shape: (t: string) => boolean): boolean {
+  if (typeof s !== "string") return true;
+  const r = [...s];
+  if (r.length <= MAX_PERSONAL_RUNES) return shape(s);
+  if (r.length > MAX_LINE_READ_RUNES) return true;
+  for (let start = 0; ; start += READ_STEP) {
+    const end = Math.min(start + MAX_PERSONAL_RUNES, r.length);
+    if (shape(r.slice(start, end).join(""))) return true;
+    if (end === r.length) return false;
+  }
+}
+
+/** personalShape over text of any length (vani's contactShaped). */
+export function contactShaped(s: unknown): boolean {
+  return windowed(s, personalShape);
+}
+
+/** contactNumberShape over text of any length (vani's contactToken). */
+export function contactToken(s: unknown): boolean {
+  return windowed(s, contactNumberShape);
+}
+
+/** fieldtriage.PersonalValue: a saved or typed value with a contact shape, or one that names a guarded subject. Reads up to MAX_PERSONAL_RUNES. */
 export function personalValue(s: unknown): boolean {
   if (!readable(s) || personalShape(s) || mixedScript(s)) return true;
+  return [s, s.replace(SEPARATORS, " ")].some(t => GUARD.some(re => re.test(t)));
+}
+
+/**
+ * personalValue for a value of up to MAX_VALUE_READ_RUNES, long ones included (vani's personalValueText): its shape over
+ * windows and the guarded subjects over the whole text. A longer value, or one that is not text, is unreadable, so personal.
+ * Saved answers and field values are read with this one: a long essay is checked like any other value, not withheld for its length.
+ */
+export function personalValueText(s: unknown): boolean {
+  if (typeof s !== "string" || [...s].length > MAX_VALUE_READ_RUNES || mixedScript(s) || contactShaped(s)) return true;
   return [s, s.replace(SEPARATORS, " ")].some(t => GUARD.some(re => re.test(t)));
 }

@@ -151,7 +151,9 @@ func TestPersonalAnswerRoutes(t *testing.T) {
 		"work authorization":     {Answer{Key: "sponsorship", Value: []string{"No"}}, true},
 		"marked by the page":     {Answer{Key: "q6", Labels: []string{"Q6"}, ValueWithheld: true}, true},
 		"unnamed":                {Answer{Key: "  ", Value: []string{"x"}}, true},
-		"very long value":        {Answer{Key: "q7", Labels: []string{"Q7"}, Value: []string{strings.Repeat("v", 2000)}}, true},
+		"long value, read":       {Answer{Key: "q7", Labels: []string{"Q7"}, Value: []string{strings.Repeat("v", 2000)}}, false},
+		"value past the bound":   {Answer{Key: "q7", Labels: []string{"Q7"}, Value: []string{strings.Repeat("v", MaxValueChars+1)}}, true},
+		"long value with email":  {Answer{Key: "q7", Labels: []string{"Q7"}, Value: []string{strings.Repeat("v ", 1500) + "zq@example.invalid"}}, true},
 		"not personal":           {Answer{Key: "years of go", Labels: []string{"Years of Go"}, Value: []string{"7"}}, false},
 	} {
 		if got := PersonalAnswer(c.a); got != c.want {
@@ -414,6 +416,9 @@ func TestContainmentVector(t *testing.T) {
 			Text  string `json:"text"`
 			Holds bool   `json:"holds"`
 		} `json:"texts"`
+		// Answers and Postings are read by review_leak_test.go.
+		Answers  json.RawMessage `json:"answers"`
+		Postings json.RawMessage `json:"postings"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

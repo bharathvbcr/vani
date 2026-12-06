@@ -98,11 +98,11 @@ describe("what is sent for review holds no personal value", () => {
       src(info("Anything else?", { kind: "textarea", value: ["call +1 555 010 8888"] })),               // a5 a typed value's shape
       src(info("Team", { value: ["zqgivenanswer"] })),                                                  // a6 a personal answer's value under a neutral question
       src(info("Do you require sponsorship?", { kind: "select", options: ["Yes", "No"], value: ["No"] })), // a7 work authorization
-      src(info("Notes", { kind: "textarea", value: ["v".repeat(8000)] })),                               // a8 too long to read
+      src(info("Notes", { kind: "textarea", value: ["v ".repeat(900) + "zq7deep@example.invalid"] })),   // a8 a long value, a contact detail deep in it
       src(info("Years of Go", { value: ["Zqnonpersonalfield"] }), { filledBy: { key: "years of go", review: false } }), // a9 sent
     ], bank);
     const json = JSON.stringify(b.request);
-    absent(json, ["Zqlabel", "Zqnameattr", "Zqautocomplete", "zq7kind", "Zqfillkey", "555 010 8888", "zqgivenanswer", "Zqgivenanswer", "v".repeat(1001)]);
+    absent(json, ["Zqlabel", "Zqnameattr", "Zqautocomplete", "zq7kind", "Zqfillkey", "555 010 8888", "zqgivenanswer", "Zqgivenanswer", "zq7deep"]);
     expect(b.request.fields.map(f => [f.id, f.value_withheld === true, f.value === undefined])).toEqual([
       ["a0", true, true], ["a1", true, true], ["a2", true, true], ["a3", true, true], ["a4", true, true],
       ["a5", true, true], ["a6", true, true], ["a7", true, true], ["a8", true, true], ["a9", false, false],

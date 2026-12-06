@@ -90,6 +90,36 @@
       "value": [
         "7"
       ]
+    },
+    {
+      "key": "q_8",
+      "labels": [
+        "School name"
+      ],
+      "kind": "text",
+      "value": [
+        "Zqschooluniv"
+      ]
+    },
+    {
+      "key": "q_9",
+      "labels": [
+        "Current company name"
+      ],
+      "kind": "text",
+      "value": [
+        "Zqcompanyco"
+      ]
+    },
+    {
+      "key": "q_10",
+      "labels": [
+        "Employer name"
+      ],
+      "kind": "text",
+      "value": [
+        "Zqemployerco"
+      ]
     }
   ],
   "withheld_answers": [
@@ -100,7 +130,10 @@
     "country",
     "q_5",
     "q_6",
-    "q_7"
+    "q_7",
+    "q_8",
+    "q_9",
+    "q_10"
   ],
   "texts": [
     {
@@ -154,6 +187,178 @@
     {
       "text": "",
       "holds": false
+    },
+    {
+      "text": "Which university did you attend?",
+      "holds": false
+    },
+    {
+      "text": "Highest degree",
+      "holds": false
+    },
+    {
+      "text": "Have you worked at Zqcompanyco before?",
+      "holds": false
+    },
+    {
+      "text": "I studied at Zqschooluniv and worked at Zqemployerco.",
+      "holds": false
+    },
+    {
+      "text": "Thanks Zqadaname, which university did you attend?",
+      "holds": true
+    }
+  ],
+  "answers": [
+    {
+      "key": "thanks zqadaname what is your notice period",
+      "labels": [
+        "Thanks Zqadaname, what is your notice period?"
+      ],
+      "value": [
+        "Two weeks"
+      ],
+      "key_sent": false,
+      "labels_sent": []
+    },
+    {
+      "key": "notice period",
+      "labels": [
+        "Thanks Zqadaname, what is your notice period?",
+        "Notice period"
+      ],
+      "value": [
+        "Two weeks"
+      ],
+      "key_sent": true,
+      "labels_sent": [
+        "Notice period"
+      ]
+    },
+    {
+      "key": "notice period 2",
+      "labels": [
+        "Reach me at zq7mail@example.invalid",
+        "Zqbeaname's notice"
+      ],
+      "value": [
+        "Two weeks"
+      ],
+      "key_sent": true,
+      "labels_sent": []
+    },
+    {
+      "key": "zq7other@example.invalid",
+      "labels": [
+        "Other"
+      ],
+      "value": [
+        "Two weeks"
+      ],
+      "key_sent": false,
+      "labels_sent": []
+    },
+    {
+      "key": "see www.example.invalid",
+      "labels": [
+        "Other"
+      ],
+      "value": [
+        "Two weeks"
+      ],
+      "key_sent": false,
+      "labels_sent": []
+    },
+    {
+      "key": "after hours",
+      "labels": [
+        "Call 555 010 7777 after hours",
+        "Best time to call"
+      ],
+      "value": [
+        "Evenings"
+      ],
+      "key_sent": true,
+      "labels_sent": [
+        "Best time to call"
+      ]
+    },
+    {
+      "key": "relocation",
+      "labels": [
+        "Will you relocate?",
+        "Zqcompanyco relocation"
+      ],
+      "value": [
+        "Yes"
+      ],
+      "key_sent": true,
+      "labels_sent": [
+        "Will you relocate?",
+        "Zqcompanyco relocation"
+      ]
+    }
+  ],
+  "postings": [
+    {
+      "job": {
+        "company": "Acme",
+        "title": "Engineer",
+        "description": "Build things."
+      },
+      "sent": {
+        "company": "Acme",
+        "title": "Engineer",
+        "description": "Build things."
+      }
+    },
+    {
+      "job": {
+        "company": "Zqadaname Labs",
+        "title": "Engineer",
+        "description": "Build things."
+      },
+      "sent": {
+        "company": "",
+        "title": "Engineer",
+        "description": "Build things."
+      }
+    },
+    {
+      "job": {
+        "company": "Acme",
+        "title": "Engineer, reach zq7mail@example.invalid",
+        "description": "Build things."
+      },
+      "sent": {
+        "company": "Acme",
+        "title": "",
+        "description": "Build things."
+      }
+    },
+    {
+      "job": {
+        "company": "Acme",
+        "title": "Engineer",
+        "description": "About us\nContact zq7mail@example.invalid for details\nWe build things.\nSigned in as Zqadaname\nVisit https://acme.example.invalid/careers\nCall 555 010 7777 today"
+      },
+      "sent": {
+        "company": "Acme",
+        "title": "Engineer",
+        "description": "About us\nWe build things.\nVisit https://acme.example.invalid/careers"
+      }
+    },
+    {
+      "job": {
+        "company": "Acme",
+        "title": "Engineer",
+        "description": "Our site https://acme.example.invalid/zqadaname/team\nWe ship."
+      },
+      "sent": {
+        "company": "Acme",
+        "title": "Engineer",
+        "description": "We ship."
+      }
     }
   ]
 }

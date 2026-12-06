@@ -171,16 +171,16 @@ describe("request", () => {
     expect(f.trimmed.fields).toBe(150 - f.request.fields.length);
     expect(f.request.fields[0]!.id).toBe("a0");
   });
-  test("labels and descriptions are clipped to vani's bounds; a value too long to read for personal data is withheld", () => {
-    const b = buildAutofillRequest([src(info("L".repeat(1200), { kind: "textarea", value: ["v".repeat(9000)] }))], {
+  test("labels, values and descriptions are clipped to vani's bounds; a long value is read for personal data, not withheld for its length", () => {
+    const b = buildAutofillRequest([src(info("L".repeat(1200), { kind: "textarea" })), src(info("Summary", { kind: "textarea", value: ["v".repeat(9000)] }))], {
       provider: "", job: { ...JOB, description: "d".repeat(30_000) }, href: "javascript:alert(1)", bank: bankOf([]),
     });
     if (!b.ok) throw new Error(b.error);
-    const f = b.built.request.fields[0]!;
-    expect(f.label.length).toBe(1000);
-    expect(f.value).toBeUndefined();
-    expect(f.value_withheld).toBe(true);
-    expect(JSON.stringify(b.built.request)).not.toContain("v".repeat(1001));
+    expect(b.built.request.fields[0]!.label.length).toBe(1000);
+    // The value is clipped to 8000 and sent, read for personal data like any other; a 1200-character question cannot be read, so its value would be withheld.
+    const f = b.built.request.fields[1]!;
+    expect(f.value![0]!.length).toBe(8000);
+    expect(f.value_withheld).toBeUndefined();
     expect(b.built.request.job.description.length).toBe(20_000);
     expect(b.built.request.job.url).toBe("");
   });
