@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,7 +72,10 @@ func stringLeaves(v reflect.Value, out *[]reflect.Value) {
 
 // sentinelRequest fills every string of the request with a harmless value and
 // saves one first name, the sentinel, so planting it anywhere is a leak.
-func sentinelRequest() Request {
+func sentinelRequest() Request { return sentinelRequestAs("first name", "First name") }
+
+// sentinelRequestAs saves the sentinel name under one wording.
+func sentinelRequestAs(key, label string) Request {
 	return Request{V: 1, Provider: "claude-code", Model: "m",
 		Job: Job{Company: "Acme", Title: "Engineer", Description: "Build things.\nSecond line.", URL: "https://boards.example.invalid/acme/1"},
 		Fields: []Field{
@@ -81,7 +85,7 @@ func sentinelRequest() Request {
 				Fill: Fill{State: StateReview, Via: "fuzzy", Key: "arrangement", Note: "reworded", Reason: "r"}},
 		},
 		Bank: []Answer{
-			{Key: "first name", Labels: []string{"First name"}, Value: []string{"Zqsentinel"}, Kind: "text", UpdatedAt: "2026-11-01T00:00:00.000Z"},
+			{Key: key, Labels: []string{label}, Value: []string{"Zqsentinel"}, Kind: "text", UpdatedAt: "2026-11-01T00:00:00.000Z"},
 			{Key: "years of go", Labels: []string{"Years of Go", "Experience with Go"}, Value: []string{"7"}, Kind: "text", UpdatedAt: "2026-11-01T00:00:00.000Z"},
 			{Key: "arrangement", Labels: []string{"Preferred work arrangement"}, Value: []string{"Remote"}, Kind: "text", UpdatedAt: "2026-11-01T00:00:00.000Z"},
 		}}
@@ -90,23 +94,73 @@ func sentinelRequest() Request {
 // Whatever string of the request holds a saved name, the prompt does not.
 func TestPromptHoldsNoSentinelInAnyRequestString(t *testing.T) {
 	const sentinel = "Zqsentinel"
-	base := sentinelRequest()
-	var leaves []reflect.Value
-	stringLeaves(reflect.ValueOf(&base).Elem(), &leaves)
-	if len(leaves) < 30 {
-		t.Fatalf("only %d string fields found; the walk is not reaching the request", len(leaves))
-	}
-	for i := range leaves {
-		req := sentinelRequest()
-		var ls []reflect.Value
-		stringLeaves(reflect.ValueOf(&req).Elem(), &ls)
-		ls[i].SetString("ping " + sentinel + " pong")
-		p, err := UserPrompt(req)
-		if err != nil {
-			t.Fatalf("string %d: %v", i, err)
+	// The name is saved under each kind of own-name wording, so the walk covers the rule for each.
+	for _, w := range [][2]string{{"first name", "First name"}, {"name", "Name"}, {"full name as shown on your license", "Full name as shown on your license"}} {
+		base := sentinelRequestAs(w[0], w[1])
+		var leaves []reflect.Value
+		stringLeaves(reflect.ValueOf(&base).Elem(), &leaves)
+		if len(leaves) < 30 {
+			t.Fatalf("only %d string fields found; the walk is not reaching the request", len(leaves))
 		}
-		if strings.Contains(strings.ToLower(p), strings.ToLower(sentinel)) {
-			t.Errorf("string %d of the request (%s) reaches the prompt", i, describeLeaf(req, i))
+		for i := range leaves {
+			req := sentinelRequestAs(w[0], w[1])
+			var ls []reflect.Value
+			stringLeaves(reflect.ValueOf(&req).Elem(), &ls)
+			ls[i].SetString("ping " + sentinel + " pong")
+			p, err := UserPrompt(req)
+			if err != nil {
+				t.Fatalf("string %d: %v", i, err)
+			}
+			if strings.Contains(strings.ToLower(p), strings.ToLower(sentinel)) {
+				t.Errorf("saved as %q: string %d of the request (%s) reaches the prompt", w[1], i, describeLeaf(req, i))
+			}
+		}
+	}
+}
+
+// The own-name rule's word lists are pinned to the extension's by the shared vector.
+func TestOwnNameWordingVector(t *testing.T) {
+	v := loadContainment(t)
+	if len(v.OwnNames) < 100 {
+		t.Fatalf("vector has %d own-name cases", len(v.OwnNames))
+	}
+	for _, c := range v.OwnNames {
+		if got := ownNameWording(c.Text); got != c.Own {
+			t.Errorf("ownNameWording(%q) = %v, want %v", c.Text, got, c.Own)
+		}
+	}
+}
+
+// Which saved answers are searched for inside other text is decided by the own-name rule, in both directions.
+func TestOwnNameScenariosVector(t *testing.T) {
+	v := loadContainment(t)
+	if len(v.Scenarios) < 7 {
+		t.Fatalf("vector has %d scenarios", len(v.Scenarios))
+	}
+	for _, c := range v.Scenarios {
+		var fields []Field
+		for i, q := range c.Questions {
+			fields = append(fields, Field{ID: "a" + string(rune('0'+i)), Label: q.Text, Kind: "text", Fill: Fill{State: StateNone}})
+		}
+		var lines []string
+		for _, l := range c.Lines {
+			lines = append(lines, l.Text)
+		}
+		page, _ := pageOf(t, Request{V: 1, Job: Job{Company: "Acme", Title: "Engineer", Description: strings.Join(lines, "\n")}, Fields: fields, Bank: c.Bank})
+		sent := map[string]bool{}
+		for _, f := range page.Fields {
+			sent[f.Question] = true
+		}
+		for _, q := range c.Questions {
+			if sent[q.Text] != q.Sent {
+				t.Errorf("saved as %q: question %q sent %v, want %v", c.Bank[0].Labels[0], q.Text, sent[q.Text], q.Sent)
+			}
+		}
+		got := strings.Split(page.Posting.Description, "\n")
+		for _, l := range c.Lines {
+			if slices.Contains(got, l.Text) != l.Kept {
+				t.Errorf("saved as %q: description line %q kept %v, want %v", c.Bank[0].Labels[0], l.Text, !l.Kept, l.Kept)
+			}
 		}
 	}
 }
@@ -137,6 +191,21 @@ func describeLeaf(req Request, i int) string {
 }
 
 type containmentVector struct {
+	OwnNames []struct {
+		Text string `json:"text"`
+		Own  bool   `json:"own"`
+	} `json:"own_names"`
+	Scenarios []struct {
+		Bank      []Answer `json:"bank"`
+		Questions []struct {
+			Text string `json:"text"`
+			Sent bool   `json:"sent"`
+		} `json:"questions"`
+		Lines []struct {
+			Text string `json:"text"`
+			Kept bool   `json:"kept"`
+		} `json:"description_lines"`
+	} `json:"scenarios"`
 	Bank    []Answer `json:"bank"`
 	Answers []struct {
 		Key        string   `json:"key"`

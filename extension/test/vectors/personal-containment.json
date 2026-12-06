@@ -360,5 +360,687 @@
         "description": "We ship."
       }
     }
+  ],
+  "scenarios": [
+    {
+      "bank": [
+        {
+          "key": "name of referring employee",
+          "labels": [
+            "Name of referring employee"
+          ],
+          "kind": "text",
+          "value": [
+            "Will Zqref"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "text": "Will you relocate?",
+          "sent": true
+        },
+        {
+          "text": "Years of Go",
+          "sent": true
+        }
+      ],
+      "description_lines": [
+        {
+          "text": "Will relocate if asked.",
+          "kept": true
+        }
+      ]
+    },
+    {
+      "bank": [
+        {
+          "key": "emergency contact name",
+          "labels": [
+            "Emergency contact name"
+          ],
+          "kind": "text",
+          "value": [
+            "Grace Zqemer"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "text": "Grace period for start date?",
+          "sent": true
+        },
+        {
+          "text": "Years of Go",
+          "sent": true
+        }
+      ],
+      "description_lines": [
+        {
+          "text": "A grace period applies.",
+          "kept": true
+        }
+      ]
+    },
+    {
+      "bank": [
+        {
+          "key": "position name",
+          "labels": [
+            "Position name"
+          ],
+          "kind": "text",
+          "value": [
+            "Software Engineer"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "text": "Years of software experience",
+          "sent": true
+        },
+        {
+          "text": "Years of Go",
+          "sent": true
+        }
+      ],
+      "description_lines": [
+        {
+          "text": "Software teams ship weekly.",
+          "kept": true
+        }
+      ]
+    },
+    {
+      "bank": [
+        {
+          "key": "emergency contact first name",
+          "labels": [
+            "Emergency contact first name"
+          ],
+          "kind": "text",
+          "value": [
+            "Grace Zqemer"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "text": "Grace period for start date?",
+          "sent": true
+        },
+        {
+          "text": "Years of Go",
+          "sent": true
+        }
+      ],
+      "description_lines": [
+        {
+          "text": "A grace period applies.",
+          "kept": true
+        }
+      ]
+    },
+    {
+      "bank": [
+        {
+          "key": "name",
+          "labels": [
+            "Name"
+          ],
+          "kind": "text",
+          "value": [
+            "Zqbarena Zqbaresur"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "text": "Thanks Zqbarena, what is your notice period?",
+          "sent": false
+        },
+        {
+          "text": "Years of Go",
+          "sent": true
+        }
+      ],
+      "description_lines": [
+        {
+          "text": "Signed in as Zqbarena",
+          "kept": false
+        },
+        {
+          "text": "Build things.",
+          "kept": true
+        }
+      ]
+    },
+    {
+      "bank": [
+        {
+          "key": "legal name",
+          "labels": [
+            "Legal name"
+          ],
+          "kind": "text",
+          "value": [
+            "Zqlegalna Zqlegalsur"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "text": "Thanks Zqlegalna, what is your notice period?",
+          "sent": false
+        },
+        {
+          "text": "Years of Go",
+          "sent": true
+        }
+      ],
+      "description_lines": [
+        {
+          "text": "Signed in as Zqlegalna",
+          "kept": false
+        },
+        {
+          "text": "Build things.",
+          "kept": true
+        }
+      ]
+    },
+    {
+      "bank": [
+        {
+          "key": "full name as shown on your license",
+          "labels": [
+            "Full name as shown on your license"
+          ],
+          "kind": "text",
+          "value": [
+            "Zqlic Zqlicsur"
+          ]
+        }
+      ],
+      "questions": [
+        {
+          "text": "Thanks Zqlic, what is your notice period?",
+          "sent": false
+        },
+        {
+          "text": "Years of Go",
+          "sent": true
+        }
+      ],
+      "description_lines": [
+        {
+          "text": "Signed in as Zqlic",
+          "kept": false
+        },
+        {
+          "text": "Build things.",
+          "kept": true
+        }
+      ]
+    }
+  ],
+  "own_names": [
+    {
+      "text": "First name",
+      "own": true
+    },
+    {
+      "text": "Last name",
+      "own": true
+    },
+    {
+      "text": "Given name",
+      "own": true
+    },
+    {
+      "text": "Family name",
+      "own": true
+    },
+    {
+      "text": "Middle name",
+      "own": true
+    },
+    {
+      "text": "Full name",
+      "own": true
+    },
+    {
+      "text": "Legal name",
+      "own": true
+    },
+    {
+      "text": "Preferred name",
+      "own": true
+    },
+    {
+      "text": "Additional name",
+      "own": true
+    },
+    {
+      "text": "Your name",
+      "own": true
+    },
+    {
+      "text": "Name",
+      "own": true
+    },
+    {
+      "text": "Name*",
+      "own": true
+    },
+    {
+      "text": "name:",
+      "own": true
+    },
+    {
+      "text": "  NAME  ",
+      "own": true
+    },
+    {
+      "text": "given-name",
+      "own": true
+    },
+    {
+      "text": "family-name",
+      "own": true
+    },
+    {
+      "text": "additional-name",
+      "own": true
+    },
+    {
+      "text": "nickname",
+      "own": true
+    },
+    {
+      "text": "Preferred first name",
+      "own": true
+    },
+    {
+      "text": "Legal name",
+      "own": true
+    },
+    {
+      "text": "Full name as shown on your license",
+      "own": true
+    },
+    {
+      "text": "Name as shown on your state ID",
+      "own": true
+    },
+    {
+      "text": "Please state your full legal name",
+      "own": true
+    },
+    {
+      "text": "last_name",
+      "own": true
+    },
+    {
+      "text": "surname",
+      "own": true
+    },
+    {
+      "text": "forename",
+      "own": true
+    },
+    {
+      "text": "nickname",
+      "own": true
+    },
+    {
+      "text": "firstname",
+      "own": true
+    },
+    {
+      "text": "lastname",
+      "own": true
+    },
+    {
+      "text": "fullname",
+      "own": true
+    },
+    {
+      "text": "contact name",
+      "own": false
+    },
+    {
+      "text": "contact first name",
+      "own": false
+    },
+    {
+      "text": "emergency name",
+      "own": false
+    },
+    {
+      "text": "emergency first name",
+      "own": false
+    },
+    {
+      "text": "reference name",
+      "own": false
+    },
+    {
+      "text": "reference first name",
+      "own": false
+    },
+    {
+      "text": "referee name",
+      "own": false
+    },
+    {
+      "text": "referee first name",
+      "own": false
+    },
+    {
+      "text": "referrer name",
+      "own": false
+    },
+    {
+      "text": "referrer first name",
+      "own": false
+    },
+    {
+      "text": "referring name",
+      "own": false
+    },
+    {
+      "text": "referring first name",
+      "own": false
+    },
+    {
+      "text": "referral name",
+      "own": false
+    },
+    {
+      "text": "referral first name",
+      "own": false
+    },
+    {
+      "text": "employee name",
+      "own": false
+    },
+    {
+      "text": "employee first name",
+      "own": false
+    },
+    {
+      "text": "employer name",
+      "own": false
+    },
+    {
+      "text": "employer first name",
+      "own": false
+    },
+    {
+      "text": "manager name",
+      "own": false
+    },
+    {
+      "text": "manager first name",
+      "own": false
+    },
+    {
+      "text": "supervisor name",
+      "own": false
+    },
+    {
+      "text": "supervisor first name",
+      "own": false
+    },
+    {
+      "text": "recruiter name",
+      "own": false
+    },
+    {
+      "text": "recruiter first name",
+      "own": false
+    },
+    {
+      "text": "spouse name",
+      "own": false
+    },
+    {
+      "text": "spouse first name",
+      "own": false
+    },
+    {
+      "text": "partner name",
+      "own": false
+    },
+    {
+      "text": "partner first name",
+      "own": false
+    },
+    {
+      "text": "parent name",
+      "own": false
+    },
+    {
+      "text": "parent first name",
+      "own": false
+    },
+    {
+      "text": "guardian name",
+      "own": false
+    },
+    {
+      "text": "guardian first name",
+      "own": false
+    },
+    {
+      "text": "mother name",
+      "own": false
+    },
+    {
+      "text": "mother first name",
+      "own": false
+    },
+    {
+      "text": "father name",
+      "own": false
+    },
+    {
+      "text": "father first name",
+      "own": false
+    },
+    {
+      "text": "relative name",
+      "own": false
+    },
+    {
+      "text": "relative first name",
+      "own": false
+    },
+    {
+      "text": "friend name",
+      "own": false
+    },
+    {
+      "text": "friend first name",
+      "own": false
+    },
+    {
+      "text": "company name",
+      "own": false
+    },
+    {
+      "text": "company first name",
+      "own": false
+    },
+    {
+      "text": "school name",
+      "own": false
+    },
+    {
+      "text": "school first name",
+      "own": false
+    },
+    {
+      "text": "university name",
+      "own": false
+    },
+    {
+      "text": "university first name",
+      "own": false
+    },
+    {
+      "text": "college name",
+      "own": false
+    },
+    {
+      "text": "college first name",
+      "own": false
+    },
+    {
+      "text": "institution name",
+      "own": false
+    },
+    {
+      "text": "institution first name",
+      "own": false
+    },
+    {
+      "text": "organisation name",
+      "own": false
+    },
+    {
+      "text": "organisation first name",
+      "own": false
+    },
+    {
+      "text": "organization name",
+      "own": false
+    },
+    {
+      "text": "organization first name",
+      "own": false
+    },
+    {
+      "text": "position name",
+      "own": false
+    },
+    {
+      "text": "position first name",
+      "own": false
+    },
+    {
+      "text": "role name",
+      "own": false
+    },
+    {
+      "text": "role first name",
+      "own": false
+    },
+    {
+      "text": "job name",
+      "own": false
+    },
+    {
+      "text": "job first name",
+      "own": false
+    },
+    {
+      "text": "title name",
+      "own": false
+    },
+    {
+      "text": "title first name",
+      "own": false
+    },
+    {
+      "text": "file name",
+      "own": false
+    },
+    {
+      "text": "file first name",
+      "own": false
+    },
+    {
+      "text": "document name",
+      "own": false
+    },
+    {
+      "text": "document first name",
+      "own": false
+    },
+    {
+      "text": "user name",
+      "own": false
+    },
+    {
+      "text": "user first name",
+      "own": false
+    },
+    {
+      "text": "username name",
+      "own": false
+    },
+    {
+      "text": "username first name",
+      "own": false
+    },
+    {
+      "text": "login name",
+      "own": false
+    },
+    {
+      "text": "login first name",
+      "own": false
+    },
+    {
+      "text": "Name of referring employee",
+      "own": false
+    },
+    {
+      "text": "Emergency contact first name",
+      "own": false
+    },
+    {
+      "text": "Position name",
+      "own": false
+    },
+    {
+      "text": "Job title name",
+      "own": false
+    },
+    {
+      "text": "Name of your employer",
+      "own": false
+    },
+    {
+      "text": "Former names",
+      "own": false
+    },
+    {
+      "text": "honorific-prefix",
+      "own": false
+    },
+    {
+      "text": "honorific-suffix",
+      "own": false
+    },
+    {
+      "text": "Years of Go",
+      "own": false
+    },
+    {
+      "text": "Contact handle",
+      "own": false
+    },
+    {
+      "text": "Names",
+      "own": false
+    },
+    {
+      "text": "School name",
+      "own": false
+    }
   ]
 }

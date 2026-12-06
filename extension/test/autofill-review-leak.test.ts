@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildAutofillRequest, holdsIdentifying, identifyingWords, personalAnswer, type ReviewSource } from "../src/autofilljob";
+import { buildAutofillRequest, holdsIdentifying, ownNameWording, identifyingWords, personalAnswer, type ReviewSource } from "../src/autofilljob";
 import type { Answer, Bank, FieldInfo, Match } from "../src/types";
 
 // The one bug's shape on the wire: a string that reaches the request without passing the personal-data check.
@@ -36,7 +36,7 @@ function leaves(root: unknown, out: Leaf[] = []): Leaf[] {
 }
 
 const SENTINEL = "Zqsentinel";
-function plantable() {
+function plantable(nameKey = "first name", nameLabel = "First name") {
   const match: Match = { answer: answer("years of go", ["7"]), via: "label", score: 0.9, value: ["7"], note: "a note" };
   return {
     sources: [
@@ -44,7 +44,7 @@ function plantable() {
       src(info("Work arrangement", { kind: "select", options: ["Hybrid", "Remote"], value: ["Remote"] }), { filledBy: { key: "arrangement", review: true } }),
     ],
     bank: bankOf([
-      answer("first name", [SENTINEL], { labels: ["First name"], signatures: ["boards.example.invalid|applicant_first_name"] }),
+      answer(nameKey, [SENTINEL], { labels: [nameLabel], signatures: ["boards.example.invalid|applicant_first_name"] }),
       answer("years of go", ["7"], { labels: ["Years of Go", "Experience with Go"] }),
       answer("arrangement", ["Remote"], { labels: ["Preferred work arrangement"] }),
     ]),
@@ -54,22 +54,32 @@ function plantable() {
 }
 
 describe("every string that reaches the request has passed the check", () => {
-  test("a saved name planted in any input string never reaches the wire request", () => {
-    const n = leaves(plantable()).length;
-    expect(n).toBeGreaterThan(30);
-    const leaked: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const o = plantable();
-      const l = leaves(o)[i]!;
-      (l.parent as Record<string | number, unknown>)[l.key] = "ping " + SENTINEL + " pong";
-      const r = buildAutofillRequest(o.sources, { provider: "claude-code", job: o.job, href: o.href, bank: o.bank });
-      if (r.ok && JSON.stringify(r.built.request).toLowerCase().includes(SENTINEL.toLowerCase())) leaked.push(i);
-    }
-    expect(leaked).toEqual([]);
-  });
+  // The name is saved under each kind of own-name wording, so the walk covers the rule for each.
+  for (const [key, label] of [["first name", "First name"], ["name", "Name"], ["full name as shown on your license", "Full name as shown on your license"]] as const) {
+    test(`a saved name (saved as "${label}") planted in any input string never reaches the wire request`, () => {
+      const n = leaves(plantable(key, label)).length;
+      expect(n).toBeGreaterThan(30);
+      const leaked: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const o = plantable(key, label);
+        const l = leaves(o)[i]!;
+        (l.parent as Record<string | number, unknown>)[l.key] = "ping " + SENTINEL + " pong";
+        const r = buildAutofillRequest(o.sources, { provider: "claude-code", job: o.job, href: o.href, bank: o.bank });
+        if (r.ok && JSON.stringify(r.built.request).toLowerCase().includes(SENTINEL.toLowerCase())) leaked.push(i);
+      }
+      expect(leaked).toEqual([]);
+    });
+  }
 });
 
+interface Scenario {
+  bank: { key: string; labels: string[]; kind: string; value: string[] }[];
+  questions: { text: string; sent: boolean }[];
+  description_lines: { text: string; kept: boolean }[];
+}
 interface Vector {
+  own_names: { text: string; own: boolean }[];
+  scenarios: Scenario[];
   bank: { key: string; labels: string[]; kind: string; value: string[] }[];
   answers: { key: string; labels: string[]; value: string[]; key_sent: boolean; labels_sent: string[] }[];
   postings: { job: { company: string; title: string; description: string }; sent: { company: string; title: string; description: string } }[];
@@ -98,6 +108,30 @@ describe("the containment vector's answers and postings (vani reads the same fil
       const j = b.request.job;
       expect({ company: j.company, title: j.title, description: j.description }).toEqual(c.sent);
     }
+  });
+});
+
+describe("which saved answers are searched for inside other text: the own-name rule, in both directions (vani reads the same file)", () => {
+  test("a name that is not the applicant's hides nothing; the applicant's own name, however worded, is found", async () => {
+    const v = await loadVector();
+    expect(v.scenarios.length).toBeGreaterThan(6);
+    for (const c of v.scenarios) {
+      const who = c.bank[0]!.labels[0]!;
+      const job = { company: "Acme", title: "Engineer", description: c.description_lines.map(l => l.text).join("\n") };
+      const b = build(c.questions.map(q => src(info(q.text))), bankOf(c.bank.map(a => answer(a.key, a.value, { labels: a.labels, kind: a.kind }))), job);
+      const sent = b.request.fields.map(f => f.label);
+      for (const q of c.questions) expect([who, q.text, sent.includes(q.text)]).toEqual([who, q.text, q.sent]);
+      const got = b.request.job.description.split("\n");
+      for (const l of c.description_lines) expect([who, l.text, got.includes(l.text)]).toEqual([who, l.text, l.kept]);
+    }
+  });
+});
+
+describe("the own-name rule's word lists match vani's", () => {
+  test("each wording is the applicant's own name, or not, as vani reads it", async () => {
+    const v = await loadVector();
+    expect(v.own_names.length).toBeGreaterThan(99);
+    for (const c of v.own_names) expect([c.text, ownNameWording(c.text)]).toEqual([c.text, c.own]);
   });
 });
 

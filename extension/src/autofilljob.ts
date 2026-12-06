@@ -255,39 +255,48 @@ function identifyingAnswer(a: Pick<Answer, "key" | "labels" | "kind" | "value">)
   const ws = [a.key, ...(Array.isArray(a.labels) ? a.labels : [])].filter((w): w is string => typeof w === "string");
   return ws.some(w => {
     if (PLACES.has(contactOf(w)) || PLACES.has(autocompleteKey(w))) return false;
-    const t = withoutThingName(withoutPlaces(w));
-    return personalToken(t) && !sensitiveWording(t);
+    return identifyingWording(w);
   });
 }
 
 /**
- * Words that make a "name" the name of a thing or of somebody else, not the applicant's: "school name", "company name",
- * "reference name". Their values are not looked for inside other text ("Which university did you attend?"). vani's
- * thingWords; test/vectors/personal-containment.json pins the two.
+ * The own-name rule (vani's autofill/personal.go: ownNameQualifiers, ownNameWords, nameWords, otherParty; these lists must
+ * match its lists word for word, and test/vectors/personal-containment.json, own_names, is the check). For a wording with a
+ * name word, which saved answers are looked for inside other text is decided by allow-list: it names the APPLICANT'S OWN
+ * NAME when it is just "name", or carries an own-name qualifier, and names no other person or party. A wording with no
+ * name word keeps the contact reading. The value of any personal answer is withheld whatever this says.
  */
-const THING_WORDS: ReadonlySet<string> = new Set([
-  "school", "university", "college", "institution", "institute", "academy", "company", "employer", "organization",
-  "organisation", "business", "firm", "client", "customer", "program", "programme", "degree", "course", "major",
-  "certification", "certificate", "license", "licence", "project", "product", "team", "department", "manager",
-  "supervisor", "reference", "referee", "referrer", "recruiter", "file", "domain", "host", "brand",
-]);
-const isNameWord = (p: string): boolean => p === "name" || p === "names";
+const OWN_NAME_QUALIFIERS: readonly string[] = ["first", "last", "given", "family", "middle", "full", "legal", "preferred", "additional", "your"];
+const OWN_NAME_WORDS: readonly string[] = ["surname", "forename", "nickname", "firstname", "lastname", "fullname"];
+const NAME_WORDS: readonly string[] = ["name", "names", "username"];
+const OTHER_PARTY: readonly string[] = [
+  "contact", "emergency", "reference", "referee", "referrer", "referring", "referral", "employee", "employer",
+  "manager", "supervisor", "recruiter", "spouse", "partner", "parent", "guardian", "mother", "father", "relative",
+  "friend", "company", "school", "university", "college", "institution", "organisation", "organization",
+  "position", "role", "job", "title", "file", "document", "user", "username", "login",
+];
 
-/** A wording as words, its name words left out when it names a thing (THING_WORDS): "school name" says nothing identifying, "first name" does. */
-function withoutThingName(w: string): string {
-  const ps = words(w).split(" ").filter(p => p !== "");
-  return (ps.some(p => THING_WORDS.has(p)) ? ps.filter(p => !isNameWord(p)) : ps).join(" ");
-}
+const wordsOf = (w: string): string[] => words(w).split(" ").filter(p => p !== "");
 
-/** Whether a wording asks for a person's name: it has a name word and names no thing (vani's personNameWording). */
-function personNameWording(w: string): boolean {
-  const ps = words(w).split(" ");
-  return ps.some(isNameWord) && !ps.some(p => THING_WORDS.has(p));
+/** Whether a wording names the applicant's own name (vani's ownNameWording). */
+export function ownNameWording(w: string): boolean {
+  const ps = wordsOf(w);
+  if (ps.some(p => OTHER_PARTY.includes(p))) return false;
+  if (ps.length === 1 && ps[0] === "name") return true;
+  if (ps.some(p => OWN_NAME_WORDS.includes(p))) return true;
+  return ps.some(p => p === "name" || p === "names") && ps.some(p => OWN_NAME_QUALIFIERS.includes(p));
 }
 
 /** A wording as words with its place words left out, so "City" names nothing identifying and "Name as shown on your state ID" still names a name. */
 function withoutPlaces(w: string): string {
   return words(w).split(" ").filter(p => !PLACES.has(p)).join(" ");
+}
+
+/** Whether one wording of an answer makes its value searchable inside other text (vani's identifyingWording). */
+function identifyingWording(w: string): boolean {
+  if (wordsOf(w).some(p => NAME_WORDS.includes(p) || OWN_NAME_WORDS.includes(p))) return ownNameWording(w);
+  const t = withoutPlaces(w);
+  return personalToken(t) && !sensitiveWording(t);
 }
 
 /**
@@ -302,7 +311,7 @@ export function identifyingWords(answers: readonly Answer[]): string[] {
   };
   for (const a of answers) {
     if (!Array.isArray(a.value) || !identifyingAnswer(a)) continue;
-    const named = [a.key, ...a.labels].some(w => typeof w === "string" && personNameWording(w));
+    const named = [a.key, ...a.labels].some(w => typeof w === "string" && ownNameWording(w));
     for (const v of a.value) {
       if (typeof v !== "string") continue;
       add(v);

@@ -107,41 +107,69 @@ func identifying(a Answer) bool {
 	if slices.Contains(contactKinds, a.Kind) || slices.ContainsFunc(a.Value, contactShaped) {
 		return true
 	}
-	return slices.ContainsFunc(append([]string{a.Key}, a.Labels...), func(w string) bool {
-		t := withoutThingName(withoutPlaces(w))
-		return fieldtriage.Personal(t) && fieldtriage.Sensitive(t) == ""
-	})
+	return slices.ContainsFunc(append([]string{a.Key}, a.Labels...), identifyingWording)
 }
 
-// thingWords make a "name" the name of a thing or of somebody else, not the
-// applicant's: "school name", "company name", "reference name". Their values
-// are not looked for inside other text ("Which university did you attend?").
-var thingWords = []string{
-	"school", "university", "college", "institution", "institute", "academy", "company", "employer", "organization",
-	"organisation", "business", "firm", "client", "customer", "program", "programme", "degree", "course", "major",
-	"certification", "certificate", "license", "licence", "project", "product", "team", "department", "manager",
-	"supervisor", "reference", "referee", "referrer", "recruiter", "file", "domain", "host", "brand",
-}
-
-// isNameWord reports whether p is the word "name" or "names".
-func isNameWord(p string) bool { return p == "name" || p == "names" }
-
-// withoutThingName is a wording as words, with its name words left out when it
-// names a thing (thingWords), so "school name" says nothing identifying and
-// "first name" still does.
-func withoutThingName(w string) string {
-	ps := strings.Fields(words(w))
-	if !slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(thingWords, p) }) {
-		return strings.Join(ps, " ")
+// The own-name rule. Which saved answers are looked for inside other text (as
+// whole words, each word of a name too) is decided here for a wording that has
+// a name word, by allow-list: it names the APPLICANT'S OWN NAME when it is just
+// "name", or carries an own-name qualifier, and names no other person or party.
+// A wording with no name word keeps the contact reading (fieldtriage.Personal).
+// Only this list decides what is searched for; the value of any answer
+// fieldtriage reads as personal is withheld whatever it says. The extension's
+// copy (extension/src/autofilljob.ts: OWN_NAME_QUALIFIERS, OWN_NAME_WORDS,
+// NAME_WORDS, OTHER_PARTY) must match these lists word for word;
+// extension/test/vectors/personal-containment.json (own_names) is the check.
+var (
+	// ownNameQualifiers make "<qualifier> name" the applicant's name ("your" is
+	// read anywhere in the wording: "Name as shown on your ID").
+	ownNameQualifiers = []string{"first", "last", "given", "family", "middle", "full", "legal", "preferred", "additional", "your"}
+	// ownNameWords are the applicant's name by themselves.
+	ownNameWords = []string{"surname", "forename", "nickname", "firstname", "lastname", "fullname"}
+	// nameWords are the words that make a wording a name wording at all.
+	nameWords = []string{"name", "names", "username"}
+	// otherParty words make a name wording somebody else's or something else's.
+	otherParty = []string{
+		"contact", "emergency", "reference", "referee", "referrer", "referring", "referral", "employee", "employer",
+		"manager", "supervisor", "recruiter", "spouse", "partner", "parent", "guardian", "mother", "father", "relative",
+		"friend", "company", "school", "university", "college", "institution", "organisation", "organization",
+		"position", "role", "job", "title", "file", "document", "user", "username", "login",
 	}
-	return strings.Join(slices.DeleteFunc(ps, isNameWord), " ")
+)
+
+// nameWording reports whether the wording's words (words) make it a name wording.
+func nameWording(ps []string) bool {
+	return slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(nameWords, p) || slices.Contains(ownNameWords, p) })
 }
 
-// personNameWording reports whether a wording asks for a person's name: it has
-// a name word and names no thing (thingWords).
-func personNameWording(w string) bool {
+// ownNameWording reports whether a wording names the applicant's own name: it is
+// just "name", or has an own-name word, or a name word with an own-name
+// qualifier, and it names no other person or party (otherParty).
+func ownNameWording(w string) bool {
 	ps := strings.Fields(words(w))
-	return slices.ContainsFunc(ps, isNameWord) && !slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(thingWords, p) })
+	if slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(otherParty, p) }) {
+		return false
+	}
+	switch {
+	case len(ps) == 1 && ps[0] == "name":
+		return true
+	case slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(ownNameWords, p) }):
+		return true
+	}
+	return slices.ContainsFunc(ps, func(p string) bool { return p == "name" || p == "names" }) &&
+		slices.ContainsFunc(ps, func(p string) bool { return slices.Contains(ownNameQualifiers, p) })
+}
+
+// identifyingWording reports whether one wording of an answer makes its value
+// searchable inside other text: a name wording by the own-name rule, any other
+// by the contact reading with its place words left out and the guarded
+// subjects excluded (a work-authorization "Yes" is everyday text elsewhere).
+func identifyingWording(w string) bool {
+	if nameWording(strings.Fields(words(w))) {
+		return ownNameWording(w)
+	}
+	t := withoutPlaces(w)
+	return fieldtriage.Personal(t) && fieldtriage.Sensitive(t) == ""
 }
 
 // Reading long text. fieldtriage reads text of at most MaxLabelRunes and calls
@@ -229,7 +257,7 @@ func identWords(bank []Answer) []string {
 		}
 		named := false
 		for _, w := range append([]string{a.Key}, a.Labels...) {
-			named = named || personNameWording(w)
+			named = named || ownNameWording(w)
 		}
 		for _, v := range a.Value {
 			add(v)
