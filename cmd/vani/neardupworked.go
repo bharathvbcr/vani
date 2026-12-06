@@ -1,0 +1,373 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/letterstore"
+	"github.com/bharathvbcr/Vani/internal/manualtriage"
+	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/resumestore"
+)
+
+// workedOn says which postings the owner has done something with, for the
+// near-duplicate stage's digested job-board postings
+// (pipeline.NearDupOptions.WorkedOn): a posting already shown that the owner
+// worked on is never demoted. It reads the stores under the state directory
+// that record the owner's own work by posting key:
+//
+//   - marks: any entry, a mark, a note or an application stage;
+//   - eval labels (eval/labels): a would_apply or triage label the owner gave,
+//     the audit's answers included;
+//   - manual triage readings (retriage): a re-triage the owner asked for;
+//   - resumes: a resume built for the posting (any version);
+//   - cover letters: a letter built for the posting.
+//
+// Marks, labels and manual triage are read once; resumes and letters are
+// probed per key, and the answers kept. The stage asks only about a would-be
+// duplicate, so a run probes at most once per digested job-board posting it
+// would fold.
+//
+// It fails closed only where the owner's work on some posting could really be
+// hidden. A line of marks, labels or manual triage that its store does not
+// read (malformed, or another schema version) but that names a readable
+// posting key protects that key and is counted (tolerated); a store whose own
+// reader refuses it is read by key (keyOnly), every line's key protecting its
+// posting. A line whose key cannot be read, a file over its bound, or a store
+// that cannot be opened protects every posting; a probe that fails protects
+// its posting. Either way note says the check could not run, so it never
+// reads as a pass. The note names the store, never its error: a store's error
+// can quote a posting key or a line of the file, and a stage summary carries
+// no posting key.
+type workedOn struct {
+	keys    map[posting.Key]bool
+	resumes *resumestore.Store
+	letters string // the letters directory
+
+	unread []string    // stores that could not be read: every posting is protected
+	stores []storeRead // what each line store gave
+
+	mu         sync.Mutex
+	probed     map[posting.Key]bool
+	probeFails map[string]int // store -> postings it could not be asked about
+}
+
+// storeRead is what reading one line store gave: Keys protected, Tolerated
+// lines that did not read but named a key, KeyOnly when the store's own
+// reader refused it and its lines were read by key, Unread when it protects
+// everything.
+type storeRead struct {
+	Name      string
+	Keys      int
+	Tolerated int
+	KeyOnly   bool
+	Unread    bool
+
+	seen map[posting.Key]bool // the postings counted in Keys, for a read by key
+}
+
+// The line stores' files, as the stores name them, and the bounds a read by
+// key keeps. marks and manualtriage bound their files themselves; eval does
+// not, so its labels get one here.
+const (
+	marksFile          = "marks.jsonl"  // marks' fileName
+	marksStagesFile    = "stages.jsonl" // marks' stagesName
+	maxLabelsFileBytes = 64 << 20
+	maxKeyedLineBytes  = 1 << 20
+	maxKeyedLines      = 1_000_000
+)
+
+// errOverBound is a store over the bound a read by key keeps: it could not be
+// read.
+var errOverBound = errors.New("over its bound")
+
+// readWorkedOn reads the owner's work in stateDir. Labels are read from the
+// default label directory (eval/labels): labels kept elsewhere with
+// --labels are not seen.
+func readWorkedOn(stateDir string) *workedOn {
+	w := &workedOn{keys: map[posting.Key]bool{}, probed: map[posting.Key]bool{}, probeFails: map[string]int{}, letters: letterstore.Dir(stateDir)}
+	w.readMarks(stateDir, true)
+	w.readLabels(stateDir)
+	w.readManualTriage(stateDir)
+	if s, err := resumestore.Open(stateDir); err != nil {
+		w.unread = append(w.unread, "resumes")
+	} else {
+		w.resumes = s
+	}
+	return w
+}
+
+// readMarks reads the marks store: through marks.Read when strict (it takes
+// the store's shared lock), and by key when that read fails or strict is false.
+func (w *workedOn) readMarks(stateDir string, strict bool) {
+	sr := storeRead{Name: "marks"}
+	dir := marks.Dir(stateDir)
+	if strict {
+		if m, err := marks.Read(dir); err == nil {
+			for k := range m {
+				w.keys[k] = true
+			}
+			sr.Keys = len(m)
+			w.stores = append(w.stores, sr)
+			return
+		}
+	}
+	sr.KeyOnly = true
+	w.readByKey(&sr, filepath.Join(dir, marksFile), marks.MaxFileBytes)
+	if !sr.Unread {
+		w.readByKey(&sr, filepath.Join(dir, marksStagesFile), marks.MaxStageFileBytes)
+	}
+	w.stores = append(w.stores, sr)
+}
+
+// readLabels reads the labels: lines eval reads give their keys, and lines it
+// does not are read again by key.
+func (w *workedOn) readLabels(stateDir string) {
+	sr := storeRead{Name: "labels"}
+	dir := filepath.Join(stateDir, "eval", "labels")
+	path := filepath.Join(dir, eval.LabelsFile)
+	if st, err := os.Lstat(path); err == nil && st.Size() > maxLabelsFileBytes {
+		w.fail(&sr, "labels")
+		w.stores = append(w.stores, sr)
+		return
+	}
+	labels, bad, err := eval.LabelsAt(dir)
+	if err != nil {
+		w.fail(&sr, "labels")
+		w.stores = append(w.stores, sr)
+		return
+	}
+	for k := range labels {
+		w.keys[k] = true
+	}
+	sr.Keys = len(labels)
+	if bad > 0 {
+		sr.seen = map[posting.Key]bool{}
+		for k := range labels {
+			sr.seen[k] = true
+		}
+		w.readByKey(&sr, path, maxLabelsFileBytes)
+		if !sr.Unread {
+			sr.Tolerated = bad
+		}
+	}
+	w.stores = append(w.stores, sr)
+}
+
+// readManualTriage reads the manual triage readings, by key when its reader
+// refuses the file.
+func (w *workedOn) readManualTriage(stateDir string) {
+	sr := storeRead{Name: "manual triage"}
+	dir := manualtriage.Dir(stateDir)
+	if r, err := manualtriage.Read(dir); err == nil {
+		for k := range r {
+			w.keys[k] = true
+		}
+		sr.Keys = len(r)
+	} else {
+		sr.KeyOnly = true
+		w.readByKey(&sr, manualtriage.File(dir), manualtriage.MaxFileBytes)
+	}
+	w.stores = append(w.stores, sr)
+}
+
+// readByKey protects the posting key of every line of path, and adds them to
+// sr.Keys. A missing file has none. A line whose key cannot be read, or a file
+// that cannot be read or is over maxBytes or maxKeyedLines, protects every
+// posting (sr.Unread).
+func (w *workedOn) readByKey(sr *storeRead, path string, maxBytes int64) {
+	keys, unreadable, err := keysByLine(path, maxBytes)
+	switch {
+	case err != nil:
+		w.fail(sr, sr.Name)
+	case unreadable > 0:
+		w.fail(sr, fmt.Sprintf("%s: %d line(s) without a readable posting key", sr.Name, unreadable))
+	default:
+		if sr.seen == nil {
+			sr.seen = map[posting.Key]bool{}
+		}
+		for _, k := range keys {
+			w.keys[k] = true
+			sr.seen[k] = true
+		}
+		sr.Keys = len(sr.seen)
+	}
+}
+
+func (w *workedOn) fail(sr *storeRead, why string) {
+	sr.Unread = true
+	w.unread = append(w.unread, why)
+}
+
+// keysByLine reads the "key" of each line of a JSON-lines file, whatever else
+// the line holds, so a line of another schema version still names its
+// posting. A missing file has none. unreadable counts the non-blank lines
+// whose key does not read (not JSON, no key, not a posting key, over
+// maxKeyedLineBytes). A file that is not regular, is over maxBytes or holds
+// more than maxKeyedLines lines is an error.
+func keysByLine(path string, maxBytes int64) (keys []posting.Key, unreadable int, err error) {
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	if st.Size() > maxBytes {
+		return nil, 0, errOverBound
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(io.LimitReader(f, maxBytes+1), 64<<10)
+	var read int64
+	for lines := 0; ; lines++ {
+		if lines >= maxKeyedLines {
+			return nil, 0, errOverBound
+		}
+		line, tooLong, err := readBoundedLine(r, maxKeyedLineBytes)
+		read += int64(len(line))
+		if read > maxBytes {
+			return nil, 0, errOverBound
+		}
+		if strings.TrimSpace(line) != "" {
+			var v struct {
+				Key string `json:"key"`
+			}
+			if tooLong || json.Unmarshal([]byte(line), &v) != nil || marks.CheckKey(posting.Key(v.Key)) != nil {
+				unreadable++
+			} else {
+				keys = append(keys, posting.Key(v.Key))
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return keys, unreadable, nil
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+}
+
+// readBoundedLine is one line without its newline; bytes past max are
+// dropped and tooLong says so. err is io.EOF with the last line.
+func readBoundedLine(r *bufio.Reader, max int) (line string, tooLong bool, err error) {
+	var b []byte
+	for {
+		chunk, isPrefix, e := r.ReadLine()
+		if e != nil {
+			return string(b), tooLong, e
+		}
+		if len(b)+len(chunk) > max {
+			tooLong = true
+		} else {
+			b = append(b, chunk...)
+		}
+		if !isPrefix {
+			return string(b), tooLong, nil
+		}
+	}
+}
+
+// protects reports whether the owner worked on k, or whether that could not
+// be told. It is safe for concurrent use.
+func (w *workedOn) protects(k posting.Key) bool {
+	if len(w.unread) > 0 || w.keys[k] {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if v, ok := w.probed[k]; ok {
+		return v
+	}
+	v := w.probe(k)
+	w.probed[k] = v
+	return v
+}
+
+// probe asks the resume and letter stores about k. The caller holds mu.
+func (w *workedOn) probe(k posting.Key) bool {
+	sum, err := w.resumes.Summary(string(k))
+	if err != nil {
+		w.probeFailed("resumes")
+		return true
+	}
+	if sum.Versions > 0 {
+		return true
+	}
+	folder, err := letterstore.Folder(string(k))
+	if err != nil {
+		w.probeFailed("letters")
+		return true
+	}
+	switch _, err := os.Lstat(filepath.Join(w.letters, folder)); {
+	case err == nil:
+		return true // a letter was built for it
+	case errors.Is(err, os.ErrNotExist):
+		return false
+	default:
+		w.probeFailed("letters")
+		return true
+	}
+}
+
+// probeFailed records that store could not be asked about a posting. The
+// caller holds mu.
+func (w *workedOn) probeFailed(store string) {
+	w.probeFails[store]++
+}
+
+// note is one line naming the checks that could not run: a store not read
+// (every digested job-board posting was protected) or a posting whose stores
+// could not be asked (that posting was protected). Empty when every check
+// ran. Read it after the stage.
+func (w *workedOn) note() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var parts []string
+	if len(w.unread) > 0 {
+		parts = append(parts, "owner's work unreadable, no digested job-board posting demoted: "+strings.Join(w.unread, "; "))
+	}
+	if len(w.probeFails) > 0 {
+		var fails []string
+		for _, store := range []string{"resumes", "letters"} {
+			if n := w.probeFails[store]; n > 0 {
+				fails = append(fails, fmt.Sprintf("%s (%d)", store, n))
+			}
+		}
+		parts = append(parts, "owner's work unreadable for some postings, kept: "+strings.Join(fails, ", "))
+	}
+	return oneLine(strings.Join(parts, "; "), maxStageNote)
+}
+
+// tolerated is one line naming the stores read in part by key: label lines
+// that did not read but named a posting, and stores whose own reader refused
+// them. It is not a failure (every posting they name is protected), and is
+// empty when every store read cleanly.
+func (w *workedOn) tolerated() string {
+	var parts []string
+	for _, s := range w.stores {
+		switch {
+		case s.Unread:
+		case s.KeyOnly:
+			parts = append(parts, s.Name+": read by key")
+		case s.Tolerated > 0:
+			parts = append(parts, fmt.Sprintf("%s: %d line(s) read by key", s.Name, s.Tolerated))
+		}
+	}
+	return oneLine(strings.Join(parts, "; "), maxStageNote)
+}

@@ -27,6 +27,7 @@ func TestClosedOrDroppedSplitsDuplicatesByMethod(t *testing.T) {
 		{posting.Dead, nil, "closed:dead"},
 		{posting.Dead, map[string]string{pipeline.AnnDupMethod: "shingle"}, "closed:dead"},
 		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: pipeline.DupMethodShingle}, "closed:duplicate:shingle"},
+		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: pipeline.DupMethodShingleBoard}, "closed:duplicate:shingle-board"},
 		{posting.Duplicate, nil, "closed:duplicate:other"},
 		{posting.Duplicate, map[string]string{pipeline.DuplicateOfKey: "gh:y:1"}, "closed:duplicate:other"},
 		{posting.Duplicate, map[string]string{pipeline.AnnDupMethod: ""}, "closed:duplicate:other"},

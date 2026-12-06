@@ -211,6 +211,28 @@ type nearDupSummary struct {
 	Partial           bool `json:"partial,omitempty"`
 	SimilarityErrors  int  `json:"similarity_errors,omitempty"`
 	SimilaritySkipped int  `json:"similarity_skipped,omitempty"`
+	// Subjects are the postings the stage could demote or annotate (Records is
+	// every open posting it indexed, a survivor at least); Examined is how
+	// many of the Subjects it decided. DigestedBoardSubjects,
+	// DigestedBoardDuplicates and DigestedBoardKept are the digested job-board
+	// postings judged, demoted, and kept because the owner had worked on them;
+	// DigestedBoardWaiting the ones left as candidates because the posting they
+	// repeat is not yet digested (they fold once it is); PlaceWidened the
+	// duplicates folded by the job-board place rule. Additive.
+	Subjects                int `json:"subjects,omitempty"`
+	DigestedBoardSubjects   int `json:"digested_board_subjects,omitempty"`
+	DigestedBoardDuplicates int `json:"digested_board_duplicates,omitempty"`
+	DigestedBoardKept       int `json:"digested_board_kept,omitempty"`
+	DigestedBoardWaiting    int `json:"digested_board_waiting,omitempty"`
+	PlaceWidened            int `json:"place_widened,omitempty"`
+	// WorkedOnUnread names the owner's-work checks that could not run (a store
+	// not read protected every digested job-board posting). A check that could
+	// not run makes the run need attention; it is not a pass. Additive.
+	WorkedOnUnread string `json:"worked_on_unread,omitempty"`
+	// WorkedOnTolerated names the owner's-work stores read in part by key
+	// (a line another schema wrote, or a store its own reader refused): every
+	// posting they name was protected, so it is not a failure. Additive.
+	WorkedOnTolerated string `json:"worked_on_tolerated,omitempty"`
 	// SimilarityFirstError is the first failed reading's error, one line;
 	// SimilarityNoData the pairs with nothing to compare (a blank
 	// description), which are not errors.
@@ -231,6 +253,8 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		Duplicates: nd.Duplicates, Siblings: nd.Siblings, Candidates: nd.Candidates,
 		Partial: nd.Partial, SimilarityErrors: nd.SimilarityErrors, SimilaritySkipped: nd.SimilaritySkipped,
 		SimilarityFirstError: oneLine(nd.SimilarityFirstError, maxStageNote), SimilarityNoData: nd.SimilarityNoData,
+		Subjects: nd.Subjects, DigestedBoardSubjects: nd.DigestedBoardSubjects, DigestedBoardDuplicates: nd.DigestedBoardDuplicates,
+		DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting, PlaceWidened: nd.PlaceWidened,
 	}
 	if err != nil {
 		s.Note = oneLine(err.Error(), maxStageNote)

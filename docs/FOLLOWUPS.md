@@ -213,11 +213,35 @@ search API) and `ro` (Remote OK API). Left:
   with Retry-After 39 s, right after about 15 manual probes. The board was left unchanged to retry
   next run, as a throttled board should be. A second run minutes later listed 928 postings in 47
   pages ("machine learning engineer", country=US, seniority=Senior).
-- **Duplicates of employer boards.** A job listed both on Himalayas and on a watched employer board
-  folds only when `twinOf` matches (same link, or identical company|title|location), or when the
-  near-duplicate annotation catches the description. A job board's location ("United States") rarely
-  matches the employer's ("San Francisco, CA"), so expect near-duplicate annotations rather than
-  exact folds. Not measured on live data.
+- **Duplicates of employer boards.** Since 2026-12-05 the near-duplicate stage folds a job board's
+  copy of an employer's posting, digested ones included, with a place test that only needs the
+  places not to conflict and never crosses a country (docs/RUNTIME.md "Near-duplicates"). On a copy
+  of the live ledger taken 2026-12-05 (149,554 records) the first run folded 1,614 postings, all of
+  them digested job-board ones: Dice 1,072 (966 onto an employer posting, 106 onto another job-board
+  one), Himalayas 508, Remote OK 34; 859 of them by the widened place test. None waited for an
+  undigested survivor. A second run wrote nothing. Residuals, not fixed:
+  - Of 7,970 digested Dice postings, 6,898 stay unfolded. 5,413 have no employer posting with the
+    same role title and text (no twin watched, or a different title); 429 are only candidates; 282
+    are siblings of another job board's posting.
+  - 275 are siblings of an employer posting at what reads as one place written two ways (a place
+    word of one side appears in the other's text; `internal/location`: "Mountain View, California
+    (HQ)", "US - Foster City, CA", a bare "San Francisco", a street address); 42 are at a different
+    place or country. The split is a text heuristic, not a hand check.
+  - 457 match an employer posting's role and text (0.90 or more) under another company name, which
+    `looseCompany` keeps apart: spellings ("AMD (Advanced Micro Devices)" vs "AMD", "Adobe Systems"
+    vs "Adobe", "HP Development Company, L.P." vs "HP Inc.") and staffing agencies listing an employer's role under
+    their own name.
+  - The country rule keeps apart what it cannot place: of the 16 folds the earlier rule made that it
+    now refuses, 7 are a region against a country inside it ("Europe" vs "Remote - Poland", "Asia" vs
+    "Remote - India") and 3 a list with a place no table knows against a country it names; those may
+    be the same job, left as siblings.
+  - Employer re-posts that were both digested before either was compared are never folded (an
+    employer's digested posting is not judged): 393 on an earlier copy, 69 of them one board watched
+    under two tokens (such as `ab:shield` and `ab:shieldai`). These two counts come from a separate
+    scan, not from the replay above, and were not re-measured.
+  - Wrong-way folds from before this change (an employer posting made a Duplicate of a job-board
+    one) would never be repaired, because closed records are not indexed. The copy holds none (0), so
+    no repair was built.
 - **Source credit.** The posting URL is the job board's own page, which is the link back both sites
   require. The digest names the source only through that link and the board's `hm`/`ro` code;
   there is no "via Himalayas" text. Adding a source field to `posting.Posting` is a contract change.
@@ -880,7 +904,9 @@ comment, so the next audit would report it as a bug. Line numbers are on main at
     - seniority ("Staff" vs "Senior Staff");
     - bracketed team or term ("(Fintech)"/"(Healthtech)", "(Summer 2027)"/"(Winter 2027)");
     - remote roles in other places, because every remote posting compared equal.
-  - Now a Duplicate needs the same `roleTitle` and the same places, remote included. The run gives
+  - Now a Duplicate needs the same `roleTitle` and the same places, remote included (since
+    2026-12-05 a job board's copy of an employer posting needs only places that do not conflict;
+    see "Duplicates of employer boards"). The run gives
     8 Duplicates, and all 8 are the same job. There are 160 candidates and 201 siblings, and a
     rerun writes nothing.
   - Tests: `TestNearDupDifferentRolesOnOneTemplateAreNeverDuplicates` and

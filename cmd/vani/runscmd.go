@@ -224,7 +224,7 @@ func runHasFailures(r runRecord, at time.Time) bool {
 	if lg := r.Logos; lg != nil && (lg.Failed > 0 || lg.StateReset != "") {
 		return true
 	}
-	if nd := r.NearDup; nd != nil && (nd.Partial || nd.SimilarityErrors > 0 || nd.SimilarityOff != "") {
+	if nd := r.NearDup; nd != nil && (nd.Partial || nd.SimilarityErrors > 0 || nd.SimilarityOff != "" || nd.WorkedOnUnread != "") {
 		return true
 	}
 	if semanticFailed(r.Semantic) || semanticFailed(r.SemanticPre) {
@@ -739,7 +739,7 @@ func (e *env) runReportOf(ref runRef, at time.Time, detail bool) runReport {
 		}
 		detailLines = append(detailLines, b.clean(line))
 	}
-	if nd := r.NearDup; nd != nil && (nd.Partial || nd.SimilarityErrors > 0 || nd.SimilarityOff != "") {
+	if nd := r.NearDup; nd != nil && (nd.Partial || nd.SimilarityErrors > 0 || nd.SimilarityOff != "" || nd.WorkedOnUnread != "") {
 		if nd.Partial || nd.SimilarityErrors > 0 {
 			line := fmt.Sprintf("Near-duplicates: partial=%t, %d similarity error(s)", nd.Partial, nd.SimilarityErrors)
 			if nd.SimilarityFirstError != "" {
@@ -752,6 +752,9 @@ func (e *env) runReportOf(ref runRef, at time.Time, detail bool) runReport {
 		}
 		if nd.SimilarityOff != "" {
 			detailLines = append(detailLines, b.clean("Near-duplicates: "+nd.SimilarityOff))
+		}
+		if nd.WorkedOnUnread != "" {
+			detailLines = append(detailLines, b.clean("Near-duplicates: "+nd.WorkedOnUnread))
 		}
 	}
 	if semanticFailed(r.Semantic) {

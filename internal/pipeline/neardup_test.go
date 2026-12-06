@@ -233,6 +233,9 @@ func TestNearDupNeverDemotesAMarkedOrDigestedPosting(t *testing.T) {
 			t.Fatalf("annotations %v", got)
 		}
 	})
+	// An employer's digested posting was already shown: it is indexed (a
+	// survivor for later postings) but never demoted or annotated, even when it
+	// is the later of two identical postings.
 	t.Run("digested", func(t *testing.T) {
 		l := openLedger(t)
 		first := ndAdd(t, l, "1", "Acme", "Engineer", "Remote", jd, t0)
@@ -242,10 +245,13 @@ func TestNearDupNeverDemotesAMarkedOrDigestedPosting(t *testing.T) {
 		}
 		before := l.All()
 		rep := annotate(t, l, t1, NearDupOptions{})
-		if rep.Records != 1 || rep.Written != 0 || !reflect.DeepEqual(l.All(), before) {
+		if rep.Records != 2 || rep.Subjects != 1 || rep.Examined != 1 || rep.Written != 0 || !reflect.DeepEqual(l.All(), before) {
 			t.Fatalf("report %+v", rep)
 		}
 		wantLive(t, l, first)
+		if r := rec(t, l, second); r.Status != posting.Digested || len(r.Annotations) != len(before[1].Annotations) {
+			t.Fatalf("the digested posting was touched: %+v", r)
+		}
 	})
 }
 

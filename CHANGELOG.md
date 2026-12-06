@@ -466,6 +466,26 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Changed
 
+- **Near-duplicates fold job-board copies of employer postings, digested ones included** (2026-12-05).
+  The near-duplicate stage (`internal/pipeline/neardup.go`) now indexes every open posting, digested
+  ones included, as a survivor, and ranks an employer's own posting before any job board's copy
+  (Dice, Himalayas, Remote OK, ZipRecruiter, Adzuna, Indeed batches), then by first seen. Besides the
+  postings not yet digested it judges the digested job-board postings, so stock already shown is
+  cleaned; such a posting folds only onto a digested survivor and otherwise waits as a candidate
+  (`digested_board_waiting`). A job board's copy of an employer's posting folds when the places do
+  not conflict, not only when they are equal (`dup.method` `shingle-board`); a country never
+  matches another country or a place it cannot tell. A digested job-board posting the owner marked,
+  labelled, re-triaged, or built a resume or letter for is kept; a store that cannot be read keeps
+  them all and is named on the run record (`near_dup.worked_on_unread`), which `vani runs` and the
+  Mac app count as a failure. A folded digested posting remembers it (`duplicate_from`), and comes
+  back digested, not Live, if its survivor dies or is dropped while its text stands. These rules
+  apply to the decisions the stage makes from now on; a fold made before is not revisited. On a copy
+  of the live ledger (149,554 records) the first run folds 1,614 postings (859 by the place rule) and
+  annotates 1,031 more; a second run writes nothing; no employer posting is demoted onto a job-board
+  one. The stage's deadline is now read from the clock, so a deadline spent before the comparing is
+  seen at once. New run record counts: `subjects`, `digested_board_subjects`,
+  `digested_board_duplicates`, `digested_board_kept`, `digested_board_waiting`, `place_widened`,
+  `worked_on_tolerated`. docs/RUNTIME.md "Near-duplicates".
 - **The Lappi client reads replies with `encoding/json/v2`** (2026-11-16). `decide/lappi/client.go`
   and DevCouncil's copy moved together (DevCouncil `637b754a`, now the `scripts/deps.lock` pin), so
   the drift check still holds. A reply with a repeated member name or invalid UTF-8 is now

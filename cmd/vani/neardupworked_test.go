@@ -1,0 +1,206 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/letterstore"
+	"github.com/bharathvbcr/Vani/internal/manualtriage"
+	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
+)
+
+// Each store of the owner's work protects the postings it names, and only
+// those; an empty state directory protects nothing and every check ran.
+func TestWorkedOnReadsEachStoreOfTheOwnersWork(t *testing.T) {
+	state := t.TempDir()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if w := readWorkedOn(state); w.protects("dc:dice:x") || w.note() != "" {
+		t.Fatalf("an empty state protected a posting (note %q)", w.note())
+	}
+	if _, err := marks.SetMark(marks.Dir(state), "dc:dice:marked", marks.Saved, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := marks.SetNote(marks.Dir(state), "dc:dice:noted", "a note", at); err != nil {
+		t.Fatal(err)
+	}
+	putEntry(t, state, eval.Entry{Key: "dc:dice:labelled", Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+	rvSave(t, state, "dc:dice:resume", nil)
+	st, err := letterstore.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Save(context.Background(), "dc:dice:letter", "Letter for Acme.", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	w := readWorkedOn(state)
+	for _, k := range []posting.Key{"dc:dice:marked", "dc:dice:noted", "dc:dice:labelled", "dc:dice:resume", "dc:dice:letter"} {
+		if !w.protects(k) {
+			t.Errorf("%s is not protected", k)
+		}
+	}
+	for _, k := range []posting.Key{"dc:dice:untouched", "gh:acme:1"} {
+		if w.protects(k) {
+			t.Errorf("%s is protected", k)
+		}
+	}
+	if n := w.note(); n != "" {
+		t.Fatalf("note %q", n)
+	}
+}
+
+// A line its store does not read but that names a posting key protects that
+// posting and is counted, and the store is not failed: an older schema
+// version, a store whose own reader refuses it (marks without their lock), a
+// manual triage line its reader rejects. Other postings are not protected and
+// the note stays empty: nothing of the owner's could be hidden.
+func TestWorkedOnToleratesLinesThatNameAPosting(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		break_        func(t *testing.T, state string)
+		want          []posting.Key
+		wantTolerated string
+	}{
+		{"marks without their lock", func(t *testing.T, state string) {
+			writeStoreFile(t, filepath.Join(marks.Dir(state), "marks.jsonl"), "{\"v\":1,\"key\":\"gh:acme:1\",\"mark\":\"saved\"}\n")
+		}, []posting.Key{"gh:acme:1"}, "marks: read by key"},
+		{"a label line of another schema version", func(t *testing.T, state string) {
+			putEntry(t, state, eval.Entry{Key: "gh:acme:1", Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+			appendStoreFile(t, filepath.Join(state, "eval", "labels", "labels.jsonl"), "{\"v\":99,\"key\":\"dc:dice:7\",\"future\":true}\n")
+		}, []posting.Key{"gh:acme:1", "dc:dice:7"}, "labels: 1 line(s) read by key"},
+		{"a manual triage line its reader rejects", func(t *testing.T, state string) {
+			writeStoreFile(t, manualtriage.File(manualtriage.Dir(state)), "{\"v\":1,\"key\":\"dc:dice:3\",\"op\":\"unknown\"}\n{\"v\":1,\"key\":\"dc:dice:4\",\"op\":\"unknown\"}\n")
+		}, []posting.Key{"dc:dice:3", "dc:dice:4"}, "manual triage: read by key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			tc.break_(t, state)
+			w := readWorkedOn(state)
+			for _, k := range tc.want {
+				if !w.protects(k) {
+					t.Errorf("%s is not protected", k)
+				}
+			}
+			if w.protects("dc:dice:untouched") {
+				t.Error("a posting no store names is protected")
+			}
+			if n := w.note(); n != "" {
+				t.Fatalf("note %q: a tolerated line is not a check that could not run", n)
+			}
+			if got := w.tolerated(); got != tc.wantTolerated {
+				t.Fatalf("tolerated %q, want %q", got, tc.wantTolerated)
+			}
+		})
+	}
+}
+
+// A line whose posting key cannot be read, or a file over its bound, could
+// hide the owner's work on any posting: every posting is protected and the
+// note names the store, never quoting it, so it cannot carry a posting key.
+// (The cases that need a file mode the owner cannot read are in
+// neardupworked_unix_test.go.)
+func TestWorkedOnUnreadableStoreProtectsEverything(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		break_ func(t *testing.T, state string)
+		want   string
+	}{
+		{"a label line with no readable key", func(t *testing.T, state string) {
+			putEntry(t, state, eval.Entry{Key: "gh:acme:1", Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+			appendStoreFile(t, filepath.Join(state, "eval", "labels", "labels.jsonl"), "{\"key\":\"gh:acme:1\",torn\n")
+		}, "demoted: labels: 1 line(s) without a readable posting key"},
+		{"a marks line with no key", func(t *testing.T, state string) {
+			writeStoreFile(t, filepath.Join(marks.Dir(state), "marks.jsonl"), "{\"key\":\"gh:acme:1\"}\n{}\n")
+		}, "demoted: marks: 1 line(s) without a readable posting key"},
+		{"a key that is no posting key", func(t *testing.T, state string) {
+			writeStoreFile(t, manualtriage.File(manualtriage.Dir(state)), "{\"key\":\"not a key\",\"op\":\"x\"}\n")
+		}, "demoted: manual triage: 1 line(s) without a readable posting key"},
+		{"labels over their bound", func(t *testing.T, state string) {
+			putEntry(t, state, eval.Entry{Key: "gh:acme:1", Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+			if err := os.Truncate(filepath.Join(state, "eval", "labels", "labels.jsonl"), maxLabelsFileBytes+1); err != nil {
+				t.Fatal(err)
+			}
+		}, "demoted: labels"},
+		{"marks over their bound, read by key", func(t *testing.T, state string) {
+			p := filepath.Join(marks.Dir(state), "marks.jsonl")
+			writeStoreFile(t, p, "")
+			if err := os.Truncate(p, marks.MaxFileBytes+1); err != nil {
+				t.Fatal(err)
+			}
+		}, "demoted: marks"},
+		{"more lines than the bound", func(t *testing.T, state string) {
+			writeStoreFile(t, filepath.Join(marks.Dir(state), "marks.jsonl"), strings.Repeat("\n", maxKeyedLines+1))
+		}, "demoted: marks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			tc.break_(t, state)
+			w := readWorkedOn(state)
+			if !w.protects("dc:dice:anything") || !w.protects("gh:acme:2") {
+				t.Fatal("an unreadable store let a posting through")
+			}
+			n := w.note()
+			if !strings.Contains(n, "no digested job-board posting demoted") || !strings.Contains(n, tc.want) {
+				t.Fatalf("note %q, want it to name %q", n, tc.want)
+			}
+			if strings.Contains(n, "acme:1") {
+				t.Fatalf("note %q quotes a posting key", n)
+			}
+		})
+	}
+}
+
+func writeStoreFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendStoreFile(t *testing.T, path, content string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The summary carries the stage's new counters and the unread note, and the
+// run report treats an owner's-work check that could not run as needing
+// attention.
+func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
+	s := summarizeNearDup(pipeline.NearDupReport{Records: 9, Subjects: 4, Examined: 4, DigestedBoardSubjects: 2,
+		Duplicates: 3, DigestedBoardDuplicates: 1, DigestedBoardKept: 1, DigestedBoardWaiting: 3, PlaceWidened: 2}, nil)
+	if s.Subjects != 4 || s.DigestedBoardSubjects != 2 || s.DigestedBoardDuplicates != 1 || s.DigestedBoardKept != 1 || s.DigestedBoardWaiting != 3 || s.PlaceWidened != 2 {
+		t.Fatalf("summary %+v", s)
+	}
+	rec := histRec(1, outcomeOK)
+	rec.NearDup = s
+	text := (&env{stateDir: t.TempDir(), stderr: &bytes.Buffer{}}).runReportOf(runRef{ID: runID(rec), Source: "last", Path: "last.json", Rec: rec}, histT0, true)
+	if text.HasFailures {
+		t.Fatalf("a clean stage needs attention:\n%s", text.Text)
+	}
+	rec.NearDup.WorkedOnTolerated = "labels: 2 line(s) read by key"
+	if text := (&env{stateDir: t.TempDir(), stderr: &bytes.Buffer{}}).runReportOf(runRef{ID: runID(rec), Source: "last", Path: "last.json", Rec: rec}, histT0, true); text.HasFailures {
+		t.Fatalf("a tolerated line needs attention:\n%s", text.Text)
+	}
+	s.WorkedOnUnread = "owner's work unreadable, no digested job-board posting demoted: marks"
+	text = (&env{stateDir: t.TempDir(), stderr: &bytes.Buffer{}}).runReportOf(runRef{ID: runID(rec), Source: "last", Path: "last.json", Rec: rec}, histT0, true)
+	if !text.HasFailures || !strings.Contains(text.Text, "owner's work unreadable") {
+		t.Fatalf("an unread check passed:\n%s", text.Text)
+	}
+}

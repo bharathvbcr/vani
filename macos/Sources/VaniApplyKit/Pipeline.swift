@@ -716,6 +716,10 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
             public var similarityOff: String?
             /// The vector cache could not be used or saved. The cosine still ran.
             public var similarityNote: String?
+            /// The owner's-work stores (marks, labels, manual triage, resumes,
+            /// letters) that could not be read: the digested job-board postings
+            /// they guard were all kept. A check that did not run, so a failure.
+            public var workedOnUnread: String?
 
             enum CodingKeys: String, CodingKey {
                 case records, examined, compared, duplicates, siblings, candidates, partial, note
@@ -723,6 +727,7 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
                 case similaritySkipped = "similarity_skipped"
                 case similarityOff = "similarity_off"
                 case similarityNote = "similarity_note"
+                case workedOnUnread = "worked_on_unread"
             }
 
             public init(from decoder: Decoder) throws {
@@ -739,11 +744,15 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
                 note = try c.decodeIfPresent(String.self, forKey: .note)
                 similarityOff = try c.decodeIfPresent(String.self, forKey: .similarityOff)
                 similarityNote = try c.decodeIfPresent(String.self, forKey: .similarityNote)
+                workedOnUnread = try c.decodeIfPresent(String.self, forKey: .workedOnUnread)
             }
 
-            /// A deadline cut the stage, a similarity reading failed, or the
-            /// cosine did not load. A cache note is not one of these.
-            public var isFailure: Bool { partial || similarityErrors > 0 || !(similarityOff ?? "").isEmpty }
+            /// A deadline cut the stage, a similarity reading failed, the
+            /// cosine did not load, or the owner's work could not be read (as
+            /// `vani runs failures` counts them). A cache note is not one of these.
+            public var isFailure: Bool {
+                partial || similarityErrors > 0 || !(similarityOff ?? "").isEmpty || !(workedOnUnread ?? "").isEmpty
+            }
 
             public var summary: String {
                 if isFailure {
@@ -753,6 +762,7 @@ public struct PipelineStatus: Decodable, Equatable, Sendable {
                     }
                     if let note, !note.isEmpty { parts.append(PipelineStatus.bounded(note, max: 200)) }
                     if let similarityOff, !similarityOff.isEmpty { parts.append(PipelineStatus.bounded(similarityOff, max: 200)) }
+                    if let workedOnUnread, !workedOnUnread.isEmpty { parts.append(PipelineStatus.bounded(workedOnUnread, max: 200)) }
                     return parts.joined(separator: ": ")
                 }
                 var line = "finished (\(compared) compared)"

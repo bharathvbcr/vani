@@ -22,30 +22,38 @@ import (
 
 // Near-duplicate detection. The same role reaches the ledger more than once
 // under keys no exact rule joins: a re-post with a new id, an agency and the
-// employer, a title with and without "(Remote)". AnnotateNearDuplicates finds
-// them by what the posting says (company, title, location, description) and
-// either marks the later one a duplicate or leaves an annotation that says how
-// close two postings are.
+// employer, a job board's copy of an employer's posting, a title with and
+// without "(Remote)". AnnotateNearDuplicates finds them by what the posting
+// says (company, title, location, description) and either marks the
+// lower-ranked one a duplicate or leaves an annotation that says how close two
+// postings are. The rank puts an employer's own posting before any job board's
+// copy, and then the earlier first seen first (see nearDupRank).
 //
 // It is an engine rule keyed on measured text overlap, not a model answer
 // (CLAUDE.md Rule 7): only a near-total overlap at the same place demotes a
 // posting; everything less is an annotation, and an uncertain pair keeps both.
 
 const (
-	// Annotation keys. Only the later of two postings carries them.
+	// Annotation keys. Only the lower-ranked of two postings carries them.
 	AnnDupCandidateOf = "dup.candidate_of" // key of a posting this one may repeat
 	AnnDupSiblingOf   = "dup.sibling_of"   // key of the same role listed for another place
 	AnnDupScore       = "dup.score"        // shingle overlap with that posting, two decimals
 	AnnDupMethod      = "dup.method"       // on a Duplicate: how it was found
 	AnnDupCosine      = "dup.cosine"       // the optional similarity's reading of a candidate pair
 
-	// DupMethodShingle is AnnDupMethod's value for this stage.
+	// DupMethodShingle is AnnDupMethod's value for a duplicate at the same
+	// place (looseLocation equal).
 	DupMethodShingle = "shingle"
+	// DupMethodShingleBoard is AnnDupMethod's value for a job board's copy of
+	// an employer's posting whose places do not conflict but are not equal
+	// (boardPlaceFit), so the audit can draw those folds as their own stratum.
+	DupMethodShingleBoard = "shingle-board"
 
 	// NearDupTitleMin is the token overlap two loose titles need to be compared.
 	NearDupTitleMin = 0.8
 	// NearDupDuplicate is the description overlap, at the same place, that
-	// makes the later posting a Duplicate (or, at another place, a sibling).
+	// makes the lower-ranked posting a Duplicate (or, at another place, a
+	// sibling).
 	NearDupDuplicate = 0.90
 	// NearDupCandidate is the least description overlap worth an annotation.
 	NearDupCandidate = 0.60
@@ -76,6 +84,14 @@ type NearDupOptions struct {
 	// Protected names postings that must never be demoted (the user's marks).
 	// A protected posting that would be a duplicate is annotated as a candidate.
 	Protected func(posting.Key) bool
+	// WorkedOn names postings the owner has done something with beyond a mark
+	// (a resume or letter built for it, a would_apply label, ...). It protects
+	// a digested job-board posting only, as Protected does: one already shown
+	// may have been worked on, and is never demoted then. A posting not yet
+	// digested is protected by Protected alone. Nil protects nothing more; a
+	// caller that could not read what the owner worked on passes one that
+	// protects every posting.
+	WorkedOn func(posting.Key) bool
 	// Similarity is an optional second opinion on a candidate pair (an embedding
 	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
 	// status depends on it. Nil means not configured, and the report says so. An
@@ -94,14 +110,38 @@ type NearDupOptions struct {
 
 // NearDupReport says what one stage did, and how much of the ledger it read.
 type NearDupReport struct {
-	Records  int // postings the stage could compare (not terminal, with a company and a title)
-	Examined int // of those, how many it reached before it stopped
+	// Records are the open postings (not dead, duplicate or dropped) with a
+	// company and a title that the stage indexed: every one can be a survivor.
+	Records int
+	// Subjects are the Records the stage may demote or annotate: every
+	// posting not yet digested, and every digested job-board posting
+	// (DigestedBoardSubjects of them). An employer's digested posting is only
+	// ever a survivor.
+	Subjects, DigestedBoardSubjects int
+	// Examined is how many Subjects were decided before the stage stopped.
+	Examined int
 	Compared int // pairs scored
 	Skipped  int // pairs with a description under NearDupMinWords: not scored
 	// Duplicates were marked Duplicate; Siblings and Candidates carry the
 	// annotation after the run (new or not).
 	Duplicates, Siblings, Candidates int
-	Written                          int // ledger events appended; 0 when nothing changed
+	// DigestedBoardDuplicates is the part of Duplicates that were digested
+	// job-board postings; DigestedBoardKept counts the digested job-board
+	// postings that would have been Duplicates but were kept (annotated as
+	// candidates) because the owner had worked on them (Protected or WorkedOn).
+	DigestedBoardDuplicates, DigestedBoardKept int
+	// DigestedBoardWaiting counts the digested job-board postings that match
+	// a posting not yet digested (a Duplicate's text, role and place) and no
+	// digested one: they are not demoted this run, because a survivor not yet
+	// shown could still be dropped by triage or an exclusion, which would hide
+	// the copy the owner has seen. They carry the candidate annotation and
+	// fold on a later run, once the survivor is digested.
+	DigestedBoardWaiting int
+	// PlaceWidened is the part of Duplicates that a job board's copy of an
+	// employer's posting became under boardPlaceFits rather than equal places
+	// (dup.method DupMethodShingleBoard).
+	PlaceWidened int
+	Written      int // ledger events appended; 0 when nothing changed
 	// CandidatesCapped counts postings with more title matches than
 	// NearDupMaxCandidates: only the closest were scored.
 	CandidatesCapped int
@@ -131,8 +171,8 @@ type NearDupReport struct {
 	// one of them. Their statuses and shingle annotations are decided as usual.
 	SimilaritySkipped int
 	// Shingled counts the descriptions read and shingled, the work the
-	// deadline is spent on. A posting whose title matches no earlier one at its
-	// company is never read, so this stays far under Records on a ledger of
+	// deadline is spent on. A posting whose title matches none ranked before it
+	// at its company is never read, so this stays far under Records on a ledger of
 	// unrelated postings.
 	Shingled              int
 	SimilarityBudgetSpent bool
@@ -196,16 +236,11 @@ func roleTitle(s string) string {
 // is not "Remote - Georgia"). Only equality is meaningful.
 func looseLocation(p posting.Posting) string {
 	loc := location.Parse(p.Location, p.Remote)
-	parts := make([]string, 0, len(loc.Places))
-	for _, pl := range loc.Places {
-		parts = append(parts, location.NormArea(pl.Area)+"|"+pl.State+"|"+location.NormArea(pl.Region))
-	}
 	var out string
-	if len(parts) == 0 {
+	if parts := placeKeys(loc); len(parts) == 0 {
 		out = "text:" + location.NormArea(p.Location)
 	} else {
-		slices.Sort(parts)
-		out = strings.Join(slices.Compact(parts), ";")
+		out = strings.Join(parts, ";")
 	}
 	if loc.Remote {
 		out = "remote:" + out
@@ -237,6 +272,8 @@ type dupRec struct {
 	cands      []dupMatch
 	capped     bool
 	candsReady bool
+	tier       int8     // tierEmployer or tierJobBoard (tierOf)
+	subj       subjKind // what the stage may do to it (subjectOf)
 }
 
 // text computes the description side of a record once.
@@ -258,36 +295,46 @@ type titleToken struct {
 }
 
 type dupMatch struct {
-	j     int
-	score float64
+	j       int
+	score   float64
+	widened bool // a duplicate by boardPlaceFit, not equal places
 }
 
 func better(a dupMatch, have dupMatch, haveOK bool) bool {
 	return !haveOK || a.score > have.score || a.score == have.score && a.j < have.j
 }
 
-// AnnotateNearDuplicates compares the postings that have not left the
-// pipeline and records what it finds, earliest first seen first:
+// AnnotateNearDuplicates compares the open postings (not dead, duplicate or
+// dropped, digested ones included) and records what it finds. Postings are
+// ranked by nearDupRank (an employer's own posting before a job board's copy,
+// then the earlier first seen), and a subject (subjectOf: a posting not yet
+// digested, or a digested job-board posting) is compared with the postings
+// ranked before it:
 //
-//   - a later posting whose company (loosely) and title (loosely, token overlap
-//     of at least NearDupTitleMin) match an earlier one and whose descriptions
-//     overlap by NearDupDuplicate or more, with the same role (roleTitle) at the
-//     same place, becomes a Duplicate of the earlier one;
+//   - a subject whose company (loosely) and title (loosely, token overlap of
+//     at least NearDupTitleMin) match a posting ranked before it and whose
+//     descriptions overlap by NearDupDuplicate or more, with the same role
+//     (roleTitle) at the same place, becomes a Duplicate of it; for a job
+//     board's copy of an employer's posting, places that do not conflict
+//     (boardPlaceFit) will do, and the event says so (DupMethodShingleBoard);
 //   - the same role at another place is that role's sibling (AnnDupSiblingOf),
 //     never a duplicate: one requisition posted per city is several jobs;
 //   - any other overlap of NearDupCandidate or more (a different seniority or
 //     bracketed qualifier on one templated JD included) is a candidate
 //     (AnnDupCandidateOf and AnnDupScore), kept as it is.
 //
-// Descriptions under NearDupMinWords are not compared. A posting the user
-// protected is never demoted. Annotations are recomputed each run and only the
+// Only subjects are demoted or annotated; an employer's digested posting is
+// only ever a survivor. Descriptions under NearDupMinWords are not compared. A
+// posting the user protected is never demoted, nor a digested job-board
+// posting the owner worked on (WorkedOn). Annotations are recomputed each run and only the
 // differences are written, so a rerun over an unchanged ledger writes nothing.
 // The comparing is bounded by NearDupDeadline; the ledger read and preparation
 // before it, linear in the ledger, and the writes of the events it decides
 // after it are bounded by ctx alone (neither says anything about how much
 // comparing is left). A deadline in the comparing is reported (Partial):
-// the newest postings are decided first, and those not reached keep what they
-// had. A cancelled ctx is an error.
+// the postings not yet digested are decided first, newest first, then the
+// digested job-board ones, and those not reached keep what they had. A
+// cancelled ctx is an error.
 func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Time, opt NearDupOptions) (NearDupReport, error) {
 	rep := NearDupReport{SimilarityConfigured: opt.Similarity != nil}
 	if err := ctx.Err(); err != nil {
@@ -302,9 +349,11 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// copying a large ledger alone took a second of the two.
 	setupStart := time.Now()
 
+	// Every open posting is indexed: it can be a survivor. Which of them the
+	// stage may demote or annotate is its subject kind (subjectOf).
 	var raw []ledger.Record
 	for _, r := range led.All() {
-		if r.Status.Terminal() || r.Posting.Company == "" || r.Posting.Title == "" {
+		if closed(r.Status) || r.Posting.Company == "" || r.Posting.Title == "" {
 			continue
 		}
 		raw = append(raw, r)
@@ -312,10 +361,12 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	recs := make([]*dupRec, len(raw))
 	buildRec := func(i int) {
 		r := raw[i]
+		tier := tierOf(r.Key)
 		recs[i] = &dupRec{
 			rec: r, company: looseCompany(r.Posting.Company),
 			title: textsim.TokenSet(looseTitleWords(r.Posting.Title)),
 			role:  roleTitle(r.Posting.Title), loc: looseLocation(r.Posting),
+			tier: tier, subj: subjectOf(r.Status, tier),
 		}
 	}
 	if workers := min(runtime.GOMAXPROCS(0), 8, len(raw)); workers <= 1 || len(raw) < 32 {
@@ -340,12 +391,18 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		}
 		wg.Wait()
 	}
-	slices.SortFunc(recs, func(a, b *dupRec) int {
-		return cmp.Or(a.rec.FirstSeen.Compare(b.rec.FirstSeen), cmp.Compare(a.rec.Key, b.rec.Key))
-	})
+	slices.SortFunc(recs, nearDupRank)
 	rep.Records = len(recs)
+	order := decideOrder(recs)
+	rep.Subjects = len(order)
+	for _, i := range order {
+		if recs[i].subj == subjDigestedBoard {
+			rep.DigestedBoardSubjects++
+		}
+	}
 
-	// The title index holds every posting; titleMatches keeps the earlier ones.
+	// The title index holds every posting; titleMatches keeps the ones ranked
+	// before.
 	index := map[titleToken][]int{}
 	for i, a := range recs {
 		if a.company == "" || len(a.title) == 0 {
@@ -364,13 +421,14 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	sctx, cancel := context.WithDeadline(ctx, deadlineAt)
 	defer cancel()
 
-	// Pre-compute titleMatches and pre-warm shingles across CPU cores in
-	// newest-first order, only for records that actually have an earlier title
-	// match (overlap >= NearDupTitleMin), bounded to at most half the stage
-	// deadline. That bounds the pre-warm only; it does not reserve time for
-	// decide, which guarantees the newest posting its own way (see decide).
-	if sctx.Err() == nil && time.Now().Before(deadlineAt) && len(recs) >= 32 && deadline > 0 {
-		if workers := min(runtime.GOMAXPROCS(0), 8, len(recs)); workers > 1 {
+	// Pre-compute titleMatches and pre-warm shingles across CPU cores for the
+	// subjects in the order decide takes them (decideOrder), only for those that
+	// actually have a title match ranked before them (overlap >=
+	// NearDupTitleMin), bounded to at most half the stage deadline. That bounds
+	// the pre-warm only; it does not reserve time for decide, which guarantees
+	// the newest posting its own way (see decide).
+	if sctx.Err() == nil && time.Now().Before(deadlineAt) && len(order) >= 32 && deadline > 0 {
+		if workers := min(runtime.GOMAXPROCS(0), 8, len(order)); workers > 1 {
 			wctx, wcancel := context.WithTimeout(sctx, min(deadline/2, 500*time.Millisecond))
 			var next atomic.Int64
 			var wg sync.WaitGroup
@@ -380,10 +438,10 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 					defer wg.Done()
 					for wctx.Err() == nil {
 						step := int(next.Add(1) - 1)
-						i := len(recs) - 1 - step
-						if i < 0 {
+						if step >= len(order) {
 							return
 						}
+						i := order[step]
 						a := recs[i]
 						if a.company == "" || len(a.title) == 0 {
 							a.candsReady = true
@@ -410,16 +468,18 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	}
 
 	// Decide phase: pure computation, bounded by the deadline. A posting's
-	// outcome depends only on the outcomes of earlier ones (a demoted posting
-	// is no survivor), so decide resolves those first and the newest postings
-	// can be reached before the oldest: a deadline then costs the oldest
-	// postings, whose pairs have had the most runs to be annotated. The
-	// outcomes are the ones a pass from oldest to newest would reach.
+	// outcome depends only on the outcomes of those ranked before it (a demoted
+	// posting is no survivor), so decide resolves those first and the subjects
+	// can be taken in any order: the open ones newest first, then the digested
+	// job-board ones (decideOrder). A deadline then costs the oldest postings,
+	// whose pairs have had the most runs to be annotated. The outcomes are the
+	// ones a pass in rank order would reach.
 	d := &nearDup{recs: recs, index: index, opt: opt, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare)}
-	for i := len(recs) - 1; i >= 0; i-- {
-		if !d.decide(i, i == len(recs)-1) {
+	for n, i := range order {
+		// Only the newest open posting has the deadline exemption.
+		if !d.decide(i, n == 0 && recs[i].subj == subjOpen) {
 			break
 		}
 	}
@@ -431,8 +491,8 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		rep.Partial = true
 		rep.PartialInSimilarity = d.simOverran
 	}
-	for _, o := range d.out {
-		if o != nil {
+	for _, i := range order {
+		if d.out[i] != nil {
 			rep.Examined++
 		}
 	}
@@ -448,9 +508,13 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// counting writes against the deadline would cut the stage short on a
 	// ledger that is merely large. The events go in batches (one fsync each),
 	// every key once; Written counts only batches that were acknowledged.
+	// A key the listing repeats (a damaged ledger) is decided once per copy;
+	// it is written once, as its highest-ranked copy decided.
 	var evs []ledger.Event
+	written := map[posting.Key]bool{}
 	for _, o := range d.out {
-		if o != nil && o.event != nil {
+		if o != nil && o.event != nil && !written[o.event.Key] {
+			written[o.event.Key] = true
 			evs = append(evs, *o.event)
 		}
 	}
@@ -489,13 +553,13 @@ type nearDup struct {
 	simOverran          bool // the stage's deadline ran out during a reading
 }
 
-// decide settles posting i, and first every earlier posting it is scored
-// against. It reports false once the deadline has cut the phase; a posting cut
+// decide settles posting i, and first every posting ranked before it that it
+// is scored against. It reports false once the deadline has cut the phase; a posting cut
 // mid-way is left undecided, because deciding on part of its pairs could clear
 // an annotation a full run keeps.
 //
-// newest is the one exemption from the deadline: the newest posting is decided
-// whenever the status of every candidate it has is known without further
+// newest is the one exemption from the deadline: the newest posting not yet
+// digested (decideOrder's first) is decided whenever the status of every candidate it has is known without further
 // comparison work, however long a stall before the phase began. Each
 // candidate is settled by the ordinary, deadline-bound decide; one the
 // deadline cut is settled anyway only when it has no title candidates of its
@@ -513,6 +577,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	if d.out[i] != nil {
 		return true
 	}
+	if d.recs[i].subj == notSubject {
+		// Never demoted nor annotated here, so a survivor in every run: settled
+		// without comparing, whatever the deadline.
+		d.out[i] = &nearDupOutcome{}
+		return true
+	}
 	if newest {
 		if d.pctx.Err() != nil {
 			d.cut = true
@@ -523,8 +593,8 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		return false
 	}
 	a := d.recs[i]
-	var dup, sib, cand dupMatch
-	var haveDup, haveSib, haveCand bool
+	var dup, shown, sib, cand dupMatch
+	var haveDup, haveShown, haveSib, haveCand bool
 	var compared, skipped int
 	capped := false
 	if a.company != "" && len(a.title) > 0 {
@@ -553,17 +623,27 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				continue
 			}
 			compared++
-			m := dupMatch{tm.j, textsim.Jaccard(a.shingle, b.shingle)}
+			m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle)}
 			// A Duplicate is terminal and hidden, so it needs the same role as well as
 			// the same text and place: the loose title (no brackets) only finds
 			// candidates. "Staff" vs "Senior Staff", "(Federal)" vs "(SLED)" and
 			// "(Summer 2027)" vs "(Winter 2027)" share a templated JD but are
 			// different jobs, so they stay candidates.
 			sameRole := a.role == b.role
+			// The place test is equality, except for a job board's copy of an
+			// employer's posting, where places that do not conflict will do.
+			samePlace := a.loc == b.loc
+			if !samePlace && m.score >= NearDupDuplicate && sameRole && a.tier == tierJobBoard && b.tier == tierEmployer &&
+				boardPlaceFit(a.rec.Posting, b.rec.Posting) != placeConflict {
+				samePlace, m.widened = true, true
+			}
 			switch {
-			case m.score >= NearDupDuplicate && sameRole && a.loc == b.loc:
+			case m.score >= NearDupDuplicate && sameRole && samePlace:
 				if !haveDup || m.j < dup.j {
 					dup, haveDup = m, true
+				}
+				if b.rec.Status == posting.Digested && (!haveShown || m.j < shown.j) {
+					shown, haveShown = m, true
 				}
 			case m.score >= NearDupDuplicate && sameRole:
 				if better(m, sib, haveSib) {
@@ -582,21 +662,57 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 
 	o := &nearDupOutcome{}
-	protected := d.opt.Protected != nil && d.opt.Protected(a.rec.Key)
+	digested := a.subj == subjDigestedBoard
+	// A digested job-board posting, shown already, is demoted only onto a
+	// survivor that is shown too (Digested): one not yet digested may still be
+	// dropped by triage or an exclusion, and a Dropped survivor does not bring
+	// its duplicate back. Matching only such survivors, it waits as a
+	// candidate.
+	waiting := false
+	if digested {
+		if haveDup && !haveShown {
+			waiting = true // dup is the survivor it waits for: its candidate
+		} else {
+			dup, haveDup = shown, haveShown
+		}
+	}
+	// The owner's marks and work are read only for a would-be duplicate.
+	protected := haveDup && !waiting && (d.opt.Protected != nil && d.opt.Protected(a.rec.Key) ||
+		digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key))
 	want := map[string]string{}
 	rep := d.rep
 	switch {
-	case haveDup && !protected:
+	case haveDup && !protected && !waiting:
 		o.demoted = true
-		o.event = duplicateEvent(d.now, a, d.recs[dup.j], dup.score)
+		o.event = duplicateEvent(d.now, a, d.recs[dup.j], dup)
 		rep.Duplicates++
-	case haveDup: // a duplicate the user has marked: noted, not demoted
+		if dup.widened {
+			rep.PlaceWidened++
+		}
+		if digested {
+			rep.DigestedBoardDuplicates++
+		}
+	case haveDup: // a duplicate the user marked or worked on, or one waiting: noted, not demoted
+		switch {
+		case waiting:
+			rep.DigestedBoardWaiting++
+		case digested:
+			rep.DigestedBoardKept++
+		}
 		cand, haveCand = dup, true
 		fallthrough
 	case !haveSib && haveCand:
 		want[AnnDupCandidateOf] = string(d.recs[cand.j].rec.Key)
 		want[AnnDupScore] = scoreText(cand.score)
-		if d.opt.Similarity != nil {
+		switch {
+		case digested:
+			// A digested posting takes no similarity reading: the budget is
+			// kept for the postings about to be triaged. A reading it already
+			// has stays while it names the same candidate.
+			if a.rec.Annotations[AnnDupCandidateOf] == want[AnnDupCandidateOf] {
+				want[AnnDupCosine] = a.rec.Annotations[AnnDupCosine]
+			}
+		case d.opt.Similarity != nil:
 			cos, read, ok := d.cosine(a.desc, d.recs[cand.j].desc, newest)
 			if !ok {
 				return false
@@ -641,7 +757,7 @@ func (d *nearDup) expired() bool {
 	return !time.Now().Before(d.deadlineAt) || d.sctx.Err() != nil
 }
 
-// candidates is posting i's earlier title matches, from the pre-warm when it
+// candidates is posting i's title matches ranked before it, from the pre-warm when it
 // ran.
 func (d *nearDup) candidates(i int) (cands []dupMatch, capped bool) {
 	a := d.recs[i]
@@ -745,20 +861,30 @@ func similarityErrorLine(err error) string {
 
 func scoreText(f float64) string { return strconv.FormatFloat(f, 'f', 2, 64) }
 
-func duplicateEvent(now time.Time, a, of *dupRec, score float64) *ledger.Event {
+func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
+	method, score := DupMethodShingle, m.score
+	if m.widened {
+		method = DupMethodShingleBoard
+	}
 	ann := map[string]string{
-		DuplicateOfKey: string(of.rec.Key), AnnDupMethod: DupMethodShingle, AnnDupScore: scoreText(score),
+		DuplicateOfKey: string(of.rec.Key), AnnDupMethod: method, AnnDupScore: scoreText(score),
 	}
 	for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupCosine} {
 		if a.rec.Annotations[k] != "" {
 			ann[k] = ""
 		}
 	}
+	if a.subj == subjDigestedBoard {
+		// Already shown: a revive with the same text goes back to it
+		// (reviveEvent) rather than to Live, so it is not triaged or digested
+		// again.
+		ann[DuplicateFromKey] = string(a.rec.Status)
+	}
 	return &ledger.Event{V: ledger.SchemaVersion, At: now, Key: a.rec.Key, Status: posting.Duplicate,
-		Annotations: ann, Reason: "duplicate of " + string(of.rec.Key) + " (" + DupMethodShingle + " " + scoreText(score) + ")"}
+		Annotations: ann, Reason: "duplicate of " + string(of.rec.Key) + " (" + method + " " + scoreText(score) + ")"}
 }
 
-// titleMatches are the earlier postings of a's company whose titles overlap
+// titleMatches are the postings of a's company ranked before it whose titles overlap
 // a's by NearDupTitleMin, closest first, at most NearDupMaxCandidates of them.
 // capped says some were left out.
 func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) (out []dupMatch, capped bool) {
@@ -773,7 +899,7 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) 
 			continue
 		}
 		if sim := float64(n) / float64(len(a.title)+len(recs[j].title)-n); sim >= NearDupTitleMin {
-			out = append(out, dupMatch{j, sim})
+			out = append(out, dupMatch{j: j, score: sim})
 		}
 	}
 	slices.SortFunc(out, func(x, y dupMatch) int {
