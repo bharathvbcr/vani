@@ -45,6 +45,53 @@ flowchart TD
     N8N -.->|vani.event lines| VANI_RUN
 ```
 
+## Board reliability (2026-12-06, branch `harden/board-reliability`): what is left
+
+The owner's report: run `20261206T163000.062Z-15885` had 16 failed boards of 734. Eight had left
+their ATS, seven were Workday 429s, one was Himalayas' 429. Fixed in code: CHANGELOG, 2026-12-06.
+Watchlist changes made that day (verified moves): Apollo.io to `ab:apollo`, Social Discovery Group
+to `tm:sdg`, Chroma to `pg:chroma-careers`; `gh:comet` removed (board closed). Left, each one the
+owner's decision:
+
+- **Himalayas cannot be read without a key most days.** The keyless allowance is shared by every
+  keyless caller and was spent on 2026-12-02..06 (no good read since 2026-12-02 19:08 UTC; the 429
+  on 12-06 said Retry-After 22874 s, to 00:00 UTC). Himalayas' docs (read 2026-12-06) offer a free
+  key: `Authorization: Bearer hml_…`, 60 requests a minute, 10,000 a UTC day. A key is a new
+  secret: registration by the owner, a Keychain item, the env variable and the app's pass-through,
+  as Adzuna's. Not built. Also not changed: `search` treats `totalCount` as exact while the docs
+  call it approximate, so a page that adds nothing just short of it is `ErrShape` (not seen live).
+- **Himalayas' first clean read may fail its run once.** With the `_` address read, the first read
+  that has no unreadable row is the first that can close postings; those whose 14-day hold has
+  already ended would close together as a mass death, which marks the run failed. Inferred from the
+  reconcile rules, not observed.
+- **Dice closes postings that come back.** Of Dice postings closed 2026-11-24..30, 42% were listed
+  again later (Greenhouse: 8%), after a median 67 h away; 1,880 Dice postings closed in the 7 days
+  to 2026-12-06. The read is not short (13,228 of 13,230 counted rows on 2026-12-06), so the search
+  results themselves move. Not proven that the postings were open in between: `get_job_details`
+  answers for a closed one too. Options: a longer ordinary hold for boards read by search (7 days),
+  or folding Dice as a window (14 days). Both are engine rules.
+- **ServiceNow lists nothing.** `sr:ServiceNow` went from 270 postings to 0 on 2026-12-03; 226
+  postings are held and close about 2026-12-17. Its jobs are on `careers.servicenow.com/jobs/` (931
+  on 2026-12-06), where filtering and paging run in the browser, so `pg`, `av` and `fd` cannot
+  read it. A sitemap-driven adapter would be a new board type (a contract change). Unknown: whether
+  the site's bot check answers a fetch through `egress.Doer` (it challenged a plain fetch).
+- **Boards still gone, not removed:** `ab:genmo`, `ab:featherlessai`, `gm:superblocks`, `gh:xai`,
+  `gh:abnormalsecurity`. xAI's jobs are on Greenhouse board `spacex` (3,363 postings, no filter that
+  picks out xAI). Abnormal's careers pages list as `pg` boards (17, 1 and 35 links) but each title
+  comes out with the site's suffix and no location. No new home was found for the other three.
+  Their stored postings stay open until the board is removed.
+- **Remote OK's earlier marks still close as a mass death.** 119 postings carry a mass-absence
+  mark from before the window fix. Each batch closes when its hold ends (the first by 2026-12-15)
+  as `MassDead`, which marks that run failed once. Postings first missed after the fix close as
+  expected closures.
+- **Workday 429s are not addressed.** They began 2026-12-02 02:11 UTC (22 to 38 boards a run, 7 on
+  12-06) with no change in Vani's request pattern. A rate-limited board mostly stays limited on the
+  next run whatever the gap, so no pacing change was made. Only `wd:kla/Search` is stale.
+- **ZipRecruiter's MCP server refuses this Mac.** `initialize` answers HTTP 403 (429 when asked
+  again within a minute). Cause not found; no `zr` board is on the watchlist.
+- **Other APIs that answer an unknown board as an empty one are not marked.** Only SmartRecruiters
+  was checked and marked (`UnknownCompanyReadsEmpty`).
+
 ## Windows portability (2026-12-03, branch `win/portability`): what is left
 
 Windows is compiled, not supported (RUNTIME.md). These were found by complete Go-suite runs on one
@@ -2537,7 +2584,9 @@ Left open:
     just over (so it is probed), an unusable or unsavable file a warning and never a failed run. A
     cooldown only changes how soon a board fails: the board is never reconciled, so no posting is aged,
     marked missed or dead. No run-record field or outcome was added (the board's `error` carries the
-    message), so `Pipeline.swift` needs no change.
+    message), so `Pipeline.swift` needs no change. Since 2026-12-06 an entry may also carry `until`,
+    a Retry-After longer than a run waits, kept at most 6 h past the 429 (docs/RUNTIME.md, state
+    files); the refusal then reads `the host asked not to be asked before ...`.
   - **Not covered.** Only requests through `srcutil` are remembered: the careers-page source (lightpanda) and
     `egress` pacing are not, and requests made outside the listing phase (pay look-ups, `jobs find`)
     carry no throttle. After a host answers 200 it is open again, so a host that serves page 1 and
