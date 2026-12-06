@@ -514,7 +514,8 @@ began during that frame's fill to its `fill` report (at most 16; `calls.similar`
 of them). Each entry has the background's whole wait (`wall`) and what answered it (`via`): `oneshot`
 (`vani answers similar` as a process of its own), `resident` (the agent's `vani answers serve`, with
 `warm` when its model was already loaded), `fallback` (the resident process failed and the one-shot
-answered), `cache` (the background's own cache), `untimed` (a reply with no timing: an older Mac app,
+answered, or under 1 s was left and the check did not run),
+`cache` (the background's own cache), `untimed` (a reply with no timing: an older Mac app,
 an error) or `pending` (no answer yet when the report was sent). The first three also carry `native`,
 the time the Mac app spent in vani (`SimilarOp.Timing`, taken off the reply before the page sees it).
 The output gives the native median and max (the process start and model load are inside native), the
@@ -538,8 +539,9 @@ ran out of time, and after one the model failed (unavailable, a bad answer, a pa
 is refused `E_RESTART` and runs the one-shot). Its close at exit never holds the exit: with work
 still inside the model it is left to the work's end, otherwise it gets at most 300 ms. A request
 that finds another in flight, and any failure (start, hello, broken pipe, a malformed line, an
-error reply, a replaced vani binary), runs the one-shot once in what is left of the same 7 s, and
-the fill report shows it as `fallback`. A private request leaves nothing in it: no vector cache, no
+error reply, a replaced vani binary), runs the one-shot once in what is left of the same 7 s when at
+least 1 s is left (with less, the check did not run), and the fill report shows it as `fallback`
+either way. A private request leaves nothing in it: no vector cache, no
 log line. The Chrome host stays one-shot: it is a process per native message. Turn the resident
 process off (every request one-shot) with
 `defaults write dev.vbcr.vani.apply similarResident -bool false`, and back on with

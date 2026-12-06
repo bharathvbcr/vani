@@ -252,7 +252,8 @@ public enum SimilarOp {
     /// strips it before the page sees the reply. Never in a log line.
     ///   oneshot   `vani answers similar` ran as a process of its own (it loads the model every time)
     ///   resident  the resident `vani answers serve` answered; `warm` is whether its model was already loaded
-    ///   fallback  the resident process failed and the one-shot answered within the same request's budget
+    ///   fallback  the resident process failed; the one-shot answered in what was left of the budget, or could not
+    ///             (under `minFallbackSeconds` left: the check did not run)
     public struct Timing: Equatable, Sendable {
         public enum Via: String, Sendable { case oneshot, resident, fallback }
         public var ms: Int
