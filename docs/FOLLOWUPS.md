@@ -80,15 +80,22 @@ owner's decision:
   picks out xAI). Abnormal's careers pages list as `pg` boards (17, 1 and 35 links) but each title
   comes out with the site's suffix and no location. No new home was found for the other three.
   Their stored postings stay open until the board is removed.
-- **Remote OK's earlier marks still close as a mass death.** 119 postings carry a mass-absence
-  mark from before the window fix. Each batch closes when its hold ends (the first by 2026-12-15)
-  as `MassDead`, which marks that run failed once. Postings first missed after the fix close as
-  expected closures.
+- **Remote OK's earlier marks still close as a mass death.** Every open posting the page left out
+  before the window fix carries a mass-absence mark: 119 at the 2026-12-06 16:30 UTC run, 88 still
+  open after that day's job-board fold (a read on a copy of the live state: 109 open, 88 held, no
+  mass absence). Each batch closes when its hold ends (the first by 2026-12-15) as `MassDead`,
+  which marks that run failed once. Postings first missed after the fix close as expected closures.
 - **Workday 429s are not addressed.** They began 2026-12-02 02:11 UTC (22 to 38 boards a run, 7 on
   12-06) with no change in Vani's request pattern. A rate-limited board mostly stays limited on the
   next run whatever the gap, so no pacing change was made. Only `wd:kla/Search` is stale.
 - **ZipRecruiter's MCP server refuses this Mac.** `initialize` answers HTTP 403 (429 when asked
   again within a minute). Cause not found; no `zr` board is on the watchlist.
+- **No test fails when a windowed source's report hook is unwired.** `readBoards` takes a concrete
+  `*egress.Client`, so its tests run with an empty watchlist and none feeds rows through a wired
+  source: removing the `Report` hook of Remote OK or ZipRecruiter in `cmd/vani/runwire.go` would
+  pass the suite and bring the mass-absence alarm back. The pieces are tested (`remoteOKFetch`, the
+  window fold) and the wired path was checked by a read on a copy of the live state (2026-12-06, the
+  branch head's binary). A test needs `readBoards` to accept an `egress.Doer`, or a source seam.
 - **Other APIs that answer an unknown board as an empty one are not marked.** Only SmartRecruiters
   was checked and marked (`UnknownCompanyReadsEmpty`).
 

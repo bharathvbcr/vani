@@ -580,7 +580,8 @@ were ported with notice. Source files do not carry an upstream copyright header.
     waits (2 min) is now stored as `until` in `<state>/hosts/cooldown.json` and no request goes to
     the host before it, at most 6 h after the 429, so a daily run always probes and one long answer
     from a shared host (Greenhouse, Ashby) cannot silence its boards for a day. The refusal names
-    the host's time. An older `vani` reads the file as before. docs/RUNTIME.md, state files.
+    the host's time. A later 429 that names no time leaves it in place and a 200 withdraws it. An
+    older `vani` reads the file as before. docs/RUNTIME.md, state files.
   - **Dice says how far a read fell short of its own count.** New diagnostic fields in
     `dice.Stats` (`Read`, `Tolerated`, `Repeated`, `ShortSearches`, up to 3 named searches) and
     one run-log line when a search tolerated or repeated rows. Nothing about what a Dice read keeps
