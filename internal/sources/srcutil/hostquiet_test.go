@@ -109,14 +109,17 @@ func TestStatedRetryAfterForms(t *testing.T) {
 		at        time.Duration // the next run
 		wantSends int
 	}{
-		"seconds, long":                        {"22874", 22874 * time.Second, time.Hour, 0},
-		"seconds, long, run after it":          {"22874", 22874 * time.Second, 22875 * time.Second, 1},
+		"seconds, long (held for the bound)":   {"22874", maxStatedQuiet, time.Hour, 0},
+		"seconds, long, run after the bound":   {"22874", maxStatedQuiet, maxStatedQuiet + time.Second, 1},
+		"a day, run at +5h":                    {"86400", maxStatedQuiet, 5 * time.Hour, 0},
+		"a day, run at +6h01m":                 {"86400", maxStatedQuiet, 6*time.Hour + time.Minute, 1},
+		"a day, next daily run probes":         {"86400", maxStatedQuiet, 23*time.Hour + 55*time.Minute, 1},
 		"http-date, long":                      {date(5 * time.Hour), 5 * time.Hour, 4 * time.Hour, 0},
 		"http-date, long, run after":           {date(5 * time.Hour), 5 * time.Hour, 5*time.Hour + time.Second, 1},
-		"absurd seconds (ten years)":           {"315360000", maxStatedQuiet, 23 * time.Hour, 0},
-		"absurd seconds, after 24h":            {"315360000", maxStatedQuiet, maxStatedQuiet + time.Second, 1},
-		"absurd http-date (ten years)":         {date(10 * 365 * 24 * time.Hour), maxStatedQuiet, 23 * time.Hour, 0},
-		"absurd http-date, after 24h":          {date(10 * 365 * 24 * time.Hour), maxStatedQuiet, maxStatedQuiet + time.Second, 1},
+		"absurd seconds (ten years)":           {"315360000", maxStatedQuiet, 5 * time.Hour, 0},
+		"absurd seconds, after the bound":      {"315360000", maxStatedQuiet, maxStatedQuiet + time.Second, 1},
+		"absurd http-date (ten years)":         {date(10 * 365 * 24 * time.Hour), maxStatedQuiet, 5 * time.Hour, 0},
+		"absurd http-date, after the bound":    {date(10 * 365 * 24 * time.Hour), maxStatedQuiet, maxStatedQuiet + time.Second, 1},
 		"just over a run's wait":               {"121", 121 * time.Second, time.Minute, 0},
 		"exactly a run's wait":                 {"120", 0, time.Minute, 1},
 		"between a request's and a run's wait": {"90", 0, time.Minute, 1},
@@ -167,11 +170,15 @@ func TestStatedRetryAfterInRunMessage(t *testing.T) {
 	clk := &fakeClock{t: t0}
 	useClock(t, clk)
 	f := newFakeHosts(func(string, int) srctest.Reply { return retryAfterReply("22874") })
-	run, _ := coolRun(clk)
+	run, th := coolRun(clk)
 	wantWhy(t, getFrom(boardCtx(run), f, "hq.test"), "asked to retry after 6h21m14s, over the 30s limit")
 	rl := wantWhy(t, getFrom(boardCtx(run), f, "hq.test"), "asked to retry after 6h21m14s, over the 2m0s a run waits")
 	if !rl.noRequest || f.count("hq.test") != 1 {
 		t.Errorf("second board: noRequest %v, %d requests; want refused unsent", rl.noRequest, f.count("hq.test"))
+	}
+	// The message states what the host asked; the memory keeps the bound.
+	if c := th.Cooldowns()["hq.test"]; !c.Until.Equal(t0.Add(maxStatedQuiet)) {
+		t.Errorf("stored %+v, want until clamped to %v", c, t0.Add(maxStatedQuiet))
 	}
 }
 
@@ -214,11 +221,12 @@ func TestLoadCooldownsStatedUntil(t *testing.T) {
 		wantUntil time.Time
 		warn      string
 	}{
-		"old format":        {`{"runs":1,"last":"` + last + `"}`, time.Time{}, ""},
-		"until ahead":       {`{"runs":1,"last":"` + last + `","until":"2026-10-22T18:00:00Z"}`, t0.Add(6 * time.Hour), ""},
+		"old format":  {`{"runs":1,"last":"` + last + `"}`, time.Time{}, ""},
+		"until ahead": {`{"runs":1,"last":"` + last + `","until":"2026-10-22T16:00:00Z"}`, t0.Add(4 * time.Hour), ""},
+		"until 7h after last (an earlier build's 24h bound)": {`{"runs":1,"last":"` + last + `","until":"2026-10-22T18:00:00Z"}`, lastT.Add(maxStatedQuiet), ""},
 		"until in the past": {`{"runs":1,"last":"` + last + `","until":"2026-10-22T11:30:00Z"}`, time.Time{}, ""},
 		"until before last": {`{"runs":1,"last":"` + last + `","until":"2026-10-21T00:00:00Z"}`, time.Time{}, ""},
-		"until beyond 24h":  {`{"runs":1,"last":"` + last + `","until":"2036-01-01T00:00:00Z"}`, lastT.Add(maxStatedQuiet), ""},
+		"until years ahead": {`{"runs":1,"last":"` + last + `","until":"2036-01-01T00:00:00Z"}`, lastT.Add(maxStatedQuiet), ""},
 		"empty until":       {`{"runs":1,"last":"` + last + `","until":""}`, time.Time{}, ""},
 		"garbage until":     {`{"runs":1,"last":"` + last + `","until":"midnight"}`, time.Time{}, "1 unreadable until"},
 		"until wrong type":  {`{"runs":1,"last":"` + last + `","until":5}`, time.Time{}, "unusable or surplus"},
@@ -291,18 +299,22 @@ func TestCooldownsStatedUntilRoundTrip(t *testing.T) {
 	}
 }
 
-// Invariant: a host is always probed again within maxStatedQuiet of its last
-// 429, and of now, whatever the stored until and clock say.
+// Invariant: a host is always probed again within maxProbeGap of its last 429,
+// and of now, whatever the stored until and clock say, so a daily run always
+// probes it.
 func TestStatedUntilNeverSilencesBeyondTheBound(t *testing.T) {
-	offsets := []time.Duration{-10 * 365 * 24 * time.Hour, -48 * time.Hour, -25 * time.Hour, -24 * time.Hour, -time.Hour, 0,
-		time.Second, time.Hour, 23 * time.Hour, 24 * time.Hour, 25 * time.Hour, 48 * time.Hour, 10 * 365 * 24 * time.Hour}
+	offsets := []time.Duration{-10 * 365 * 24 * time.Hour, -48 * time.Hour, -25 * time.Hour, -24 * time.Hour, -7 * time.Hour, -6 * time.Hour, -5 * time.Hour, -time.Hour, 0,
+		time.Second, time.Hour, 5 * time.Hour, 6 * time.Hour, 7 * time.Hour, 23 * time.Hour, 24 * time.Hour, 25 * time.Hour, 48 * time.Hour, 10 * 365 * 24 * time.Hour}
+	if maxStatedQuiet > maxProbeGap {
+		t.Fatalf("maxStatedQuiet %v is over maxProbeGap %v: a daily run would not always probe", maxStatedQuiet, maxProbeGap)
+	}
 	for _, runs := range []int{1, 2, 7, MaxCooldownRuns} {
 		for _, lo := range offsets {
 			for _, uo := range offsets {
 				last, until := t0.Add(lo), t0.Add(uo)
 				th := NewHostThrottle(map[string]HostCooldown{"hq.test": {Runs: runs, Last: last, Until: until}}, (&fakeClock{t: t0}).now)
 				e := th.hosts["hq.test"]
-				if e.until.After(t0.Add(maxStatedQuiet)) || (!last.After(t0) && e.until.After(last.Add(maxStatedQuiet))) {
+				if e.until.After(t0.Add(maxProbeGap)) || (!last.After(t0) && e.until.After(last.Add(maxProbeGap))) {
 					t.Errorf("runs %d last %+v until %+v: not probed until %v", runs, lo, uo, e.until)
 				}
 				if last.After(t0) && !e.until.IsZero() {
@@ -314,7 +326,7 @@ func TestStatedUntilNeverSilencesBeyondTheBound(t *testing.T) {
 					t.Fatal(err)
 				}
 				got, _ := LoadCooldowns(p, t0)
-				if c, ok := got["hq.test"]; ok && !c.Until.IsZero() && (c.Until.After(c.Last.Add(maxStatedQuiet)) || c.Until.After(t0.Add(maxStatedQuiet))) {
+				if c, ok := got["hq.test"]; ok && !c.Until.IsZero() && (c.Until.After(c.Last.Add(maxProbeGap)) || c.Until.After(t0.Add(maxProbeGap))) {
 					t.Errorf("runs %d last %+v until %+v: file holds %+v", runs, lo, uo, c)
 				}
 			}
