@@ -72,7 +72,7 @@ func boardHealthLines(f boardHealthFacet, at time.Time) []string {
 	if f.StaleCount > 0 {
 		out = append(out, fmt.Sprintf("stale boards (%d): no good read for over %s, so their postings are not refreshed:", f.StaleCount, boardStaleAfter))
 		for _, s := range f.Stale {
-			out = append(out, "  "+oneLine(staleBoardLine(s, at), 400))
+			out = append(out, "  "+oneLine(staleBoardLine(s, at), 640))
 		}
 		if hidden := f.StaleCount - len(f.Stale); hidden > 0 {
 			out = append(out, fmt.Sprintf("  (%d more)", hidden))

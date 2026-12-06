@@ -170,6 +170,14 @@ func TestKeyIsLowerCasedTokenAndOwnId(t *testing.T) {
 	}
 }
 
+// UnknownCompanyReadsEmpty is the fact the empty-board report quotes; it must
+// stay the documented behaviour, which the next test pins.
+func TestUnknownCompanyFactIsStated(t *testing.T) {
+	if !UnknownCompanyReadsEmpty {
+		t.Fatal("UnknownCompanyReadsEmpty is false but the adapter documents an unknown company as an empty 200")
+	}
+}
+
 func TestEmptyBoardIsAValidEmptyListing(t *testing.T) {
 	a := board(0)
 	got, err := src(t, a.doer(), nil).List(context.Background(), srBoard())

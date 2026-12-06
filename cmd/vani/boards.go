@@ -794,7 +794,9 @@ func openHostThrottle(path string, warnf func(string, ...any)) (*srcutil.HostThr
 			return
 		}
 		after := throttle.Cooldowns()
-		same := maps.EqualFunc(prior, after, func(a, b srcutil.HostCooldown) bool { return a.Runs == b.Runs && a.Last.Equal(b.Last) })
+		same := maps.EqualFunc(prior, after, func(a, b srcutil.HostCooldown) bool {
+			return a.Runs == b.Runs && a.Last.Equal(b.Last) && a.Until.Equal(b.Until)
+		})
 		if same && loadWarn == "" {
 			return
 		}
