@@ -70,11 +70,8 @@ func stringLeaves(v reflect.Value, out *[]reflect.Value) {
 	}
 }
 
-// sentinelRequest fills every string of the request with a harmless value and
-// saves one first name, the sentinel, so planting it anywhere is a leak.
-func sentinelRequest() Request { return sentinelRequestAs("first name", "First name") }
-
-// sentinelRequestAs saves the sentinel name under one wording.
+// sentinelRequestAs fills every string of the request with a harmless value and
+// saves one name, the sentinel, under the given wording, so planting it anywhere is a leak.
 func sentinelRequestAs(key, label string) Request {
 	return Request{V: 1, Provider: "claude-code", Model: "m",
 		Job: Job{Company: "Acme", Title: "Engineer", Description: "Build things.\nSecond line.", URL: "https://boards.example.invalid/acme/1"},
