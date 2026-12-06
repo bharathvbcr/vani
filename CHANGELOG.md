@@ -514,7 +514,7 @@ were ported with notice. Source files do not carry an upstream copyright header.
   however either side writes it; a survivor's note does not count as its mark; a fold clears any
   `dup.containment` or `dup.widened` annotation the record carried and the fold does not set; a key a damaged ledger lists twice is never
   its own survivor; a cut-title fold is not made when the related-company lookup was capped or
-  skipped; and a labels path that exists and is not a regular file keeps every posting instead of blocking
+  skipped; and a labels path that exists and is not a regular file keeps every digested job-board posting instead of blocking
   the stage (a missing labels file is still no labels). Installed 2026-12-06: the first live run folded 2,723 postings and kept 28 as the owner's
   work, and the second wrote nothing.
   docs/RUNTIME.md "Near-duplicates".
