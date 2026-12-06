@@ -78,9 +78,15 @@ func shortfall(count int) int { return max(1, count/100) }
 // ErrShape is a response whose layout is not the one this source knows.
 var ErrShape = errors.New("himalayas: unexpected search response")
 
-// slug is one path segment of a job page: lower-case letters, digits and
-// '-', as every guid seen on 2026-11-17 was.
-const slug = `[a-z0-9](?:[a-z0-9-]{0,298}[a-z0-9])?`
+// slug is one path segment of a job page: lower-case letters and digits,
+// with '-' and '_' inside (never first or last), at most 300 characters. A
+// guid on 2026-11-17 held only '-'; a 2026-12-06 read held a job slug with '_'
+// ("...-scientist_remote-work"), which this rule refused until then. '.', '/',
+// '%', ':' and upper case stay out: no path traversal, no encoded separator,
+// and ':' is what separates a key's parts. posting.build lower-cases and
+// keeps '_' as is, so a '_' slug and its '-' twin are two keys and every slug
+// the old rule accepted keeps its key.
+const slug = `[a-z0-9](?:[a-z0-9_-]{0,298}[a-z0-9])?`
 
 // guidRE is a job's page, the guid every row carries.
 var guidRE = regexp.MustCompile(`^https://himalayas\.app/companies/(` + slug + `)/jobs/(` + slug + `)$`)
