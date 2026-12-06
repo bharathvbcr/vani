@@ -471,12 +471,12 @@ were ported with notice. Source files do not carry an upstream copyright header.
   decision; it ends the waiver of 2026-12-02). The checks are patterns and word matches, with known
   gaps (a web address without `http` or `www`, a phone with en-dashes or non-breaking hyphens,
   hyphenated or apostrophe names not split into words, names under three letters, a name that is
-  a common word hiding a field, an own name worded outside the own-name lists, a description line
+  a common word hiding a field, an own name worded outside the own-name lists, a shapeless contact value saved under a wording that is not whole a contact detail ("Where do you live?"), a description line
   with ten or more digits such as a salary range dropped as phone-shaped, an empty option sent by
   the extension where vani writes a placeholder), so this is "checked out", not "cannot get
   through". Every string
   of the request, saved-answer keys and wordings and the posting included, passes one check before
-  the prompt is written; only the applicant's own name (an allow-list: "Legal name", not "Emergency contact name" or "school name") is searched for inside other text; a long value is
+  the prompt is written; only the applicant's own name or a contact detail (an allow-list: "Legal name", "Email address" or a value shaped like an email, web address or phone, not "Emergency contact name", "school name" or "Phone Device Type") is searched for inside other text; a long value is
   read, not withheld for its length. `vani autofill` sends a personal saved answer (name,
   contact details, work authorization, self-identification) as its key, wordings and kind with
   `value_withheld` and no value, and a personal field without its current value

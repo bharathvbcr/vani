@@ -406,8 +406,18 @@ option shaped like an email address, web address or phone number is left out (an
 replaced in place, so indexes hold). A saved name or contact value is also looked for inside
 other text, as whole words (and each word of a saved name): a question, name attribute or option
 that holds one leaves its field out of the prompt, and a typed value or saved answer that holds
-one is withheld. Only the applicant's own name or a contact value is looked for this way. A
-wording with a name word is the applicant's own name when it is just "name" or carries one of
+one is withheld. Only the applicant's own name or a contact detail is looked for this way, by
+allow-list: a saved value is searched for when its wording names the applicant's own name, or,
+whole, a contact detail (email, phone, street address, postal code, LinkedIn, GitHub, website, a
+handle; an autocomplete token such as `address-line1` reads as its words), or when the value
+itself is shaped like an email address, web address or phone number. Any other wording that
+merely holds a contact word ("Phone Device Type" = "Mobile", "Preferred contact method" =
+"Email", "Location" = "Remote", "Address type" = "Home") is still withheld as an answer but its
+value is not searched for, so "Mobile development experience?" stays (a field whose current value is such a saved value, say a
+"Work arrangement" select that holds "Remote", is still sent, but without its current value). The
+contact wording is read whole, with a leading "what is your" and bracketed parts ignored; a decorated
+wording that holds more than that ("Where do you live?", "Current residence") is not read as a
+contact detail, so a shapeless value saved under it is not searched for. A wording with a name word is the applicant's own name when it is just "name" or carries one of
 first, last, given, family, middle, full, legal, preferred, additional or "your" (or is surname,
 forename, nickname), and it names no other person or party (contact, emergency, reference,
 referee, referrer, employee, employer, manager, company, school, university, position, role,
@@ -415,7 +425,7 @@ job, title, file, document, user, login and the like). So "Legal name" and "Full
 your license" are searched for, and "Emergency contact name", "Name of referring employee",
 "school name" and "Position name" are not: "Will you relocate?" and "Which university did you
 attend?" stay. The lists are in `personal.go` and `autofilljob.ts`, pinned to each other by
-`personal-containment.json` (`own_names`). A saved place (city, state, country) or a
+`personal-containment.json` (`own_names`, `contact_wordings`, `scenarios`). A saved place (city, state, country) or a
 work-authorization value is not looked for inside text either, since it is everyday option text.
 Every string of the request passes one check (`withholding.scrub`) before the prompt is written:
 a string that holds a saved name or contact value as whole words, or an email- or phone-shaped
