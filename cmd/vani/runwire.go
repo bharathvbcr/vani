@@ -328,6 +328,9 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		DropListed: w.listedDrops(policy),
 		Report: func(b sources.Board, st dice.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			if line := diceShortLine(b, st); line != "" {
+				w.warnf("%s", line)
+			}
 			w.noteBoardFetch(b, diceFetch(st))
 		},
 	})
