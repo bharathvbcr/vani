@@ -509,7 +509,14 @@ were ported with notice. Source files do not carry an upstream copyright header.
   against 0.37-0.39 s without the widenings in an earlier session (n=6), not interleaved; in the
   interleaved benchmark a run takes 0.25 s against 0.15 s. More
   run record counts: `place_fit_widened`, `company_widened`, `text_widened`, `title_widened`,
-  `related_capped`, `related_skipped`.
+  `related_capped`, `related_skipped`. From the review of the change (PR #41): a place's state is
+  read even when a tag follows it ("Springfield, MO (HQ)"), so one area in two states conflicts
+  however either side writes it; a survivor's note does not count as its mark; a fold clears a
+  `dup.containment` or `dup.widened` it does not set; a key a damaged ledger lists twice is never
+  its own survivor; a cut-title fold is not made when the related-company lookup was capped or
+  skipped; and a labels path that is not a regular file keeps every posting instead of blocking the
+  stage. Installed 2026-12-06: the first live run folded 2,723 postings and kept 28 as the owner's
+  work, and the second wrote nothing.
   docs/RUNTIME.md "Near-duplicates".
 - **The Lappi client reads replies with `encoding/json/v2`** (2026-11-16). `decide/lappi/client.go`
   and DevCouncil's copy moved together (DevCouncil `637b754a`, now the `scripts/deps.lock` pin), so
