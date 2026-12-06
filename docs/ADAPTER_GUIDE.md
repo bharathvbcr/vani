@@ -54,7 +54,7 @@ Every adapter MUST preserve these invariants:
 
 ---
 
-**Windowed listings.** A search that can never be listed whole (ZipRecruiter's 10 to 30 rows) or that a recency filter narrows (`posted_within_days`, `max_days_old`) is not the board's whole word: report `Windowed: true` in the adapter's `Stats`, carry it to `boardFetch.Windowed` (`cmd/vani/stagegaps.go`), and the run folds the board with `pipeline.ReconcileWindow` (absent postings held, then closed as expected closures, never a mass failure). A source that lists many employers also gets a `posting.SourceOf` entry, so every surface names it.
+**Windowed listings.** A search that can never be listed whole (ZipRecruiter's 10 to 30 rows, Remote OK's one page of recent jobs) or that a recency filter narrows (`posted_within_days`, `max_days_old`) is not the board's whole word: report `Windowed: true` in the adapter's `Stats`, carry it to `boardFetch.Windowed` (`cmd/vani/stagegaps.go`), and the run folds the board with `pipeline.ReconcileWindow` (absent postings held, then closed as expected closures, never a mass failure). A source that lists many employers also gets a `posting.SourceOf` entry, so every surface names it.
 
 ## 4. Complete Wiring Checklist (10 Places)
 
