@@ -262,8 +262,8 @@ search API) and `ro` (Remote OK API). Left:
       posting. When the employer posting dies while the first copy is still listed and the middle
       one is not, the first copy stays hidden (`survivorGone` reads a Duplicate survivor as
       present). Related: a revived copy can be retargeted to an exact-identity twin that is not
-      digested, and a material text edit at that retarget clears `duplicate_from`, so a copy
-      whose replacement is later dropped does not come back.
+      digested, and a text edit at that retarget too large to be kept across (`KeepAcrossEdit`) clears
+      `duplicate_from`, so a copy whose replacement is later dropped does not come back.
     - A Himalayas title cut inside an open bracket is compared on the words before the bracket,
       so an employer title of the same 80 characters is not a candidate (a missed fold).
     - Two places with the same city and different remote scopes ("Remote - US", "Remote - Canada")
