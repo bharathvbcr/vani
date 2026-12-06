@@ -395,3 +395,21 @@ func TestStatedUntilConcurrentRequestsAllRefused(t *testing.T) {
 		t.Errorf("%d requests sent inside the stated time", f.count("hq.test"))
 	}
 }
+
+// A clock set back between runs: how long ago the 429 was cannot be told, so
+// its stated time is not trusted and the host is probed, as a future-stamped
+// cooldown always was.
+func TestStatedUntilClockSetBackBetweenRuns(t *testing.T) {
+	noWait(t)
+	noJitter(t)
+	p := cooldownPath(t)
+	clk := &fakeClock{t: t0}
+	useClock(t, clk)
+	if _, err := quietRun(t, p, clk, "hq.test", func(string, int) srctest.Reply { return retryAfterReply("22874") }); err == nil {
+		t.Fatal("read")
+	}
+	clk.advance(-2 * time.Hour)
+	if n, err := quietRun(t, p, clk, "hq.test", func(string, int) srctest.Reply { return ok200 }); n != 1 || err != nil {
+		t.Fatalf("after the clock went back: %d requests, err %v; want the one probe, answered", n, err)
+	}
+}
