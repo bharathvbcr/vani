@@ -360,7 +360,8 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		return rep, err
 	}
 	compareStart := time.Now()
-	sctx, cancel := context.WithTimeout(ctx, deadline)
+	deadlineAt := compareStart.Add(deadline)
+	sctx, cancel := context.WithDeadline(ctx, deadlineAt)
 	defer cancel()
 
 	// Pre-compute titleMatches and pre-warm shingles across CPU cores in
@@ -368,7 +369,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// match (overlap >= NearDupTitleMin), bounded to at most half the stage
 	// deadline. That bounds the pre-warm only; it does not reserve time for
 	// decide, which guarantees the newest posting its own way (see decide).
-	if sctx.Err() == nil && len(recs) >= 32 && deadline > 0 {
+	if sctx.Err() == nil && time.Now().Before(deadlineAt) && len(recs) >= 32 && deadline > 0 {
 		if workers := min(runtime.GOMAXPROCS(0), 8, len(recs)); workers > 1 {
 			wctx, wcancel := context.WithTimeout(sctx, min(deadline/2, 500*time.Millisecond))
 			var next atomic.Int64
@@ -414,7 +415,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// can be reached before the oldest: a deadline then costs the oldest
 	// postings, whose pairs have had the most runs to be annotated. The
 	// outcomes are the ones a pass from oldest to newest would reach.
-	d := &nearDup{recs: recs, index: index, opt: opt, now: now, sctx: sctx, pctx: ctx, rep: &rep,
+	d := &nearDup{recs: recs, index: index, opt: opt, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare)}
 	for i := len(recs) - 1; i >= 0; i-- {
@@ -473,9 +474,13 @@ type nearDup struct {
 	now   time.Time
 	sctx  context.Context
 	pctx  context.Context // the caller's: a cancelled run stops even the newest posting
-	rep   *NearDupReport
-	out   []*nearDupOutcome // nil until decided
-	cut   bool              // the deadline stopped the phase
+	// deadlineAt is when the comparing must stop. expired reads it from the
+	// clock, so a spent deadline is seen at once and does not wait for
+	// sctx's timer to fire.
+	deadlineAt time.Time
+	rep        *NearDupReport
+	out        []*nearDupOutcome // nil until decided
+	cut        bool              // the deadline stopped the phase
 
 	// The similarity's own budget: time spent in readings, all together.
 	simBudget, simSpent time.Duration
@@ -513,7 +518,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			d.cut = true
 			return false
 		}
-	} else if d.cut || d.sctx.Err() != nil {
+	} else if d.cut || d.expired() {
 		d.cut = true
 		return false
 	}
@@ -571,7 +576,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			}
 		}
 	}
-	if newest && d.pctx.Err() != nil || !newest && d.sctx.Err() != nil {
+	if newest && d.pctx.Err() != nil || !newest && d.expired() {
 		d.cut = true
 		return false
 	}
@@ -628,6 +633,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	return true
 }
 
+// expired reports whether the comparing's deadline has passed: by the clock,
+// so a deadline already spent when the phase began is seen at the first check
+// whatever the scheduler did with sctx's timer, or by sctx (the caller's
+// context ended, or its timer fired).
+func (d *nearDup) expired() bool {
+	return !time.Now().Before(d.deadlineAt) || d.sctx.Err() != nil
+}
+
 // candidates is posting i's earlier title matches, from the pre-warm when it
 // ran.
 func (d *nearDup) candidates(i int) (cands []dupMatch, capped bool) {
@@ -678,7 +691,7 @@ func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) 
 	budgetCut := cctx.Err() != nil
 	cancel()
 	taken := err == nil && has
-	if newest && d.pctx.Err() != nil || !newest && d.sctx.Err() != nil {
+	if newest && d.pctx.Err() != nil || !newest && d.expired() {
 		d.simOverran = true
 		if !taken { // the stage's deadline cut the reading off: not refused
 			d.cut = true
