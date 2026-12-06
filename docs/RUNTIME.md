@@ -394,10 +394,27 @@ and returns validated proposals: `set` a field (a choice by index into the field
 a text value within its limit), or `flag` it for the person, each with a short reason. The
 extension previews them; nothing is written until the person applies them.
 
-**The owner waived the personal-data rule for this command (2026-12-02):** unlike `suggest` and
-`draft`, it sends saved answers (contact details and work authorization included) to the
-review provider: the one the request names, else `autofill.provider`. The extension leaves out
-secret answers always and self-ID answers unless self-ID capture is on.
+**Personal data never reaches the provider** (the repository rule: name, contact details and
+work authorization; the owner ended the waiver of 2026-12-02 on 2026-12-05). It sends saved answers,
+but a personal one (`autofill.PersonalAnswer`, reading `fieldtriage.Personal` and
+`PersonalValue`: its kind, key, wordings or value; self-identification too) goes as its key,
+wordings and kind with `value_withheld` and no value, and a field whose question, name or
+autocomplete hint, Fill key or value is personal goes without its current value. A question or
+option shaped like an email address, web address or phone number is left out (an option is
+replaced in place, so indexes hold). A saved name or contact value is also looked for inside
+other text, as whole words (and each word of a saved name): a question, name attribute or option
+that holds one leaves its field out of the prompt, and a typed value or saved answer that holds
+one is withheld. A saved place (city, state, country) or a work-authorization value is not looked
+for inside text, since it is everyday option text. The extension withholds by the same reading
+(`extension/src/legal.ts`, pinned by `extension/test/vectors/personal.json`) and vani applies it
+again before it builds the prompt, whatever the request says. To use a withheld answer the model
+names its key alone (basis `bank`, no text, no option indexes); vani passes that on as a
+`value_withheld` proposal and the extension fills the saved value (a choice only when Fill itself
+would pick that option). The reply and `state/autofill/outcomes.jsonl` carry `withheld`, a count
+only. What the model can no longer do: build a value from personal answers (a full name from first
+and last, "City, State"), reformat one, or judge whether a personal value already on the page is
+right. The extension leaves out secret answers always and self-ID answers unless self-ID capture
+is on.
 
 Providers (`autofill.provider`, or the request's `provider`; default `claude-code`):
 

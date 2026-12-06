@@ -43,9 +43,11 @@ type autofillReply struct {
 	Fields   *[]autofill.Proposal `json:"fields,omitempty"`
 	Kept     int                  `json:"kept"`
 	Rejected []autofill.Rejected  `json:"rejected,omitempty"`
-	Ms       int64                `json:"ms,omitempty"`
-	Error    string               `json:"error,omitempty"`
-	Code     string               `json:"code,omitempty"`
+	// Withheld counts the personal values kept out of the prompt: a count, never a value or label.
+	Withheld int    `json:"withheld,omitempty"`
+	Ms       int64  `json:"ms,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Code     string `json:"code,omitempty"`
 }
 
 // cmdAutofill reads one filled form (JSON) on stdin and writes the model's
@@ -117,7 +119,7 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 	if res.Fields == nil {
 		res.Fields = []autofill.Proposal{}
 	}
-	out.Fields, out.Kept, out.Rejected = &res.Fields, res.Kept, res.Rejected
+	out.Fields, out.Kept, out.Rejected, out.Withheld = &res.Fields, res.Kept, res.Rejected, res.Withheld
 	return out, "", nil
 }
 
@@ -303,6 +305,8 @@ type autofillOutcome struct {
 	Flag     int    `json:"flag"`
 	Kept     int    `json:"kept"`
 	Rejected int    `json:"rejected"`
+	// Withheld is how many personal values were kept out of the prompt.
+	Withheld int    `json:"withheld,omitempty"`
 	Ms       int64  `json:"ms"`
 	Code     string `json:"code,omitempty"`
 }
@@ -317,7 +321,7 @@ func (e *env) recordAutofill(r autofillReply) {
 	if e.stateDir == "" {
 		return
 	}
-	o := autofillOutcome{V: 1, Time: time.Now().UTC().Format(time.RFC3339), Provider: r.Provider, Model: r.Model, Kept: r.Kept, Rejected: len(r.Rejected), Ms: r.Ms, Code: r.Code}
+	o := autofillOutcome{V: 1, Time: time.Now().UTC().Format(time.RFC3339), Provider: r.Provider, Model: r.Model, Kept: r.Kept, Rejected: len(r.Rejected), Withheld: r.Withheld, Ms: r.Ms, Code: r.Code}
 	var fields []autofill.Proposal
 	if r.Fields != nil {
 		fields = *r.Fields
