@@ -16,6 +16,14 @@
 // One request lists the board, about a hundred recent jobs with their
 // descriptions (98 rows, 650 KB on 2026-11-17), so there is no paging, no
 // detail request and no search: the API takes none that is documented.
+//
+// The listing is windowed (Stats.Windowed is always true): that one page is
+// the feed's most recent jobs, not the board's whole word, so a posting that
+// scrolls out of it has left the window, not closed. The run reconciles such a
+// board by its window rule: it never reports a mass absence for it, and holds
+// each posting the page leaves out for the mass hold from its own first miss
+// before closing it as an expected closure, rather than by the ordinary
+// two-miss rule. The window does not keep a posting alive past that hold.
 package remoteok
 
 import (
@@ -49,13 +57,39 @@ var ErrShape = errors.New("remoteok: unexpected api response")
 
 var idRE = regexp.MustCompile(`^[0-9]{1,15}$`)
 
+// Stats counts what one List did.
+type Stats struct {
+	// Listed is the rows the feed served after its notice, a bad row among
+	// them.
+	Listed int `json:"listed"`
+	// Windowed is always true: the API serves one page of recent jobs, so the
+	// listing is a window onto the board.
+	Windowed bool `json:"windowed,omitempty"`
+}
+
+// Options configure NewWith.
+type Options struct {
+	// Report, when set, receives the board's counts once per List that read
+	// the feed, whether the board then succeeded or failed on its rows.
+	Report func(sources.Board, Stats)
+}
+
 type source struct {
-	d   egress.Doer
-	now func() time.Time
+	d      egress.Doer
+	now    func() time.Time
+	report func(sources.Board, Stats)
 }
 
 // New returns the Remote OK source, sending requests through d.
 func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
+
+// NewWith returns the source with o's report.
+func NewWith(d egress.Doer, o Options) (sources.Source, error) {
+	if d == nil {
+		return nil, errors.New("remoteok: no http doer configured")
+	}
+	return &source{d: d, now: time.Now, report: o.Report}, nil
+}
 
 func (*source) ATS() posting.ATS { return posting.RemoteOK }
 
@@ -111,6 +145,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	if len(els) > 0 && els[0].err == nil && els[0].j.notice() {
 		els = els[1:]
+	}
+	if s.report != nil {
+		defer func() { s.report(b, Stats{Listed: len(els), Windowed: true}) }()
 	}
 	seen := s.now()
 	out := make([]posting.Posting, 0, len(els))

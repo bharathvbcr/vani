@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
 )
 
 // foldNotes is one run's reconcile of b after the adapter reported notes: a
@@ -78,6 +83,47 @@ func TestReconcileBoardPicksTheWindowedPath(t *testing.T) {
 				t.Fatalf("run log %q, want %q", log, tc.warnWant)
 			}
 		})
+	}
+}
+
+// Remote OK's one page of recent jobs is a window: a listing that leaves out
+// most of the board's open postings is no mass absence, and nothing is marked
+// or killed on the first read. The contrast, the same listing reported as a
+// whole listing, is the mass absence every run used to log.
+func TestRemoteOKWindowIsNoMassAbsence(t *testing.T) {
+	setup := func() (*wired, sources.Board, []posting.Posting, time.Time) {
+		l := newTestLedger(t)
+		b := sources.Board{ATS: posting.RemoteOK, Token: remoteok.Token, Company: "Remote OK"}
+		t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+		var all []posting.Posting
+		for i := 1; i <= 10; i++ {
+			k, err := posting.RemoteOKKey(b.Token, strconv.Itoa(1000+i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := posting.Posting{Key: k, ATS: posting.RemoteOK, Company: "Acme", Title: fmt.Sprintf("Engineer %d", i), Description: fmt.Sprintf("Body %d.", i)}
+			if err := l.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p}); err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, p)
+		}
+		return &wired{cfg: config.Default(), stateDir: t.TempDir(), led: l, warn: &bytes.Buffer{}, live: &liveNote{}}, b, all, t0
+	}
+	listed := func(all []posting.Posting) []posting.Posting { return all[:2] }
+
+	w, b, all, t0 := setup()
+	s, log := foldNotes(t, w, b, listed(all), t0.Add(24*time.Hour), remoteOKFetch(remoteok.Stats{Listed: 2, Windowed: true}))
+	if s.Mass || s.MassMarked != 0 || s.Dead != 0 || s.Missed != 8 || log != "" {
+		t.Fatalf("windowed: %+v, log %q", s, log)
+	}
+	r, _ := w.led.Get(all[9].Key)
+	if r.Status != posting.Live || r.MissedRuns != 1 || r.Annotations[pipeline.MassShortKey] != "short" {
+		t.Fatalf("absent posting: %s, %d missed, annotations %v", r.Status, r.MissedRuns, r.Annotations)
+	}
+
+	w, b, all, t0 = setup()
+	if s, _ := foldNotes(t, w, b, listed(all), t0.Add(24*time.Hour)); !s.Mass || s.MassMarked != 8 {
+		t.Fatalf("contrast: a whole listing that leaves 8 of 10 out is a mass absence: %+v", s)
 	}
 }
 

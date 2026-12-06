@@ -234,3 +234,52 @@ func TestBadRows(t *testing.T) {
 		},
 	})
 }
+
+// The feed is one page of recent jobs, so the listing is a window by design:
+// Stats.Windowed is true on every read the source reports, however the rows
+// came out, and a failed read reports nothing.
+func TestStatsAreWindowed(t *testing.T) {
+	okRows := "[" + notice + "," + row("1") + "," + row("2") + "]"
+	cases := map[string]struct {
+		body   string
+		status int
+		want   Stats
+		report bool
+	}{
+		"normal read":    {body: okRows, status: 200, want: Stats{Listed: 2, Windowed: true}, report: true},
+		"notice only":    {body: "[" + notice + "]", status: 200, want: Stats{Windowed: true}, report: true},
+		"empty array":    {body: "[]", status: 200, want: Stats{Windowed: true}, report: true},
+		"one bad row":    {body: "[" + notice + "," + row("1") + ",\"junk\"," + row("2") + "]", status: 200, want: Stats{Listed: 3, Windowed: true}, report: true},
+		"not an array":   {body: `{"error":"x"}`, status: 200},
+		"server failure": {body: "oops", status: 500},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var got []Stats
+			s, err := NewWith(srctest.New(map[string]srctest.Reply{apiURL: {Status: tc.status, Body: []byte(tc.body)}}), Options{
+				Report: func(b sources.Board, st Stats) {
+					if b.Token != Token {
+						t.Errorf("report for board %q", b.Token)
+					}
+					got = append(got, st)
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = s.List(context.Background(), board)
+			if !tc.report {
+				if len(got) != 0 {
+					t.Fatalf("a failed read reported %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("reports %+v, want one %+v", got, tc.want)
+			}
+		})
+	}
+	if _, err := NewWith(nil, Options{}); err == nil {
+		t.Fatal("NewWith(nil) did not fail")
+	}
+}

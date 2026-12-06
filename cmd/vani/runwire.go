@@ -309,6 +309,15 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.ZipRecruiter] = zr
+	// Remote OK's one page of recent jobs is a window (remoteok.Stats.Windowed),
+	// carried to reconcileBoard the same way.
+	ro, err := remoteok.NewWith(d, remoteok.Options{
+		Report: func(b sources.Board, st remoteok.Stats) { w.noteBoardFetch(b, remoteOKFetch(st)) },
+	})
+	if err != nil {
+		return pipeline.BoardCounts{}, err
+	}
+	srcs[posting.RemoteOK] = ro
 	// Dice is SmartRecruiters' shape over MCP: a get_job_details call per new
 	// posting, bounded the same way (stored postings reused, listed rows
 	// prefiltered, at most dice.MaxDetails calls a board a run), and a window

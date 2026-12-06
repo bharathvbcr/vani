@@ -14,6 +14,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/jobvite"
 	"github.com/bharathvbcr/Vani/internal/sources/meta"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
+	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
 	"github.com/bharathvbcr/Vani/internal/sources/rippling"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 	"github.com/bharathvbcr/Vani/internal/sources/talentbrew"
@@ -182,6 +183,10 @@ func adzunaFetch(st adzuna.Stats) boardFetch {
 }
 
 func zipRecruiterFetch(st ziprecruiter.Stats) boardFetch {
+	return boardFetch{Windowed: st.Windowed}
+}
+
+func remoteOKFetch(st remoteok.Stats) boardFetch {
 	return boardFetch{Windowed: st.Windowed}
 }
 
