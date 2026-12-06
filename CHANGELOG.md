@@ -9,6 +9,27 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Added
 
+- **Safari answers the meaning check from a resident model process** (2026-12-05, the owner's report
+  that Fill is slow). The vani agent keeps one `vani answers serve` (`cmd/vani/answersserve.go`,
+  `macos/Sources/VaniApplyKit/SimilarResident.swift`) with the embedding model loaded and answers
+  Fill's `similar` op from it, instead of starting `vani answers similar` and loading the model for
+  every call. Measured through the CLI with the real model on synthetic texts: 0.04 s (2 texts) to
+  0.30 s (48 texts) once the model is loaded, against 0.83 to 1.13 s for each one-shot call; the
+  owner's fills that day spent 1.8 to 6.6 s in one to three such calls. Not yet measured on a live
+  Safari fill. The process costs about 1.1 GB while it is alive, starts on the first `similar`
+  request, exits after 120 s without one, and keeps its model only after a pass that finished. Any
+  failure runs the one-shot inside the same 7 s. The Chrome host stays one-shot. Off switch:
+  `defaults write dev.vbcr.vani.apply similarResident -bool false`. docs/RUNTIME.md "Fill reports".
+- **Fill reports and `vani autofill issues`** (2026-12-03; meaning-check timing 2026-12-05). Every
+  Fill, page step, Submit, Review, Apply, correction, undo and save sends one report: labels, ids,
+  reasons and timings, never values. The Mac app checks it and appends it to `fill-reports.jsonl`
+  beside the answer bank (rotated at 2 MiB). `vani autofill issues [--host H] [--portal P] [--timing]
+  [--all] [--limit N] [--json]` groups the reports by portal, host and field. `--timing` shows each
+  host's fill time and bank read and, for reports that carry `ms.similar`, what answered each
+  meaning-check call (`oneshot`, `resident`, `fallback`, `cache`, `untimed`, `pending`) and how long
+  it took. The contract is `extension/src/fillreportwire.ts` with
+  `extension/test/vectors/fill-report.json`, held in TypeScript, Swift and Go. Page text in a report
+  is untrusted. docs/RUNTIME.md "Fill reports".
 - **Fill reads wordings by meaning with Tessl embeddings** (2026-12-03, the owner's request). The
   extension's new `similar` native op runs `vani answers similar --json` (now with `split`, compare
   across two sides only, and `private`, no vector cache for a request that carries a saved value).
@@ -486,6 +507,10 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Fixed
 
+- **`vani mcp`: a server that exits at start keeps its last stderr lines** (2026-12-05).
+  `internal/mcpstdio` read the stderr tail before the copy from the process had finished, so the
+  error sometimes lost the server's own message (seen as a CI failure in `TestStartFailures`). It
+  now waits for that copy once per process, for at most 500 ms and never past the caller's context.
 - **Fill and Review on real ATS dropdowns** (2026-12-02, the owner's report on a Greenhouse form: 3
   of its fields filled). Contact fields no longer stay empty when Jarvis cannot be asked (Safari, no
   Jarvis set up): Fill takes the basic from the answer bank, green when no Jarvis is set up and
