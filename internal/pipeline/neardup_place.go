@@ -1,0 +1,343 @@
+package pipeline
+
+import (
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/bharathvbcr/Vani/internal/location"
+	"github.com/bharathvbcr/Vani/internal/posting"
+)
+
+// placeFit is how a job board's location relates to an employer's location
+// for the near-duplicate place test (boardPlaceFit).
+type placeFit int8
+
+const (
+	// placeConflict: the two name different places or countries (a sibling,
+	// never a duplicate). A place whose country cannot be told, against a side
+	// that names a country, reads this way too, as does a gap in
+	// internal/location's parse: uncertain keeps both.
+	placeConflict placeFit = iota
+	// placeEqual: equal under looseLocation, the test every pair passes.
+	placeEqual
+	// placeUnnamed: one side names nothing at all: empty, a bare "Remote", a
+	// work mode, or other text internal/location reads as no place and no
+	// country.
+	placeUnnamed
+	// placeCountry: one side names only countries (a country, or remote
+	// scoped to one), and the other names a place in one of them.
+	placeCountry
+	// placeSubset: every place the job board names is one of the employer's
+	// (the board lists one city of a multi-city posting).
+	placeSubset
+	// placeRemoteFlag: the same places, and only the remote flag differs.
+	placeRemoteFlag
+	// placeState: the job board names a US state and no finer place, and the
+	// employer names a place in that state ("Washington, USA" against
+	// "Bellevue, Washington; Sunnyvale, California").
+	placeState
+	// placeArea: an area one side names is written, as whole words, in the
+	// other side's location text: one place written two ways ("Redmond,
+	// Washington, USA" against "United States, Washington, Redmond",
+	// "Mountain View, California (HQ)").
+	placeArea
+)
+
+// placeFitWidens reports whether f is one of the fits the subset test alone
+// would call a conflict (placeState, placeArea): a fold that needs one says so
+// (the "place" gate of AnnDupWidened).
+func placeFitWidens(f placeFit) bool { return f == placeState || f == placeArea }
+
+// boardPlaceFit is the place test for a job board's copy (board) of an
+// employer's posting (employer), which "does not conflict" passes rather than
+// "equal": a job board often names less than the employer (a country, remote,
+// one city of several) or marks remote what the employer does not. It never
+// crosses a country:
+//
+//   - a side that names nothing at all fits anything;
+//   - when either side names a country, both must name countries, share at
+//     least one, and name no place whose country cannot be told; a side that
+//     names only countries then fits;
+//   - otherwise every place the job board names must be one of the
+//     employer's (or the places are the same and only the remote flag
+//     differs);
+//   - failing that, a job board that names a US state and no finer place fits
+//     an employer place in that state (placeState); and, unless both sides
+//     name US states and share none, an area one side names (at least
+//     minAreaRunes) written as whole words in the other side's location text
+//     fits (placeArea). A phrase that is the searched side's own state code,
+//     state name or region counts only when it is also one of that side's
+//     areas, so a state name never stands in for a city ("New York, New
+//     York, USA" does not fit "Yorktown Heights, New York, United States").
+//
+// Anything else is a conflict. It reads internal/location's parse of each side
+// and is bounded as that parse is.
+func boardPlaceFit(board, employer posting.Posting) placeFit {
+	return placeFitOf(parsePlace(board), parsePlace(employer))
+}
+
+// placeParse is one posting's location as boardPlaceFit reads it, parsed once
+// (the stage keeps it per record: dupRec.place).
+type placeParse struct {
+	loose string            // looseLocation
+	loc   location.Location // internal/location's parse
+	side  placeSide
+	keys  []string // placeKeys
+	hay   string   // the location text folded for the area-text fit, padded with spaces
+	// states is each of loc.Places' US state (placeStateOf), aligned with
+	// loc.Places: "" where it names none.
+	states []string
+}
+
+func parsePlace(p posting.Posting) *placeParse {
+	l := location.Parse(p.Location, p.Remote)
+	states := make([]string, len(l.Places))
+	for i, pl := range l.Places {
+		states[i] = placeStateOf(pl)
+	}
+	return &placeParse{loose: looseLocation(p), loc: l, side: readPlaceSide(l), keys: placeKeys(l),
+		hay: " " + location.NormArea(truncateBytes(p.Location, maxPlaceTextBytes)) + " ", states: states}
+}
+
+// placeStateOf is the US state a place names: Place.State, or else the one
+// state internal/location's options read in it. Parse leaves State empty when
+// a tag follows the state ("Springfield, MO (HQ)" has Region "MO, HQ"), and
+// PlaceOptions still reads MO there. Options naming more than one state, or
+// none, give "".
+func placeStateOf(p location.Place) string {
+	if p.State != "" {
+		return p.State
+	}
+	st := ""
+	for _, o := range location.PlaceOptions(p) {
+		switch {
+		case o.State == "" || o.State == st:
+		case st == "":
+			st = o.State
+		default:
+			return ""
+		}
+	}
+	return st
+}
+
+// distinctStates is the distinct non-empty states of a placeParse, in order.
+func distinctStates(states []string) []string {
+	var out []string
+	for _, s := range states {
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// placeFitOf is boardPlaceFit on two parsed sides.
+func placeFitOf(b, e *placeParse) placeFit {
+	if b.loose == e.loose {
+		return placeEqual
+	}
+	sb, se := b.side, e.side
+	if sb.nothing() || se.nothing() {
+		return placeUnnamed
+	}
+	if len(sb.countries) > 0 || len(se.countries) > 0 {
+		if sb.unknownCountry || se.unknownCountry || !sharesCountry(sb.countries, se.countries) {
+			return placeConflict
+		}
+		if !sb.specific || !se.specific {
+			return placeCountry
+		}
+	}
+	kb, ke := b.keys, e.keys
+	if slices.Equal(kb, ke) {
+		// looseLocation differs only by its remote mark.
+		return placeRemoteFlag
+	}
+	for _, k := range kb {
+		if _, found := slices.BinarySearch(ke, k); !found {
+			return writtenAnotherWay(b, e)
+		}
+	}
+	return placeSubset
+}
+
+// minAreaRunes is the shortest area the area-text fit looks for.
+const minAreaRunes = 3
+
+// writtenAnotherWay is boardPlaceFit's last test, for two sides whose
+// countries do not conflict but whose places are not a subset: placeState,
+// placeArea or placeConflict.
+//
+// A job board that names more than one place must account for each of them
+// (one of the employer's places, a state-only place the employer has a place
+// in, or an area written in the employer's text): a board that adds a city
+// the employer does not name is a conflict, as in the subset test.
+//
+// An area found in the other side's text names the same place only in the
+// same state: when the searched side parsed a place with that area, its state
+// must be empty, or the searching place's when that names one ("Springfield, Illinois" against
+// "Springfield, MO; Chicago, IL" is a conflict, though the employer names
+// Illinois too). Where the searched side parsed no place with that area (a
+// parse gap such as "US-WA-Bellevue"), the text alone decides.
+func writtenAnotherWay(b, e *placeParse) placeFit {
+	lb := b.loc
+	inState := func(i int) bool {
+		if b.states[i] == "" || lb.Places[i].Area != "" {
+			return false
+		}
+		return slices.Contains(e.states, b.states[i])
+	}
+	sb, se := distinctStates(b.states), distinctStates(e.states)
+	if len(lb.Places) > 1 {
+		if len(sb) > 0 && len(se) > 0 && !sharesCountry(sb, se) {
+			return placeConflict
+		}
+		fit := placeState
+		for i, bp := range lb.Places {
+			if inState(i) || slices.Contains(e.keys, placeKeys(location.Location{Places: []location.Place{bp}})[0]) {
+				continue
+			}
+			switch found, conflict := areaWrittenIn([]location.Place{bp}, b.states[i:i+1], e); {
+			case conflict || !found:
+				return placeConflict
+			default:
+				fit = placeArea
+			}
+		}
+		return fit
+	}
+	for i := range lb.Places {
+		if inState(i) {
+			return placeState
+		}
+	}
+	if len(sb) > 0 && len(se) > 0 && !sharesCountry(sb, se) {
+		return placeConflict
+	}
+	f1, c1 := areaWrittenIn(lb.Places, b.states, e)
+	f2, c2 := areaWrittenIn(e.loc.Places, e.states, b)
+	if !c1 && !c2 && (f1 || f2) {
+		return placeArea
+	}
+	return placeConflict
+}
+
+// areaWrittenIn reports whether an area of the places from (location.NormArea, at least
+// minAreaRunes; fromStates their states, placeParse.states) is written as
+// whole words in y.hay, the other side's folded location text. A phrase that
+// is y's own state code, state name or region does not count unless it is
+// also one of y's areas. conflict says a phrase found is the area of one of
+// y's places in another state than the state of the place from that searched
+// for it (both named, by placeStateOf, so a state before a tag counts).
+func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (found, conflict bool) {
+	hay := y.hay
+	var areas, names []string
+	for _, p := range y.loc.Places {
+		if a := location.NormArea(p.Area); a != "" {
+			areas = append(areas, a)
+		}
+		if r := location.NormArea(p.Region); r != "" {
+			names = append(names, r)
+		}
+	}
+	for _, s := range distinctStates(y.states) {
+		names = append(names, location.NormArea(location.StateName(s)), strings.ToLower(s))
+	}
+	for i, p := range from {
+		ar := location.NormArea(p.Area)
+		if utf8.RuneCountInString(ar) < minAreaRunes || !strings.Contains(hay, " "+ar+" ") {
+			continue
+		}
+		if slices.Contains(names, ar) && !slices.Contains(areas, ar) {
+			continue
+		}
+		for j, q := range y.loc.Places {
+			if qs, ps := y.states[j], fromStates[i]; qs != "" && ps != "" && qs != ps && location.NormArea(q.Area) == ar {
+				return false, true
+			}
+		}
+		found = true
+	}
+	return found, false
+}
+
+// maxPlaceTextBytes bounds the location text the area-text fit searches, as
+// internal/location bounds what it parses (MaxInputRunes, up to 4 bytes each).
+const maxPlaceTextBytes = 4 * location.MaxInputRunes
+
+// placeSide is what one side's parsed location names, for boardPlaceFit.
+type placeSide struct {
+	places int
+	// countries are the canonical countries it names (location.Countries:
+	// a US state is the US, a city of the country tables its country, a
+	// remote scope that names a country).
+	countries []string
+	// unknownCountry: some place names no country that can be told (an
+	// unknown town, a region such as "Europe", an ambiguous name).
+	unknownCountry bool
+	// specific: some place names more than a country (a city or a state).
+	specific bool
+}
+
+// nothing reports whether the side names no place and no country.
+func (s placeSide) nothing() bool { return s.places == 0 && len(s.countries) == 0 }
+
+func readPlaceSide(l location.Location) placeSide {
+	s := placeSide{places: len(l.Places), countries: location.Countries(l)}
+	for _, p := range l.Places {
+		if !countryOnly(p) {
+			s.specific = true
+		}
+		opts := location.PlaceOptions(p)
+		if len(opts) == 0 {
+			s.unknownCountry = true
+		}
+		for _, o := range opts {
+			if o.Country == "" {
+				s.unknownCountry = true
+			}
+		}
+	}
+	return s
+}
+
+// countryOnly reports whether p names a country and nothing finer: no state,
+// and every part of it a country.
+func countryOnly(p location.Place) bool {
+	if p.State != "" {
+		return false
+	}
+	named := false
+	for _, s := range []string{p.Area, p.Region} {
+		if s == "" {
+			continue
+		}
+		if _, ok := location.CanonicalCountry(s); !ok {
+			return false
+		}
+		named = true
+	}
+	return named
+}
+
+func sharesCountry(a, b []string) bool {
+	for _, c := range a {
+		if slices.Contains(b, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// placeKeys is l's places folded as looseLocation folds them, sorted and
+// distinct.
+func placeKeys(l location.Location) []string {
+	ks := make([]string, 0, len(l.Places))
+	for _, pl := range l.Places {
+		ks = append(ks, location.NormArea(pl.Area)+"|"+pl.State+"|"+location.NormArea(pl.Region))
+	}
+	slices.Sort(ks)
+	return slices.Compact(ks)
+}

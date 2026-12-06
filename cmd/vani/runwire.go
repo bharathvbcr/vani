@@ -567,15 +567,23 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 // annotateNearDups runs the near-duplicate stage over the ledger, with the
 // embedding cosine as its optional second opinion (nearDupSimilarity). The
 // shingle rules decide every status; the cosine is only an annotation, and
-// without it the stage is the shingle stage alone.
+// without it the stage is the shingle stage alone. protect (the marks) guards
+// every posting; what the owner worked on (readWorkedOn) also guards a
+// digested job-board posting, and a store it could not read guards them all
+// and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
 	sim, finish := w.nearDupSimilarity(ctx)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, Similarity: sim})
+	worked := readWorkedOn(w.stateDir)
+	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, Similarity: sim})
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)
 	}
 	s := summarizeNearDup(nd, err)
+	if s.WorkedOnUnread = worked.note(); s.WorkedOnUnread != "" {
+		w.warnf("near-duplicates: %s", s.WorkedOnUnread)
+	}
+	s.WorkedOnTolerated = worked.tolerated()
 	w.finishSimilarity(s)
 	w.mu.Lock()
 	w.nearDup = s

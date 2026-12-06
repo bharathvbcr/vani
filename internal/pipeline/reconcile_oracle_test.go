@@ -127,7 +127,8 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 		case rec.Status == posting.Duplicate:
 			// The revive rule, with the twin found by the brute scan of existing.
 			of := posting.Key(rec.Annotations[DuplicateOfKey])
-			if of == "" || !survivorGone(l, of) {
+			_, shown := rememberedStatus(rec)
+			if of == "" || !survivorGone(l, of, shown) {
 				s.Unchanged++
 				break
 			}

@@ -504,9 +504,15 @@ func toJob(r ledger.Record, entry marks.Entry, st rowStatic) Job {
 	j.DupOf = CleanText(ann[pipeline.DuplicateOfKey], FieldRunes, false)
 	j.DupCandidateOf = CleanText(ann[pipeline.AnnDupCandidateOf], FieldRunes, false)
 	j.DupSiblingOf = CleanText(ann[pipeline.AnnDupSiblingOf], FieldRunes, false)
-	if s := ann[pipeline.AnnDupScore]; s != "" {
-		if f, err := strconv.ParseFloat(s, 64); err == nil && f >= 0 && f <= 1 {
-			j.DupScore = f
+	// The likeness shown is the larger of the window overlap (dup.score) and
+	// the full-text containment beside it (dup.containment, on a match that
+	// passed by containment): a copy the stage rates near-certain by
+	// containment is not shown as a weak candidate by its window alone.
+	for _, k := range []string{pipeline.AnnDupScore, pipeline.AnnDupContainment} {
+		if s := ann[k]; s != "" {
+			if f, err := strconv.ParseFloat(s, 64); err == nil && f >= 0 && f <= 1 {
+				j.DupScore = max(j.DupScore, f)
+			}
 		}
 	}
 	return j
