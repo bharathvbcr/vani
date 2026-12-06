@@ -504,10 +504,19 @@ func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) 
 	}
 	at := t.clock()
 	e.seen, e.limitedAt = sawLimit, at
-	// The latest 429 is the host's word: a long Retry-After states when it
-	// reopens, and one with none (or a short one) states nothing. Recorded for
-	// a host already in cooldown too, whose probe this may be.
-	e.stated = statedUntil(at, rl)
+	// A long Retry-After states when the host reopens, and the latest one is
+	// the host's word. A 429 with none (or a short one) states nothing, so it
+	// leaves a time an earlier 429 stated in place while that time is still
+	// ahead: requests in flight together end in either order, and the one that
+	// names no time must not erase the other's. Only a 200 withdraws it
+	// (answered). Recorded for a host already in cooldown too, whose probe this
+	// may be. The kept time is within maxStatedQuiet of its own 429, so of this
+	// later one as well.
+	if s := statedUntil(at, rl); !s.IsZero() {
+		e.stated = s
+	} else if !e.stated.After(at) {
+		e.stated = time.Time{}
+	}
 	if probe {
 		e.settle()
 		e.cool(at, rl)

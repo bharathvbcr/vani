@@ -370,11 +370,54 @@ func TestStatedUntilClearedByAnswer(t *testing.T) {
 	if c := th.Cooldowns(); len(c) != 0 {
 		t.Errorf("cooldowns %+v after a 200", c)
 	}
-	// A later 429 with no Retry-After states nothing: the old time goes.
-	th.limitedBy("hq.test", false, &RateLimitedError{ra: 6 * time.Hour, hasRA: true})
+}
+
+// A 429 that names no time does not erase the time another 429 stated: two
+// requests in flight together end in either order. A shorter long Retry-After
+// replaces it (the latest stated time is the host's word), and a stated time
+// that has passed is dropped.
+func TestStatedUntilSurvivesA429ThatNamesNoTime(t *testing.T) {
+	long := &RateLimitedError{ra: 5 * time.Hour, hasRA: true}
+	for name, later := range map[string]*RateLimitedError{
+		"no Retry-After":    nil,
+		"short Retry-After": {ra: 30 * time.Second, hasRA: true},
+		"header absent":     {},
+	} {
+		for _, probe := range []bool{false, true} {
+			th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
+			th.limitedBy("hq.test", false, long)
+			th.limitedBy("hq.test", probe, later)
+			if c := th.Cooldowns()["hq.test"]; !c.Until.Equal(t0.Add(5 * time.Hour)) {
+				t.Errorf("%s (probe %v): until %v, want the stated %v", name, probe, c.Until, t0.Add(5*time.Hour))
+			}
+		}
+	}
+
+	th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
+	th.limitedBy("hq.test", false, long)
+	th.limitedBy("hq.test", true, &RateLimitedError{ra: 3 * time.Hour, hasRA: true})
+	if c := th.Cooldowns()["hq.test"]; !c.Until.Equal(t0.Add(3 * time.Hour)) {
+		t.Errorf("a shorter stated time did not replace the longer: %+v", c)
+	}
+
+	clk := &fakeClock{t: t0}
+	th = NewHostThrottle(nil, clk.now)
+	th.limitedBy("hq.test", false, long)
+	clk.t = t0.Add(5*time.Hour + time.Minute)
 	th.limitedBy("hq.test", true, nil)
 	if c := th.Cooldowns()["hq.test"]; !c.Until.IsZero() {
-		t.Errorf("a 429 without Retry-After kept %+v", c)
+		t.Errorf("a stated time already past was kept: %+v", c)
+	}
+
+	// Kept or not, the bound holds: never later than 6 h after the last 429.
+	clk = &fakeClock{t: t0}
+	th = NewHostThrottle(nil, clk.now)
+	th.limitedBy("hq.test", false, &RateLimitedError{ra: 24 * time.Hour, hasRA: true})
+	clk.t = t0.Add(time.Hour)
+	th.limitedBy("hq.test", true, nil)
+	c := th.Cooldowns()["hq.test"]
+	if c.Until.After(c.Last.Add(maxProbeGap)) || !c.Until.Equal(t0.Add(maxProbeGap)) {
+		t.Errorf("until %v with last %v, want %v", c.Until, c.Last, t0.Add(maxProbeGap))
 	}
 }
 
