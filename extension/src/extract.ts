@@ -74,8 +74,12 @@ function clean(s: string | null | undefined): string {
   return (s ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_LABEL);
 }
 
-/** What ownText leaves out, with everything inside it. */
-export const OWN_TEXT_SKIP = "input, select, textarea, option, button, script, style, [aria-hidden=true]";
+/**
+ * What ownText leaves out, with everything inside it. An svg is an icon, never wording: Workable's radio questions carry an
+ * icon whose fallback text ("SVGs not supported by this browser") was read as the question of eight self-ID groups (bank,
+ * 2026-12-07; signatures race@2, gender@4, veteran@6, disability@8), saved as standard answers under that text.
+ */
+export const OWN_TEXT_SKIP = "input, select, textarea, option, button, script, style, svg, [aria-hidden=true]";
 
 /**
  * Text of an element without the text of controls or select options inside it.

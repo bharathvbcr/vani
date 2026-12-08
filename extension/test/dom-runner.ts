@@ -1470,7 +1470,9 @@ async function ownTextParity(): Promise<void> {
       <div><textarea>t</textarea><p>deep <script>s()</script><style>.a{}</style>text</p></div></div>
     <fieldset id="ot4"><legend>Legend <em>here</em></legend><input type="radio"> Yes</fieldset>
     <span id="ot5" aria-hidden="true">root is hidden but is the element asked about</span>
-    <div id="ot6"></div>`;
+    <div id="ot6"></div>
+    <label id="ot7"><span class="icon"><svg viewBox="0 0 1 1"><title>SVGs not supported by this browser</title><text>SVGs not supported by this browser</text></svg></span>Race</label>
+    <div id="ot8"><div class="label"><svg viewBox="0 0 1 1"><text>SVGs not supported by this browser</text></svg></div><p>Gender</p></div>`;
   document.body.appendChild(box);
   let mismatches = 0, compared = 0;
   const detail: string[] = [];
@@ -1485,6 +1487,9 @@ async function ownTextParity(): Promise<void> {
   check(`ownText matches the clone-based read on all ${compared} elements of the page`, mismatches === 0 && compared > 100, detail.join(" | "));
   check("ownText skips controls, options, scripts and aria-hidden parts", ownText(box.querySelector("#ot3")!) === "Q kept: the value is case-sensitive deep text", ownText(box.querySelector("#ot3")!));
   check("ownText reads an element that itself matches what it skips", ownText(box.querySelector("#ot2")!) === "Press me" && ownText(box.querySelector("#ot5")!) !== "");
+  // Workable's icon fallback text was saved as the question of eight self-ID groups (bank, 2026-12-07); this markup is INFERRED.
+  check("ownText leaves out an icon's svg text", ownText(box.querySelector("#ot7")!) === "Race", ownText(box.querySelector("#ot7")!));
+  check("ownText: an element holding only an svg has no text", ownText(box.querySelector("#ot8 .label")!) === "", ownText(box.querySelector("#ot8 .label")!));
   box.remove();
 }
 
