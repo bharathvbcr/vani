@@ -24,6 +24,9 @@ import { PROMPT_POPUP, popupInput } from "./workdayprompt";
  * ran Vani on must not turn the query into an answer when you press Enter.
  */
 export const MIN_FORM_FIELDS = 3;
+/** Kinds a page fills from a resume or profile, and the most such fields one step may teach (tracker pageFilledCandidate). */
+const PAGE_FILLED_KINDS: ReadonlySet<FieldInfo["kind"]> = new Set(["text", "textarea", "email", "tel", "url", "number", "date", "select"]);
+const MAX_PAGE_FILLED = 40;
 const MAX_PENDING = 1000;
 /** The background refuses a capture message with more fields than this. */
 const MAX_SEND = 500;
@@ -505,9 +508,11 @@ export function createTracker(d: TrackerDeps): Tracker {
       // Whether this is a form must not depend on which questions are visible enough to capture.
       peak = Math.max(peak, scan.refs.length);
       if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanForm(d.doc).refs.length);
+      let pageFilled = 0;
       for (const r of scan.refs) {
         const f = withReviewTags(r.info, r.els[0]);
         if (f.kind === "password" || classify(f) === "secret") fold(f);
+        else if (read === "operated" && pageFilled < MAX_PAGE_FILLED && pageFilledCandidate(r, f)) { pageFilled++; fold({ ...f, value: readRefValue(r), pageFilled: true }); }
         else if (read === "operated" && workdayDate(r) && operatedWidget(r)) absorb(r); // held to the person's first-event value
         // Save reads every date, but not one a Fill pass may be half-way through (a new month over the old year): it is deferred
         // like any read during a pass, and one the pass has not started on is read at once (readUntouched).
@@ -527,6 +532,23 @@ export function createTracker(d: TrackerDeps): Tracker {
   }
 
   function snapshot(all = false): void { fromDom(all ? "all" : "operated"); }
+
+  /**
+   * A field the page filled on its own that the person moves on with, read at their own step or submit (flushByUser): a resume
+   * parser's school, GPA or job dates. Only a field no trusted event, widget operation or Fill write ever reached, holding a value,
+   * of a kind a parser fills (never a checkbox or radio, whose unticked default is no answer), not sensitive, and not already
+   * pending. Saved for review only, where no answer holds the question (FieldInfo.pageFilled, bank.mergeCapture). A page script
+   * can set such a value, which is why it is never a confident answer and never changes one the person gave.
+   */
+  function pageFilledCandidate(r: FieldRef, f: FieldInfo): boolean {
+    if (!PAGE_FILLED_KINDS.has(f.kind) || classify(f) !== "standard" || f.drafted === true || f.aiApplied === true || f.answerOf !== undefined) return false;
+    if (pending.has(keyOf(f))) return false;
+    // A trusted event on a plain field makes it the person's (absorb); on a Workday date only a change does (before/changed), so a
+    // parser's date they tabbed through is still the page's.
+    if (r.els.some(e => held.has(e) || (marks.has(e) && !workdayDate(r)) || operated.has(e) || fillTouched(e) || changed.has(e) || typedIn.has(e))) return false;
+    if (filledBy(r.els[0], f.value)) return false;
+    return f.value.some(v => v.trim() !== "");
+  }
 
   const keyOf = (f: FieldInfo): string => `${answerKey(f)}|${f.kind}`;
 

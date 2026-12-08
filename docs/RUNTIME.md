@@ -635,6 +635,15 @@ field id (a host-scoped signature). The next visit then fills it at once as a co
 self-ID or secret fields, Review's AI values, drafts, or a meaning match across incompatible kinds
 (`extension/src/bank.ts` `learnFromSubmit`).
 
+Learning page-filled values (owner's decision 2026-12-08): at the person's own step or submit, a
+field the page filled itself and nobody touched (no trusted event, no widget operation, no Fill
+write) is sent with `pageFilled` (`extension/src/tracker.ts` `pageFilledCandidate`, at most 40 a
+step; text, date and select kinds only). `mergeCapture` saves it for review, under its own key,
+with no site id and no posting, and only when no answer holds the question; it never changes an
+answer and never spreads to other wordings of its intent. Security impact: a hostile page can now
+plant a yellow answer for a question the bank has no answer to; it can still not change or confirm
+one. The fill log shows these as `learned` rows like any other.
+
 ## Building a resume
 
 `vani resume` (`cmd/vani/resumecmd.go`, `internal/rkbresume`) builds one job's resume with rkb, in

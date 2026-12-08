@@ -52,15 +52,24 @@ describe("A: the other capture triggers", () => {
   }
 });
 
-describe("A: a date the person did not enter is never learned", () => {
-  test("dates the resume parser put there, untouched", () => { expect(cap("prefilledUntouched").sent).toEqual([]); });
-  test("the same dates with the person tabbing through them", () => { expect(cap("prefilledTabbed").sent).toEqual([]); });
-  test("a page script's values and events", () => { expect(cap("scriptOnly").sent).toEqual([]); });
+// The owner's decision (2026-12-08): a value the page filled and the person moved on with is learned, for review only, and only where
+// no answer holds the question (bank.mergeCapture). It is sent marked "|page"; it is never sent as the person's own answer.
+const PAGE = [
+  "Education From|date|2011|formField-firstYearAttended|page",
+  "Work Experience From|date|2018-02|formField-startDate|page",
+  "Work Experience To|date|2020-03|formField-endDate|page",
+];
+describe("A: a date the person did not enter is learned only for review, never as theirs", () => {
+  test("dates the resume parser put there, untouched", () => { expect(cap("prefilledUntouched").sent).toEqual(PAGE); });
+  test("the same dates with the person tabbing through them", () => { expect(cap("prefilledTabbed").sent).toEqual(PAGE); });
+  test("a page script's values and events: for review, never as the person's", () => {
+    expect(cap("scriptOnly").sent).toEqual(["Work Experience From|date|2019-05|formField-startDate|page"]);
+  });
   test("the control: the same whole date with trusted events is learned (so trust, not the date, is what the line above tests)", () => {
     expect(cap("scriptTrusted").sent).toEqual(["Work Experience From|date|2019-05|formField-startDate"]);
   });
-  test("a prefilled date the person changed is learned, and only that one", () => {
-    expect(cap("prefilledEdited").sent).toEqual(["Work Experience From|date|2018-07|formField-startDate"]);
+  test("a prefilled date the person changed is learned as theirs; the others only for review", () => {
+    expect(cap("prefilledEdited").sent).toEqual(["Education From|date|2011|formField-firstYearAttended|page", "Work Experience From|date|2018-07|formField-startDate", "Work Experience To|date|2020-03|formField-endDate|page"]);
   });
   test("a date left half entered is not stored, and is counted", () => {
     expect(cap("incomplete").sent).toEqual([]);

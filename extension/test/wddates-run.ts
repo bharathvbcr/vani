@@ -29,7 +29,7 @@ type FieldInfo = import("../src/types").FieldInfo;
 type Bank = import("../src/types").Bank;
 // --- capture ---------------------------------------------------------------------------------------
 
-interface Sent { label: string; kind: string; value: string[]; automationId: string }
+interface Sent { label: string; kind: string; value: string[]; automationId: string; pageFilled?: boolean }
 interface CaptureRun { sent: Sent[]; incomplete: number | null; bank: Bank }
 
 const DATES = { we: [["2019-05", "2021-06"], ["2016-01", "2019-04"]], edu: [["2012", "2016"]] } as const;
@@ -46,7 +46,7 @@ async function capture(o: PageOpts, act: (p: Page) => void, trigger: Trigger = "
     doc: p.doc as unknown as Document, host: o.host, getBank: async () => bank, commitMs: 10,
     isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
     send: async (fields: FieldInfo[]) => {
-      for (const f of fields) sent.push({ label: f.label, kind: f.kind, value: f.value, automationId: f.automationId });
+      for (const f of fields) sent.push({ label: f.label, kind: f.kind, value: f.value, automationId: f.automationId, ...(f.pageFilled === true ? { pageFilled: true } : {}) });
       bank = mergeCapture(bank, fields, o.host, new Date("2026-12-05T12:00:00Z")).bank;
       return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
     },
@@ -71,7 +71,8 @@ const enterAll = (how: "type" | "calendar", layout: Layout) => (p: Page): void =
 };
 
 const out: Record<string, unknown> = {};
-const view = (r: CaptureRun) => ({ sent: r.sent.map(s => `${s.label}|${s.kind}|${s.value.join(",")}|${s.automationId}`).sort(), incomplete: r.incomplete });
+// A value the page filled itself and the person moved on with is sent for review only: it ends in "|page" (FieldInfo.pageFilled).
+const view = (r: CaptureRun) => ({ sent: r.sent.map(s => `${s.label}|${s.kind}|${s.value.join(",")}|${s.automationId}${s.pageFilled === true ? "|page" : ""}`).sort(), incomplete: r.incomplete });
 
 // A: one row per hypothesis.
 out.plain = view(await capture(base({}), enterAll("type", "visible")));
@@ -88,7 +89,8 @@ for (const trigger of ["route", "pagehide"] as const) {
 }
 // The capture of an announcing tenant (the label must not carry the typed value).
 out.announceKeys = view(await capture(base({ behaviour: "keys", layout: "offscreen", naming: "announce" }), enterAll("type", "offscreen")));
-// Never learned: dates the resume parser put there (no interaction), the same with the person tabbing through them, and a script's events.
+// Learned for review only (|page), never as the person's: dates the resume parser put there (no interaction), the same with the person
+// tabbing through them, and a script's values (owner's decision 2026-12-08: learn page-filled values).
 const PREFILL = { "workExperience-10--startDate": "2018-02", "workExperience-10--endDate": "2020-03", "education-4--firstYearAttended": "2011" };
 out.prefilledUntouched = view(await capture(base({ behaviour: "keys", layout: "offscreen", prefill: PREFILL }), () => undefined));
 out.prefilledTabbed = view(await capture(base({ behaviour: "keys", layout: "offscreen", prefill: PREFILL }), p => {
@@ -205,7 +207,7 @@ async function fillWithTracker(behaviour: Behaviour): Promise<Record<string, str
     doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
     isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
     send: async (fields: FieldInfo[]) => {
-      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}`);
       return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
     },
   });
@@ -305,7 +307,7 @@ function attribution(p: Page, sent: string[], commitMs = 10) {
     doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs,
     isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
     send: async (fields: FieldInfo[]) => {
-      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}`);
       return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
     },
   });
@@ -412,7 +414,7 @@ for (const stuck of [false, true]) {
       doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
       isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
       send: async (fields: FieldInfo[]) => {
-        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}`);
         return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
       },
       onResult: r => { incomplete = r.incompleteDates; },
@@ -564,7 +566,7 @@ for (const trigger of ["next", "route", "pagehide", "submit"] as const) {
     doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 250,
     isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
     send: async (fields: FieldInfo[]) => {
-      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+      for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}`);
       return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
     },
     onResult: r => { incomplete = r.incompleteDates; },
@@ -677,7 +679,7 @@ for (const typed of ["none", "same", "other"] as const) {
       doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 250,
       isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
       send: async (fields: FieldInfo[]) => {
-        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}`);
         return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
       },
       onCorrection: () => { corrections++; },
@@ -714,7 +716,7 @@ out.duringPass = duringPass;
       doc: doc as unknown as Document, host: "jobs.example.test", getBank: async () => emptyBank(), commitMs: 250,
       isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
       send: async (fields: FieldInfo[]) => {
-        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}`);
         return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
       },
       onCorrection: () => { corrections++; },
@@ -758,7 +760,7 @@ out.duringPass = duringPass;
       doc: doc as unknown as Document, host: "jobs.example.test", getBank: async () => emptyBank(), commitMs: 250,
       isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
       send: async (fields: FieldInfo[]) => {
-        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}`);
+        for (const f of fields) sent.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}`);
         return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
       },
     });
@@ -1156,7 +1158,7 @@ out.duringPass = duringPass;
       doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
       isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
       send: async (fields: FieldInfo[], ctx?: { final: boolean }) => {
-        for (const f of fields) sends.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}|${ctx?.final === true ? "final" : "step"}`);
+        for (const f of fields) sends.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}|${ctx?.final === true ? "final" : "step"}`);
         return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
       },
     });
@@ -1184,7 +1186,7 @@ out.duringPass = duringPass;
       doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
       isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
       send: async (fields: FieldInfo[], ctx?: { final: boolean }) => {
-        for (const f of fields) sends.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}|${ctx?.final === true ? "final" : "step"}`);
+        for (const f of fields) sends.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}|${ctx?.final === true ? "final" : "step"}`);
         return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
       },
     });
@@ -1213,7 +1215,7 @@ out.duringPass = duringPass;
       doc: p.doc as unknown as Document, host: B_HOST, getBank: async () => emptyBank(), commitMs: 10,
       isTrusted: (e: Event) => (e as unknown as FEvent).trusted === true,
       send: async (fields: FieldInfo[], ctx?: { final: boolean }) => {
-        for (const f of fields) sends.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : "own"}|${ctx?.final === true ? "final" : "step"}`);
+        for (const f of fields) sends.push(`${f.label}|${f.value.join(",")}|${f.filledBy ? "fill" : f.pageFilled ? "page" : "own"}|${ctx?.final === true ? "final" : "step"}`);
         return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) };
       },
     });

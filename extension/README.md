@@ -566,11 +566,22 @@ When Vani filled a field and you submit it untouched, that is Vani's own fill co
 your answer: it does not count as another use, add a wording or id, or turn a yellow fill green.
 Edit it, however slightly, and it is saved as yours.
 
+A value the page filled in itself (Workday's resume parser, an account's saved profile) that you
+move on with, by Save and Continue, Next or Submit, is saved for review (yellow) when nothing you
+saved answers that question yet. It never changes an answer you gave, never takes the site's field
+id, and is never read from a self-identification or secret field, a checkbox or a radio. A page
+script can set such a value, which is why it stays yellow until you edit or confirm it.
+
 A question that names another country ("authorized to work in the UK") or asks the opposite way
 round ("can you work without sponsorship?") reads as no intent, so it is neither filled from nor
 saved over your general answer.
 
-Choices map across option wordings ("No" → "No, I will not"). A choice with no matching option is
+Choices map across option wordings ("No" → "No, I will not"). Degrees and fields of study map
+across each site's names for them (`extension/src/optionfamilies.ts`): "MS", "Master's" and "Master
+of Science" take "Master's Degree"; "ECE", "EE" and "Electronics and Communication Engineering" take
+"Electrical Engineering"; "BME" takes "Biomedical Engineering", or "Engineering" when the list has
+nothing narrower. Those picks are yellow, a tie between two options picks neither, and on a Workday
+search list Vani searches again with the family's words when your own wording finds nothing. A choice with no matching option is
 left alone, and an older answer to the same question is never used instead. Free-text answers over 280 characters are filled only as drafts, because they're usually
 job-specific.
 
