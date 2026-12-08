@@ -10,6 +10,7 @@ import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
+import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey } from "./contacts";
 import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
@@ -962,8 +963,11 @@ function clearSearch(el: HTMLElement): void {
   if (activeIn(el) === el) el.blur();
 }
 
-/** Search for one value in a prompt and click the option it names, once; the chip list, read again after the cleanup, says what took. */
-async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string, d: PromptDrive): Promise<PromptTry> {
+/**
+ * Search for one value in a prompt and click the option it names, once; the chip list, read again after the cleanup, says what took.
+ * `search` is the text typed (the value itself, or one of its family's search words, optionfamilies.ts); the pick is always the value's.
+ */
+async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string, d: PromptDrive, search = value): Promise<PromptTry> {
   const roots = widgetRoots(el);
   let mode: "single" | "multi" | null = null;
   const left = (): number => d.end - Date.now();
@@ -991,7 +995,7 @@ async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, 
   let inferred = false;
   let open = false;
   try {
-    typeInto(el, value);
+    typeInto(el, search);
     pressEnter(el);
     const ready = (): boolean => {
       const popup = promptPopup(box);
@@ -1088,7 +1092,15 @@ async function drivePrompt(el: HTMLElement, values: string[], question: string, 
       if (Date.now() >= d.end) { missed++; why ||= PROMPT_WHY.slow; cutBy(); break; }
       if (chipHolds(chipLabelsOf(box), v, question)) { present++; continue; }
       if (v.length > MAX_PROMPT_VALUE) { missed++; why ||= PROMPT_WHY.value; continue; }
-      const r = await addPromptValue(el, box, v, question, d);
+      let r = await addPromptValue(el, box, v, question, d);
+      // The site's own search found nothing that reads like the saved wording ("ECE" on a list that says "Electrical Engineering"):
+      // search again with the words its family is listed under, within the same field budget, at most twice.
+      for (const word of r.ok || r.stop || r.kind !== "failed" || (r.detail !== PROMPT_WHY.nomatch && r.detail !== PROMPT_WHY.empty) ? [] : searchWordsFor(v)) {
+        if (Date.now() >= d.end) break;
+        open ||= r.open;
+        r = await addPromptValue(el, box, v, question, d, word);
+        if (r.ok || r.stop || r.kind !== "failed") break;
+      }
       open ||= r.open;
       if (r.ok) { added++; review ||= r.review; run.record.push(...r.added); }
       else if (r.kind === "has_value") { stoppedHas = true; break; }
