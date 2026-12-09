@@ -137,7 +137,8 @@ export const PAGE_CSS = [
   ".ssub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
-  ".overlay > .tip { pointer-events: none; }",
+  ".overlay > .tip { pointer-events: auto; }",
+  ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }",
   ".rv-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
@@ -378,6 +379,10 @@ export interface Ui {
   notices: HTMLElement;
   /** The tooltip and the resume preview. */
   overlay: HTMLElement;
+  /** Visually hidden polite live region inside the closed shadow root for screen reader announcements. */
+  live: HTMLElement;
+  /** Update (or clear with "") the polite live region inside the closed shadow root. */
+  announce(text: string): void;
   /** Make the element a drag handle for the dock. */
   drag(handle: HTMLElement): void;
   /** Put the overlay tooltip at viewport coordinates (a rule in the shadow root, not an inline style). */
@@ -507,8 +512,12 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const notices = make(doc, "div", "notices");
   const dock = make(doc, "div", "dock");
   const overlay = make(doc, "div", "overlay");
+  const liveRegion = make(doc, "div", "sr-only");
+  liveRegion.setAttribute("role", "status");
+  liveRegion.setAttribute("aria-live", "polite");
+  liveRegion.setAttribute("aria-atomic", "true");
   stack.append(notices, dock);
-  root.append(css, rules, stack, overlay);
+  root.append(css, rules, stack, overlay, liveRegion);
 
   /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
@@ -686,7 +695,8 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   }
 
   const ui: Ui = {
-    host, root, dock, notices, overlay,
+    host, root, dock, notices, overlay, live: liveRegion,
+    announce(text) { liveRegion.textContent = clip(text); },
     drag(handle) {
       handle.addEventListener("pointerdown", (down: PointerEvent) => {
         if (down.button !== 0) return;
@@ -1013,9 +1023,9 @@ export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
   };
 }
 
-export function tooltip(doc: Document, badgeText: string, text: string): HTMLElement {
+export function tooltip(doc: Document, badgeText: string, text: string, tone: BadgeTone = "ok"): HTMLElement {
   const el = make(doc, "div", "tip");
   el.setAttribute("role", "tooltip");
-  el.append(badge(doc, badgeText, "ok"), make(doc, "p", "", text));
+  el.append(badge(doc, badgeText, tone), make(doc, "p", "", text));
   return el;
 }
