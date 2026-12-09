@@ -39,6 +39,10 @@ describe("the Skills basic", () => {
     const f = basicsFields({ [skills.id]: "Go, Rust, SQL" }).find(x => x.label === "Skills")!;
     expect(f.value).toEqual(["Go", "Rust", "SQL"]);
   });
+  test("only separators neither saves nor clears the list; an emptied box clears it", () => {
+    expect(basicsFields({ [skills.id]: " ,,; " }, { [skills.id]: "Go, Rust" }).find(x => x.label === "Skills")).toBeUndefined();
+    expect(basicsFields({ [skills.id]: "" }, { [skills.id]: "Go, Rust" }).find(x => x.label === "Skills")?.value).toEqual([]);
+  });
   test("the saved list typed again in other spacing is no change; a new skill is", () => {
     expect(basicsFields({ [skills.id]: "Go,Rust" }, { [skills.id]: "Go, Rust" }).find(x => x.label === "Skills")).toBeUndefined();
     expect(basicsFields({ [skills.id]: "Go, Rust, SQL" }, { [skills.id]: "Go, Rust" }).find(x => x.label === "Skills")?.value).toEqual(["Go", "Rust", "SQL"]);

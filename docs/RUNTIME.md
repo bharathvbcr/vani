@@ -638,7 +638,9 @@ self-ID or secret fields, Review's AI values, drafts, or a meaning match across 
 Learning page-filled values (owner's decision 2026-12-08): at the person's own step or submit, a
 field the page filled itself and nobody touched (no trusted event, no widget operation, no Fill
 write) is sent with `pageFilled` (`extension/src/tracker.ts` `pageFilledCandidate`, at most 40 a
-step; text, date and select kinds only). `mergeCapture` saves it for review, under its own key,
+step; text, date and select kinds only, `bank.ts` `pageLearnable`: never a label, name or autocomplete that names
+personal data or self-identification, a value with a contact shape or guarded subject (the `legal.ts` reading the form review
+withholds by), or a placeholder choice such as "Select One"). `mergeCapture` saves it for review, under its own key,
 with no site id and no posting, and only when no answer holds the question; it never changes an
 answer and never spreads to other wordings of its intent. Security impact: a hostile page can now
 plant a yellow answer for a question the bank has no answer to; it can still not change or confirm

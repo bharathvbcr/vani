@@ -25,7 +25,7 @@ import { PROMPT_POPUP, popupInput } from "./workdayprompt";
  */
 export const MIN_FORM_FIELDS = 3;
 /** Kinds a page fills from a resume or profile, and the most such fields one step may teach (tracker pageFilledCandidate). */
-const PAGE_FILLED_KINDS: ReadonlySet<FieldInfo["kind"]> = new Set(["text", "textarea", "email", "tel", "url", "number", "date", "select"]);
+const PAGE_FILLED_KINDS: ReadonlySet<FieldInfo["kind"]> = new Set(["text", "date", "select"]);
 const MAX_PAGE_FILLED = 40;
 const MAX_PENDING = 1000;
 /** The background refuses a capture message with more fields than this. */

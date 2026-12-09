@@ -2,7 +2,30 @@ import { type Answer, type Bank, type FieldInfo, type FieldKind, type Sensitivit
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normalizeLabel, signature, tokens } from "./normalize";
 import { classify, untouchable } from "./classify";
 import { intentOf } from "./intents";
+import { personalValueText, personalWording } from "./legal";
 import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
+
+/** Kinds a page-filled value is learned from (FieldInfo.pageFilled): a contact kind or free prose never is. */
+const PAGE_LEARNED_KINDS: ReadonlySet<FieldKind> = new Set(["text", "date", "select"]);
+/** A choice that only asks for one ("Select One", "-- Choose --"): what a page leaves selected, never an answer. */
+const PLACEHOLDER_CHOICE = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
+
+/**
+ * Whether a value the page filled itself may be learned (for review): a text, date or select field, whose label, name and
+ * autocomplete name no personal subject or self-identification, whose value has no contact shape or guarded subject
+ * (legal.ts, the same reading the form review withholds by), and is no placeholder choice. A page's resume parser or saved
+ * profile fills names and contact details too; those stay the person's to save.
+ */
+export function pageLearnable(f: Pick<FieldInfo, "kind" | "label" | "name" | "autocomplete">, value: readonly string[]): boolean {
+  if (!PAGE_LEARNED_KINDS.has(f.kind)) return false;
+  if (personalWording(f.label) || (f.name !== "" && personalWording(f.name))) return false;
+  if (f.autocomplete !== "") {
+    const meaning = autocompleteKey(f.autocomplete);
+    if (personalWording(f.autocomplete) || (meaning !== "" && personalWording(meaning))) return false;
+    if (classify({ kind: f.kind, label: f.autocomplete, name: meaning, autocomplete: f.autocomplete }) !== "standard") return false;
+  }
+  return value.every(v => !personalValueText(v) && !PLACEHOLDER_CHOICE.test(v.trim()));
+}
 
 /**
  * A host as the disabled list compares it: trimmed, lower case, no trailing dot ("Jobs.Example." is "jobs.example").
@@ -399,7 +422,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // A value the page put there itself (FieldInfo.pageFilled): learned for review only, and only where nothing answers the question
     // yet (no answer under this key, a sibling wording's, its concept or a hint). It never changes an answer the person gave.
     const page = f.pageFilled === true && !ai && f.filledBy === undefined;
-    if (page && (sens !== "standard" || ownAnswer(out.answers, key) || owners.find(f, sens) || hintedOwner(out.answers, f, sens, value))) continue;
+    if (page && (!pageLearnable(f, value) || sens !== "standard" || ownAnswer(out.answers, key) || owners.find(f, sens) || hintedOwner(out.answers, f, sens, value))) continue;
     if (ai && confidentClaim(out.answers, f)) continue;
     // Nor beside a confident answer that owns the question by concept (a reworded "favourite language"): Fill takes the
     // newest of those, so a review row here would push the person's answer aside on other forms.

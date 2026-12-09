@@ -54,7 +54,38 @@ describe("page-filled values", () => {
   });
   test("empty, whitespace and oversized values", () => {
     expect(Object.keys(mergeCapture(emptyBank(), [field("GPA", [""]), field("Major", ["   "])], HOST, NOW).bank.answers)).toEqual([]);
-    const big = mergeCapture(emptyBank(), [field("Summary", ["x".repeat(5000)], { kind: "textarea" })], HOST, NOW).bank.answers;
+    const big = mergeCapture(emptyBank(), [field("Thesis title", ["x".repeat(5000)], { name: "" })], HOST, NOW).bank.answers;
     expect(Object.values(big).every(a => a.review)).toBe(true);
+  });
+});
+
+// Review findings on PR #43: a page fills names and contact details too, and leaves placeholders selected.
+describe("what is never learned from the page", () => {
+  const learned = (f: FieldInfo): string[] => Object.keys(mergeCapture(emptyBank(), [f], HOST, NOW).bank.answers);
+  test("prose, contact and number kinds", () => {
+    for (const kind of ["textarea", "email", "tel", "url", "number"] as const) {
+      expect([kind, learned(field("Thesis title", ["Synthetic"], { kind, name: "" }))]).toEqual([kind, []]);
+    }
+  });
+  test("a personal subject in the label, name or autocomplete", () => {
+    expect(learned(field("Legal name", ["Ada Example"], { name: "" }))).toEqual([]);
+    expect(learned(field("Field 12", ["Ada"], { name: "firstName" }))).toEqual([]);
+    expect(learned(field("Field 13", ["Springfield"], { name: "", autocomplete: "address-level2" }))).toEqual([]);
+  });
+  test("a self-identification autocomplete token", () => {
+    expect(learned(field("Field 14", ["Female"], { name: "", autocomplete: "sex" }))).toEqual([]);
+  });
+  test("a value with a contact shape, under a neutral label", () => {
+    expect(learned(field("Reference", ["ada@example.invalid"], { name: "" }))).toEqual([]);
+    expect(learned(field("Reference", ["(555) 010-7777"], { name: "" }))).toEqual([]);
+  });
+  test("a placeholder choice left selected", () => {
+    for (const v of ["Select One", "-- Choose --", "Please select", "---"]) {
+      expect([v, learned(field("Degree", [v], { kind: "select", name: "" }))]).toEqual([v, []]);
+    }
+  });
+  test("an ordinary choice and date still are", () => {
+    expect(learned(field("Degree", ["Bachelor's Degree"], { kind: "select", name: "" }))).toEqual(["degree"]);
+    expect(learned(field("Graduation date", ["2020-05"], { kind: "date", name: "" }))).toEqual(["graduation date"]);
   });
 });

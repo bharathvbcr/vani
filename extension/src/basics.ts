@@ -90,6 +90,8 @@ export function basicsFields(values: Readonly<Record<string, string>>, saved: Re
       const items = b.list ? listValues(v) : [v];
       // A list typed again in another spacing ("a,b" for the saved "a, b") is no change.
       if (b.list && items.join(", ") === saved[b.id]) continue;
+      // Only separators (",,,") is no list: it neither saves nor clears one (an emptied box clears).
+      if (b.list && items.length === 0) continue;
       out.push(info(b, items));
     } else if (!v && saved[b.id]) {
       out.push(info(b, []));
