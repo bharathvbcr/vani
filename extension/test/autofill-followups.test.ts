@@ -58,13 +58,16 @@ describe("the person's own value confirms a review answer", () => {
     const r = mergeCapture(b, d.send, HOST, NOW);
     expect(r.bank.answers["favourite colour"]!.review).toBe(false);
   });
-  test("the page's value, Fill's write, a draft or long text does not confirm it", () => {
+  test("the page's value, Fill's write, a draft or long text does not confirm it, even on Save", () => {
     for (const over of [{ pageFilled: true }, { drafted: true }, { aiApplied: true }, { filledBy: { key: "favourite colour", review: true } }] as Partial<FieldInfo>[]) {
-      expect([over, pendingDiff(b, [field("Favourite colour", ["blue"], over)], HOST, false).send.length]).toEqual([over, 0]);
+      expect([over, pendingDiff(b, [field("Favourite colour", ["blue"], over)], HOST, true).send.length]).toEqual([over, 0]);
     }
     const long = "x".repeat(400);
     const bl = bankWith(answer("why us", [long], { review: true, labels: ["why us"] }));
-    expect(pendingDiff(bl, [field("Why us", [long])], HOST, false).send.length).toBe(0);
+    expect(pendingDiff(bl, [field("Why us", [long])], HOST, true).send.length).toBe(0);
+  });
+  test("only an explicit Save confirms: a step past the field (a re-rendered field Fill wrote reads as unmarked) does not", () => {
+    expect(pendingDiff(b, [field("Favourite colour", ["blue"])], HOST, false)).toMatchObject({ send: [], unchanged: 1 });
   });
   test("a confident answer that reads the same is unchanged, as before", () => {
     const bc = bankWith(answer("favourite colour", ["blue"], { labels: ["favourite colour"] }));
