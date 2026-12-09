@@ -407,7 +407,7 @@ func (e *env) jobsWrite(raw string, out *jobview.Job, set func(string, posting.K
 	if err != nil {
 		return err
 	}
-	snap, err := ledger.ReadSnapshotScoped(filepath.Join(e.stateDir, "ledger"), rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
+	snap, err := e.readLedgerScoped(true, rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
 	if err != nil {
 		return fmt.Errorf("jobs: read the ledger: %w", err)
 	}
@@ -464,6 +464,22 @@ func (e *env) jobsReaderOptions() ledger.ReaderOptions {
 		return ledger.ReaderOptions{} // a read that must write nothing keeps no checkpoint
 	}
 	return ledger.ReaderOptions{Checkpoint: filepath.Join(e.stateDir, "readmodel", "ledger.ckpt"), SaveAfter: jobsCheckpointAfter}
+}
+
+// readLedgerScopedWithOptions is the hook behind readLedgerScoped and
+// statusLedgerRead so tests can observe checkpoint reuse and folded bytes.
+var readLedgerScopedWithOptions = ledger.ReadSnapshotScopedWithOptions
+
+// readLedgerScoped opens a scoped ledger snapshot using e.jobsReaderOptions().
+// When save is false, SaveAfter is zeroed so the checkpoint is reused read-only
+// and never written; when save is true, it keeps jobsCheckpointAfter (and still
+// honors e.noCheckpoint).
+func (e *env) readLedgerScoped(save bool, scope func(ledger.Snapshot) func(ledger.Record) bool) (ledger.Snapshot, error) {
+	opts := e.jobsReaderOptions()
+	if !save {
+		opts.SaveAfter = 0
+	}
+	return readLedgerScopedWithOptions(filepath.Join(e.stateDir, "ledger"), opts, scope)
 }
 
 // jobsTextScope keeps the description of every record a jobs view can read

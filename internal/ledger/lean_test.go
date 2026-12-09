@@ -264,3 +264,80 @@ func TestReadSnapshotScopedFallsBackToAWholeDecode(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
+
+func TestReadSnapshotScopedWithOptionsCheckpointReuseAndSavePolicy(t *testing.T) {
+	state := t.TempDir()
+	dir := filepath.Join(state, "ledger")
+	ckpt := filepath.Join(state, "readmodel", "ledger.ckpt")
+	growLedger(t, dir, 0, 10)
+
+	// SaveAfter: 0 with no existing checkpoint folds cleanly and writes nothing.
+	got, err := ReadSnapshotScopedWithOptions(dir, ReaderOptions{Checkpoint: ckpt, SaveAfter: 0}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Records) != 10 {
+		t.Fatalf("got %d records, want 10", len(got.Records))
+	}
+	if _, err := os.Stat(ckpt); !os.IsNotExist(err) {
+		t.Fatalf("SaveAfter 0 created checkpoint: %v", err)
+	}
+
+	// SaveAfter > 0 saves the checkpoint when folded bytes reach the threshold.
+	wantKey := got.Records[3].Key
+	keepOne := func(Snapshot) func(Record) bool {
+		return func(r Record) bool { return r.Key == wantKey }
+	}
+	gotSaved, err := ReadSnapshotScopedWithOptions(dir, ReaderOptions{Checkpoint: ckpt, SaveAfter: 1}, keepOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ckpt); err != nil {
+		t.Fatalf("SaveAfter 1 did not save checkpoint: %v", err)
+	}
+	wantFull, err := ReadSnapshotScoped(dir, keepOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotSaved, wantFull) {
+		t.Fatalf("saved scoped snapshot differs from ReadSnapshotScoped")
+	}
+
+	// Append a tail after the checkpoint; SaveAfter: 0 reuses the checkpoint,
+	// folds the tail, hydrates the requested record, and does not touch ckpt.
+	beforeInfo, err := os.Stat(ckpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	growLedger(t, dir, 1, 5)
+	gotTail, err := ReadSnapshotScopedWithOptions(dir, ReaderOptions{Checkpoint: ckpt, SaveAfter: 0}, keepOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTail, err := ReadSnapshotScoped(dir, keepOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotTail, wantTail) {
+		t.Fatalf("checkpointed tail read differs from ReadSnapshotScoped")
+	}
+	afterInfo, err := os.Stat(ckpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) || afterInfo.Size() != beforeInfo.Size() {
+		t.Fatalf("SaveAfter 0 modified checkpoint: %v %d -> %v %d", beforeInfo.ModTime(), beforeInfo.Size(), afterInfo.ModTime(), afterInfo.Size())
+	}
+
+	// Corrupt checkpoint falls back safely to a full fold and returns identical records.
+	if err := os.WriteFile(ckpt, []byte("not a valid checkpoint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotFallback, err := ReadSnapshotScopedWithOptions(dir, ReaderOptions{Checkpoint: ckpt, SaveAfter: 0}, keepOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotFallback, wantTail) {
+		t.Fatalf("corrupt checkpoint fallback differs from ReadSnapshotScoped")
+	}
+}

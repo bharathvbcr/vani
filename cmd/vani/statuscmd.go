@@ -420,12 +420,14 @@ func (e *env) runRequestFacet(at time.Time) runRequestFacet {
 
 // statusLedgerRead folds the ledger for status. Status reports counts, never
 // text: the scoped read folds the heads and loads no description (a nil scope
-// hydrates nothing), where ReadSnapshot would materialise every body of a
-// ledger the daemon holds lean. It still reads the whole file: ~10 s for a
-// 1.1 GB ledger on an idle Mac, 52 s under load (2026-11-23), so buildStatus
-// bounds the wait for it. A variable so a test can make it slow.
+// hydrates nothing), reusing readmodel/ledger.ckpt read-only (SaveAfter: 0) so
+// status and zero-board checks fold only events appended since the last
+// checkpoint without writing to disk. A variable so a test can make it slow.
 var statusLedgerRead = func(dir string) (ledger.Snapshot, error) {
-	return ledger.ReadSnapshotScoped(dir, nil)
+	opts := ledger.ReaderOptions{
+		Checkpoint: filepath.Join(filepath.Dir(dir), "readmodel", "ledger.ckpt"),
+	}
+	return readLedgerScopedWithOptions(dir, opts, nil)
 }
 
 // ledgerRead is a ledger fold started by startLedgerRead.

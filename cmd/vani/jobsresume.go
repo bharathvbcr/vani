@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -252,7 +251,7 @@ func (e *env) resumeJobFor(rawKey string, needText bool) (resumeJob, *resumeErro
 		return resumeJob{}, jrErr(jrBadRequest, "jobs resume: the posting key is not usable: %s", oneLine(err.Error(), 200))
 	}
 	k := posting.Key(rawKey)
-	snap, err := ledger.ReadSnapshotScoped(filepath.Join(e.stateDir, "ledger"), rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
+	snap, err := e.readLedgerScoped(false, rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
 	if err != nil {
 		return resumeJob{}, jrErr(jrLedger, "jobs resume: read the ledger: %s", oneLine(err.Error(), 200))
 	}
