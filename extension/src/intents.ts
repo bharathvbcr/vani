@@ -12,7 +12,7 @@
 import { normalizeLabel } from "./normalize";
 
 /** How the popup asks for the answer. */
-export type IntentAnswer = "yesno" | "text" | "choice";
+export type IntentAnswer = "yesno" | "text" | "choice" | "list";
 
 export interface Intent {
   /** normalizeLabel(label): the key a basic saved under `label` is stored at. */
@@ -137,6 +137,12 @@ export const INTENTS: readonly Intent[] = [
     selfId: true,
     options: [DECLINE, "I am not a protected veteran", "I identify as one or more of the classifications of protected veteran"],
   }),
+  // Skills: a list (the popup takes them comma-separated, one saved value each), so a chip picker like Workday's "Type to Add
+  // Skills" adds each one and a text box gets them joined. Only a question that is nothing but a request for skills: "How many years
+  // of experience do you have with these skills?" or "Describe your skills" are not this list.
+  intent("Skills", "list", [
+    /^(type to (add|search) |add |select |enter |list |your |key |top |technical |relevant |core |primary |professional )?(skills?|skill ?sets?|technical skills?|skills? (and|or) (expertise|competencies|technologies|tools|experience|qualifications))( optional| required| select all that apply)?$/,
+  ]),
   intent("Disability status", "choice", [/\bdisabilit(y|ies)\b/, /\bdisabled\b/], {
     selfId: true,
     options: [DECLINE, "No, I do not have a disability", "Yes, I have a disability"],

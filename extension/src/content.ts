@@ -44,6 +44,7 @@ import { type FindRow, applyVaniRow, withRowError } from "./jobrow";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import {
+  fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
 import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
@@ -863,7 +864,7 @@ function ensurePanel(reopen = false): void {
   if (panelH?.el.isConnected) return; // one panel in this frame; a same-origin child never gets here (coveredByParent)
   const h = buildPanel(document, {
     name: "Vani",
-    shortcut: "Alt+Shift+F",
+    shortcut: fillShortcutLabel(),
     onFill: () => { void fill(); },
     onSave: () => { void capture("saved"); },
     onClear: () => { clearMarks(document); toast("Highlights cleared."); },

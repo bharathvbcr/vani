@@ -24,7 +24,7 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
 
 1. Apply as usual. When you press Submit, or Next/Continue on a multi-step form, the answers on the
    page are saved. **Save answers** in the floating panel or the popup saves them at any time.
-2. On the next application, press **Fill** (panel or popup, or Alt+Shift+F). All three fill every
+2. On the next application, press **Fill** (panel or popup, or the shortcut: ⌥⇧F, Option+Shift+F, on a Mac; Alt+Shift+F elsewhere; the panel's chip shows the one this keyboard names, and the browser's own shortcut settings can change it). All three fill every
    frame of the tab, so a form embedded from another site (an iCIMS or Greenhouse frame on a company
    page) is filled from the panel too. Fields with a saved answer are written at once; questions read
    by meaning follow when that check returns (the same check asked again within 10 minutes is answered
@@ -55,7 +55,7 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    already gone by is not filled at all.
    Fields you have already typed into are left alone, unless you tick "overwrite typed values".
    Search-as-you-type fields are left alone unless you tick "type into search fields". The setting
-   is kept, and the panel's Fill, Alt+Shift+F and Review's Apply use it too. A search box Fill left
+   is kept, and the panel's Fill, the Fill shortcut (⌥⇧F) and Review's Apply use it too. A search box Fill left
    empty because it shows its choices only once something is typed says so in the panel, and Fill
    remembers that for the browser session (per site and field, up to 500) so the next Fill does not
    wait for a list that never opens. One exception to the default: "Type my city into location
@@ -70,7 +70,11 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
    way to a choice is to search, and they are typed whatever this setting says.
    Questions it hasn't seen are left blank. Answer them, and they're saved for next time.
    **Your basics** in the popup (first and last name, email, phone, city, country, LinkedIn, GitHub,
-   website) fills those on the very first form. They are kept in Jarvis's contact store when the
+   website) fills those on the very first form. Its **Skills** box takes your skills comma-separated
+   ("Go, Rust, SQL"); each is saved as its own value, so a chip picker such as Workday's "Type to Add
+   Skills" adds every one (searching for each and picking the option it finds), a checkbox list ticks
+   those it offers, and a plain "Skills" text box gets them joined. Only a question that is just a
+   request for skills reads as this list: "How many years have you used these skills?" does not. They are kept in Jarvis's contact store when the
    Mac app can reach Jarvis; when it cannot (Safari, or no Jarvis set up) they are saved as ordinary
    answers instead, under the keys a form's `autocomplete` or question resolves to, and the popup
    says so. Fill reads a contact from Jarvis first and, when Jarvis cannot be asked, from your saved
@@ -108,7 +112,8 @@ native-messaging manifest allows. `dist-safari/` is the same code with a Safari-
 4. On the page:
    - The floating panel keeps clear of the page's own controls. It measures itself against the buttons and fields in view and against fixed or sticky bars that lie along the top or bottom edge of the viewport (a sticky footer in the middle of the viewport, as Workday's is, is not a bar), and stays in the bottom right (just above such a bar) unless it covers a primary action: a button reading Next, Continue, Save and Continue, Submit, Review, Apply or Finish, a submit input, or one of Workday's own page-footer or bottom-navigation buttons (a link is never primary by its wording). Any overlap of a primary action past 1 px of rounding counts. Then it goes to a corner that covers none, preferring the one that covers the fewest other controls; buttons and fields alone never move it. It re-checks on page changes and a slow timer, and on scroll and resize at most every 0.25 s (with one more look when the scrolling stops), moves at most about every 0.4 s, and looks at every button for primary wording (the examined-element bound counts on-screen elements only). A host the page removes stops its own observers and timer. Nothing here takes keyboard focus, except that when the panel folds itself while a button of the panel has focus, the focus moves to its expand button instead of falling to the page.
    - The floating panel is **draggable** to any comfortable position on screen. A position you dragged to is yours: it is never moved. If it sits on top of a primary action, the panel folds to its compact pill for as long as it does (a temporary fold: your minimised state is untouched; a fold waits only while you are typing in a box of the panel); the pill then stays at the spot you dragged it to, and a pill the kit placed moves to a corner it clears. Click the pill's button to expand it anyway, and it stays open.
-   - Click the minimise button (`—`) or press **Escape** inside the panel to collapse it to a compact pill (name, portal badge, expand and close) at the dock's edge, so it covers as little as possible; click again to restore the full width. Escape in the panel is the panel's (the page's bubbling handlers do not get it, and focus moves to the expand button); a page that listens for keys in the capture phase on the window still sees it first, which the kit cannot prevent.
+   - Click the minimise button (`—`) or press **Escape** inside the panel to collapse it to a compact pill (name, portal badge, **Fill**, expand and close) at the dock's edge, so it covers as little as possible; click again to restore the full width. Escape in the panel is the panel's (the page's bubbling handlers do not get it, and focus moves to the expand button); a page that listens for keys in the capture phase on the window still sees it first, which the kit cannot prevent.
+   - The pill's **Fill** fills the form without expanding the panel (the same person-only click as the panel's Fill; a page script cannot press it). It shows only while the panel is folded.
    - Hover over any outlined field to see an **in-page tooltip** explaining why it matched and its confidence.
    - Generated and suggested drafts include a **Copy** button to copy drafts to clipboard directly.
 

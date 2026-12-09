@@ -24,6 +24,8 @@ export interface Basic {
   group: BasicGroup;
   /** Offered as a dropdown with these choices ("" is always the unanswered first choice); absent: a text box. */
   options?: readonly string[];
+  /** A list typed comma-separated (skills): saved as one value per item, so a chip picker adds each (listValues). */
+  list?: true;
 }
 
 const CONTACT: readonly Basic[] = [
@@ -46,7 +48,27 @@ const QUESTIONS: readonly Basic[] = INTENTS.map(i => ({
   autocomplete: "",
   group: i.selfId ? "self_id" : "work",
   ...(i.answer === "yesno" ? { options: ["Yes", "No"] } : i.answer === "choice" ? { options: i.options ?? [] } : {}),
+  ...(i.answer === "list" ? { list: true as const } : {}),
 }));
+
+/** The most items one list basic keeps, and the longest item. */
+export const MAX_LIST_ITEMS = 40;
+const MAX_LIST_ITEM_CHARS = 80;
+
+/** A comma-, semicolon- or line-separated list as its items: trimmed, empties and repeats (any case) dropped, bounded. */
+export function listValues(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of text.split(/[,;\n]/)) {
+    const item = raw.trim().replace(/\s+/g, " ").slice(0, MAX_LIST_ITEM_CHARS);
+    const k = item.toLowerCase();
+    if (!item || seen.has(k)) continue;
+    seen.add(k);
+    out.push(item);
+    if (out.length >= MAX_LIST_ITEMS) break;
+  }
+  return out;
+}
 
 export const BASICS: readonly Basic[] = [...CONTACT, ...QUESTIONS];
 
@@ -65,7 +87,10 @@ export function basicsFields(values: Readonly<Record<string, string>>, saved: Re
   for (const b of BASICS) {
     const v = (values[b.id] ?? "").trim().slice(0, MAX_VALUE_CHARS);
     if (v && v !== saved[b.id]) {
-      out.push(info(b, [v]));
+      const items = b.list ? listValues(v) : [v];
+      // A list typed again in another spacing ("a,b" for the saved "a, b") is no change.
+      if (b.list && items.join(", ") === saved[b.id]) continue;
+      out.push(info(b, items));
     } else if (!v && saved[b.id]) {
       out.push(info(b, []));
     }

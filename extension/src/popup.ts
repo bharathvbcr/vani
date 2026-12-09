@@ -517,6 +517,7 @@ function buildBasics(): void {
       box = document.createElement("input");
       box.type = b.kind === "email" || b.kind === "tel" || b.kind === "url" ? b.kind : "text";
       box.setAttribute("autocomplete", b.autocomplete || "off");
+      if (b.list) box.placeholder = "Comma-separated, such as Go, Rust, SQL";
       box.oninput = () => { basicsTyped = true; };
       box.onkeydown = (e) => {
         if (e.key === "Enter") {
@@ -1782,7 +1783,8 @@ async function init(): Promise<void> {
 
   // Keyboard shortcut for re-scan: ⌥⇧R
   window.addEventListener("keydown", (e: KeyboardEvent) => {
-    if (e.altKey && e.shiftKey && (e.key === "R" || e.key === "r")) {
+    // By the physical key: on a Mac, Option+Shift+R types "‰", so e.key never reads "R" there.
+    if (e.altKey && e.shiftKey && (e.code === "KeyR" || e.key === "R" || e.key === "r")) {
       e.preventDefault();
       void rescanTab(true);
     }

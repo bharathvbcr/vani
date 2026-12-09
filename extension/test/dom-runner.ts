@@ -220,6 +220,17 @@ function panelTrust(): void {
   const person = mk(() => true);
   for (const l of ["Fill", "Undo"]) press(person.el, l);
   check("panel trust: a click the check accepts runs Fill and Undo", calls.join() === "fill,undo", calls.join());
+  // The folded pill's own Fill: the same person-only click, so a minimised panel fills without being expanded.
+  calls.length = 0;
+  for (const [p, who] of [[scripted, "scripted"], [person, "person"]] as const) {
+    p.setMinimized(true);
+    p.quickFill.click();
+    p.setMinimized(false);
+    calls.push(`${who}:${p.quickFill.classList.contains("quick-fill")}`);
+  }
+  check("panel pill: its Fill runs Fill for a person's click only", calls.join() === "scripted:true,fill,person:true", calls.join());
+  person.setBusy(true);
+  check("panel pill: busy disables the pill's Fill too", person.quickFill.hasAttribute("disabled"));
 }
 
 /** A label derived from an id that carries a run of 16+ hex digits is no label: it is never matched, saved as a key or sent to the meaning check. */

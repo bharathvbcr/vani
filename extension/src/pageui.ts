@@ -63,6 +63,8 @@ export const PAGE_CSS = [
   ".panel { padding: var(--s3); }",
   ".panel .card-head { margin-bottom: var(--s2); }",
   ".panel[data-min] .body { display: none; }",
+  ".quick-fill { display: none; }",
+  ".panel[data-min] .quick-fill, .stack[data-yield] .panel .quick-fill { display: inline-flex; }",
   ".panel[data-min] .card-head { margin-bottom: 0; }",
   ".drag { display: flex; align-items: center; gap: var(--s2); min-width: 0; flex: 1; cursor: grab; user-select: none; }",
   ".drag:active { cursor: grabbing; }",
@@ -738,11 +740,22 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
 
 // ---- panel ----
 
+/** A Mac (or iPad) by the browser's own platform report: its keyboard says Option (⌥), not Alt. */
+export function isMacPlatform(nav: { platform?: string; userAgent?: string; userAgentData?: { platform?: string } } | undefined = globalThis.navigator): boolean {
+  const p = nav?.userAgentData?.platform || nav?.platform || nav?.userAgent || "";
+  return /mac|iphone|ipad/i.test(p);
+}
+
+/** The Fill shortcut (manifest "fill-form", Alt+Shift+F, which is Option+Shift+F on a Mac) as the keyboard in front of the person names it. */
+export function fillShortcutLabel(mac = isMacPlatform()): string {
+  return mac ? "⌥⇧F" : "Alt+Shift+F";
+}
+
 export interface BoardOptions { onScrape: () => void; onStop: () => void }
 export interface PanelOptions {
   name: string;
   portal?: { text: string; tone?: BadgeTone };
-  /** Shortcut chip on Fill, such as "Alt+F". */
+  /** Shortcut chip on Fill, such as "⌥⇧F" on a Mac or "Alt+Shift+F" elsewhere (fillShortcutLabel). */
   shortcut?: string;
   onFill: () => void;
   onSave: () => void;
@@ -768,6 +781,8 @@ export interface PanelHandle {
   /** Drag this to move the dock (give it to Ui.drag). */
   dragHandle: HTMLElement;
   fill: HTMLButtonElement;
+  /** Fill on the folded pill (shown only while the panel is minimised or folded out of the way). */
+  quickFill: HTMLButtonElement;
   save: HTMLButtonElement;
   clear: HTMLButtonElement;
   suggest: HTMLButtonElement;
@@ -815,7 +830,12 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   const min = iconButton(doc, "Minimise", MIN_PATH);
   const close = iconButton(doc, "Close", CLOSE_PATH, o.onClose);
   const headActions = make(doc, "div", "head-actions");
-  headActions.append(min, close);
+  // Fill on the folded pill, so a minimised panel fills without being expanded first. Shown only while folded (CSS); the same
+  // person-only click as the body's Fill.
+  const quickFill = button(doc, "sm primary quick-fill", "Fill", o.onFill, o.isTrusted ?? ((ev: Event) => ev.isTrusted === true));
+  quickFill.setAttribute("aria-label", o.shortcut ? `Fill (${clip(o.shortcut, 24)})` : "Fill");
+  quickFill.setAttribute("title", o.shortcut ? `Fill this form (${clip(o.shortcut, 24)})` : "Fill this form");
+  headActions.append(quickFill, min, close);
   const head = make(doc, "div", "card-head");
   head.append(dragHandle, headActions);
 
@@ -853,7 +873,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   if (board) body.append(board.el);
   el.append(head, body);
 
-  const actionButtons = [fill, save, clear, suggest, review];
+  const actionButtons = [fill, quickFill, save, clear, suggest, review];
   let minimized = false;
   const setMinimized = (m: boolean): void => {
     minimized = m;
@@ -888,7 +908,7 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   });
 
   const handle: PanelHandle = {
-    el, dragHandle, fill, save, clear, suggest, review, undo, minimize: min, close, board,
+    el, dragHandle, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
     setStatus(m, s) {
       main.textContent = clip(m);
       subText.textContent = clip(s ?? "");
