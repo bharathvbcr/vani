@@ -782,6 +782,10 @@
     align-items: center;
     justify-content: space-between;
   }
+  .section-card-title h2 {
+    font: inherit;
+    margin: 0;
+  }
   .grid {
     display: grid;
     grid-template-columns: 140px 1fr;
@@ -1205,7 +1209,7 @@
     <div id="portal-card" class="section-card" style="display:none;margin-bottom:10px;padding:10px 14px;">
       <div class="row-between" style="margin:0;">
         <span style="font-weight:700;display:flex;align-items:center;gap:7px;font-size:12px;">
-          <span id="portal-icon">🏢</span> <span id="portal-name">Portal</span>
+          <span id="portal-icon" aria-hidden="true">🏢</span> <span id="portal-name">Portal</span>
         </span>
         <span class="badge badge-muted" id="portal-step" style="display:none;"></span>
       </div>
@@ -1225,12 +1229,12 @@
     <section id="job-area" hidden>
     <div id="job-details-card" class="section-card" style="display:none;">
       <div class="section-card-title">
-        <span class="job-title-wrap">
-          <span style="font-size:13px;">💼</span>
+        <h2 class="job-title-wrap">
+          <span style="font-size:13px;" aria-hidden="true">💼</span>
           <span id="job-title-text" title="Job title">Job Details</span>
-        </span>
+        </h2>
         <button id="copy-job-details" class="sm primary" title="Copy job title and description to clipboard">
-          📋 Copy Details
+          <span aria-hidden="true">📋</span> Copy Details
         </button>
       </div>
       <div class="job-meta-row">
@@ -1250,7 +1254,7 @@
     <!-- Real-time Relevance Card -->
     <div id="relevance-card" class="section-card" style="display:none;">
       <div class="section-card-title">
-        <span style="display:flex;align-items:center;gap:6px;"><span>🎯</span> Job Relevance</span>
+        <h2 style="display:flex;align-items:center;gap:6px;"><span aria-hidden="true">🎯</span> Job Relevance</h2>
         <span id="rel-score-badge" class="badge badge-ok">0% Match</span>
       </div>
       <div class="rel-score-bar-track">
@@ -1273,7 +1277,7 @@
     <!-- Missed Fillings Alert -->
     <div id="missed-card" class="section-card" style="display:none;">
       <div class="section-card-title" style="color:var(--rev-dark);">
-        <span>⚠️ Missed Required Fields</span>
+        <h2><span aria-hidden="true">⚠️</span> Missed Required Fields</h2>
         <span id="missed-count-badge" class="badge badge-rev">0 Missed</span>
       </div>
       <div class="muted" style="margin-bottom:6px;font-size:11px;">
@@ -1496,13 +1500,13 @@
 
     <div id="basics">
       <div class="section-card">
-        <div class="section-card-title">Contact Information</div>
+        <h2 class="section-card-title">Contact Information</h2>
         <div id="basic-contact" class="grid"></div>
       </div>
 
       <div class="section-card">
         <div class="section-card-title">
-          Questions Most Forms Ask
+          <h2>Questions Most Forms Ask</h2>
           <span class="badge badge-muted" style="text-transform:none;">Matches all wordings</span>
         </div>
         <div id="basic-work" class="grid"></div>
@@ -1510,7 +1514,7 @@
 
       <div id="basic-selfid-box" class="section-card" hidden>
         <div class="section-card-title">
-          Voluntary Self-Identification
+          <h2>Voluntary Self-Identification</h2>
           <span class="badge badge-rev" style="text-transform:none;">Voluntary</span>
         </div>
         <div id="basic-self_id" class="grid"></div>
@@ -1518,7 +1522,7 @@
 
       <div class="row-between" style="margin-top: 12px;">
         <button id="basic-save" class="primary">Save basics</button>
-        <span id="basic-status" class="muted"></span>
+        <span id="basic-status" class="muted" role="status" aria-live="polite" aria-atomic="true"></span>
       </div>
     </div>
   </section>
@@ -1527,7 +1531,7 @@
   <section id="tab-answers" class="tab-pane">
     <div class="filter-bar">
       <div class="filter-input-wrap">
-        <span class="search-icon">🔍</span>
+        <span class="search-icon" aria-hidden="true">🔍</span>
         <input type="search" id="filter" placeholder="Filter questions or answers...">
       </div>
       <button id="add-btn" class="primary sm">+ Add answer</button>
@@ -1564,7 +1568,7 @@
         <tbody id="answers"></tbody>
       </table>
       <div id="empty-answers" class="empty-state" hidden>
-        <div class="empty-state-icon">📋</div>
+        <div class="empty-state-icon" aria-hidden="true">📋</div>
         <div>No matching answers found</div>
       </div>
     </div>
@@ -1573,7 +1577,7 @@
   <!-- TAB 4: Settings & Data -->
   <section id="tab-settings" class="tab-pane">
     <div class="section-card">
-      <div class="section-card-title">Site & Privacy Settings</div>
+      <h2 class="section-card-title">Site & Privacy Settings</h2>
       <div class="setting-row">
         <div class="setting-info">
           <div class="setting-title">Disable on this site</div>
@@ -1591,7 +1595,7 @@
     </div>
 
     <div class="section-card">
-      <div class="section-card-title">AI review</div>
+      <h2 class="section-card-title">AI review</h2>
       <div class="setting-row" style="border-bottom: none;">
         <div class="setting-info">
           <label class="setting-title" for="autofill-provider">AI review provider</label>
@@ -1602,7 +1606,7 @@
     </div>
 
     <div class="section-card">
-      <div class="section-card-title">Storage & Sync</div>
+      <h2 class="section-card-title">Storage & Sync</h2>
       <div class="muted"><span id="storage"></span></div>
       <div class="quota-container">
         <div class="row-between" style="margin: 4px 0 2px;">
@@ -1616,7 +1620,7 @@
     </div>
 
     <div class="section-card">
-      <div class="section-card-title">Backup & Restore</div>
+      <h2 class="section-card-title">Backup & Restore</h2>
       <div class="row">
         <button id="export">Export answers (JSON)</button>
         <label class="button" style="display:inline-flex;">
@@ -1688,7 +1692,7 @@
   </div>
 
   <!-- Toast Notification -->
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script src="popup.js"></script>
 </body>
