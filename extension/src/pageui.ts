@@ -138,7 +138,10 @@ export const PAGE_CSS = [
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
   ".overlay > .tip { pointer-events: none; }",
-  ".rv-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; }",
+  "dialog.rv-back { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; }",
+  "dialog.rv-back:not([open]) { display: none; }",
+  "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
+  "dialog.rv-back::backdrop { background: rgba(0, 0, 0, 0.5); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
   ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"

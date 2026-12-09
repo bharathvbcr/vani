@@ -26,6 +26,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { createModalController } from "./modal";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -352,6 +353,7 @@ function render(): void {
     const edit = document.createElement("button");
     edit.className = "sm";
     edit.textContent = "Edit";
+    edit.dataset.editKey = a.key;
     edit.onclick = () => openEditModal(a);
 
     const del = document.createElement("button");
@@ -388,54 +390,75 @@ function render(): void {
 // --- interactive edit modal -----------------------------------------------------------
 
 let editingKey: string | null = null;
+function editFallbackFocus(key: string | null): HTMLElement | null {
+  if (key) {
+    for (const el of document.querySelectorAll<HTMLButtonElement>("#answers button[data-edit-key]")) {
+      if (el.dataset.editKey === key) return el;
+    }
+  }
+  return ($("#answers button") as HTMLElement | null) ?? ($("#add-btn") as HTMLElement | null) ?? ($("#filter") as HTMLElement | null);
+}
+
+const editModal = createModalController($("#modal-edit") as HTMLDialogElement, {
+  onClose: () => { editingKey = null; },
+  fallbackFocus: () => editFallbackFocus(null),
+});
+
 function openEditModal(a: Answer): void {
   editingKey = a.key;
   ($("#edit-key") as HTMLInputElement).value = a.key;
   ($("#edit-value") as HTMLTextAreaElement).value = a.value.join(", ");
   ($("#edit-review") as HTMLInputElement).checked = !!a.review;
-  $("#modal-edit").hidden = false;
-  ($("#edit-value") as HTMLTextAreaElement).focus();
+  editModal.open({
+    initialFocus: $("#edit-value") as HTMLTextAreaElement,
+    fallbackFocus: () => editFallbackFocus(a.key),
+  });
 }
 
 function closeEditModal(): void {
-  $("#modal-edit").hidden = true;
-  editingKey = null;
+  editModal.close();
 }
 
 $("#modal-edit-close").onclick = closeEditModal;
 $("#modal-edit-cancel").onclick = closeEditModal;
 $("#modal-edit-save").onclick = async () => {
   if (!bankReady || !editingKey) return;
+  const savedKey = editingKey;
   const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#edit-review") as HTMLInputElement).checked;
-  const a = current ? ownAnswer(current.answers, editingKey) : undefined;
+  const a = current ? ownAnswer(current.answers, savedKey) : undefined;
   const kind = a?.kind ?? "text";
   const val = kind === "checkbox" || kind === "select" || kind === "radio"
     ? next.split(",").map(s => s.trim()).filter(Boolean)
     : [next];
-  await bg({ type: "editAnswer", key: editingKey, value: val, review });
-  closeEditModal();
+  await bg({ type: "editAnswer", key: savedKey, value: val, review });
   toast("Answer updated.");
-  await refresh();
+  try {
+    await refresh();
+  } finally {
+    closeEditModal();
+  }
 };
 
 // --- interactive add modal -------------------------------------------------------------
+
+const addModal = createModalController($("#modal-add") as HTMLDialogElement, {
+  fallbackFocus: () => ($("#add-btn") as HTMLElement | null) ?? ($("#filter") as HTMLElement | null) ?? ($("#fill") as HTMLElement | null),
+});
 
 function openAddModal(label?: string): void {
   if (!bankReady) return;
   ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
   ($("#add-value") as HTMLTextAreaElement).value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
-  $("#modal-add").hidden = false;
-  if (typeof label === "string" && label) {
-    ($("#add-value") as HTMLTextAreaElement).focus();
-  } else {
-    ($("#add-label") as HTMLInputElement).focus();
-  }
+  const initialFocus = typeof label === "string" && label
+    ? ($("#add-value") as HTMLTextAreaElement)
+    : ($("#add-label") as HTMLInputElement);
+  addModal.open({ initialFocus });
 }
 
 function closeAddModal(): void {
-  $("#modal-add").hidden = true;
+  addModal.close();
 }
 
 $("#add-btn").onclick = () => openAddModal();
@@ -470,9 +493,12 @@ $("#modal-add-save").onclick = async () => {
       const key = answerKey(f);
       await bg({ type: "editAnswer", key, value: [val], review: true });
     }
-    closeAddModal();
     toast("Answer added to bank.");
-    await refresh();
+    try {
+      await refresh();
+    } finally {
+      closeAddModal();
+    }
   } else {
     toast("Could not save answer.");
   }
