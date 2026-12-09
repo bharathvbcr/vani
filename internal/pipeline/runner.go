@@ -497,6 +497,11 @@ type DropPolicy struct {
 	// (config.Exclude.LocationUnreadable); nil reports nothing. The exclusion
 	// stage counts such a posting as kept unchecked (CauseLocationUnreadable).
 	ExcludeUnreadable func(p posting.Posting) bool
+	// ExcludeReadsDescriptions reports whether Exclude inspects
+	// Posting.Description (config.Exclude.ReadsDescriptions). A nil function
+	// conservatively assumes Exclude reads descriptions whenever Exclude is
+	// non-nil, keeping direct DropPolicy{Exclude: ...} callers safe.
+	ExcludeReadsDescriptions func() bool
 }
 
 // TitleBackend is the backend name a title reading is recorded under.
@@ -509,6 +514,17 @@ const ExcludeBackend = "exclude"
 // AnnExcluded is the drop reason on a posting an exclusion dropped, at triage
 // or by ApplyExclusions; it is cleared when the posting is reopened.
 const AnnExcluded = "exclude.matched"
+
+// excludeReadsDescriptions reports whether p's exclusions need
+// Posting.Description. When Exclude is nil, nothing is excluded so descriptions
+// are not read; when Exclude is set and ExcludeReadsDescriptions is nil, it
+// conservatively returns true.
+func (p DropPolicy) excludeReadsDescriptions() bool {
+	if p.Exclude == nil {
+		return false
+	}
+	return p.ExcludeReadsDescriptions == nil || p.ExcludeReadsDescriptions()
+}
 
 // excluded reports the drop reason p's exclusions give post, if any.
 func (p DropPolicy) excluded(post posting.Posting) (string, bool) {
