@@ -69,21 +69,21 @@ func outputsFor(c *Composed, cf *ClaimsFile, sel, outDir, texDir string, final, 
 		die("unregistered figure token(s): %s", strings.Join(sortedKeys(r.R.missing), ", "))
 	}
 	base := c.basename(sel)
-	writeFile(filepath.Join(outDir, base+".txt"), r.Text)
-	writeFile(filepath.Join(outDir, base+".ascii.txt"), toASCII(r.Text))
-	h := filepath.Join(outDir, base+".html")
+	writeFile(mustJoinSafeOutput(outDir, base+".txt"), r.Text)
+	writeFile(mustJoinSafeOutput(outDir, base+".ascii.txt"), toASCII(r.Text))
+	h := mustJoinSafeOutput(outDir, base+".html")
 	writeFile(h, r.HTML)
-	rep := fit(h, filepath.Join(outDir, base+".pdf"), pages, strict, final)
+	pdfPath := mustJoinSafeOutput(outDir, base+".pdf")
+	rep := fit(h, pdfPath, pages, strict, final)
 	fs := 10.0
 	if v, ok := rep.Vars["--fs"]; ok {
 		fs, _ = strconv.ParseFloat(strings.TrimSuffix(v, "pt"), 64)
 	}
-	docx := filepath.Join(outDir, base+".docx")
+	docx := mustJoinSafeOutput(outDir, base+".docx")
 	dfs, dpages := exportDocx(c, cf, docx, pages, fs)
-	tex := filepath.Join(texDir, base+".tex")
+	tex := mustJoinSafeOutput(texDir, base+".tex")
 	writeFile(tex, buildLatex(c, sel))
 
-	pdfPath := filepath.Join(outDir, base+".pdf")
 	if !fileExists(pdfPath) {
 		if pdflatex, err := exec.LookPath("pdflatex"); err == nil && pdflatex != "" {
 			cv := inRoot(cfg.CVDir)
@@ -96,7 +96,7 @@ func outputsFor(c *Composed, cf *ClaimsFile, sel, outDir, texDir string, final, 
 					// A failed or timed-out pass leaves no PDF, which the read below turns into "no PDF".
 					_, _ = runCmd(timeoutLatex, runOpts{Dir: cv}, "pdflatex", "-interaction=nonstopmode", "-halt-on-error", "-output-directory="+outGen, absTex)
 				}
-				if b, err := os.ReadFile(filepath.Join(outGen, base+".pdf")); err == nil {
+				if b, err := os.ReadFile(mustJoinSafeOutput(outGen, base+".pdf")); err == nil {
 					writeFile(pdfPath, string(b))
 					f, buls, overMax, _, probs := verifyPDF(pdfPath, c.paper(), expectedPages(c, sel))
 					rep.PDF = pdfPath
@@ -126,7 +126,7 @@ func cmdBuild(a *args) {
 	out := a.get("out-dir", filepath.Join(inRoot(cfg.HTMLOutDir), slug(c.basename(sel), 60), "draft"))
 	r, rep, docx, dfs, dp, tex := outputsFor(c, cf, sel, out, inRoot(cfg.LatexOutDir), false, false, pages)
 	printFit(rep)
-	fmt.Printf("draft: %s.{txt,ascii.txt,html,pdf} + %s (%.1fpt, %d pages) + %s\n", filepath.Join(out, c.basename(sel)), filepath.Base(docx), dfs, dp, tex)
+	fmt.Printf("draft: %s.{txt,ascii.txt,html,pdf} + %s (%.1fpt, %d pages) + %s\n", mustJoinSafeOutput(out, c.basename(sel)), filepath.Base(docx), dfs, dp, tex)
 	if len(r.R.unverified) > 0 {
 		fmt.Printf("%d figure(s) not double-verified yet (highlighted): %s\n", len(r.R.unverified), strings.Join(sortedKeys(r.R.unverified), ", "))
 	}
@@ -194,8 +194,12 @@ func cmdFinalize(a *args) {
 		stop("fit --strict", []string{rep.Advice})
 	}
 	m.Checks["fit"] = rep.Advice
-	sbase := filepath.Join(stage, c.basename(sel))
-	ratio, probs := atsCheck(sbase+".pdf", sbase+".txt")
+	baseName := c.basename(sel)
+	spdf := mustJoinSafeOutput(stage, baseName+".pdf")
+	stxt := mustJoinSafeOutput(stage, baseName+".txt")
+	sascii := mustJoinSafeOutput(stage, baseName+".ascii.txt")
+	shtml := mustJoinSafeOutput(stage, baseName+".html")
+	ratio, probs := atsCheck(spdf, stxt)
 	if len(probs) > 0 {
 		stop("ATS text layer", probs)
 	}
@@ -226,12 +230,15 @@ func cmdFinalize(a *args) {
 	if c.BankSHA != "" && c.BankPath != "" && m.Inputs[c.BankPath] != c.BankSHA {
 		stop("inputs", []string{c.BankPath + " changed while finalize was running; re-run it"})
 	}
-	base := filepath.Join(out, c.basename(sel))
-	tex := filepath.Join(inRoot(cfg.LatexOutDir), filepath.Base(stex))
-	docx := filepath.Join(out, filepath.Base(sdocx))
+	pubPDF := mustJoinSafeOutput(out, baseName+".pdf")
+	pubTxt := mustJoinSafeOutput(out, baseName+".txt")
+	pubASCII := mustJoinSafeOutput(out, baseName+".ascii.txt")
+	pubHTML := mustJoinSafeOutput(out, baseName+".html")
+	tex := mustJoinSafeOutput(inRoot(cfg.LatexOutDir), filepath.Base(stex))
+	docx := mustJoinSafeOutput(out, filepath.Base(sdocx))
 	publish := [][2]string{
-		{sbase + ".pdf", base + ".pdf"}, {sbase + ".txt", base + ".txt"}, {sbase + ".ascii.txt", base + ".ascii.txt"},
-		{sbase + ".html", base + ".html"}, {sdocx, docx}, {stex, tex},
+		{spdf, pubPDF}, {stxt, pubTxt}, {sascii, pubASCII},
+		{shtml, pubHTML}, {sdocx, docx}, {stex, tex},
 	}
 	for _, pp := range publish {
 		if !fileExists(pp[0]) {
@@ -249,8 +256,8 @@ func cmdFinalize(a *args) {
 		}
 		m.Outputs[pp[1]] = sha256Bytes(b)
 	}
-	rep.PDF, rep.HTML = base+".pdf", base+".html"
-	writeJSON(filepath.Join(out, "manifest.json"), m)
+	rep.PDF, rep.HTML = pubPDF, pubHTML
+	writeJSON(mustJoinSafeOutput(out, "manifest.json"), m)
 	printFit(rep)
-	fmt.Printf("FINAL: %s.{pdf,docx,txt,ascii.txt,html}, LaTeX %s, manifest.json — %d figures, all double-verified in context\n", base, tex, len(r.R.used))
+	fmt.Printf("FINAL: %s.{pdf,docx,txt,ascii.txt,html}, LaTeX %s, manifest.json — %d figures, all double-verified in context\n", mustJoinSafeOutput(out, baseName), tex, len(r.R.used))
 }

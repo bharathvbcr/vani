@@ -437,7 +437,8 @@ func cmdFit(a *args) {
 }
 
 func isMasterCV(c *Composed, sel string) bool {
-	s := strings.ToLower(filepath.Base(sel) + " " + c.basename(sel) + " " + c.Meta.Origin)
+	base, _ := c.basenameErr(sel)
+	s := strings.ToLower(filepath.Base(sel) + " " + base + " " + c.Meta.Origin)
 	return strings.Contains(s, "curriculum-vitae") || strings.Contains(s, "curriculum_vitae") || strings.Contains(s, "master_cv") || strings.Contains(s, "master-cv")
 }
 
