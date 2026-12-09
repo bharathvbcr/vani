@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -194,9 +195,14 @@ func TestEmptyBoardIsAValidEmptyListing(t *testing.T) {
 
 func TestRequestsAreWhatTheAPIDocumentsAndPaced(t *testing.T) {
 	a := board(3)
-	var waits []time.Duration
+	var (
+		waitMu sync.Mutex
+		waits  []time.Duration
+	)
 	s := src(t, a.doer(), &Options{Wait: func(ctx context.Context, d time.Duration) error {
+		waitMu.Lock()
 		waits = append(waits, d)
+		waitMu.Unlock()
 		return ctx.Err()
 	}})
 	if _, err := s.List(context.Background(), srBoard()); err != nil {

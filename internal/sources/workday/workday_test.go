@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -532,11 +533,17 @@ func TestListing500IsStatusError(t *testing.T) {
 // GETs both go through srcutil's retry.
 func TestRateLimitIsRetried(t *testing.T) {
 	inner := fixtureHandler(t)
+	var mu sync.Mutex
 	limited := map[string]bool{}
 	s, d := newSource(func(r srctest.Request) (srctest.Reply, bool) {
 		k := r.Method + " " + r.URL
-		if !limited[k] {
+		mu.Lock()
+		first := !limited[k]
+		if first {
 			limited[k] = true
+		}
+		mu.Unlock()
+		if first {
 			return srctest.Reply{Status: 429, Header: http.Header{"Retry-After": {"0"}}}, true
 		}
 		return inner(r)

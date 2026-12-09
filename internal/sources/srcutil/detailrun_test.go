@@ -32,7 +32,7 @@ func stepOf(rows, newRows, refresh int, errs map[int]error) (DetailStep, *[]int)
 	}
 	var asked []int
 	return DetailStep{
-		Rows: rows, Plan: pl, CanDefer: true,
+		Rows: rows, Plan: pl, CanDefer: true, Concurrency: 1,
 		Fetch: func(_ context.Context, i int) (*posting.Posting, error) {
 			asked = append(asked, i)
 			if err := errs[i]; err != nil {

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
@@ -30,6 +31,10 @@ import (
 // maxGraphQLBody caps one job-board response. A package variable so a test
 // can shrink it. The posting-API list keeps GetJSON's board cap.
 var maxGraphQLBody int64 = 2 << 20
+
+// detailFanOut is how many job-board detail requests are in flight at once.
+// A variable so tests can force sequential execution when needed.
+var detailFanOut = 4
 
 // ErrBoardNotFound is returned when Ashby has no such job board.
 var ErrBoardNotFound = srcutil.ErrBoardNotFound
@@ -342,21 +347,81 @@ func (s *source) listJobBoard(ctx context.Context, b sources.Board) ([]posting.P
 	}
 	seen := s.now()
 	out := make([]posting.Posting, 0, len(jobs))
-	for i, j := range jobs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	if len(jobs) == 0 {
+		return out, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	fanOut := detailFanOut
+	if fanOut <= 0 {
+		fanOut = 1
+	}
+	workers := min(fanOut, len(jobs))
+	slots := make([]*posting.Posting, len(jobs))
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		firstErr error
+	)
+	recordErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
 		}
-		id := strings.TrimSpace(j.ID)
-		detail, err := s.readDetail(ctx, b, id)
-		if err != nil {
-			return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
+		mu.Unlock()
+		cancel()
+	}
+
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				if workCtx.Err() != nil {
+					return
+				}
+				j := jobs[i]
+				id := strings.TrimSpace(j.ID)
+				detail, err := s.readDetail(workCtx, b, id)
+				if err != nil {
+					recordErr(fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err))
+					return
+				}
+				p, keep, err := detail.posting(b, j, teams, seen)
+				if err != nil {
+					recordErr(fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err))
+					return
+				}
+				if keep {
+					slots[i] = &p
+				}
+			}
+		}()
+	}
+dispatch:
+	for i := range jobs {
+		select {
+		case work <- i:
+		case <-workCtx.Done():
+			break dispatch
 		}
-		p, keep, err := detail.posting(b, j, teams, seen)
-		if err != nil {
-			return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
-		}
-		if keep {
-			out = append(out, p)
+	}
+	close(work)
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	for _, p := range slots {
+		if p != nil {
+			out = append(out, *p)
 		}
 	}
 	return out, nil

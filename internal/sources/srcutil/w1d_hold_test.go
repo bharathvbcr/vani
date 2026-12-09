@@ -34,7 +34,7 @@ func w1dStep(ctx context.Context, n, limit int, miss map[int]bool) (DetailResult
 	var asked []int
 	res, err := DetailStep{
 		Board: sources.Board{ATS: posting.Workday, Token: "t"},
-		Rows:  n, Plan: PlanDetails(rows, 100, limit),
+		Rows:  n, Plan: PlanDetails(rows, 100, limit), Concurrency: 1,
 		Fetch: func(_ context.Context, i int) (*posting.Posting, error) {
 			asked = append(asked, i)
 			if miss[i] {

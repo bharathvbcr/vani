@@ -226,7 +226,9 @@ func TestDetailRequestsGoToTheListedIDOnly(t *testing.T) {
 		}
 	}
 	want := []string{idOf(0), idOf(1), idOf(2)}
-	if got := a.fetchedIDs(); !slices.Equal(got, want) {
+	got := a.fetchedIDs()
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
 		t.Fatalf("details %v, want %v", got, want)
 	}
 }

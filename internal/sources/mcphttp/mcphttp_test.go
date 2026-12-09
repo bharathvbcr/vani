@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
@@ -21,6 +22,7 @@ const endpoint = "https://mcp.example.test/mcp"
 // server is a fake MCP endpoint: initialize, the initialized notification and
 // tools/call, each answered by a hook the test can replace.
 type server struct {
+	mu          sync.Mutex
 	initReply   func(id string) srctest.Reply
 	notifyReply srctest.Reply
 	callReply   func(id string, req map[string]any) srctest.Reply
@@ -32,7 +34,9 @@ func (s *server) doer() *srctest.Doer {
 		if r.Method != http.MethodPost || r.URL != endpoint {
 			return srctest.Reply{}, false
 		}
+		s.mu.Lock()
 		s.seen = append(s.seen, r)
+		s.mu.Unlock()
 		var msg map[string]any
 		if err := json.Unmarshal(r.Body, &msg); err != nil {
 			return srctest.Reply{Status: 400}, true
@@ -422,5 +426,53 @@ func TestServerRequestWithOurIDIsSkipped(t *testing.T) {
 	var o out
 	if err := c.Call(context.Background(), "t", nil, &o); err != nil || len(o.Rows) != 1 {
 		t.Fatalf("rows %v, err %v", o.Rows, err)
+	}
+}
+
+func TestClientConcurrentCallUniqueIDs(t *testing.T) {
+	const workers = 16
+	var (
+		mu  sync.Mutex
+		ids = map[string]bool{}
+	)
+	s := &server{callReply: func(id string, _ map[string]any) srctest.Reply {
+		mu.Lock()
+		if ids[id] {
+			mu.Unlock()
+			t.Errorf("duplicate JSON-RPC id %s", id)
+			return srctest.Reply{Status: 500}
+		}
+		ids[id] = true
+		mu.Unlock()
+		return okResult(id, `{"rows":["`+id+`"]}`)
+	}}
+	c := open(t, s)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	ready := make(chan struct{})
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-ready
+			var o out
+			if err := c.Call(context.Background(), "get_job_details", map[string]any{"job_id": "x"}, &o); err != nil {
+				errs <- err
+				return
+			}
+			if len(o.Rows) != 1 || o.Rows[0] == "" {
+				errs <- errors.New("empty structuredContent")
+			}
+		}()
+	}
+	close(ready)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Call failed: %v", err)
+	}
+	if len(ids) != workers {
+		t.Fatalf("saw %d unique ids, want %d", len(ids), workers)
 	}
 }

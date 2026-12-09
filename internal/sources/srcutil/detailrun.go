@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
+
+// defaultDetailConcurrency is the worker count DetailStep.Run uses when
+// Concurrency is unset (<= 0).
+const defaultDetailConcurrency = 4
 
 // heldWhy is the reason a listing reports when it leaves out stored postings
 // whose unusable text was not re-read (Rows.Hold).
@@ -51,6 +56,9 @@ type DetailStep struct {
 	// CanDefer is whether a new row may be left out when its request misses
 	// (see DetailMisses).
 	CanDefer bool
+	// Concurrency bounds how many Fetch calls run at once. Values <= 0 default
+	// to defaultDetailConcurrency (4); 1 runs strictly sequentially.
+	Concurrency int
 
 	// Fetch requests row i's detail and builds its posting. A nil posting with
 	// a nil error is an answered row the board does not list (Skipped).
@@ -126,28 +134,25 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 	limitedAt := -1 // the Plan.Fetch index whose request was rate limited
 	var limited error
 	cutStored := 0 // stored rows returned as stored after it
-fetch:
-	for n, i := range d.Plan.Fetch {
-		if err := ctx.Err(); err != nil {
-			return res, err
-		}
-		p, err := d.Fetch(ctx, i)
+
+	commit := func(n int, p *posting.Posting, err error) (stop bool, ferr error) {
+		i := d.Plan.Fetch[n]
 		switch {
 		case err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited):
 			stored, lerr := d.leaveRest(&res, reuse, bad.CanHold(), n, err)
 			if lerr != nil {
-				return res, lerr
+				return true, lerr
 			}
 			limitedAt, limited, cutStored = n, err, stored
-			break fetch
+			return true, nil
 		case err != nil && d.Gone != nil && errors.Is(err, d.Gone):
 			// Closed between the listing and its detail; leaving it out is the
 			// truth. Many at once is the detail endpoint failing, not postings
 			// closing, and would empty a healthy board.
 			if res.Gone++; res.Gone > allowed || (res.Gone == len(d.Plan.Fetch) && res.Reused == 0) {
-				return res, d.GoneErr(res.Gone, len(d.Plan.Fetch))
+				return true, d.GoneErr(res.Gone, len(d.Plan.Fetch))
 			}
-			continue
+			return false, nil
 		case err != nil:
 			// A partial listing would age healthy postings as absent, so only a
 			// transient miss the plan can absorb is left for a later run.
@@ -156,7 +161,7 @@ fetch:
 				if d.FetchErr != nil {
 					err = d.FetchErr(i, err)
 				}
-				return res, err
+				return true, err
 			}
 			if d.Plan.unusableAt(n) {
 				res.Held++
@@ -166,15 +171,15 @@ fetch:
 				res.LeftOut++
 				if d.LeftOut != nil {
 					if err := d.LeftOut(i, err); err != nil {
-						return res, err
+						return true, err
 					}
 				}
 			}
 			res.Unanswered++
-			continue
+			return false, nil
 		case p == nil:
 			res.Skipped++
-			continue
+			return false, nil
 		case n >= d.Plan.New:
 			res.Refreshed++
 		default:
@@ -182,10 +187,135 @@ fetch:
 		}
 		if d.Accepted != nil {
 			if err := d.Accepted(n, i, *p); err != nil {
-				return res, err
+				return true, err
 			}
 		}
 		res.Slots[i] = p
+		return false, nil
+	}
+
+	if total := len(d.Plan.Fetch); total > 0 {
+		concurrency := d.Concurrency
+		if concurrency <= 0 {
+			concurrency = defaultDetailConcurrency
+		}
+		if concurrency == 1 {
+			for n, i := range d.Plan.Fetch {
+				if err := ctx.Err(); err != nil {
+					return res, err
+				}
+				p, err := d.Fetch(ctx, i)
+				stop, ferr := commit(n, p, err)
+				if ferr != nil {
+					return res, ferr
+				}
+				if stop {
+					break
+				}
+			}
+		} else {
+			if err := ctx.Err(); err != nil {
+				return res, err
+			}
+			workers := min(concurrency, total)
+			type fetchOutcome struct {
+				n        int
+				p        *posting.Posting
+				err      error
+				panicked bool
+				panicVal any
+			}
+			workCtx, cancel := context.WithCancel(ctx)
+			jobs := make(chan int, workers)
+			results := make(chan fetchOutcome, workers)
+			var wg sync.WaitGroup
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for n := range jobs {
+						if workCtx.Err() != nil {
+							return
+						}
+						out := fetchOutcome{n: n}
+						func() {
+							defer func() {
+								if r := recover(); r != nil {
+									out.panicked = true
+									out.panicVal = r
+								}
+							}()
+							out.p, out.err = d.Fetch(workCtx, d.Plan.Fetch[n])
+						}()
+						select {
+						case results <- out:
+						case <-workCtx.Done():
+							return
+						}
+					}
+				}()
+			}
+			var (
+				stopErr  error
+				panicked bool
+				panicVal any
+			)
+			func() {
+				defer func() {
+					cancel()
+					close(jobs)
+					wg.Wait()
+				}()
+				pending := make(map[int]fetchOutcome, workers)
+				nextDispatch := 0
+				nextCommit := 0
+				for nextCommit < total {
+					for nextDispatch < total && nextDispatch-nextCommit < workers {
+						jobs <- nextDispatch
+						nextDispatch++
+					}
+					out, ok := pending[nextCommit]
+					if !ok {
+						select {
+						case got := <-results:
+							if got.panicked {
+								panicked = true
+								panicVal = got.panicVal
+								cancel()
+								return
+							}
+							pending[got.n] = got
+							continue
+						case <-ctx.Done():
+							stopErr = ctx.Err()
+							return
+						}
+					}
+					delete(pending, nextCommit)
+					if err := ctx.Err(); err != nil {
+						stopErr = err
+						return
+					}
+					stop, ferr := commit(nextCommit, out.p, out.err)
+					if ferr != nil {
+						cancel()
+						stopErr = ferr
+						return
+					}
+					if stop {
+						cancel()
+						return
+					}
+					nextCommit++
+				}
+			}()
+			if panicked {
+				panic(panicVal)
+			}
+			if stopErr != nil {
+				return res, stopErr
+			}
+		}
 	}
 	if limited != nil && res.Fetched+res.Refreshed+res.Skipped+res.Reused+cutStored == 0 {
 		// Nothing answered and nothing stored to show: the board has no

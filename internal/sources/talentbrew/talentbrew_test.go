@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,9 +74,17 @@ func newSource(d *srctest.Doer) *source {
 func newBounded(t *testing.T, d *srctest.Doer, o Options) (*source, *[]Stats, *[]time.Duration) {
 	t.Helper()
 	var reps []Stats
-	var waits []time.Duration
+	var (
+		waitMu sync.Mutex
+		waits  []time.Duration
+	)
 	o.Report = func(_ sources.Board, st Stats) { reps = append(reps, st) }
-	o.Wait = func(ctx context.Context, w time.Duration) error { waits = append(waits, w); return ctx.Err() }
+	o.Wait = func(ctx context.Context, w time.Duration) error {
+		waitMu.Lock()
+		waits = append(waits, w)
+		waitMu.Unlock()
+		return ctx.Err()
+	}
 	s, err := NewWith(d, o)
 	if err != nil {
 		t.Fatal(err)

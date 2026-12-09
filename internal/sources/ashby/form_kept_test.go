@@ -3,6 +3,7 @@ package ashby
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -35,6 +36,7 @@ func TestKeptPostingFormIsNotReadWhileUnchanged(t *testing.T) {
 	if err != nil || len(got) != 3 {
 		t.Fatalf("%v %v", got, err)
 	}
+	slices.Sort(fd.posts)
 	if fmt.Sprint(fd.posts) != "[b c]" {
 		t.Fatalf("asked %v: want the changed kept posting and the live one, not the unchanged kept one", fd.posts)
 	}

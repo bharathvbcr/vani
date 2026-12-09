@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,9 @@ func TestPCSXDisallowedGoesStraightToV2(t *testing.T) {
 		t.Errorf("%d requests to /api/pcsx/ on a host whose robots.txt disallows it: %v", n, f.reqs)
 	}
 	want := []string{"/robots.txt?", "/api/apply/v2/jobs?0", "/api/apply/v2/jobs/790316208720?", "/api/apply/v2/jobs/790317580317?"}
+	if len(f.reqs) >= 4 {
+		slices.Sort(f.reqs[2:])
+	}
 	if strings.Join(f.reqs, " ") != strings.Join(want, " ") {
 		t.Errorf("requests %v, want %v", f.reqs, want)
 	}

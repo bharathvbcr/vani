@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -92,14 +93,14 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("mcphttp: %s: error %d: %s", e.Method, e.Code, e.Message)
 }
 
-// Client is one server's session. It is not safe for concurrent use: an
-// adapter's List makes its calls one after another.
+// Client is one server's session. After Open returns, Call is safe for
+// concurrent use.
 type Client struct {
 	d        egress.Doer
 	endpoint string
 	session  string
 	version  string
-	nextID   int64
+	nextID   atomic.Int64
 	open     bool
 }
 
@@ -214,8 +215,7 @@ func (c *Client) Call(ctx context.Context, tool string, args any, out any) error
 
 // request encodes one JSON-RPC request and returns its id.
 func (c *Client) request(method string, params any) (json.RawMessage, []byte, error) {
-	c.nextID++
-	id := json.RawMessage(fmt.Sprintf("%d", c.nextID))
+	id := json.RawMessage(fmt.Sprintf("%d", c.nextID.Add(1)))
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcphttp: encode %s: %w", method, err)

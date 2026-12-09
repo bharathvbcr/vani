@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,9 +156,17 @@ func TestFixture(t *testing.T) {
 // past paceBudget fails before it does.
 func TestPacing(t *testing.T) {
 	f := fixtureSite(t)
-	var waits []time.Duration
+	var (
+		waitMu sync.Mutex
+		waits  []time.Duration
+	)
 	s, d := newSource(f)
-	s.wait = func(ctx context.Context, w time.Duration) error { waits = append(waits, w); return ctx.Err() }
+	s.wait = func(ctx context.Context, w time.Duration) error {
+		waitMu.Lock()
+		waits = append(waits, w)
+		waitMu.Unlock()
+		return ctx.Err()
+	}
 	if _, err := s.List(context.Background(), board("LLM inference")); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +198,8 @@ func TestPagingUnionAndFilters(t *testing.T) {
 		a = append(a, fmt.Sprint(5000000000+i))
 	}
 	f.positions = map[string][]string{"a": a, "b": {a[0], "6000000000"}}
-	var searches, details int
+	var searches int
+	var details atomic.Int32
 	s, _ := newSource(&site{t: t, positions: f.positions, detail: f.detail})
 	inner := s.d.(*srctest.Doer).Handler
 	s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
@@ -199,7 +210,7 @@ func TestPagingUnionAndFilters(t *testing.T) {
 				t.Errorf("search query %v", u.Query())
 			}
 		} else if u.Path == "/api/pcsx/position_details" {
-			details++
+			details.Add(1)
 		}
 		return inner(r)
 	})
@@ -209,8 +220,8 @@ func TestPagingUnionAndFilters(t *testing.T) {
 	if err != nil || len(got) != 26 {
 		t.Fatalf("got %d, err %v; want 26", len(got), err)
 	}
-	if searches != 4 || details != 26 {
-		t.Errorf("%d search and %d details requests, want 4 and 26", searches, details)
+	if searches != 4 || details.Load() != 26 {
+		t.Errorf("%d search and %d details requests, want 4 and 26", searches, details.Load())
 	}
 }
 

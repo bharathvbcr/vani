@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -605,6 +606,7 @@ func TestStoredFormIsReusedWhileTheTextIsUnchanged(t *testing.T) {
 	if got[1].Form == nil || got[1].Form.Questions != 1 || got[2].Form == nil || got[2].Form.Questions != 1 {
 		t.Fatalf("b, c: %+v %+v", got[1].Form, got[2].Form)
 	}
+	slices.Sort(fd.posts)
 	if fmt.Sprint(fd.posts) != "[b c]" || stats.Reused != 1 || stats.Fetched != 2 {
 		t.Fatalf("asked %v, %+v", fd.posts, stats)
 	}
@@ -691,7 +693,8 @@ func TestFormFailureLimitStopsAskingTheBoard(t *testing.T) {
 	if err != nil || len(got) != 20 {
 		t.Fatalf("%d %v", len(got), err)
 	}
-	if len(fd.posts) != maxFormFailures || stats.Failed != maxFormFailures || stats.Skipped != 20-maxFormFailures || stats.FirstError == "" {
+	if len(fd.posts) < maxFormFailures || len(fd.posts) > maxFormFailures+formFanOut-1 ||
+		stats.Failed != len(fd.posts) || stats.Skipped != 20-stats.Failed || stats.FirstError == "" {
 		t.Fatalf("asked %d, %+v", len(fd.posts), stats)
 	}
 }
@@ -753,6 +756,9 @@ func TestFormSkipIsNeverAsked(t *testing.T) {
 }
 
 func TestFormCancelStopsTheBoard(t *testing.T) {
+	old := formFanOut
+	formFanOut = 1
+	t.Cleanup(func() { formFanOut = old })
 	ctx, cancel := context.WithCancel(context.Background())
 	fd := &formDoer{body: apiBody("a", "b", "c"), forms: map[string]srctest.Reply{"a": formReply("a", sponsorForm)},
 		onPost: func(string) { cancel() }, fallback: srctest.Reply{Status: 500, Body: []byte(`{}`)}}

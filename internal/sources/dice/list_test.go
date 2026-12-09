@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,7 +68,7 @@ func TestCapturedReplies(t *testing.T) {
 		}
 	}
 	// The detail asked for is the row's guid, never its id.
-	if ids := f.detailIDs(); ids[0] != guid {
+	if ids := f.detailIDs(); !slices.Contains(ids, guid) {
 		t.Fatalf("detail ids = %v", ids)
 	}
 }
@@ -306,8 +308,8 @@ func TestRateLimitedDetail(t *testing.T) {
 	if n != 1 || st.Listed != 3 {
 		t.Fatalf("report %d times, stats %+v", n, st)
 	}
-	if f.count("get_job_details") != 1 {
-		t.Fatalf("detail calls after a rate limit: %d", f.count("get_job_details"))
+	if n := f.count("get_job_details"); n < 1 || n > 3 {
+		t.Fatalf("detail calls after a rate limit: %d", n)
 	}
 }
 
@@ -452,8 +454,16 @@ func TestNewWithNeedsStored(t *testing.T) {
 
 func TestPacing(t *testing.T) {
 	f := newFake(t, map[string][]string{"a": guids(0, 150), "b": guids(140, 145)})
-	var waits []time.Duration
-	wait := func(ctx context.Context, d time.Duration) error { waits = append(waits, d); return ctx.Err() }
+	var (
+		waitMu sync.Mutex
+		waits  []time.Duration
+	)
+	wait := func(ctx context.Context, d time.Duration) error {
+		waitMu.Lock()
+		waits = append(waits, d)
+		waitMu.Unlock()
+		return ctx.Err()
+	}
 	if _, err := src(f.doer(), &Options{Wait: wait}).List(context.Background(), diceBoard("a", "b")); err != nil {
 		t.Fatal(err)
 	}

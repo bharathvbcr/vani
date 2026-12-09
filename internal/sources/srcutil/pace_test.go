@@ -3,7 +3,9 @@ package srcutil
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -86,6 +88,59 @@ func TestPacerContext(t *testing.T) {
 	}
 	if err := Sleep(context.Background(), -time.Second); err != nil {
 		t.Errorf("negative sleep: %v", err)
+	}
+}
+
+func TestPacerConcurrentStartSlotsAndBudget(t *testing.T) {
+	const (
+		every   = 15 * time.Millisecond
+		allowed = 5 // 1st is free, then 4 paced slots => Budget = 4 * every
+		total   = 8
+	)
+	p := &Pacer{Every: every, Budget: (allowed - 1) * every}
+
+	var (
+		mu       sync.Mutex
+		starts   []time.Time
+		overCaps int
+		otherErr error
+		wg       sync.WaitGroup
+	)
+	ready := make(chan struct{})
+	for range total {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-ready
+			err := p.Wait(context.Background())
+			now := time.Now()
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				starts = append(starts, now)
+			case errors.Is(err, ErrPaceBudget):
+				overCaps++
+			default:
+				otherErr = err
+			}
+		}()
+	}
+	close(ready)
+	wg.Wait()
+
+	if otherErr != nil {
+		t.Fatalf("unexpected error: %v", otherErr)
+	}
+	if len(starts) != allowed || overCaps != total-allowed {
+		t.Fatalf("allowed %d (want %d), ErrPaceBudget %d (want %d)", len(starts), allowed, overCaps, total-allowed)
+	}
+	slices.SortFunc(starts, func(a, b time.Time) int { return a.Compare(b) })
+	span := starts[len(starts)-1].Sub(starts[0])
+	// 5 requests spaced by every require at least 4*every total span (allow small timer jitter).
+	minSpan := time.Duration(allowed-1)*every - 10*time.Millisecond
+	if span < minSpan {
+		t.Fatalf("start span = %s, want >= %s for %d requests spaced %s", span, minSpan, allowed, every)
 	}
 }
 

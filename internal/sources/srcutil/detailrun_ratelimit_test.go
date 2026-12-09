@@ -109,7 +109,7 @@ func TestDetailStepRateLimitHoldsUnusableRowsOnlyWithASink(t *testing.T) {
 		pl := PlanDetails(rows, 0, 10)
 		calls := 0
 		return DetailStep{
-			Board: sources.Board{ATS: posting.Workday, Token: "t"}, Rows: len(rows), Plan: pl,
+			Board: sources.Board{ATS: posting.Workday, Token: "t"}, Rows: len(rows), Plan: pl, Concurrency: 1,
 			Fetch: func(context.Context, int) (*posting.Posting, error) {
 				if calls++; calls == 2 {
 					return nil, stepLimited()

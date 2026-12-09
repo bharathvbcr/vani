@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,6 +66,7 @@ type fake struct {
 	// detail overrides a detail's reply; ok=false serves the default one.
 	detail func(id string) (srctest.Reply, bool)
 
+	mu                sync.Mutex
 	listings, details int
 	offsets           []int
 	urlsAsked         []string // every detail URL
@@ -102,13 +105,17 @@ func (f *fake) doer() *srctest.Doer {
 		finder := u.Query().Get("finder")
 		switch u.Path {
 		case listPath:
+			f.mu.Lock()
 			f.listings++
+			f.mu.Unlock()
 			term := ""
 			if m := keywordRE.FindStringSubmatch(finder); m != nil {
 				term = m[1]
 			}
 			offset, _ := strconv.Atoi(offsetRE.FindStringSubmatch(finder)[1])
+			f.mu.Lock()
 			f.offsets = append(f.offsets, offset)
+			f.mu.Unlock()
 			all := f.ids
 			if rows, hit := f.byTerm[term]; hit {
 				all = rows
@@ -131,8 +138,10 @@ func (f *fake) doer() *srctest.Doer {
 			raw, _ := json.Marshal(map[string]any{"items": []any{map[string]any{"TotalJobsCount": total, "requisitionList": list}}, "count": 1, "hasMore": false, "limit": 200, "offset": 0})
 			return ok(raw), true
 		case detailPath:
+			f.mu.Lock()
 			f.details++
 			f.urlsAsked = append(f.urlsAsked, r.URL)
+			f.mu.Unlock()
 			id := idParamRE.FindStringSubmatch(finder)[1]
 			if f.detail != nil {
 				if rep, hit := f.detail(id); hit {
@@ -758,13 +767,12 @@ func TestDependencyDownAndTimeoutAreErrors(t *testing.T) {
 type dropAfter struct {
 	inner egress.Doer
 	after int
-	n     int
+	n     atomic.Int32
 	err   error
 }
 
 func (d *dropAfter) Do(ctx context.Context, r *http.Request) (*http.Response, error) {
-	d.n++
-	if d.n > d.after {
+	if int(d.n.Add(1)) > d.after {
 		return nil, d.err
 	}
 	return d.inner.Do(ctx, r)
@@ -803,8 +811,8 @@ func TestCanceledContextStopsTheListingAndTheDetails(t *testing.T) {
 	if _, err := New(f.doer()).List(ctx, jpmc()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("details: err %v, want context.Canceled", err)
 	}
-	if f.details != 2 {
-		t.Errorf("%d detail requests, want 2: none after the cancel", f.details)
+	if f.details < 1 || f.details > 4 {
+		t.Errorf("%d detail requests, want 1..4: none after the cancel window", f.details)
 	}
 }
 

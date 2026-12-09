@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,6 +52,9 @@ var (
 	maxFormBody int64 = 1 << 20
 	// formRequestTimeout bounds one form request, retries included.
 	formRequestTimeout = 15 * time.Second
+	// formFanOut is how many form requests are in flight at once. A variable
+	// so tests can force sequential execution when needed.
+	formFanOut = 4
 )
 
 // FormOptions turns on the application-form read for boards listed through the
@@ -138,7 +142,7 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 			r.opt.Report(b, st)
 		}
 	}()
-	asked := 0
+	var need []int
 	for i := range out {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -159,30 +163,79 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 			st.Kept++
 			continue
 		}
-		if asked >= MaxFormsPerBoard || st.Failed >= maxFormFailures || r.left.Add(-1) < 0 {
-			st.Skipped++
-			continue
-		}
-		asked++
-		form, err := s.fetchForm(ctx, b, ids[i])
-		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case errors.Is(err, srcutil.ErrBoardNotFound):
-			st.NotFound++
-		case err != nil:
-			st.Failed++
-			if st.FirstError == "" {
-				st.FirstError = err.Error()
+		need = append(need, i)
+	}
+	if len(need) > MaxFormsPerBoard {
+		st.Skipped += len(need) - MaxFormsPerBoard
+		need = need[:MaxFormsPerBoard]
+	}
+	if len(need) == 0 {
+		return nil
+	}
+	fanOut := formFanOut
+	if fanOut <= 0 {
+		fanOut = 1
+	}
+	workers := min(fanOut, len(need))
+	var mu sync.Mutex
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				if ctx.Err() != nil {
+					return
+				}
+				mu.Lock()
+				stop := st.Failed >= maxFormFailures
+				mu.Unlock()
+				if stop || r.left.Add(-1) < 0 {
+					mu.Lock()
+					st.Skipped++
+					mu.Unlock()
+					continue
+				}
+				form, err := s.fetchForm(ctx, b, ids[i])
+				switch {
+				case ctx.Err() != nil:
+					return
+				case errors.Is(err, srcutil.ErrBoardNotFound):
+					mu.Lock()
+					st.NotFound++
+					mu.Unlock()
+				case err != nil:
+					mu.Lock()
+					st.Failed++
+					if st.FirstError == "" {
+						st.FirstError = err.Error()
+					}
+					mu.Unlock()
+				case form == nil:
+					mu.Lock()
+					st.Unread++
+					mu.Unlock()
+				default:
+					out[i].Form = form
+					mu.Lock()
+					st.Fetched++
+					mu.Unlock()
+				}
 			}
-		case form == nil:
-			st.Unread++
-		default:
-			p.Form = form
-			st.Fetched++
+		}()
+	}
+dispatch:
+	for _, i := range need {
+		select {
+		case work <- i:
+		case <-ctx.Done():
+			break dispatch
 		}
 	}
-	return nil
+	close(work)
+	wg.Wait()
+	return ctx.Err()
 }
 
 // fetchForm asks the job page for one posting's form. A nil form with a nil

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -923,11 +924,11 @@ func TestCancelBetweenDetails(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f := newFake(t, 20)
-	served := 0
+	var served atomic.Int32
 	var stats []Stats
 	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
 		if strings.Contains(r.URL, "/JobDetail/") {
-			if served++; served == 3 {
+			if served.Add(1) == 3 {
 				cancel()
 			}
 		}
@@ -939,8 +940,8 @@ func TestCancelBetweenDetails(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "gone") {
 		t.Fatalf("err %v, want context.Canceled", err)
 	}
-	if served != 3 {
-		t.Errorf("%d details fetched, want 3", served)
+	if n := served.Load(); n < 3 || n > 6 {
+		t.Errorf("%d details fetched, want 3..6", n)
 	}
 	if len(stats) != 1 || stats[0].Listed != 20 || stats[0].Gone != 0 {
 		t.Errorf("reports %+v, want one {20 0}", stats)

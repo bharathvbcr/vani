@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -202,6 +203,9 @@ func TestV2FallbackFixture(t *testing.T) {
 	// position; nothing else.
 	want := []string{"/robots.txt?", "/api/pcsx/search?0", "/api/apply/v2/jobs?0",
 		"/api/apply/v2/jobs/790316208720?", "/api/apply/v2/jobs/790317580317?"}
+	if len(f.reqs) >= 5 {
+		slices.Sort(f.reqs[3:])
+	}
 	if strings.Join(f.reqs, " ") != strings.Join(want, " ") {
 		t.Errorf("requests %v, want %v", f.reqs, want)
 	}
