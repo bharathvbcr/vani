@@ -82,12 +82,16 @@ await scenario(storing(counts, ["Favourite tool kept", "Favourite tool changed"]
   const win = Object.assign(target(), { location: { href: "https://jobs.example/apply" } });
   const doc = Object.assign(target(), { nodeType: 9, defaultView: win, visibilityState: "visible" });
   const sends: FieldInfo[][] = [];
+  // The person edits the answer in the Mac app while the Save is in flight: after it, the bank holds their newer "green".
+  const edited = { ...review, answers: { "favourite colour": { ...review.answers["favourite colour"], value: ["green"], review: false } } };
+  let bank = review;
   const t = createTracker({
-    doc: doc as unknown as Document, host: "jobs.example", getBank: async () => review, isTrusted: () => true,
-    send: async fields => { sends.push(fields); return { ...counts, added: 0, stored: [] } as never; }, commitMs: 10,
+    doc: doc as unknown as Document, host: "jobs.example", getBank: async () => bank, isTrusted: () => true,
+    send: async fields => { sends.push(fields); bank = edited; return { ...counts, added: 0, stored: [] } as never; }, commitMs: 10,
   });
   doc.fire("change", els[0]!);
   await t.flush("saved", true);
+  await t.flush("route"); // an automatic capture: the declined value must not replay
   await t.flush("saved", true);
   t.dispose();
   out.staleConfirmSends = sends.map(s => s.filter(f => f.label === "Favourite colour").map(f => f.confirms !== undefined));

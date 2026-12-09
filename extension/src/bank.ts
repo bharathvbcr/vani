@@ -453,9 +453,10 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
       // The field still holds what was confirmed, and is the person's own value (pendingDiff's confirms, checked again here).
       if (!eq(cur.value, c.value) || !eq(value, c.value) || ai || f.pageFilled === true || f.filledBy !== undefined || savedForReview(f, value, false, false)) continue;
       const sig = signature(host, f);
-      const next: Answer = { ...cur, review: false, uses: cur.uses + 1, updatedAt: now.toISOString(), signatures: sig ? addUnique(cur.signatures, sig, MAX_SIGNATURES) : cur.signatures };
+      // The site id joins this row only when no other answer holds it: a confirmation never moves it off another answer.
+      const sigFree = sig !== "" && !Object.values(out.answers).some(o => o.key !== cur.key && o.signatures.includes(sig));
+      const next: Answer = { ...cur, review: false, uses: cur.uses + 1, updatedAt: now.toISOString(), signatures: sigFree ? addUnique(cur.signatures, sig, MAX_SIGNATURES) : cur.signatures };
       out.answers[cur.key] = next;
-      if (sig) takeSignature(out.answers, cur.key, sig);
       owners.add(next);
       res.updated++;
       res.stored!.push(i);

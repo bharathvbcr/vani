@@ -587,6 +587,14 @@ export function createTracker(d: TrackerDeps): Tracker {
     }
   }
 
+  /**
+   * Confirmations the background left alone (their answer was edited or deleted meanwhile), by field key. They stay marked
+   * sent, so no automatic capture (a step, a route change) replays the old value over the newer answer; the person's next
+   * explicit Save clears them and reads the field against the bank as it is then. A new edit changes the value, so it is
+   * sent as any edit is.
+   */
+  const declined = new Set<string>();
+
   /** The background did not take the batch: it has not been sent, so it may go again. */
   function unmarkSent(batch: FieldInfo[]): void {
     for (const f of batch) sent.delete(keyOf(f));
@@ -603,6 +611,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     // background decides (it checks disabledHosts against a fresh bank and refuses when it cannot read one).
     if (bank && hostDisabled(bank, d.host)) return null;
     const selfId = bank?.settings.captureSelfId ?? false;
+    if (explicit && declined.size > 0) { for (const k of declined) sent.delete(k); declined.clear(); }
     const { fields, skipped } = unsent(selfId);
     const diff = pendingDiff(bank ?? emptyBank(), fields, d.host, explicit);
     const batch = diff.send.slice(0, MAX_SEND);
@@ -611,11 +620,14 @@ export function createTracker(d: TrackerDeps): Tracker {
     const reply = raw !== null && !("error" in raw) ? raw : null;
     if (reply) {
       markSent(batch, selfId);
-      // A confirmation the background left alone (its answer was edited or deleted meanwhile) was not a capture: the person's
-      // next Save of this field is read against the bank as it is then, not dropped as already sent.
+      // A confirmation the background left alone (its answer was edited or deleted meanwhile): blocked from automatic
+      // capture, reconsidered on the person's next explicit Save (declined).
       const stored = new Set(Array.isArray(reply.stored) ? reply.stored : []);
-      const stale = batch.filter((f, i) => f.confirms !== undefined && !stored.has(i));
-      if (stale.length > 0) unmarkSent(stale);
+      for (const [i, f] of batch.entries()) {
+        if (f.confirms === undefined || stored.has(i)) continue;
+        declined.add(keyOf(f));
+        if (declined.size > MAX_PENDING) declined.delete(declined.values().next().value as string);
+      }
     }
     const res: FlushResult = {
       added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, ...(reply ?? {}),

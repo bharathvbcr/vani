@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { holdsIdentifying, identifyingWords, personalField } from "../src/autofilljob";
 import { mergeCapture } from "../src/bank";
 import { pendingDiff } from "../src/capture";
+import { signature } from "../src/normalize";
 import { type Answer, type Bank, type FieldInfo, emptyBank } from "../src/types";
 
 const HOST = "jobs.example";
@@ -106,6 +107,19 @@ describe("the person's own value confirms a review answer", () => {
     const r2 = mergeCapture(b, [odd], HOST, NOW);
     expect(r2.bank.answers).toEqual(b.answers);
     expect(r2.stored).toEqual([]);
+  });
+  test("a confirmation does not move a site id off another answer", () => {
+    const sig = signature(HOST, { name: "favColour", automationId: "" });
+    expect(sig).not.toBe("");
+    const two = bankWith(
+      answer("favourite colour", ["blue"], { review: true, labels: ["favourite colour"] }),
+      answer("colour", ["green"], { signatures: [sig] }),
+    );
+    const f = { ...field("Favourite colour", ["blue"], { name: "favColour" }), confirms: { key: "favourite colour", value: ["blue"] } };
+    const r = mergeCapture(two, [f], HOST, NOW);
+    expect(r.bank.answers["favourite colour"]!.review).toBe(false);
+    expect(r.bank.answers.colour!.signatures).toEqual([sig]);
+    expect(r.bank.answers["favourite colour"]!.signatures).toEqual([]);
   });
   test("a Save that changes the value carries no confirmation: it is the person's new answer", () => {
     const d = pendingDiff(b, [field("Favourite colour", ["red"])], HOST, true);
