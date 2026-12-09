@@ -131,10 +131,8 @@ private struct RelevanceScatter: View {
     /// scaled, so the recent weeks spread out while months-old roles bunch up.
     static let maxAge = 365
 
-    private var points: [Job] { jobs.jobs.filter { $0.ageDays != nil && $0.relevance != nil } }
-
     var body: some View {
-        let pts = points
+        let pts = jobs.pageIndex.scatterPoints
         if pts.isEmpty {
             ContentUnavailableView("No dated roles", systemImage: "circle.dotted")
         } else {
@@ -145,8 +143,8 @@ private struct RelevanceScatter: View {
                 )
                 .foregroundStyle(by: .value("Fit", Job.label(for: job.triage?["role_fit"] ?? "none")))
                 .symbol(job.freshSource == .seen ? .triangle : .circle)
-                .symbolSize(job.key == jobs.selection ? 120 : 28)
-                .opacity(jobs.selection == nil || job.key == jobs.selection ? 0.9 : 0.45)
+                .symbolSize(28)
+                .opacity(0.8)
             }
             .chartForegroundStyleScale(domain: fitDomain, range: fitDomain.map { fitColor(label: $0) })
             .chartLegend(.hidden)
@@ -156,27 +154,73 @@ private struct RelevanceScatter: View {
             .chartXAxisLabel("days old")
             .chartYAxisLabel("relevance")
             .chartOverlay { proxy in
-                GeometryReader { geo in
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .onTapGesture { loc in select(at: loc, proxy: proxy, geo: geo, among: pts) }
-                }
+                RelevanceScatterOverlay(proxy: proxy, points: pts)
             }
             .accessibilityLabel("Relevance against age for \(pts.count) roles")
         }
     }
 
     private var fitDomain: [String] { (Job.roleFitOrder + ["none"]).map { Job.label(for: $0) } }
+}
+
+/// Renders the selected-role highlight and handles tap hit-testing apart from the
+/// static `Chart`, so selection changes do not rebuild every `PointMark`.
+private struct RelevanceScatterOverlay: View {
+    @Environment(JobsModel.self) private var jobs
+    let proxy: ChartProxy
+    let points: [Job]
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Rectangle()
+                    .fill(.clear)
+                    .contentShape(Rectangle())
+                    .onTapGesture { loc in select(at: loc, geo: geo) }
+                if let key = jobs.selection,
+                   let selected = jobs.pageIndex.byKey[key],
+                   let age = selected.ageDays,
+                   let relevance = selected.relevance,
+                   let plot = proxy.plotFrame,
+                   let x = proxy.position(forX: min(age, RelevanceScatter.maxAge)),
+                   let y = proxy.position(forY: relevance) {
+                    let origin = geo[plot].origin
+                    let color = fitColor(code: selected.triage?["role_fit"] ?? "none")
+                    highlightMarker(seen: selected.freshSource == .seen, color: color)
+                        .position(x: x + origin.x, y: y + origin.y)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func highlightMarker(seen: Bool, color: Color) -> some View {
+        if seen {
+            Image(systemName: "triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(color)
+                .shadow(color: .primary.opacity(0.35), radius: 1)
+        } else {
+            Circle()
+                .fill(color)
+                .overlay(Circle().strokeBorder(.background, lineWidth: 1.5))
+                .frame(width: 12, height: 12)
+                .shadow(color: .primary.opacity(0.35), radius: 1)
+        }
+    }
 
     /// Selects the role whose dot is nearest the click (ChartHit's rule).
-    private func select(at loc: CGPoint, proxy: ChartProxy, geo: GeometryProxy, among pts: [Job]) {
+    private func select(at loc: CGPoint, geo: GeometryProxy) {
         guard let plot = proxy.plotFrame else { return }
         let origin = geo[plot].origin
-        let placed: [CGPoint?] = pts.map { j in
-            guard let x = proxy.position(forX: min(j.ageDays ?? 0, Self.maxAge)),
+        let placed: [CGPoint?] = points.map { j in
+            guard let x = proxy.position(forX: min(j.ageDays ?? 0, RelevanceScatter.maxAge)),
                   let y = proxy.position(forY: j.relevance ?? 0) else { return nil }
             return CGPoint(x: x + origin.x, y: y + origin.y)
         }
-        if let i = ChartHit.nearest(to: loc, among: placed) { jobs.selection = pts[i].key }
+        if let i = ChartHit.nearest(to: loc, among: placed) { jobs.selection = points[i].key }
     }
 }
 
