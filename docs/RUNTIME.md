@@ -705,9 +705,9 @@ not run `rkb build`, which writes LaTeX into the career tree.
 - Text rkb prints (lint lines, stderr) is scrubbed of the base header's name and contact strings
   before it reaches an error, the reply or a model prompt (`internal/rkbresume/scrub.go`).
 - Codes: `config`, `kb`, `render`, `lint`, `fit`, `figures`, `too_large`, `pages`, `timeout`,
-  `cancelled`. The whole build is bounded at 360 s (`rkbresume.DefaultDeadline`; the app's agent
+  `cancelled`. The whole build is bounded at 300 s (`rkbresume.DefaultDeadline`; the app's agent
   allows a resume job 375 s, the extension waits 390 s); steps are bounded (claims 30 s, lint 30 s,
-  render 30 s, fit 100 s, model turn 90 s). A model turn starts only with 195 s left, the base build
+  render 30 s, fit 45 s, model turn 90 s). A model turn starts only with 195 s left, the base build
   only with 45 s left. Typical runs take about a minute. Under heavy machine load (a load average
   of 119 on 2026-10-24, other sessions compiling) rkb's Chrome fit outlived its 100 s and the build
   failed with code `timeout`: an honest failure, not a wrong PDF; rerun when the machine is quieter.
@@ -875,9 +875,9 @@ were paid for and saved nothing (cancelled, timed out, failed after a model turn
 the model was paid. A second build or render while one runs is `busy`, nothing spent; `show` and
 `use` take no build lock.
 
-**Deadlines** (Go side): `build` 360 s (two turns at most), `build
---dry-run` 45 s, `render` 100 s, `render --fit` 260 s, `show` 45 s (`--no-check` 5 s), `use` 10 s,
-`revalidate` 260 s (pool and fit together; the plan gives the app 15 s more per call), `diff` 5 s,
+**Deadlines** (Go side): `build` 300 s (two turns at most), `build
+--dry-run` 45 s, `render` 100 s, `render --fit` 160 s, `show` 45 s (`--no-check` 5 s), `use` 10 s,
+`revalidate` 160 s (pool and fit together; the plan gives the app 15 s more per call), `diff` 5 s,
 `current` 10 s. SIGINT and SIGTERM cancel cleanly: rkb's process group
 is killed and a paid build's cost is recorded.
 

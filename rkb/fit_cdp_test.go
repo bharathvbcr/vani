@@ -4,6 +4,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -74,11 +76,34 @@ func TestCDPStubHelper(t *testing.T) {
 			send(map[string]any{"id": req.ID, "result": map[string]any{"targetId": "stub-target-1"}})
 		case "Target.attachToTarget":
 			send(map[string]any{"id": req.ID, "result": map[string]any{"sessionId": "stub-session-1"}})
-		case "Page.enable":
+		case "Page.enable", "Page.setLifecycleEventsEnabled":
 			send(map[string]any{"id": req.ID, "result": map[string]any{}})
 		case "Page.navigate":
-			send(map[string]any{"method": "Page.loadEventFired", "sessionId": req.SessionID, "params": map[string]any{"timestamp": 1.0}})
-			send(map[string]any{"id": req.ID, "result": map[string]any{"frameId": "frame-1"}})
+			if mode == "stale_load" {
+				// Emit a stale about:blank load event first; Navigate must ignore it
+				// and wait for loader-resume-1.
+				send(map[string]any{
+					"method":    "Page.lifecycleEvent",
+					"sessionId": req.SessionID,
+					"params":    map[string]any{"frameId": "frame-1", "loaderId": "loader-about-blank", "name": "load"},
+				})
+				send(map[string]any{"method": "Page.loadEventFired", "sessionId": req.SessionID, "params": map[string]any{"timestamp": 0.5}})
+				send(map[string]any{"id": req.ID, "result": map[string]any{"frameId": "frame-1", "loaderId": "loader-resume-1"}})
+				time.Sleep(150 * time.Millisecond)
+				send(map[string]any{
+					"method":    "Page.lifecycleEvent",
+					"sessionId": req.SessionID,
+					"params":    map[string]any{"frameId": "frame-1", "loaderId": "loader-resume-1", "name": "load"},
+				})
+			} else {
+				send(map[string]any{
+					"method":    "Page.lifecycleEvent",
+					"sessionId": req.SessionID,
+					"params":    map[string]any{"frameId": "frame-1", "loaderId": "loader-resume-1", "name": "load"},
+				})
+				send(map[string]any{"method": "Page.loadEventFired", "sessionId": req.SessionID, "params": map[string]any{"timestamp": 1.0}})
+				send(map[string]any{"id": req.ID, "result": map[string]any{"frameId": "frame-1", "loaderId": "loader-resume-1"}})
+			}
 		case "Runtime.evaluate":
 			var p struct {
 				Expression string `json:"expression"`
@@ -246,6 +271,16 @@ func TestFitCDPSingleSessionBinarySearch(t *testing.T) {
 	if got := countLines(t, h.pdftotextLog); got < 3 || got > 12 {
 		t.Errorf("expected 3..12 pdftotext calls during binary search, got %d", got)
 	}
+	if rep.Density <= 0 {
+		t.Errorf("expected positive converged density tBest, got %v", rep.Density)
+	}
+	fs, err := strconv.ParseFloat(strings.TrimSuffix(rep.Vars["--fs"], "pt"), 64)
+	if err != nil {
+		t.Fatalf("parse --fs %q: %v", rep.Vars["--fs"], err)
+	}
+	if fs < 10.045 || fs > 10.050 {
+		t.Errorf("expected --fs near max fitting threshold (10.045..10.050pt), got %.3fpt (t=%.4f)", fs, rep.Density)
+	}
 	if len(rep.Bullets) != 1 || rep.Bullets[0].ID != "b1" {
 		t.Errorf("expected in-session bullet metrics, got %+v", rep.Bullets)
 	}
@@ -302,6 +337,16 @@ func TestFitCDPEarlyStopOnDuplicateDensityVars(t *testing.T) {
 		"--lh": {1.200, 1.200, ""},
 	}
 	t.Cleanup(func() { cfg.Layout.DensityRanges = origRanges })
+
+	// Verify binarySearchDensity itself terminates early on duplicate formatted
+	// densityVars rather than running all 10 iterations against the render cache.
+	_, steps := binarySearchDensity(0.0, 1.0, 10, func(mid float64) bool {
+		fs, _ := strconv.ParseFloat(strings.TrimSuffix(densityVars(mid)["--fs"], "pt"), 64)
+		return fs <= 10.050
+	})
+	if steps >= 5 {
+		t.Errorf("expected binarySearchDensity to break early on narrow range, ran %d steps", steps)
+	}
 
 	rep := fit(h.htmlPath, h.pdfOut, 2, true, false)
 	if rep.Status != 0 {
@@ -385,5 +430,170 @@ func TestDensityKeyDeterministic(t *testing.T) {
 	c := map[string]string{"--fs": strconv.FormatFloat(10.001, 'f', 3, 64) + "pt", "--lh": "1.200"}
 	if densityKey(a) == densityKey(c) {
 		t.Fatalf("distinct vars produced same key: %q", densityKey(a))
+	}
+}
+
+func TestCDPStaleLoadEventIgnored(t *testing.T) {
+	h := setupCDPHarness(t, "stale_load")
+	sess, err := startCDPSession()
+	if err != nil {
+		t.Fatalf("startCDPSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	start := time.Now()
+	if err := sess.Navigate(h.htmlPath); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 120*time.Millisecond {
+		t.Errorf("Navigate returned too quickly (%s); stale about:blank load event was not ignored", elapsed)
+	}
+}
+
+func TestCDPMalformedAndOversizedFrames(t *testing.T) {
+	t.Run("readNullFrame rejects oversized frame", func(t *testing.T) {
+		r := bufio.NewReader(bytes.NewReader(append(bytes.Repeat([]byte("a"), 64), 0)))
+		if _, err := readNullFrame(r, 32); err == nil || !strings.Contains(err.Error(), "exceeded") {
+			t.Fatalf("expected oversized frame error, got %v", err)
+		}
+	})
+
+	t.Run("readLoop ignores malformed JSON then fails pending calls on oversized frame", func(t *testing.T) {
+		inR, inW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		outR, outW, err := os.Pipe()
+		if err != nil {
+			_ = inR.Close()
+			_ = inW.Close()
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = inR.Close()
+			_ = inW.Close()
+			_ = outR.Close()
+			_ = outW.Close()
+		}()
+
+		s := &cdpSession{
+			writePipe:     outW,
+			readPipe:      inR,
+			stderr:        &cappedBuffer{max: maxCDPStderrBytes},
+			pending:       make(map[int64]chan cdpResponse),
+			loadEvents:    make(chan struct{}, 1),
+			loadedLoaders: make(map[string]struct{}),
+			loadSignal:    make(chan struct{}, 1),
+			readDone:      make(chan struct{}),
+		}
+		go s.readLoop()
+
+		// Drain outgoing requests on outR and reply: first send malformed JSON followed
+		// by a valid response for call 1; for call 2 send an oversized frame.
+		go func() {
+			rr := bufio.NewReader(outR)
+			for i := 0; i < 2; i++ {
+				frame, err := readNullFrame(rr, 1<<20)
+				if err != nil {
+					return
+				}
+				var req struct {
+					ID int64 `json:"id"`
+				}
+				_ = json.Unmarshal(frame, &req)
+				if i == 0 {
+					_, _ = inW.Write([]byte("{not valid json\x00"))
+					resp, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{"ok": true}})
+					_, _ = inW.Write(append(resp, 0))
+				} else {
+					// Exceed maxCDPFrameBytes without NUL so readNullFrame fails the session.
+					chunk := bytes.Repeat([]byte("x"), 1<<20)
+					for written := 0; written <= maxCDPFrameBytes; written += len(chunk) {
+						if _, err := inW.Write(chunk); err != nil {
+							return
+						}
+					}
+					_, _ = inW.Write([]byte{0})
+				}
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var okRes struct {
+			OK bool `json:"ok"`
+		}
+		if err := s.call(ctx, "", "Test.ping", nil, &okRes); err != nil {
+			t.Fatalf("expected malformed frame to be skipped and valid response to succeed, got %v", err)
+		}
+		if !okRes.OK {
+			t.Fatalf("expected ok=true, got %+v", okRes)
+		}
+
+		err = s.call(ctx, "", "Test.oversized", nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "exceeded") {
+			t.Fatalf("expected oversized frame error on pending call, got %v", err)
+		}
+		<-s.readDone
+	})
+}
+
+func TestCDPRealChromeSetDensityVarsAndNavigate(t *testing.T) {
+	if _, err := chromePath(); err != nil {
+		t.Skipf("real Chrome unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	htmlPath := filepath.Join(dir, "resume.html")
+	htmlSrc := `<!doctype html><html><head><meta name="rkb-paper" content="letter"><style id="fit">:root { --fs: 9.000pt; }</style><style>:root { --fs: 10.000pt; } body { font-size: var(--fs); }</style></head><body><ul><li data-id="b1">Sample bullet for real Chrome CDP verification</li></ul></body></html>`
+	if err := os.WriteFile(htmlPath, []byte(htmlSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess, err := startCDPSession()
+	if err != nil {
+		t.Fatalf("startCDPSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	if err := sess.Navigate(htmlPath); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	if err := sess.SetDensityVars(map[string]string{"--fs": "11.250pt", "--lh": "1.300"}); err != nil {
+		t.Fatalf("SetDensityVars: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(rootContext(), timeoutChrome)
+	defer cancel()
+	var evalRes struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if err := sess.call(ctx, sess.sessionID, "Runtime.evaluate", map[string]any{
+		"expression":    `getComputedStyle(document.documentElement).getPropertyValue('--fs').trim() + '|' + (document.getElementById('fit') ? 'present' : 'removed')`,
+		"returnByValue": true,
+	}, &evalRes); err != nil {
+		t.Fatalf("verify computed style: %v", err)
+	}
+	if evalRes.Result.Value != "11.250pt|removed" {
+		t.Errorf("expected SetDensityVars to mutate --fs to 11.250pt and remove #fit, got %q", evalRes.Result.Value)
+	}
+
+	pdfPath := filepath.Join(dir, "out.pdf")
+	if err := sess.PrintToPDF(pdfPath); err != nil {
+		t.Fatalf("PrintToPDF: %v", err)
+	}
+	pdfBytes, err := os.ReadFile(pdfPath)
+	if err != nil || !bytes.HasPrefix(pdfBytes, []byte("%PDF-")) {
+		t.Errorf("expected valid PDF output, err=%v len=%d", err, len(pdfBytes))
+	}
+
+	bm, err := sess.MeasureBullets()
+	if err != nil {
+		t.Fatalf("MeasureBullets: %v", err)
+	}
+	if len(bm) != 1 || bm[0].ID != "b1" || bm[0].Lines < 1 {
+		t.Errorf("unexpected real Chrome bullet metrics: %+v", bm)
 	}
 }

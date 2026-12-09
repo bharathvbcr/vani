@@ -202,6 +202,26 @@ func densityKey(vars map[string]string) string {
 	return b.String()
 }
 
+// binarySearchDensity finds the largest t in [lo, hi] where fits(t) is true,
+// stopping early as soon as densityVars(mid) formats identically to lo or hi.
+func binarySearchDensity(lo, hi float64, maxSteps int, fits func(float64) bool) (best float64, steps int) {
+	loKey, hiKey := densityKey(densityVars(lo)), densityKey(densityVars(hi))
+	for i := 0; i < maxSteps; i++ {
+		mid := (lo + hi) / 2
+		midKey := densityKey(densityVars(mid))
+		if midKey == loKey || midKey == hiKey {
+			break
+		}
+		steps++
+		if fits(mid) {
+			lo, loKey = mid, midKey
+		} else {
+			hi, hiKey = mid, midKey
+		}
+	}
+	return lo, steps
+}
+
 var reFitStyle = regexp.MustCompile(`(?s)<style id="fit">.*?</style>\n?`)
 
 func withDensity(htmlSrc string, vars map[string]string) string {
@@ -370,21 +390,9 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 			tBest = 1
 			rep.Advice = fmt.Sprintf("OK: %d page(s), last page %.0f%% full.", len(r1.fills), 100*r1.fills[pages-1])
 		default:
-			lo, hi := 0.0, 1.0
-			loKey, hiKey := densityKey(densityVars(lo)), densityKey(densityVars(hi))
-			for i := 0; i < 10; i++ {
-				mid := (lo + hi) / 2
-				midKey := densityKey(densityVars(mid))
-				if midKey == loKey || midKey == hiKey {
-					break
-				}
-				if len(render(mid).fills) <= pages {
-					lo, loKey = mid, midKey
-				} else {
-					hi, hiKey = mid, midKey
-				}
-			}
-			tBest = lo
+			tBest, _ = binarySearchDensity(0.0, 1.0, 10, func(mid float64) bool {
+				return len(render(mid).fills) <= pages
+			})
 			r := render(tBest)
 			last := r.fills[len(r.fills)-1]
 			switch {

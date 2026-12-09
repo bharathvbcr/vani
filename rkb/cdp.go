@@ -86,6 +86,7 @@ type cdpMessage struct {
 	ID        int64          `json:"id,omitempty"`
 	Method    string         `json:"method,omitempty"`
 	SessionID string         `json:"sessionId,omitempty"`
+	Params    jsontext.Value `json:"params,omitempty"`
 	Result    jsontext.Value `json:"result,omitempty"`
 	Error     *cdpError      `json:"error,omitempty"`
 }
@@ -101,6 +102,7 @@ type cdpSession struct {
 	cmd         *exec.Cmd
 	cancelCmd   context.CancelFunc
 	cleanupProf func()
+	removeExit  func()
 	writePipe   *os.File
 	readPipe    *os.File
 	stderr      *cappedBuffer
@@ -110,11 +112,13 @@ type cdpSession struct {
 
 	writeMu sync.Mutex
 
-	mu         sync.Mutex
-	pending    map[int64]chan cdpResponse
-	loadEvents chan struct{}
-	closed     bool
-	readErr    error
+	mu            sync.Mutex
+	pending       map[int64]chan cdpResponse
+	loadEvents    chan struct{}
+	loadedLoaders map[string]struct{}
+	loadSignal    chan struct{}
+	closed        bool
+	readErr       error
 
 	readDone  chan struct{}
 	closeOnce sync.Once
@@ -159,6 +163,10 @@ func startCDPSession() (*cdpSession, error) {
 	}
 
 	cmdCtx, cancelCmd := context.WithCancel(rootContext())
+	// bin is resolved solely by chromePath() from trusted local config, RKB_CHROME,
+	// or PATH lookup (never from untrusted HTML or web content) and invoked directly
+	// without a shell.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command
 	cmd := exec.CommandContext(cmdCtx, bin, chromeCDPArgs(prof)...)
 	stderr := &cappedBuffer{max: maxCDPStderrBytes}
 	cmd.Stderr = stderr
@@ -184,16 +192,21 @@ func startCDPSession() (*cdpSession, error) {
 	trackGroup(cmd)
 
 	s := &cdpSession{
-		cmd:         cmd,
-		cancelCmd:   cancelCmd,
-		cleanupProf: cleanupProf,
-		writePipe:   writePipe,
-		readPipe:    readPipe,
-		stderr:      stderr,
-		pending:     make(map[int64]chan cdpResponse),
-		loadEvents:  make(chan struct{}, 1),
-		readDone:    make(chan struct{}),
+		cmd:           cmd,
+		cancelCmd:     cancelCmd,
+		cleanupProf:   cleanupProf,
+		writePipe:     writePipe,
+		readPipe:      readPipe,
+		stderr:        stderr,
+		pending:       make(map[int64]chan cdpResponse),
+		loadEvents:    make(chan struct{}, 1),
+		loadedLoaders: make(map[string]struct{}),
+		loadSignal:    make(chan struct{}, 1),
+		readDone:      make(chan struct{}),
 	}
+	// Register Close with exitNow so die() or signals terminate Chrome before
+	// scratchDir removes the temporary profile directory (exitCleanups runs LIFO).
+	s.removeExit = addExitCleanup(func() { _ = s.Close() })
 	go s.readLoop()
 
 	ctx, cancel := context.WithTimeout(rootContext(), timeoutChrome)
@@ -230,6 +243,10 @@ func startCDPSession() (*cdpSession, error) {
 	if err := s.call(ctx, s.sessionID, "Page.enable", nil, nil); err != nil {
 		_ = s.Close()
 		return nil, s.wrapErr("chrome cdp Page.enable failed", err)
+	}
+	if err := s.call(ctx, s.sessionID, "Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}, nil); err != nil {
+		_ = s.Close()
+		return nil, s.wrapErr("chrome cdp Page.setLifecycleEventsEnabled failed", err)
 	}
 	return s, nil
 }
@@ -273,12 +290,40 @@ func (s *cdpSession) readLoop() {
 			}
 			continue
 		}
-		if msg.Method == "Page.loadEventFired" {
+		switch msg.Method {
+		case "Page.lifecycleEvent":
+			var ev struct {
+				LoaderID string `json:"loaderId"`
+				Name     string `json:"name"`
+			}
+			if len(msg.Params) == 0 || json.Unmarshal(msg.Params, &ev, jsontext.AllowInvalidUTF8(true)) != nil {
+				continue
+			}
+			if ev.Name != "load" || ev.LoaderID == "" {
+				continue
+			}
+			s.mu.Lock()
+			match := s.sessionID == "" || msg.SessionID == "" || msg.SessionID == s.sessionID
+			if match {
+				if s.loadedLoaders == nil {
+					s.loadedLoaders = make(map[string]struct{})
+				}
+				s.loadedLoaders[ev.LoaderID] = struct{}{}
+			}
+			sig := s.loadSignal
+			s.mu.Unlock()
+			if match && sig != nil {
+				select {
+				case sig <- struct{}{}:
+				default:
+				}
+			}
+		case "Page.loadEventFired":
 			s.mu.Lock()
 			match := s.sessionID == "" || msg.SessionID == "" || msg.SessionID == s.sessionID
 			ch := s.loadEvents
 			s.mu.Unlock()
-			if match {
+			if match && ch != nil {
 				select {
 				case ch <- struct{}{}:
 				default:
@@ -406,6 +451,7 @@ func (s *cdpSession) Navigate(htmlPath string) error {
 	s.mu.Unlock()
 
 	var nav struct {
+		LoaderID  string `json:"loaderId"`
 		ErrorText string `json:"errorText"`
 	}
 	if err := s.call(ctx, s.sessionID, "Page.navigate", map[string]any{"url": fileURL}, &nav); err != nil {
@@ -415,18 +461,42 @@ func (s *cdpSession) Navigate(htmlPath string) error {
 		return fmt.Errorf("chrome navigate failed: %s", nav.ErrorText)
 	}
 
-	select {
-	case <-loadCh:
-	case <-s.readDone:
-		s.mu.Lock()
-		rerr := s.readErr
-		s.mu.Unlock()
-		return s.wrapErr("chrome exited before page load", rerr)
-	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("chrome page load did not finish within %s", timeoutChrome)
+	if nav.LoaderID != "" {
+		for {
+			s.mu.Lock()
+			_, loaded := s.loadedLoaders[nav.LoaderID]
+			s.mu.Unlock()
+			if loaded {
+				break
+			}
+			select {
+			case <-s.loadSignal:
+			case <-s.readDone:
+				s.mu.Lock()
+				rerr := s.readErr
+				s.mu.Unlock()
+				return s.wrapErr("chrome exited before page load", rerr)
+			case <-ctx.Done():
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return fmt.Errorf("chrome page load did not finish within %s", timeoutChrome)
+				}
+				return ctx.Err()
+			}
 		}
-		return ctx.Err()
+	} else {
+		select {
+		case <-loadCh:
+		case <-s.readDone:
+			s.mu.Lock()
+			rerr := s.readErr
+			s.mu.Unlock()
+			return s.wrapErr("chrome exited before page load", rerr)
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("chrome page load did not finish within %s", timeoutChrome)
+			}
+			return ctx.Err()
+		}
 	}
 
 	// Wait for web/system fonts to finish loading instead of --virtual-time-budget.
@@ -593,6 +663,9 @@ func (s *cdpSession) Close() error {
 		untrackGroup(s.cmd)
 		<-s.readDone
 		s.cleanupProf()
+		if s.removeExit != nil {
+			s.removeExit()
+		}
 	})
 	return nil
 }
