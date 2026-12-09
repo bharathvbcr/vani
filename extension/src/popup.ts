@@ -26,6 +26,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { type ChipGroupController, type DisclosureController, type TablistController, bindChipGroup, bindDisclosure, bindTablist } from "./popupwidgets";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -762,7 +763,12 @@ function renderDashboard(): void {
   $("#answers-label").textContent = s.answers > 0 ? answers : "Saved answers";
 }
 
+let tablist: TablistController | null = null;
+let scraperChips: ChipGroupController | null = null;
+let jobDescDisclosure: DisclosureController | null = null;
+
 function openTab(name: string): void {
+  if (tablist?.activate(name)) return;
   document.querySelector<HTMLButtonElement>(`.tab-btn[data-tab="${name}"]`)?.click();
 }
 
@@ -958,32 +964,26 @@ async function appliedRow(tabId: number, url: string | undefined): Promise<void>
 }
 
 function initTabs(): void {
-  const tabs = document.querySelectorAll<HTMLButtonElement>(".tab-btn");
-  tabs.forEach(btn => {
-    btn.onclick = () => {
-      const target = btn.dataset.tab;
-      if (!target) return;
+  tablist = bindTablist({
+    tabs: document.querySelectorAll<HTMLButtonElement>(".tab-btn"),
+    panels: document.querySelectorAll<HTMLElement>(".tab-pane"),
+    onSelect: target => {
       if (basicsTyped && target !== "basics") {
         void saveBasics();
       }
-      tabs.forEach(t => {
-        t.classList.toggle("active", t === btn);
-        t.setAttribute("aria-selected", String(t === btn));
-      });
-      document.querySelectorAll<HTMLElement>(".tab-pane").forEach(pane => {
-        pane.classList.toggle("active", pane.id === `tab-${target}`);
-      });
-    };
+    },
   });
 
-  // Filter chips on Answers tab
-  const chips = document.querySelectorAll<HTMLButtonElement>(".chip-btn");
-  chips.forEach(chip => {
-    chip.onclick = () => {
-      chips.forEach(c => c.classList.toggle("active", c === chip));
-      activeFilter = chip.dataset.filter || "all";
+  // Filter chips on Answers tab (scoped to #tab-answers so Jobs chips stay untouched)
+  bindChipGroup({
+    container: document.querySelector("#tab-answers .chips-row"),
+    singleSelector: ".chip-btn[data-filter]",
+    valueAttr: "data-filter",
+    defaultValue: "all",
+    onChange: ({ value }) => {
+      activeFilter = value || "all";
       render();
-    };
+    },
   });
 
   // Sort dropdown on Answers tab
@@ -1130,18 +1130,22 @@ function renderJobDetails(job?: JobInfo, pageUrl?: string): void {
   }
 
   if (toggleBtn && fullDescEl) {
+    if (!jobDescDisclosure) {
+      jobDescDisclosure = bindDisclosure({
+        button: toggleBtn,
+        panel: fullDescEl,
+        expandedLabel: "Hide description \u25b4",
+        collapsedLabel: "Show full description \u25be",
+      });
+    } else {
+      jobDescDisclosure.reset();
+    }
     if (desc && desc.length > 200) {
       toggleBtn.style.display = "inline-flex";
       fullDescEl.textContent = desc;
-      let expanded = false;
-      toggleBtn.onclick = () => {
-        expanded = !expanded;
-        fullDescEl.style.display = expanded ? "block" : "none";
-        toggleBtn.textContent = expanded ? "Hide description ▴" : "Show full description ▾";
-      };
     } else {
       toggleBtn.style.display = "none";
-      fullDescEl.style.display = "none";
+      fullDescEl.textContent = "";
     }
   }
 
@@ -1327,6 +1331,10 @@ function readJobFilter(): JobFilter {
 }
 
 function setScoreChip(min: string): void {
+  if (scraperChips) {
+    scraperChips.setValue(min);
+    return;
+  }
   document.querySelectorAll<HTMLButtonElement>("#tab-scraper [data-min]").forEach(b => {
     const on = b.dataset.min === min;
     b.classList.toggle("active", on);
@@ -1732,26 +1740,21 @@ function initScraper(): void {
 
   $("#scraper-filter").oninput = renderScraper;
 
-  document.querySelectorAll<HTMLButtonElement>("#tab-scraper [data-min]").forEach(btn => {
-    btn.onclick = () => {
-      setScoreChip(btn.dataset.min ?? "0");
+  scraperChips = bindChipGroup({
+    container: document.querySelector("#tab-scraper .chips-row"),
+    singleSelector: ".chip-btn[data-min]",
+    valueAttr: "data-min",
+    defaultValue: "0",
+    toggleSelector: "#scraper-remote-only",
+    onChange: () => {
       renderScraper();
-    };
+    },
   });
-
-  $("#scraper-remote-only").onclick = () => {
-    const on = $("#scraper-remote-only").getAttribute("aria-pressed") !== "true";
-    $("#scraper-remote-only").setAttribute("aria-pressed", on ? "true" : "false");
-    $("#scraper-remote-only").classList.toggle("active", on);
-    renderScraper();
-  };
 
   $("#scraper-clear-filters").onclick = () => {
     const input = $("#scraper-filter") as HTMLInputElement;
     input.value = "";
-    setScoreChip("0");
-    $("#scraper-remote-only").setAttribute("aria-pressed", "false");
-    $("#scraper-remote-only").classList.remove("active");
+    scraperChips?.reset();
     renderScraper();
   };
 

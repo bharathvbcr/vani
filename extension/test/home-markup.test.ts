@@ -6,6 +6,7 @@ import { join } from "node:path";
 // to stay accessible, and to keep working with the ids popup.ts binds.
 const html = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf-8");
 const ts = readFileSync(join(import.meta.dir, "../src/popup.ts"), "utf-8");
+const widgetsTs = readFileSync(join(import.meta.dir, "../src/popupwidgets.ts"), "utf-8");
 const home = html.slice(html.indexOf("<body>"), html.indexOf('<section id="tab-scraper"'));
 
 describe("header and tab bar", () => {
@@ -24,7 +25,8 @@ describe("header and tab bar", () => {
     expect(html).toContain('role="tablist"');
     expect(tabs.length).toBe(5);
     for (const t of tabs) expect(t[0]).toContain('role="tab"');
-    expect(ts).toContain('setAttribute("aria-selected"');
+    expect(ts).toContain("bindTablist(");
+    expect(widgetsTs).toContain('setAttribute("aria-selected"');
   });
 
   test("no emoji in the header, tab bar or Home markup except the portal's own data-driven icon", () => {
