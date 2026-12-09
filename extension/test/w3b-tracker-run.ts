@@ -28,18 +28,19 @@ const el = (name: string): Fake => ({ nodeType: 1, name, parentElement: null, ge
 const NAMES = ["Favourite colour", "Favourite editor", "Favourite shell"];
 const page = () => { const els = NAMES.map(n => el(n)); fields = NAMES.map((n, i) => ({ info: info(n), els: [els[i]!], widget: "native", manual: "" })); return els; };
 
-interface Run { sends: number; sent: string[]; filled: boolean[]; drafted: boolean[]; answerOf: string[]; ai: boolean[]; values: string[]; submits: number; doc: ReturnType<typeof target>; win: ReturnType<typeof target>; t: ReturnType<typeof createTracker> }
+interface Run { page: string[]; sends: number; sent: string[]; filled: boolean[]; drafted: boolean[]; answerOf: string[]; ai: boolean[]; values: string[]; submits: number; doc: ReturnType<typeof target>; win: ReturnType<typeof target>; t: ReturnType<typeof createTracker> }
 let vt = 0;
 function make(opts: { trusted?: boolean; bank?: Bank } = {}): Run {
   const win = Object.assign(target(), { location: { href: "https://jobs.example/apply" } });
   const doc = Object.assign(target(), { nodeType: 9, defaultView: win, visibilityState: "visible" });
-  const run = { sends: 0, sent: [] as string[], filled: [] as boolean[], drafted: [] as boolean[], answerOf: [] as string[], ai: [] as boolean[], values: [] as string[], submits: 0 } as Run;
+  const run = { page: [] as string[], sends: 0, sent: [] as string[], filled: [] as boolean[], drafted: [] as boolean[], answerOf: [] as string[], ai: [] as boolean[], values: [] as string[], submits: 0 } as Run;
   run.doc = doc; run.win = win;
   run.t = createTracker({
     doc: doc as unknown as Document, host: "jobs.example", getBank: async () => opts.bank ?? emptyBank(), commitMs: 10,
     ...(opts.trusted ? { isTrusted: () => true } : {}),
     clock: { now: () => vt, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>) },
-    send: async f => { run.sends++; run.sent.push(...f.map(x => x.label)); run.values.push(...f.map(x => x.value.join(","))); run.filled.push(...f.map(x => x.filledBy !== undefined)); run.drafted.push(...f.map(x => x.drafted === true)); run.answerOf.push(...f.map(x => x.answerOf ?? "")); run.ai.push(...f.map(x => x.aiApplied === true)); return { added: f.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; },
+    // A page-filled field (learned for review, never as the owner's) is kept apart: what the scenarios check is the owner's capture.
+    send: async all => { run.sends++; run.page.push(...all.filter(x => x.pageFilled === true).map(x => x.label)); const f = all.filter(x => x.pageFilled !== true); run.sent.push(...f.map(x => x.label)); run.values.push(...f.map(x => x.value.join(","))); run.filled.push(...f.map(x => x.filledBy !== undefined)); run.drafted.push(...f.map(x => x.drafted === true)); run.answerOf.push(...f.map(x => x.answerOf ?? "")); run.ai.push(...f.map(x => x.aiApplied === true)); return { added: f.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 }; },
     onSubmit: () => { run.submits++; },
   });
   return run;
@@ -57,7 +58,7 @@ const out: Record<string, number> = {};
   r.doc.fire("click", [b]); r.doc.fire("submit", [els[0]!]); r.win.fire("pagehide");
   await sleep(80);
   r.t.snapshot(); await r.t.flush("hostile");
-  out.hostileSends = r.sends; out.hostilePending = r.t.pendingCount(); out.hostileSubmitPrompts = r.submits;
+  out.hostilePage = r.page.length; out.hostileSends = r.sends; out.hostilePending = r.t.pendingCount(); out.hostileSubmitPrompts = r.submits;
   r.t.dispose();
 }
 // H2: the same page, real (trusted) typing in two of the three fields: only those two are captured.
@@ -96,7 +97,28 @@ const out: Record<string, number> = {};
   await sleep(60);
   const sent = r.sent.map((s, i) => `${s}=${r.values[i]}:${r.drafted[i] ? "draft" : "answer"}:${r.filled[i] ? "fill" : "own"}`).sort().join("|");
   out.reviewApplied = sent === "Favourite colour=teal:answer:own|Favourite editor=vim:draft:own" ? 1 : 0;
+  out.reviewPageFilled = r.page.join("|") === "Favourite shell" ? 1 : 0; // the page's own value, at the person's Submit: for review only
   void els;
+  r.t.dispose();
+}
+// A trusted submit event with no gesture of the person's behind it (a page's requestSubmit) learns no page-filled value; the
+// same submit right after their pointerdown does.
+{
+  page(); const r = make({ trusted: true });
+  r.doc.fire("submit", [clickable("form")]);
+  await sleep(60);
+  out.submitNoGesturePage = r.page.length;
+  r.t.dispose();
+}
+{
+  page(); const r = make({ trusted: true });
+  r.doc.fire("pointerdown", [clickable("Submit application")]);
+  r.doc.fire("submit", [clickable("form")]);
+  await sleep(60);
+  out.submitGesturePage = r.page.length;
+  // A page-filled send never stands for the owner's own Save of the same fields: Save sends them again, as theirs.
+  await r.t.flush("saved", true);
+  out.saveAfterPage = r.sent.length;
   r.t.dispose();
 }
 // Without the commit, the same Submit sends nothing: the scripted write was never the owner's.
@@ -104,7 +126,7 @@ const out: Record<string, number> = {};
   page(); const r = make({ trusted: true });
   r.doc.fire("click", [clickable("Submit application")]);
   await sleep(60);
-  out.reviewUncommitted = r.sends;
+  out.reviewUncommitted = r.sent.length; // the owner's fields; the page's own values go only as page-filled (for review)
   r.t.dispose();
 }
 // Review's tags outlive the commit: an explicit Save rescans the page and folds every field again from the scan, whose

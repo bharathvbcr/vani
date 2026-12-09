@@ -2,7 +2,36 @@ import { type Answer, type Bank, type FieldInfo, type FieldKind, type Sensitivit
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normalizeLabel, signature, tokens } from "./normalize";
 import { classify, untouchable } from "./classify";
 import { intentOf } from "./intents";
+import { personalValueText, personalWording } from "./legal";
 import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
+
+/** Kinds a page-filled value is learned from (FieldInfo.pageFilled): a contact kind or free prose never is. */
+const PAGE_LEARNED_KINDS: ReadonlySet<FieldKind> = new Set(["text", "date", "select"]);
+/** A choice that only asks for one ("Select One", "-- Choose --"): what a page leaves selected, never an answer. */
+const PLACEHOLDER_CHOICE = /^(select|choose|please select|pick|none selected|search|type to search)\b/i;
+const placeholderChoice = (v: string): boolean => { const t = v.trim().replace(/^[-\s]+/, ""); return t === "" || PLACEHOLDER_CHOICE.test(t); };
+
+/** Whether an answer already holds this field by its site id (Answer.signatures): a page-filled value never sits beside it. */
+function heldBySignature(answers: Record<string, Answer>, sig: string): boolean {
+  return sig !== "" && Object.values(answers).some(a => a.signatures.includes(sig));
+}
+
+/**
+ * Whether a value the page filled itself may be learned (for review): a text, date or select field, whose label, name and
+ * autocomplete name no personal subject or self-identification, whose value has no contact shape or guarded subject
+ * (legal.ts, the same reading the form review withholds by), and is no placeholder choice. A page's resume parser or saved
+ * profile fills names and contact details too; those stay the person's to save.
+ */
+export function pageLearnable(f: Pick<FieldInfo, "kind" | "label" | "name" | "autocomplete">, value: readonly string[]): boolean {
+  if (!PAGE_LEARNED_KINDS.has(f.kind)) return false;
+  if (personalWording(f.label) || (f.name !== "" && personalWording(f.name))) return false;
+  if (f.autocomplete !== "") {
+    const meaning = autocompleteKey(f.autocomplete);
+    if (personalWording(f.autocomplete) || (meaning !== "" && personalWording(meaning))) return false;
+    if (classify({ kind: f.kind, label: f.autocomplete, name: meaning, autocomplete: f.autocomplete }) !== "standard") return false;
+  }
+  return value.every(v => !personalValueText(v) && !placeholderChoice(v));
+}
 
 /**
  * A host as the disabled list compares it: trimmed, lower case, no trailing dot ("Jobs.Example." is "jobs.example").
@@ -396,6 +425,10 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // into a confident answer, and never into a sibling wording's answer, which may be the person's answer elsewhere.
     // A value the person changed after the Apply is theirs: it is saved as any typed answer.
     const ai = f.aiApplied === true && (f.aiValue === undefined || sameValueLoose(f.aiValue, value));
+    // A value the page put there itself (FieldInfo.pageFilled): learned for review only, and only where nothing answers the question
+    // yet (no answer under this key, a sibling wording's, its concept or a hint). It never changes an answer the person gave.
+    const page = f.pageFilled === true && !ai && f.filledBy === undefined;
+    if (page && (!pageLearnable(f, value) || sens !== "standard" || heldBySignature(out.answers, signature(host, f)) || ownAnswer(out.answers, key) || owners.find(f, sens) || hintedOwner(out.answers, f, sens, value))) continue;
     if (ai && confidentClaim(out.answers, f)) continue;
     // Nor beside a confident answer that owns the question by concept (a reworded "favourite language"): Fill takes the
     // newest of those, so a review row here would push the person's answer aside on other forms.
@@ -429,12 +462,14 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     if (!prev && Object.keys(out.answers).length >= MAX_ANSWERS) { res.skippedFull = (res.skippedFull ?? 0) + 1; continue; }
     const label = normalizeLabel(f.label);
     // An AI value takes no site id: the answer holding it is the person's (one host|id names one question, below).
-    const sig = ai ? "" : signature(host, f);
+    // Nor a page-filled value: a site id names its question for good, and that is the person's to settle.
+    const sig = ai || page ? "" : signature(host, f);
     // Long free text is job-specific, and a model draft is never a confident
     // answer however short: both are filled next time only as drafts to review.
     // An AI value is for review on any posting: it is the provider's reading of the saved answers, not this job's essay.
-    const long = ai || f.drafted === true || (!CHOICE_KINDS.has(f.kind) && value.join(" ").length > REVIEW_CHARS);
-    const bound = long && !ai ? (postingKey || prev?.postingKey) : undefined;
+    // A page-filled value is for review on any posting: the page's reading of the person (a resume parser), not this job's essay.
+    const long = ai || page || f.drafted === true || (!CHOICE_KINDS.has(f.kind) && value.join(" ").length > REVIEW_CHARS);
+    const bound = long && !ai && !page ? (postingKey || prev?.postingKey) : undefined;
     const next: Answer = {
       key: target,
       labels: addUnique(prev?.labels ?? [], label, MAX_LABELS),
@@ -467,7 +502,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     if (sig) takeSignature(out.answers, target, sig);
 
     // Every other answer that shares this intent (a basic or a captured wording) takes the new value. Not an AI value.
-    const want = ai ? "" : intentOf(f.label);
+    const want = ai || page ? "" : intentOf(f.label);
     if (want) {
       for (const [k, a] of Object.entries(out.answers)) {
         if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {

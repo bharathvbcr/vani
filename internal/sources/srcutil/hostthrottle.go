@@ -41,6 +41,20 @@ import (
 // one attempt, so a host that keeps refusing is asked at most
 // maxInRunProbeFailures+1 more times, each after a longer wait.
 //
+// A 429 whose Retry-After asks for longer than maxInRunCool names when the host
+// reopens (a daily quota: Himalayas answered Retry-After 22874 at 17:38Z, until
+// midnight). That time is kept with the host's cooldown (HostCooldown.Until) and
+// no request goes to the host before it, in this run or a later one, so a run
+// does not spend its one probe on a host that has said when to come back. It is
+// bounded by maxStatedQuiet (maxProbeGap) from the 429, whatever the header
+// said, and is ignored when it is past or the clock was set back. Invariant: a
+// host is always probed again within maxProbeGap of its last 429 (and of now),
+// so a daily run always probes it: a bad clock, a corrupt file or an absurd or
+// bogus header on a shared host (one Greenhouse or Ashby API serves hundreds of
+// boards) can never leave it unread for longer. A 429
+// with no Retry-After, or a short one, states nothing and keeps the schedule
+// above.
+//
 // A 200 from the host reopens it and clears its cooldown. Nothing here touches
 // a board's postings: a throttled board fails as it always did, only sooner.
 //
@@ -73,6 +87,13 @@ const (
 	// maxInRunProbeFailures is how many probes of one in-run cooldown may be
 	// answered 429 before the host is blocked for the run.
 	maxInRunProbeFailures = 3
+	// maxStatedQuiet bounds how long after a 429 a host's own Retry-After keeps
+	// it unasked (HostCooldown.Until). A longer or absurd value is clamped to
+	// it, never trusted. It is deliberately maxProbeGap, the longest backoff
+	// window, so "a host is probed at least every maxProbeGap, and a daily run
+	// always probes" still holds: a server's say-so never leaves a host unasked
+	// longer than its own repeated 429s would.
+	maxStatedQuiet = maxProbeGap
 )
 
 // probeGap is how long after its last rate-limited run a host with runs
@@ -94,6 +115,37 @@ type HostCooldown struct {
 	Runs int
 	// Last is when the latest of them last saw a 429.
 	Last time.Time
+	// Until is when the host's latest 429 said it reopens (its Retry-After,
+	// when longer than a run waits), at most maxStatedQuiet after Last; zero
+	// when it named no such time. No request goes to the host before it.
+	Until time.Time
+}
+
+// boundStated is a stated reopening time until, of a host last rate limited at
+// last, as far as it may be trusted at at: zero when it is zero or past, when
+// last is after at (the clock was set back, so the 429's age cannot be told),
+// and never later than last+maxStatedQuiet (which, last not being after at, is
+// also within maxStatedQuiet of at).
+func boundStated(until, last, at time.Time) time.Time {
+	if until.IsZero() || last.IsZero() || last.After(at) {
+		return time.Time{}
+	}
+	if limit := last.Add(maxStatedQuiet); until.After(limit) {
+		until = limit
+	}
+	if !until.After(at) {
+		return time.Time{}
+	}
+	return until.UTC()
+}
+
+// statedUntil is the reopening time a 429 at at names: at plus its Retry-After
+// (bounded by maxStatedQuiet) when that is longer than a run waits, else zero.
+func statedUntil(at time.Time, rl *RateLimitedError) time.Time {
+	if rl == nil || !rl.hasRA || rl.ra <= maxInRunCool {
+		return time.Time{}
+	}
+	return at.Add(min(rl.ra, maxStatedQuiet)).UTC()
 }
 
 type throttleKey struct{}
@@ -114,6 +166,10 @@ type hostEntry struct {
 	// until is the earliest a probe may go out: for a loaded cooldown, the end
 	// of its backoff window; for an in-run one (cooling), the end of the wait.
 	until time.Time
+	// stated is the host's own reopening time (HostCooldown.Until): loaded, or
+	// named by this run's latest 429; zero when none. It never moves until
+	// except when a cooldown is loaded.
+	stated time.Time
 	// cooling is set when until is an in-run cooldown, which a request waits
 	// out (within its budgets) instead of being refused. A loaded cooldown's
 	// window is hours long and is never waited on.
@@ -153,9 +209,11 @@ type HostThrottle struct {
 }
 
 // NewHostThrottle returns a throttle seeded with the cooldowns of earlier runs
-// (LoadCooldowns). clock reads the time and defaults to time.Now. A cooldown
-// stamped in the future (a clock set back) is probed at once, since the window
-// it asks for cannot be told.
+// (LoadCooldowns). clock reads the time and defaults to time.Now. A host's
+// first probe is due at the later of its backoff window's end and the time its
+// last 429 stated (boundStated). A cooldown stamped in the future (a clock set
+// back) is probed at once, stated time or not, since the window it asks for
+// cannot be told.
 func NewHostThrottle(prior map[string]HostCooldown, clock func() time.Time) *HostThrottle {
 	t := &HostThrottle{clock: clock, hosts: map[string]*hostEntry{}}
 	if t.clock == nil {
@@ -167,8 +225,12 @@ func NewHostThrottle(prior map[string]HostCooldown, clock func() time.Time) *Hos
 			continue
 		}
 		e := &hostEntry{phase: hostProbe, prior: min(c.Runs, MaxCooldownRuns), last: c.Last}
+		e.stated = boundStated(c.Until, c.Last, at)
 		if !c.Last.After(at) {
 			e.until = c.Last.Add(probeGap(e.prior))
+			if e.stated.After(e.until) {
+				e.until = e.stated
+			}
 		}
 		t.hosts[h] = e
 	}
@@ -191,9 +253,9 @@ func (t *HostThrottle) Cooldowns() map[string]HostCooldown {
 	for h, e := range t.hosts {
 		switch {
 		case e.seen == sawLimit:
-			out[h] = HostCooldown{Runs: min(e.prior+1, MaxCooldownRuns), Last: e.limitedAt}
+			out[h] = HostCooldown{Runs: min(e.prior+1, MaxCooldownRuns), Last: e.limitedAt, Until: e.stated}
 		case e.seen == noEvidence && e.prior > 0:
-			out[h] = HostCooldown{Runs: e.prior, Last: e.last}
+			out[h] = HostCooldown{Runs: e.prior, Last: e.last, Until: e.stated}
 		}
 	}
 	return out
@@ -222,8 +284,11 @@ func coolFor(rl *RateLimitedError, fails int) (time.Duration, bool) {
 }
 
 // coolingWhy is what a request says when a loaded cooldown's window has not
-// passed.
+// passed: the host's own time when that is what holds it.
 func (e *hostEntry) coolingWhy() string {
+	if !e.stated.IsZero() && !e.stated.Before(e.until) {
+		return fmt.Sprintf("the host asked not to be asked before %s (its Retry-After); in cooldown after %d rate-limited runs, not probed until then", e.stated.UTC().Format("2006-01-02 15:04:05 UTC"), e.prior)
+	}
 	return fmt.Sprintf("host in cooldown after %d rate-limited runs; not probed until %s", e.prior, e.until.UTC().Format("2006-01-02 15:04 UTC"))
 }
 
@@ -371,7 +436,7 @@ func (t *HostThrottle) answered(host string) {
 	if e := t.hosts[host]; e != nil {
 		e.settle()
 		e.phase, e.seen, e.prior = hostOpen, sawAnswer, 0
-		e.cooling, e.fails, e.until = false, 0, time.Time{}
+		e.cooling, e.fails, e.until, e.stated = false, 0, time.Time{}, time.Time{}
 	}
 }
 
@@ -439,6 +504,19 @@ func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) 
 	}
 	at := t.clock()
 	e.seen, e.limitedAt = sawLimit, at
+	// A long Retry-After states when the host reopens, and the latest one is
+	// the host's word. A 429 with none (or a short one) states nothing, so it
+	// leaves a time an earlier 429 stated in place while that time is still
+	// ahead: requests in flight together end in either order, and the one that
+	// names no time must not erase the other's. Only a 200 withdraws it
+	// (answered). Recorded for a host already in cooldown too, whose probe this
+	// may be. The kept time is within maxStatedQuiet of its own 429, so of this
+	// later one as well.
+	if s := statedUntil(at, rl); !s.IsZero() {
+		e.stated = s
+	} else if !e.stated.After(at) {
+		e.stated = time.Time{}
+	}
 	if probe {
 		e.settle()
 		e.cool(at, rl)

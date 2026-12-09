@@ -182,6 +182,14 @@ srcutil's one retry, throttle and body-cap loop. No account, key or cookie is se
 ZipRecruiter's `connect_account`, Dice's `get_company`, or Indeed's connector (which only Claude can
 use: `skills/indeed-to-vani`).
 
+Dice walks each search term's pages and accepts a last page up to a hundredth short of the search's
+total (rows shift when a job posts or closes mid-walk). The run's `details {...}` line says how that
+went: `Matched` is what the terms counted, `Read` the distinct rows served, `Tolerated` the rows
+accepted short, `Repeated` the rows skipped as already served, `ShortSearches` the searches that
+ended short. When any search tolerated or repeated rows, a second line names up to three with their
+counted and read numbers. These are diagnostics only; they change nothing about the listing or its
+reconciliation, so a run's deaths can be checked against a short read.
+
 ### The identifying-words file gates `target_summary`
 
 With a non-empty `target_summary`, `vani run-once` (`--list-only` included), `vani daemon`,
@@ -394,10 +402,79 @@ and returns validated proposals: `set` a field (a choice by index into the field
 a text value within its limit), or `flag` it for the person, each with a short reason. The
 extension previews them; nothing is written until the person applies them.
 
-**The owner waived the personal-data rule for this command (2026-12-02):** unlike `suggest` and
-`draft`, it sends saved answers (contact details and work authorization included) to the
-review provider: the one the request names, else `autofill.provider`. The extension leaves out
-secret answers always and self-ID answers unless self-ID capture is on.
+**Personal data is checked out of the prompt, by shape and by what is saved** (the repository rule:
+name, contact details and work authorization; the owner ended the waiver of 2026-12-02 on
+2026-12-05). The checks below are patterns and word matches, so they have gaps, listed at the end
+of this section; "withheld" means a check caught it, not that nothing personal can get through. It sends saved answers,
+but a personal one (`autofill.PersonalAnswer`, reading `fieldtriage.Personal` and
+`PersonalValue`: its kind, key, wordings or value; self-identification too) goes as its key,
+wordings and kind with `value_withheld` and no value, and a field whose question, name or
+autocomplete hint, Fill key or value is personal goes without its current value. A question or
+option shaped like an email address, web address or phone number is left out (an option is
+replaced in place, so indexes hold). A saved name or contact value is also looked for inside
+other text, as whole words (and each word of a saved name): a question, name attribute or option
+that holds one leaves its field out of the prompt, and a typed value or saved answer that holds
+one is withheld. Only the applicant's own name or a contact detail is looked for this way, by
+allow-list: a saved value is searched for when its wording names the applicant's own name, or,
+whole, a contact detail (email, phone, street address, postal code, LinkedIn, GitHub, website, a
+handle; an autocomplete token such as `address-line1` reads as its words), or when the value
+itself is shaped like an email address, web address or phone number. Any other wording that
+merely holds a contact word ("Phone Device Type" = "Mobile", "Preferred contact method" =
+"Email", "Location" = "Remote", "Address type" = "Home") is still withheld as an answer but its
+value is not searched for, so "Mobile development experience?" stays (a field whose current value is such a saved value, say a
+"Work arrangement" select that holds "Remote", is still sent, but without its current value). The
+contact wording is read whole, with a leading "what is your" and bracketed parts ignored; a contact
+wording that holds more than that ("Portfolio / Website", "Present address", "LinkedIn or GitHub")
+is not read as a contact detail, so a value saved under it that has no email, web-address or phone
+shape is still withheld as an answer but is not searched for inside other text. A wording with a name word is the applicant's own name when it is just "name" or carries one of
+first, last, given, family, middle, full, legal, preferred, additional or "your" (or is surname,
+forename, nickname), and it names no other person or party (contact, emergency, reference,
+referee, referrer, employee, employer, manager, company, school, university, position, role,
+job, title, file, document, user, login and the like). So "Legal name" and "Full name as shown on
+your license" are searched for, and "Emergency contact name", "Name of referring employee",
+"school name" and "Position name" are not: "Will you relocate?" and "Which university did you
+attend?" stay. The lists are in `personal.go` and `autofilljob.ts`, pinned to each other by
+`personal-containment.json` (`own_names`, `contact_wordings`, `scenarios`). A saved place (city, state, country) or a
+work-authorization value is not looked for inside text either, since it is everyday option text.
+Every string of the request passes one check (`withholding.scrub`) before the prompt is written:
+a string that holds a saved name or contact value as whole words, or an email- or phone-shaped
+token, is blanked, so a field added to the request later is covered too. A saved answer's wording
+that is shaped like a contact value or holds a saved name or contact value is dropped from its
+wordings (the answer still goes with its key); an answer whose key is so shaped or holds one is
+left out of the prompt whole (Fill still fills it by its own match), and the model cannot name
+it. In the posting, a company or title that holds one is sent empty, and each description line
+that holds one, or an email- or phone-shaped token, is dropped; a web address alone is allowed.
+The extension scrapes the posting from the page (the JSON-LD posting, the rendered posting
+block, `og:description` or the meta description, or LinkedIn's detail pane: `jobinfo.ts`), so
+page text, not the application form, is what it carries. A long value (up to 8000 characters,
+the clip) is read like any other, in overlapping 1000-character windows, and sent when it is
+not personal. A saved first or last name that is also a common word ("Will") leaves a field such
+as "Will you relocate?" out: withholding wins, and there is no capitalisation rule. The extension withholds by the same reading
+(`extension/src/legal.ts`, pinned by `extension/test/vectors/personal.json`) and vani applies it
+again before it builds the prompt, whatever the request says. To use a withheld answer the model
+names its key alone (basis `bank`, no text, no option indexes); vani passes that on as a
+`value_withheld` proposal and the extension fills the saved value (a choice only when Fill itself
+would pick that option). The reply and `state/autofill/outcomes.jsonl` carry `withheld`, a count
+only. What the model can no longer do: build a value from personal answers (a full name from first
+and last, "City, State"), reformat one, or judge whether a personal value already on the page is
+right. The extension leaves out secret answers always and self-ID answers unless self-ID capture
+is on.
+
+Known limits of these checks (not fixed yet): a contact value saved under a wording that holds no
+contact word ("Where do you live?", "Current residence") is not read as personal, so the answer and
+a field holding it are sent with the value; a contact value with no email, web-address or phone
+shape saved under a decorated contact wording ("Portfolio / Website", "Present address") is
+withheld as an answer but not searched for inside other text; a short everyday value saved under a
+contact wording ("Preferred phone" = "Mobile", "Website" = "N/A") is searched for and hides the
+fields that hold that word; a web address written without `http` or `www`;
+a phone number written with en-dashes or non-breaking hyphens; a hyphenated or apostrophe name
+is not split into words; a name under three letters is not looked for; a name that is a common
+word hides a field; an own name worded in a way the lists miss (for example "Applicant" or
+"Candidate name") is still withheld as an answer but is not searched for inside other text; a
+description line with a run of ten or more digits and separators (a salary range, a requisition
+id) reads as phone-shaped and is dropped; for a contact-shaped option the extension sends an empty
+option where vani, given a raw request, writes "[withheld: a contact detail]" (indexes are kept on
+both sides).
 
 Providers (`autofill.provider`, or the request's `provider`; default `claude-code`):
 
@@ -557,6 +634,17 @@ field id (a host-scoped signature). The next visit then fills it at once as a co
 2026-12-03 an untouched fill taught nothing. It is never learned for long-text (review) answers,
 self-ID or secret fields, Review's AI values, drafts, or a meaning match across incompatible kinds
 (`extension/src/bank.ts` `learnFromSubmit`).
+
+Learning page-filled values (owner's decision 2026-12-08): at the person's own step or submit, a
+field the page filled itself and nobody touched (no trusted event, no widget operation, no Fill
+write) is sent with `pageFilled` (`extension/src/tracker.ts` `pageFilledCandidate`, at most 40 a
+step; text, date and select kinds only, `bank.ts` `pageLearnable`: never a label, name or autocomplete that names
+personal data or self-identification, a value with a contact shape or guarded subject (the `legal.ts` reading the form review
+withholds by), or a placeholder choice such as "Select One"). `mergeCapture` saves it for review, under its own key,
+with no site id and no posting, and only when no answer holds the question; it never changes an
+answer and never spreads to other wordings of its intent. Security impact: a hostile page can now
+plant a yellow answer for a question the bank has no answer to; it can still not change or confirm
+one. The fill log shows these as `learned` rows like any other.
 
 ## Building a resume
 
@@ -1062,8 +1150,8 @@ State directory files and locks created during operations:
 | `<state>/runs/progress.json` | Live snapshot of the run that is going: stage, the board being read, and counts. When a board has just finished, `outcome` is `read`, `failed`, `rate_limited`, or `skipped`. Replaced as the run moves and removed when the run ends. Not history. Read with `readBoundedFile`, at most 4 KiB. A replace that lands during the read is tried again and is not a failed check. A missing file means there is nothing to show, not that the check failed. |
 | `<state>/runs/history/<id>.json` | Permanent finished/interrupted run records, pruned to newest 30 records and 4 MiB. |
 | `<state>/runs/request.json` | Run request waiting for daemon pickup (renamed to `request.claimed.json` upon claim). |
-| `<state>/hosts/cooldown.json` | Persistent rate-limit memory across runs (`srcutil.LoadCooldowns`/`SaveCooldowns`), tracking 429 backoff windows. |
-| `<state>/boards/health.json` | Board health (`cmd/vani/boardhealth.go`), reporting only: per watched board, the last good full read and the attempts since that were not good. Seeded from the kept run history the first time. A board whose last good read is more than 36h old is named as stale in `vani status`, `vani runs failures` and the digest, whether it fails or no run reached it. Watched boards with no entry are named as not tracked, and a file no run has updated for 36h is named as such. Only a run that lists the whole watchlist prunes boards it no longer names; a run cut to some boards (`--board`) keeps the others. A time stored more than an hour past now is unreadable. Every board a listing finished is folded in even when the run then ended early; the board it ended on is not. At most 2,048 boards, each at most 4 KiB as written (the stored error is cut to 120 bytes), so 8.06 MiB; a save that fails is in the run report (`boards.health_error`). An unusable file is replaced with a warning. Safe to delete: it changes nothing about when a posting dies. |
+| `<state>/hosts/cooldown.json` | Persistent rate-limit memory across runs (`srcutil.LoadCooldowns`/`SaveCooldowns`), tracking 429 backoff windows: `{"version":1,"hosts":{host:{"runs":N,"last":RFC3339,"until":RFC3339}}}`, at most 64 hosts. `until` is optional (omitted when there is none, so an older `vani` still reads the file and a file without it reads as before): when a host's last 429 named a Retry-After (seconds or an HTTP date) longer than a run waits (2 min), it is when the host said it reopens, at most 6 h after that 429 (a longer or absurd value is clamped; 6 h is the longest backoff window, so a host is probed at least every 6 h and a daily run always probes it, even when a shared API host answers one long Retry-After). No request goes to the host before the later of `until` and its backoff window (15 min doubling to 6 h from the second rate-limited run); the refusal says `the host asked not to be asked before <UTC time> (its Retry-After)`. An `until` already past, or one on an entry stamped in the future (clock set back), is ignored; one that cannot be parsed is ignored with a warning. So a host is always probed again within 6 h of its last 429. A 429 with no or a short Retry-After (every Workday tenant) stores no `until` and leaves one an earlier 429 stated in place while it is still ahead; a 200 from the host deletes its entry. |
+| `<state>/boards/health.json` | Board health (`cmd/vani/boardhealth.go`), reporting only: per watched board, the last good full read and the attempts since that were not good. Seeded from the kept run history the first time. A board whose last good read is more than 36h old is named as stale in `vani status`, `vani runs failures` and the digest, whether it fails or no run reached it. When the board's last attempt failed with "board not found" (the ATS answered 404), the stale line says the ATS no longer has the board and gives the action, `vani watchlist remove --ats A --token T` or add it where it moved; its stored postings stay open until then (health keeps only the last error, so this reads the last attempt; a timeout, 5xx or rate limit never gets this advice, and nothing is removed automatically). The "lists no postings now but listed some before" line for a board on an ATS that answers an unknown board like an empty one (SmartRecruiters, `smartrecruiters.UnknownCompanyReadsEmpty`) adds that the company may have moved to another job board. Watched boards with no entry are named as not tracked, and a file no run has updated for 36h is named as such. Only a run that lists the whole watchlist prunes boards it no longer names; a run cut to some boards (`--board`) keeps the others. A time stored more than an hour past now is unreadable. Every board a listing finished is folded in even when the run then ended early; the board it ended on is not. At most 2,048 boards, each at most 4 KiB as written (the stored error is cut to 120 bytes), so 8.06 MiB; a save that fails is in the run report (`boards.health_error`). An unusable file is replaced with a warning. Safe to delete: it changes nothing about when a posting dies. |
 | `<state>/watchlist/removed/<ats>-<hash>.json` | Removed-board tombstones (`internal/pipeline` `RemovedBoard`): one a board, `{v, board, prefix, removed_at}`, written by `vani watchlist remove` under the config lock before the config is saved (a failed save puts back what was there), or by `--close-postings` for a board already off the watchlist; `--keep-postings` writes none and deletes an earlier one no run has acted on yet. Only the `vani` that runs the daily job acts on them: the daemon the Mac app starts runs the app's bundled `vani`. The next run, under the ledger lock, closes every open posting under the prefix (Dead, `died_from` its status, reason "board removed from the watchlist") and deletes the file; adding the board back revives them through its listing. Judged against the whole watchlist the run read from the config file, never a `--board` cut or the last config applied when the file could not be read (then nothing closes). Left alone: postings a still-watched board covers, postings first seen after `removed_at` (ingested), and a tombstone written after the run read its config. A tombstone whose board is watched again is deleted once it is an hour older than the run's config read. At most 256 files a run, each at most 4 KiB; an unreadable one is named and left, closing nothing. The closings are reported in the run record (`boards.removed`) and are not deaths: no absence total counts them. Safe to delete a file: its board's postings then stay open. |
 | `<state>/resumes/<sha256(key)>/` | Versioned resume directory per job posting: `vN.json`, `vN.pdf`, `current`, `used`, `attempts.jsonl`, `.lock`. |
 | `<state>/resumes/.tmp/` | Build work folders and `preview-N.html` rendering targets (swept on next build). |
@@ -1115,7 +1203,7 @@ One owner: reconcile. Board health and the run report only describe what it did;
 - **Mass absence.** The share is absent-open over open, as sets of distinct keys (a repeated row counts once), open being the board's postings before the listing that are not dead, duplicate or dropped. A full listing that leaves at least `liveness.mass_share` of them absent (default 0.25) with at least `liveness.mass_min_open` open (default 10) marks every absent posting `mass_missed_since`. On a board with fewer than `liveness.mass_min_open` open postings, a non-empty listing that leaves more than half of the open postings absent, and at least 2, is mass too (exactly half is ordinary; closes FOLLOWUPS A2-4). A listing that shows none of at least 2 open postings is mass at any size (an extension: a small board that suddenly lists nothing is a wrong tenant or a broken read, and keeping is the safe error). The mark only upgrades: later reads never clear or shorten it, only the posting reappearing does. A marked posting dies only after at least 2 misses and `liveness.mass_hold_hours` (default 336, 14 days) since its own first miss. There is no acceptance counter and no level tracking: a renumbered board's old ids are marked and held 14 days. Held postings stay open, so a later healthy listing of a board still holding many of them is itself a mass absence and marks any posting it newly loses; the run record counts only newly marked postings (`boards.mass_marked`), not carried ones.
 - **Defaults from data.** Measured 2026-11-12 over the 30 stored run records (11,317 board reads), with each read's open count taken from the ledger's status history: of 1,484 reads with at least 10 open that left anything absent, 20 left 20% or more (the highest ordinary ones are 23% and 21%) and 10 left 25% or more; the 10 are six boards' events, Snapchat's empty answer, Cursor, Luma AI, Mirage, Shield AI and Sentry. Replayed with held postings carried forward, 11 reads were mass (7 newly marking 118 postings, 4 only carrying earlier marks).
 - **A short listing** (a board that counted more rows than it listed: stub rows, Workday's split allowance; `boards.short`) is reconciled as a full listing in which every absent posting is treated as a mass absence (`Reconciler.ReconcileShort`): what it lists gets sightings, pending reopens and field updates, and what it leaves out is marked `mass_missed_since` and held for the mass hold from its own first miss, never killed by the ordinary 2-miss rule. A posting a later short listing shows again clears its marks; pending reopens it leaves out are not aged (only a clean full listing counts toward `PendingReopenExpiry`). A board whose listing stays short is not "not aged": its absent postings die after the hold, reported as `boards.short_dead` (the attention line for a board short for over 36h says so, with the hold in force: `liveness.mass_hold_hours`, recorded as `boards.mass_hold_hours`). **Rows an adapter could not read** (`srcutil.BadRowSink`, `boardFetch.BadRows`) are a shortfall of their own kind (`Reconciler.ReconcileUnreadable`): a posting whose own row is unreadable looks like one the board stopped listing, so such a listing never kills what it leaves out, however long the hold has run (the posting is held, `mass_short` = `unreadable`); it dies only on a later listing that skipped nothing and still lacks it, and that death is a mass death: it fails the run (`boards.mass_dead`) and the run report names the board and says rows were unreadable (`unreadable_dead`).
-- **A windowed listing** (`Reconciler.ReconcileWindow`, `boards.windowed`) is a search that is by design not the board's whole word: ZipRecruiter's search serves 10 to 30 rows of hundreds, and a Dice or Adzuna board with a recency filter (`posted_within_days`, `max_days_old`) drops still-open postings as they age. It is reconciled like a short listing (sightings, reopens and field updates apply; every absent posting is held for the mass hold from its own first miss and never killed by the ordinary rule) with two differences: it is never a true mass absence, not even when it shows none of the board's open postings (an empty window is legitimate), and it is not reported as a mass marking or a short board. What it leaves out dies after the hold as `boards.short_dead`, an expected closure.
+- **A windowed listing** (`Reconciler.ReconcileWindow`, `boards.windowed`) is a search that is by design not the board's whole word: ZipRecruiter's search serves 10 to 30 rows of hundreds, Remote OK's API serves one page of about a hundred recent jobs with no paging or search (`remoteok.Stats.Windowed`, always true), and a Dice or Adzuna board with a recency filter (`posted_within_days`, `max_days_old`) drops still-open postings as they age. It is reconciled like a short listing (sightings, reopens and field updates apply; every absent posting is held for the mass hold from its own first miss and never killed by the ordinary rule) with two differences: it is never a true mass absence, not even when it shows none of the board's open postings (an empty window is legitimate), and it is not reported as a mass marking or a short board. What it leaves out dies after the hold as `boards.short_dead`, an expected closure. Windowing corrects the classification and ends a false mass-absence alarm; it does not keep a posting alive past the hold. A posting that an earlier true mass absence already marked keeps that mark (a window never downgrades it) and, if it is still unlisted when its hold ends, dies as a mass death (`boards.mass_dead`, a run failure), once.
 - **A partial listing** (the extension's scraped page) ages nothing, though a posting it shows has reappeared. A full listing that shows a dropped posting with a pending reopen (`vani retriage`) ends its absence episode too, whether the reopen applies or the posting is judged again and left dropped, so a later reopen never carries old misses into its next absence. Dropped postings are closed, so pending reopens and holds never act on the same record; a board's pending reopens are cleared (`PendingReopenExpiry`) before its absence pass.
 - **The clock.** Holds are measured with each read's clock, so three guards keep a wrong clock from ending one early; each only ever keeps a posting longer. (1) **Events ahead:** a full listing ages nothing (`boards.clock_behind`, a failure, in the run report and the digest; the run report names the newest such event, `clock_ahead`) while the ledger holds events stamped between 1 hour and 3 days (`pipeline.ClockWindow`) past the read's clock on one of the board's own records, or on at least 3 records anywhere. One or two stray events on another board freeze nothing there. Events more than 3 days ahead are not read as a clock behind at all: they came from a clock that ran ahead (the review case: two runs a year ahead used to freeze aging for a year), or the clock is set back by more than 3 days, which the wider freeze and guard 3 handle. **Wider freeze (set back by days):** at least 3 of the board's OWN records with events more than 3 days and at most 30 days (`pipeline.SetBackCap`) ahead freeze it too, and name the newest such event (this freeze kills nothing, so it is counted apart, `boards.clock_set_back`, and is an attention line in the run report, not a failure; the older guard above still fails the run); one or two own records, any number on other boards, and events past 30 days freeze nothing. It exists because aging under a clock set back by days stamps first misses early, so a mass hold ends early by the set-back once the clock is right. Its cost: a run under a clock that ran ahead by up to 30 days that touched 3 or more of a board's postings freezes that board until real time passes the newest of them. A freeze lasts from when real time comes within 3 days of the events until it passes them: 3 days plus the span of the runs that wrote them, then aging resumes by itself. The message says what was seen; the ledger cannot tell a clock behind from events written under a clock that ran ahead. (2) **Unreadable stamps:** a `missed_since` more than an hour past now, or more than an hour before the posting was first seen (a clock set back past its history), restarts the episode at now: later, never earlier. A first sighting itself stamped more than an hour ahead (taken under a clock that ran ahead) is not compared, so it cannot keep restarting a posting until real time passes it. (3) **Unwitnessed gaps:** a death due at a read more than 3 days after the posting's last event (its previous miss) waits one more read (`boards.deaths_deferred`, shown, not a failure), since a clock that jumped ahead, or came back from a set-back, looks the same as a long gap; the next read decides. A board read after a gap that long pays one read.
 - **What the guards cannot see** (residual risk, documented in `liveness.go`): a clock error of at most 3 days that does not put now behind any recorded event (a jump ahead between two reads, or a set-back smaller than the time since the board's last write) is indistinguishable from reads that far apart and can end a hold early by up to that error; an ordinary 20h hold ends on a 20h jump between two reads an hour apart. A clock set back with nothing in the ledger within 3 days ahead of it (and fewer than 3 of the board's own records within 30 days ahead: a board that wrote nothing in its last run has no burst to see) stamps first misses early by the set-back for postings older than that; when the set-back is over 3 days its correction costs them one read, no more. A clock that stays ahead after jumping is seen for one read only. `ledger.Append` accepts any non-zero time, so a writer under a wrong clock is the source of all of these; rejecting far-future times there is an open contract question, not done.

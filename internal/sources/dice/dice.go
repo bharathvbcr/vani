@@ -182,6 +182,26 @@ type Stats struct {
 	// Matched is the jobs the terms' first pages counted, summed (overlapping
 	// terms count a job once per term).
 	Matched int `json:"matched"`
+	// Read is the distinct rows the searches' pages served, summed over the
+	// terms: a row served again on a later page of the same search is not read
+	// twice (it is Repeated), and a row in two terms' searches is read once per
+	// term. Compare it with Matched, which is what the terms counted.
+	// Read, Tolerated, Repeated, ShortSearches and Searches are diagnostics
+	// only: they say whether a listing came up short of what Dice counted, and
+	// change nothing about how it is returned or reconciled.
+	Read int `json:"read,omitempty"`
+	// Tolerated is the rows short of a search's total that the last page's
+	// hundredth allowance (shortfall) accepted, summed. 0 when every search was
+	// read to its total.
+	Tolerated int `json:"tolerated,omitempty"`
+	// Repeated is the rows skipped because an earlier page of the same search
+	// had already served the guid: the sign of rows shifting mid-walk.
+	Repeated int `json:"repeated,omitempty"`
+	// ShortSearches is how many searches ended with Tolerated rows unread.
+	ShortSearches int `json:"short_searches,omitempty"`
+	// Searches names the first MaxSearchNotes searches that tolerated or
+	// repeated rows, with their numbers.
+	Searches []SearchNote `json:"searches,omitempty"`
 	// Reused rows were returned as stored, with no call.
 	Reused int `json:"reused"`
 	// Fetched rows were new and got a detail call; Refreshed rows were stored
@@ -201,6 +221,21 @@ type Stats struct {
 	// Windowed is set when the board's listing is only a recency window
 	// (posted_within_days), not the search's whole word.
 	Windowed bool `json:"windowed,omitempty"`
+}
+
+// MaxSearchNotes bounds Stats.Searches.
+const MaxSearchNotes = 3
+
+// SearchNote is one search that tolerated or repeated rows. Counted is the
+// total the walk judged the search by (page 1's, or a later page's when it
+// grew), Read the distinct rows it read, Tolerated the rows short of Counted
+// that were accepted and Repeated the rows skipped as already read.
+type SearchNote struct {
+	Term      string `json:"term"`
+	Counted   int    `json:"counted"`
+	Read      int    `json:"read"`
+	Tolerated int    `json:"tolerated,omitempty"`
+	Repeated  int    `json:"repeated,omitempty"`
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -390,7 +425,20 @@ func shortfall(count int) int { return max(1, count/100) }
 func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pacer, b sources.Board, term string, q query, limit int, bad *srcutil.Rows, st *Stats) ([]listed, error) {
 	var out []listed
 	have := map[string]bool{}
-	read := 0
+	read, repeated, tolerated, counted := 0, 0, 0, 0
+	// The diagnostics (Stats.Read and the rest) are recorded however the walk
+	// ends and steer nothing in it.
+	defer func() {
+		st.Read += read
+		st.Repeated += repeated
+		if tolerated > 0 {
+			st.Tolerated += tolerated
+			st.ShortSearches++
+		}
+		if (tolerated > 0 || repeated > 0) && len(st.Searches) < MaxSearchNotes {
+			st.Searches = append(st.Searches, SearchNote{Term: term, Counted: counted, Read: read, Tolerated: tolerated, Repeated: repeated})
+		}
+	}()
 	want, wantPages := 0, 0 // what page 1 promised
 	maxPages := limit/pageSize + 2
 	for page := 1; page <= maxPages; page++ {
@@ -425,6 +473,7 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 			guid := strings.ToLower(strings.TrimSpace(j.GUID))
 			if guidRE.MatchString(guid) {
 				if have[guid] {
+					repeated++
 					continue // paging shifted under a changing listing
 				}
 				have[guid] = true
@@ -447,6 +496,7 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 			}
 		}
 		target, lastPage := max(want, total), max(wantPages, pages)
+		counted = target
 		if read >= target {
 			return out, nil
 		}
@@ -459,6 +509,7 @@ func (s *source) search(ctx context.Context, c *mcphttp.Client, pace *srcutil.Pa
 			if target-read > shortfall(target) {
 				return nil, fmt.Errorf("%w: the search counts %d postings and its %d pages listed %d", errIncomplete, target, lastPage, read)
 			}
+			tolerated = target - read
 			return out, nil
 		}
 		if added == 0 {

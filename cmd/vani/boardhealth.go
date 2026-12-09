@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // Board health is reporting. It never changes what reconcile does: when a
@@ -478,6 +480,43 @@ func readBoardHealthView(stateDir string, watchlist []sources.Board, at time.Tim
 	return v
 }
 
+// boardGone is whether the ATS no longer has this board: its last attempt
+// failed with the sources "board not found" answer (a 404 from the ATS, which
+// is how every adapter that can tell reports an unknown board). Board health
+// keeps only the last error, so this is the last attempt's reading, not a proof
+// about every attempt since the last good read; a transient failure (timeout,
+// 5xx, rate limit) carries another text and never reads as gone. A board no run
+// has tried since its last good read (Fails 0) has no failure to read.
+func (s staleBoard) boardGone() bool {
+	return s.Fails > 0 && s.Outcome == boardFailed && strings.Contains(s.Error, srcutil.ErrBoardNotFound.Error())
+}
+
+// goneAdvice is what to do about a board the ATS no longer has. The command is
+// given only for a token that needs no shell quoting: a board name is
+// untrusted text and is never put into a command that would need escaping.
+func goneAdvice(ats, token string) string {
+	remove := "remove it from the watchlist"
+	if plainBoardWord(ats) && plainBoardWord(token) {
+		remove = "remove it (vani watchlist remove --ats " + ats + " --token " + token + ")"
+	}
+	return "the ATS no longer has this board: " + remove + " or add it where it moved; its stored postings stay open until then"
+}
+
+// plainBoardWord is whether s is non-empty and made only of letters, digits and . _ - ~,
+// and does not start with ~ or - (a shell expands a leading ~ to a home directory, and
+// a leading - reads as an option), so it can go into a suggested command unquoted.
+func plainBoardWord(s string) bool {
+	if s == "" || s[0] == '~' || s[0] == '-' {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' || r == '~') {
+			return false
+		}
+	}
+	return true
+}
+
 // staleBoardLine is one stale board for a person: name, how long, why.
 func staleBoardLine(s staleBoard, at time.Time) string {
 	name := s.ATS + ":" + s.Token
@@ -501,7 +540,9 @@ func staleBoardLine(s staleBoard, at time.Time) string {
 	if s.Outcome != "" && s.Fails > 0 {
 		line += ", last " + s.Outcome
 	}
-	if s.Error != "" {
+	if s.boardGone() {
+		line += ": " + srcutil.ErrBoardNotFound.Error() + "; " + goneAdvice(s.ATS, s.Token)
+	} else if s.Error != "" {
 		line += ": " + s.Error
 	}
 	if s.Seeded {

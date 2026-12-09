@@ -108,19 +108,29 @@ func afOut(t *testing.T, stdout string) autofillReply {
 }
 
 func TestAutofillClaudeCodeEndToEnd(t *testing.T) {
-	p := &afProvider{text: `{"fields":[{"id":"a0","action":"set","option_indexes":[1],"from":["country"],"basis":"bank","confidence":"high","reason":"USA"},
-	 {"id":"a1","action":"set","text":"555 0100","from":["phone"],"basis":"bank"}]}`}
+	// The country and phone are personal: the model sees their keys and wordings, never their values, and picks the
+	// country by key; the extension fills the saved value.
+	p := &afProvider{text: `{"fields":[{"id":"a0","action":"set","from":["country"],"basis":"bank","confidence":"high","reason":"the saved country"},
+	 {"id":"a1","action":"set","from":["phone"],"basis":"bank"}]}`}
 	afSetup(t, "claude-code", p, nil)
 	stdout, _ := mustCode(t, 0, "autofill")
 	r := afOut(t, stdout)
 	if r.Error != "" || r.Provider != "claude-code" || r.Model != config.DefaultAutofillClaudeModel {
 		t.Fatalf("reply = %+v", r)
 	}
-	if fs := afFields(r); len(fs) != 1 || fs[0].Values[0] != "United States" || len(r.Rejected) != 1 || !strings.Contains(r.Rejected[0].Why, "typed") {
+	if fs := afFields(r); len(fs) != 1 || !fs[0].ValueWithheld || len(fs[0].Values) != 0 || fs[0].Text != "" || len(r.Rejected) != 1 || !strings.Contains(r.Rejected[0].Why, "typed") {
 		t.Fatalf("fields %+v rejected %+v", afFields(r), r.Rejected)
+	}
+	if r.Withheld != 3 {
+		t.Errorf("withheld = %d, want 3 (two answers, one field value)", r.Withheld)
 	}
 	if len(p.got) != 1 || p.got[0].Model != config.DefaultAutofillClaudeModel || !strings.Contains(p.got[0].Messages[0].Text(), "Country of residence") {
 		t.Fatalf("asked %+v", p.got)
+	}
+	for _, v := range []string{"USA", "5550100", "555 0100"} {
+		if strings.Contains(p.got[0].Messages[0].Text(), v) {
+			t.Errorf("the prompt holds the personal value %q", v)
+		}
 	}
 	if p.got[0].Temperature != nil {
 		t.Error("a CLI request was shaped like a Manvi one")
@@ -130,7 +140,7 @@ func TestAutofillClaudeCodeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	var o autofillOutcome
-	if err := json.Unmarshal(raw, &o); err != nil || o.Set != 1 || o.Rejected != 1 || o.Provider != "claude-code" {
+	if err := json.Unmarshal(raw, &o); err != nil || o.Set != 1 || o.Rejected != 1 || o.Withheld != 3 || o.Provider != "claude-code" {
 		t.Errorf("outcome %s: %+v %v", raw, o, err)
 	}
 	if strings.Contains(string(raw), "USA") || strings.Contains(string(raw), "Country") {

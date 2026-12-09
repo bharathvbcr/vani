@@ -55,6 +55,12 @@ export interface FieldInfo {
    * (bank.mergeCapture). An AI value must not overwrite what the person answered elsewhere.
    */
   aiApplied?: boolean;
+  /**
+   * The page filled this value itself (a resume parser, an account's saved profile) and the person moved on with it: no event of
+   * theirs and no Fill write ever touched the field (tracker.ts pageFilledCandidate). Saved for review (yellow) only, under this
+   * wording's own key, and only for a question no answer holds yet; never a sensitive one (bank.mergeCapture).
+   */
+  pageFilled?: boolean;
 }
 
 /** One remembered answer. */

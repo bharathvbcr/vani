@@ -10,8 +10,9 @@ import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
+import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey } from "./contacts";
-import { dialCodeOnly, normalizeLabel } from "./normalize";
+import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
@@ -962,8 +963,11 @@ function clearSearch(el: HTMLElement): void {
   if (activeIn(el) === el) el.blur();
 }
 
-/** Search for one value in a prompt and click the option it names, once; the chip list, read again after the cleanup, says what took. */
-async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string, d: PromptDrive): Promise<PromptTry> {
+/**
+ * Search for one value in a prompt and click the option it names, once; the chip list, read again after the cleanup, says what took.
+ * `search` is the text typed (the value itself, or one of its family's search words, optionfamilies.ts); the pick is always the value's.
+ */
+async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, question: string, d: PromptDrive, search = value): Promise<PromptTry> {
   const roots = widgetRoots(el);
   let mode: "single" | "multi" | null = null;
   const left = (): number => d.end - Date.now();
@@ -991,7 +995,7 @@ async function addPromptValue(el: HTMLElement, box: HTMLElement, value: string, 
   let inferred = false;
   let open = false;
   try {
-    typeInto(el, value);
+    typeInto(el, search);
     pressEnter(el);
     const ready = (): boolean => {
       const popup = promptPopup(box);
@@ -1088,7 +1092,15 @@ async function drivePrompt(el: HTMLElement, values: string[], question: string, 
       if (Date.now() >= d.end) { missed++; why ||= PROMPT_WHY.slow; cutBy(); break; }
       if (chipHolds(chipLabelsOf(box), v, question)) { present++; continue; }
       if (v.length > MAX_PROMPT_VALUE) { missed++; why ||= PROMPT_WHY.value; continue; }
-      const r = await addPromptValue(el, box, v, question, d);
+      let r = await addPromptValue(el, box, v, question, d);
+      // The site's own search found nothing that reads like the saved wording ("ECE" on a list that says "Electrical Engineering"):
+      // search again with the words its family is listed under, within the same field budget, at most twice.
+      for (const word of r.ok || r.stop || r.kind !== "failed" || (r.detail !== PROMPT_WHY.nomatch && r.detail !== PROMPT_WHY.empty) ? [] : searchWordsFor(v)) {
+        if (Date.now() >= d.end) break;
+        open ||= r.open;
+        r = await addPromptValue(el, box, v, question, d, word);
+        if (r.ok || r.stop || r.kind !== "failed") break;
+      }
       open ||= r.open;
       if (r.ok) { added++; review ||= r.review; run.record.push(...r.added); }
       else if (r.kind === "has_value") { stoppedHas = true; break; }
@@ -1770,6 +1782,7 @@ export interface FillOptions {
    * in the same order they would have had: one pass, one undo, one read of what each write left, one outcome array. Used while
    * the meaning phase runs (similar.ts awaitsMeaning): what it cannot change is written without waiting for it. Both are needed
    * for the split; with only one of them the order is unchanged, and the wait is skipped when no field is left for after it.
+   * A county or state `early` says yes to still waits for the hold when a country or county above it does not (placeLevel).
    * A throw from `hold` is the same as its end.
    */
   early?: (ref: FieldRef) => boolean;
@@ -2280,10 +2293,51 @@ async function insertCoverBody(ref: FieldRef, get: () => Promise<CoverFetch>, op
 /** Widgets that open a list or wait on the page: filled after the plain fields, which settle at once. */
 const driven = (ref: FieldRef): boolean => ref.widget === "combobox" || ref.widget === "aria-radio" || ref.widget === "aria-checkbox";
 
+/** What a later entry ("(vani section 2)") and a Workday prompt ("State Select One Required") add to a label: not part of its wording. */
+const PLACE_NOISE = /(?: vani section \d{1,2})?(?: select one)?(?: required)?$/;
+const COUNTY = /^(?:location |home |current )?county(?: of residence)?$/;
+/** contactOf's state, plus the wider "State / Province / Region" (careers-amd.icims.com) it does not take as the contact basic. */
+const STATE = /^(?:location )?(?:state|province)(?: (?:or )?(?:province|region|territory))*(?: of residence)?$/;
+
+/**
+ * Where a field sits in an address, as the order Fill writes it: 1 a country, 2 a county, 3 a state or province, 0 anything
+ * else. Choosing a country or a county can reset or re-list the state, so a state is written after them (fillAll).
+ */
+export function placeLevel(info: Pick<FieldInfo, "label" | "autocomplete">): 0 | 1 | 2 | 3 {
+  const label = normalizeLabel(info.label).replace(PLACE_NOISE, "");
+  const meaning = autocompleteKey(info.autocomplete) || contactOf(label);
+  if (meaning === "country") return 1;
+  if (COUNTY.test(label)) return 2;
+  if (meaning === "state" || STATE.test(label)) return 3;
+  return 0;
+}
+
+/**
+ * `seq` (indexes into `levels`, in write order) with each county that comes before the last country moved to just after it,
+ * then each state that comes before the last country or county moved to just after that one, in their own order. Nothing
+ * else moves, and a state is not left waiting behind the dropdowns after its country: their time could use up the budget.
+ */
+export function placeOrder(seq: readonly number[], levels: readonly number[]): number[] {
+  let out = [...seq];
+  for (const level of [2, 3]) {
+    let anchor = -1;
+    out.forEach((i, p) => { if (levels[i]! >= 1 && levels[i]! < level) anchor = p; });
+    if (anchor < 0) continue;
+    const moved = out.filter((i, p) => p < anchor && levels[i] === level);
+    if (moved.length === 0) continue;
+    const after = out[anchor]!;
+    const rest = out.filter(i => !moved.includes(i));
+    rest.splice(rest.indexOf(after) + 1, 0, ...moved);
+    out = rest;
+  }
+  return out;
+}
+
 /**
  * Match and fill every field; returns what happened to each, in the order of `refs`. Plain fields
  * (native controls, contenteditable, split date/phone) are filled first, then the comboboxes, aria
- * radios/checkboxes and multi-selects, which wait on the page. `opts.matches` (from coverageOf) lets
+ * radios/checkboxes and multi-selects, which wait on the page. A county written before the last country is moved to just
+ * after it, and a state to just after the last country or county (placeOrder). `opts.matches` (from coverageOf) lets
  * the page's matches be computed once: a ref found in it is not matched again.
  */
 /** Write a contact value the host supplied. The outline names the key, never the value. */
@@ -2411,30 +2465,33 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     return t.outcome;
   };
   let wroteFirst = false;
-  const pass = async (take: (ref: FieldRef) => boolean): Promise<void> => {
-    for (const wave of [false, true]) {
-      for (let i = 0; i < refs.length; i++) {
-        if (take(refs[i]!) && driven(refs[i]!) === wave) {
-          const t0 = now();
-          out[i] = await one(refs[i]!);
-          ms[i] = Math.max(0, now() - t0);
-          if (!wroteFirst && out[i]!.filled) {
-            wroteFirst = true;
-            try { opts.onWritten?.(); } catch { /* a reporting failure must not change the fill */ }
-          }
-          const w = written.at(-1);
-          if (w && !at.has(w)) { at.set(w, i); stampWrite(w); }
-        }
+  // A state is written after the page's countries and counties, a county after its countries (placeLevel): choosing one can
+  // reset or re-list the state. Every other field keeps its place, so a page without them fills in the order it always did.
+  const levels = refs.map(r => placeLevel(r.info));
+  const pass = async (take: (i: number) => boolean): Promise<void> => {
+    const seq = [false, true].flatMap(wave => refs.flatMap((r, i) => take(i) && driven(r) === wave ? [i] : []));
+    for (const i of placeOrder(seq, levels)) {
+      const t0 = now();
+      out[i] = await one(refs[i]!);
+      ms[i] = Math.max(0, now() - t0);
+      if (!wroteFirst && out[i]!.filled) {
+        wroteFirst = true;
+        try { opts.onWritten?.(); } catch { /* a reporting failure must not change the fill */ }
       }
+      const w = written.at(-1);
+      if (w && !at.has(w)) { at.set(w, i); stampWrite(w); }
     }
   };
   const { early, hold } = opts;
   const unwatch = watchPerson(refs);
   try {
-    if (early && hold && refs.some(r => !early(r))) {
-      await pass(early);
-      try { await hold({ filled: refs.reduce((n, r, i) => n + (early(r) && out[i]?.filled ? 1 : 0), 0) }); } catch { /* a wait that failed is a wait that ended */ }
-      await pass(r => !early(r));
+    // A county or state is early only when every country or county above it is: one that waits for the meaning phase holds it back.
+    const lateLevels = early ? new Set(levels.filter((l, i) => l > 0 && !early(refs[i]!))) : new Set<number>();
+    const earlyAt = refs.map((r, i) => early !== undefined && early(r) && !(levels[i]! >= 2 && [...lateLevels].some(l => l < levels[i]!)));
+    if (early && hold && earlyAt.some(e => !e)) {
+      await pass(i => earlyAt[i]!);
+      try { await hold({ filled: refs.reduce((n, _r, i) => n + (earlyAt[i] && out[i]?.filled ? 1 : 0), 0) }); } catch { /* a wait that failed is a wait that ended */ }
+      await pass(i => !earlyAt[i]);
     } else await pass(() => true);
     // A hidden tab's writes are only provisionally kept: the ones the page took back after all are reported so, and not remembered.
     const lost = await confirmLate(written);

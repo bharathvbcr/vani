@@ -6,12 +6,16 @@
 //
 // Unlike Suggest, this request carries field values and saved answers. Secret fields and answers never go;
 // self-identification only when the bank's setting is on; file, password and hidden fields never; and
-// motivation essays ("Why us?") are left to Draft. Pure: no DOM, no chrome APIs.
+// motivation essays ("Why us?") are left to Draft. Personal data (name, contact, work authorization: personalAnswer,
+// personalField) never reaches the provider: such an answer goes as its key, wordings and kind with value_withheld, such
+// a field goes without its value, and a reply that names a withheld answer is filled here from the bank
+// (checkProposal). vani applies the same rule again before it builds the prompt. Pure: no DOM, no chrome APIs.
 import { classify } from "./classify";
 import { clean, clip, isRecord } from "./guards";
 import { genericFollowUp, motivationEssay } from "./intents";
+import { contactShaped, contactToken, personalShape, personalValueText, personalWording } from "./legal";
 import { mapChoiceFor, reviewHeld } from "./match";
-import { normalizeLabel } from "./normalize";
+import { autocompleteKey, normalizeLabel } from "./normalize";
 import { type JobFailure, jobError } from "./suggestjob";
 import type { JobInfo } from "./draft";
 import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type FieldKind, type Match } from "./types";
@@ -91,8 +95,11 @@ export interface WireField {
   autocomplete?: string; name?: string;
   /** A choice kind whose widget lists its options only when opened, so none were read: it takes a saved answer's text. */
   options_unknown?: boolean;
+  /** The field holds a personal value (personalField) that is not sent; `value` is then absent. */
+  value_withheld?: true;
 }
-export interface WireAnswer { key: string; labels?: string[]; value: string[]; kind?: string; updated_at?: string; review?: boolean }
+/** A saved answer as sent. A personal one (personalAnswer) has no `value` and carries value_withheld. */
+export interface WireAnswer { key: string; labels?: string[]; value?: string[]; value_withheld?: true; kind?: string; updated_at?: string; review?: boolean }
 export interface AutofillRequest {
   v: 1;
   provider?: Exclude<Provider, "">;
@@ -150,6 +157,8 @@ export function fillState(src: ReviewSource): WireFill {
 /** Whether a field stays on the page: secret always, self-ID unless that setting is on, untouchable kinds, essays. */
 export function fieldExcluded(info: Pick<FieldInfo, "kind" | "label" | "name" | "autocomplete">, captureSelfId: boolean): boolean {
   if (NEVER_SENT.has(info.kind)) return true;
+  // A question shaped like a contact value (an email address, web address or phone number) is not sent at all.
+  if (personalShape(info.label.slice(0, MAX_LABEL_CHARS)) || (info.name !== "" && personalShape(info.name.slice(0, MAX_LABEL_CHARS)))) return true;
   const s = classify(info);
   if (s === "secret" || (s === "self_id" && !captureSelfId)) return true;
   return motivationEssay(info.label) || genericFollowUp(info.label); // a follow-up means what the question above it asked: only its own site field answers it
@@ -169,6 +178,186 @@ export function answerExcluded(a: Pick<Answer, "key" | "labels" | "kind" | "sens
     if (motivationEssay(l) || genericFollowUp(l)) return true;
   }
   return false;
+}
+
+/** Kinds whose value is a contact detail whatever the wording says (vani: autofill.contactKinds). */
+const CONTACT_KINDS: ReadonlySet<string> = new Set(["email", "tel", "url"]);
+/** The shortest personal value a field's own value is compared with (vani: minHeldRunes): "Yes", "No" and "USA" are everyday options. */
+const MIN_HELD_CHARS = 4;
+
+/**
+ * A wording (as words) that asks where the applicant lives or is based without an address word personalWording reads
+ * ("Where do you live?", "Where will you be working from?", "Your current location", "Hometown"): its answer is the
+ * applicant's city or address all the same. vani's residenceRE (autofill/personal.go) is the same pattern;
+ * residence_wordings in test/vectors/personal-containment.json is the check.
+ */
+const RESIDENCE = /(?:^| )(?:where (?:do|did) you (?:currently )?(?:live|reside)|where (?:are|were) you (?:currently )?(?:located|based|living|residing)|where you (?:currently )?(?:live|reside)|where (?:you ll|youll|you will|will you) (?:be )?(?:work|working|based)(?: from)?|address from which you|(?:your|current) (?:current )?(?:location|residence)|(?:city|state|country|place|county|province|region) of residence|home ?town|current city)(?: |$)/;
+
+/** Whether a wording asks where the applicant lives (RESIDENCE); vani's residenceWording. */
+export function residenceWording(w: string): boolean {
+  // A camelCase name attribute ("cityOfResidence") is read as its words (vani's camelBreak).
+  return RESIDENCE.test(words(w.replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2")));
+}
+
+/** Whether a wording names personal data, read as written and, for an autocomplete token, as the meaning it names. */
+function personalToken(s: string): boolean {
+  if (personalWording(s) || residenceWording(s)) return true;
+  const meaning = autocompleteKey(s);
+  return meaning !== "" && personalWording(meaning);
+}
+
+/**
+ * Whether a saved answer is personal data (name, contact, work authorization, and the subjects fieldtriage guards), so
+ * its value is never sent: self-identification by its stored sensitivity, a contact kind, a key, wording or field
+ * signature that names personal data (fieldtriage's words, legal.ts; a key that is an autocomplete token is read as its
+ * meaning too), or a value with a contact shape or a guarded subject. It does not trust the stored sensitivity alone, so
+ * an answer saved under an older rule, or with none, is read again. It fails closed: an answer with no readable key or
+ * wording is personal. vani's autofill.PersonalAnswer is the owner of this reading.
+ */
+export function personalAnswer(a: Pick<Answer, "key" | "labels" | "kind" | "value" | "sensitivity"> & { signatures?: readonly string[] }): boolean {
+  if (a.sensitivity === "self_id" || CONTACT_KINDS.has(a.kind)) return true;
+  if (typeof a.key !== "string" || personalToken(a.key)) return true;
+  let named = a.key.trim() !== "";
+  for (const l of Array.isArray(a.labels) ? a.labels : []) {
+    if (typeof l !== "string" || personalToken(l)) return true;
+    named ||= l.trim() !== "";
+  }
+  for (const s of Array.isArray(a.signatures) ? a.signatures : []) {
+    if (typeof s !== "string" || personalToken(s.slice(s.indexOf("|") + 1))) return true;
+  }
+  if (!Array.isArray(a.value) || a.value.some(v => personalValueText(v))) return true;
+  return !named;
+}
+
+/**
+ * Whether a field's current value is personal data, so it is never sent: a contact kind; a question, name attribute or
+ * autocomplete token (or the meaning it names) that names personal data; Fill wrote it from a personal answer (`fillKey`
+ * in `personalKeys`, or a key that names personal data); or a value with a contact shape, a guarded subject, or one of
+ * the personal answers' values (`heldValues`, norm). A value the person typed is read the same way. vani's
+ * withholding.personalField is the owner of this reading.
+ */
+export function personalField(
+  info: Pick<FieldInfo, "kind" | "label" | "name" | "autocomplete">, value: readonly string[], fillKey: string | undefined,
+  personalKeys: ReadonlySet<string>, heldValues: ReadonlySet<string>,
+): boolean {
+  if (CONTACT_KINDS.has(info.kind)) return true;
+  if (personalWording(info.label) || residenceWording(info.label) || personalWording(info.name) || residenceWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
+  if (fillKey !== undefined && fillKey !== "" && (personalKeys.has(fillKey) || personalToken(fillKey))) return true;
+  return value.some(v => personalValueText(v) || heldValues.has(norm(v)));
+}
+
+/** The values looked for inside other text: at most this many, each this many characters at most and at least. */
+const MAX_IDENT = 2000;
+/**
+ * Stands alone in identifyingWords' list when the bank held more identifying words than MAX_IDENT: nothing can then be
+ * checked against all of them, so every non-empty text holds one (holdsIdentifying fails closed). vani's identOverflow.
+ */
+const IDENT_OVERFLOW = "\u0000overflow";
+const MAX_IDENT_CHARS = 200;
+const MIN_IDENT_CHARS = 3;
+
+/** Lowercase words of s, accents dropped, one space apart: what a whole-word comparison reads ("Ada" is not in "Adapt"). */
+function words(s: string): string {
+  // NFKD folds lookalikes (fullwidth, math letters) and splits accents off, which are dropped: "Zqéda" and "Zqe\u0301da" read
+  // alike (vani's compatFold and foldAccents; test/vectors/accent-fold.json).
+  return s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/**
+ * Whether a personal answer's values identify the person wherever they appear on a page: a contact kind or a value with
+ * a contact shape, or a wording that names the applicant's own name or a contact detail of the applicant
+ * (identifyingWording). Not one that is personal only for its subject (a work-authorization "Yes" is everyday text
+ * elsewhere), not a place (a saved city or country is an option in many lists), and not a contact word in another
+ * wording ("Phone Device Type" = "Mobile").
+ */
+function identifyingAnswer(a: Pick<Answer, "key" | "labels" | "kind" | "value">): boolean {
+  if (CONTACT_KINDS.has(a.kind) || a.value.some(v => contactShaped(v))) return true;
+  const ws = [a.key, ...(Array.isArray(a.labels) ? a.labels : [])].filter((w): w is string => typeof w === "string");
+  return ws.some(identifyingWording);
+}
+
+/**
+ * The allow-lists (vani's autofill/personal.go: ownNameQualifiers, ownNameWords, nameWords, otherParty, contactDetailRE; these
+ * must match its lists word for word, and test/vectors/personal-containment.json, own_names and scenarios, is the check).
+ * Which saved answers are looked for inside other text is decided by allow-list, never by the words personalWording reads
+ * as personal (that reading withholds a value as an answer; "Phone Device Type" = "Mobile" is withheld but must not hide
+ * a "Mobile development experience?" field). A wording with a name word names the APPLICANT'S OWN NAME when it is just
+ * "name", or carries an own-name qualifier, and names no other person or party. A wording with no name word names a
+ * contact detail of the applicant when it is, whole, one of CONTACT_DETAIL (an autocomplete token such as "address-line1"
+ * reads as its words). A value with a contact shape is searched for whatever it is filed under (identifyingAnswer). The
+ * value of any personal answer is withheld whatever this says.
+ */
+const OWN_NAME_QUALIFIERS: readonly string[] = ["first", "last", "given", "family", "middle", "full", "legal", "preferred", "additional", "your"];
+const OWN_NAME_WORDS: readonly string[] = ["surname", "forename", "nickname", "firstname", "lastname", "fullname"];
+const NAME_WORDS: readonly string[] = ["name", "names", "username"];
+const OTHER_PARTY: readonly string[] = [
+  "contact", "emergency", "reference", "referee", "referrer", "referring", "referral", "employee", "employer",
+  "manager", "supervisor", "recruiter", "spouse", "partner", "parent", "guardian", "mother", "father", "relative",
+  "friend", "company", "school", "university", "college", "institution", "organisation", "organization",
+  "position", "role", "job", "title", "file", "document", "user", "username", "login",
+];
+
+const wordsOf = (w: string): string[] => words(w).split(" ").filter(p => p !== "");
+
+/** Whether a wording names the applicant's own name (vani's ownNameWording). */
+export function ownNameWording(w: string): boolean {
+  const ps = wordsOf(w);
+  if (ps.some(p => OTHER_PARTY.includes(p))) return false;
+  if (ps.length === 1 && ps[0] === "name") return true;
+  if (ps.some(p => OWN_NAME_WORDS.includes(p))) return true;
+  return ps.some(p => p === "name" || p === "names") && ps.some(p => OWN_NAME_QUALIFIERS.includes(p));
+}
+
+/**
+ * A whole wording (as words) that names a contact detail of the applicant: optional lead words ("what is your", "home",
+ * "preferred"), the detail, optional trailing words ("number", "address", "profile", "line 2", "optional"), brackets left
+ * out. Whole, so "Phone Device Type", "Address type", "Preferred contact method" and "Work site" are not. The same pattern
+ * as vani's contactDetailRE.
+ */
+const CONTACT_DETAIL = /^(?:(?:your|my|primary|secondary|personal|home|current|mailing|permanent|residential|billing|work|business|preferred|legal|contact|alternate|main|what|is|the|please|enter|provide|a|an|optional|required) )*(?:e ?mail|emails|contact number|(?:phone|telephone|tel|mobile|cell|cellphone|fax)|(?:street )?address|street|(?:zip|postal)(?: (?:or )?(?:zip|postal))?(?: ?code)?|(?:post|pin) ?code|linked ?in|git ?hub|git ?lab|twitter|instagram|facebook|mastodon|bluesky|skype|telegram|whatsapp|discord|handle|contact (?:info|information|details?)|web ?site|personal site|homepage|home page|portfolio|url|link|links)(?: (?:optional|required|number|no|phone|handle|address|url|link|profile|page|account|national|line ?[0-9]|[0-9]))*$/;
+
+/** The bracketed parts of a wording ("Street address (optional)"); vani's asides. */
+const ASIDES = /\([^)]*\)|\[[^\]]*\]/g;
+
+/** Whether one wording of an answer makes its value searchable inside other text (vani's identifyingWording). */
+export function identifyingWording(w: string): boolean {
+  if (wordsOf(w).some(p => NAME_WORDS.includes(p) || OWN_NAME_WORDS.includes(p))) return ownNameWording(w);
+  return CONTACT_DETAIL.test(words(w.replace(ASIDES, " ")));
+}
+
+/**
+ * The identifying values (identifyingAnswer) as words, longest first: each value, and each word of three letters or more
+ * of a name, so "Ada" is found in "Thanks, Ada" when "Ada Lovelace" is saved.
+ */
+export function identifyingWords(answers: readonly Answer[]): string[] {
+  const out = new Set<string>();
+  let overflow = false;
+  const add = (s: string): void => {
+    const w = words(s);
+    if (w.length < MIN_IDENT_CHARS || w.length > MAX_IDENT_CHARS || out.has(w)) return;
+    if (out.size >= MAX_IDENT) { overflow = true; return; }
+    out.add(w);
+  };
+  for (const a of answers) {
+    if (!Array.isArray(a.value) || !identifyingAnswer(a)) continue;
+    const named = [a.key, ...a.labels].some(w => typeof w === "string" && ownNameWording(w));
+    for (const v of a.value) {
+      if (typeof v !== "string") continue;
+      add(v);
+      // Its words as words reads them, so "Ada," in "Ada, Lovelace" is "ada".
+      if (named && v.length <= 60) for (const p of wordsOf(v)) if (/^\p{L}{3,}$/u.test(p)) add(p);
+    }
+  }
+  if (overflow) return [IDENT_OVERFLOW];
+  return [...out].sort((x, y) => y.length - x.length);
+}
+
+/** Whether text holds one of the identifying words as a whole word, in any case. */
+export function holdsIdentifying(text: string, idents: readonly string[]): boolean {
+  if (idents.length === 0) return false;
+  if (idents.length === 1 && idents[0] === IDENT_OVERFLOW) return text.trim() !== "";
+  const t = ` ${words(text)} `;
+  return idents.some(w => t.includes(` ${w} `));
 }
 
 const utf8 = new TextEncoder();
@@ -196,6 +385,17 @@ export function norm(s: string): string {
  * person's country may be near its end), then the rest in page order; the result keeps the page's order.
  */
 export function sendOptions(options: readonly string[], value: readonly string[], wanted: ReadonlySet<string>): string[] {
+  const all = pageOptions(options);
+  if (all.length <= MAX_OPTIONS) return all;
+  const held = new Set(value.map(norm));
+  const keep = new Set<number>();
+  all.forEach((o, i) => { if (keep.size < MAX_OPTIONS && (held.has(norm(o)) || wanted.has(norm(o)))) keep.add(i); });
+  for (let i = 0; i < all.length && keep.size < MAX_OPTIONS; i++) keep.add(i);
+  return all.filter((_, i) => keep.has(i));
+}
+
+/** A choice field's options as the page lists them, cleaned: blank, over-long and repeated ones left out, none dropped for count. */
+function pageOptions(options: readonly string[]): string[] {
   const all: string[] = [];
   const seen = new Set<string>();
   for (const o of options) {
@@ -205,27 +405,46 @@ export function sendOptions(options: readonly string[], value: readonly string[]
     seen.add(t);
     all.push(t);
   }
-  if (all.length <= MAX_OPTIONS) return all;
-  const held = new Set(value.map(norm));
-  const keep = new Set<number>();
-  all.forEach((o, i) => { if (keep.size < MAX_OPTIONS && (held.has(norm(o)) || wanted.has(norm(o)))) keep.add(i); });
-  for (let i = 0; i < all.length && keep.size < MAX_OPTIONS; i++) keep.add(i);
-  return all.filter((_, i) => keep.has(i));
+  return all;
 }
 
 function wireValues(vs: readonly string[]): string[] {
   return vs.filter(v => typeof v === "string" && v.trim() !== "").slice(0, MAX_VALUES).map(v => clip(v, MAX_VALUE_CHARS));
 }
 
-function wireAnswer(a: Answer): WireAnswer | null {
+/** Whether a key or wording leaks: it has the shape of a contact value or holds an identifying word (vani's PersonalShape and holds). */
+function leaksNamed(s: string, idents: readonly string[]): boolean {
+  return personalShape(s) || holdsIdentifying(s, idents);
+}
+
+/** Whether any string leaks: a saved identifying word as whole words, or an email- or phone-shaped token (vani's withholding.leaks). */
+function leaks(s: string, idents: readonly string[]): boolean {
+  return holdsIdentifying(s, idents) || contactToken(s);
+}
+
+/**
+ * The one place every string of the request passes before it is sent: any string that still leaks is blanked, whichever
+ * input it came from. The reads in buildAutofillRequest decide what is left out whole (a field, an answer, a wording, a
+ * posting line); this holds when an input is added and none of them knows it (vani's withholding.scrub).
+ */
+function scrub<T>(x: T, idents: readonly string[]): T {
+  if (typeof x === "string") return (leaks(x, idents) ? "" : x) as T;
+  if (Array.isArray(x)) return x.map(v => scrub(v, idents)) as T;
+  if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, scrub(v, idents)])) as T;
+  return x;
+}
+
+function wireAnswer(a: Answer, withheld: boolean, idents: readonly string[]): WireAnswer | null {
   if (typeof a.key !== "string" || a.key === "" || utf8.encode(a.key).length > MAX_KEY_BYTES) return null;
   if (!Array.isArray(a.value)) return null;
   const value = a.value.filter(v => typeof v === "string" && v.trim() !== "");
   // A saved answer is sent whole or not at all: a cut value would be a different answer, and "basis: bank" means a copy.
   if (value.length === 0 || value.length > MAX_VALUES || value.some(v => v.length > MAX_VALUE_CHARS)) return null;
-  const labels = (Array.isArray(a.labels) ? a.labels : []).filter(l => typeof l === "string" && l !== "" && l.length <= MAX_LABEL_CHARS).slice(-MAX_LABELS_PER_ANSWER);
+  // A wording with the shape of a contact value, or holding a saved identifying value, is dropped; the answer still goes with its key.
+  const labels = (Array.isArray(a.labels) ? a.labels : []).filter(l => typeof l === "string" && l !== "" && l.length <= MAX_LABEL_CHARS && !leaksNamed(l, idents)).slice(-MAX_LABELS_PER_ANSWER);
   return {
-    key: a.key, value,
+    key: a.key,
+    ...(withheld ? { value_withheld: true as const } : { value }),
     ...(labels.length ? { labels } : {}),
     ...(a.kind ? { kind: a.kind } : {}),
     ...(a.updatedAt ? { updated_at: a.updatedAt } : {}),
@@ -246,6 +465,8 @@ export interface Trimmed {
   fields: number;
   /** Saved answers past MAX_BANK or the byte budget (the oldest). */
   answers: number;
+  /** Personal values not sent (personalAnswer, personalField): each such answer sent without its value or left out for its key, and each such field. */
+  withheld: number;
 }
 
 export interface BuiltRequest {
@@ -256,6 +477,10 @@ export interface BuiltRequest {
   fields: ReadonlyMap<string, WireField>;
   /** Each sent saved answer, by key. */
   bank: ReadonlyMap<string, WireAnswer>;
+  /** Each sent saved answer's values as the bank holds them, by key: what a withheld answer the reply names is filled with. */
+  local: ReadonlyMap<string, readonly string[]>;
+  /** Each sent choice field's options as the page lists them (all of them, past MAX_OPTIONS too), by id. */
+  localOptions: ReadonlyMap<string, readonly string[]>;
   trimmed: Trimmed;
   bytes: number;
 }
@@ -285,28 +510,58 @@ function largest(max: number, fits: (n: number) => boolean): number {
  */
 export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildOptions): { ok: true; built: BuiltRequest } | { ok: false; error: string } {
   const selfId = o.bank.settings?.captureSelfId === true;
-  const trimmed: Trimmed = { excludedFields: 0, excludedAnswers: 0, fields: 0, answers: 0 };
+  const trimmed: Trimmed = { excludedFields: 0, excludedAnswers: 0, fields: 0, answers: 0, withheld: 0 };
 
   const answers: WireAnswer[] = [];
-  for (const a of Object.values(o.bank.answers ?? {})) {
-    if (typeof a !== "object" || a === null || answerExcluded(a, selfId)) { trimmed.excludedAnswers++; continue; }
+  const local = new Map<string, readonly string[]>();
+  // Every personal answer in the bank, sent or not, so a field Fill wrote from one is known for what it holds.
+  const personalKeys = new Set<string>();
+  const heldValues = new Set<string>();
+  const leftOut = new Set<string>();
+  const all = Object.values(o.bank.answers ?? {}).filter((a): a is Answer => typeof a === "object" && a !== null);
+  trimmed.excludedAnswers += Object.values(o.bank.answers ?? {}).length - all.length;
+  // A name or contact detail is looked for inside every other value, question and option, wherever it is saved.
+  const idents = identifyingWords(all.filter(a => personalAnswer(a)));
+  for (const a of all) {
+    const personal = personalAnswer(a) || (Array.isArray(a.value) && a.value.some(v => typeof v === "string" && holdsIdentifying(v, idents)));
+    if (personal) {
+      if (typeof a.key === "string") personalKeys.add(a.key);
+      for (const v of Array.isArray(a.value) ? a.value : []) {
+        const n = typeof v === "string" ? norm(v) : "";
+        if (n.length >= MIN_HELD_CHARS) heldValues.add(n);
+      }
+    }
+    if (answerExcluded(a, selfId)) { trimmed.excludedAnswers++; continue; }
     // Fill withholds it on this posting (match.reviewHeld), so the provider must not copy it in either.
     if (reviewHeld(a, o.pageKey ?? null)) { trimmed.excludedAnswers++; continue; }
-    const w = wireAnswer(a);
+    // A key that names a person or a contact detail would carry it into the request: the answer is left out whole (the provider
+    // cannot name it; Fill still fills it by its own match).
+    if (typeof a.key === "string" && leaksNamed(a.key, idents)) { leftOut.add(a.key); continue; }
+    const w = wireAnswer(a, personal, idents);
     if (!w) { trimmed.excludedAnswers++; continue; }
-    answers.push(w);
+    answers.push(scrub(w, idents));
+    local.set(a.key, a.value.filter(v => typeof v === "string" && v.trim() !== ""));
   }
   // Newest first, so trimming drops the oldest answers.
   answers.sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
   if (answers.length > MAX_BANK) { trimmed.answers += answers.length - MAX_BANK; answers.length = MAX_BANK; }
+  // Options past MAX_OPTIONS are chosen by the values sent, never by a personal one: which options survive would tell it.
   const wanted = new Set<string>();
-  for (const a of answers) for (const v of a.value) wanted.add(norm(v));
+  for (const a of answers) for (const v of a.value ?? []) wanted.add(norm(v));
 
   const fields: WireField[] = [];
   const at: number[] = [];
+  const localOptions = new Map<string, readonly string[]>();
+  let omitted = 0;
   sources.forEach((src, i) => {
     const info = src.info;
     if (fieldExcluded(info, selfId)) { trimmed.excludedFields++; return; }
+    // A question, name attribute or option that holds the person's name or contact detail is not sent at all.
+    if ([info.label, info.name, info.autocomplete, ...(Array.isArray(info.options) ? info.options : [])].some(t => typeof t === "string" && holdsIdentifying(t, idents))) {
+      trimmed.excludedFields++;
+      omitted++;
+      return;
+    }
     const label = clip(clean(info.label) || clean(info.name), MAX_LABEL_CHARS);
     if (label === "") { trimmed.excludedFields++; return; }
     if (fields.length >= MAX_FIELDS) { trimmed.fields++; return; }
@@ -314,12 +569,19 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
     // A lone checkbox reads "yes" or "no" (extract.readRefValue) and Fill checks it for "yes" (fill.setGroup), whatever
     // its label says: those are its options, so an index the provider picks is a value Fill can set.
     const single = info.kind === "checkbox" && (info.options?.length ?? 0) <= 1;
-    const options = single ? ["yes", "no"] : choice ? sendOptions(info.options ?? [], src.value, wanted) : [];
-    const value = wireValues(src.value);
+    // A value is read as it is sent: clipped to MAX_VALUE_CHARS, however long, never withheld for its length alone.
+    const held = src.value.map(v => (typeof v === "string" ? clip(v, MAX_VALUE_CHARS) : v));
+    const fillKey = src.filledBy?.key ?? src.match?.answer.key;
+    const withheld = personalField(info, held, fillKey, personalKeys, heldValues) || (fillKey !== undefined && leftOut.has(fillKey))
+      || held.some(v => typeof v === "string" && holdsIdentifying(v, idents));
+    const options = single ? ["yes", "no"] : choice ? sendOptions(info.options ?? [], withheld ? [] : held, wanted) : [];
+    const value = withheld ? [] : wireValues(held);
     const max = info.maxChars;
     const autocomplete = clip(clean(info.autocomplete), MAX_AUTOCOMPLETE_CHARS);
     const name = clip(clean(info.name), MAX_NAME_CHARS);
-    fields.push({
+    const fill = fillState(src);
+    if (fill.key !== undefined && leftOut.has(fill.key)) delete fill.key; // the provider was never shown that answer
+    fields.push(scrub({
       id: `a${fields.length}`, label, kind: info.kind,
       ...(options.length ? { options } : {}),
       // vani's IsChoice is the kind (or options): a choice kind with none read lists them only when opened.
@@ -328,20 +590,25 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
       ...(info.required ? { required: true } : {}),
       ...(typeof max === "number" && Number.isSafeInteger(max) && max >= 1 ? { max_chars: max } : {}),
       ...(value.length ? { value } : {}),
-      fill: fillState(src),
+      ...(withheld && wireValues(held).length > 0 ? { value_withheld: true as const } : {}),
+      fill,
       ...(autocomplete ? { autocomplete } : {}),
       ...(name ? { name } : {}),
-    });
+    }, idents));
+    // Every option the page lists, not only those sent: a withheld answer the reply names is matched against these.
+    if (choice && !single) localOptions.set(`a${fields.length - 1}`, pageOptions(info.options ?? []));
     at.push(i);
   });
   if (fields.length === 0) return { ok: false, error: "there are no fields on this page that Review may send" };
 
-  const job = {
+  // The posting is page text: a company or title that leaks is sent empty, and each description line that leaks is dropped (a web
+  // address alone does not: postings are full of company links). vani applies the same reading (withholding.posting).
+  const job = scrub({
     company: clip(clean(o.job.company), 200),
     title: clip(clean(o.job.title), 300),
-    description: clip(o.job.description.trim(), MAX_DESCRIPTION_CHARS),
+    description: clip(o.job.description.trim(), MAX_DESCRIPTION_CHARS).split("\n").filter(line => !leaks(line, idents)).join("\n"),
     url: pageUrl(o.href),
-  };
+  }, idents);
   const make = (nf: number, nb: number): AutofillRequest => ({
     v: 1,
     ...(o.provider ? { provider: o.provider } : {}),
@@ -360,10 +627,13 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   trimmed.answers += answers.length - nb;
   trimmed.fields += fields.length - nf;
   const request = make(nf, nb);
+  trimmed.withheld = request.bank.filter(a => a.value_withheld).length + request.fields.filter(f => f.value_withheld).length + omitted + leftOut.size;
   const index = new Map<string, number>();
   const byId = new Map<string, WireField>();
   request.fields.forEach((f, k) => { index.set(f.id, at[k]!); byId.set(f.id, f); });
-  return { ok: true, built: { request, index, fields: byId, bank: new Map(request.bank.map(a => [a.key, a])), trimmed, bytes: bytesOf(request) } };
+  const sentLocal = new Map(request.bank.map(a => [a.key, local.get(a.key) ?? []]));
+  const sentOptions = new Map(request.fields.flatMap(f => { const os = localOptions.get(f.id); return os ? [[f.id, os] as const] : []; }));
+  return { ok: true, built: { request, index, fields: byId, bank: new Map(request.bank.map(a => [a.key, a])), local: sentLocal, localOptions: sentOptions, trimmed, bytes: bytesOf(request) } };
 }
 
 /** What the person is told about a trimmed request; "" when nothing they would miss was left out. */
@@ -416,6 +686,8 @@ export interface ReviewReply {
   rejected: { id: string; why: string }[];
   /** What vani passed and this extension did not take, with the reason. */
   dropped: { id: string; why: string }[];
+  /** How many personal values vani kept out of the prompt (counts only). */
+  withheld: number;
 }
 
 /** Codes `vani autofill` adds, in words; p is the provider's name. */
@@ -450,10 +722,10 @@ function count(x: unknown): number {
 
 /** Whether every chosen option, or the text, is one of the named saved answers' values as it is (vani's fromBank, for text). */
 function isCopy(field: WireField, values: readonly string[] | undefined, text: string | undefined, from: readonly WireAnswer[]): boolean {
-  const vals = from.flatMap(a => a.value);
+  const vals = from.flatMap(a => a.value ?? []);
   if (text !== undefined) {
     const want = norm(text);
-    return want !== "" && (vals.some(v => norm(v) === want) || from.some(a => a.value.length > 1 && norm(a.value.join(", ")) === want));
+    return want !== "" && (vals.some(v => norm(v) === want) || from.some(a => (a.value?.length ?? 0) > 1 && norm((a.value ?? []).join(", ")) === want));
   }
   if (!values || values.length === 0) return false;
   // A choice is a copy when Fill itself would pick that option from a named answer's value (match.mapChoiceFor over the
@@ -462,8 +734,43 @@ function isCopy(field: WireField, values: readonly string[] | undefined, text: s
   return values.every(opt => vals.some(v => { const m = mapChoiceFor(v, opts, field.label); return m !== null && !m.inferred && m.option === opt; }));
 }
 
+/**
+ * A set from one saved answer the provider was not shown (vani's value_withheld), filled here with the value the bank
+ * holds: a text field takes it as it is (several values joined as vani joins them), a choice takes the options Fill itself
+ * would pick for it (match.mapChoiceFor, never an inferred one), and a choice whose options were not read takes it only
+ * when it is one value. The proposal must carry no value of its own.
+ */
+function withheldPick(p: Record<string, unknown>, field: WireField, from: string[], values: readonly string[], pageOpts: readonly string[] | undefined, reason: string): Proposal | string {
+  const noIndexes = p.option_indexes === undefined || (Array.isArray(p.option_indexes) && p.option_indexes.length === 0);
+  const noText = p.text === undefined || (typeof p.text === "string" && p.text.trim() === "");
+  if (!noIndexes || !noText || p.values !== undefined) return "a value for a saved answer the provider was not shown";
+  if (from.length !== 1) return "a saved answer the provider was not shown can only be named alone";
+  if (p.basis !== "bank") return "a value built from a saved answer the provider was not shown";
+  if (values.length === 0) return "the saved answer it names holds no value";
+  const confidence: Proposal["confidence"] = p.confidence === "high" ? "high" : "low";
+  const base = { id: field.id, action: "set" as const, from, basis: "bank" as const, confidence, reason, copy: true };
+  const choice = CHOICE_KINDS.has(field.kind) || field.options !== undefined;
+  if (field.options_unknown === true || !choice) {
+    if (field.options_unknown === true && values.length !== 1) return "the field's options are unknown and the saved answer holds several values";
+    const text = values.length === 1 ? values[0]!.trim() : values.join(", ");
+    if (text === "" || text.length > MAX_VALUE_CHARS) return "the saved answer cannot be written as it is";
+    if (field.max_chars !== undefined && text.length > field.max_chars) return `the saved answer is ${text.length} characters and the field takes ${field.max_chars}`;
+    return { ...base, text };
+  }
+  // Every option the page lists, so a saved country past the 200 sent is still found; Fill maps it onto the page again.
+  const opts = [...(pageOpts ?? field.options ?? [])];
+  const picked: string[] = [];
+  for (const v of values) {
+    const m = mapChoiceFor(v, opts, field.label);
+    if (m === null || m.inferred) return "the saved answer is none of the field's options";
+    if (!picked.includes(m.option)) picked.push(m.option);
+  }
+  if (picked.length > 1 && !field.multi) return "the saved answer is several options for a single choice";
+  return { ...base, values: picked };
+}
+
 /** One proposal checked against the field as sent; the reason when it is not taken. */
-function checkProposal(p: Record<string, unknown>, field: WireField, bank: ReadonlyMap<string, WireAnswer>): Proposal | string {
+function checkProposal(p: Record<string, unknown>, field: WireField, bank: ReadonlyMap<string, WireAnswer>, local: ReadonlyMap<string, readonly string[]>, localOptions: ReadonlyMap<string, readonly string[]>): Proposal | string {
   const reason = str(p.reason, MAX_REASON_CHARS * 2).trim().slice(0, MAX_REASON_CHARS);
   if (p.action === "flag") {
     if (reason === "") return "a flag with no reason";
@@ -474,6 +781,13 @@ function checkProposal(p: Record<string, unknown>, field: WireField, bank: Reado
   if (field.fill.state === "typed") return "the person typed this value";
   if (!Array.isArray(p.from) || p.from.length === 0 || !p.from.every(k => typeof k === "string" && bank.has(k))) return "it does not name saved answers that were sent";
   const from = [...new Set(p.from as string[])];
+  const withheld = from.some(k => bank.get(k)!.value_withheld === true);
+  // vani withholds by its own reading too, so a pick it marks is filled from the bank whether or not this extension withheld it.
+  if (p.value_withheld === true || withheld) {
+    if (from.length !== 1) return "a saved answer the provider was not shown can only be named alone";
+    if (p.value_withheld !== true) return "a value for a saved answer the provider was not shown";
+    return withheldPick(p, field, from, local.get(from[0]!) ?? [], localOptions.get(field.id), reason);
+  }
   if (p.basis !== "bank" && p.basis !== "derived") return "no basis";
   const basis = p.basis;
   const confidence: Proposal["confidence"] = p.confidence === "high" && basis === "bank" ? "high" : "low";
@@ -524,7 +838,7 @@ function checkProposal(p: Record<string, unknown>, field: WireField, bank: Reado
  * request as sent: unknown or repeated ids, options out of range, text over the field's limit, a flag with no
  * reason, a set on a typed field, and a "bank" value that is not the named answer are dropped and counted.
  */
-export function parseAutofillReply(x: unknown, sent: Pick<BuiltRequest, "fields" | "bank">, provider: string): ReviewReply | JobFailure {
+export function parseAutofillReply(x: unknown, sent: Pick<BuiltRequest, "fields" | "bank" | "local" | "localOptions">, provider: string): ReviewReply | JobFailure {
   if (isRecord(x) && (typeof x.error === "string" || (x.ok === false && typeof x.code === "string"))) {
     const named = typeof x.provider === "string" && x.provider !== "" ? x.provider : provider;
     return autofillFailure(typeof x.code === "string" ? x.code : "provider", typeof x.error === "string" ? x.error : "", named);
@@ -541,7 +855,7 @@ export function parseAutofillReply(x: unknown, sent: Pick<BuiltRequest, "fields"
     if (done.has(id)) { dropped.push({ id, why: "a second proposal for the same field" }); continue; }
     done.add(id);
     if (p.action === "keep") continue;
-    const r = checkProposal(p, field, sent.bank);
+    const r = checkProposal(p, field, sent.bank, sent.local, sent.localOptions);
     if (typeof r === "string") dropped.push({ id, why: r }); else proposals.push(r);
   }
   const rejected = Array.isArray(x.rejected)
@@ -549,7 +863,7 @@ export function parseAutofillReply(x: unknown, sent: Pick<BuiltRequest, "fields"
     : [];
   return {
     ok: true, provider: str(x.provider, 100) || provider, model: str(x.model, 100), ms: count(x.ms), kept: count(x.kept),
-    proposals, rejected, dropped,
+    proposals, rejected, dropped, withheld: count(x.withheld),
   };
 }
 

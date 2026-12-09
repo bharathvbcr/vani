@@ -220,6 +220,17 @@ function panelTrust(): void {
   const person = mk(() => true);
   for (const l of ["Fill", "Undo"]) press(person.el, l);
   check("panel trust: a click the check accepts runs Fill and Undo", calls.join() === "fill,undo", calls.join());
+  // The folded pill's own Fill: the same person-only click, so a minimised panel fills without being expanded.
+  calls.length = 0;
+  for (const [p, who] of [[scripted, "scripted"], [person, "person"]] as const) {
+    p.setMinimized(true);
+    p.quickFill.click();
+    p.setMinimized(false);
+    calls.push(`${who}:${p.quickFill.classList.contains("quick-fill")}`);
+  }
+  check("panel pill: its Fill runs Fill for a person's click only", calls.join() === "scripted:true,fill,person:true", calls.join());
+  person.setBusy(true);
+  check("panel pill: busy disables the pill's Fill too", person.quickFill.hasAttribute("disabled"));
 }
 
 /** A label derived from an id that carries a run of 16+ hex digits is no label: it is never matched, saved as a key or sent to the meaning check. */
@@ -1470,7 +1481,9 @@ async function ownTextParity(): Promise<void> {
       <div><textarea>t</textarea><p>deep <script>s()</script><style>.a{}</style>text</p></div></div>
     <fieldset id="ot4"><legend>Legend <em>here</em></legend><input type="radio"> Yes</fieldset>
     <span id="ot5" aria-hidden="true">root is hidden but is the element asked about</span>
-    <div id="ot6"></div>`;
+    <div id="ot6"></div>
+    <label id="ot7"><span class="icon"><svg viewBox="0 0 1 1"><title>SVGs not supported by this browser</title><text>SVGs not supported by this browser</text></svg></span>Race</label>
+    <div id="ot8"><div class="label"><svg viewBox="0 0 1 1"><text>SVGs not supported by this browser</text></svg></div><p>Gender</p></div>`;
   document.body.appendChild(box);
   let mismatches = 0, compared = 0;
   const detail: string[] = [];
@@ -1485,6 +1498,9 @@ async function ownTextParity(): Promise<void> {
   check(`ownText matches the clone-based read on all ${compared} elements of the page`, mismatches === 0 && compared > 100, detail.join(" | "));
   check("ownText skips controls, options, scripts and aria-hidden parts", ownText(box.querySelector("#ot3")!) === "Q kept: the value is case-sensitive deep text", ownText(box.querySelector("#ot3")!));
   check("ownText reads an element that itself matches what it skips", ownText(box.querySelector("#ot2")!) === "Press me" && ownText(box.querySelector("#ot5")!) !== "");
+  // Workable's icon fallback text was saved as the question of eight self-ID groups (bank, 2026-12-07); this markup is INFERRED.
+  check("ownText leaves out an icon's svg text", ownText(box.querySelector("#ot7")!) === "Race", ownText(box.querySelector("#ot7")!));
+  check("ownText: an element holding only an svg has no text", ownText(box.querySelector("#ot8 .label")!) === "", ownText(box.querySelector("#ot8 .label")!));
   box.remove();
 }
 

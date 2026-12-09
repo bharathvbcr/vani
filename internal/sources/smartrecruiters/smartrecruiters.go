@@ -66,6 +66,11 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
+// UnknownCompanyReadsEmpty states the first fact in the package comment once,
+// for the reports that name an empty board: this API cannot tell an unknown
+// company from one with no postings (TestEmptyBoardIsAValidEmptyListing).
+const UnknownCompanyReadsEmpty = true
+
 const (
 	base = "https://api.smartrecruiters.com/v1/companies/"
 	// postingHost is where a posting's own page and apply link live (postingUrl

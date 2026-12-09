@@ -1,0 +1,207 @@
+{
+ "comment": "Synthetic cases for the one personal-data classifier (Go internal/decide/fieldtriage Personal and PersonalValue; extension/src/legal.ts personalWording and personalValue). Read by go test (internal/autofill) and bun test (autofill-personal.test.ts) so the two cannot drift. No real person's data.",
+ "wordings": [
+  {
+   "text": "First name",
+   "personal": true
+  },
+  {
+   "text": "Last Name *",
+   "personal": true
+  },
+  {
+   "text": "Preferred name",
+   "personal": true
+  },
+  {
+   "text": "Former names",
+   "personal": true
+  },
+  {
+   "text": "Full legal name",
+   "personal": true
+  },
+  {
+   "text": "given-name",
+   "personal": true
+  },
+  {
+   "text": "family_name",
+   "personal": true
+  },
+  {
+   "text": "Email address",
+   "personal": true
+  },
+  {
+   "text": "E-mail",
+   "personal": true
+  },
+  {
+   "text": "Phone number",
+   "personal": true
+  },
+  {
+   "text": "Mobile",
+   "personal": true
+  },
+  {
+   "text": "Street address",
+   "personal": true
+  },
+  {
+   "text": "Address line 2",
+   "personal": true
+  },
+  {
+   "text": "City",
+   "personal": true
+  },
+  {
+   "text": "State / Province",
+   "personal": true
+  },
+  {
+   "text": "ZIP / Postal code",
+   "personal": true
+  },
+  {
+   "text": "Country of residence",
+   "personal": true
+  },
+  {
+   "text": "LinkedIn profile",
+   "personal": true
+  },
+  {
+   "text": "GitHub URL",
+   "personal": true
+  },
+  {
+   "text": "Personal website",
+   "personal": true
+  },
+  {
+   "text": "Are you legally authorized to work in the United States?",
+   "personal": true
+  },
+  {
+   "text": "Will you now or in the future require visa sponsorship?",
+   "personal": true
+  },
+  {
+   "text": "Citizenship status",
+   "personal": true
+  },
+  {
+   "text": "Work permit",
+   "personal": true
+  },
+  {
+   "text": "Do you need H-1B sponsorship?",
+   "personal": true
+  },
+  {
+   "text": "Сitizenship",
+   "personal": true
+  },
+  {
+   "text": "Gender",
+   "personal": true
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "personal": true
+  },
+  {
+   "text": "Years of Go experience",
+   "personal": false
+  },
+  {
+   "text": "Why do you want to join our team?",
+   "personal": false
+  },
+  {
+   "text": "How did you hear about us?",
+   "personal": false
+  },
+  {
+   "text": "Notice period",
+   "personal": false
+  },
+  {
+   "text": "Preferred work arrangement",
+   "personal": false
+  },
+  {
+   "text": "Programming languages",
+   "personal": false
+  },
+  {
+   "text": "Expected start date",
+   "personal": false
+  }
+ ],
+ "values": [
+  {
+   "text": "zq7@example.invalid",
+   "personal": true
+  },
+  {
+   "text": "https://zq7.example.invalid/portfolio",
+   "personal": true
+  },
+  {
+   "text": "www.example.invalid",
+   "personal": true
+  },
+  {
+   "text": "+1 555 010 7777",
+   "personal": true
+  },
+  {
+   "text": "(555) 010-7777",
+   "personal": true
+  },
+  {
+   "text": "555-0100",
+   "personal": true
+  },
+  {
+   "text": "I am a US citizen",
+   "personal": true
+  },
+  {
+   "text": "Yes, I require sponsorship",
+   "personal": true
+  },
+  {
+   "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "personal": true
+  },
+  {
+   "text": "Two weeks",
+   "personal": false
+  },
+  {
+   "text": "2019-2023",
+   "personal": false
+  },
+  {
+   "text": "Go, Rust, Python",
+   "personal": false
+  },
+  {
+   "text": "Yes",
+   "personal": false
+  },
+  {
+   "text": "Fully remote",
+   "personal": false
+  },
+  {
+   "text": "2027-01-04",
+   "personal": false
+  }
+ ]
+}

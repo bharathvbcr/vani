@@ -1,0 +1,179 @@
+{
+ "comment": "The autofill review's request and reply with personal values withheld (synthetic). request: what extension/src/autofilljob.ts builds (autofill-personal.test.ts rebuilds it); vani decodes it strictly and checks model_reply into vani_reply (internal/autofill personal_test.go); the extension fills each value_withheld pick from its own bank into applied.",
+ "request": {
+  "v": 1,
+  "provider": "claude-code",
+  "job": {
+   "company": "Acme",
+   "title": "Engineer",
+   "description": "Build things.",
+   "url": "https://boards.example.invalid/acme/1"
+  },
+  "fields": [
+   {
+    "id": "a0",
+    "label": "Legal first name",
+    "kind": "text",
+    "value_withheld": true,
+    "fill": {
+     "state": "confident",
+     "key": "first name"
+    }
+   },
+   {
+    "id": "a1",
+    "label": "Are you legally authorized to work in the United States?",
+    "kind": "radio",
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "fill": {
+     "state": "none"
+    }
+   },
+   {
+    "id": "a2",
+    "label": "Email",
+    "kind": "email",
+    "fill": {
+     "state": "none"
+    }
+   },
+   {
+    "id": "a3",
+    "label": "Years of Go",
+    "kind": "text",
+    "value": [
+     "7"
+    ],
+    "fill": {
+     "state": "confident",
+     "key": "years of go"
+    }
+   },
+   {
+    "id": "a4",
+    "label": "Preferred work arrangement (search)",
+    "kind": "select",
+    "options_unknown": true,
+    "fill": {
+     "state": "none"
+    }
+   }
+  ],
+  "bank": [
+   {
+    "key": "first name",
+    "labels": [
+     "First name"
+    ],
+    "value_withheld": true,
+    "kind": "text",
+    "updated_at": "2026-11-01T00:00:00.000Z"
+   },
+   {
+    "key": "email",
+    "labels": [
+     "Email"
+    ],
+    "value_withheld": true,
+    "kind": "email",
+    "updated_at": "2026-11-01T00:00:00.000Z"
+   },
+   {
+    "key": "work authorization",
+    "labels": [
+     "Are you legally authorized to work in the United States?"
+    ],
+    "value_withheld": true,
+    "kind": "radio",
+    "updated_at": "2026-11-01T00:00:00.000Z"
+   },
+   {
+    "key": "years of go",
+    "labels": [
+     "Years of Go"
+    ],
+    "value": [
+     "7"
+    ],
+    "kind": "text",
+    "updated_at": "2026-11-01T00:00:00.000Z"
+   },
+   {
+    "key": "arrangement",
+    "labels": [
+     "Preferred work arrangement"
+    ],
+    "value": [
+     "Fully remote"
+    ],
+    "kind": "text",
+    "updated_at": "2026-11-01T00:00:00.000Z"
+   }
+  ]
+ },
+ "model_reply": "{\"fields\":[{\"id\":\"a0\",\"action\":\"keep\",\"reason\":\"Fill used the saved first name\"},{\"id\":\"a1\",\"action\":\"set\",\"from\":[\"work authorization\"],\"basis\":\"bank\",\"confidence\":\"high\",\"reason\":\"saved answer to this question\"},{\"id\":\"a2\",\"action\":\"set\",\"from\":[\"email\"],\"basis\":\"bank\",\"confidence\":\"high\",\"reason\":\"saved email\"},{\"id\":\"a3\",\"action\":\"set\",\"text\":\"zq7guess@example.invalid\",\"from\":[\"email\"],\"basis\":\"bank\",\"confidence\":\"high\",\"reason\":\"a guessed value\"},{\"id\":\"a4\",\"action\":\"set\",\"text\":\"Fully remote\",\"from\":[\"arrangement\"],\"basis\":\"bank\",\"confidence\":\"high\",\"reason\":\"saved arrangement\"}]}",
+ "vani_reply": {
+  "fields": [
+   {
+    "id": "a1",
+    "action": "set",
+    "from": [
+     "work authorization"
+    ],
+    "basis": "bank",
+    "confidence": "high",
+    "reason": "saved answer to this question",
+    "value_withheld": true
+   },
+   {
+    "id": "a2",
+    "action": "set",
+    "from": [
+     "email"
+    ],
+    "basis": "bank",
+    "confidence": "high",
+    "reason": "saved email",
+    "value_withheld": true
+   },
+   {
+    "id": "a4",
+    "action": "set",
+    "text": "Fully remote",
+    "from": [
+     "arrangement"
+    ],
+    "basis": "bank",
+    "confidence": "high",
+    "reason": "saved arrangement"
+   }
+  ],
+  "kept": 1,
+  "rejected": [
+   {
+    "id": "a3",
+    "why": "a value for a saved answer the model was not shown: only its key may be named"
+   }
+  ],
+  "withheld": 4
+ },
+ "applied": [
+  {
+   "id": "a1",
+   "values": [
+    "Yes"
+   ]
+  },
+  {
+   "id": "a2",
+   "text": "zq7@example.invalid"
+  },
+  {
+   "id": "a4",
+   "text": "Fully remote"
+  }
+ ]
+}

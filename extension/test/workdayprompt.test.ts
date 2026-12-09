@@ -1301,14 +1301,14 @@ describe("a hand-picked Type to Add Skills is saved and filled on another tenant
       const m = matchField({ ...skillInfo(p.input, label), name: "" }, bank, HOST_B);
       seen[label] = m ? { via: m.via, score: m.score, review: m.review } : null;
     }
-    // Every wording that normalizes to the saved key is a label match at 0.9 (>= CONFIDENT 0.85): green. The one-word-off wording is a
-    // fuzzy 0.85, still confident; a shorter wording is a fuzzy 0.733: matched, but yellow (review).
+    // Every wording that normalizes to the saved key is a label match at 0.9 (>= CONFIDENT 0.85): green. A near wording ("Type to Add
+    // Skill", "Add Skills") asks the Skills intent (intents.ts), so it is an intent match at 0.88: green too.
     const same = { via: "label", score: 0.9, review: false };
     expect(seen).toEqual({
       [SKILLS]: same, "Type to add skills": same, "TYPE TO ADD SKILLS": same, "Type  to   Add Skills": same,
       "Type to Add Skills*": same, "Type to Add Skills :": same, "Type to Add Skills (required)": same,
-      "Type to Add Skill": { via: "fuzzy", score: 0.85, review: false },
-      "Add Skills": { via: "fuzzy", score: 0.7333333333333333, review: true },
+      "Type to Add Skill": { via: "intent", score: 0.88, review: false },
+      "Add Skills": { via: "intent", score: 0.88, review: false },
     });
   });
 

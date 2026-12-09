@@ -24,6 +24,9 @@ import { PROMPT_POPUP, popupInput } from "./workdayprompt";
  * ran Vani on must not turn the query into an answer when you press Enter.
  */
 export const MIN_FORM_FIELDS = 3;
+/** Kinds a page fills from a resume or profile, and the most such fields one step may teach (tracker pageFilledCandidate). */
+const PAGE_FILLED_KINDS: ReadonlySet<FieldInfo["kind"]> = new Set(["text", "date", "select"]);
+const MAX_PAGE_FILLED = 40;
 const MAX_PENDING = 1000;
 /** The background refuses a capture message with more fields than this. */
 const MAX_SEND = 500;
@@ -499,15 +502,19 @@ export function createTracker(d: TrackerDeps): Tracker {
    * count is honest), a combobox/ARIA widget the user operated (`operated`), or every field (`all`). With
    * `none` the scan only counts questions: a flush the page can trigger itself reads no DOM.
    */
-  function fromDom(read: "none" | "operated" | "all"): void {
+  /** `step`: a flush the person caused (their Next, Enter or submit), the only read that learns page-filled values. */
+  function fromDom(read: "none" | "operated" | "all", step = false): void {
     try {
       const scan = rescan();
       // Whether this is a form must not depend on which questions are visible enough to capture.
       peak = Math.max(peak, scan.refs.length);
       if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanForm(d.doc).refs.length);
+      let pageFilled = 0;
       for (const r of scan.refs) {
         const f = withReviewTags(r.info, r.els[0]);
         if (f.kind === "password" || classify(f) === "secret") fold(f);
+        // Only at the person's own step: a snapshot runs after any page event, a page script's too, so it never learns one.
+        else if (step && read === "operated" && pageFilled < MAX_PAGE_FILLED && pageFilledCandidate(r, f)) { pageFilled++; fold({ ...f, value: readRefValue(r), pageFilled: true }); }
         else if (read === "operated" && workdayDate(r) && operatedWidget(r)) absorb(r); // held to the person's first-event value
         // Save reads every date, but not one a Fill pass may be half-way through (a new month over the old year): it is deferred
         // like any read during a pass, and one the pass has not started on is read at once (readUntouched).
@@ -528,6 +535,29 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   function snapshot(all = false): void { fromDom(all ? "all" : "operated"); }
 
+  /**
+   * A field the page filled on its own that the person moves on with, read at their own step or submit (flushByUser): a resume
+   * parser's school, GPA or job dates. Only a field no trusted event, widget operation or Fill write ever reached, holding a value,
+   * of a kind a parser fills (never a checkbox or radio, whose unticked default is no answer), not sensitive, and not already
+   * pending. Saved for review only, where no answer holds the question (FieldInfo.pageFilled, bank.mergeCapture). A page script
+   * can set such a value, which is why it is never a confident answer and never changes one the person gave.
+   */
+  function pageFilledCandidate(r: FieldRef, f: FieldInfo): boolean {
+    if (!PAGE_FILLED_KINDS.has(f.kind) || classify(f) !== "standard" || f.drafted === true || f.aiApplied === true || f.answerOf !== undefined) return false;
+    if (pending.has(keyOf(f))) return false;
+    // A trusted event on a plain field makes it the person's (absorb); on a Workday date only a change does (before/changed), so a
+    // parser's date they tabbed through is still the page's.
+    if (r.els.some(e => held.has(e) || (marks.has(e) && !workdayDate(r)) || operated.has(e) || fillTouched(e) || changed.has(e) || typedIn.has(e))) return false;
+    if (filledBy(r.els[0], f.value)) return false;
+    return f.value.some(v => v.trim() !== "");
+  }
+
+  /** fieldDigest with the capture's provenance: a page-filled send never stands for a later owner-authorized one (Save). */
+  const sentDigest = (f: FieldInfo, host: string, selfId: boolean): string => {
+    const g = fieldDigest(f, host, selfId);
+    return g !== "" && f.pageFilled === true ? g + "|page" : g;
+  };
+
   const keyOf = (f: FieldInfo): string => `${answerKey(f)}|${f.kind}`;
 
   /**
@@ -540,7 +570,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     const fields: FieldInfo[] = [];
     let skipped = 0;
     for (const [k, f] of pending) {
-      const g = fieldDigest(f, d.host, selfId);
+      const g = sentDigest(f, d.host, selfId);
       if (g !== "" && sent.get(k) === g) skipped++; else fields.push(f);
     }
     return { fields, skipped };
@@ -548,7 +578,7 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   function markSent(batch: FieldInfo[], selfId: boolean): void {
     for (const f of batch) {
-      const g = fieldDigest(f, d.host, selfId);
+      const g = sentDigest(f, d.host, selfId);
       if (g === "") continue;
       const k = keyOf(f);
       sent.delete(k);
@@ -641,15 +671,20 @@ export function createTracker(d: TrackerDeps): Tracker {
    * not re-read, so a page's rewrite after the user's last event is never taken for their answer. One a page can
    * cause (a route change, a script's pagehide) reads nothing; Save reads everything.
    */
-  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false): Promise<FlushResult | null> {
-    fromDom(read);
+  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false, step = false): Promise<FlushResult | null> {
+    fromDom(read, step);
     if (readUntouched()) owed = reason;
     const p = chain.then(() => run(reason, explicit, final));
     chain = p.catch(() => undefined); // flushes run one at a time, or two would both see an empty bank
     return p;
   }
   const flush = (reason: string, explicit = false): Promise<FlushResult | null> => flushWith(reason, explicit, explicit ? "all" : "none");
-  const flushByUser = (reason: string, final = false): Promise<FlushResult | null> => flushWith(reason, false, "operated", final);
+  /** `step` false: the person's flush, but not one that may learn page-filled values (a submit with no gesture of theirs behind it). */
+  const flushByUser = (reason: string, final = false, step = true): Promise<FlushResult | null> => flushWith(reason, false, "operated", final, step);
+  /** The last trusted pointerdown or keydown: a browser-trusted submit is the person's step only right after one (requestSubmit is not). */
+  let lastGesture = Number.NEGATIVE_INFINITY;
+  const GESTURE_MS = 1000;
+  const gestured = (): boolean => clock.now() - lastGesture <= GESTURE_MS;
   /** A route change: saved as before, and reported as a step. */
   const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
 
@@ -728,8 +763,9 @@ export function createTracker(d: TrackerDeps): Tracker {
     // Provenance first: a user event marks and reads the one field it landed in; the bubble pass reads it again
     // once the page's own handlers (an input mask) have run.
     for (const type of ["input", "pointerdown", "mousedown", "keyup"]) on(type, touch);
+    for (const type of ["pointerdown", "keydown"]) on(type, ev => { if (isTrusted(ev)) lastGesture = clock.now(); });
     for (const type of ["input", "change", "click", "focusout"]) on(type, settle, false);
-    on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted"); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
+    on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted", false, gestured()); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
     on("click", ev => { touch(ev); onClick(ev); });
     on("keydown", ev => { touch(ev); onKey(ev); });
     on("change", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); });   // `change` and `focusout` are separate events, and

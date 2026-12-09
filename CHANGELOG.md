@@ -64,6 +64,7 @@ were ported with notice. Source files do not carry an upstream copyright header.
   page's wording, and an AI-built value is saved for review only, never beside a confident answer.
   The owner waived "no personal data in a model prompt" for this feature: saved answers (not
   secrets or self-ID) go to the chosen provider. docs/RUNTIME.md, "Reviewing a filled form".
+  The owner ended that waiver on 2026-12-05 (see Changed).
 
 - **`vani jobs shortlist`: what to apply to, for an agent** (2026-12-02, the owner's request). The
   top roles of a `jobs list` selection, grouped by company. Each company carries the application
@@ -466,6 +467,29 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Changed
 
+- **The AI review of a filled form withholds personal data** (2026-12-05, the owner's
+  decision; it ends the waiver of 2026-12-02). The checks are patterns and word matches, with known
+  gaps (a web address without `http` or `www`, a phone with en-dashes or non-breaking hyphens,
+  hyphenated or apostrophe names not split into words, names under three letters, a name that is
+  a common word hiding a field, an own name worded outside the own-name lists, a contact value saved under a wording with no contact word ("Where do you live?") sent as it is, a contact value with no email, web-address or phone shape under a decorated contact wording ("Portfolio / Website", "Present address") withheld as an answer but not searched for in other text, a short everyday value under a contact wording ("Preferred phone" = "Mobile") hiding the fields that hold that word, a description line
+  with ten or more digits such as a salary range dropped as phone-shaped, an empty option sent by
+  the extension where vani writes a placeholder), so this is "checked out", not "cannot get
+  through". Every string
+  of the request, saved-answer keys and wordings and the posting included, passes one check before
+  the prompt is written; only the applicant's own name or a contact detail (an allow-list: "Legal name", "Email address" or a value shaped like an email, web address or phone, not "Emergency contact name", "school name" or "Phone Device Type") is searched for inside other text; a long value is
+  read, not withheld for its length. `vani autofill` sends a personal saved answer (name,
+  contact details, work authorization, self-identification) as its key, wordings and kind with
+  `value_withheld` and no value, and a personal field without its current value
+  (`internal/autofill/personal.go`, reading `fieldtriage.Personal`). A question or option shaped
+  like an email address, web address or phone number is left out, and so is one that holds a saved
+  name or contact value as whole words. The extension withholds by the same reading
+  (`extension/src/legal.ts`, pinned by `extension/test/vectors/personal.json`) and vani applies it
+  again whatever the request says. To use a withheld answer the model names its key alone; the
+  extension fills the saved value locally. The request and reply gain `value_withheld`, and the
+  reply and `state/autofill/outcomes.jsonl` a `withheld` count. What the review can no longer do:
+  build or reformat a value from personal answers (a full name from first and last, "City,
+  State"), or judge whether a personal value already on the page is right. docs/RUNTIME.md,
+  "Reviewing a filled form".
 - **Near-duplicates fold job-board copies of employer postings, digested ones included** (2026-12-05).
   The near-duplicate stage (`internal/pipeline/neardup.go`) now indexes every open posting, digested
   ones included, as a survivor, and ranks an employer's own posting before any job board's copy
@@ -562,6 +586,38 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Fixed
 
+- **Board reads that failed or raised a false alarm on 2026-12-06** (the owner's report on run
+  `20261206T163000.062Z-15885`: 16 failed boards of 734, 3 mass absences, 10 stale boards). What
+  changed in the code; what is left is in docs/FOLLOWUPS.md ("Board reliability").
+  - **Remote OK is read as a window.** Its API answers one page of about a hundred recent jobs, so a
+    posting that scrolls off the page has left the window, not closed. The run read the page as the
+    whole board and reported a mass absence on every run (that run: 99 listed, 119 of 139 open
+    postings absent). `remoteok.Stats{Windowed}` now reaches `boardFetch.Windowed` and the board
+    folds with `pipeline.ReconcileWindow`, as ZipRecruiter's does: no mass absence, and a posting
+    the page leaves out is held 14 days from its first miss, then closes as an expected closure.
+    This does not keep a posting past the hold, and a mark an earlier mass absence left stays.
+  - **A stale board its ATS no longer has says what to do.** When the last attempt failed with
+    `board not found`, the stale-board line (run log, `vani status`, the run report) ends with the
+    removal command (`vani watchlist remove --ats A --token T`, only when both words are plain) and
+    says its stored postings stay open until then. A SmartRecruiters board that lists nothing notes
+    that its API answers an unknown company the same way, so the company may have moved
+    (`smartrecruiters.UnknownCompanyReadsEmpty`). No record field changed.
+  - **Himalayas: a job address with `_` in it is read.** The guid rule allowed only letters, digits
+    and `-`, so a real job page ("…-scientist_remote-work") was refused as an unreadable row and
+    never stored. `_` is now allowed inside a slug (not first or last); every address the old rule
+    took keeps its key.
+  - **A long Retry-After is kept across runs.** Himalayas answered 429 with `Retry-After: 22874`
+    (to 00:00 UTC) and every later run that day probed it again. A Retry-After longer than a run
+    waits (2 min) is now stored as `until` in `<state>/hosts/cooldown.json` and no request goes to
+    the host before it, at most 6 h after the 429, so a daily run always probes and one long answer
+    from a shared host (Greenhouse, Ashby) cannot silence its boards for a day. The refusal names
+    the host's time. A later 429 that names no time leaves it in place and a 200 withdraws it. An
+    older `vani` reads the file as before. docs/RUNTIME.md, state files.
+  - **Dice says how far a read fell short of its own count.** New diagnostic fields in
+    `dice.Stats` (`Read`, `Tolerated`, `Repeated`, `ShortSearches`, up to 3 named searches) and
+    one run-log line when a search tolerated or repeated rows. Nothing about what a Dice read keeps
+    or closes changed. A read on a copy of the live state (2026-12-06) read 13,228 of 13,230
+    counted rows and still saw 64 postings again that earlier reads had missed.
 - **`vani mcp`: a server that exits at start keeps its last stderr lines** (2026-12-05).
   `internal/mcpstdio` read the stderr tail before the copy from the process had finished, so the
   error sometimes lost the server's own message (seen as a CI failure in `TestStartFailures`). It
