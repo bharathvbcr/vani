@@ -70,6 +70,17 @@
 
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
   body {
     font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
     margin: 0;
@@ -1035,6 +1046,7 @@
     padding-right: 12px;
   }
   .setting-title {
+    display: block;
     font-weight: 600;
     font-size: 12px;
     margin-bottom: 2px;
@@ -1527,7 +1539,8 @@
   <section id="tab-answers" class="tab-pane">
     <div class="filter-bar">
       <div class="filter-input-wrap">
-        <span class="search-icon">🔍</span>
+        <span class="search-icon" aria-hidden="true">🔍</span>
+        <label class="sr-only" for="filter">Filter saved answers</label>
         <input type="search" id="filter" placeholder="Filter questions or answers...">
       </div>
       <button id="add-btn" class="primary sm">+ Add answer</button>
@@ -1544,6 +1557,7 @@
 
     <div class="row-between" style="margin: 4px 0 8px;">
       <strong id="count" style="font-size: 12px;">0 saved answers</strong>
+      <label class="sr-only" for="sort-answers">Sort saved answers</label>
       <select id="sort-answers" style="font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text);">
         <option value="recent">Recently updated</option>
         <option value="alpha">Alphabetical</option>
@@ -1576,17 +1590,17 @@
       <div class="section-card-title">Site & Privacy Settings</div>
       <div class="setting-row">
         <div class="setting-info">
-          <div class="setting-title">Disable on this site</div>
-          <div class="setting-desc">Vani won't scan or auto-fill on this domain.</div>
+          <label class="setting-title" for="disabled">Disable on this site</label>
+          <div id="disabled-desc" class="setting-desc">Vani won't scan or auto-fill on this domain.</div>
         </div>
-        <input type="checkbox" id="disabled">
+        <input type="checkbox" id="disabled" aria-describedby="disabled-desc">
       </div>
       <div class="setting-row" style="border-bottom: none;">
         <div class="setting-info">
-          <div class="setting-title">Voluntary Self-ID answers</div>
-          <div class="setting-desc">Save and fill demographic questions (gender, race, veteran, disability).</div>
+          <label class="setting-title" for="selfid">Voluntary Self-ID answers</label>
+          <div id="selfid-desc" class="setting-desc">Save and fill demographic questions (gender, race, veteran, disability).</div>
         </div>
-        <input type="checkbox" id="selfid">
+        <input type="checkbox" id="selfid" aria-describedby="selfid-desc">
       </div>
     </div>
 
@@ -1619,10 +1633,8 @@
       <div class="section-card-title">Backup & Restore</div>
       <div class="row">
         <button id="export">Export answers (JSON)</button>
-        <label class="button" style="display:inline-flex;">
-          <input type="file" id="import" accept="application/json" style="display:none;">
-          <button type="button" id="import-btn">Import answers (JSON)</button>
-        </label>
+        <input type="file" id="import" accept="application/json" style="display:none;" aria-hidden="true">
+        <button type="button" id="import-btn">Import answers (JSON)</button>
       </div>
     </div>
 
@@ -1639,11 +1651,11 @@
         <button id="modal-edit-close" class="sm" style="border:none; background:transparent;">✕</button>
       </div>
       <div class="modal-field">
-        <label>Question Key</label>
+        <label for="edit-key">Question Key</label>
         <input type="text" id="edit-key" readonly style="opacity: 0.7; cursor: not-allowed;">
       </div>
       <div class="modal-field">
-        <label>Answer Value</label>
+        <label for="edit-value">Answer Value</label>
         <textarea id="edit-value" placeholder="Enter answer value..."></textarea>
       </div>
       <div class="modal-field">
@@ -1667,11 +1679,11 @@
         <button id="modal-add-close" class="sm" style="border:none; background:transparent;">✕</button>
       </div>
       <div class="modal-field">
-        <label>Question or Field Label</label>
+        <label for="add-label">Question or Field Label</label>
         <input type="text" id="add-label" placeholder="e.g. Portfolio Website, Preferred name, Years of experience">
       </div>
       <div class="modal-field">
-        <label>Answer Value</label>
+        <label for="add-value">Answer Value</label>
         <textarea id="add-value" placeholder="e.g. https://myportfolio.com or Yes"></textarea>
       </div>
       <div class="modal-field">
