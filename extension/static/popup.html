@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Vani Apply</title>
 <style>
+  /* @vani-tokens:start */
   :root {
     color-scheme: light dark;
     --ok: #10b981;
@@ -14,10 +15,12 @@
     --rev-dark: #d97706;
     --rev-bg: rgba(245, 158, 11, 0.12);
     --rev-border: rgba(245, 158, 11, 0.28);
-    --ai: #8b5cf6;
+    --ai: #6d28d9;
+    --ai-text: #6d28d9;
     --ai-bg: rgba(139, 92, 246, 0.12);
     --ai-border: rgba(139, 92, 246, 0.28);
     --danger: #ef4444;
+    --danger-fill: #b91c1c;
     --danger-bg: rgba(239, 68, 68, 0.12);
     --danger-border: rgba(239, 68, 68, 0.28);
     --bg: #ffffff;
@@ -28,20 +31,19 @@
     --border: #e2e8f0;
     --border-hover: #cbd5e1;
     --text: #0f172a;
-    --muted: #64748b;
+    --muted: #475569;
     --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05);
     --shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
     --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);
     --radius-sm: 6px;
     --radius: 10px;
     --radius-lg: 14px;
-    /* One accent. --accent fills buttons (white text, 5.5:1); --accent-text is the same hue as text on a card. */
     --accent: #047857;
     --accent-hover: #065f46;
     --accent-text: #047857;
-    --rev-text: #b45309;
+    --rev-text: #92400e;
     --danger-text: #b91c1c;
-    /* Spacing scale for the header, tab bar and Home tab. */
+    --kbd-bg: rgba(0, 0, 0, 0.28);
     --s1: 4px;
     --s2: 8px;
     --s3: 12px;
@@ -49,9 +51,10 @@
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --accent-hover: #059669;
+      --accent-hover: #065f46;
       --accent-text: #34d399;
       --rev-text: #fbbf24;
+      --ai-text: #c4b5fd;
       --danger-text: #f87171;
       --bg: #090d16;
       --surface: #0f172a;
@@ -67,6 +70,7 @@
       --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.6);
     }
   }
+  /* @vani-tokens:end */
 
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -276,7 +280,7 @@
   button.btn-copied {
     background: var(--ok-bg) !important;
     border-color: var(--ok) !important;
-    color: var(--ok) !important;
+    color: var(--accent-text) !important;
     font-weight: 600 !important;
   }
   button:disabled {
@@ -300,11 +304,11 @@
   }
   button.danger {
     background: var(--danger-bg);
-    color: var(--danger);
+    color: var(--danger-text);
     border-color: var(--danger-border);
   }
   button.danger:hover:not(:disabled) {
-    background: var(--danger);
+    background: var(--danger-fill);
     color: #fff;
   }
   button.sm {
@@ -318,7 +322,7 @@
     font-size: 10px;
     padding: 1px 5px;
     border-radius: 4px;
-    background: rgba(255, 255, 255, 0.24);
+    background: var(--kbd-bg);
     border: 1px solid rgba(255, 255, 255, 0.35);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-weight: 600;
@@ -373,7 +377,7 @@
   .q-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; flex-shrink: 0; max-width: 58%; }
   .q-note { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.4; }
   .q-chip { display: inline-block; margin-top: 3px; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--surface-hover); color: var(--muted); }
-  .q-chip.on { background: var(--ai-bg); color: var(--ai); }
+  .q-chip.on { background: var(--ai-bg); color: var(--ai-text); }
   .q-chip.warn { background: var(--rev-bg); color: var(--rev-text); }
   .link-btn { padding: 0; border: none; background: none; color: var(--accent-text); font-size: 11px; }
   .link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }
@@ -395,7 +399,7 @@
     color: #fff;
   }
   .hero-cta:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-  .hero-cta .kbd { background: rgba(255, 255, 255, 0.2); border-color: rgba(255, 255, 255, 0.4); color: #fff; }
+  .hero-cta .kbd { background: var(--kbd-bg); border-color: rgba(255, 255, 255, 0.4); color: #fff; }
   .hero-cta:disabled { cursor: progress; }
   .tool-btn { padding: 0 var(--s3); font-weight: 600; }
   .fill-options {
@@ -557,7 +561,7 @@
   .rel-bar-fill.fill-rev { background: linear-gradient(90deg, #f59e0b, #d97706); }
   .rel-bar-fill.fill-muted { background: var(--muted); }
   #rel-dealbreaker {
-    color: var(--danger);
+    color: var(--danger-text);
     font-size: 11px;
     font-weight: 500;
     margin-top: 6px;
@@ -806,7 +810,7 @@
     transition: border-color 0.15s ease;
   }
   .grid input:focus, .grid select:focus {
-    border-color: var(--ok);
+    border-color: var(--accent-text);
     box-shadow: 0 0 0 2px var(--ok-bg);
   }
 
@@ -835,7 +839,7 @@
     outline: none;
   }
   input[type=search]:focus {
-    border-color: var(--ok);
+    border-color: var(--accent-text);
     box-shadow: 0 0 0 2px var(--ok-bg);
   }
   .search-icon {
@@ -864,7 +868,7 @@
   .chip-btn.active {
     background: var(--ok-bg);
     border-color: var(--ok);
-    color: var(--ok);
+    color: var(--accent-text);
     font-weight: 600;
   }
 
@@ -1272,7 +1276,7 @@
 
     <!-- Missed Fillings Alert -->
     <div id="missed-card" class="section-card" style="display:none;">
-      <div class="section-card-title" style="color:var(--rev-dark);">
+      <div class="section-card-title" style="color:var(--rev-text);">
         <span>⚠️ Missed Required Fields</span>
         <span id="missed-count-badge" class="badge badge-rev">0 Missed</span>
       </div>

@@ -5,6 +5,7 @@
 // Safari web extension converter / Xcode project) and dist-test/ (DOM test page).
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { injectPopupTokens } from "./src/tokens";
 
 const root = import.meta.dir;
 
@@ -61,6 +62,8 @@ async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   await mkdir(outdir, { recursive: true });
   await bundle(["src/content.ts", "src/background.ts", "src/popup.ts"], outdir);
   await cp(join(root, "static"), outdir, { recursive: true });
+  const popupPath = join(outdir, "popup.html");
+  await Bun.write(popupPath, injectPopupTokens(await Bun.file(popupPath).text()));
   await rm(join(outdir, "chrome-key.json"), { force: true });
   await Bun.write(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 }
