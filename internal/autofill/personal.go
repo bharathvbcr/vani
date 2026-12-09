@@ -37,7 +37,7 @@ func PersonalAnswer(a Answer) bool {
 		return true
 	}
 	named := strings.TrimSpace(a.Key) != ""
-	if fieldtriage.Personal(a.Key) {
+	if fieldtriage.Personal(a.Key) || residenceWording(a.Key) {
 		return true
 	}
 	for _, v := range a.Value {
@@ -46,13 +46,25 @@ func PersonalAnswer(a Answer) bool {
 		}
 	}
 	for _, l := range a.Labels {
-		if fieldtriage.Personal(l) {
+		if fieldtriage.Personal(l) || residenceWording(l) {
 			return true
 		}
 		named = named || strings.TrimSpace(l) != ""
 	}
 	return !named
 }
+
+// residenceRE is a wording (as words) that asks where the applicant lives or
+// is based without naming an address word fieldtriage reads ("Where do you
+// live?", "Where will you be working from?", "Your current location",
+// "Hometown"): the answer is the applicant's city or address all the same.
+// The extension's RESIDENCE (autofilljob.ts) is the same pattern;
+// residence_wordings in extension/test/vectors/personal-containment.json is
+// the check.
+var residenceRE = regexp.MustCompile(`(?:^| )(?:where (?:do|did) you (?:currently )?(?:live|reside)|where (?:are|were) you (?:currently )?(?:located|based|living|residing)|where you (?:currently )?(?:live|reside)|where (?:you ll|youll|you will|will you) (?:be )?(?:work|working|based)(?: from)?|address from which you|(?:your|current) (?:current )?(?:location|residence)|(?:city|state|country|place|county|province|region) of residence|home ?town|current city)(?: |$)`)
+
+// residenceWording reports whether a wording asks where the applicant lives (residenceRE).
+func residenceWording(w string) bool { return residenceRE.MatchString(words(w)) }
 
 // withholding is what one request keeps from the model: the saved answers
 // whose values are personal, by key, and the fields whose current values are.
@@ -80,16 +92,22 @@ type withholding struct {
 // minIdentRunes and maxIdentRunes long; a name is split into its words only
 // when it is at most maxNameRunes long.
 const (
-	maxIdents     = 200
+	maxIdents     = 2000
 	minIdentRunes = 3
 	maxIdentRunes = 200
 	maxNameRunes  = 60
 )
 
-// words lowercases s and keeps its letters and digits, one space between
-// runs: what a whole-word comparison reads ("ada" is not in "adapt").
+// identOverflow stands alone in identWords' list when the bank held more
+// identifying words than maxIdents: nothing can then be checked against all of
+// them, so every non-empty text holds one (holds fails closed).
+const identOverflow = "\x00overflow"
+
+// words lowercases s (after compatFold, so a lookalike spelling reads as the
+// extension's NFKC reads it) and keeps its letters and digits, one space
+// between runs: what a whole-word comparison reads ("ada" is not in "adapt").
 func words(s string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(compatFold(s)), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	}), " ")
 }
@@ -247,9 +265,14 @@ func personalValueText(v string) bool {
 func identWords(bank []Answer) []string {
 	seen := map[string]bool{}
 	var out []string
+	overflow := false
 	add := func(s string) {
 		w := words(s)
-		if n := len([]rune(w)); n < minIdentRunes || n > maxIdentRunes || seen[w] || len(out) >= maxIdents {
+		if n := len([]rune(w)); n < minIdentRunes || n > maxIdentRunes || seen[w] {
+			return
+		}
+		if len(out) >= maxIdents {
+			overflow = true
 			return
 		}
 		seen[w] = true
@@ -268,12 +291,16 @@ func identWords(bank []Answer) []string {
 			if !named || len([]rune(v)) > maxNameRunes {
 				continue
 			}
-			for _, p := range strings.Fields(v) {
+			// Its words as words reads them, so "Ada," in "Ada, Lovelace" is "ada".
+			for _, p := range strings.Fields(words(v)) {
 				if len([]rune(p)) >= minIdentRunes && !strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsLetter(r) }) {
 					add(p)
 				}
 			}
 		}
+	}
+	if overflow {
+		return []string{identOverflow}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
 	return out
@@ -284,6 +311,9 @@ func identWords(bank []Answer) []string {
 func (w withholding) holds(text string) bool {
 	if len(w.idents) == 0 {
 		return false
+	}
+	if len(w.idents) == 1 && w.idents[0] == identOverflow {
+		return strings.TrimSpace(text) != ""
 	}
 	t := " " + words(text) + " "
 	return slices.ContainsFunc(w.idents, func(id string) bool { return strings.Contains(t, " "+id+" ") })
@@ -328,7 +358,7 @@ func (w withholding) personalField(f Field) bool {
 	if f.ValueWithheld || slices.Contains(contactKinds, f.Kind) {
 		return true
 	}
-	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(f.Autocomplete) {
+	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(f.Autocomplete) || residenceWording(f.Label) {
 		return true
 	}
 	if k := f.Fill.Key; k != "" && (w.answers[k] || w.leftOut[k] || fieldtriage.Personal(k)) {

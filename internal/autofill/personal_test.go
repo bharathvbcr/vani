@@ -375,16 +375,24 @@ func TestIdentifyingValueContainment(t *testing.T) {
 	}
 }
 
-// TestIdentWordsBounded: an oversized bank yields at most maxIdents words, each
-// within its rune bounds, longest first.
+// TestIdentWordsBounded: a large bank yields its words, each within its rune
+// bounds, longest first; one past maxIdents yields only identOverflow, so
+// every text holds one (fails closed) rather than later values going unchecked.
 func TestIdentWordsBounded(t *testing.T) {
-	var bank []Answer
-	for i := range 500 {
-		bank = append(bank, Answer{Key: "name", Kind: "email", Value: []string{"zq" + strconv.Itoa(i), strings.Repeat("z", 1+i%400), "ab", ""}})
+	bankOf := func(n int) []Answer {
+		var bank []Answer
+		for i := range n {
+			bank = append(bank, Answer{Key: "name", Kind: "email", Value: []string{"zq" + strconv.Itoa(i), strings.Repeat("z", 1+i%400), "ab", ""}})
+		}
+		return bank
 	}
-	ws := identWords(bank)
-	if len(ws) != maxIdents {
-		t.Fatalf("got %d identifying words, want %d", len(ws), maxIdents)
+	if ws := identWords(bankOf(2500)); len(ws) != 1 || ws[0] != identOverflow {
+		t.Fatalf("past the bound: got %d words, want identOverflow alone", len(ws))
+	}
+	ws := identWords(bankOf(500))
+	// 500 "zqN" values, and the z-runs of 3 to maxIdentRunes (200) runes: 198.
+	if len(ws) != 500+198 {
+		t.Fatalf("got %d identifying words, want %d", len(ws), 500+198)
 	}
 	for i, w := range ws {
 		if n := len([]rune(w)); n < minIdentRunes || n > maxIdentRunes {
@@ -424,6 +432,8 @@ func TestContainmentVector(t *testing.T) {
 		OwnNames  json.RawMessage `json:"own_names"`
 		// ContactWordings is read by review_leak_test.go.
 		ContactWordings json.RawMessage `json:"contact_wordings"`
+		// ResidenceWordings is read by personal_review43_test.go.
+		ResidenceWordings json.RawMessage `json:"residence_wordings"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

@@ -1,2207 +1,2295 @@
 {
-  "_comment": "Synthetic. Containment: which saved answers' values are looked for inside other text (whole words, and each word of a saved name), and whether a text holds one. Read by extension/test/autofill-personal.test.ts and internal/autofill/personal_test.go.",
-  "bank": [
+ "_comment": "Synthetic. Containment: which saved answers' values are looked for inside other text (whole words, and each word of a saved name), and whether a text holds one. Read by extension/test/autofill-personal.test.ts and internal/autofill/personal_test.go.",
+ "bank": [
+  {
+   "key": "q_1",
+   "labels": [
+    "Full name"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqadaname Zqlovesurname"
+   ]
+  },
+  {
+   "key": "q_2",
+   "labels": [
+    "Please state your full legal name"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqbeaname Zqcorsurname"
+   ]
+  },
+  {
+   "key": "q_3",
+   "labels": [
+    "Name as shown on your state ID"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqcalname"
+   ]
+  },
+  {
+   "key": "q_4",
+   "labels": [
+    "City"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqtownplace"
+   ]
+  },
+  {
+   "key": "country",
+   "labels": [
+    "Country"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqlandplace"
+   ]
+  },
+  {
+   "key": "q_5",
+   "labels": [
+    "Are you legally authorized to work here?"
+   ],
+   "kind": "text",
+   "value": [
+    "Yes"
+   ]
+  },
+  {
+   "key": "q_6",
+   "labels": [
+    "Q6"
+   ],
+   "kind": "email",
+   "value": [
+    "zq7mail@example.invalid"
+   ]
+  },
+  {
+   "key": "q_7",
+   "labels": [
+    "Referral note"
+   ],
+   "kind": "text",
+   "value": [
+    "Referred by Zqadaname"
+   ]
+  },
+  {
+   "key": "years of go",
+   "labels": [
+    "Years of Go"
+   ],
+   "kind": "text",
+   "value": [
+    "7"
+   ]
+  },
+  {
+   "key": "q_8",
+   "labels": [
+    "School name"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqschooluniv"
+   ]
+  },
+  {
+   "key": "q_9",
+   "labels": [
+    "Current company name"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqcompanyco"
+   ]
+  },
+  {
+   "key": "q_10",
+   "labels": [
+    "Employer name"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqemployerco"
+   ]
+  },
+  {
+   "key": "q_11",
+   "labels": [
+    "Where do you live?"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqhomesteadville"
+   ]
+  },
+  {
+   "key": "q_12",
+   "labels": [
+    "Preferred name"
+   ],
+   "kind": "text",
+   "value": [
+    "Zqeda, Zqlovel"
+   ]
+  }
+ ],
+ "withheld_answers": [
+  "q_1",
+  "q_2",
+  "q_3",
+  "q_4",
+  "country",
+  "q_5",
+  "q_6",
+  "q_7",
+  "q_8",
+  "q_9",
+  "q_10",
+  "q_11",
+  "q_12"
+ ],
+ "texts": [
+  {
+   "text": "Thanks Zqadaname, what is your notice period?",
+   "holds": true
+  },
+  {
+   "text": "ZQLOVESURNAME",
+   "holds": true
+  },
+  {
+   "text": "I am zqbeaname.",
+   "holds": true
+  },
+  {
+   "text": "Zqcorsurname",
+   "holds": true
+  },
+  {
+   "text": "zqcalname",
+   "holds": true
+  },
+  {
+   "text": "write to zq7mail@example.invalid",
+   "holds": true
+  },
+  {
+   "text": "write to zq7mail at example dot invalid",
+   "holds": false
+  },
+  {
+   "text": "Zqadanameplus",
+   "holds": false
+  },
+  {
+   "text": "happy to relocate to Zqtownplace",
+   "holds": false
+  },
+  {
+   "text": "Zqlandplace",
+   "holds": false
+  },
+  {
+   "text": "Yes",
+   "holds": false
+  },
+  {
+   "text": "Will you require sponsorship?",
+   "holds": false
+  },
+  {
+   "text": "",
+   "holds": false
+  },
+  {
+   "text": "Which university did you attend?",
+   "holds": false
+  },
+  {
+   "text": "Highest degree",
+   "holds": false
+  },
+  {
+   "text": "Have you worked at Zqcompanyco before?",
+   "holds": false
+  },
+  {
+   "text": "I studied at Zqschooluniv and worked at Zqemployerco.",
+   "holds": false
+  },
+  {
+   "text": "Thanks Zqadaname, which university did you attend?",
+   "holds": true
+  },
+  {
+   "text": "Hi Zqeda, thanks",
+   "holds": true
+  },
+  {
+   "text": "ZQLOVEL",
+   "holds": true
+  },
+  {
+   "text": "Hello Ｚｑａｄａｎａｍｅ",
+   "holds": true
+  },
+  {
+   "text": "Dear 𝐙𝐪𝐚𝐝𝐚𝐧𝐚𝐦𝐞",
+   "holds": true
+  },
+  {
+   "text": "Zqedaplus",
+   "holds": false
+  }
+ ],
+ "answers": [
+  {
+   "key": "thanks zqadaname what is your notice period",
+   "labels": [
+    "Thanks Zqadaname, what is your notice period?"
+   ],
+   "value": [
+    "Two weeks"
+   ],
+   "key_sent": false,
+   "labels_sent": []
+  },
+  {
+   "key": "notice period",
+   "labels": [
+    "Thanks Zqadaname, what is your notice period?",
+    "Notice period"
+   ],
+   "value": [
+    "Two weeks"
+   ],
+   "key_sent": true,
+   "labels_sent": [
+    "Notice period"
+   ]
+  },
+  {
+   "key": "notice period 2",
+   "labels": [
+    "Reach me at zq7mail@example.invalid",
+    "Zqbeaname's notice"
+   ],
+   "value": [
+    "Two weeks"
+   ],
+   "key_sent": true,
+   "labels_sent": []
+  },
+  {
+   "key": "zq7other@example.invalid",
+   "labels": [
+    "Other"
+   ],
+   "value": [
+    "Two weeks"
+   ],
+   "key_sent": false,
+   "labels_sent": []
+  },
+  {
+   "key": "see www.example.invalid",
+   "labels": [
+    "Other"
+   ],
+   "value": [
+    "Two weeks"
+   ],
+   "key_sent": false,
+   "labels_sent": []
+  },
+  {
+   "key": "after hours",
+   "labels": [
+    "Call 555 010 7777 after hours",
+    "Best time to call"
+   ],
+   "value": [
+    "Evenings"
+   ],
+   "key_sent": true,
+   "labels_sent": [
+    "Best time to call"
+   ]
+  },
+  {
+   "key": "relocation",
+   "labels": [
+    "Will you relocate?",
+    "Zqcompanyco relocation"
+   ],
+   "value": [
+    "Yes"
+   ],
+   "key_sent": true,
+   "labels_sent": [
+    "Will you relocate?",
+    "Zqcompanyco relocation"
+   ]
+  }
+ ],
+ "postings": [
+  {
+   "job": {
+    "company": "Acme",
+    "title": "Engineer",
+    "description": "Build things."
+   },
+   "sent": {
+    "company": "Acme",
+    "title": "Engineer",
+    "description": "Build things."
+   }
+  },
+  {
+   "job": {
+    "company": "Zqadaname Labs",
+    "title": "Engineer",
+    "description": "Build things."
+   },
+   "sent": {
+    "company": "",
+    "title": "Engineer",
+    "description": "Build things."
+   }
+  },
+  {
+   "job": {
+    "company": "Acme",
+    "title": "Engineer, reach zq7mail@example.invalid",
+    "description": "Build things."
+   },
+   "sent": {
+    "company": "Acme",
+    "title": "",
+    "description": "Build things."
+   }
+  },
+  {
+   "job": {
+    "company": "Acme",
+    "title": "Engineer",
+    "description": "About us\nContact zq7mail@example.invalid for details\nWe build things.\nSigned in as Zqadaname\nVisit https://acme.example.invalid/careers\nCall 555 010 7777 today"
+   },
+   "sent": {
+    "company": "Acme",
+    "title": "Engineer",
+    "description": "About us\nWe build things.\nVisit https://acme.example.invalid/careers"
+   }
+  },
+  {
+   "job": {
+    "company": "Acme",
+    "title": "Engineer",
+    "description": "Our site https://acme.example.invalid/zqadaname/team\nWe ship."
+   },
+   "sent": {
+    "company": "Acme",
+    "title": "Engineer",
+    "description": "We ship."
+   }
+  }
+ ],
+ "scenarios": [
+  {
+   "bank": [
     {
-      "key": "q_1",
-      "labels": [
-        "Full name"
-      ],
-      "kind": "text",
-      "value": [
-        "Zqadaname Zqlovesurname"
-      ]
-    },
-    {
-      "key": "q_2",
-      "labels": [
-        "Please state your full legal name"
-      ],
-      "kind": "text",
-      "value": [
-        "Zqbeaname Zqcorsurname"
-      ]
-    },
-    {
-      "key": "q_3",
-      "labels": [
-        "Name as shown on your state ID"
-      ],
-      "kind": "text",
-      "value": [
-        "Zqcalname"
-      ]
-    },
-    {
-      "key": "q_4",
-      "labels": [
-        "City"
-      ],
-      "kind": "text",
-      "value": [
-        "Zqtownplace"
-      ]
-    },
-    {
-      "key": "country",
-      "labels": [
-        "Country"
-      ],
-      "kind": "text",
-      "value": [
-        "Zqlandplace"
-      ]
-    },
-    {
-      "key": "q_5",
-      "labels": [
-        "Are you legally authorized to work here?"
-      ],
-      "kind": "text",
-      "value": [
-        "Yes"
-      ]
-    },
-    {
-      "key": "q_6",
-      "labels": [
-        "Q6"
-      ],
-      "kind": "email",
-      "value": [
-        "zq7mail@example.invalid"
-      ]
-    },
-    {
-      "key": "q_7",
-      "labels": [
-        "Referral note"
-      ],
-      "kind": "text",
-      "value": [
-        "Referred by Zqadaname"
-      ]
-    },
-    {
-      "key": "years of go",
-      "labels": [
-        "Years of Go"
-      ],
-      "kind": "text",
-      "value": [
-        "7"
-      ]
-    },
-    {
-      "key": "q_8",
-      "labels": [
-        "School name"
-      ],
-      "kind": "text",
-      "value": [
-        "Zqschooluniv"
-      ]
-    },
-    {
-      "key": "q_9",
-      "labels": [
-        "Current company name"
-      ],
-      "kind": "text",
-      "value": [
-        "Zqcompanyco"
-      ]
-    },
-    {
-      "key": "q_10",
-      "labels": [
-        "Employer name"
-      ],
-      "kind": "text",
-      "value": [
-        "Zqemployerco"
-      ]
+     "key": "name of referring employee",
+     "labels": [
+      "Name of referring employee"
+     ],
+     "kind": "text",
+     "value": [
+      "Will Zqref"
+     ]
     }
-  ],
-  "withheld_answers": [
-    "q_1",
-    "q_2",
-    "q_3",
-    "q_4",
-    "country",
-    "q_5",
-    "q_6",
-    "q_7",
-    "q_8",
-    "q_9",
-    "q_10"
-  ],
-  "texts": [
+   ],
+   "questions": [
     {
-      "text": "Thanks Zqadaname, what is your notice period?",
-      "holds": true
+     "text": "Will you relocate?",
+     "sent": true
     },
     {
-      "text": "ZQLOVESURNAME",
-      "holds": true
-    },
-    {
-      "text": "I am zqbeaname.",
-      "holds": true
-    },
-    {
-      "text": "Zqcorsurname",
-      "holds": true
-    },
-    {
-      "text": "zqcalname",
-      "holds": true
-    },
-    {
-      "text": "write to zq7mail@example.invalid",
-      "holds": true
-    },
-    {
-      "text": "write to zq7mail at example dot invalid",
-      "holds": false
-    },
-    {
-      "text": "Zqadanameplus",
-      "holds": false
-    },
-    {
-      "text": "happy to relocate to Zqtownplace",
-      "holds": false
-    },
-    {
-      "text": "Zqlandplace",
-      "holds": false
-    },
-    {
-      "text": "Yes",
-      "holds": false
-    },
-    {
-      "text": "Will you require sponsorship?",
-      "holds": false
-    },
-    {
-      "text": "",
-      "holds": false
-    },
-    {
-      "text": "Which university did you attend?",
-      "holds": false
-    },
-    {
-      "text": "Highest degree",
-      "holds": false
-    },
-    {
-      "text": "Have you worked at Zqcompanyco before?",
-      "holds": false
-    },
-    {
-      "text": "I studied at Zqschooluniv and worked at Zqemployerco.",
-      "holds": false
-    },
-    {
-      "text": "Thanks Zqadaname, which university did you attend?",
-      "holds": true
+     "text": "Years of Go",
+     "sent": true
     }
-  ],
-  "answers": [
+   ],
+   "description_lines": [
     {
-      "key": "thanks zqadaname what is your notice period",
-      "labels": [
-        "Thanks Zqadaname, what is your notice period?"
-      ],
-      "value": [
-        "Two weeks"
-      ],
-      "key_sent": false,
-      "labels_sent": []
-    },
-    {
-      "key": "notice period",
-      "labels": [
-        "Thanks Zqadaname, what is your notice period?",
-        "Notice period"
-      ],
-      "value": [
-        "Two weeks"
-      ],
-      "key_sent": true,
-      "labels_sent": [
-        "Notice period"
-      ]
-    },
-    {
-      "key": "notice period 2",
-      "labels": [
-        "Reach me at zq7mail@example.invalid",
-        "Zqbeaname's notice"
-      ],
-      "value": [
-        "Two weeks"
-      ],
-      "key_sent": true,
-      "labels_sent": []
-    },
-    {
-      "key": "zq7other@example.invalid",
-      "labels": [
-        "Other"
-      ],
-      "value": [
-        "Two weeks"
-      ],
-      "key_sent": false,
-      "labels_sent": []
-    },
-    {
-      "key": "see www.example.invalid",
-      "labels": [
-        "Other"
-      ],
-      "value": [
-        "Two weeks"
-      ],
-      "key_sent": false,
-      "labels_sent": []
-    },
-    {
-      "key": "after hours",
-      "labels": [
-        "Call 555 010 7777 after hours",
-        "Best time to call"
-      ],
-      "value": [
-        "Evenings"
-      ],
-      "key_sent": true,
-      "labels_sent": [
-        "Best time to call"
-      ]
-    },
-    {
-      "key": "relocation",
-      "labels": [
-        "Will you relocate?",
-        "Zqcompanyco relocation"
-      ],
-      "value": [
-        "Yes"
-      ],
-      "key_sent": true,
-      "labels_sent": [
-        "Will you relocate?",
-        "Zqcompanyco relocation"
-      ]
+     "text": "Will relocate if asked.",
+     "kept": true
     }
-  ],
-  "postings": [
+   ]
+  },
+  {
+   "bank": [
     {
-      "job": {
-        "company": "Acme",
-        "title": "Engineer",
-        "description": "Build things."
-      },
-      "sent": {
-        "company": "Acme",
-        "title": "Engineer",
-        "description": "Build things."
-      }
-    },
-    {
-      "job": {
-        "company": "Zqadaname Labs",
-        "title": "Engineer",
-        "description": "Build things."
-      },
-      "sent": {
-        "company": "",
-        "title": "Engineer",
-        "description": "Build things."
-      }
-    },
-    {
-      "job": {
-        "company": "Acme",
-        "title": "Engineer, reach zq7mail@example.invalid",
-        "description": "Build things."
-      },
-      "sent": {
-        "company": "Acme",
-        "title": "",
-        "description": "Build things."
-      }
-    },
-    {
-      "job": {
-        "company": "Acme",
-        "title": "Engineer",
-        "description": "About us\nContact zq7mail@example.invalid for details\nWe build things.\nSigned in as Zqadaname\nVisit https://acme.example.invalid/careers\nCall 555 010 7777 today"
-      },
-      "sent": {
-        "company": "Acme",
-        "title": "Engineer",
-        "description": "About us\nWe build things.\nVisit https://acme.example.invalid/careers"
-      }
-    },
-    {
-      "job": {
-        "company": "Acme",
-        "title": "Engineer",
-        "description": "Our site https://acme.example.invalid/zqadaname/team\nWe ship."
-      },
-      "sent": {
-        "company": "Acme",
-        "title": "Engineer",
-        "description": "We ship."
-      }
+     "key": "emergency contact name",
+     "labels": [
+      "Emergency contact name"
+     ],
+     "kind": "text",
+     "value": [
+      "Grace Zqemer"
+     ]
     }
-  ],
-  "scenarios": [
+   ],
+   "questions": [
     {
-      "bank": [
-        {
-          "key": "name of referring employee",
-          "labels": [
-            "Name of referring employee"
-          ],
-          "kind": "text",
-          "value": [
-            "Will Zqref"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Will you relocate?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Will relocate if asked.",
-          "kept": true
-        }
-      ]
+     "text": "Grace period for start date?",
+     "sent": true
     },
     {
-      "bank": [
-        {
-          "key": "emergency contact name",
-          "labels": [
-            "Emergency contact name"
-          ],
-          "kind": "text",
-          "value": [
-            "Grace Zqemer"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Grace period for start date?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "A grace period applies.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "position name",
-          "labels": [
-            "Position name"
-          ],
-          "kind": "text",
-          "value": [
-            "Software Engineer"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Years of software experience",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Software teams ship weekly.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "emergency contact first name",
-          "labels": [
-            "Emergency contact first name"
-          ],
-          "kind": "text",
-          "value": [
-            "Grace Zqemer"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Grace period for start date?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "A grace period applies.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "name",
-          "labels": [
-            "Name"
-          ],
-          "kind": "text",
-          "value": [
-            "Zqbarena Zqbaresur"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Thanks Zqbarena, what is your notice period?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Signed in as Zqbarena",
-          "kept": false
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "legal name",
-          "labels": [
-            "Legal name"
-          ],
-          "kind": "text",
-          "value": [
-            "Zqlegalna Zqlegalsur"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Thanks Zqlegalna, what is your notice period?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Signed in as Zqlegalna",
-          "kept": false
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "full name as shown on your license",
-          "labels": [
-            "Full name as shown on your license"
-          ],
-          "kind": "text",
-          "value": [
-            "Zqlic Zqlicsur"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Thanks Zqlic, what is your notice period?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Signed in as Zqlic",
-          "kept": false
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "phone device type",
-          "labels": [
-            "Phone Device Type"
-          ],
-          "kind": "text",
-          "value": [
-            "Mobile"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Mobile development experience?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Mobile teams ship weekly.",
-          "kept": true
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "location",
-          "labels": [
-            "Location"
-          ],
-          "kind": "text",
-          "value": [
-            "Remote"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Work arrangement",
-          "kind": "select",
-          "options": [
-            "Hybrid",
-            "Remote"
-          ],
-          "value": [
-            "Remote"
-          ],
-          "sent": true,
-          "value_sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Remote work is supported.",
-          "kept": true
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "preferred contact method",
-          "labels": [
-            "Preferred contact method"
-          ],
-          "kind": "text",
-          "value": [
-            "Email"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "May we email you about other roles?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "We email finalists within a week.",
-          "kept": true
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "address type",
-          "labels": [
-            "Address type"
-          ],
-          "kind": "text",
-          "value": [
-            "Home"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Are you open to working from home?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Home office stipend included.",
-          "kept": true
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "emergency contact relationship",
-          "labels": [
-            "Emergency contact relationship"
-          ],
-          "kind": "text",
-          "value": [
-            "Mother"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Mother tongue",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Mother tongue is not scored.",
-          "kept": true
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "region",
-          "labels": [
-            "Region"
-          ],
-          "kind": "text",
-          "value": [
-            "North America"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Can you work in North America time zones?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Teams span North America.",
-          "kept": true
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "street address",
-          "labels": [
-            "Street address"
-          ],
-          "kind": "text",
-          "value": [
-            "12 Zqexample Street"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Do you live at 12 Zqexample Street?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Visit 12 Zqexample Street",
-          "kept": false
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "postal code",
-          "labels": [
-            "Postal code"
-          ],
-          "kind": "text",
-          "value": [
-            "Zq9 9Zq"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Is Zq9 9Zq your postal code?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Office at Zq9 9Zq",
-          "kept": false
-        },
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "linkedin",
-          "labels": [
-            "LinkedIn"
-          ],
-          "kind": "text",
-          "value": [
-            "linkedin.com/in/zqada-example"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Is linkedin.com/in/zqada-example yours?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "github",
-          "labels": [
-            "GitHub profile"
-          ],
-          "kind": "text",
-          "value": [
-            "github.com/zqada-example"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "See github.com/zqada-example",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "website",
-          "labels": [
-            "Personal website"
-          ],
-          "kind": "text",
-          "value": [
-            "zqada-site.example"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Is zqada-site.example yours?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "home address",
-          "labels": [
-            "Home address"
-          ],
-          "kind": "text",
-          "value": [
-            "34 Zqhome Lane"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Is 34 Zqhome Lane right?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "notice period",
-          "labels": [
-            "Notice period"
-          ],
-          "kind": "text",
-          "value": [
-            "https://zqprofile.example.invalid/ada"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Is https://zqprofile.example.invalid/ada yours?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "availability",
-          "labels": [
-            "Availability"
-          ],
-          "kind": "text",
-          "value": [
-            "Zqada.Example@example.invalid"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Mail Zqada.Example@example.invalid?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "best time",
-          "labels": [
-            "Best time"
-          ],
-          "kind": "text",
-          "value": [
-            "555 0143"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Call 555 0143 after five",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "q 6",
-          "labels": [
-            "Q6"
-          ],
-          "kind": "email",
-          "value": [
-            "zq6kind@example.invalid"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Mail zq6kind@example.invalid?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "address-line1",
-          "labels": [
-            "address-line1"
-          ],
-          "kind": "text",
-          "value": [
-            "56 Zqtoken Road"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Is 56 Zqtoken Road your home?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "postal-code",
-          "labels": [
-            "postal-code"
-          ],
-          "kind": "text",
-          "value": [
-            "Zqtokenpost"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Zqtokenpost",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "tel-national",
-          "labels": [
-            "tel-national"
-          ],
-          "kind": "text",
-          "value": [
-            "Zqtelnat"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Zqtelnat",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "email address",
-          "labels": [
-            "Email address"
-          ],
-          "kind": "text",
-          "value": [
-            ""
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "May we email you about other roles?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "email address",
-          "labels": [
-            "Email address"
-          ],
-          "kind": "text",
-          "value": [
-            "A"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Do you have an A grade?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "email address",
-          "labels": [
-            "Email address"
-          ],
-          "kind": "text",
-          "value": [
-            "Email"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "May we email you about other roles?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "street address",
-          "labels": [
-            "Street address"
-          ],
-          "kind": "text",
-          "value": [
-            "  12 ZQEXAMPLE street  "
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Do you live at 12 zqexample STREET?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "street address",
-          "labels": [
-            "Street address"
-          ],
-          "kind": "text",
-          "value": [
-            "12 Zqexample Street"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Do you live at 12 Zqexample Streets?",
-          "sent": true
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "email address",
-          "labels": [
-            "Email address"
-          ],
-          "kind": "text",
-          "value": [
-            "zqmail4@example.invalid"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Reach zqmail4@example.invalid?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "phone number",
-          "labels": [
-            "Phone number"
-          ],
-          "kind": "text",
-          "value": [
-            "+1 555 0145 678"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Call +1 555 0145 678 after five",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
-    },
-    {
-      "bank": [
-        {
-          "key": "street address",
-          "labels": [
-            "Street address (optional)"
-          ],
-          "kind": "text",
-          "value": [
-            "78 Zqdecor Avenue"
-          ]
-        }
-      ],
-      "questions": [
-        {
-          "text": "Is 78 Zqdecor Avenue your home?",
-          "sent": false
-        },
-        {
-          "text": "Years of Go",
-          "sent": true
-        }
-      ],
-      "description_lines": [
-        {
-          "text": "Build things.",
-          "kept": true
-        }
-      ]
+     "text": "Years of Go",
+     "sent": true
     }
-  ],
-  "own_names": [
-    {
-      "text": "First name",
-      "own": true
-    },
-    {
-      "text": "Last name",
-      "own": true
-    },
-    {
-      "text": "Given name",
-      "own": true
-    },
-    {
-      "text": "Family name",
-      "own": true
-    },
-    {
-      "text": "Middle name",
-      "own": true
-    },
-    {
-      "text": "Full name",
-      "own": true
-    },
-    {
-      "text": "Legal name",
-      "own": true
-    },
-    {
-      "text": "Preferred name",
-      "own": true
-    },
-    {
-      "text": "Additional name",
-      "own": true
-    },
-    {
-      "text": "Your name",
-      "own": true
-    },
-    {
-      "text": "Name",
-      "own": true
-    },
-    {
-      "text": "Name*",
-      "own": true
-    },
-    {
-      "text": "name:",
-      "own": true
-    },
-    {
-      "text": "  NAME  ",
-      "own": true
-    },
-    {
-      "text": "given-name",
-      "own": true
-    },
-    {
-      "text": "family-name",
-      "own": true
-    },
-    {
-      "text": "additional-name",
-      "own": true
-    },
-    {
-      "text": "nickname",
-      "own": true
-    },
-    {
-      "text": "Preferred first name",
-      "own": true
-    },
-    {
-      "text": "Legal name",
-      "own": true
-    },
-    {
-      "text": "Full name as shown on your license",
-      "own": true
-    },
-    {
-      "text": "Name as shown on your state ID",
-      "own": true
-    },
-    {
-      "text": "Please state your full legal name",
-      "own": true
-    },
-    {
-      "text": "last_name",
-      "own": true
-    },
-    {
-      "text": "surname",
-      "own": true
-    },
-    {
-      "text": "forename",
-      "own": true
-    },
-    {
-      "text": "nickname",
-      "own": true
-    },
-    {
-      "text": "firstname",
-      "own": true
-    },
-    {
-      "text": "lastname",
-      "own": true
-    },
-    {
-      "text": "fullname",
-      "own": true
-    },
-    {
-      "text": "contact name",
-      "own": false
-    },
-    {
-      "text": "contact first name",
-      "own": false
-    },
-    {
-      "text": "emergency name",
-      "own": false
-    },
-    {
-      "text": "emergency first name",
-      "own": false
-    },
-    {
-      "text": "reference name",
-      "own": false
-    },
-    {
-      "text": "reference first name",
-      "own": false
-    },
-    {
-      "text": "referee name",
-      "own": false
-    },
-    {
-      "text": "referee first name",
-      "own": false
-    },
-    {
-      "text": "referrer name",
-      "own": false
-    },
-    {
-      "text": "referrer first name",
-      "own": false
-    },
-    {
-      "text": "referring name",
-      "own": false
-    },
-    {
-      "text": "referring first name",
-      "own": false
-    },
-    {
-      "text": "referral name",
-      "own": false
-    },
-    {
-      "text": "referral first name",
-      "own": false
-    },
-    {
-      "text": "employee name",
-      "own": false
-    },
-    {
-      "text": "employee first name",
-      "own": false
-    },
-    {
-      "text": "employer name",
-      "own": false
-    },
-    {
-      "text": "employer first name",
-      "own": false
-    },
-    {
-      "text": "manager name",
-      "own": false
-    },
-    {
-      "text": "manager first name",
-      "own": false
-    },
-    {
-      "text": "supervisor name",
-      "own": false
-    },
-    {
-      "text": "supervisor first name",
-      "own": false
-    },
-    {
-      "text": "recruiter name",
-      "own": false
-    },
-    {
-      "text": "recruiter first name",
-      "own": false
-    },
-    {
-      "text": "spouse name",
-      "own": false
-    },
-    {
-      "text": "spouse first name",
-      "own": false
-    },
-    {
-      "text": "partner name",
-      "own": false
-    },
-    {
-      "text": "partner first name",
-      "own": false
-    },
-    {
-      "text": "parent name",
-      "own": false
-    },
-    {
-      "text": "parent first name",
-      "own": false
-    },
-    {
-      "text": "guardian name",
-      "own": false
-    },
-    {
-      "text": "guardian first name",
-      "own": false
-    },
-    {
-      "text": "mother name",
-      "own": false
-    },
-    {
-      "text": "mother first name",
-      "own": false
-    },
-    {
-      "text": "father name",
-      "own": false
-    },
-    {
-      "text": "father first name",
-      "own": false
-    },
-    {
-      "text": "relative name",
-      "own": false
-    },
-    {
-      "text": "relative first name",
-      "own": false
-    },
-    {
-      "text": "friend name",
-      "own": false
-    },
-    {
-      "text": "friend first name",
-      "own": false
-    },
-    {
-      "text": "company name",
-      "own": false
-    },
-    {
-      "text": "company first name",
-      "own": false
-    },
-    {
-      "text": "school name",
-      "own": false
-    },
-    {
-      "text": "school first name",
-      "own": false
-    },
-    {
-      "text": "university name",
-      "own": false
-    },
-    {
-      "text": "university first name",
-      "own": false
-    },
-    {
-      "text": "college name",
-      "own": false
-    },
-    {
-      "text": "college first name",
-      "own": false
-    },
-    {
-      "text": "institution name",
-      "own": false
-    },
-    {
-      "text": "institution first name",
-      "own": false
-    },
-    {
-      "text": "organisation name",
-      "own": false
-    },
-    {
-      "text": "organisation first name",
-      "own": false
-    },
-    {
-      "text": "organization name",
-      "own": false
-    },
-    {
-      "text": "organization first name",
-      "own": false
-    },
-    {
-      "text": "position name",
-      "own": false
-    },
-    {
-      "text": "position first name",
-      "own": false
-    },
-    {
-      "text": "role name",
-      "own": false
-    },
-    {
-      "text": "role first name",
-      "own": false
-    },
-    {
-      "text": "job name",
-      "own": false
-    },
-    {
-      "text": "job first name",
-      "own": false
-    },
-    {
-      "text": "title name",
-      "own": false
-    },
-    {
-      "text": "title first name",
-      "own": false
-    },
-    {
-      "text": "file name",
-      "own": false
-    },
-    {
-      "text": "file first name",
-      "own": false
-    },
-    {
-      "text": "document name",
-      "own": false
-    },
-    {
-      "text": "document first name",
-      "own": false
-    },
-    {
-      "text": "user name",
-      "own": false
-    },
-    {
-      "text": "user first name",
-      "own": false
-    },
-    {
-      "text": "username name",
-      "own": false
-    },
-    {
-      "text": "username first name",
-      "own": false
-    },
-    {
-      "text": "login name",
-      "own": false
-    },
-    {
-      "text": "login first name",
-      "own": false
-    },
-    {
-      "text": "Name of referring employee",
-      "own": false
-    },
-    {
-      "text": "Emergency contact first name",
-      "own": false
-    },
-    {
-      "text": "Position name",
-      "own": false
-    },
-    {
-      "text": "Job title name",
-      "own": false
-    },
-    {
-      "text": "Name of your employer",
-      "own": false
-    },
-    {
-      "text": "Former names",
-      "own": false
-    },
-    {
-      "text": "honorific-prefix",
-      "own": false
-    },
-    {
-      "text": "honorific-suffix",
-      "own": false
-    },
-    {
-      "text": "Years of Go",
-      "own": false
-    },
-    {
-      "text": "Contact handle",
-      "own": false
-    },
-    {
-      "text": "Names",
-      "own": false
-    },
-    {
-      "text": "School name",
-      "own": false
+   ],
+   "description_lines": [
+    {
+     "text": "A grace period applies.",
+     "kept": true
     }
-  ],
-  "contact_wordings": [
-    {
-      "text": "Phone Device Type",
-      "searched": false
-    },
-    {
-      "text": "Location",
-      "searched": false
-    },
-    {
-      "text": "Preferred contact method",
-      "searched": false
-    },
-    {
-      "text": "Address type",
-      "searched": false
-    },
-    {
-      "text": "Emergency contact relationship",
-      "searched": false
-    },
-    {
-      "text": "Region",
-      "searched": false
-    },
-    {
-      "text": "Contact preference",
-      "searched": false
-    },
-    {
-      "text": "Best time to call",
-      "searched": false
-    },
-    {
-      "text": "Email frequency",
-      "searched": false
-    },
-    {
-      "text": "County",
-      "searched": false
-    },
-    {
-      "text": "City",
-      "searched": false
-    },
-    {
-      "text": "State",
-      "searched": false
-    },
-    {
-      "text": "Country",
-      "searched": false
-    },
-    {
-      "text": "Mobile development experience",
-      "searched": false
-    },
-    {
-      "text": "Link to your best work",
-      "searched": false
-    },
-    {
-      "text": "Portfolio type",
-      "searched": false
-    },
-    {
-      "text": "Phone Device Type ",
-      "searched": false
-    },
-    {
-      "text": "",
-      "searched": false
-    },
-    {
-      "text": "Notice period",
-      "searched": false
-    },
-    {
-      "text": "Email",
-      "searched": true
-    },
-    {
-      "text": "E-mail address",
-      "searched": true
-    },
-    {
-      "text": "Your email",
-      "searched": true
-    },
-    {
-      "text": "Contact email",
-      "searched": true
-    },
-    {
-      "text": "Personal email address",
-      "searched": true
-    },
-    {
-      "text": "Phone",
-      "searched": true
-    },
-    {
-      "text": "Phone number",
-      "searched": true
-    },
-    {
-      "text": "Mobile",
-      "searched": true
-    },
-    {
-      "text": "Mobile phone number",
-      "searched": true
-    },
-    {
-      "text": "Cell phone",
-      "searched": true
-    },
-    {
-      "text": "Home telephone",
-      "searched": true
-    },
-    {
-      "text": "Contact number",
-      "searched": true
-    },
-    {
-      "text": "Street address",
-      "searched": true
-    },
-    {
-      "text": "Address",
-      "searched": true
-    },
-    {
-      "text": "Home address",
-      "searched": true
-    },
-    {
-      "text": "Mailing address line 2",
-      "searched": true
-    },
-    {
-      "text": "Zip code",
-      "searched": true
-    },
-    {
-      "text": "ZIP/Postal code",
-      "searched": true
-    },
-    {
-      "text": "Postal code",
-      "searched": true
-    },
-    {
-      "text": "Postcode",
-      "searched": true
-    },
-    {
-      "text": "LinkedIn",
-      "searched": true
-    },
-    {
-      "text": "LinkedIn profile URL",
-      "searched": true
-    },
-    {
-      "text": "GitHub",
-      "searched": true
-    },
-    {
-      "text": "GitHub profile",
-      "searched": true
-    },
-    {
-      "text": "Personal website",
-      "searched": true
-    },
-    {
-      "text": "Website URL",
-      "searched": true
-    },
-    {
-      "text": "Portfolio",
-      "searched": true
-    },
-    {
-      "text": "Twitter handle",
-      "searched": true
-    },
-    {
-      "text": "Contact handle",
-      "searched": true
-    },
-    {
-      "text": "email_address",
-      "searched": true
-    },
-    {
-      "text": "street-address",
-      "searched": true
-    },
-    {
-      "text": "address-line1",
-      "searched": true
-    },
-    {
-      "text": "address-line2",
-      "searched": true
-    },
-    {
-      "text": "postal-code",
-      "searched": true
-    },
-    {
-      "text": "tel-national",
-      "searched": true
-    },
-    {
-      "text": "tel",
-      "searched": true
-    },
-    {
-      "text": "url",
-      "searched": true
-    },
-    {
-      "text": "email",
-      "searched": true
-    },
-    {
-      "text": "Work site",
-      "searched": false
-    },
-    {
-      "text": "Preferred site",
-      "searched": false
-    },
-    {
-      "text": "Site",
-      "searched": false
-    },
-    {
-      "text": "Personal site",
-      "searched": true
-    },
-    {
-      "text": "Street address (optional)",
-      "searched": true
-    },
-    {
-      "text": "What is your street address?",
-      "searched": true
-    },
-    {
-      "text": "Address (street and number)",
-      "searched": true
-    },
-    {
-      "text": "Zip or postal",
-      "searched": true
-    },
-    {
-      "text": "Your phone number (optional)",
-      "searched": true
-    },
-    {
-      "text": "Enter your email",
-      "searched": true
-    },
-    {
-      "text": "Email address (required)",
-      "searched": true
-    },
-    {
-      "text": "What is your email?",
-      "searched": true
-    },
-    {
-      "text": "Please enter your email address",
-      "searched": true
-    },
-    {
-      "text": "What is your preferred contact method?",
-      "searched": false
-    },
-    {
-      "text": "Is your phone a mobile?",
-      "searched": false
-    },
-    {
-      "text": "Pin",
-      "searched": false
-    },
-    {
-      "text": "Post",
-      "searched": false
-    },
-    {
-      "text": "Pin code",
-      "searched": true
-    },
-    {
-      "text": "Optional email",
-      "searched": true
-    },
-    {
-      "text": "Preferred link",
-      "searched": true
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "position name",
+     "labels": [
+      "Position name"
+     ],
+     "kind": "text",
+     "value": [
+      "Software Engineer"
+     ]
     }
-  ]
+   ],
+   "questions": [
+    {
+     "text": "Years of software experience",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Software teams ship weekly.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "emergency contact first name",
+     "labels": [
+      "Emergency contact first name"
+     ],
+     "kind": "text",
+     "value": [
+      "Grace Zqemer"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Grace period for start date?",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "A grace period applies.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "name",
+     "labels": [
+      "Name"
+     ],
+     "kind": "text",
+     "value": [
+      "Zqbarena Zqbaresur"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Thanks Zqbarena, what is your notice period?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Signed in as Zqbarena",
+     "kept": false
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "legal name",
+     "labels": [
+      "Legal name"
+     ],
+     "kind": "text",
+     "value": [
+      "Zqlegalna Zqlegalsur"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Thanks Zqlegalna, what is your notice period?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Signed in as Zqlegalna",
+     "kept": false
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "full name as shown on your license",
+     "labels": [
+      "Full name as shown on your license"
+     ],
+     "kind": "text",
+     "value": [
+      "Zqlic Zqlicsur"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Thanks Zqlic, what is your notice period?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Signed in as Zqlic",
+     "kept": false
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "phone device type",
+     "labels": [
+      "Phone Device Type"
+     ],
+     "kind": "text",
+     "value": [
+      "Mobile"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Mobile development experience?",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Mobile teams ship weekly.",
+     "kept": true
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "location",
+     "labels": [
+      "Location"
+     ],
+     "kind": "text",
+     "value": [
+      "Remote"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Work arrangement",
+     "kind": "select",
+     "options": [
+      "Hybrid",
+      "Remote"
+     ],
+     "value": [
+      "Remote"
+     ],
+     "sent": true,
+     "value_sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Remote work is supported.",
+     "kept": true
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "preferred contact method",
+     "labels": [
+      "Preferred contact method"
+     ],
+     "kind": "text",
+     "value": [
+      "Email"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "May we email you about other roles?",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "We email finalists within a week.",
+     "kept": true
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "address type",
+     "labels": [
+      "Address type"
+     ],
+     "kind": "text",
+     "value": [
+      "Home"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Are you open to working from home?",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Home office stipend included.",
+     "kept": true
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "emergency contact relationship",
+     "labels": [
+      "Emergency contact relationship"
+     ],
+     "kind": "text",
+     "value": [
+      "Mother"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Mother tongue",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Mother tongue is not scored.",
+     "kept": true
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "region",
+     "labels": [
+      "Region"
+     ],
+     "kind": "text",
+     "value": [
+      "North America"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Can you work in North America time zones?",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Teams span North America.",
+     "kept": true
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "street address",
+     "labels": [
+      "Street address"
+     ],
+     "kind": "text",
+     "value": [
+      "12 Zqexample Street"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Do you live at 12 Zqexample Street?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Visit 12 Zqexample Street",
+     "kept": false
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "postal code",
+     "labels": [
+      "Postal code"
+     ],
+     "kind": "text",
+     "value": [
+      "Zq9 9Zq"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Is Zq9 9Zq your postal code?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Office at Zq9 9Zq",
+     "kept": false
+    },
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "linkedin",
+     "labels": [
+      "LinkedIn"
+     ],
+     "kind": "text",
+     "value": [
+      "linkedin.com/in/zqada-example"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Is linkedin.com/in/zqada-example yours?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "github",
+     "labels": [
+      "GitHub profile"
+     ],
+     "kind": "text",
+     "value": [
+      "github.com/zqada-example"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "See github.com/zqada-example",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "website",
+     "labels": [
+      "Personal website"
+     ],
+     "kind": "text",
+     "value": [
+      "zqada-site.example"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Is zqada-site.example yours?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "home address",
+     "labels": [
+      "Home address"
+     ],
+     "kind": "text",
+     "value": [
+      "34 Zqhome Lane"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Is 34 Zqhome Lane right?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "notice period",
+     "labels": [
+      "Notice period"
+     ],
+     "kind": "text",
+     "value": [
+      "https://zqprofile.example.invalid/ada"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Is https://zqprofile.example.invalid/ada yours?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "availability",
+     "labels": [
+      "Availability"
+     ],
+     "kind": "text",
+     "value": [
+      "Zqada.Example@example.invalid"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Mail Zqada.Example@example.invalid?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "best time",
+     "labels": [
+      "Best time"
+     ],
+     "kind": "text",
+     "value": [
+      "555 0143"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Call 555 0143 after five",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "q 6",
+     "labels": [
+      "Q6"
+     ],
+     "kind": "email",
+     "value": [
+      "zq6kind@example.invalid"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Mail zq6kind@example.invalid?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "address-line1",
+     "labels": [
+      "address-line1"
+     ],
+     "kind": "text",
+     "value": [
+      "56 Zqtoken Road"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Is 56 Zqtoken Road your home?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "postal-code",
+     "labels": [
+      "postal-code"
+     ],
+     "kind": "text",
+     "value": [
+      "Zqtokenpost"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Zqtokenpost",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "tel-national",
+     "labels": [
+      "tel-national"
+     ],
+     "kind": "text",
+     "value": [
+      "Zqtelnat"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Zqtelnat",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "email address",
+     "labels": [
+      "Email address"
+     ],
+     "kind": "text",
+     "value": [
+      ""
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "May we email you about other roles?",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "email address",
+     "labels": [
+      "Email address"
+     ],
+     "kind": "text",
+     "value": [
+      "A"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Do you have an A grade?",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "email address",
+     "labels": [
+      "Email address"
+     ],
+     "kind": "text",
+     "value": [
+      "Email"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "May we email you about other roles?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "street address",
+     "labels": [
+      "Street address"
+     ],
+     "kind": "text",
+     "value": [
+      "  12 ZQEXAMPLE street  "
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Do you live at 12 zqexample STREET?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "street address",
+     "labels": [
+      "Street address"
+     ],
+     "kind": "text",
+     "value": [
+      "12 Zqexample Street"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Do you live at 12 Zqexample Streets?",
+     "sent": true
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "email address",
+     "labels": [
+      "Email address"
+     ],
+     "kind": "text",
+     "value": [
+      "zqmail4@example.invalid"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Reach zqmail4@example.invalid?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "phone number",
+     "labels": [
+      "Phone number"
+     ],
+     "kind": "text",
+     "value": [
+      "+1 555 0145 678"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Call +1 555 0145 678 after five",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  },
+  {
+   "bank": [
+    {
+     "key": "street address",
+     "labels": [
+      "Street address (optional)"
+     ],
+     "kind": "text",
+     "value": [
+      "78 Zqdecor Avenue"
+     ]
+    }
+   ],
+   "questions": [
+    {
+     "text": "Is 78 Zqdecor Avenue your home?",
+     "sent": false
+    },
+    {
+     "text": "Years of Go",
+     "sent": true
+    }
+   ],
+   "description_lines": [
+    {
+     "text": "Build things.",
+     "kept": true
+    }
+   ]
+  }
+ ],
+ "own_names": [
+  {
+   "text": "First name",
+   "own": true
+  },
+  {
+   "text": "Last name",
+   "own": true
+  },
+  {
+   "text": "Given name",
+   "own": true
+  },
+  {
+   "text": "Family name",
+   "own": true
+  },
+  {
+   "text": "Middle name",
+   "own": true
+  },
+  {
+   "text": "Full name",
+   "own": true
+  },
+  {
+   "text": "Legal name",
+   "own": true
+  },
+  {
+   "text": "Preferred name",
+   "own": true
+  },
+  {
+   "text": "Additional name",
+   "own": true
+  },
+  {
+   "text": "Your name",
+   "own": true
+  },
+  {
+   "text": "Name",
+   "own": true
+  },
+  {
+   "text": "Name*",
+   "own": true
+  },
+  {
+   "text": "name:",
+   "own": true
+  },
+  {
+   "text": "  NAME  ",
+   "own": true
+  },
+  {
+   "text": "given-name",
+   "own": true
+  },
+  {
+   "text": "family-name",
+   "own": true
+  },
+  {
+   "text": "additional-name",
+   "own": true
+  },
+  {
+   "text": "nickname",
+   "own": true
+  },
+  {
+   "text": "Preferred first name",
+   "own": true
+  },
+  {
+   "text": "Legal name",
+   "own": true
+  },
+  {
+   "text": "Full name as shown on your license",
+   "own": true
+  },
+  {
+   "text": "Name as shown on your state ID",
+   "own": true
+  },
+  {
+   "text": "Please state your full legal name",
+   "own": true
+  },
+  {
+   "text": "last_name",
+   "own": true
+  },
+  {
+   "text": "surname",
+   "own": true
+  },
+  {
+   "text": "forename",
+   "own": true
+  },
+  {
+   "text": "nickname",
+   "own": true
+  },
+  {
+   "text": "firstname",
+   "own": true
+  },
+  {
+   "text": "lastname",
+   "own": true
+  },
+  {
+   "text": "fullname",
+   "own": true
+  },
+  {
+   "text": "contact name",
+   "own": false
+  },
+  {
+   "text": "contact first name",
+   "own": false
+  },
+  {
+   "text": "emergency name",
+   "own": false
+  },
+  {
+   "text": "emergency first name",
+   "own": false
+  },
+  {
+   "text": "reference name",
+   "own": false
+  },
+  {
+   "text": "reference first name",
+   "own": false
+  },
+  {
+   "text": "referee name",
+   "own": false
+  },
+  {
+   "text": "referee first name",
+   "own": false
+  },
+  {
+   "text": "referrer name",
+   "own": false
+  },
+  {
+   "text": "referrer first name",
+   "own": false
+  },
+  {
+   "text": "referring name",
+   "own": false
+  },
+  {
+   "text": "referring first name",
+   "own": false
+  },
+  {
+   "text": "referral name",
+   "own": false
+  },
+  {
+   "text": "referral first name",
+   "own": false
+  },
+  {
+   "text": "employee name",
+   "own": false
+  },
+  {
+   "text": "employee first name",
+   "own": false
+  },
+  {
+   "text": "employer name",
+   "own": false
+  },
+  {
+   "text": "employer first name",
+   "own": false
+  },
+  {
+   "text": "manager name",
+   "own": false
+  },
+  {
+   "text": "manager first name",
+   "own": false
+  },
+  {
+   "text": "supervisor name",
+   "own": false
+  },
+  {
+   "text": "supervisor first name",
+   "own": false
+  },
+  {
+   "text": "recruiter name",
+   "own": false
+  },
+  {
+   "text": "recruiter first name",
+   "own": false
+  },
+  {
+   "text": "spouse name",
+   "own": false
+  },
+  {
+   "text": "spouse first name",
+   "own": false
+  },
+  {
+   "text": "partner name",
+   "own": false
+  },
+  {
+   "text": "partner first name",
+   "own": false
+  },
+  {
+   "text": "parent name",
+   "own": false
+  },
+  {
+   "text": "parent first name",
+   "own": false
+  },
+  {
+   "text": "guardian name",
+   "own": false
+  },
+  {
+   "text": "guardian first name",
+   "own": false
+  },
+  {
+   "text": "mother name",
+   "own": false
+  },
+  {
+   "text": "mother first name",
+   "own": false
+  },
+  {
+   "text": "father name",
+   "own": false
+  },
+  {
+   "text": "father first name",
+   "own": false
+  },
+  {
+   "text": "relative name",
+   "own": false
+  },
+  {
+   "text": "relative first name",
+   "own": false
+  },
+  {
+   "text": "friend name",
+   "own": false
+  },
+  {
+   "text": "friend first name",
+   "own": false
+  },
+  {
+   "text": "company name",
+   "own": false
+  },
+  {
+   "text": "company first name",
+   "own": false
+  },
+  {
+   "text": "school name",
+   "own": false
+  },
+  {
+   "text": "school first name",
+   "own": false
+  },
+  {
+   "text": "university name",
+   "own": false
+  },
+  {
+   "text": "university first name",
+   "own": false
+  },
+  {
+   "text": "college name",
+   "own": false
+  },
+  {
+   "text": "college first name",
+   "own": false
+  },
+  {
+   "text": "institution name",
+   "own": false
+  },
+  {
+   "text": "institution first name",
+   "own": false
+  },
+  {
+   "text": "organisation name",
+   "own": false
+  },
+  {
+   "text": "organisation first name",
+   "own": false
+  },
+  {
+   "text": "organization name",
+   "own": false
+  },
+  {
+   "text": "organization first name",
+   "own": false
+  },
+  {
+   "text": "position name",
+   "own": false
+  },
+  {
+   "text": "position first name",
+   "own": false
+  },
+  {
+   "text": "role name",
+   "own": false
+  },
+  {
+   "text": "role first name",
+   "own": false
+  },
+  {
+   "text": "job name",
+   "own": false
+  },
+  {
+   "text": "job first name",
+   "own": false
+  },
+  {
+   "text": "title name",
+   "own": false
+  },
+  {
+   "text": "title first name",
+   "own": false
+  },
+  {
+   "text": "file name",
+   "own": false
+  },
+  {
+   "text": "file first name",
+   "own": false
+  },
+  {
+   "text": "document name",
+   "own": false
+  },
+  {
+   "text": "document first name",
+   "own": false
+  },
+  {
+   "text": "user name",
+   "own": false
+  },
+  {
+   "text": "user first name",
+   "own": false
+  },
+  {
+   "text": "username name",
+   "own": false
+  },
+  {
+   "text": "username first name",
+   "own": false
+  },
+  {
+   "text": "login name",
+   "own": false
+  },
+  {
+   "text": "login first name",
+   "own": false
+  },
+  {
+   "text": "Name of referring employee",
+   "own": false
+  },
+  {
+   "text": "Emergency contact first name",
+   "own": false
+  },
+  {
+   "text": "Position name",
+   "own": false
+  },
+  {
+   "text": "Job title name",
+   "own": false
+  },
+  {
+   "text": "Name of your employer",
+   "own": false
+  },
+  {
+   "text": "Former names",
+   "own": false
+  },
+  {
+   "text": "honorific-prefix",
+   "own": false
+  },
+  {
+   "text": "honorific-suffix",
+   "own": false
+  },
+  {
+   "text": "Years of Go",
+   "own": false
+  },
+  {
+   "text": "Contact handle",
+   "own": false
+  },
+  {
+   "text": "Names",
+   "own": false
+  },
+  {
+   "text": "School name",
+   "own": false
+  }
+ ],
+ "contact_wordings": [
+  {
+   "text": "Phone Device Type",
+   "searched": false
+  },
+  {
+   "text": "Location",
+   "searched": false
+  },
+  {
+   "text": "Preferred contact method",
+   "searched": false
+  },
+  {
+   "text": "Address type",
+   "searched": false
+  },
+  {
+   "text": "Emergency contact relationship",
+   "searched": false
+  },
+  {
+   "text": "Region",
+   "searched": false
+  },
+  {
+   "text": "Contact preference",
+   "searched": false
+  },
+  {
+   "text": "Best time to call",
+   "searched": false
+  },
+  {
+   "text": "Email frequency",
+   "searched": false
+  },
+  {
+   "text": "County",
+   "searched": false
+  },
+  {
+   "text": "City",
+   "searched": false
+  },
+  {
+   "text": "State",
+   "searched": false
+  },
+  {
+   "text": "Country",
+   "searched": false
+  },
+  {
+   "text": "Mobile development experience",
+   "searched": false
+  },
+  {
+   "text": "Link to your best work",
+   "searched": false
+  },
+  {
+   "text": "Portfolio type",
+   "searched": false
+  },
+  {
+   "text": "Phone Device Type ",
+   "searched": false
+  },
+  {
+   "text": "",
+   "searched": false
+  },
+  {
+   "text": "Notice period",
+   "searched": false
+  },
+  {
+   "text": "Email",
+   "searched": true
+  },
+  {
+   "text": "E-mail address",
+   "searched": true
+  },
+  {
+   "text": "Your email",
+   "searched": true
+  },
+  {
+   "text": "Contact email",
+   "searched": true
+  },
+  {
+   "text": "Personal email address",
+   "searched": true
+  },
+  {
+   "text": "Phone",
+   "searched": true
+  },
+  {
+   "text": "Phone number",
+   "searched": true
+  },
+  {
+   "text": "Mobile",
+   "searched": true
+  },
+  {
+   "text": "Mobile phone number",
+   "searched": true
+  },
+  {
+   "text": "Cell phone",
+   "searched": true
+  },
+  {
+   "text": "Home telephone",
+   "searched": true
+  },
+  {
+   "text": "Contact number",
+   "searched": true
+  },
+  {
+   "text": "Street address",
+   "searched": true
+  },
+  {
+   "text": "Address",
+   "searched": true
+  },
+  {
+   "text": "Home address",
+   "searched": true
+  },
+  {
+   "text": "Mailing address line 2",
+   "searched": true
+  },
+  {
+   "text": "Zip code",
+   "searched": true
+  },
+  {
+   "text": "ZIP/Postal code",
+   "searched": true
+  },
+  {
+   "text": "Postal code",
+   "searched": true
+  },
+  {
+   "text": "Postcode",
+   "searched": true
+  },
+  {
+   "text": "LinkedIn",
+   "searched": true
+  },
+  {
+   "text": "LinkedIn profile URL",
+   "searched": true
+  },
+  {
+   "text": "GitHub",
+   "searched": true
+  },
+  {
+   "text": "GitHub profile",
+   "searched": true
+  },
+  {
+   "text": "Personal website",
+   "searched": true
+  },
+  {
+   "text": "Website URL",
+   "searched": true
+  },
+  {
+   "text": "Portfolio",
+   "searched": true
+  },
+  {
+   "text": "Twitter handle",
+   "searched": true
+  },
+  {
+   "text": "Contact handle",
+   "searched": true
+  },
+  {
+   "text": "email_address",
+   "searched": true
+  },
+  {
+   "text": "street-address",
+   "searched": true
+  },
+  {
+   "text": "address-line1",
+   "searched": true
+  },
+  {
+   "text": "address-line2",
+   "searched": true
+  },
+  {
+   "text": "postal-code",
+   "searched": true
+  },
+  {
+   "text": "tel-national",
+   "searched": true
+  },
+  {
+   "text": "tel",
+   "searched": true
+  },
+  {
+   "text": "url",
+   "searched": true
+  },
+  {
+   "text": "email",
+   "searched": true
+  },
+  {
+   "text": "Work site",
+   "searched": false
+  },
+  {
+   "text": "Preferred site",
+   "searched": false
+  },
+  {
+   "text": "Site",
+   "searched": false
+  },
+  {
+   "text": "Personal site",
+   "searched": true
+  },
+  {
+   "text": "Street address (optional)",
+   "searched": true
+  },
+  {
+   "text": "What is your street address?",
+   "searched": true
+  },
+  {
+   "text": "Address (street and number)",
+   "searched": true
+  },
+  {
+   "text": "Zip or postal",
+   "searched": true
+  },
+  {
+   "text": "Your phone number (optional)",
+   "searched": true
+  },
+  {
+   "text": "Enter your email",
+   "searched": true
+  },
+  {
+   "text": "Email address (required)",
+   "searched": true
+  },
+  {
+   "text": "What is your email?",
+   "searched": true
+  },
+  {
+   "text": "Please enter your email address",
+   "searched": true
+  },
+  {
+   "text": "What is your preferred contact method?",
+   "searched": false
+  },
+  {
+   "text": "Is your phone a mobile?",
+   "searched": false
+  },
+  {
+   "text": "Pin",
+   "searched": false
+  },
+  {
+   "text": "Post",
+   "searched": false
+  },
+  {
+   "text": "Pin code",
+   "searched": true
+  },
+  {
+   "text": "Optional email",
+   "searched": true
+  },
+  {
+   "text": "Preferred link",
+   "searched": true
+  }
+ ],
+ "residence_wordings": [
+  {
+   "text": "Where do you live?",
+   "residence": true
+  },
+  {
+   "text": "Where are you currently located?",
+   "residence": true
+  },
+  {
+   "text": "Where will you be working from?",
+   "residence": true
+  },
+  {
+   "text": "Where you'll work from",
+   "residence": true
+  },
+  {
+   "text": "Your current location",
+   "residence": true
+  },
+  {
+   "text": "City of residence",
+   "residence": true
+  },
+  {
+   "text": "Hometown",
+   "residence": true
+  },
+  {
+   "text": "Where do you see yourself in five years?",
+   "residence": false
+  },
+  {
+   "text": "Preferred work location",
+   "residence": false
+  },
+  {
+   "text": "Where did you hear about us?",
+   "residence": false
+  },
+  {
+   "text": "Years of Go",
+   "residence": false
+  }
+ ]
 }

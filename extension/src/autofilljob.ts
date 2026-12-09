@@ -185,9 +185,22 @@ const CONTACT_KINDS: ReadonlySet<string> = new Set(["email", "tel", "url"]);
 /** The shortest personal value a field's own value is compared with (vani: minHeldRunes): "Yes", "No" and "USA" are everyday options. */
 const MIN_HELD_CHARS = 4;
 
+/**
+ * A wording (as words) that asks where the applicant lives or is based without an address word personalWording reads
+ * ("Where do you live?", "Where will you be working from?", "Your current location", "Hometown"): its answer is the
+ * applicant's city or address all the same. vani's residenceRE (autofill/personal.go) is the same pattern;
+ * residence_wordings in test/vectors/personal-containment.json is the check.
+ */
+const RESIDENCE = /(?:^| )(?:where (?:do|did) you (?:currently )?(?:live|reside)|where (?:are|were) you (?:currently )?(?:located|based|living|residing)|where you (?:currently )?(?:live|reside)|where (?:you ll|youll|you will|will you) (?:be )?(?:work|working|based)(?: from)?|address from which you|(?:your|current) (?:current )?(?:location|residence)|(?:city|state|country|place|county|province|region) of residence|home ?town|current city)(?: |$)/;
+
+/** Whether a wording asks where the applicant lives (RESIDENCE); vani's residenceWording. */
+export function residenceWording(w: string): boolean {
+  return RESIDENCE.test(words(w));
+}
+
 /** Whether a wording names personal data, read as written and, for an autocomplete token, as the meaning it names. */
 function personalToken(s: string): boolean {
-  if (personalWording(s)) return true;
+  if (personalWording(s) || residenceWording(s)) return true;
   const meaning = autocompleteKey(s);
   return meaning !== "" && personalWording(meaning);
 }
@@ -227,13 +240,18 @@ export function personalField(
   personalKeys: ReadonlySet<string>, heldValues: ReadonlySet<string>,
 ): boolean {
   if (CONTACT_KINDS.has(info.kind)) return true;
-  if (personalWording(info.label) || personalWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
+  if (personalWording(info.label) || residenceWording(info.label) || personalWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
   if (fillKey !== undefined && fillKey !== "" && (personalKeys.has(fillKey) || personalToken(fillKey))) return true;
   return value.some(v => personalValueText(v) || heldValues.has(norm(v)));
 }
 
 /** The values looked for inside other text: at most this many, each this many characters at most and at least. */
-const MAX_IDENT = 200;
+const MAX_IDENT = 2000;
+/**
+ * Stands alone in identifyingWords' list when the bank held more identifying words than MAX_IDENT: nothing can then be
+ * checked against all of them, so every non-empty text holds one (holdsIdentifying fails closed). vani's identOverflow.
+ */
+const IDENT_OVERFLOW = "\u0000overflow";
 const MAX_IDENT_CHARS = 200;
 const MIN_IDENT_CHARS = 3;
 
@@ -310,9 +328,12 @@ export function identifyingWording(w: string): boolean {
  */
 export function identifyingWords(answers: readonly Answer[]): string[] {
   const out = new Set<string>();
+  let overflow = false;
   const add = (s: string): void => {
     const w = words(s);
-    if (w.length >= MIN_IDENT_CHARS && w.length <= MAX_IDENT_CHARS && out.size < MAX_IDENT) out.add(w);
+    if (w.length < MIN_IDENT_CHARS || w.length > MAX_IDENT_CHARS || out.has(w)) return;
+    if (out.size >= MAX_IDENT) { overflow = true; return; }
+    out.add(w);
   };
   for (const a of answers) {
     if (!Array.isArray(a.value) || !identifyingAnswer(a)) continue;
@@ -320,15 +341,18 @@ export function identifyingWords(answers: readonly Answer[]): string[] {
     for (const v of a.value) {
       if (typeof v !== "string") continue;
       add(v);
-      if (named && v.length <= 60) for (const p of v.split(/\s+/)) if (/^\p{L}{3,}$/u.test(p)) add(p);
+      // Its words as words reads them, so "Ada," in "Ada, Lovelace" is "ada".
+      if (named && v.length <= 60) for (const p of wordsOf(v)) if (/^\p{L}{3,}$/u.test(p)) add(p);
     }
   }
+  if (overflow) return [IDENT_OVERFLOW];
   return [...out].sort((x, y) => y.length - x.length);
 }
 
 /** Whether text holds one of the identifying words as a whole word, in any case. */
 export function holdsIdentifying(text: string, idents: readonly string[]): boolean {
   if (idents.length === 0) return false;
+  if (idents.length === 1 && idents[0] === IDENT_OVERFLOW) return text.trim() !== "";
   const t = ` ${words(text)} `;
   return idents.some(w => t.includes(` ${w} `));
 }

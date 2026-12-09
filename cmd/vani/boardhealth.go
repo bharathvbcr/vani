@@ -502,9 +502,11 @@ func goneAdvice(ats, token string) string {
 	return "the ATS no longer has this board: " + remove + " or add it where it moved; its stored postings stay open until then"
 }
 
-// plainBoardWord is whether s is non-empty and made only of letters, digits and . _ - ~.
+// plainBoardWord is whether s is non-empty and made only of letters, digits and . _ - ~,
+// and does not start with ~ or - (a shell expands a leading ~ to a home directory, and
+// a leading - reads as an option), so it can go into a suggested command unquoted.
 func plainBoardWord(s string) bool {
-	if s == "" {
+	if s == "" || s[0] == '~' || s[0] == '-' {
 		return false
 	}
 	for _, r := range s {
