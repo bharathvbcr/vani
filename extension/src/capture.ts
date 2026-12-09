@@ -37,6 +37,8 @@ export interface Diff {
   sensitive: number;
 }
 
+const sameValue = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((v, i) => v === y[i]);
+
 export function pendingDiff(bank: Bank, fields: FieldInfo[], host: string, explicit = false): Diff {
   const changed: FieldInfo[] = [];
   const sens: FieldInfo[] = [];
@@ -63,7 +65,9 @@ export function pendingDiff(bank: Bank, fields: FieldInfo[], host: string, expli
     // A bare dialling code over a fuller saved answer is never stored (bank.keepsSaved): nothing to send.
     const same = !confirms && !!a && (keepsSaved(a.value, value) || (a.value.length === value.length && a.value.every((v, i) => v === value[i]) &&
       (!label || a.labels.includes(label)) && (!sig || a.signatures.includes(sig))));
-    if (same) unchanged++; else changed.push(f);
+    if (same) unchanged++;
+    // Sent only to confirm (the value is the answer's own): carry what was confirmed, so a changed answer is not overwritten.
+    else changed.push(confirms && sameValue(a.value, value) ? { ...f, confirms: { key: a.key, value: [...a.value] } } : f);
   }
   const send = changed.length > 0 || explicit ? [...changed, ...sens] : [];
   return { send, unchanged, sensitive: sens.length };

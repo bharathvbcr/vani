@@ -24,6 +24,8 @@ describe("tracker onLearned", () => {
     expect(got.outOfRange).toBeUndefined();
     // A secret alone sends nothing (a non-explicit flush holds it back), so there is nothing to report.
     expect(got.onlySecret).toBeUndefined();
+    // The provider's value left as it was is not theirs; the one they changed after the Apply is.
+    expect(got.providerValues).toEqual(["Favourite tool changed"]);
     // A reporting failure never stops the capture.
     expect(got.throwingCallbackBreaksFlush).toBe(false);
   }, 20_000);

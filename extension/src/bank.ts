@@ -442,6 +442,14 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // into a confident answer, and never into a sibling wording's answer, which may be the person's answer elsewhere.
     // A value the person changed after the Apply is theirs: it is saved as any typed answer.
     const ai = providerWrote(f, value);
+    // A Save sent only to confirm a review answer (FieldInfo.confirms) lands only while that answer is still the one it saw: one
+    // the person edited or deleted meanwhile (in the Mac app) is left as it is, and nothing else is created in its place.
+    if (f.confirms !== undefined) {
+      const c = f.confirms;
+      const cur = typeof c.key === "string" ? ownAnswer(out.answers, c.key) : undefined;
+      const same = !!cur && Array.isArray(c.value) && cur.value.length === c.value.length && cur.value.every((v, j) => v === c.value[j]);
+      if (!cur || !cur.review || !same) continue;
+    }
     // A value the page put there itself (FieldInfo.pageFilled): learned for review only, and only where nothing answers the question
     // yet (no answer under this key, a sibling wording's, its concept or a hint). It never changes an answer the person gave.
     const page = f.pageFilled === true && !ai && f.filledBy === undefined;

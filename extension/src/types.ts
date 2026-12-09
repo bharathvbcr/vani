@@ -61,6 +61,12 @@ export interface FieldInfo {
    * wording's own key, and only for a question no answer holds yet; never a sensitive one (bank.mergeCapture).
    */
   pageFilled?: boolean;
+  /**
+   * Set by pendingDiff when the person's explicit Save sends this field only to confirm a review answer that already holds its
+   * value: that answer's key and value as the Save saw them. The confirmation lands only while the answer is still exactly that
+   * (bank.mergeCapture): one edited or deleted meanwhile (in the Mac app) is left as it is. It can only narrow a capture.
+   */
+  confirms?: { key: string; value: string[] };
 }
 
 /** One remembered answer. */

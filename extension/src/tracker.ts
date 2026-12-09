@@ -10,7 +10,7 @@
 // messaging are injected so the DOM test page can drive it.
 import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
-import { BANK_FULL, answerKey, hostDisabled, mergeCapture } from "./bank";
+import { BANK_FULL, answerKey, hostDisabled, mergeCapture, providerWrote } from "./bank";
 import { classify } from "./classify";
 import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, readRefValue, scanForm, withReviewTags, workdayDate, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
@@ -622,12 +622,12 @@ export function createTracker(d: TrackerDeps): Tracker {
     return res;
   }
 
-  /** The batch fields the background stored that hold an answer of the person's own: not a secret or withheld self-ID field (sent empty), not a model draft, a provider's value or one the page filled (saved for review only). */
+  /** The batch fields the background stored that hold an answer of the person's own: not a secret or withheld self-ID field (sent empty), not a model draft, a provider's value the person left as it was (bank.providerWrote) or one the page filled (saved for review only). */
   function learned(batch: readonly FieldInfo[], stored: readonly number[] | undefined): void {
     // Only the rows the background says it stored: a row it skipped, kept or refused (the bank full) was not learned.
     if (!d.onLearned || !Array.isArray(stored) || stored.length === 0) return;
     const rows = new Set(stored);
-    const kept = batch.filter((f, i) => rows.has(i) && f.kind !== "password" && classify(f) !== "secret" && f.drafted !== true && f.aiApplied !== true && f.pageFilled !== true && f.value.some(v => v.trim() !== ""));
+    const kept = batch.filter((f, i) => rows.has(i) && f.kind !== "password" && classify(f) !== "secret" && f.drafted !== true && !providerWrote(f, f.value) && f.pageFilled !== true && f.value.some(v => v.trim() !== ""));
     if (kept.length === 0) return;
     try {
       d.onLearned(kept);

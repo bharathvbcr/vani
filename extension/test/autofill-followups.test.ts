@@ -79,6 +79,23 @@ describe("the person's own value confirms a review answer", () => {
     expect(d.send.length).toBe(1);
     expect(mergeCapture(b, d.send, HOST, NOW).bank.answers["favourite colour"]!.review).toBe(false);
   });
+  test("a confirmation carries the answer it saw, and lands only while that answer is unchanged", () => {
+    const d = pendingDiff(b, [field("Favourite colour", ["blue"])], HOST, true);
+    expect(d.send[0]!.confirms).toEqual({ key: "favourite colour", value: ["blue"] });
+    // Edited in the Mac app meanwhile: the person's newer answer stays.
+    const edited = bankWith(answer("favourite colour", ["green"], { review: false, labels: ["favourite colour"] }));
+    expect(mergeCapture(edited, d.send, HOST, NOW).bank.answers["favourite colour"]).toEqual(edited.answers["favourite colour"]);
+    // Deleted meanwhile: nothing comes back.
+    expect(mergeCapture(emptyBank(), d.send, HOST, NOW).bank.answers).toEqual({});
+    // Confirmed elsewhere meanwhile (now green): nothing to do.
+    const green = bankWith(answer("favourite colour", ["blue"], { labels: ["favourite colour"] }));
+    expect(mergeCapture(green, d.send, HOST, NOW)).toMatchObject({ added: 0, updated: 0 });
+  });
+  test("a Save that changes the value carries no confirmation: it is the person's new answer", () => {
+    const d = pendingDiff(b, [field("Favourite colour", ["red"])], HOST, true);
+    expect(d.send[0]!.confirms).toBeUndefined();
+    expect(mergeCapture(b, d.send, HOST, NOW).bank.answers["favourite colour"]!.value).toEqual(["red"]);
+  });
   test("only an explicit Save confirms: a step past the field (a re-rendered field Fill wrote reads as unmarked) does not", () => {
     expect(pendingDiff(b, [field("Favourite colour", ["blue"])], HOST, false)).toMatchObject({ send: [], unchanged: 1 });
   });

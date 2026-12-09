@@ -11,8 +11,12 @@ const infos: FieldInfo[] = [
   mk("Favourite editor", "vim"),
   mk("Account password", "s3cret-pass", { kind: "password" }),
   mk("Notes drafted by a model", "a draft", { drafted: true }),
+  mk("Favourite tool kept", "Zqhammer"),
+  mk("Favourite tool changed", "Zqwrench"),
 ];
-const els = infos.map((_, i) => ({ nodeType: 1, id: "e" + i }));
+// Review's Apply tags its element (extract.AI_ATTR, the value it wrote); the tracker reads the tags from there.
+const aiTag: Record<number, string> = { 4: JSON.stringify(["Zqhammer"]), 5: JSON.stringify(["Zqhammer"]) };
+const els = infos.map((_, i) => ({ nodeType: 1, id: "e" + i, getAttribute: (n: string) => (n === "data-vani-ai" ? aiTag[i] ?? null : null) }));
 const real = await import("../src/extract");
 mock.module("../src/extract", () => ({
   ...real,
@@ -70,4 +74,6 @@ await scenario(storing({ ...counts, added: 1, skippedFull: 1 }, ["Favourite colo
 out.throwingCallbackBreaksFlush = await scenario(storing(counts, both), () => { throw new Error("report failed"); });
 out.onlySecretTouched = "none";
 await scenario(storing(counts, ["Account password"]), grab("onlySecret"), [2]);
+// A value Review's provider wrote is not the person's answer; one they changed after the Apply is (bank.providerWrote).
+await scenario(storing(counts, ["Favourite tool kept", "Favourite tool changed"]), grab("providerValues"), [4, 5]);
 console.log(JSON.stringify(out));
