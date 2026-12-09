@@ -241,6 +241,13 @@ func bodyFingerprintOf(desc string) [16]byte {
 // the fingerprint it was folded with. Only the description is decoded.
 func (l *leanState) read(rd io.ReaderAt, k posting.Key, limit int64) (string, error) {
 	b, ok := l.bodies[k]
+	return readLeanBody(rd, k, b, ok, limit)
+}
+
+// readLeanBody reads k's description from rd using a previously captured
+// leanBody entry and byte limit, without touching leanState. Safe to call
+// concurrently without holding Reader.mu as long as rd remains open.
+func readLeanBody(rd io.ReaderAt, k posting.Key, b leanBody, ok bool, limit int64) (string, error) {
 	if !ok || b.n <= 1 || b.n > MaxLineBytes || b.off < 0 || b.off+int64(b.n) > limit {
 		return "", fmt.Errorf("%w: %s: no intact line for it", ErrBodyUnavailable, k)
 	}

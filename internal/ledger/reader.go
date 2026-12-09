@@ -9,11 +9,42 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/fileid"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
+
+// evFile is a reference-counted *os.File for events.jsonl. Concurrent Body and
+// Hydrate calls and background checkpoint sampling pin the active evFile under
+// Reader.mu.RLock and perform ReadAt outside the lock; refold and Close release
+// the Reader's own reference so the descriptor closes once the last reader
+// finishes.
+type evFile struct {
+	f    *os.File
+	refs atomic.Int32
+}
+
+func newEvFile(f *os.File) *evFile {
+	e := &evFile{f: f}
+	e.refs.Store(1) // owned by Reader
+	return e
+}
+
+// pin adds a reference. Caller must hold Reader.mu while e is r.ev (refs >= 1).
+func (e *evFile) pin() *evFile {
+	e.refs.Add(1)
+	return e
+}
+
+// unpin releases a reference and closes the file when the last one is dropped.
+func (e *evFile) unpin() error {
+	if e.refs.Add(-1) == 0 {
+		return e.f.Close()
+	}
+	return nil
+}
 
 // Reader is a lock-free fold of dir/events.jsonl that holds no description in
 // memory and keeps its fold between reads, so a long-lived reader (vani jobs
@@ -39,10 +70,16 @@ import (
 //
 // A Reader is safe for concurrent use.
 type Reader struct {
-	mu   sync.Mutex
+	// advMu serializes Advance calls so stat/mismatch/refold disk I/O runs
+	// outside mu without two concurrent Advances racing.
+	// Lock order: advMu -> mu -> ckptMu. ckptWriteMu is never acquired while
+	// holding any of those locks.
+	advMu sync.Mutex
+
+	mu   sync.RWMutex
 	path string
 	opts ReaderOptions
-	ev   *os.File
+	ev   *evFile
 	id   FileID
 	recs map[posting.Key]*slot
 	lean *leanState
@@ -54,6 +91,30 @@ type Reader struct {
 	stale      bool     // a failed fold left the state unknown: Advance folds again
 	cache      []Record // sorted records, nil until asked for after a change
 	info       ReaderInfo
+	closed     bool
+
+	// inFlight tracks active Advance, Body, Hydrate, and SaveCheckpoint calls
+	// so Close waits for every pinned file handle to be released before
+	// closing the underlying descriptor.
+	inFlight sync.WaitGroup
+
+	// Background checkpoint worker state, guarded by ckptMu. At most one
+	// worker goroutine runs per Reader; a newer threshold trigger coalesces
+	// into ckptPending.
+	ckptMu      sync.Mutex
+	ckptPending *checkpointJob
+	ckptRunning bool
+	ckptClosed  bool
+	ckptDone    chan struct{}
+
+	// ckptWriteMu serializes actual checkpoint encoding and atomicfile.Write
+	// between SaveCheckpoint and the background worker so at most one gob
+	// buffer exists in flight at a time per Reader.
+	ckptWriteMu sync.Mutex
+
+	// readHook (nil in production) runs in Body and Hydrate right before
+	// lock-free ReadAt; tests set it to verify parallel execution.
+	readHook func()
 }
 
 // ReaderOptions configures OpenReader.
@@ -80,60 +141,103 @@ type ReaderInfo struct {
 	Saved string `json:"saved,omitempty"`
 }
 
+// foldState is a self-contained fold built from scratch (or from a checkpoint)
+// outside Reader.mu before being installed into Reader.
+type foldState struct {
+	ev         *evFile
+	id         FileID
+	recs       map[posting.Key]*slot
+	lean       *leanState
+	good, last int64
+	lastSum    [32]byte
+	torn       bool
+	checkpoint string
+	folded     int64
+}
+
 // OpenReader folds dir/events.jsonl, from opts.Checkpoint when it holds a
 // valid checkpoint of this file. A missing events file is an error wrapping
 // os.ErrNotExist, and nothing is created.
 func OpenReader(dir string, opts ReaderOptions) (*Reader, error) {
 	r := &Reader{path: filepath.Join(dir, eventsName), opts: opts}
-	if err := r.refold(true); err != nil {
-		r.closeFile()
+	fs, err := buildFold(r.path, r.opts, true)
+	if err != nil {
 		return nil, err
 	}
-	r.maybeSave()
+	r.installFold(fs)
+	r.maybeSaveSync()
 	return r, nil
 }
 
-// refold opens the events file again and folds it from the checkpoint (when
-// allowed and valid) or from its first byte.
-func (r *Reader) refold(useCheckpoint bool) error {
-	r.closeFile()
-	ev, err := atomicfile.Open(r.path)
+// buildFold opens path and folds it from opts.Checkpoint (when allowed and
+// valid) or from its first byte, without touching any Reader fields.
+func buildFold(path string, opts ReaderOptions, useCheckpoint bool) (foldState, error) {
+	ev, err := atomicfile.Open(path)
 	if err != nil {
-		return fmt.Errorf("ledger: %w", err)
+		return foldState{}, fmt.Errorf("ledger: %w", err)
 	}
 	fi, err := ev.Stat()
 	if err != nil {
 		ev.Close()
-		return fmt.Errorf("ledger: %w", err)
+		return foldState{}, fmt.Errorf("ledger: %w", err)
 	}
 	id, err := fileid.Of(ev)
 	if err != nil {
 		ev.Close()
-		return fmt.Errorf("ledger: %w", err)
+		return foldState{}, fmt.Errorf("ledger: %w", err)
 	}
-	r.ev, r.id = ev, id
-	r.reset()
-	r.info.Checkpoint = "none"
-	if useCheckpoint && r.opts.Checkpoint != "" {
-		if why := r.loadCheckpoint(fi.Size()); why != "" {
-			r.info.Checkpoint = "not used: " + why
-			r.reset()
+	fs := foldState{
+		ev:         newEvFile(ev),
+		id:         id,
+		recs:       map[posting.Key]*slot{},
+		lean:       newLeanState(),
+		checkpoint: "none",
+	}
+	if useCheckpoint && opts.Checkpoint != "" {
+		if why := loadCheckpointInto(opts.Checkpoint, ev, id, fi.Size(), &fs); why != "" {
+			fs.checkpoint = "not used: " + why
+			fs.recs, fs.lean = map[posting.Key]*slot{}, newLeanState()
+			fs.good, fs.last, fs.lastSum = 0, 0, [32]byte{}
 		} else {
-			r.info.Checkpoint = "loaded"
+			fs.checkpoint = "loaded"
 		}
 	}
-	return r.foldTail()
+	from := fs.good
+	src := io.NewSectionReader(ev, from, math.MaxInt64-from)
+	good, last, torn, err := replayFrom(src, fs.recs, nil, fs.lean, from)
+	if err != nil {
+		fs.ev.unpin()
+		return foldState{}, err
+	}
+	fs.folded = good - from
+	if good > from {
+		sum, err := lineSum(ev, last, good)
+		if err != nil {
+			fs.ev.unpin()
+			return foldState{}, fmt.Errorf("ledger: %w", err)
+		}
+		fs.last, fs.lastSum = last, sum
+	}
+	fs.good, fs.torn = good, torn
+	return fs, nil
 }
 
-func (r *Reader) reset() {
-	r.recs, r.lean = map[posting.Key]*slot{}, newLeanState()
-	r.good, r.last, r.lastSum, r.torn, r.cache = 0, 0, [32]byte{}, false, nil
+// installFold installs fs into r and returns the previous evFile (if any) for
+// the caller to unpin outside r.mu. Caller holds r.mu.Lock (or owns r alone).
+func (r *Reader) installFold(fs foldState) *evFile {
+	oldEv := r.ev
+	r.ev, r.id = fs.ev, fs.id
+	r.recs, r.lean = fs.recs, fs.lean
+	r.good, r.last, r.lastSum, r.torn = fs.good, fs.last, fs.lastSum, fs.torn
+	r.stale, r.cache = false, nil
+	r.info.Checkpoint, r.info.Folded = fs.checkpoint, fs.folded
+	return oldEv
 }
 
-// foldTail folds every line from r.good to the end of the file.
+// foldTail folds every line from r.good to the end of the file. Caller holds r.mu.Lock.
 func (r *Reader) foldTail() error {
 	from := r.good
-	src := io.NewSectionReader(r.ev, from, math.MaxInt64-from)
+	src := io.NewSectionReader(r.ev.f, from, math.MaxInt64-from)
 	good, last, torn, err := replayFrom(src, r.recs, nil, r.lean, from)
 	if err != nil {
 		r.stale = true
@@ -141,7 +245,7 @@ func (r *Reader) foldTail() error {
 	}
 	r.info.Folded = good - from
 	if good > from {
-		sum, err := lineSum(r.ev, last, good)
+		sum, err := lineSum(r.ev.f, last, good)
 		if err != nil {
 			r.stale = true
 			return fmt.Errorf("ledger: %w", err)
@@ -155,52 +259,104 @@ func (r *Reader) foldTail() error {
 // Advance folds the events appended since the last read, or the whole file
 // again when it was replaced, shrank, or no longer holds the last line folded.
 // changed reports whether the records may differ from the last Snapshot.
+//
+// When a fold crosses ReaderOptions.SaveAfter, checkpoint persistence is
+// dispatched to a single bounded background worker instead of blocking Advance.
 func (r *Reader) Advance() (changed bool, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.ev == nil {
+	r.advMu.Lock()
+	defer r.advMu.Unlock()
+
+	r.mu.RLock()
+	if r.closed || r.ev == nil {
+		r.mu.RUnlock()
 		return false, ErrClosed
 	}
+	ev := r.ev.pin()
+	id, good, last, lastSum, stale := r.id, r.good, r.last, r.lastSum, r.stale
+	r.inFlight.Add(1)
+	r.mu.RUnlock()
+	defer func() {
+		ev.unpin()
+		r.inFlight.Done()
+	}()
+
 	fi, err := os.Stat(r.path)
 	if err != nil {
 		return false, fmt.Errorf("ledger: %w", err)
 	}
-	id, err := fileid.Stat(r.path, fi)
+	newID, err := fileid.Stat(r.path, fi)
 	if err != nil {
 		return false, fmt.Errorf("ledger: %w", err)
 	}
-	if why := r.mismatch(id, fi); why != "" {
-		r.info.Refolds++
-		if err := r.refold(true); err != nil {
-			return false, fmt.Errorf("ledger: %s, and folding it again failed: %w", why, err)
+	if why := mismatchState(ev.f, id, good, last, lastSum, stale, newID, fi); why != "" {
+		fs, ferr := buildFold(r.path, r.opts, true)
+		if ferr != nil {
+			r.mu.Lock()
+			if !r.closed {
+				r.info.Refolds++
+				r.stale = true
+			}
+			r.mu.Unlock()
+			return false, fmt.Errorf("ledger: %s, and folding it again failed: %w", why, ferr)
 		}
-		r.maybeSave()
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			fs.ev.unpin()
+			return false, ErrClosed
+		}
+		oldEv := r.installFold(fs)
+		r.info.Refolds++
+		if r.shouldSaveLocked() {
+			r.enqueueCheckpoint(r.captureCheckpointLocked())
+		}
+		r.mu.Unlock()
+		if oldEv != nil {
+			oldEv.unpin()
+		}
 		return true, nil
 	}
-	if fi.Size() == r.good {
+	if fi.Size() == good {
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return false, ErrClosed
+		}
 		r.info.Folded = 0
+		r.mu.Unlock()
 		return false, nil
+	}
+
+	r.mu.Lock()
+	if r.closed || r.ev == nil {
+		r.mu.Unlock()
+		return false, ErrClosed
 	}
 	before := r.good
 	if err := r.foldTail(); err != nil {
+		r.mu.Unlock()
 		return false, err
 	}
-	r.maybeSave()
-	return r.good != before, nil
+	changed = r.good != before
+	if r.shouldSaveLocked() {
+		r.enqueueCheckpoint(r.captureCheckpointLocked())
+	}
+	r.mu.Unlock()
+	return changed, nil
 }
 
-// mismatch is why the fold no longer describes the file at path (its ID and
-// stat), or "".
-func (r *Reader) mismatch(id FileID, fi os.FileInfo) string {
+// mismatchState is why the fold no longer describes the file at path (its ID
+// and stat), or "". Safe to call outside Reader.mu with a pinned ev handle.
+func mismatchState(ev *os.File, curID FileID, good, last int64, lastSum [32]byte, stale bool, newID FileID, fi os.FileInfo) string {
 	switch {
-	case r.stale:
+	case stale:
 		return "a previous read failed"
-	case id != r.id:
+	case newID != curID:
 		return "the events file was replaced"
-	case fi.Size() < r.good:
+	case fi.Size() < good:
 		return "the events file shrank"
-	case r.good > 0:
-		if sum, err := lineSum(r.ev, r.last, r.good); err != nil || sum != r.lastSum {
+	case good > 0:
+		if sum, err := lineSum(ev, last, good); err != nil || sum != lastSum {
 			return "the last line read changed"
 		}
 	}
@@ -212,6 +368,14 @@ func (r *Reader) mismatch(id FileID, fi os.FileInfo) string {
 // may be changed, but their Annotations maps are shared with the Reader and
 // must not be.
 func (r *Reader) Snapshot() Snapshot {
+	r.mu.RLock()
+	if r.cache != nil {
+		snap := Snapshot{Records: slices.Clone(r.cache), Torn: r.torn}
+		r.mu.RUnlock()
+		return snap
+	}
+	r.mu.RUnlock()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.cache == nil {
@@ -222,34 +386,89 @@ func (r *Reader) Snapshot() Snapshot {
 
 // Body reads k's description back from the events file. A body that cannot be
 // read verbatim (no line for it, or the line changed) is ErrBodyUnavailable.
+// Disk I/O and JSON string decoding run lock-free so concurrent callers run in
+// parallel.
 func (r *Reader) Body(k posting.Key) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.ev == nil {
+	r.mu.RLock()
+	if r.closed || r.ev == nil {
+		r.mu.RUnlock()
 		return "", ErrClosed
 	}
-	return r.lean.read(r.ev, k, r.good)
+	b, ok := r.lean.bodies[k]
+	ev := r.ev.pin()
+	limit := r.good
+	hook := r.readHook
+	r.inFlight.Add(1)
+	r.mu.RUnlock()
+	defer func() {
+		ev.unpin()
+		r.inFlight.Done()
+	}()
+	if hook != nil {
+		hook()
+	}
+	return readLeanBody(ev.f, k, b, ok, limit)
 }
 
 // Hydrate reads back, into recs, the description of every record keep reports
 // true for that has none (BodyEvicted). The first body that cannot be read
-// verbatim stops it with ErrBodyUnavailable.
+// verbatim stops it with ErrBodyUnavailable. Disk I/O and JSON string decoding
+// run lock-free so concurrent callers run in parallel.
 func (r *Reader) Hydrate(recs []Record, keep func(Record) bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.ev == nil {
+	r.mu.RLock()
+	if r.closed || r.ev == nil {
+		r.mu.RUnlock()
 		return ErrClosed
 	}
+	r.inFlight.Add(1)
+	r.mu.RUnlock()
+	defer r.inFlight.Done()
+
+	type target struct {
+		idx int
+		key posting.Key
+	}
+	var targets []target
 	for i := range recs {
-		rec := &recs[i]
-		if !rec.BodyEvicted || !keep(*rec) {
-			continue
+		if recs[i].BodyEvicted && keep(recs[i]) {
+			targets = append(targets, target{idx: i, key: recs[i].Key})
 		}
-		d, err := r.lean.read(r.ev, rec.Key, r.good)
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	type item struct {
+		idx int
+		key posting.Key
+		b   leanBody
+		ok  bool
+	}
+	items := make([]item, len(targets))
+	r.mu.RLock()
+	if r.closed || r.ev == nil {
+		r.mu.RUnlock()
+		return ErrClosed
+	}
+	ev := r.ev.pin()
+	limit := r.good
+	hook := r.readHook
+	for i, t := range targets {
+		b, ok := r.lean.bodies[t.key]
+		items[i] = item{idx: t.idx, key: t.key, b: b, ok: ok}
+	}
+	r.mu.RUnlock()
+	defer ev.unpin()
+
+	if hook != nil {
+		hook()
+	}
+	for _, it := range items {
+		d, err := readLeanBody(ev.f, it.key, it.b, it.ok, limit)
 		if err != nil {
 			return err
 		}
-		rec.Posting.Description, rec.BodyEvicted = d, false
+		recs[it.idx].Posting.Description, recs[it.idx].BodyEvicted = d, false
 	}
 	return nil
 }
@@ -257,33 +476,51 @@ func (r *Reader) Hydrate(recs []Record, keep func(Record) bool) error {
 // BodyFP is the BodyFingerprint of k's current description, whether or not it
 // is held in memory; false when no event carried a posting for k.
 func (r *Reader) BodyFP(k posting.Key) ([16]byte, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	fp, ok := r.lean.fps[k]
 	return fp, ok
 }
 
 // Info is how the fold was built.
 func (r *Reader) Info() ReaderInfo {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.info
 }
 
-// Close releases the events file. It is safe to call twice.
+// Close stops any background checkpoint worker, waits for in-flight reads and
+// checkpoint sampling to release the events file, and closes it. It is safe to
+// call twice.
 func (r *Reader) Close() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.closeFile()
-}
-
-func (r *Reader) closeFile() error {
-	if r.ev == nil {
+	if r.closed {
+		r.mu.Unlock()
 		return nil
 	}
-	err := r.ev.Close()
+	r.closed = true
+	ev := r.ev
 	r.ev = nil
-	return err
+	r.mu.Unlock()
+
+	r.ckptMu.Lock()
+	r.ckptClosed = true
+	dropped := r.ckptPending
+	r.ckptPending = nil
+	done := r.ckptDone
+	r.ckptMu.Unlock()
+	if dropped != nil {
+		dropped.ev.unpin()
+	}
+	if done != nil {
+		<-done
+	}
+
+	r.inFlight.Wait()
+	if ev == nil {
+		return nil
+	}
+	return ev.unpin()
 }
 
 // lineSum is the SHA-256 of the bytes [off, end) of rd, one line at most.

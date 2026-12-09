@@ -82,10 +82,16 @@ type jobsResident struct {
 	lookups semantic.Lookups
 	memo    *rankMemo
 
-	// mu orders Advance with the Snapshot it labels: gen counts the Advances
-	// that changed the records, so two reads with one gen saw the same records.
-	mu  sync.Mutex
-	gen uint64
+	// advanceMu serializes r.rd.Advance(), generation increments, and
+	// r.rd.Snapshot() so each snapshot is labeled with the exact generation of
+	// the records it holds. mu is the lightweight state lock guarding only
+	// in-memory reads and swaps of gen, finds, findBuilds, readGen, refresh,
+	// refreshes, refreshErr, closed, refreshSaid, saying, lastRefresh, and
+	// matchHook, so stale-while-revalidate finds never wait on Advance.
+	// Lock order: advanceMu -> mu (never acquire advanceMu while holding mu).
+	advanceMu sync.Mutex
+	mu        sync.Mutex
+	gen       uint64
 
 	// sameMu guards the kept company-history groups: built from the records
 	// of generation sameGen under the watchlist domains sameCo (Companies.Key).
@@ -146,28 +152,24 @@ type jobsResident struct {
 
 // read advances the Reader to the events file's end and snapshots it, with the
 // generation the snapshot belongs to. A find after it reads these records or
-// newer (readGen).
+// newer (readGen). Only advanceMu is held across Advance and Snapshot; mu is
+// held briefly to update gen and readGen.
 func (r *jobsResident) read() (ledger.Snapshot, uint64, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.advance(); err != nil {
-		return ledger.Snapshot{}, 0, err
-	}
-	r.readGen = r.gen
-	return r.rd.Snapshot(), r.gen, nil
-}
-
-// advance advances the Reader to the events file's end, counting a change in
-// gen. r.mu is held.
-func (r *jobsResident) advance() error {
+	r.advanceMu.Lock()
+	defer r.advanceMu.Unlock()
 	changed, err := r.rd.Advance()
 	if err != nil {
-		return fmt.Errorf("jobs: read the ledger: %w", err)
+		return ledger.Snapshot{}, 0, fmt.Errorf("jobs: read the ledger: %w", err)
 	}
+	snap := r.rd.Snapshot()
+	r.mu.Lock()
 	if changed {
 		r.gen++
 	}
-	return nil
+	gen := r.gen
+	r.readGen = gen
+	r.mu.Unlock()
+	return snap, gen, nil
 }
 
 // now is the resident's clock.
@@ -257,30 +259,48 @@ func (r *jobsResident) refreshView() error {
 			return err
 		}
 	}
-	// The advance, and any checkpoint save it makes (ReaderOptions.SaveAfter,
-	// shared with the views' read), run under mu, as read() runs them: the
-	// generation must label the records it counts. A find that arrives
-	// meanwhile waits to pick its view until they end: about 1.5 s measured
-	// when a refresh folded 9 MiB of events and saved the checkpoint.
+	// Advance and Snapshot run under advanceMu (never mu), so a stale-while-
+	// revalidate find can read the cached findView under mu immediately
+	// without waiting on Advance or background checkpoint persistence.
+	r.advanceMu.Lock()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
+		r.advanceMu.Unlock()
 		return errResidentClosed
 	}
+	r.mu.Unlock()
+
 	at := r.now()
-	if err := r.advance(); err != nil {
-		r.mu.Unlock()
-		return err
+	changed, err := r.rd.Advance()
+	if err != nil {
+		r.advanceMu.Unlock()
+		return fmt.Errorf("jobs: read the ledger: %w", err)
 	}
-	if r.finds != nil && r.finds.gen == r.gen {
+
+	r.mu.Lock()
+	if changed {
+		r.gen++
+	}
+	gen := r.gen
+	if r.closed {
+		r.mu.Unlock()
+		r.advanceMu.Unlock()
+		return errResidentClosed
+	}
+	if r.finds != nil && r.finds.gen == gen {
 		v := *r.finds
 		v.at = at
 		r.finds = &v
 		r.mu.Unlock()
+		r.advanceMu.Unlock()
 		return nil
 	}
-	snap, gen := r.rd.Snapshot(), r.gen
 	r.mu.Unlock()
+
+	snap := r.rd.Snapshot()
+	r.advanceMu.Unlock()
+
 	if r.viewHook != nil {
 		r.viewHook()
 	}
@@ -415,12 +435,13 @@ func (r *jobsResident) noteRefresh(err error) string {
 }
 
 // Close stops the find view's refreshes and releases the events file, within
-// closeWait (findCloseWait) in all: a refresh holds mu through its advance,
-// and the Reader's own lock through any checkpoint save, neither of which can
-// be interrupted. A refresh that has not begun its work finds the resident
-// closed and does none; one in the Reader finishes there, installs nothing,
-// and the Reader closes after it. When the bound passes first Close returns
-// an error, and the events file is released when that work ends.
+// closeWait (findCloseWait) in all: a refresh holds advanceMu through its
+// advance, and the Reader waits for any in-flight reads and background
+// checkpoint save to finish before closing the file, neither of which can be
+// interrupted. A refresh that has not begun its work finds the resident closed
+// and does none; one in the Reader finishes there, installs nothing, and the
+// Reader closes after it. When the bound passes first Close returns an error,
+// and the events file is released when that work ends.
 func (r *jobsResident) Close() error {
 	deprecationSeen.Delete(r) // what its finds warned of (warnDeprecatedOnceAs)
 	done := make(chan error, 1)
