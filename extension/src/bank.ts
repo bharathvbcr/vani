@@ -442,6 +442,26 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // into a confident answer, and never into a sibling wording's answer, which may be the person's answer elsewhere.
     // A value the person changed after the Apply is theirs: it is saved as any typed answer.
     const ai = providerWrote(f, value);
+    // A Save sent only to confirm a review answer (FieldInfo.confirms) lands only while that answer is still the one it saw: one
+    // the person edited or deleted meanwhile (in the Mac app) is left as it is, and nothing else is created in its place.
+    // It changes exactly that row (review off, one more use, the field's site id): no other answer, wording or intent.
+    if (f.confirms !== undefined) {
+      const c = f.confirms;
+      const cur = typeof c.key === "string" ? ownAnswer(out.answers, c.key) : undefined;
+      if (!cur || !cur.review || !Array.isArray(c.value)) continue;
+      const eq = (x: readonly string[], y: readonly string[]) => x.length === y.length && x.every((v, j) => v === y[j]);
+      // The field still holds what was confirmed, and is the person's own value (pendingDiff's confirms, checked again here).
+      if (!eq(cur.value, c.value) || !eq(value, c.value) || ai || f.pageFilled === true || f.filledBy !== undefined || savedForReview(f, value, false, false)) continue;
+      const sig = signature(host, f);
+      // The site id joins this row only when no other answer holds it: a confirmation never moves it off another answer.
+      const sigFree = sig !== "" && !Object.values(out.answers).some(o => o.key !== cur.key && o.signatures.includes(sig));
+      const next: Answer = { ...cur, review: false, uses: cur.uses + 1, updatedAt: now.toISOString(), signatures: sigFree ? addUnique(cur.signatures, sig, MAX_SIGNATURES) : cur.signatures };
+      out.answers[cur.key] = next;
+      owners.add(next);
+      res.updated++;
+      res.stored!.push(i);
+      continue;
+    }
     // A value the page put there itself (FieldInfo.pageFilled): learned for review only, and only where nothing answers the question
     // yet (no answer under this key, a sibling wording's, its concept or a hint). It never changes an answer the person gave.
     const page = f.pageFilled === true && !ai && f.filledBy === undefined;

@@ -10,7 +10,7 @@
 // messaging are injected so the DOM test page can drive it.
 import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
-import { BANK_FULL, answerKey, hostDisabled, mergeCapture } from "./bank";
+import { BANK_FULL, answerKey, hostDisabled, mergeCapture, providerWrote } from "./bank";
 import { classify } from "./classify";
 import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, readRefValue, scanForm, withReviewTags, workdayDate, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
@@ -587,6 +587,14 @@ export function createTracker(d: TrackerDeps): Tracker {
     }
   }
 
+  /**
+   * Confirmations the background left alone (their answer was edited or deleted meanwhile), by field key. They stay marked
+   * sent, so no automatic capture (a step, a route change) replays the old value over the newer answer; the person's next
+   * explicit Save clears them and reads the field against the bank as it is then. A new edit changes the value, so it is
+   * sent as any edit is.
+   */
+  const declined = new Set<string>();
+
   /** The background did not take the batch: it has not been sent, so it may go again. */
   function unmarkSent(batch: FieldInfo[]): void {
     for (const f of batch) sent.delete(keyOf(f));
@@ -603,13 +611,24 @@ export function createTracker(d: TrackerDeps): Tracker {
     // background decides (it checks disabledHosts against a fresh bank and refuses when it cannot read one).
     if (bank && hostDisabled(bank, d.host)) return null;
     const selfId = bank?.settings.captureSelfId ?? false;
+    if (explicit && declined.size > 0) { for (const k of declined) sent.delete(k); declined.clear(); }
     const { fields, skipped } = unsent(selfId);
     const diff = pendingDiff(bank ?? emptyBank(), fields, d.host, explicit);
     const batch = diff.send.slice(0, MAX_SEND);
     const raw = batch.length > 0 ? await d.send(batch, { final }) : null;
     const refused = raw !== null && "error" in raw ? raw.error : undefined;
     const reply = raw !== null && !("error" in raw) ? raw : null;
-    if (reply) markSent(batch, selfId);
+    if (reply) {
+      markSent(batch, selfId);
+      // A confirmation the background left alone (its answer was edited or deleted meanwhile): blocked from automatic
+      // capture, reconsidered on the person's next explicit Save (declined).
+      const stored = new Set(Array.isArray(reply.stored) ? reply.stored : []);
+      for (const [i, f] of batch.entries()) {
+        if (f.confirms === undefined || stored.has(i)) continue;
+        declined.add(keyOf(f));
+        if (declined.size > MAX_PENDING) declined.delete(declined.values().next().value as string);
+      }
+    }
     const res: FlushResult = {
       added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, ...(reply ?? {}),
       ...(refused !== undefined ? { refused } : {}),
@@ -622,12 +641,12 @@ export function createTracker(d: TrackerDeps): Tracker {
     return res;
   }
 
-  /** The batch fields the background stored that hold an answer of the person's own: not a secret or withheld self-ID field (sent empty), not a model draft, a provider's value or one the page filled (saved for review only). */
+  /** The batch fields the background stored that hold an answer of the person's own: not a secret or withheld self-ID field (sent empty), not a model draft, a provider's value the person left as it was (bank.providerWrote) or one the page filled (saved for review only). */
   function learned(batch: readonly FieldInfo[], stored: readonly number[] | undefined): void {
     // Only the rows the background says it stored: a row it skipped, kept or refused (the bank full) was not learned.
     if (!d.onLearned || !Array.isArray(stored) || stored.length === 0) return;
     const rows = new Set(stored);
-    const kept = batch.filter((f, i) => rows.has(i) && f.kind !== "password" && classify(f) !== "secret" && f.drafted !== true && f.aiApplied !== true && f.pageFilled !== true && f.value.some(v => v.trim() !== ""));
+    const kept = batch.filter((f, i) => rows.has(i) && f.kind !== "password" && classify(f) !== "secret" && f.drafted !== true && !providerWrote(f, f.value) && f.pageFilled !== true && f.value.some(v => v.trim() !== ""));
     if (kept.length === 0) return;
     try {
       d.onLearned(kept);

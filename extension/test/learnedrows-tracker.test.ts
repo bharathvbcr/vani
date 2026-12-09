@@ -24,6 +24,11 @@ describe("tracker onLearned", () => {
     expect(got.outOfRange).toBeUndefined();
     // A secret alone sends nothing (a non-explicit flush holds it back), so there is nothing to report.
     expect(got.onlySecret).toBeUndefined();
+    // The provider's value left as it was is not theirs; the one they changed after the Apply is.
+    expect(got.providerValues).toEqual(["Favourite tool changed"]);
+    // A confirmation the background did not store (the answer changed meanwhile) is not replayed by an automatic capture over
+    // the newer answer; the person's next explicit Save reads it against the bank as it is then (no confirmation left to make).
+    expect(got.staleConfirmSends).toEqual([[true], [false]]);
     // A reporting failure never stops the capture.
     expect(got.throwingCallbackBreaksFlush).toBe(false);
   }, 20_000);

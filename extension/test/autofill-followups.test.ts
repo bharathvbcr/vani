@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { holdsIdentifying, identifyingWords, personalField } from "../src/autofilljob";
 import { mergeCapture } from "../src/bank";
 import { pendingDiff } from "../src/capture";
+import { signature } from "../src/normalize";
 import { type Answer, type Bank, type FieldInfo, emptyBank } from "../src/types";
 
 const HOST = "jobs.example";
@@ -78,6 +79,52 @@ describe("the person's own value confirms a review answer", () => {
     const d = pendingDiff(b, [f], HOST, true);
     expect(d.send.length).toBe(1);
     expect(mergeCapture(b, d.send, HOST, NOW).bank.answers["favourite colour"]!.review).toBe(false);
+  });
+  test("a confirmation carries the answer it saw, and lands only while that answer is unchanged", () => {
+    const d = pendingDiff(b, [field("Favourite colour", ["blue"])], HOST, true);
+    expect(d.send[0]!.confirms).toEqual({ key: "favourite colour", value: ["blue"] });
+    // Edited in the Mac app meanwhile: the person's newer answer stays.
+    const edited = bankWith(answer("favourite colour", ["green"], { review: false, labels: ["favourite colour"] }));
+    expect(mergeCapture(edited, d.send, HOST, NOW).bank.answers["favourite colour"]).toEqual(edited.answers["favourite colour"]);
+    // Deleted meanwhile: nothing comes back.
+    expect(mergeCapture(emptyBank(), d.send, HOST, NOW).bank.answers).toEqual({});
+    // Confirmed elsewhere meanwhile (now green): nothing to do.
+    const green = bankWith(answer("favourite colour", ["blue"], { labels: ["favourite colour"] }));
+    expect(mergeCapture(green, d.send, HOST, NOW)).toMatchObject({ added: 0, updated: 0 });
+  });
+  test("a confirmation changes exactly the row it confirms, and only with the value it confirmed", () => {
+    const sib = bankWith(
+      answer("favourite colour", ["blue"], { review: true, labels: ["favourite colour"] }),
+      answer("preferred colour", ["green"], { labels: ["preferred colour", "favourite colour"] }),
+    );
+    const f = { ...field("Favourite colour", ["blue"]), confirms: { key: "favourite colour", value: ["blue"] } };
+    const r = mergeCapture(sib, [f], HOST, NOW);
+    expect(r.bank.answers["favourite colour"]!.review).toBe(false);
+    expect(r.bank.answers["preferred colour"]).toEqual(sib.answers["preferred colour"]);
+    expect(r.stored).toEqual([0]);
+    // A field whose value is not the one confirmed changes nothing (a forged or mismatched marker narrows, never widens).
+    const odd = { ...field("Favourite colour", ["red"]), confirms: { key: "favourite colour", value: ["blue"] } };
+    const r2 = mergeCapture(b, [odd], HOST, NOW);
+    expect(r2.bank.answers).toEqual(b.answers);
+    expect(r2.stored).toEqual([]);
+  });
+  test("a confirmation does not move a site id off another answer", () => {
+    const sig = signature(HOST, { name: "favColour", automationId: "" });
+    expect(sig).not.toBe("");
+    const two = bankWith(
+      answer("favourite colour", ["blue"], { review: true, labels: ["favourite colour"] }),
+      answer("colour", ["green"], { signatures: [sig] }),
+    );
+    const f = { ...field("Favourite colour", ["blue"], { name: "favColour" }), confirms: { key: "favourite colour", value: ["blue"] } };
+    const r = mergeCapture(two, [f], HOST, NOW);
+    expect(r.bank.answers["favourite colour"]!.review).toBe(false);
+    expect(r.bank.answers.colour!.signatures).toEqual([sig]);
+    expect(r.bank.answers["favourite colour"]!.signatures).toEqual([]);
+  });
+  test("a Save that changes the value carries no confirmation: it is the person's new answer", () => {
+    const d = pendingDiff(b, [field("Favourite colour", ["red"])], HOST, true);
+    expect(d.send[0]!.confirms).toBeUndefined();
+    expect(mergeCapture(b, d.send, HOST, NOW).bank.answers["favourite colour"]!.value).toEqual(["red"]);
   });
   test("only an explicit Save confirms: a step past the field (a re-rendered field Fill wrote reads as unmarked) does not", () => {
     expect(pendingDiff(b, [field("Favourite colour", ["blue"])], HOST, false)).toMatchObject({ send: [], unchanged: 1 });
