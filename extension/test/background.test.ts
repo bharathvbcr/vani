@@ -1126,6 +1126,28 @@ describe("Mac app bank round trips", () => {
     expect((reply as { stored?: number[] }).stored).toEqual([]);
   });
 
+  test("a capture writes against the revision its delta was read at, and reads again when the Mac app saved in between", async () => {
+    await reset();
+    host.conflicts = 1; // the person saved in the Mac app between the capture's read and its write
+    const reply = (await ask({ type: "capture", host: "vani-basics", fields: [cityBasic] })).replies[0] as { error?: string; updated?: number; added?: number };
+    expect(reply.error).toBeUndefined();
+    const patches = host.calls.filter(c => c.op === "patch");
+    expect(patches.length).toBe(2);
+    for (const p of patches) expect(typeof p.baseRev).toBe("number"); // never a blind write over the person's save
+    expect(patches[1]!.baseRev).toBe(patches[0]!.baseRev as number + 1); // the retry read the moved bank
+    expect(host.answers.city!.value).toEqual(cityBasic.value);
+  });
+
+  test("a bank that keeps moving under a capture is an error after a bounded number of tries, never a blind write", async () => {
+    await reset();
+    host.conflicts = 10;
+    const reply = (await ask({ type: "capture", host: "vani-basics", fields: [cityBasic] })).replies[0] as { error?: string };
+    expect(reply.error).toContain("the Mac app did not save it");
+    expect(reply.error).toContain("changed concurrently");
+    expect(host.calls.filter(c => c.op === "patch").length).toBe(3);
+    expect(host.answers.city!.value).toEqual(["v"]);
+  });
+
   test("a capture the app took whole names the rows it stored, by their index in the message", async () => {
     await reset();
     const reply = (await ask({ type: "capture", host: "jobs.example", fields: [

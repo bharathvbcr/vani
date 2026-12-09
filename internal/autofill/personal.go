@@ -66,11 +66,17 @@ var residenceRE = regexp.MustCompile(`(?:^| )(?:where (?:do|did) you (?:currentl
 // residenceWording reports whether a wording asks where the applicant lives (residenceRE).
 // A camelCase name attribute ("cityOfResidence") is read as its words.
 func residenceWording(w string) bool {
-	return residenceRE.MatchString(words(camelBreak.ReplaceAllString(w, "$1 $2")))
+	return residenceRE.MatchString(words(camelWords(w)))
 }
 
 // camelBreak is a lowercase letter or digit followed by an uppercase one.
 var camelBreak = regexp.MustCompile(`([\p{Ll}\p{Nd}])(\p{Lu})`)
+
+// camelWords reads a machine name's camelCase as words ("streetAddress" is
+// "street Address"), as a page's name attribute often spells a question.
+func camelWords(w string) string {
+	return camelBreak.ReplaceAllString(w, "$1 $2")
+}
 
 // withholding is what one request keeps from the model: the saved answers
 // whose values are personal, by key, and the fields whose current values are.
@@ -274,7 +280,19 @@ func identWords(bank []Answer) []string {
 	overflow := false
 	add := func(s string) {
 		w := words(s)
-		if n := len([]rune(w)); n < minIdentRunes || n > maxIdentRunes || seen[w] {
+		// A value longer than the bound is looked for by its leading whole words
+		// up to the bound (a page that repeats it holds them); one with no word
+		// break inside the bound cannot be, so nothing is checked against a
+		// partial list: holds fails closed.
+		if rs := []rune(w); len(rs) > maxIdentRunes {
+			cut := strings.LastIndex(string(rs[:maxIdentRunes+1]), " ")
+			if cut < 0 || utf8.RuneCountInString(w[:cut]) < minIdentRunes {
+				overflow = true
+				return
+			}
+			w = w[:cut]
+		}
+		if n := utf8.RuneCountInString(w); n < minIdentRunes || seen[w] {
 			return
 		}
 		if len(out) >= maxIdents {
@@ -364,7 +382,7 @@ func (w withholding) personalField(f Field) bool {
 	if f.ValueWithheld || slices.Contains(contactKinds, f.Kind) {
 		return true
 	}
-	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(f.Autocomplete) || residenceWording(f.Label) || residenceWording(f.Name) {
+	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(camelWords(f.Name)) || fieldtriage.Personal(f.Autocomplete) || residenceWording(f.Label) || residenceWording(f.Name) {
 		return true
 	}
 	if k := f.Fill.Key; k != "" && (w.answers[k] || w.leftOut[k] || fieldtriage.Personal(k)) {
