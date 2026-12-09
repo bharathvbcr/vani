@@ -76,4 +76,20 @@ out.onlySecretTouched = "none";
 await scenario(storing(counts, ["Account password"]), grab("onlySecret"), [2]);
 // A value Review's provider wrote is not the person's answer; one they changed after the Apply is (bank.providerWrote).
 await scenario(storing(counts, ["Favourite tool kept", "Favourite tool changed"]), grab("providerValues"), [4, 5]);
+// A confirmation the background left alone (its answer changed meanwhile) is not marked sent: the next Save sends it again.
+{
+  const review = { ...emptyBank(), answers: { "favourite colour": { key: "favourite colour", labels: ["favourite colour"], kind: "text" as const, value: ["blue"], sensitivity: "standard" as const, signatures: [], uses: 1, fills: 0, updatedAt: "2026-12-01T00:00:00Z", review: true } } };
+  const win = Object.assign(target(), { location: { href: "https://jobs.example/apply" } });
+  const doc = Object.assign(target(), { nodeType: 9, defaultView: win, visibilityState: "visible" });
+  const sends: FieldInfo[][] = [];
+  const t = createTracker({
+    doc: doc as unknown as Document, host: "jobs.example", getBank: async () => review, isTrusted: () => true,
+    send: async fields => { sends.push(fields); return { ...counts, added: 0, stored: [] } as never; }, commitMs: 10,
+  });
+  doc.fire("change", els[0]!);
+  await t.flush("saved", true);
+  await t.flush("saved", true);
+  t.dispose();
+  out.staleConfirmSends = sends.map(s => s.filter(f => f.label === "Favourite colour").map(f => f.confirms !== undefined));
+}
 console.log(JSON.stringify(out));

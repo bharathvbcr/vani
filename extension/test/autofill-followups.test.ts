@@ -91,6 +91,22 @@ describe("the person's own value confirms a review answer", () => {
     const green = bankWith(answer("favourite colour", ["blue"], { labels: ["favourite colour"] }));
     expect(mergeCapture(green, d.send, HOST, NOW)).toMatchObject({ added: 0, updated: 0 });
   });
+  test("a confirmation changes exactly the row it confirms, and only with the value it confirmed", () => {
+    const sib = bankWith(
+      answer("favourite colour", ["blue"], { review: true, labels: ["favourite colour"] }),
+      answer("preferred colour", ["green"], { labels: ["preferred colour", "favourite colour"] }),
+    );
+    const f = { ...field("Favourite colour", ["blue"]), confirms: { key: "favourite colour", value: ["blue"] } };
+    const r = mergeCapture(sib, [f], HOST, NOW);
+    expect(r.bank.answers["favourite colour"]!.review).toBe(false);
+    expect(r.bank.answers["preferred colour"]).toEqual(sib.answers["preferred colour"]);
+    expect(r.stored).toEqual([0]);
+    // A field whose value is not the one confirmed changes nothing (a forged or mismatched marker narrows, never widens).
+    const odd = { ...field("Favourite colour", ["red"]), confirms: { key: "favourite colour", value: ["blue"] } };
+    const r2 = mergeCapture(b, [odd], HOST, NOW);
+    expect(r2.bank.answers).toEqual(b.answers);
+    expect(r2.stored).toEqual([]);
+  });
   test("a Save that changes the value carries no confirmation: it is the person's new answer", () => {
     const d = pendingDiff(b, [field("Favourite colour", ["red"])], HOST, true);
     expect(d.send[0]!.confirms).toBeUndefined();

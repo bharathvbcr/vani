@@ -609,7 +609,14 @@ export function createTracker(d: TrackerDeps): Tracker {
     const raw = batch.length > 0 ? await d.send(batch, { final }) : null;
     const refused = raw !== null && "error" in raw ? raw.error : undefined;
     const reply = raw !== null && !("error" in raw) ? raw : null;
-    if (reply) markSent(batch, selfId);
+    if (reply) {
+      markSent(batch, selfId);
+      // A confirmation the background left alone (its answer was edited or deleted meanwhile) was not a capture: the person's
+      // next Save of this field is read against the bank as it is then, not dropped as already sent.
+      const stored = new Set(Array.isArray(reply.stored) ? reply.stored : []);
+      const stale = batch.filter((f, i) => f.confirms !== undefined && !stored.has(i));
+      if (stale.length > 0) unmarkSent(stale);
+    }
     const res: FlushResult = {
       added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, ...(reply ?? {}),
       ...(refused !== undefined ? { refused } : {}),

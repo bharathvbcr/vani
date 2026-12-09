@@ -26,6 +26,8 @@ describe("tracker onLearned", () => {
     expect(got.onlySecret).toBeUndefined();
     // The provider's value left as it was is not theirs; the one they changed after the Apply is.
     expect(got.providerValues).toEqual(["Favourite tool changed"]);
+    // A confirmation the background did not store is sent again on the next Save (not dropped as already sent).
+    expect(got.staleConfirmSends).toEqual([[true], [true]]);
     // A reporting failure never stops the capture.
     expect(got.throwingCallbackBreaksFlush).toBe(false);
   }, 20_000);
