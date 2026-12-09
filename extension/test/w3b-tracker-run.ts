@@ -101,6 +101,26 @@ const out: Record<string, number> = {};
   void els;
   r.t.dispose();
 }
+// A trusted submit event with no gesture of the person's behind it (a page's requestSubmit) learns no page-filled value; the
+// same submit right after their pointerdown does.
+{
+  page(); const r = make({ trusted: true });
+  r.doc.fire("submit", [clickable("form")]);
+  await sleep(60);
+  out.submitNoGesturePage = r.page.length;
+  r.t.dispose();
+}
+{
+  page(); const r = make({ trusted: true });
+  r.doc.fire("pointerdown", [clickable("Submit application")]);
+  r.doc.fire("submit", [clickable("form")]);
+  await sleep(60);
+  out.submitGesturePage = r.page.length;
+  // A page-filled send never stands for the owner's own Save of the same fields: Save sends them again, as theirs.
+  await r.t.flush("saved", true);
+  out.saveAfterPage = r.sent.length;
+  r.t.dispose();
+}
 // Without the commit, the same Submit sends nothing: the scripted write was never the owner's.
 {
   page(); const r = make({ trusted: true });

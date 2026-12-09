@@ -40,6 +40,26 @@ describe("a name's words are read as words", () => {
   });
 });
 
+describe("accents and decomposed spellings (accent-fold.json, vani reads the same file)", () => {
+  test("a decomposed spelling of a saved name is found", async () => {
+    const v = await Bun.file(new URL("./vectors/accent-fold.json", import.meta.url)).json() as { texts: { text: string; words: string }[] };
+    expect(v.texts.length).toBeGreaterThan(5);
+    for (const c of v.texts) {
+      const want = c.words;
+      if (want.length >= 3) expect([c.text, holdsIdentifying(c.text, [want])]).toEqual([c.text, true]);
+    }
+    const ids = identifyingWords([answer("q_1", ["Full name"], ["Zq\u00e9da Zqlovel"])]);
+    expect(holdsIdentifying("Hello Zqe\u0301da", ids)).toBe(true);
+  });
+});
+
+describe("a field named for a residence", () => {
+  test("is withheld whatever its label says", () => {
+    for (const n of ["hometown", "current_city", "cityOfResidence"]) expect([n, residenceWording(n)]).toEqual([n, true]);
+    expect(residenceWording("yearsOfGo")).toBe(false);
+  });
+});
+
 describe("the engine's NFKC still agrees with vani's compatFold vector", () => {
   test("compat-fold.json", async () => {
     const v = await Bun.file(new URL("./vectors/compat-fold.json", import.meta.url)).json() as { cases: { in: string; nfkc: string }[] };

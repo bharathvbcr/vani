@@ -552,6 +552,12 @@ export function createTracker(d: TrackerDeps): Tracker {
     return f.value.some(v => v.trim() !== "");
   }
 
+  /** fieldDigest with the capture's provenance: a page-filled send never stands for a later owner-authorized one (Save). */
+  const sentDigest = (f: FieldInfo, host: string, selfId: boolean): string => {
+    const g = fieldDigest(f, host, selfId);
+    return g !== "" && f.pageFilled === true ? g + "|page" : g;
+  };
+
   const keyOf = (f: FieldInfo): string => `${answerKey(f)}|${f.kind}`;
 
   /**
@@ -564,7 +570,7 @@ export function createTracker(d: TrackerDeps): Tracker {
     const fields: FieldInfo[] = [];
     let skipped = 0;
     for (const [k, f] of pending) {
-      const g = fieldDigest(f, d.host, selfId);
+      const g = sentDigest(f, d.host, selfId);
       if (g !== "" && sent.get(k) === g) skipped++; else fields.push(f);
     }
     return { fields, skipped };
@@ -572,7 +578,7 @@ export function createTracker(d: TrackerDeps): Tracker {
 
   function markSent(batch: FieldInfo[], selfId: boolean): void {
     for (const f of batch) {
-      const g = fieldDigest(f, d.host, selfId);
+      const g = sentDigest(f, d.host, selfId);
       if (g === "") continue;
       const k = keyOf(f);
       sent.delete(k);
@@ -673,7 +679,12 @@ export function createTracker(d: TrackerDeps): Tracker {
     return p;
   }
   const flush = (reason: string, explicit = false): Promise<FlushResult | null> => flushWith(reason, explicit, explicit ? "all" : "none");
-  const flushByUser = (reason: string, final = false): Promise<FlushResult | null> => flushWith(reason, false, "operated", final, true);
+  /** `step` false: the person's flush, but not one that may learn page-filled values (a submit with no gesture of theirs behind it). */
+  const flushByUser = (reason: string, final = false, step = true): Promise<FlushResult | null> => flushWith(reason, false, "operated", final, step);
+  /** The last trusted pointerdown or keydown: a browser-trusted submit is the person's step only right after one (requestSubmit is not). */
+  let lastGesture = Number.NEGATIVE_INFINITY;
+  const GESTURE_MS = 1000;
+  const gestured = (): boolean => clock.now() - lastGesture <= GESTURE_MS;
   /** A route change: saved as before, and reported as a step. */
   const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
 
@@ -752,8 +763,9 @@ export function createTracker(d: TrackerDeps): Tracker {
     // Provenance first: a user event marks and reads the one field it landed in; the bubble pass reads it again
     // once the page's own handlers (an input mask) have run.
     for (const type of ["input", "pointerdown", "mousedown", "keyup"]) on(type, touch);
+    for (const type of ["pointerdown", "keydown"]) on(type, ev => { if (isTrusted(ev)) lastGesture = clock.now(); });
     for (const type of ["input", "change", "click", "focusout"]) on(type, settle, false);
-    on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted"); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
+    on("submit", ev => { if (isTrusted(ev) && once(ev)) { void flushByUser("submitted", false, gestured()); try { d.onStep?.("submitted"); } catch { /* see above */ } } });
     on("click", ev => { touch(ev); onClick(ev); });
     on("keydown", ev => { touch(ev); onKey(ev); });
     on("change", ev => { touch(ev); if (isTrusted(ev) && once(ev)) commitSoon(); });   // `change` and `focusout` are separate events, and

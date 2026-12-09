@@ -195,7 +195,8 @@ const RESIDENCE = /(?:^| )(?:where (?:do|did) you (?:currently )?(?:live|reside)
 
 /** Whether a wording asks where the applicant lives (RESIDENCE); vani's residenceWording. */
 export function residenceWording(w: string): boolean {
-  return RESIDENCE.test(words(w));
+  // A camelCase name attribute ("cityOfResidence") is read as its words (vani's camelBreak).
+  return RESIDENCE.test(words(w.replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2")));
 }
 
 /** Whether a wording names personal data, read as written and, for an autocomplete token, as the meaning it names. */
@@ -240,7 +241,7 @@ export function personalField(
   personalKeys: ReadonlySet<string>, heldValues: ReadonlySet<string>,
 ): boolean {
   if (CONTACT_KINDS.has(info.kind)) return true;
-  if (personalWording(info.label) || residenceWording(info.label) || personalWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
+  if (personalWording(info.label) || residenceWording(info.label) || personalWording(info.name) || residenceWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
   if (fillKey !== undefined && fillKey !== "" && (personalKeys.has(fillKey) || personalToken(fillKey))) return true;
   return value.some(v => personalValueText(v) || heldValues.has(norm(v)));
 }
@@ -255,9 +256,11 @@ const IDENT_OVERFLOW = "\u0000overflow";
 const MAX_IDENT_CHARS = 200;
 const MIN_IDENT_CHARS = 3;
 
-/** Lowercase words of s, one space apart: what a whole-word comparison reads ("Ada" is not in "Adapt"). */
+/** Lowercase words of s, accents dropped, one space apart: what a whole-word comparison reads ("Ada" is not in "Adapt"). */
 function words(s: string): string {
-  return s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  // NFKD folds lookalikes (fullwidth, math letters) and splits accents off, which are dropped: "Zqéda" and "Zqe\u0301da" read
+  // alike (vani's compatFold and foldAccents; test/vectors/accent-fold.json).
+  return s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 /**

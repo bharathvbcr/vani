@@ -64,7 +64,13 @@ func PersonalAnswer(a Answer) bool {
 var residenceRE = regexp.MustCompile(`(?:^| )(?:where (?:do|did) you (?:currently )?(?:live|reside)|where (?:are|were) you (?:currently )?(?:located|based|living|residing)|where you (?:currently )?(?:live|reside)|where (?:you ll|youll|you will|will you) (?:be )?(?:work|working|based)(?: from)?|address from which you|(?:your|current) (?:current )?(?:location|residence)|(?:city|state|country|place|county|province|region) of residence|home ?town|current city)(?: |$)`)
 
 // residenceWording reports whether a wording asks where the applicant lives (residenceRE).
-func residenceWording(w string) bool { return residenceRE.MatchString(words(w)) }
+// A camelCase name attribute ("cityOfResidence") is read as its words.
+func residenceWording(w string) bool {
+	return residenceRE.MatchString(words(camelBreak.ReplaceAllString(w, "$1 $2")))
+}
+
+// camelBreak is a lowercase letter or digit followed by an uppercase one.
+var camelBreak = regexp.MustCompile(`([\p{Ll}\p{Nd}])(\p{Lu})`)
 
 // withholding is what one request keeps from the model: the saved answers
 // whose values are personal, by key, and the fields whose current values are.
@@ -103,11 +109,11 @@ const (
 // them, so every non-empty text holds one (holds fails closed).
 const identOverflow = "\x00overflow"
 
-// words lowercases s (after compatFold, so a lookalike spelling reads as the
-// extension's NFKC reads it) and keeps its letters and digits, one space
+// words lowercases s (after compatFold and foldAccents, so a lookalike or
+// accented spelling reads as the extension's NFKD reads it) and keeps its letters and digits, one space
 // between runs: what a whole-word comparison reads ("ada" is not in "adapt").
 func words(s string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToLower(compatFold(s)), func(r rune) bool {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(foldAccents(compatFold(s))), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	}), " ")
 }
@@ -358,7 +364,7 @@ func (w withholding) personalField(f Field) bool {
 	if f.ValueWithheld || slices.Contains(contactKinds, f.Kind) {
 		return true
 	}
-	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(f.Autocomplete) || residenceWording(f.Label) {
+	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(f.Autocomplete) || residenceWording(f.Label) || residenceWording(f.Name) {
 		return true
 	}
 	if k := f.Fill.Key; k != "" && (w.answers[k] || w.leftOut[k] || fieldtriage.Personal(k)) {

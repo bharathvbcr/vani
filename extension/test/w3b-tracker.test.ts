@@ -72,6 +72,9 @@ describe("w3b: provenance of captured fields", () => {
     const s = await scenarios();
     expect(s.reviewApplied, "both applied fields, the sure copy as an answer and the other as a draft").toBe(1);
     expect(s.reviewPageFilled, "the untouched field the page filled is learned for review only").toBe(1);
+    expect(s.submitNoGesturePage, "a submit with no gesture of the person's learns nothing from the page").toBe(0);
+    expect(s.submitGesturePage, "the same submit right after their pointerdown does").toBe(3);
+    expect(s.saveAfterPage, "Save after a page-filled send still sends every field, as the owner's").toBe(3);
     expect(s.reviewUncommitted, "without the panel's commit a scripted write is never sent").toBe(0);
   }, 20_000);
 

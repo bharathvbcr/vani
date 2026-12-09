@@ -1,0 +1,53 @@
+{
+  "comment": "Whole texts and the words the extension reads in them (NFKD, combining marks dropped, lowercased, letters and digits). go test (internal/autofill) checks words against it; bun test (autofill-review43.test.ts) checks the extension's.",
+  "texts": [
+    {
+      "text": "Hello Zqéda",
+      "words": "hello zqeda"
+    },
+    {
+      "text": "Zqéda",
+      "words": "zqeda"
+    },
+    {
+      "text": "ZQÉDA",
+      "words": "zqeda"
+    },
+    {
+      "text": "José Zqñez",
+      "words": "jose zqnez"
+    },
+    {
+      "text": "Zqñez",
+      "words": "zqnez"
+    },
+    {
+      "text": "Zqñez",
+      "words": "zqnez"
+    },
+    {
+      "text": "Ạzq",
+      "words": "azq"
+    },
+    {
+      "text": "François",
+      "words": "francois"
+    },
+    {
+      "text": "François",
+      "words": "francois"
+    },
+    {
+      "text": "Hello Ｚｑ",
+      "words": "hello zq"
+    },
+    {
+      "text": "plain ascii",
+      "words": "plain ascii"
+    },
+    {
+      "text": "Søren",
+      "words": "søren"
+    }
+  ]
+}
