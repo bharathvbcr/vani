@@ -29,6 +29,8 @@ var contactsInput io.Reader = os.Stdin
 type catalog interface {
 	contacts.Store
 	Put(ctx context.Context, key, text string) error
+	GetAll(ctx context.Context) ([]string, map[string]string, error)
+	PutMany(ctx context.Context, items []jarvisio.PutItem) ([]string, []jarvisio.PutFailure)
 }
 
 var openCatalog = func() catalog { return jarvisFromEnv() }
@@ -120,8 +122,26 @@ func (e *env) cmdContacts(args []string) error {
 			Key  string `json:"key"`
 			Text string `json:"text"`
 		}{req.Key, text}, nil)
+	case "getAll":
+		keys, values, err := openCatalog().GetAll(ctx)
+		if err != nil {
+			body, code := failReply(err)
+			return e.writeReply(body, contactsReported(code))
+		}
+		if keys == nil {
+			keys = []string{}
+		}
+		if values == nil {
+			values = map[string]string{}
+		}
+		return e.writeReply(struct {
+			Keys   []string          `json:"keys"`
+			Values map[string]string `json:"values"`
+		}{keys, values}, nil)
+	case "putMany":
+		return e.writeReply(e.putManyContacts(ctx, req.Items), nil)
 	case "import":
-		return e.writeReply(e.importContacts(ctx, req.Items), nil)
+		return e.writeReply(e.putManyContacts(ctx, req.Items), nil)
 	case "choose":
 		res := e.chooseContact(ctx, contacts.Field{Label: req.Label, Kind: req.Kind})
 		return e.writeReply(contactChoice{Status: string(res.Status), Key: res.Key, Text: res.Text, Review: res.Review, Detail: res.Detail, Note: res.Note}, nil)
@@ -130,41 +150,35 @@ func (e *env) cmdContacts(args []string) error {
 	}
 }
 
-func (e *env) importContacts(ctx context.Context, items []contactItem) any {
+func (e *env) putManyContacts(ctx context.Context, items []contactItem) any {
 	if len(items) > len(contacts.Keys) {
 		return codeReply("too many contact values", jarvisio.CodeBadRequest)
 	}
-	cat := openCatalog()
-	stored := []string{}
+	batch := make([]jarvisio.PutItem, len(items))
+	for i, item := range items {
+		batch[i] = jarvisio.PutItem{Key: item.Key, Text: item.Text}
+	}
+	stored, rawFailed := openCatalog().PutMany(ctx, batch)
+	if stored == nil {
+		stored = []string{}
+	}
 	type fail struct {
 		Key   string `json:"key"`
 		Code  string `json:"code"`
 		Error string `json:"error"`
 	}
 	var failed []fail
-	for _, item := range items {
-		if err := ctx.Err(); err != nil {
-			failed = append(failed, fail{Key: item.Key, Code: jarvisio.CodeUnavailable, Error: contacts.NotRunNote})
-			break
+	for _, f := range rawFailed {
+		_, code := failReply(f.Err)
+		msg := contacts.NotRunNote
+		if jarvisio.BankMissing(f.Err) {
+			msg = contacts.NotRunNote + ": bank executable is missing"
 		}
-		err := cat.Put(ctx, item.Key, item.Text)
-		if err != nil {
-			_, code := failReply(err)
-			msg := contacts.NotRunNote
-			if jarvisio.BankMissing(err) {
-				msg = contacts.NotRunNote + ": bank executable is missing"
-			}
-			var je *jarvisio.Error
-			if errors.As(err, &je) && je.Code == jarvisio.CodeJarvis && !jarvisio.Unavailable(err) && !jarvisio.BankMissing(err) {
-				msg = "jarvis refused the input"
-			}
-			failed = append(failed, fail{Key: item.Key, Code: code, Error: msg})
-			if jarvisio.Unavailable(err) {
-				break
-			}
-			continue
+		var je *jarvisio.Error
+		if errors.As(f.Err, &je) && je.Code == jarvisio.CodeJarvis && !jarvisio.Unavailable(f.Err) && !jarvisio.BankMissing(f.Err) {
+			msg = "jarvis refused the input"
 		}
-		stored = append(stored, item.Key)
+		failed = append(failed, fail{Key: f.Key, Code: code, Error: msg})
 	}
 	return struct {
 		Stored []string `json:"stored"`

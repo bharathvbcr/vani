@@ -96,6 +96,18 @@ type stringValue struct {
 	Text string `json:"text"`
 }
 
+// PutItem is one key/value pair for PutMany.
+type PutItem struct {
+	Key  string
+	Text string
+}
+
+// PutFailure is one item that PutMany could not store.
+type PutFailure struct {
+	Key string
+	Err error
+}
+
 // Put stores one sensitive string. A later list or get can still fail when
 // the bank executable is missing; that does not undo the store.
 func (c Client) Put(ctx context.Context, key, text string) error {
@@ -146,6 +158,179 @@ func (c Client) Get(ctx context.Context, key string) (string, error) {
 	return out.Value.Text, nil
 }
 
+// GetAll lists all stored keys and reads every key's value over a single
+// `jarvis serve` process. A bank-missing failure is an error, never an empty
+// catalog.
+func (c Client) GetAll(ctx context.Context) ([]string, map[string]string, error) {
+	s, err := c.startSession(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer s.close()
+
+	helloParams, _ := json.Marshal(map[string]any{"protocol": 1, "host": "vani"})
+	listParams, _ := json.Marshal(map[string]string{"application": Application})
+	writeErr := s.enc.Encode(request{ID: "h", Op: "hello", Params: helloParams})
+	if writeErr == nil {
+		writeErr = s.enc.Encode(request{ID: "l", Op: opList, Params: listParams})
+	}
+	var hello, listResp response
+	if err := s.dec.Decode(&hello); err != nil || hello.ID != "h" {
+		return nil, nil, s.noReply(writeErr)
+	}
+	if !hello.OK {
+		return nil, nil, jarvisError(hello)
+	}
+	if err := s.dec.Decode(&listResp); err != nil || listResp.ID != "l" {
+		return nil, nil, s.noReply(writeErr)
+	}
+	if !listResp.OK {
+		return nil, nil, jarvisError(listResp)
+	}
+	var listOut struct {
+		Keys []string `json:"keys"`
+	}
+	if err := json.Unmarshal(listResp.Result, &listOut); err != nil {
+		return nil, nil, &Error{Code: CodeBadRequest, Message: "jarvis reply could not be decoded"}
+	}
+	if listOut.Keys == nil {
+		listOut.Keys = []string{}
+	}
+	if len(listOut.Keys) > 64 {
+		return nil, nil, &Error{Code: CodeBadRequest, Message: "jarvis returned too many keys"}
+	}
+	values := make(map[string]string, len(listOut.Keys))
+	if len(listOut.Keys) == 0 {
+		_ = s.stdin.Close()
+		return listOut.Keys, values, nil
+	}
+	for i, key := range listOut.Keys {
+		if writeErr != nil {
+			break
+		}
+		getParams, err := json.Marshal(map[string]string{"application": Application, "key": key})
+		if err != nil {
+			return nil, nil, &Error{Code: CodeBadRequest, Message: "could not encode the request"}
+		}
+		writeErr = s.enc.Encode(request{ID: batchID("g", i), Op: opGet, Params: getParams})
+	}
+	_ = s.stdin.Close()
+
+	for i, key := range listOut.Keys {
+		var resp response
+		if err := s.dec.Decode(&resp); err != nil || resp.ID != batchID("g", i) {
+			return nil, nil, s.noReply(writeErr)
+		}
+		if !resp.OK {
+			return nil, nil, jarvisError(resp)
+		}
+		var out struct {
+			Key   string      `json:"key"`
+			Value stringValue `json:"value"`
+		}
+		if err := json.Unmarshal(resp.Result, &out); err != nil {
+			return nil, nil, &Error{Code: CodeBadRequest, Message: "jarvis reply could not be decoded"}
+		}
+		if out.Value.Type != "string" || out.Value.Text == "" {
+			return nil, nil, &Error{Code: CodeJarvis, Message: "jarvis returned no string value"}
+		}
+		values[key] = out.Value.Text
+	}
+	return listOut.Keys, values, nil
+}
+
+// PutMany stores multiple sensitive strings over a single `jarvis serve`
+// process. Every item's text is redacted from any error message Jarvis returns.
+func (c Client) PutMany(ctx context.Context, items []PutItem) ([]string, []PutFailure) {
+	stored := []string{}
+	if len(items) == 0 {
+		return stored, nil
+	}
+	secrets := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.Text != "" {
+			secrets = append(secrets, it.Text)
+		}
+	}
+	failAll := func(from int, err error, failed []PutFailure) ([]string, []PutFailure) {
+		for i := from; i < len(items); i++ {
+			failed = append(failed, PutFailure{Key: items[i].Key, Err: err})
+		}
+		return stored, failed
+	}
+	s, err := c.startSession(ctx)
+	if err != nil {
+		return failAll(0, err, nil)
+	}
+	defer s.close()
+
+	helloParams, _ := json.Marshal(map[string]any{"protocol": 1, "host": "vani"})
+	writeErr := s.enc.Encode(request{ID: "h", Op: "hello", Params: helloParams})
+	for i, it := range items {
+		if writeErr != nil {
+			break
+		}
+		rawParams, err := json.Marshal(map[string]any{
+			"application": Application,
+			"key":         it.Key,
+			"value":       stringValue{Type: "string", Text: it.Text},
+		})
+		if err != nil {
+			return failAll(0, &Error{Code: CodeBadRequest, Message: "could not encode the request"}, nil)
+		}
+		writeErr = s.enc.Encode(request{ID: batchID("p", i), Op: opPut, Params: rawParams})
+	}
+	_ = s.stdin.Close()
+
+	var hello response
+	if err := s.dec.Decode(&hello); err != nil || hello.ID != "h" {
+		return failAll(0, s.noReply(writeErr), nil)
+	}
+	if !hello.OK {
+		return failAll(0, jarvisError(hello, secrets...), nil)
+	}
+
+	var failed []PutFailure
+	for i, it := range items {
+		var resp response
+		if err := s.dec.Decode(&resp); err != nil || resp.ID != batchID("p", i) {
+			return failAll(i, s.noReply(writeErr), failed)
+		}
+		if !resp.OK {
+			failed = append(failed, PutFailure{Key: it.Key, Err: jarvisError(resp, secrets...)})
+			continue
+		}
+		var out struct {
+			Stored bool `json:"stored"`
+		}
+		if err := json.Unmarshal(resp.Result, &out); err != nil {
+			failed = append(failed, PutFailure{Key: it.Key, Err: &Error{Code: CodeBadRequest, Message: "jarvis reply could not be decoded"}})
+			continue
+		}
+		if !out.Stored {
+			failed = append(failed, PutFailure{Key: it.Key, Err: &Error{Code: CodeJarvis, Message: "jarvis did not store the input"}})
+			continue
+		}
+		stored = append(stored, it.Key)
+	}
+	return stored, failed
+}
+
+func batchID(prefix string, i int) string {
+	// Small integer IDs ("g0", "p0", ...) without importing strconv.
+	const digits = "0123456789"
+	if i < 10 {
+		return prefix + digits[i:i+1]
+	}
+	var buf [24]byte
+	pos := len(buf)
+	for n := i; n > 0; n /= 10 {
+		pos--
+		buf[pos] = digits[n%10]
+	}
+	return prefix + string(buf[pos:])
+}
+
 type request struct {
 	ID     string          `json:"id"`
 	Op     string          `json:"op"`
@@ -162,26 +347,48 @@ type response struct {
 	} `json:"error,omitempty"`
 }
 
-func (c Client) call(ctx context.Context, op string, params any, dest any, secret string) error {
+type session struct {
+	cancel context.CancelFunc
+	stdin  io.WriteCloser
+	enc    *json.Encoder
+	dec    *json.Decoder
+	errCh  chan error
+	closed bool
+}
+
+func (s *session) close() {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	_ = s.stdin.Close()
+	s.cancel()
+	<-s.errCh
+}
+
+func (s *session) noReply(writeErr error) error {
+	s.close()
+	if writeErr != nil {
+		return &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
+	}
+	return &Error{Code: CodeUnavailable, Message: "jarvis serve did not answer"}
+}
+
+func (c Client) startSession(ctx context.Context) (*session, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if c.Binary == "" || c.Root == "" {
-		return &Error{Code: CodeUnavailable, Message: "jarvis serve is not configured"}
+		return nil, &Error{Code: CodeUnavailable, Message: "jarvis serve is not configured"}
 	}
 	if !filepath.IsAbs(c.Binary) || !filepath.IsAbs(c.Root) {
-		return &Error{Code: CodeUnavailable, Message: "jarvis binary and root must be absolute paths"}
+		return nil, &Error{Code: CodeUnavailable, Message: "jarvis binary and root must be absolute paths"}
 	}
 	info, err := os.Lstat(c.Binary)
 	if err != nil || !info.Mode().IsRegular() {
-		return &Error{Code: CodeUnavailable, Message: "jarvis executable is missing"}
-	}
-	rawParams, err := json.Marshal(params)
-	if err != nil {
-		return &Error{Code: CodeBadRequest, Message: "could not encode the request"}
+		return nil, &Error{Code: CodeUnavailable, Message: "jarvis executable is missing"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
-	defer cancel()
 
 	cmd := exec.CommandContext(ctx, c.Binary, "serve", "--root", c.Root, "--bank", c.BankPath())
 	// Wait must never depend on a descendant: it closes the pipes once the
@@ -194,18 +401,22 @@ func (c Client) call(ctx context.Context, op string, params any, dest any, secre
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.TempDir()}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
+		cancel()
+		return nil, &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
+		cancel()
+		return nil, &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
+		cancel()
+		return nil, &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
 	}
 	if err := cmd.Start(); err != nil {
-		return &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
+		cancel()
+		return nil, &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
 	}
 	// Drain stderr, keeping none of it: a child that writes more than the pipe
 	// holds would otherwise block on it and never reply. This ends when the
@@ -224,45 +435,49 @@ func (c Client) call(ctx context.Context, op string, params any, dest any, secre
 		<-ctx.Done()
 		errCh <- cmd.Wait()
 	}()
+	return &session{
+		cancel: cancel,
+		stdin:  stdin,
+		enc:    json.NewEncoder(stdin),
+		dec:    json.NewDecoder(io.LimitReader(stdout, maxReplyBytes)),
+		errCh:  errCh,
+	}, nil
+}
 
-	enc := json.NewEncoder(stdin)
-	helloParams, _ := json.Marshal(map[string]any{"protocol": 1, "host": "vani"})
-	callParams := rawParams
-	writeErr := enc.Encode(request{ID: "h", Op: "hello", Params: helloParams})
-	if writeErr == nil {
-		writeErr = enc.Encode(request{ID: "c", Op: op, Params: callParams})
+func (c Client) call(ctx context.Context, op string, params any, dest any, secret string) error {
+	rawParams, err := json.Marshal(params)
+	if err != nil {
+		return &Error{Code: CodeBadRequest, Message: "could not encode the request"}
 	}
-	_ = stdin.Close()
+	s, err := c.startSession(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.close()
+
+	helloParams, _ := json.Marshal(map[string]any{"protocol": 1, "host": "vani"})
+	writeErr := s.enc.Encode(request{ID: "h", Op: "hello", Params: helloParams})
+	if writeErr == nil {
+		writeErr = s.enc.Encode(request{ID: "c", Op: op, Params: rawParams})
+	}
+	_ = s.stdin.Close()
 	// A failed write (EPIPE: the child exited without reading stdin) does not
 	// discard replies the child already wrote: they are read below, bounded by
 	// maxReplyBytes and the call's deadline like any other, and used when both
 	// are complete and valid. Only when they are not does the write error name
 	// the failure: serve did not start.
-	noReply := func() error {
-		cancel()
-		<-errCh
-		if writeErr != nil {
-			return &Error{Code: CodeUnavailable, Message: "jarvis serve did not start"}
-		}
-		return &Error{Code: CodeUnavailable, Message: "jarvis serve did not answer"}
-	}
-
-	dec := json.NewDecoder(io.LimitReader(stdout, maxReplyBytes))
 	var hello, call response
-	if err := dec.Decode(&hello); err != nil || hello.ID != "h" {
-		return noReply()
+	if err := s.dec.Decode(&hello); err != nil || hello.ID != "h" {
+		return s.noReply(writeErr)
 	}
 	if !hello.OK {
-		cancel()
-		<-errCh
 		return jarvisError(hello, secret)
 	}
-	if err := dec.Decode(&call); err != nil || call.ID != "c" {
-		return noReply()
+	if err := s.dec.Decode(&call); err != nil || call.ID != "c" {
+		return s.noReply(writeErr)
 	}
 	// The reply is in hand. Stop the process rather than waiting out its shutdown.
-	cancel()
-	<-errCh
+	s.close()
 	if !call.OK {
 		return jarvisError(call, secret)
 	}
@@ -275,7 +490,7 @@ func (c Client) call(ctx context.Context, op string, params any, dest any, secre
 	return nil
 }
 
-func jarvisError(r response, secret string) error {
+func jarvisError(r response, secrets ...string) error {
 	code, msg := CodeJarvis, "jarvis refused the input"
 	if r.Error != nil {
 		if r.Error.Code != "" {
@@ -285,8 +500,10 @@ func jarvisError(r response, secret string) error {
 			msg = r.Error.Message
 		}
 	}
-	if secret != "" {
-		msg = strings.ReplaceAll(msg, secret, "[redacted]")
+	for _, secret := range secrets {
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "[redacted]")
+		}
 	}
 	if code != CodeJarvis && code != CodeBadRequest {
 		code = CodeJarvis

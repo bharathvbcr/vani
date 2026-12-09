@@ -17,11 +17,18 @@ import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
 
+/** The 9 Jarvis catalog keys (mirrors CONTACT_BY_ID in contacts.ts without a circular import). */
+const CONTACT_KEYS: ReadonlySet<string> = new Set([
+  "given_name", "family_name", "email", "phone", "city", "country", "linkedin", "github", "website",
+]);
+
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
 type ContactsMessage =
-  /** Jarvis contact catalog. put/get/import carry values to the host only; the background does not log them. */
+  /** Jarvis contact catalog. put/putMany/get/getAll/import carry values to the host only; the background does not log them. */
   | { type: "contacts"; op: "put"; key: string; text: string }
+  | { type: "contacts"; op: "putMany"; items: { key: string; text: string }[] }
   | { type: "contacts"; op: "get"; key: string; budgetMs?: number }
+  | { type: "contacts"; op: "getAll" }
   | { type: "contacts"; op: "list" }
   | { type: "contacts"; op: "choose"; label: string; kind: string; budgetMs?: number }
   | { type: "contacts"; op: "import"; items: { key: string; text: string }[] };
@@ -208,8 +215,10 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   replaceBank: m => typeof m.json === "string" && utf8Within(m.json, MAX_BANK_BYTES),
   draft: m => typeof m.question === "string" && optAttempt(m.attempt),
   contacts: m => (m.op === "list")
+    || (m.op === "getAll")
     || (m.op === "get" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && optBudget(m.budgetMs))
     || (m.op === "put" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && typeof m.text === "string" && m.text.length > 0 && m.text.length <= 10_000)
+    || (m.op === "putMany" && Array.isArray(m.items) && m.items.length <= 9 && m.items.every(item => isRecord(item) && typeof item.key === "string" && CONTACT_KEYS.has(item.key) && typeof item.text === "string" && item.text.length > 0 && item.text.length <= 10_000))
     || (m.op === "choose" && typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.kind === "string" && m.kind.length <= 32 && optBudget(m.budgetMs))
     || (m.op === "import" && Array.isArray(m.items) && m.items.length <= 9 && m.items.every(item => isRecord(item) && typeof item.key === "string" && typeof item.text === "string" && item.text.length > 0 && item.text.length <= 10_000)),
   contactsCopied: m => m.set === undefined || typeof m.set === "boolean",
@@ -351,10 +360,12 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   editAnswer: POPUP,
   replaceBank: POPUP,
   draft: PAGE,
-  // A page reads one contact and asks the owner to choose one; only the popup writes, lists or imports the catalog.
+  // A page reads one contact and asks the owner to choose one; only the popup writes, reads all, lists or imports the catalog.
   "contacts.get": ANY,
+  "contacts.getAll": POPUP,
   "contacts.choose": PAGE,
   "contacts.put": POPUP,
+  "contacts.putMany": POPUP,
   "contacts.list": POPUP,
   "contacts.import": POPUP,
   contactsCopied: POPUP,

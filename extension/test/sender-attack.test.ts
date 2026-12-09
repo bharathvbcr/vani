@@ -97,8 +97,14 @@ describe("attack: message shape", () => {
     expect(nativeSent).toEqual([]);
   });
 
-  test("a page cannot put, list or import contacts; it may get and choose", async () => {
-    const bodies = { put: { op: "put", key: "email", text: "x" }, list: { op: "list" }, import: { op: "import", items: [{ key: "email", text: "x" }] } };
+  test("a page cannot put, putMany, list, getAll or import contacts; it may get and choose", async () => {
+    const bodies = {
+      put: { op: "put", key: "email", text: "x" },
+      putMany: { op: "putMany", items: [{ key: "email", text: "x" }] },
+      list: { op: "list" },
+      getAll: { op: "getAll" },
+      import: { op: "import", items: [{ key: "email", text: "x" }] },
+    };
     for (const s of [top, sub]) for (const b of Object.values(bodies)) {
       const r = await ask({ type: "contacts", ...b }, s);
       expect(refused(r)).toBe(true);
@@ -110,6 +116,9 @@ describe("attack: message shape", () => {
     }
     // choose is page-only: the popup does not choose through this message
     expect(refused(await ask({ type: "contacts", op: "choose", label: "Email", kind: "email" }, popup))).toBe(true);
+    // unknown sender is refused getAll and putMany with bad_request
+    expect(refused(await ask({ type: "contacts", op: "getAll" }, { url: "https://evil.example/" }))).toBe(true);
+    expect(refused(await ask({ type: "contacts", op: "putMany", items: [{ key: "email", text: "x" }] }, { url: "https://evil.example/" }))).toBe(true);
   });
 });
 
@@ -293,7 +302,9 @@ describe("attack: rights", () => {
   const bank = JSON.stringify({ version: 1, answers: {}, settings: { captureSelfId: true, disabledHosts: [] } });
   const popupBodies: Record<string, Record<string, unknown>> = {
     setSettings: { type: "setSettings", settings: { captureSelfId: true } }, deleteAnswer: { type: "deleteAnswer", key: "zz" }, editAnswer: { type: "editAnswer", key: "zz", value: ["v"] },
-    replaceBank: { type: "replaceBank", json: bank }, "contacts.put": { type: "contacts", op: "put", key: "email", text: "x" }, "contacts.list": { type: "contacts", op: "list" },
+    replaceBank: { type: "replaceBank", json: bank }, "contacts.put": { type: "contacts", op: "put", key: "email", text: "x" },
+    "contacts.putMany": { type: "contacts", op: "putMany", items: [{ key: "email", text: "x" }] },
+    "contacts.list": { type: "contacts", op: "list" }, "contacts.getAll": { type: "contacts", op: "getAll" },
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },

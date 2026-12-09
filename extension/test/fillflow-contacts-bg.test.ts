@@ -79,13 +79,18 @@ describe("a host with no Jarvis behind it is asked once", () => {
     expect(contactCalls() - before).toBe(1);
   });
 
-  test("put, list and import still reach the host: only get and choose are known to be doomed", async () => {
-    nativeReply = () => ({ stored: true, status: "ok" });
+  test("getAll, putMany, list and put are also short-circuited once noJarvis is cached; import still reaches the host", async () => {
+    nativeReply = () => { throw new Error("the host must not be asked again for cached ops"); };
     const before = contactCalls();
-    await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup);
-    await ask({ type: "contacts", op: "list" }, popup);
+    expect(await ask({ type: "contacts", op: "getAll" }, popup)).toEqual(unsupported(false));
+    expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
+    expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup)).toEqual(unsupported(false));
+    expect(await ask({ type: "contacts", op: "putMany", items: [{ key: "email", text: "synthetic@example.test" }] }, popup)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(0);
+
+    nativeReply = () => ({ stored: ["email"] });
     await ask({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] }, popup);
-    expect(natives.slice(-3).map(n => n.request?.op)).toEqual(["put", "list", "import"]);
-    expect(contactCalls() - before).toBe(3);
+    expect(natives.slice(-1).map(n => n.request?.op)).toEqual(["import"]);
+    expect(contactCalls() - before).toBe(1);
   });
 });

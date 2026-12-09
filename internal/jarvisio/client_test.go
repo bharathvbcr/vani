@@ -190,3 +190,179 @@ func TestChildThatWritesMegabytesToStderrFinishes(t *testing.T) {
 		})
 	}
 }
+
+func enableSpawnCount(t testing.TB, root string) func() int {
+	t.Helper()
+	p := filepath.Join(root, "spawns")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func() int {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(b), "\n")
+	}
+}
+
+func TestGetAllSpawnsOneProcessForNineKeys(t *testing.T) {
+	c := client(t, "multi")
+	spawns := enableSpawnCount(t, c.Root)
+
+	keys, values, err := c.GetAll(context.Background())
+	if err != nil {
+		t.Fatalf("GetAll = %v", err)
+	}
+	if len(keys) != 9 || len(values) != 9 {
+		t.Fatalf("got %d keys and %d values", len(keys), len(values))
+	}
+	for _, k := range keys {
+		if values[k] != "val-"+k {
+			t.Fatalf("values[%q] = %q, want %q", k, values[k], "val-"+k)
+		}
+	}
+	if got := spawns(); got != 1 {
+		t.Fatalf("spawns = %d, want 1", got)
+	}
+}
+
+func TestGetAllEmptyAndErrors(t *testing.T) {
+	t.Run("empty catalog", func(t *testing.T) {
+		c := client(t, "empty")
+		spawns := enableSpawnCount(t, c.Root)
+		keys, values, err := c.GetAll(context.Background())
+		if err != nil || len(keys) != 0 || len(values) != 0 {
+			t.Fatalf("GetAll = %v, %v, %v", keys, values, err)
+		}
+		if got := spawns(); got != 1 {
+			t.Fatalf("spawns = %d, want 1", got)
+		}
+	})
+	t.Run("bank missing", func(t *testing.T) {
+		c := client(t, "bank-missing")
+		keys, values, err := c.GetAll(context.Background())
+		if !BankMissing(err) || keys != nil || values != nil {
+			t.Fatalf("GetAll = %v, %v, %v", keys, values, err)
+		}
+	})
+	t.Run("serve down", func(t *testing.T) {
+		c := client(t, "down")
+		keys, values, err := c.GetAll(context.Background())
+		if !Unavailable(err) || keys != nil || values != nil {
+			t.Fatalf("GetAll = %v, %v, %v", keys, values, err)
+		}
+	})
+}
+
+func TestPutManySpawnsOneProcessAndRedactsSecrets(t *testing.T) {
+	c := client(t, "partial-put")
+	spawns := enableSpawnCount(t, c.Root)
+	const secretPhone = "555-secret-9f3a"
+	items := []PutItem{
+		{Key: "email", Text: "ada@example.test"},
+		{Key: "phone", Text: secretPhone},
+		{Key: "city", Text: "London"},
+	}
+	stored, failed := c.PutMany(context.Background(), items)
+	if got := spawns(); got != 1 {
+		t.Fatalf("spawns = %d, want 1", got)
+	}
+	if len(stored) != 2 || stored[0] != "email" || stored[1] != "city" {
+		t.Fatalf("stored = %v, want [email city]", stored)
+	}
+	if len(failed) != 1 || failed[0].Key != "phone" {
+		t.Fatalf("failed = %+v, want 1 failure for phone", failed)
+	}
+	if strings.Contains(failed[0].Err.Error(), secretPhone) {
+		t.Fatalf("error leaked secret: %v", failed[0].Err)
+	}
+	if !strings.Contains(failed[0].Err.Error(), "[redacted]") {
+		t.Fatalf("error did not redact secret: %v", failed[0].Err)
+	}
+}
+
+func TestPutManyEmptySpawnsNothing(t *testing.T) {
+	c := client(t, "multi")
+	spawns := enableSpawnCount(t, c.Root)
+	stored, failed := c.PutMany(context.Background(), nil)
+	if len(stored) != 0 || len(failed) != 0 || spawns() != 0 {
+		t.Fatalf("stored=%v failed=%v spawns=%d", stored, failed, spawns())
+	}
+}
+
+func BenchmarkReadContacts(b *testing.B) {
+	root := b.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "fake-mode"), []byte("multi"), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	c := Client{Binary: fakePath, Root: root, Timeout: 3 * time.Second}
+
+	b.Run("sequential_list_plus_9_gets", func(b *testing.B) {
+		spawns := enableSpawnCount(b, root)
+		for range b.N {
+			keys, err := c.List(context.Background())
+			if err != nil {
+				b.Fatal(err)
+			}
+			for _, k := range keys {
+				if _, err := c.Get(context.Background(), k); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+		b.ReportMetric(float64(spawns())/float64(b.N), "spawns/op")
+	})
+
+	b.Run("batch_getAll", func(b *testing.B) {
+		spawns := enableSpawnCount(b, root)
+		for range b.N {
+			if _, _, err := c.GetAll(context.Background()); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.ReportMetric(float64(spawns())/float64(b.N), "spawns/op")
+	})
+}
+
+func BenchmarkWriteContacts(b *testing.B) {
+	root := b.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "fake-mode"), []byte("multi"), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	c := Client{Binary: fakePath, Root: root, Timeout: 3 * time.Second}
+	items := []PutItem{
+		{Key: "given_name", Text: "Ada"},
+		{Key: "family_name", Text: "Lovelace"},
+		{Key: "email", Text: "ada@example.test"},
+		{Key: "phone", Text: "555-0100"},
+		{Key: "city", Text: "London"},
+		{Key: "country", Text: "UK"},
+		{Key: "linkedin", Text: "https://linkedin.example/ada"},
+		{Key: "github", Text: "https://github.example/ada"},
+		{Key: "website", Text: "https://ada.example"},
+	}
+
+	b.Run("sequential_9_puts", func(b *testing.B) {
+		spawns := enableSpawnCount(b, root)
+		for range b.N {
+			for _, it := range items {
+				if err := c.Put(context.Background(), it.Key, it.Text); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+		b.ReportMetric(float64(spawns())/float64(b.N), "spawns/op")
+	})
+
+	b.Run("batch_putMany", func(b *testing.B) {
+		spawns := enableSpawnCount(b, root)
+		for range b.N {
+			stored, failed := c.PutMany(context.Background(), items)
+			if len(stored) != len(items) || len(failed) != 0 {
+				b.Fatalf("stored=%d failed=%d", len(stored), len(failed))
+			}
+		}
+		b.ReportMetric(float64(spawns())/float64(b.N), "spawns/op")
+	})
+}

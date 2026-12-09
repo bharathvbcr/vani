@@ -48,6 +48,10 @@ func main() {
 		}
 	}
 	mode, _ := atomicfile.ReadFile(filepath.Join(root, "fake-mode"))
+	if f, err := os.OpenFile(filepath.Join(root, "spawns"), os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		_, _ = f.WriteString("1\n")
+		_ = f.Close()
+	}
 	script := strings.TrimSpace(string(mode))
 	if attack(strings.Fields(script)) {
 		return
@@ -107,6 +111,62 @@ func main() {
 			_ = out.Encode(map[string]any{"id": req.ID, "ok": false, "error": map[string]string{
 				"code": "E_JARVIS", "message": "refused " + p.Value.Text,
 			}})
+		case "empty":
+			if req.Op == "hello" {
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"protocol": 1}})
+				continue
+			}
+			if req.Op == "jarvis.inputs.list-keys" {
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"keys": []string{}}})
+				continue
+			}
+			_ = out.Encode(map[string]any{"id": req.ID, "ok": false, "error": map[string]string{"code": "E_JARVIS", "message": "inputs value is not stored"}})
+		case "multi":
+			if req.Op == "hello" {
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"protocol": 1}})
+				continue
+			}
+			switch req.Op {
+			case "jarvis.inputs.put":
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"stored": true}})
+			case "jarvis.inputs.list-keys":
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{
+					"keys": []string{"given_name", "family_name", "email", "phone", "city", "country", "linkedin", "github", "website"},
+				}})
+			case "jarvis.inputs.get":
+				var p struct {
+					Key string `json:"key"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{
+					"key": p.Key, "value": map[string]string{"type": "string", "text": "val-" + p.Key},
+				}})
+			default:
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": false, "error": map[string]string{"code": "E_JARVIS", "message": "unknown op"}})
+			}
+		case "partial-put":
+			if req.Op == "hello" {
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"protocol": 1}})
+				continue
+			}
+			if req.Op == "jarvis.inputs.put" {
+				var p struct {
+					Key   string `json:"key"`
+					Value struct {
+						Text string `json:"text"`
+					} `json:"value"`
+				}
+				_ = json.Unmarshal(req.Params, &p)
+				if p.Key == "phone" {
+					_ = out.Encode(map[string]any{"id": req.ID, "ok": false, "error": map[string]string{
+						"code": "E_JARVIS", "message": "refused " + p.Value.Text,
+					}})
+					continue
+				}
+				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"stored": true}})
+				continue
+			}
+			_ = out.Encode(map[string]any{"id": req.ID, "ok": false, "error": map[string]string{"code": "E_JARVIS", "message": "unknown op"}})
 		default:
 			if req.Op == "hello" {
 				_ = out.Encode(map[string]any{"id": req.ID, "ok": true, "result": map[string]any{"protocol": 1}})

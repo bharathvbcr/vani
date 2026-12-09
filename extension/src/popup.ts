@@ -362,7 +362,7 @@ function render(): void {
       if (confirm(`Forget "${a.key}"?`)) {
         await bg({ type: "deleteAnswer", key: a.key });
         toast("Answer deleted.");
-        await refresh();
+        await refresh(false);
       }
     };
 
@@ -416,7 +416,7 @@ $("#modal-edit-save").onclick = async () => {
   await bg({ type: "editAnswer", key: editingKey, value: val, review });
   closeEditModal();
   toast("Answer updated.");
-  await refresh();
+  await refresh(false);
 };
 
 // --- interactive add modal -------------------------------------------------------------
@@ -472,7 +472,7 @@ $("#modal-add-save").onclick = async () => {
     }
     closeAddModal();
     toast("Answer added to bank.");
-    await refresh();
+    await refresh(false);
   } else {
     toast("Could not save answer.");
   }
@@ -577,15 +577,38 @@ async function saveBasics(): Promise<void> {
   // A contact Jarvis could not store is saved with the answers instead, as before Jarvis: Fill reads it from there
   // whenever Jarvis cannot be asked (fill.ts), so it is never lost.
   const unstored = new Set<string>();
-  let noJarvis = edits.puts.length > 0;
-  for (const put of edits.puts) {
-    const raw = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
-    noJarvis &&= noJarvisHere(raw);
-    if (putStored(raw)) {
-      storedPuts++;
-      contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
+  let noJarvis = false;
+  if (edits.puts.length > 0) {
+    const raw = await bg<{ stored?: unknown; failed?: unknown; error?: string; code?: string; jarvis_owns_contacts?: boolean }>({
+      type: "contacts", op: "putMany", items: edits.puts,
+    }).catch(() => null);
+    if (isUnknownContactsOp(raw)) {
+      noJarvis = true;
+      for (const put of edits.puts) {
+        const one = await bg({ type: "contacts", op: "put", key: put.key, text: put.text }).catch(() => null);
+        noJarvis &&= noJarvisHere(one);
+        if (putStored(one)) {
+          storedPuts++;
+          contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
+        } else {
+          unstored.add(idForJarvis(put.key));
+        }
+      }
     } else {
-      unstored.add(idForJarvis(put.key));
+      noJarvis = noJarvisHere(raw);
+      if (raw && !raw.error && Array.isArray(raw.stored)) {
+        const storedSet = new Set(raw.stored.filter((k): k is string => typeof k === "string"));
+        for (const put of edits.puts) {
+          if (storedSet.has(put.key)) {
+            storedPuts++;
+            contactOverlay = { ...(contactOverlay ?? saved), [idForJarvis(put.key)]: put.text };
+          } else {
+            unstored.add(idForJarvis(put.key));
+          }
+        }
+      } else {
+        for (const put of edits.puts) unstored.add(idForJarvis(put.key));
+      }
     }
   }
   const fallback = contactFallback(allFields, unstored, noJarvis);
@@ -617,33 +640,41 @@ async function saveBasics(): Promise<void> {
   basicsTyped = false;
   // The save landed; a failure to redraw from the bank is reported as that, not as a failed save.
   try {
-    await refresh();
+    await refresh(false);
   } catch (e) {
     if (out) out.textContent = `${o.status} The list could not be redrawn: ${friendlyError(e).line}`;
   }
 }
 
-async function refresh(): Promise<void> {
+async function refresh(reloadContacts = true): Promise<void> {
   const mine = ++refreshSeq;
+  let finished = false;
   // An older read that settles after a newer one started, or after the popup went away, draws nothing.
-  const stale = (): boolean => closed || mine !== refreshSeq;
+  const stale = (): boolean => closed || mine !== refreshSeq || finished;
+  const bankPromise = bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+  const contactsPromise = reloadContacts ? loadContacts(stale) : Promise.resolve(false);
   let r: { bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string };
   try {
-    r = await bg<{ bank?: Bank; mode?: "mac-app" | "browser"; note?: string | null; error?: string }>({ type: "getBank" });
+    r = await bankPromise;
   } catch (e) {
-    if (stale()) return; // a read that was superseded fails quietly; the current one's failure propagates
+    finished = true;
+    if (closed || mine !== refreshSeq) return; // a read that was superseded fails quietly; the current one's failure propagates
     throw e;
   }
-  if (stale()) return;
+  if (closed || mine !== refreshSeq) {
+    finished = true;
+    return;
+  }
   if (r.error || !r.bank) {
+    finished = true;
     status("Could not read your saved answers.", "error", r.error ?? "no reply from the extension");
     if (!bankReady) showBankUnavailable();
     return;
   }
   // The bank is held until its contacts are read too: nothing draws or acts on a bank whose contact overlay is still missing.
   const bank = r.bank;
-  const contactsRead = await loadContacts(stale);
-  if (stale()) return;
+  const contactsRead = await contactsPromise;
+  if (closed || mine !== refreshSeq) return;
   current = bank;
   prefillJobSites(current);
   mode = r.mode ?? "browser";
@@ -659,12 +690,53 @@ function idForJarvis(key: string): string {
   return Object.entries(CONTACT_BY_ID).find(([, jarvis]) => jarvis === key)?.[0] ?? key;
 }
 
-/** Read stored contact keys. A failed read leaves the overlay null so blank boxes are not an empty catalog. */
+function isUnknownContactsOp(reply: unknown): boolean {
+  if (typeof reply !== "object" || reply === null || Array.isArray(reply)) return false;
+  const r = reply as { code?: unknown; error?: unknown };
+  if (r.code === "E_BAD_REQUEST") return true;
+  return typeof r.error === "string" && /unknown contacts op/i.test(r.error);
+}
+
+/** Read stored contact keys in one batch call, falling back to list + get on an older host. A failed read leaves the overlay null so blank boxes are not an empty catalog. */
 async function loadContacts(stale: () => boolean = () => false): Promise<boolean> {
+  const all = await bg<{ keys?: string[]; values?: Record<string, unknown>; error?: string; code?: string }>({ type: "contacts", op: "getAll" }).catch(() => null);
+  if (stale()) return false;
+  if (isUnknownContactsOp(all)) return loadContactsSequential(stale);
+  const valuesOk = all !== null && (
+    (typeof all.values === "object" && all.values !== null && !Array.isArray(all.values))
+    || (all.values === undefined && Array.isArray(all.keys) && all.keys.length === 0)
+  );
+  if (!all || all.error || !Array.isArray(all.keys) || !valuesOk) {
+    // A failed read is not an empty catalog. Keep values a put just stored.
+    const msg = all && typeof all.error === "string" && all.error.includes("bank executable is missing")
+      ? `${NOT_RUN_NOTE}: bank executable is missing`
+      : NOT_RUN_NOTE;
+    if (!contactOverlay) contactOverlay = null;
+    const out = $("#basic-status");
+    if (out && !out.textContent) out.textContent = msg;
+    return false;
+  }
+  const overlay: Record<string, string> = {};
+  for (const id of Object.keys(CONTACT_BY_ID)) overlay[id] = "";
+  const vals = all.values ?? {};
+  for (const key of all.keys) {
+    const text = vals[key];
+    if (typeof text !== "string") {
+      if (!contactOverlay) contactOverlay = null;
+      const out = $("#basic-status");
+      if (out && !out.textContent) out.textContent = NOT_RUN_NOTE;
+      return false;
+    }
+    overlay[idForJarvis(key)] = text;
+  }
+  contactOverlay = overlay;
+  return true;
+}
+
+async function loadContactsSequential(stale: () => boolean): Promise<boolean> {
   const listed = await bg<{ keys?: string[]; error?: string }>({ type: "contacts", op: "list" }).catch(() => null);
   if (stale()) return false;
   if (!listed || listed.error || !Array.isArray(listed.keys)) {
-    // A failed read is not an empty catalog. Keep values a put just stored.
     const msg = listed && typeof listed.error === "string" && listed.error.includes("bank executable is missing")
       ? `${NOT_RUN_NOTE}: bank executable is missing`
       : NOT_RUN_NOTE;
@@ -1976,7 +2048,7 @@ $("#fill").onclick = async () => {
       (tooLong ? `, ${tooLong} too long for the field (left empty, yellow: shorten by hand)` : "") +
       (r.answered.length > 1 ? ` across ${r.answered.length} frames` : "") + ". Check the page, then submit yourself." + notAnswered(r), "ok");
     toast(`Filled ${f.length} fields!`);
-    await refresh();
+    await refresh(false);
     const t = await scanTabExtended().catch(() => null);
     if (t) {
       renderMissedChecklist(t.audit);
@@ -2002,7 +2074,7 @@ $("#save").onclick = async () => {
     }
     status(`Saved ${c.added + c.updated} answers` + (c.unchanged ? ` (${c.unchanged} already saved)` : "") + (c.skippedSecret ? `; ${c.skippedSecret} sensitive fields not saved.` : ".") + (c.skippedFull ? ` ${c.skippedFull} not saved: ${BANK_FULL}` : "") + notAnswered(r), "ok");
     toast(`Saved ${c.added + c.updated} answers!`);
-    await refresh();
+    await refresh(false);
   } catch (e) {
     statusError(e, "Save failed");
   } finally {
@@ -2027,7 +2099,7 @@ $("#filter").oninput = render;
 $("#selfid").onchange = async () => {
   if (!bankReady) return;
   await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
-  await refresh();
+  await refresh(false);
 };
 // "Type into search-as-you-type fields" is kept (chrome.storage.local), so the panel's Fill and the shortcut use it too.
 const typeaheadBox = $("#typeahead") as HTMLInputElement | null;
@@ -2090,7 +2162,7 @@ $("#disabled").onchange = async () => {
   const on = ($("#disabled") as HTMLInputElement).checked;
   const hosts = withHostDisabled(current.settings.disabledHosts, host, on);
   await bg({ type: "setSettings", settings: { disabledHosts: hosts } });
-  await refresh();
+  await refresh(false);
 };
 $("#export").onclick = async () => {
   if (!bankReady || !current) return;

@@ -82,8 +82,11 @@ describe("adversarial: sender shapes", () => {
   const pageOnly = (k: PolicyKey) => SENDER_POLICY[k].every(isPageKind);
   const popupOnly = (k: PolicyKey) => SENDER_POLICY[k].every(s => !isPageKind(s));
   const contactsBody: Record<string, Record<string, unknown>> = {
-    "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
-    "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
+    "contacts.get": { op: "get", key: "email" }, "contacts.getAll": { op: "getAll" },
+    "contacts.choose": { op: "choose", label: "Email", kind: "email" },
+    "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" },
+    "contacts.putMany": { op: "putMany", items: [{ key: "email", text: "synthetic@example.test" }] },
+    "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
   };
   const own = "https://boards.greenhouse.io/acme/jobs/1";

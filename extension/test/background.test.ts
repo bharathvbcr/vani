@@ -335,8 +335,11 @@ describe("sender policy", () => {
   const own = "https://boards.greenhouse.io/acme/jobs/1";
   const bankJson = JSON.stringify({ version: 1, answers: {}, settings: { captureSelfId: true, disabledHosts: ["x.example"] } });
   const contactsBody: Record<string, Record<string, unknown>> = {
-    "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
-    "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
+    "contacts.get": { op: "get", key: "email" }, "contacts.getAll": { op: "getAll" },
+    "contacts.choose": { op: "choose", label: "Email", kind: "email" },
+    "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" },
+    "contacts.putMany": { op: "putMany", items: [{ key: "email", text: "synthetic@example.test" }] },
+    "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
   };
   /** One valid message per type, so a refusal can only be the sender's. */
@@ -1282,8 +1285,11 @@ describe("sender context: no page message steers a native call", () => {
   const body: Record<PolicyKey, Record<string, unknown>> = {
     getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, setSettings: { settings: { captureSelfId: true } },
     deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] }, replaceBank: { json: "{}" }, draft: { question: "Why?" },
-    "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
-    "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
+    "contacts.get": { op: "get", key: "email" }, "contacts.getAll": { op: "getAll" },
+    "contacts.choose": { op: "choose", label: "Email", kind: "email" },
+    "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" },
+    "contacts.putMany": { op: "putMany", items: [{ key: "email", text: "synthetic@example.test" }] },
+    "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
     contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, frameReady: {}, frames: {},
