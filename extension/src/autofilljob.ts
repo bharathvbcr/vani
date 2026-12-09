@@ -195,8 +195,12 @@ const RESIDENCE = /(?:^| )(?:where (?:do|did) you (?:currently )?(?:live|reside)
 
 /** Whether a wording asks where the applicant lives (RESIDENCE); vani's residenceWording. */
 export function residenceWording(w: string): boolean {
-  // A camelCase name attribute ("cityOfResidence") is read as its words (vani's camelBreak).
-  return RESIDENCE.test(words(w.replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2")));
+  return RESIDENCE.test(words(camelWords(w)));
+}
+
+/** A machine name's camelCase read as words ("streetAddress" is "street Address", "cityOfResidence" "city Of Residence"); vani's camelWords. */
+export function camelWords(w: string): string {
+  return w.replace(/([\p{Ll}\p{Nd}])(\p{Lu})/gu, "$1 $2");
 }
 
 /** Whether a wording names personal data, read as written and, for an autocomplete token, as the meaning it names. */
@@ -241,7 +245,7 @@ export function personalField(
   personalKeys: ReadonlySet<string>, heldValues: ReadonlySet<string>,
 ): boolean {
   if (CONTACT_KINDS.has(info.kind)) return true;
-  if (personalWording(info.label) || residenceWording(info.label) || personalWording(info.name) || residenceWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
+  if (personalWording(info.label) || residenceWording(info.label) || personalWording(info.name) || personalWording(camelWords(info.name)) || residenceWording(info.name) || (info.autocomplete !== "" && personalToken(info.autocomplete))) return true;
   if (fillKey !== undefined && fillKey !== "" && (personalKeys.has(fillKey) || personalToken(fillKey))) return true;
   return value.some(v => personalValueText(v) || heldValues.has(norm(v)));
 }
@@ -333,8 +337,16 @@ export function identifyingWords(answers: readonly Answer[]): string[] {
   const out = new Set<string>();
   let overflow = false;
   const add = (s: string): void => {
-    const w = words(s);
-    if (w.length < MIN_IDENT_CHARS || w.length > MAX_IDENT_CHARS || out.has(w)) return;
+    let w = words(s);
+    // A value longer than the bound is looked for by its leading whole words up to the bound (a page that repeats it holds
+    // them); one with no word break inside the bound cannot be, so nothing is checked against a partial list: holdsIdentifying
+    // fails closed. vani's identWords.
+    if (w.length > MAX_IDENT_CHARS) {
+      const cut = w.lastIndexOf(" ", MAX_IDENT_CHARS);
+      if (cut < MIN_IDENT_CHARS) { overflow = true; return; }
+      w = w.slice(0, cut);
+    }
+    if (w.length < MIN_IDENT_CHARS || out.has(w)) return;
     if (out.size >= MAX_IDENT) { overflow = true; return; }
     out.add(w);
   };

@@ -954,6 +954,10 @@ describe("Mac app bank round trips", () => {
     failPatch: false,
     /** Upserted rows the host screens out as secret on the next patch (it stores the rest). */
     dropSecret: 0,
+    /** What the concurrent writer saves when a conflict is refused (a person editing in the Mac app). */
+    onConflict: undefined as (() => void) | undefined,
+    /** The bank's settings.disabledHosts. */
+    disabledHosts: [] as string[],
   };
   const ops = (): string[] => host.calls.map(c => String(c.op));
   const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -966,11 +970,11 @@ describe("Mac app bank round trips", () => {
   function reply(m: Record<string, unknown>): unknown {
     switch (m.op) {
       case "ping": return { ok: true, protocol: 1, rev: host.rev };
-      case "get": return { rev: host.rev, bank: { version: 1, answers: host.answers, settings: { captureSelfId: false, disabledHosts: [] } } };
+      case "get": return { rev: host.rev, bank: { version: 1, answers: host.answers, settings: { captureSelfId: false, disabledHosts: host.disabledHosts } } };
       case "log": return { ok: true };
       case "patch": {
         if (host.failPatch) return { error: "disk full" };
-        if (host.conflicts > 0) { host.conflicts--; host.rev++; return { conflict: true, rev: host.rev }; }
+        if (host.conflicts > 0) { host.conflicts--; host.onConflict?.(); host.rev++; return { conflict: true, rev: host.rev }; }
         if (m.baseRev !== undefined && m.baseRev !== host.rev) return { conflict: true, rev: host.rev };
         const upsert = m.upsert as Row[];
         const dropped = Math.min(host.dropSecret, upsert.length);
@@ -1000,6 +1004,8 @@ describe("Mac app bank round trips", () => {
     host.conflicts = 0;
     host.failPatch = false;
     host.dropSecret = 0;
+    host.onConflict = undefined;
+    host.disabledHosts = [];
     await ask({ type: "deleteAnswer", key: "nothing-here" }); // any write drops the memo
     host.calls.length = 0;
   }
@@ -1124,6 +1130,43 @@ describe("Mac app bank round trips", () => {
     expect(host.answers.city!.value).toEqual(["v"]); // and dropped the other: the old row stands
     // Which row the app dropped is not said, so no row is claimed as stored (a "learned" fill-report row would hide an issue).
     expect((reply as { stored?: number[] }).stored).toEqual([]);
+  });
+
+  test("a capture writes against the revision its delta was read at, and reads again when the Mac app saved in between", async () => {
+    await reset();
+    host.conflicts = 1; // the person saved in the Mac app between the capture's read and its write
+    // ...a wording of their own on the very answer this capture updates: a retry that reused its first delta would drop it.
+    host.onConflict = () => { host.answers.city = { ...host.answers.city!, labels: ["city", "zqtown of residence"] }; };
+    const reply = (await ask({ type: "capture", host: "vani-basics", fields: [cityBasic] })).replies[0] as { error?: string; updated?: number; added?: number };
+    expect(reply.error).toBeUndefined();
+    const patches = host.calls.filter(c => c.op === "patch");
+    expect(patches.length).toBe(2);
+    for (const p of patches) expect(typeof p.baseRev).toBe("number"); // never a blind write over the person's save
+    expect(patches[1]!.baseRev).toBe(patches[0]!.baseRev as number + 1); // the retry read the moved bank
+    expect(host.answers.city!.value).toEqual(cityBasic.value);
+    expect(host.answers.city!.labels).toContain("zqtown of residence"); // the delta was computed again on the moved bank
+  });
+
+  test("a site turned off in the save that moved the bank refuses the retry", async () => {
+    await reset();
+    host.conflicts = 1;
+    // The owner's concurrent save turns capture off for this site (the bank's settings.disabledHosts).
+    host.onConflict = () => { host.disabledHosts = ["jobs.example"]; };
+    const field = { kind: "text", label: "Favourite tool", name: "", autocomplete: "", automationId: "", options: [], required: false, value: ["Zqhammer"] };
+    const r = (await ask({ type: "capture", host: "jobs.example", fields: [field] }, { tab: { id: 9, url: "https://jobs.example/apply" }, frameId: 0, url: "https://jobs.example/apply" })).replies[0] as { error?: string; code?: string };
+    expect(r.code).toBe("host_disabled");
+    expect(host.calls.filter(c => c.op === "patch").length).toBe(1); // nothing written after the refusal
+    expect(host.answers["favourite tool"]).toBeUndefined();
+  });
+
+  test("a bank that keeps moving under a capture is an error after a bounded number of tries, never a blind write", async () => {
+    await reset();
+    host.conflicts = 10;
+    const reply = (await ask({ type: "capture", host: "vani-basics", fields: [cityBasic] })).replies[0] as { error?: string };
+    expect(reply.error).toContain("the Mac app did not save it");
+    expect(reply.error).toContain("changed concurrently");
+    expect(host.calls.filter(c => c.op === "patch").length).toBe(3);
+    expect(host.answers.city!.value).toEqual(["v"]);
   });
 
   test("a capture the app took whole names the rows it stored, by their index in the message", async () => {

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
@@ -66,11 +67,26 @@ var residenceRE = regexp.MustCompile(`(?:^| )(?:where (?:do|did) you (?:currentl
 // residenceWording reports whether a wording asks where the applicant lives (residenceRE).
 // A camelCase name attribute ("cityOfResidence") is read as its words.
 func residenceWording(w string) bool {
-	return residenceRE.MatchString(words(camelBreak.ReplaceAllString(w, "$1 $2")))
+	return residenceRE.MatchString(words(camelWords(w)))
+}
+
+// utf16Len is s's length in UTF-16 code units: a letter past U+FFFF is two.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
 }
 
 // camelBreak is a lowercase letter or digit followed by an uppercase one.
 var camelBreak = regexp.MustCompile(`([\p{Ll}\p{Nd}])(\p{Lu})`)
+
+// camelWords reads a machine name's camelCase as words ("streetAddress" is
+// "street Address"), as a page's name attribute often spells a question.
+func camelWords(w string) string {
+	return camelBreak.ReplaceAllString(w, "$1 $2")
+}
 
 // withholding is what one request keeps from the model: the saved answers
 // whose values are personal, by key, and the fields whose current values are.
@@ -95,13 +111,15 @@ type withholding struct {
 }
 
 // Bounds on the identifying words: at most maxIdents, each between
-// minIdentRunes and maxIdentRunes long; a name is split into its words only
-// when it is at most maxNameRunes long.
+// minIdentLen and maxIdentLen long in UTF-16 code units (utf16Len, as the
+// extension's string length counts, so both sides cut and fail closed on the
+// same values); a name is split into its words only when it is at most
+// maxNameRunes long.
 const (
-	maxIdents     = 2000
-	minIdentRunes = 3
-	maxIdentRunes = 200
-	maxNameRunes  = 60
+	maxIdents    = 2000
+	minIdentLen  = 3
+	maxIdentLen  = 200
+	maxNameRunes = 60
 )
 
 // identOverflow stands alone in identWords' list when the bank held more
@@ -274,7 +292,28 @@ func identWords(bank []Answer) []string {
 	overflow := false
 	add := func(s string) {
 		w := words(s)
-		if n := len([]rune(w)); n < minIdentRunes || n > maxIdentRunes || seen[w] {
+		// A value longer than the bound is looked for by its leading whole words
+		// up to the bound (a page that repeats it holds them); one with no word
+		// break inside the bound cannot be, so nothing is checked against a
+		// partial list: holds fails closed.
+		if utf16Len(w) > maxIdentLen {
+			cut, cutLen, n := -1, 0, 0
+			for i, r := range w {
+				if n > maxIdentLen {
+					break
+				}
+				if r == ' ' {
+					cut, cutLen = i, n
+				}
+				n += utf16.RuneLen(r)
+			}
+			if cut < 0 || cutLen < minIdentLen {
+				overflow = true
+				return
+			}
+			w = w[:cut]
+		}
+		if utf16Len(w) < minIdentLen || seen[w] {
 			return
 		}
 		if len(out) >= maxIdents {
@@ -299,7 +338,7 @@ func identWords(bank []Answer) []string {
 			}
 			// Its words as words reads them, so "Ada," in "Ada, Lovelace" is "ada".
 			for _, p := range strings.Fields(words(v)) {
-				if len([]rune(p)) >= minIdentRunes && !strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsLetter(r) }) {
+				if len([]rune(p)) >= minIdentLen && !strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsLetter(r) }) {
 					add(p)
 				}
 			}
@@ -364,7 +403,7 @@ func (w withholding) personalField(f Field) bool {
 	if f.ValueWithheld || slices.Contains(contactKinds, f.Kind) {
 		return true
 	}
-	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(f.Autocomplete) || residenceWording(f.Label) || residenceWording(f.Name) {
+	if fieldtriage.Personal(f.Label) || fieldtriage.Personal(f.Name) || fieldtriage.Personal(camelWords(f.Name)) || fieldtriage.Personal(f.Autocomplete) || residenceWording(f.Label) || residenceWording(f.Name) {
 		return true
 	}
 	if k := f.Fill.Key; k != "" && (w.answers[k] || w.leftOut[k] || fieldtriage.Personal(k)) {

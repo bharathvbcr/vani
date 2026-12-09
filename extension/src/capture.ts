@@ -2,7 +2,7 @@
 // page state captured twice changes nothing (mergeCapture bumps `uses` on every
 // call). Secrets and unopted self-ID leave the page with their value removed.
 import type { Bank, FieldInfo } from "./types";
-import { MAX_OPTIONS, MAX_VALUE_CHARS, answerKey, bareCodeOutOfPlace, keepsSaved, ownerIndex } from "./bank";
+import { MAX_OPTIONS, MAX_VALUE_CHARS, answerKey, bareCodeOutOfPlace, keepsSaved, ownerIndex, providerWrote, savedForReview } from "./bank";
 import { classify, untouchable } from "./classify";
 import { normalizeLabel, signature } from "./normalize";
 
@@ -55,8 +55,13 @@ export function pendingDiff(bank: Bank, fields: FieldInfo[], host: string, expli
     const a = answerKey(f).length >= 2 ? owners.find(f, classify(raw)) : undefined;
     const label = normalizeLabel(f.label);
     const sig = signature(host, f);
+    // On the person's explicit Save, a review answer their value confirms (not Fill's write, a draft, a provider's or the
+    // page's value) is sent even when it reads the same: the capture makes it their confident answer. Without this, a field
+    // with no site id (signature) would read as unchanged and the answer would stay yellow after their Save. Only an explicit
+    // Save: a page that re-renders a field loses Fill's record of writing it (filledBy), and a click there is no confirmation.
+    const confirms = explicit && !!a && a.review && f.filledBy === undefined && !savedForReview(f, value, providerWrote(f, value), f.pageFilled === true);
     // A bare dialling code over a fuller saved answer is never stored (bank.keepsSaved): nothing to send.
-    const same = !!a && (keepsSaved(a.value, value) || (a.value.length === value.length && a.value.every((v, i) => v === value[i]) &&
+    const same = !confirms && !!a && (keepsSaved(a.value, value) || (a.value.length === value.length && a.value.every((v, i) => v === value[i]) &&
       (!label || a.labels.includes(label)) && (!sig || a.signatures.includes(sig))));
     if (same) unchanged++; else changed.push(f);
   }

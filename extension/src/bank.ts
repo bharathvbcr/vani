@@ -11,6 +11,23 @@ const PAGE_LEARNED_KINDS: ReadonlySet<FieldKind> = new Set(["text", "date", "sel
 const PLACEHOLDER_CHOICE = /^(select|choose|please select|pick|none selected|search|type to search)\b/i;
 const placeholderChoice = (v: string): boolean => { const t = v.trim().replace(/^[-\s]+/, ""); return t === "" || PLACEHOLDER_CHOICE.test(t); };
 
+/**
+ * Whether the value is the one Review's provider wrote (FieldInfo.aiApplied) and the person has not changed since: a value they
+ * changed after the Apply is theirs. mergeCapture stores by it; pendingDiff reads it the same way.
+ */
+export function providerWrote(f: Pick<FieldInfo, "aiApplied" | "aiValue">, value: readonly string[]): boolean {
+  return f.aiApplied === true && (f.aiValue === undefined || sameValueLoose(f.aiValue, value));
+}
+
+/**
+ * Whether a capture of this value is saved for review rather than as the person's answer: a value Review's provider wrote
+ * (ai), one the page filled (page), a model draft, or long free text (job-specific). mergeCapture stores by it; pendingDiff
+ * reads it to tell when the person's own value confirms a review answer.
+ */
+export function savedForReview(f: Pick<FieldInfo, "kind" | "drafted">, value: readonly string[], ai: boolean, page: boolean): boolean {
+  return ai || page || f.drafted === true || (!CHOICE_KINDS.has(f.kind) && value.join(" ").length > REVIEW_CHARS);
+}
+
 /** Whether an answer already holds this field by its site id (Answer.signatures): a page-filled value never sits beside it. */
 function heldBySignature(answers: Record<string, Answer>, sig: string): boolean {
   return sig !== "" && Object.values(answers).some(a => a.signatures.includes(sig));
@@ -424,7 +441,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // A value Review's provider wrote (FieldInfo.aiApplied) is saved only under this wording's own key, for review: never
     // into a confident answer, and never into a sibling wording's answer, which may be the person's answer elsewhere.
     // A value the person changed after the Apply is theirs: it is saved as any typed answer.
-    const ai = f.aiApplied === true && (f.aiValue === undefined || sameValueLoose(f.aiValue, value));
+    const ai = providerWrote(f, value);
     // A value the page put there itself (FieldInfo.pageFilled): learned for review only, and only where nothing answers the question
     // yet (no answer under this key, a sibling wording's, its concept or a hint). It never changes an answer the person gave.
     const page = f.pageFilled === true && !ai && f.filledBy === undefined;
@@ -468,7 +485,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // answer however short: both are filled next time only as drafts to review.
     // An AI value is for review on any posting: it is the provider's reading of the saved answers, not this job's essay.
     // A page-filled value is for review on any posting: the page's reading of the person (a resume parser), not this job's essay.
-    const long = ai || page || f.drafted === true || (!CHOICE_KINDS.has(f.kind) && value.join(" ").length > REVIEW_CHARS);
+    const long = savedForReview(f, value, ai, page);
     const bound = long && !ai && !page ? (postingKey || prev?.postingKey) : undefined;
     const next: Answer = {
       key: target,
@@ -486,8 +503,9 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     out.answers[target] = next;
     owners.add(next);
     if (prev) res.updated++; else res.added++;
-    // A model draft or a provider's value is saved for review, not as the person's answer.
-    if (!ai && f.drafted !== true) res.stored!.push(i);
+    // A model draft, a provider's value or one the page filled is saved for review, not as the person's answer: no "learned"
+    // row says the question was answered (vani autofill issues keeps showing it until the person confirms it).
+    if (!ai && !page && f.drafted !== true) res.stored!.push(i);
 
     // Review's copy took this wording for the hinted answer: no other answer keeps it, or Fill would find two holders.
     if (hinted && label) {

@@ -559,6 +559,9 @@ chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); noFieldsTabs.
  * patch of just those rows against the revision they were read at; if the bank moved on, read it once
  * more and try once more. In the browser it is the ordinary read-modify-write.
  */
+/** Reads and rev-checked writes one capture makes before it gives up on a Mac app bank that keeps moving under it. */
+const CAPTURE_ATTEMPTS = 3;
+
 async function bumpFills(keys: string[]): Promise<void> {
   const tally = new Map<string, number>();
   for (const k of keys) tally.set(k, (tally.get(k) ?? 0) + 1);
@@ -653,18 +656,27 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       }
       let result: Omit<CaptureResult, "bank"> | undefined;
       const mode = await storageMode();
+      const inBrowser = () => update(b => {
+        const { bank, ...counts } = mergeCapture(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
+        result = counts;
+        return bank;
+      });
       try {
         if (mode === "mac-app") {
-          const b = await loadBank({ fresh: true }); // the delta is computed against this: never a window-old copy
-          const delta = mergeCaptureDelta(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
-          const { droppedSecret } = await patchAnswers(delta.upsert, delta.deleteKeys);
-          result = refusedByApp(delta.counts, droppedSecret);
+          // The delta is computed against a fresh read and written against that read's revision: a save the person made in
+          // the Mac app between the two is a conflict, and the delta is computed again on the bank that holds it.
+          for (let attempt = 0; ; attempt++) {
+            const { bank: b, rev } = await loadSnapshot({ fresh: true });
+            if (rev === null) { await inBrowser(); break; } // the Mac app went away since the mode check
+            // Each read is checked again: the owner may have turned capture off for this site in the save that moved the bank.
+            if (isPageKind(ctx.kind) && ctx.hosts?.some(h => hostDisabled(b, h))) return { error: "capture is turned off for this site", code: "host_disabled" };
+            const delta = mergeCaptureDelta(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
+            const out = await patchAnswers(delta.upsert, delta.deleteKeys, rev);
+            if (!out.conflict) { result = refusedByApp(delta.counts, out.droppedSecret); break; }
+            if (attempt >= CAPTURE_ATTEMPTS - 1) throw new Error("answer bank changed concurrently; try again");
+          }
         } else {
-          await update(b => {
-            const { bank, ...counts } = mergeCapture(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
-            result = counts;
-            return bank;
-          });
+          await inBrowser();
         }
       } catch (e) {
         // Say which store refused: "Mac app" and "this browser" fail for different reasons and are fixed in different places.
