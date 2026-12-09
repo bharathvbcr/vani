@@ -510,6 +510,20 @@ func loadResumeErr(p string) (*Composed, []string) {
 		if err := json.Unmarshal(raw, &c); err != nil {
 			return nil, []string{fmt.Sprintf("%s: %v", p, err)}
 		}
+		var errs []string
+		errs = append(errs, validateMetaStyle(c.Meta.Style)...)
+		for si, s := range c.Sections {
+			if s == nil {
+				errs = append(errs, fmt.Sprintf("section %d is null", si+1))
+				continue
+			}
+			if !isValidSectionKind(s.Kind) {
+				errs = append(errs, fmt.Sprintf("section %q: kind %q is not bullets, lines or entries", s.Title, s.Kind))
+			}
+		}
+		if len(errs) > 0 {
+			return nil, errs
+		}
 		return &c, nil
 	}
 	if probe.Bank == "" {
@@ -577,6 +591,7 @@ func composeErr(selPath string, sel *Selection) (*Composed, []string) {
 	bank := loadBank(bp)
 	groups, gerr := loadGroups()
 	var errs []string
+	errs = append(errs, validateMetaStyle(sel.Meta.Style)...)
 	c := &Composed{Composed: true, Selection: selPath, BankPath: bp, BankSHA: bank.guard.sha, Meta: sel.Meta}
 
 	// header: a name in bank.headers, or inline
@@ -860,6 +875,41 @@ func (c *Composed) basename(selPath string) string {
 		return c.Meta.OutputBasename
 	}
 	return strings.TrimSuffix(filepath.Base(selPath), filepath.Ext(selPath))
+}
+
+var styleKeyRe = regexp.MustCompile(`^--[a-zA-Z0-9-]+$`)
+
+// validateStyleVar checks that a Meta.Style entry is a safe CSS custom
+// property declaration and cannot break out of <style> or invoke external or
+// dynamic CSS features.
+func validateStyleVar(k, v string) error {
+	if !styleKeyRe.MatchString(k) {
+		return fmt.Errorf("meta.style key %q must match ^--[a-zA-Z0-9-]+$", k)
+	}
+	if strings.ContainsAny(v, "<>{};\\\r\n\f\x00") || strings.Contains(v, "/*") || strings.Contains(v, "*/") {
+		return fmt.Errorf("meta.style[%q] contains disallowed HTML/CSS character", k)
+	}
+	lower := strings.ToLower(v)
+	for _, bad := range []string{"url(", "expression(", "@import"} {
+		if strings.Contains(lower, bad) {
+			return fmt.Errorf("meta.style[%q] contains disallowed CSS directive %q", k, bad)
+		}
+	}
+	return nil
+}
+
+func validateMetaStyle(style map[string]string) []string {
+	var errs []string
+	for _, k := range sortedKeys(style) {
+		if err := validateStyleVar(k, style[k]); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	return errs
+}
+
+func isValidSectionKind(kind string) bool {
+	return kind == "" || kind == "bullets" || kind == "lines" || kind == "entries"
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
