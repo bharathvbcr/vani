@@ -176,7 +176,7 @@ func checkRepeats(c *Composed, cf *ClaimsFile, R *lintResult) {
 		if len(f) == 0 {
 			continue
 		}
-		v := strings.ToLower(regexp.MustCompile(`[^A-Za-z\-]`).ReplaceAllString(f[0], ""))
+		v := strings.ToLower(nonVerbCharRe.ReplaceAllString(f[0], ""))
 		verbsAt[v] = append(verbsAt[v], r.B.ID)
 	}
 	keys = keys[:0]
