@@ -2,16 +2,18 @@
 // extension's words does (NFKD, then every combining mark dropped). Run: bun scripts/accentfold-table.ts --write
 // test/accentfold-table.test.ts fails when the committed table differs from what this prints.
 
-/** Every letter whose NFKD carries a combining mark, mapped to that decomposition with the marks dropped. */
+/**
+ * Every letter whose NFKD differs from it once combining marks are dropped, mapped to that text: an accented letter to its base
+ * ("é" to "e"), and a compatibility letter to its parts ("ĳ" to "ij", "ſ" to "s", "Ǉ" to "LJ"). Hangul syllables are left out:
+ * vani reads them whole, the extension as jamo, and each side compares its own reading with itself.
+ */
 export function accentTable(): [number, string][] {
   const out: [number, string][] = [];
   for (let cp = 0; cp <= 0x10ffff; cp++) {
-    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    if ((cp >= 0xd800 && cp <= 0xdfff) || (cp >= 0xac00 && cp <= 0xd7a3)) continue;
     const c = String.fromCodePoint(cp);
     if (!/\p{L}/u.test(c)) continue;
-    const d = c.normalize("NFKD");
-    if (!/\p{M}/u.test(d)) continue;
-    const base = d.replace(/\p{M}+/gu, "");
+    const base = c.normalize("NFKD").replace(/\p{M}+/gu, "");
     if (base === c || base === "") continue;
     out.push([cp, base]);
   }
@@ -39,8 +41,8 @@ import (
 
 // foldAccents reads text without its accents, as the extension's words does
 // (NFKD, then every combining mark dropped): a combining mark is dropped, and a
-// precomposed letter in any script becomes its base letter(s), so "Zqéda" and
-// "Zqe\\u0301da", or Greek "ά" and "α\\u0301", read alike. accentBase is
+// letter in any script becomes its NFKD without marks, so "Zqéda" and
+// "Zqe\\u0301da", Greek "ά" and "α\\u0301", or "Zqĳda" and "Zqijda" read alike. accentBase is
 // generated from the JavaScript engine's NFKD; extension/test/vectors/accent-fold.json pins it.
 func foldAccents(s string) string {
 	plain := true
@@ -67,8 +69,8 @@ func foldAccents(s string) string {
 	return b.String()
 }
 
-// accentBase maps a letter whose NFKD carries a combining mark to that
-// decomposition without its marks (${rows.length} letters).
+// accentBase maps a letter to its NFKD without combining marks, where that
+// differs from it (Hangul syllables left whole) (${rows.length} letters).
 var accentBase = map[rune]string{
 ${lines.join("\n")}
 }

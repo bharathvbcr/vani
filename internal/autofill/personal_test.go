@@ -382,7 +382,7 @@ func TestIdentWordsBounded(t *testing.T) {
 	bankOf := func(n int) []Answer {
 		var bank []Answer
 		for i := range n {
-			bank = append(bank, Answer{Key: "name", Kind: "email", Value: []string{"zq" + strconv.Itoa(i), strings.Repeat("z", 1+i%maxIdentRunes), "ab", ""}})
+			bank = append(bank, Answer{Key: "name", Kind: "email", Value: []string{"zq" + strconv.Itoa(i), strings.Repeat("z", 1+i%maxIdentLen), "ab", ""}})
 		}
 		return bank
 	}
@@ -390,13 +390,13 @@ func TestIdentWordsBounded(t *testing.T) {
 		t.Fatalf("past the bound: got %d words, want identOverflow alone", len(ws))
 	}
 	ws := identWords(bankOf(500))
-	// 500 "zqN" values, and the z-runs of 3 to maxIdentRunes (200) runes: 198.
+	// 500 "zqN" values, and the z-runs of 3 to maxIdentLen (200) runes: 198.
 	// (An unbroken run past the bound fails closed: TestLongIdentStillLookedFor.)
 	if len(ws) != 500+198 {
 		t.Fatalf("got %d identifying words, want %d", len(ws), 500+198)
 	}
 	for i, w := range ws {
-		if n := len([]rune(w)); n < minIdentRunes || n > maxIdentRunes {
+		if n := len([]rune(w)); n < minIdentLen || n > maxIdentLen {
 			t.Errorf("word %d has %d runes", i, n)
 		}
 		if i > 0 && len(w) > len(ws[i-1]) {

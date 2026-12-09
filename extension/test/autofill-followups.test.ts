@@ -41,6 +41,13 @@ describe("a saved value longer than the identifier bound", () => {
   });
 });
 
+describe("the bound counts as vani does (UTF-16 code units)", () => {
+  test("150 letters past U+FFFF with no word break fail closed", () => {
+    const ids = identifyingWords([answer("q_1", ["\u{10330}".repeat(150)], { labels: ["Full name"] })]);
+    expect(holdsIdentifying("We build developer tools.", ids)).toBe(true);
+  });
+});
+
 describe("a page-filled value is not reported as learned", () => {
   test("it is saved for review, and its row is not among the stored ones", () => {
     const r = mergeCapture(emptyBank(), [field("Favourite colour", ["blue"], { pageFilled: true }), field("Favourite tool", ["Zqhammer"])], HOST, NOW);
@@ -65,6 +72,12 @@ describe("the person's own value confirms a review answer", () => {
     const long = "x".repeat(400);
     const bl = bankWith(answer("why us", [long], { review: true, labels: ["why us"] }));
     expect(pendingDiff(bl, [field("Why us", [long])], HOST, true).send.length).toBe(0);
+  });
+  test("a value the person changed after the provider's Apply is theirs, and their Save confirms it", () => {
+    const f = field("Favourite colour", ["blue"], { aiApplied: true, aiValue: ["teal"] });
+    const d = pendingDiff(b, [f], HOST, true);
+    expect(d.send.length).toBe(1);
+    expect(mergeCapture(b, d.send, HOST, NOW).bank.answers["favourite colour"]!.review).toBe(false);
   });
   test("only an explicit Save confirms: a step past the field (a re-rendered field Fill wrote reads as unmarked) does not", () => {
     expect(pendingDiff(b, [field("Favourite colour", ["blue"])], HOST, false)).toMatchObject({ send: [], unchanged: 1 });

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
@@ -69,6 +70,15 @@ func residenceWording(w string) bool {
 	return residenceRE.MatchString(words(camelWords(w)))
 }
 
+// utf16Len is s's length in UTF-16 code units: a letter past U+FFFF is two.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
 // camelBreak is a lowercase letter or digit followed by an uppercase one.
 var camelBreak = regexp.MustCompile(`([\p{Ll}\p{Nd}])(\p{Lu})`)
 
@@ -101,13 +111,15 @@ type withholding struct {
 }
 
 // Bounds on the identifying words: at most maxIdents, each between
-// minIdentRunes and maxIdentRunes long; a name is split into its words only
-// when it is at most maxNameRunes long.
+// minIdentLen and maxIdentLen long in UTF-16 code units (utf16Len, as the
+// extension's string length counts, so both sides cut and fail closed on the
+// same values); a name is split into its words only when it is at most
+// maxNameRunes long.
 const (
-	maxIdents     = 2000
-	minIdentRunes = 3
-	maxIdentRunes = 200
-	maxNameRunes  = 60
+	maxIdents    = 2000
+	minIdentLen  = 3
+	maxIdentLen  = 200
+	maxNameRunes = 60
 )
 
 // identOverflow stands alone in identWords' list when the bank held more
@@ -284,15 +296,24 @@ func identWords(bank []Answer) []string {
 		// up to the bound (a page that repeats it holds them); one with no word
 		// break inside the bound cannot be, so nothing is checked against a
 		// partial list: holds fails closed.
-		if rs := []rune(w); len(rs) > maxIdentRunes {
-			cut := strings.LastIndex(string(rs[:maxIdentRunes+1]), " ")
-			if cut < 0 || utf8.RuneCountInString(w[:cut]) < minIdentRunes {
+		if utf16Len(w) > maxIdentLen {
+			cut, cutLen, n := -1, 0, 0
+			for i, r := range w {
+				if n > maxIdentLen {
+					break
+				}
+				if r == ' ' {
+					cut, cutLen = i, n
+				}
+				n += utf16.RuneLen(r)
+			}
+			if cut < 0 || cutLen < minIdentLen {
 				overflow = true
 				return
 			}
 			w = w[:cut]
 		}
-		if n := utf8.RuneCountInString(w); n < minIdentRunes || seen[w] {
+		if utf16Len(w) < minIdentLen || seen[w] {
 			return
 		}
 		if len(out) >= maxIdents {
@@ -317,7 +338,7 @@ func identWords(bank []Answer) []string {
 			}
 			// Its words as words reads them, so "Ada," in "Ada, Lovelace" is "ada".
 			for _, p := range strings.Fields(words(v)) {
-				if len([]rune(p)) >= minIdentRunes && !strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsLetter(r) }) {
+				if len([]rune(p)) >= minIdentLen && !strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsLetter(r) }) {
 					add(p)
 				}
 			}

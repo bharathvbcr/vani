@@ -12,5 +12,10 @@ describe("vani's accent table (internal/autofill/accentfold.go)", () => {
     expect(m.get(0x439)).toBe("\u0438"); // й
     expect(m.get(0x958)).toBe("\u0915"); // क़
     expect(m.get(0xe9)).toBe("e");
+    // Compatibility letters with no mark in their NFKD (the Latin table before this one held them too).
+    expect(m.get(0x133)).toBe("ij"); // ĳ
+    expect(m.get(0x17f)).toBe("s"); // ſ
+    expect(m.get(0x1c7)).toBe("LJ"); // Ǉ
+    expect(m.has(0xac00)).toBe(false); // Hangul syllables are read whole
   });
 });

@@ -668,6 +668,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           for (let attempt = 0; ; attempt++) {
             const { bank: b, rev } = await loadSnapshot({ fresh: true });
             if (rev === null) { await inBrowser(); break; } // the Mac app went away since the mode check
+            // Each read is checked again: the owner may have turned capture off for this site in the save that moved the bank.
+            if (isPageKind(ctx.kind) && ctx.hosts?.some(h => hostDisabled(b, h))) return { error: "capture is turned off for this site", code: "host_disabled" };
             const delta = mergeCaptureDelta(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
             const out = await patchAnswers(delta.upsert, delta.deleteKeys, rev);
             if (!out.conflict) { result = refusedByApp(delta.counts, out.droppedSecret); break; }

@@ -24,13 +24,13 @@ func TestCamelCaseNameIsPersonal(t *testing.T) {
 	}
 }
 
-// TestLongIdentStillLookedFor: a saved value past maxIdentRunes is looked for
+// TestLongIdentStillLookedFor: a saved value past maxIdentLen is looked for
 // by its leading whole words; one with no word break inside the bound makes
 // every non-empty text hold one.
 func TestLongIdentStillLookedFor(t *testing.T) {
 	site := "https://zqexample.test/" + strings.Repeat("zqsegment-", 40)
 	w := withholding{idents: identWords([]Answer{{Key: "website", Labels: []string{"Website"}, Kind: "url", Value: []string{site}}})}
-	if len(w.idents) != 1 || utf8.RuneCountInString(w.idents[0]) > maxIdentRunes {
+	if len(w.idents) != 1 || utf8.RuneCountInString(w.idents[0]) > maxIdentLen {
 		t.Fatalf("idents = %q", w.idents)
 	}
 	if !w.holds("Portfolio: " + site + " (see there)") {
@@ -42,6 +42,17 @@ func TestLongIdentStillLookedFor(t *testing.T) {
 	unbroken := withholding{idents: identWords([]Answer{{Key: "website", Labels: []string{"Website"}, Kind: "url", Value: []string{strings.Repeat("z", 300)}}})}
 	if !unbroken.holds("We build developer tools.") || unbroken.holds("   ") {
 		t.Error("an unbroken value past the bound must fail closed")
+	}
+}
+
+// TestLongIdentCountsAsTheExtension: the bound is in UTF-16 code units, so a
+// value of 150 letters past U+FFFF (300 units, no word break) fails closed in
+// vani as it does in the extension, where it would have been kept whole as 150 runes.
+func TestLongIdentCountsAsTheExtension(t *testing.T) {
+	gothic := strings.Repeat("\U00010330", 150) // GOTHIC LETTER AHSA: a letter compatFold leaves alone
+	w := withholding{idents: identWords([]Answer{{Key: "q_1", Labels: []string{"Full name"}, Kind: "text", Value: []string{gothic}}})}
+	if !w.holds("We build developer tools.") {
+		t.Errorf("a 300-unit value with no word break must fail closed: idents %d", len(w.idents))
 	}
 }
 
