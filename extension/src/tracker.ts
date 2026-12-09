@@ -502,7 +502,8 @@ export function createTracker(d: TrackerDeps): Tracker {
    * count is honest), a combobox/ARIA widget the user operated (`operated`), or every field (`all`). With
    * `none` the scan only counts questions: a flush the page can trigger itself reads no DOM.
    */
-  function fromDom(read: "none" | "operated" | "all"): void {
+  /** `step`: a flush the person caused (their Next, Enter or submit), the only read that learns page-filled values. */
+  function fromDom(read: "none" | "operated" | "all", step = false): void {
     try {
       const scan = rescan();
       // Whether this is a form must not depend on which questions are visible enough to capture.
@@ -512,7 +513,8 @@ export function createTracker(d: TrackerDeps): Tracker {
       for (const r of scan.refs) {
         const f = withReviewTags(r.info, r.els[0]);
         if (f.kind === "password" || classify(f) === "secret") fold(f);
-        else if (read === "operated" && pageFilled < MAX_PAGE_FILLED && pageFilledCandidate(r, f)) { pageFilled++; fold({ ...f, value: readRefValue(r), pageFilled: true }); }
+        // Only at the person's own step: a snapshot runs after any page event, a page script's too, so it never learns one.
+        else if (step && read === "operated" && pageFilled < MAX_PAGE_FILLED && pageFilledCandidate(r, f)) { pageFilled++; fold({ ...f, value: readRefValue(r), pageFilled: true }); }
         else if (read === "operated" && workdayDate(r) && operatedWidget(r)) absorb(r); // held to the person's first-event value
         // Save reads every date, but not one a Fill pass may be half-way through (a new month over the old year): it is deferred
         // like any read during a pass, and one the pass has not started on is read at once (readUntouched).
@@ -663,15 +665,15 @@ export function createTracker(d: TrackerDeps): Tracker {
    * not re-read, so a page's rewrite after the user's last event is never taken for their answer. One a page can
    * cause (a route change, a script's pagehide) reads nothing; Save reads everything.
    */
-  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false): Promise<FlushResult | null> {
-    fromDom(read);
+  function flushWith(reason: string, explicit: boolean, read: "none" | "operated" | "all", final = false, step = false): Promise<FlushResult | null> {
+    fromDom(read, step);
     if (readUntouched()) owed = reason;
     const p = chain.then(() => run(reason, explicit, final));
     chain = p.catch(() => undefined); // flushes run one at a time, or two would both see an empty bank
     return p;
   }
   const flush = (reason: string, explicit = false): Promise<FlushResult | null> => flushWith(reason, explicit, explicit ? "all" : "none");
-  const flushByUser = (reason: string, final = false): Promise<FlushResult | null> => flushWith(reason, false, "operated", final);
+  const flushByUser = (reason: string, final = false): Promise<FlushResult | null> => flushWith(reason, false, "operated", final, true);
   /** A route change: saved as before, and reported as a step. */
   const routeChanged = (): void => { void flush("route change"); try { d.onStep?.("route change"); } catch { /* a reporting failure must not stop the capture */ } };
 

@@ -740,22 +740,22 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
 
 // ---- panel ----
 
-/** A Mac (or iPad) by the browser's own platform report: its keyboard says Option (⌥), not Alt. */
-export function isMacPlatform(nav: { platform?: string; userAgent?: string; userAgentData?: { platform?: string } } | undefined = globalThis.navigator): boolean {
+/** A Mac (or iPad) by the browser's own platform report: its keyboard says Option, not Alt. */
+export function isMacPlatform(nav: { platform?: string; userAgent?: string; userAgentData?: { platform?: string } } | null | undefined = globalThis.navigator): boolean {
   const p = nav?.userAgentData?.platform || nav?.platform || nav?.userAgent || "";
   return /mac|iphone|ipad/i.test(p);
 }
 
 /** The Fill shortcut (manifest "fill-form", Alt+Shift+F, which is Option+Shift+F on a Mac) as the keyboard in front of the person names it. */
 export function fillShortcutLabel(mac = isMacPlatform()): string {
-  return mac ? "⌥⇧F" : "Alt+Shift+F";
+  return mac ? "\u2325\u21e7F" : "Alt+Shift+F"; // Option, Shift, F (this module stays ASCII: pageui.test.ts)
 }
 
 export interface BoardOptions { onScrape: () => void; onStop: () => void }
 export interface PanelOptions {
   name: string;
   portal?: { text: string; tone?: BadgeTone };
-  /** Shortcut chip on Fill, such as "⌥⇧F" on a Mac or "Alt+Shift+F" elsewhere (fillShortcutLabel). */
+  /** Shortcut chip on Fill, such as Option+Shift+F (its symbols) on a Mac or "Alt+Shift+F" elsewhere (fillShortcutLabel). */
   shortcut?: string;
   onFill: () => void;
   onSave: () => void;

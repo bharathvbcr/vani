@@ -61,7 +61,9 @@ const PAGE = [
 ];
 describe("A: a date the person did not enter is learned only for review, never as theirs", () => {
   test("dates the resume parser put there, untouched", () => { expect(cap("prefilledUntouched").sent).toEqual(PAGE); });
-  test("the same dates with the person tabbing through them", () => { expect(cap("prefilledTabbed").sent).toEqual(PAGE); });
+  // Tabbing through holds each date to the person's first-event value (absorb), so it is no longer the page's alone: not learned
+  // from the page, and, unchanged, not sent as theirs either.
+  test("the same dates with the person tabbing through them", () => { expect(cap("prefilledTabbed").sent).toEqual([]); });
   test("a page script's values and events: for review, never as the person's", () => {
     expect(cap("scriptOnly").sent).toEqual(["Work Experience From|date|2019-05|formField-startDate|page"]);
   });

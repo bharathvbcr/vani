@@ -61,7 +61,7 @@ describe("how a saved skills list fills", () => {
 
 describe("the Fill shortcut label", () => {
   test("a Mac reads Option, others Alt", () => {
-    expect(fillShortcutLabel(true)).toBe("⌥⇧F");
+    expect(fillShortcutLabel(true)).toBe("\u2325\u21e7F");
     expect(fillShortcutLabel(false)).toBe("Alt+Shift+F");
   });
   test("platform detection", () => {
@@ -70,6 +70,6 @@ describe("the Fill shortcut label", () => {
     expect(isMacPlatform({ userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)" })).toBe(true);
     expect(isMacPlatform({ platform: "Win32" })).toBe(false);
     expect(isMacPlatform({})).toBe(false);
-    expect(isMacPlatform(undefined)).toBe(false);
+    expect(isMacPlatform(null)).toBe(false);
   });
 });

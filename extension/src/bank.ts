@@ -8,7 +8,13 @@ import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
 /** Kinds a page-filled value is learned from (FieldInfo.pageFilled): a contact kind or free prose never is. */
 const PAGE_LEARNED_KINDS: ReadonlySet<FieldKind> = new Set(["text", "date", "select"]);
 /** A choice that only asks for one ("Select One", "-- Choose --"): what a page leaves selected, never an answer. */
-const PLACEHOLDER_CHOICE = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
+const PLACEHOLDER_CHOICE = /^(select|choose|please select|pick|none selected|search|type to search)\b/i;
+const placeholderChoice = (v: string): boolean => { const t = v.trim().replace(/^[-\s]+/, ""); return t === "" || PLACEHOLDER_CHOICE.test(t); };
+
+/** Whether an answer already holds this field by its site id (Answer.signatures): a page-filled value never sits beside it. */
+function heldBySignature(answers: Record<string, Answer>, sig: string): boolean {
+  return sig !== "" && Object.values(answers).some(a => a.signatures.includes(sig));
+}
 
 /**
  * Whether a value the page filled itself may be learned (for review): a text, date or select field, whose label, name and
@@ -24,7 +30,7 @@ export function pageLearnable(f: Pick<FieldInfo, "kind" | "label" | "name" | "au
     if (personalWording(f.autocomplete) || (meaning !== "" && personalWording(meaning))) return false;
     if (classify({ kind: f.kind, label: f.autocomplete, name: meaning, autocomplete: f.autocomplete }) !== "standard") return false;
   }
-  return value.every(v => !personalValueText(v) && !PLACEHOLDER_CHOICE.test(v.trim()));
+  return value.every(v => !personalValueText(v) && !placeholderChoice(v));
 }
 
 /**
@@ -422,7 +428,7 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // A value the page put there itself (FieldInfo.pageFilled): learned for review only, and only where nothing answers the question
     // yet (no answer under this key, a sibling wording's, its concept or a hint). It never changes an answer the person gave.
     const page = f.pageFilled === true && !ai && f.filledBy === undefined;
-    if (page && (!pageLearnable(f, value) || sens !== "standard" || ownAnswer(out.answers, key) || owners.find(f, sens) || hintedOwner(out.answers, f, sens, value))) continue;
+    if (page && (!pageLearnable(f, value) || sens !== "standard" || heldBySignature(out.answers, signature(host, f)) || ownAnswer(out.answers, key) || owners.find(f, sens) || hintedOwner(out.answers, f, sens, value))) continue;
     if (ai && confidentClaim(out.answers, f)) continue;
     // Nor beside a confident answer that owns the question by concept (a reworded "favourite language"): Fill takes the
     // newest of those, so a review row here would push the person's answer aside on other forms.

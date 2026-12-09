@@ -26,7 +26,7 @@ const DEGREES: readonly Family[] = [
   { id: "jd", domain: "degree", forms: ["jd", "j d", "juris doctor", "juris doctorate"], search: ["Juris"] },
   {
     id: "doctorate", domain: "degree",
-    forms: ["phd", "ph d", "dphil", "d phil", "doctor of philosophy", "doctorate", "doctoral", "doctoral degree", "doctorate degree", "doctors degree", "doctor", "doctor of science", "dsc", "d sc", "doctor of engineering", "engd", "eng d", "edd", "ed d"],
+    forms: ["phd", "ph d", "dphil", "d phil", "doctor of philosophy", "doctorate", "doctoral", "doctoral degree", "doctorate degree", "doctors degree", "doctor of science", "dsc", "d sc", "doctor of engineering", "engd", "eng d", "edd", "ed d"],
     search: ["Doctor", "PhD"],
   },
   {

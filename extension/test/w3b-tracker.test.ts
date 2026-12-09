@@ -14,6 +14,7 @@ describe("w3b: provenance of captured fields", () => {
   test("a hostile page's synthetic events capture nothing and raise no Applied prompt", async () => {
     const s = await scenarios();
     expect(s.hostilePending, "no field became pending").toBe(0);
+    expect(s.hostilePage, "nothing learned as page-filled without the person's step").toBe(0);
     expect(s.hostileSends, "nothing left the page").toBe(0);
     expect(s.hostileSubmitPrompts, "an untrusted click on Submit raised no Applied prompt").toBe(0);
   }, 20_000);
@@ -70,6 +71,7 @@ describe("w3b: provenance of captured fields", () => {
   test("a value Review applied is carried by the next Submit, as an answer or a draft as committed", async () => {
     const s = await scenarios();
     expect(s.reviewApplied, "both applied fields, the sure copy as an answer and the other as a draft").toBe(1);
+    expect(s.reviewPageFilled, "the untouched field the page filled is learned for review only").toBe(1);
     expect(s.reviewUncommitted, "without the panel's commit a scripted write is never sent").toBe(0);
   }, 20_000);
 
