@@ -683,3 +683,88 @@ describe("react, swift, spark and rust are skills only when they are not prose",
     expect(prose.score).toBe(plain.score);
   });
 });
+
+describe("single-pass skill scanner edge cases and throughput", () => {
+  test("sentence-ending punctuation still extracts skills cleanly", () => {
+    expect(extractSkills("Version control with Git.")).toEqual(["git"]);
+    expect(extractSkills("We write Go.")).toEqual(["go"]);
+    expect(extractSkills("Experience with Next.js.")).toEqual(["next.js"]);
+    expect(extractSkills("Backend services in Node.js.")).toEqual(["node.js"]);
+    expect(extractSkills("Low-latency systems in C++.")).toEqual(["c++"]);
+    expect(extractSkills("Enterprise services in C#.")).toEqual(["c#"]);
+  });
+
+  test("all multi-word skills and aliases extract to canonical names", () => {
+    const text = [
+      "Amazon Web Services",
+      "Google Cloud",
+      "Distributed Systems",
+      "Machine Learning",
+      "Data Engineering",
+      "System Design",
+      "k8s",
+      "golang",
+      "postgres",
+      "restful",
+      "apis",
+      "WebAssembly",
+    ].join(", ");
+    expect(extractSkills(text)).toEqual([
+      "go",
+      "kubernetes",
+      "distributed systems",
+      "postgresql",
+      "gcp",
+      "aws",
+      "rest",
+      "api",
+      "wasm",
+      "machine learning",
+      "data engineering",
+      "system design",
+    ]);
+  });
+
+  test("returns unique canonical skills in SKILL_DICTIONARY order regardless of text order", () => {
+    const text = "System Design, Node.js, Next.js, Python, k8s, Kubernetes, Rust, Golang, Go.";
+    expect(extractSkills(text)).toEqual([
+      "go",
+      "rust",
+      "python",
+      "kubernetes",
+      "next.js",
+      "node.js",
+      "system design",
+    ]);
+  });
+
+  test("vetoed prose followed by a real skill mention still extracts the skill", () => {
+    expect(extractSkills("You will go above and beyond, and we write Go.")).toEqual(["go"]);
+    expect(extractSkills("The rest of the team builds REST services.")).toEqual(["rest"]);
+    expect(extractSkills("React quickly to outages using React.")).toEqual(["react"]);
+  });
+
+  test("10,000 Workday job titles extract skills well under budget", () => {
+    const titles = [
+      "Senior Backend Engineer (Go / Kubernetes)",
+      "Staff Distributed Systems Engineer",
+      "Product Manager, Growth",
+      "Principal Platform Architect - AWS / Terraform",
+      "Frontend Engineer (React, TypeScript, Next.js)",
+      "Machine Learning Engineer - Data Engineering & Spark",
+      "Software Engineer, Full Stack (Node.js / PostgreSQL)",
+      "Site Reliability Engineer (Linux, Docker, GCP)",
+      "Senior Marketing Manager",
+      "Engineering Lead - Rust & System Design",
+    ];
+    const t0 = performance.now();
+    let total = 0;
+    for (let i = 0; i < 10_000; i++) {
+      total += extractSkills(titles[i % titles.length]!).length;
+    }
+    const elapsed = performance.now() - t0;
+    expect(total).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(500);
+  });
+});
+

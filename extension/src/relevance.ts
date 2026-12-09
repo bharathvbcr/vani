@@ -115,43 +115,90 @@ const SKILL_VETOES: ReadonlyMap<string, { before?: RegExp; after?: RegExp }> = n
   ["rust", { after: /^\s*(?:belt|proof|resistant|removal|inhibitors?|prevention|stains?|colou?red)\b/ }],
 ]);
 
-interface CompiledSkill {
+interface SkillVeto {
+  before?: RegExp;
+  after?: RegExp;
+}
+
+interface UnigramSkill {
   canonical: string;
-  pattern: RegExp;
-  veto?: { before?: RegExp; after?: RegExp };
+  order: number;
+  veto?: SkillVeto;
 }
 
-// Precompile skill dictionary patterns once to eliminate RegExp re-compilation in hot extraction loops.
-// "ci/cd" loses its slash here as it does in the text (see normalizeSkillText); a skill with a
-// veto gets a global pattern so every occurrence can be judged, not just the first.
-const COMPILED_SKILLS: readonly CompiledSkill[] = SKILL_DICTIONARY.map(skill => {
-  const escaped = skill.toLowerCase().replace(/\//g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const veto = SKILL_VETOES.get(skill);
-  return {
-    canonical: canonicalSkill(skill),
-    veto,
-    pattern: new RegExp(`(?<=[\\s,;.])(?:${escaped})(?=[\\s,;.])`, veto ? "gi" : "i"),
-  };
-});
-
-/** Lower-case the text and reduce it to the characters a skill is written with. Slash and hyphen
- *  forms of CI/CD and "go-to" are settled first, because the general pass turns every `/` and `-`
- *  into a space, which would leave "ci cd" unmatchable and "go to" indistinguishable from prose. */
-function normalizeSkillText(text: string): string {
-  const lowered = text.toLowerCase()
-    .replace(/\bci\s*[/-]\s*cd\b/g, "cicd")
-    .replace(/\bgo-to\b/g, "goto");
-  return ` ${lowered.replace(/[^a-z0-9#+.]+/g, " ")} `;
+interface MultiWordSkill {
+  canonical: string;
+  order: number;
+  restWithSpaces: string;
+  veto?: SkillVeto;
 }
 
-function hasUnvetoedMatch(t: string, { pattern, veto }: CompiledSkill): boolean {
-  for (const m of t.matchAll(pattern)) {
-    const start = m.index;
-    const end = start + m[0].length;
-    if (veto?.before?.test(t.slice(Math.max(0, start - 16), start))) continue;
-    if (veto?.after?.test(t.slice(end, end + 32))) continue;
-    return true;
+// Dot-containing dictionary entries (e.g. "next.js", "node.js") are collapsed before stripping
+// punctuation so every token in normalized text is delimited by single spaces, including skills
+// at the end of a sentence ("Version control with Git.").
+const DOT_SKILL_RE: RegExp | null = (() => {
+  const dotted = SKILL_DICTIONARY
+    .filter(skill => skill.includes("."))
+    .map(skill => skill.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return dotted.length > 0 ? new RegExp(`\\b(?:${dotted.join("|")})\\b`, "g") : null;
+})();
+
+// Prebuild unigram and multi-word lookup tables once from SKILL_DICTIONARY, SKILL_ALIASES, and
+// SKILL_VETOES so extractSkills scans the normalized text in a single O(N) pass without lookbehind
+// regexes. Canonical skills keep their first SKILL_DICTIONARY order so downstream slices stay stable.
+const CANONICAL_SKILLS: string[] = [];
+const UNIGRAM_SKILLS = new Map<string, UnigramSkill>();
+const MULTIWORD_SKILLS = new Map<string, MultiWordSkill[]>();
+
+(() => {
+  const orderByCanonical = new Map<string, number>();
+  for (const skill of SKILL_DICTIONARY) {
+    const canonical = canonicalSkill(skill);
+    let order = orderByCanonical.get(canonical);
+    if (order === undefined) {
+      order = CANONICAL_SKILLS.length;
+      orderByCanonical.set(canonical, order);
+      CANONICAL_SKILLS.push(canonical);
+    }
+    const veto = SKILL_VETOES.get(skill);
+    const normalized = skill.toLowerCase().replace(/[/.]/g, "");
+    const spaceIdx = normalized.indexOf(" ");
+    if (spaceIdx === -1) {
+      UNIGRAM_SKILLS.set(normalized, { canonical, order, veto });
+    } else {
+      const first = normalized.slice(0, spaceIdx);
+      const restWithSpaces = ` ${normalized.slice(spaceIdx + 1)} `;
+      const list = MULTIWORD_SKILLS.get(first);
+      const entry: MultiWordSkill = { canonical, order, restWithSpaces, veto };
+      if (list) list.push(entry);
+      else MULTIWORD_SKILLS.set(first, [entry]);
+    }
   }
+})();
+
+const FOUND_SEEN = new Uint8Array(CANONICAL_SKILLS.length);
+
+/** Lower-case the text and reduce it to the characters a skill is written with. Slash/hyphen forms
+ *  of CI/CD and "go-to", plus dot-containing skills (next.js, node.js), are settled first, because
+ *  the general pass turns every non-skill punctuation character (including `.`, `/` and `-`) into
+ *  a single space so every token is space-delimited. */
+function normalizeSkillText(text: string): string {
+  let lowered = text.toLowerCase();
+  if (lowered.includes("ci")) {
+    lowered = lowered.replace(/\bci\s*[/-]\s*cd\b/g, "cicd");
+  }
+  if (lowered.includes("go-to")) {
+    lowered = lowered.replace(/\bgo-to\b/g, "goto");
+  }
+  if (DOT_SKILL_RE && lowered.includes(".")) {
+    lowered = lowered.replace(DOT_SKILL_RE, m => m.replace(/\./g, ""));
+  }
+  return ` ${lowered.replace(/[^a-z0-9#+]+/g, " ")} `;
+}
+
+function isVetoed(t: string, start: number, end: number, veto: SkillVeto): boolean {
+  if (veto.before?.test(t.slice(Math.max(0, start - 16), start))) return true;
+  if (veto.after?.test(t.slice(end, end + 32))) return true;
   return false;
 }
 
@@ -337,15 +384,50 @@ export function extractSalaryRange(text: string): string | undefined {
 
 /** Extract recognized skills mentioned in the job description text. */
 export function extractSkills(text: string): string[] {
+  if (!text) return [];
   const t = normalizeSkillText(text);
-  const found = new Set<string>();
-  for (const skill of COMPILED_SKILLS) {
-    if (found.has(skill.canonical)) continue;
-    if (skill.veto ? hasUnvetoedMatch(t, skill) : skill.pattern.test(t)) {
-      found.add(skill.canonical);
+  const len = t.length;
+  let foundCount = 0;
+  let pos = 0;
+
+  while (pos < len) {
+    let end = t.indexOf(" ", pos);
+    if (end === -1) end = len;
+    if (end > pos) {
+      const token = t.slice(pos, end);
+      const uni = UNIGRAM_SKILLS.get(token);
+      if (uni !== undefined && !FOUND_SEEN[uni.order]) {
+        if (!uni.veto || !isVetoed(t, pos, end, uni.veto)) {
+          FOUND_SEEN[uni.order] = 1;
+          foundCount++;
+        }
+      }
+      const multi = MULTIWORD_SKILLS.get(token);
+      if (multi !== undefined) {
+        for (let i = 0; i < multi.length; i++) {
+          const entry = multi[i]!;
+          if (FOUND_SEEN[entry.order]) continue;
+          if (!t.startsWith(entry.restWithSpaces, end)) continue;
+          const matchEnd = end + entry.restWithSpaces.length - 1;
+          if (!entry.veto || !isVetoed(t, pos, matchEnd, entry.veto)) {
+            FOUND_SEEN[entry.order] = 1;
+            foundCount++;
+          }
+        }
+      }
+    }
+    pos = end + 1;
+  }
+
+  if (foundCount === 0) return [];
+  const found: string[] = [];
+  for (let i = 0; i < CANONICAL_SKILLS.length; i++) {
+    if (FOUND_SEEN[i]) {
+      FOUND_SEEN[i] = 0;
+      found.push(CANONICAL_SKILLS[i]!);
     }
   }
-  return Array.from(found);
+  return found;
 }
 
 // A posting that rules out sponsoring the candidate's visa. Every form is negative, so none can
