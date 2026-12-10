@@ -11,6 +11,7 @@
 // a field goes without its value, and a reply that names a withheld answer is filled here from the bank
 // (checkProposal). vani applies the same rule again before it builds the prompt. Pure: no DOM, no chrome APIs.
 import { classify } from "./classify";
+import { ANSWER_KEY_BY_JARVIS } from "./contacts";
 import { clean, clip, isRecord } from "./guards";
 import { genericFollowUp, motivationEssay } from "./intents";
 import { contactShaped, contactToken, personalShape, personalValueText, personalWording } from "./legal";
@@ -504,6 +505,29 @@ export interface BuildOptions {
   bank: Bank;
   /** The page's posting key, as Fill is given it (FillOptions.pageKey): a review answer saved for another posting is not sent. */
   pageKey?: string | null;
+  /** Jarvis-stored contact values keyed by Jarvis catalog key; used only for local PII containment and never emitted on the wire. */
+  contacts?: Readonly<Record<string, string>>;
+}
+
+const JARVIS_CONTACT_KINDS: Readonly<Record<string, FieldKind>> = {
+  email: "email",
+  phone: "tel",
+  linkedin: "url",
+  github: "url",
+  website: "url",
+};
+
+/** Local-only personal answers synthesized from Jarvis contacts for idents and heldValues; never added to request.bank. */
+function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>): Answer[] {
+  if (!contacts) return [];
+  const out: Answer[] = [];
+  for (const [jarvisKey, raw] of Object.entries(contacts)) {
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    const key = ANSWER_KEY_BY_JARVIS[jarvisKey] ?? jarvisKey;
+    const kind: FieldKind = JARVIS_CONTACT_KINDS[jarvisKey] ?? "text";
+    out.push({ key, labels: [key], kind, value: [raw], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false });
+  }
+  return out;
 }
 
 /** The largest n in [0, max] for which fits(n) holds, given fits is monotone (true then false). */
@@ -532,8 +556,16 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const leftOut = new Set<string>();
   const all = Object.values(o.bank.answers ?? {}).filter((a): a is Answer => typeof a === "object" && a !== null);
   trimmed.excludedAnswers += Object.values(o.bank.answers ?? {}).length - all.length;
-  // A name or contact detail is looked for inside every other value, question and option, wherever it is saved.
-  const idents = identifyingWords(all.filter(a => personalAnswer(a)));
+  const jarvisAnswers = jarvisContactAnswers(o.contacts);
+  // A name or contact detail is looked for inside every other value, question and option, wherever it is saved (bank or Jarvis).
+  const idents = identifyingWords([...all, ...jarvisAnswers].filter(a => personalAnswer(a)));
+  for (const a of jarvisAnswers) {
+    personalKeys.add(a.key);
+    for (const v of a.value) {
+      const n = norm(v);
+      if (n.length >= MIN_HELD_CHARS) heldValues.add(n);
+    }
+  }
   for (const a of all) {
     const personal = personalAnswer(a) || (Array.isArray(a.value) && a.value.some(v => typeof v === "string" && holdsIdentifying(v, idents)));
     if (personal) {
