@@ -1180,25 +1180,25 @@
   </header>
 
   <nav class="nav-tabs" role="tablist" aria-label="Sections">
-    <button class="tab-btn active" data-tab="page" role="tab" aria-selected="true" aria-controls="tab-page" title="Home &amp; Fill">
+    <button class="tab-btn active" data-tab="page" id="tab-btn-page" type="button" role="tab" aria-selected="true" aria-controls="tab-page" tabindex="0" title="Home &amp; Fill">
       <svg class="ico" aria-hidden="true"><use href="#i-home"/></svg><span>Home</span>
     </button>
-    <button class="tab-btn" data-tab="scraper" role="tab" aria-selected="false" aria-controls="tab-scraper" title="Job Scraper">
+    <button class="tab-btn" data-tab="scraper" id="tab-btn-scraper" type="button" role="tab" aria-selected="false" aria-controls="tab-scraper" tabindex="-1" title="Job Scraper">
       <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg><span>Jobs</span>
     </button>
-    <button class="tab-btn" data-tab="basics" role="tab" aria-selected="false" aria-controls="tab-basics" title="Your Basics">
+    <button class="tab-btn" data-tab="basics" id="tab-btn-basics" type="button" role="tab" aria-selected="false" aria-controls="tab-basics" tabindex="-1" title="Your Basics">
       <svg class="ico" aria-hidden="true"><use href="#i-user"/></svg><span>Basics</span>
     </button>
-    <button class="tab-btn" data-tab="answers" role="tab" aria-selected="false" aria-controls="tab-answers" title="Saved Answers">
+    <button class="tab-btn" data-tab="answers" id="tab-btn-answers" type="button" role="tab" aria-selected="false" aria-controls="tab-answers" tabindex="-1" title="Saved Answers">
       <svg class="ico" aria-hidden="true"><use href="#i-list"/></svg><span>Answers</span>
     </button>
-    <button class="tab-btn" data-tab="settings" role="tab" aria-selected="false" aria-controls="tab-settings" title="Settings &amp; Data">
+    <button class="tab-btn" data-tab="settings" id="tab-btn-settings" type="button" role="tab" aria-selected="false" aria-controls="tab-settings" tabindex="-1" title="Settings &amp; Data">
       <svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>Settings</span>
     </button>
   </nav>
 
   <!-- Home tab. data-view (form | job | idle | disabled | error) is set by popup.ts from home.ts; sections are ordered by CSS. -->
-  <main id="tab-page" class="tab-pane active" data-view="idle">
+  <main id="tab-page" class="tab-pane active" data-view="idle" role="tabpanel" aria-labelledby="tab-btn-page">
     <div id="status" role="status" aria-live="polite" data-tone="info">Checking this page…</div>
 
     <!-- Portal Adaptation Banner -->
@@ -1241,7 +1241,7 @@
         </div>
       </div>
       <div id="job-desc-snippet" class="muted"></div>
-      <button id="toggle-job-desc" class="sm" style="display:none;">
+      <button type="button" id="toggle-job-desc" class="sm" aria-expanded="false" aria-controls="job-desc-full" style="display:none;">
         Show full description ▾
       </button>
       <div id="job-desc-full" style="display:none;"></div>
@@ -1421,7 +1421,7 @@
   </main>
 
   <!-- TAB: Job Scraper. Empty states sit outside the list so a render cannot throw them away. -->
-  <section id="tab-scraper" class="tab-pane">
+  <section id="tab-scraper" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-scraper">
     <div class="scraper-head">
       <div class="scraper-toolbar">
         <button type="button" id="scrape-page-btn" class="primary" title="Read the job listings on this page">
@@ -1489,7 +1489,7 @@
   </section>
 
   <!-- TAB 2: Your Basics -->
-  <section id="tab-basics" class="tab-pane">
+  <section id="tab-basics" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-basics">
     <div class="muted" style="margin-bottom: 10px;">
       Entered once here, filled on every application. Answered questions on any form update these automatically.
     </div>
@@ -1524,7 +1524,7 @@
   </section>
 
   <!-- TAB 3: Saved Answers Bank -->
-  <section id="tab-answers" class="tab-pane">
+  <section id="tab-answers" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-answers">
     <div class="filter-bar">
       <div class="filter-input-wrap">
         <span class="search-icon">🔍</span>
@@ -1534,12 +1534,12 @@
     </div>
 
     <!-- Category Filter Chips -->
-    <div class="chips-row">
-      <button class="chip-btn active" data-filter="all">All</button>
-      <button class="chip-btn" data-filter="contact">Contact</button>
-      <button class="chip-btn" data-filter="work">Work</button>
-      <button class="chip-btn" data-filter="review">Needs Review</button>
-      <button class="chip-btn" data-filter="self_id">Self-ID</button>
+    <div class="chips-row" role="group" aria-label="Answer categories">
+      <button type="button" class="chip-btn active" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="chip-btn" data-filter="contact" aria-pressed="false">Contact</button>
+      <button type="button" class="chip-btn" data-filter="work" aria-pressed="false">Work</button>
+      <button type="button" class="chip-btn" data-filter="review" aria-pressed="false">Needs Review</button>
+      <button type="button" class="chip-btn" data-filter="self_id" aria-pressed="false">Self-ID</button>
     </div>
 
     <div class="row-between" style="margin: 4px 0 8px;">
@@ -1571,7 +1571,7 @@
   </section>
 
   <!-- TAB 4: Settings & Data -->
-  <section id="tab-settings" class="tab-pane">
+  <section id="tab-settings" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-settings">
     <div class="section-card">
       <div class="section-card-title">Site & Privacy Settings</div>
       <div class="setting-row">
