@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/childenv"
@@ -111,32 +112,36 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-// message is one inbound line, or a reader-side failure.
-type message struct {
-	raw []byte
-	err error // ErrResponseTooLarge, or a read error
+// rpcResult is one demultiplexed JSON-RPC response or reader-side error.
+type rpcResult struct {
+	raw json.RawMessage
+	err error
 }
 
-// proc is one running DevPrism process and its reader goroutine.
+// proc is one running DevPrism process and its demultiplexing reader goroutine.
 type proc struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	msgs   chan message
-	done   chan struct{} // closed when stdout reaches EOF/error
-	waited chan struct{} // closed once cmd.Wait returned
-	quit   chan struct{} // closed by terminate to release the reader
-	once   sync.Once
-	stderr *ringBuffer
-	cancel context.CancelFunc
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	done     chan struct{} // closed when stdout reaches EOF/error and pending waiters are failed
+	waited   chan struct{} // closed once cmd.Wait returned
+	quit     chan struct{} // closed by terminate to release writers and reader
+	once     sync.Once
+	stderr   *ringBuffer
+	cancel   context.CancelFunc
+	writeSem chan struct{} // capacity 1: serialises atomic newline-delimited frames on stdin
+
+	pendMu  sync.Mutex
+	pending map[string]chan rpcResult // keyed by canonical JSON-RPC id
+	dead    bool                      // true once process/stdout is closed; rejects new registrations
 }
 
 // Client is a DevPrism MCP stdio client. It implements Scorer.
 type Client struct {
 	cfg Config
 
-	mu       sync.Mutex // serialises calls: one stdio channel
+	mu       sync.Mutex // guards process lifecycle (p, hash, restarts, closed)
 	p        *proc
-	nextID   int64
+	nextID   atomic.Int64
 	hash     string
 	restarts int
 	closed   bool
@@ -199,7 +204,9 @@ func (c *Client) spawn() (*proc, error) {
 	}
 	p := &proc{
 		cmd: cmd, stdin: stdin, stderr: ring, cancel: cancel,
-		msgs: make(chan message), done: make(chan struct{}), waited: make(chan struct{}), quit: make(chan struct{}),
+		done: make(chan struct{}), waited: make(chan struct{}), quit: make(chan struct{}),
+		writeSem: make(chan struct{}, 1),
+		pending:  make(map[string]chan rpcResult),
 	}
 	go p.readLoop(bufio.NewReaderSize(stdout, 64<<10), c.cfg.MaxResponseBytes)
 	go func() {
@@ -210,10 +217,67 @@ func (c *Client) spawn() (*proc, error) {
 	return p, nil
 }
 
-// readLoop reads newline-delimited messages, never holding more than max
-// bytes of one line. An oversized line is reported and its remainder dropped.
+func (p *proc) gone() error {
+	if p == nil {
+		return ErrServerGone
+	}
+	if tail := p.stderr.String(); tail != "" {
+		return fmt.Errorf("%w: stderr: %s", ErrServerGone, tail)
+	}
+	return ErrServerGone
+}
+
+func (p *proc) register(id string) (chan rpcResult, error) {
+	ch := make(chan rpcResult, 1)
+	p.pendMu.Lock()
+	defer p.pendMu.Unlock()
+	if p.dead {
+		return nil, p.gone()
+	}
+	p.pending[id] = ch
+	return ch, nil
+}
+
+func (p *proc) unregister(id string) {
+	p.pendMu.Lock()
+	delete(p.pending, id)
+	p.pendMu.Unlock()
+}
+
+func (p *proc) deliver(id string, res rpcResult) {
+	p.pendMu.Lock()
+	ch, ok := p.pending[id]
+	if ok {
+		delete(p.pending, id)
+	}
+	p.pendMu.Unlock()
+	if ok {
+		ch <- res
+	}
+}
+
+func (p *proc) failPending(err error, markDead bool) {
+	p.pendMu.Lock()
+	if markDead {
+		p.dead = true
+	}
+	waiters := p.pending
+	p.pending = make(map[string]chan rpcResult)
+	p.pendMu.Unlock()
+	for _, ch := range waiters {
+		ch <- rpcResult{err: err}
+	}
+}
+
+// readLoop reads newline-delimited JSON-RPC responses, never holding more than
+// max bytes of one line, and demultiplexes each response to the matching
+// pending caller by JSON-RPC id. An oversized line fails all currently pending
+// callers with ErrResponseTooLarge and drops its remainder so the stream resyncs.
 func (p *proc) readLoop(r *bufio.Reader, max int) {
-	defer close(p.done)
+	defer func() {
+		p.failPending(p.gone(), true)
+		close(p.done)
+	}()
 	for {
 		var line []byte
 		tooBig := false
@@ -234,24 +298,34 @@ func (p *proc) readLoop(r *bufio.Reader, max int) {
 				break
 			}
 		}
-		m := message{raw: line}
 		if tooBig {
-			m = message{err: ErrResponseTooLarge}
-		} else if len(bytes.TrimSpace(line)) == 0 {
+			p.failPending(ErrResponseTooLarge, false)
 			continue
 		}
-		select {
-		case p.msgs <- m:
-		case <-p.quit:
-			return
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var resp rpcResponse
+		if json.Unmarshal(line, &resp) != nil || resp.Method != "" {
+			continue
+		}
+		id := string(bytes.TrimSpace(resp.ID))
+		if id == "" || id == "null" {
+			continue
+		}
+		if resp.Error != nil {
+			p.deliver(id, rpcResult{err: &ToolError{Code: resp.Error.Code, Message: bound(resp.Error.Message)}})
+		} else {
+			p.deliver(id, rpcResult{raw: resp.Result})
 		}
 	}
 }
 
-// terminate closes stdin (DevPrism exits on EOF), waits a bounded time, then
-// kills the process.
+// terminate fails all pending waiters, closes stdin (DevPrism exits on EOF),
+// waits a bounded time, then kills the process.
 func (p *proc) terminate() {
 	p.once.Do(func() { close(p.quit) })
+	p.failPending(p.gone(), true)
 	_ = p.stdin.Close()
 	select {
 	case <-p.waited:
@@ -272,8 +346,7 @@ func (c *Client) startLocked(ctx context.Context, pin string) error {
 	}
 	hctx, cancel := context.WithTimeout(ctx, c.cfg.StartTimeout)
 	defer cancel()
-	c.p = p
-	hash, err := c.handshakeLocked(hctx)
+	hash, err := c.handshakeLocked(hctx, p)
 	if err != nil {
 		p.terminate()
 		c.p = nil
@@ -284,12 +357,13 @@ func (c *Client) startLocked(ctx context.Context, pin string) error {
 		c.p = nil
 		return fmt.Errorf("%w: pinned %s, server reports %s", ErrToolsChanged, want, hash)
 	}
+	c.p = p
 	c.hash = hash
 	return nil
 }
 
-func (c *Client) handshakeLocked(ctx context.Context) (string, error) {
-	_, err := c.rpcLocked(ctx, "initialize", map[string]any{
+func (c *Client) handshakeLocked(ctx context.Context, p *proc) (string, error) {
+	_, _, err := c.rpcOnProc(ctx, p, "initialize", map[string]any{
 		"protocolVersion": protocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "vani", "version": "0"},
@@ -298,10 +372,10 @@ func (c *Client) handshakeLocked(ctx context.Context) (string, error) {
 	if err != nil && !(errors.As(err, &te) && te.Code == methodNotFoundRPC) {
 		return "", fmt.Errorf("resume: initialize: %w", err)
 	}
-	if err := c.notifyLocked(ctx, "notifications/initialized"); err != nil {
+	if _, err := c.notifyOnProc(ctx, p, "notifications/initialized"); err != nil {
 		return "", err
 	}
-	res, err := c.rpcLocked(ctx, "tools/list", map[string]any{})
+	res, _, err := c.rpcOnProc(ctx, p, "tools/list", map[string]any{})
 	if err != nil {
 		return "", fmt.Errorf("resume: tools/list: %w", err)
 	}
@@ -338,19 +412,21 @@ func hashTools(res json.RawMessage) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// writeLocked sends one message line. The pipe write runs in its own goroutine
-// and is bounded by ctx (by CallTimeout when ctx has none): a DevPrism that
-// stops reading stdin fills the pipe, and a bare Write would then block forever
-// while c.mu is held. A write still blocked when ctx ends may have put part of
-// the line on the wire, so the channel is unusable and the process is killed,
-// which also ends the write; later calls see ErrServerGone until Restart.
-func (c *Client) writeLocked(ctx context.Context, method string, v any) error {
+// writeOnProc sends one atomic newline-delimited JSON line. Concurrent callers
+// serialize on p.writeSem only for the stdin write itself. The pipe write runs
+// in its own goroutine and is bounded by ctx (by CallTimeout when ctx has none):
+// a DevPrism that stops reading stdin fills the pipe, and a bare Write would
+// block forever. A write still blocked when ctx ends may have put part of the
+// line on the wire, so the channel is unusable and the process is killed (which
+// fails all other pending waiters with ErrServerGone and unblocks the write).
+// Returns killed=true when this call terminated p.
+func (c *Client) writeOnProc(ctx context.Context, p *proc, method string, v any) (bool, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if c.p == nil {
-		return c.goneLocked()
+	if p == nil {
+		return false, ErrServerGone
 	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -358,9 +434,30 @@ func (c *Client) writeLocked(ctx context.Context, method string, v any) error {
 		defer cancel()
 	}
 	if ctx.Err() != nil {
-		return ctxErr(ctx, method)
+		return false, ctxErr(ctx, method)
 	}
-	p := c.p
+	select {
+	case p.writeSem <- struct{}{}:
+	case <-p.quit:
+		return false, p.gone()
+	case <-p.done:
+		return false, p.gone()
+	case <-ctx.Done():
+		return false, ctxErr(ctx, method)
+	}
+	defer func() { <-p.writeSem }()
+
+	if ctx.Err() != nil {
+		return false, ctxErr(ctx, method)
+	}
+	select {
+	case <-p.quit:
+		return false, p.gone()
+	case <-p.done:
+		return false, p.gone()
+	default:
+	}
+
 	written := make(chan error, 1)
 	go func() {
 		_, err := p.stdin.Write(append(b, '\n'))
@@ -369,31 +466,38 @@ func (c *Client) writeLocked(ctx context.Context, method string, v any) error {
 	select {
 	case err := <-written:
 		if err != nil {
-			return c.goneLocked()
+			return false, p.gone()
 		}
-		return nil
+		return false, nil
 	case <-ctx.Done():
 	}
 	select {
 	case err := <-written: // finished as ctx ended: the line is whole
 		if err != nil {
-			return c.goneLocked()
+			return false, p.gone()
 		}
-		return nil
+		return false, nil
 	default:
 	}
 	p.cancel()
 	p.terminate()
-	c.p = nil
 	select {
 	case <-written:
 	case <-time.After(closeGrace):
 	}
-	return ctxErr(ctx, method)
+	return true, ctxErr(ctx, method)
 }
 
-func (c *Client) notifyLocked(ctx context.Context, method string) error {
-	return c.writeLocked(ctx, method, map[string]any{"jsonrpc": "2.0", "method": method})
+func (c *Client) notifyOnProc(ctx context.Context, p *proc, method string) (bool, error) {
+	return c.writeOnProc(ctx, p, method, map[string]any{"jsonrpc": "2.0", "method": method})
+}
+
+func (c *Client) clearProc(p *proc) {
+	c.mu.Lock()
+	if c.p == p {
+		c.p = nil
+	}
+	c.mu.Unlock()
 }
 
 // ctxErr maps an ended context to the client's error: a deadline is
@@ -403,16 +507,6 @@ func ctxErr(ctx context.Context, method string) error {
 		return fmt.Errorf("%w: %s", ErrCallTimeout, method)
 	}
 	return ctx.Err()
-}
-
-func (c *Client) goneLocked() error {
-	if c.p == nil {
-		return ErrServerGone
-	}
-	if tail := c.p.stderr.String(); tail != "" {
-		return fmt.Errorf("%w: stderr: %s", ErrServerGone, tail)
-	}
-	return ErrServerGone
 }
 
 type rpcResponse struct {
@@ -425,40 +519,54 @@ type rpcResponse struct {
 	} `json:"error"`
 }
 
-// rpcLocked sends one request and waits for the response with the same id.
-// Notifications, server requests and responses to other ids are ignored.
-func (c *Client) rpcLocked(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	if c.closed {
-		return nil, ErrServerGone
+// rpcOnProc sends one request and waits for the demultiplexed response with the
+// same JSON-RPC id without holding Client.mu.
+func (c *Client) rpcOnProc(ctx context.Context, p *proc, method string, params any) (json.RawMessage, bool, error) {
+	if p == nil {
+		return nil, false, ErrServerGone
 	}
-	if c.p == nil {
-		return nil, ErrServerGone
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.cfg.CallTimeout)
+		defer cancel()
 	}
-	c.nextID++
-	id := c.nextID
-	want := strconv.FormatInt(id, 10)
-	if err := c.writeLocked(ctx, method, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, false, ctxErr(ctx, method)
 	}
-	for {
-		select {
-		case m := <-c.p.msgs:
-			if m.err != nil {
-				return nil, m.err
-			}
-			var r rpcResponse
-			if json.Unmarshal(m.raw, &r) != nil || r.Method != "" || string(bytes.TrimSpace(r.ID)) != want {
-				continue
-			}
-			if r.Error != nil {
-				return nil, &ToolError{Code: r.Error.Code, Message: bound(r.Error.Message)}
-			}
-			return r.Result, nil
-		case <-c.p.done:
-			return nil, c.goneLocked()
-		case <-ctx.Done():
-			return nil, ctxErr(ctx, method)
+	id := c.nextID.Add(1)
+	idKey := strconv.FormatInt(id, 10)
+	ch, err := p.register(idKey)
+	if err != nil {
+		return nil, false, err
+	}
+	defer p.unregister(idKey)
+
+	if killed, err := c.writeOnProc(ctx, p, method, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	}); err != nil {
+		return nil, killed, err
+	}
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			return nil, false, res.err
 		}
+		return res.raw, false, nil
+	case <-p.done:
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				return nil, false, res.err
+			}
+			return res.raw, false, nil
+		default:
+		}
+		return nil, false, p.gone()
+	case <-ctx.Done():
+		return nil, false, ctxErr(ctx, method)
 	}
 }
 
@@ -475,17 +583,29 @@ func bound(s string) string {
 
 func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
-// CallTool runs tools/call and returns the tool's JSON payload. DevPrism
-// returns the payload bare as the JSON-RPC result (mcp/server.rs:116-123,
-// plugins/resume_synthesis.rs:42); structuredContent and content[0].text
-// (MCP-standard wrapping) and isError are handled too, so a future server
-// that wraps results keeps working. Failures are never mistaken for payloads.
+// CallTool runs tools/call and returns the tool's JSON payload. Multiple
+// callers may have requests in flight concurrently over the single stdio pipe;
+// responses are matched by JSON-RPC id. DevPrism returns the payload bare as
+// the JSON-RPC result (mcp/server.rs:116-123, plugins/resume_synthesis.rs:42);
+// structuredContent and content[0].text (MCP-standard wrapping) and isError
+// are handled too, so a future server that wraps results keeps working.
+// Failures are never mistaken for payloads.
 func (c *Client) CallTool(ctx context.Context, name string, args any) (json.RawMessage, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.CallTimeout)
+	if c.closed || c.p == nil {
+		c.mu.Unlock()
+		return nil, ErrServerGone
+	}
+	p := c.p
+	timeout := c.cfg.CallTimeout
+	c.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	res, err := c.rpcLocked(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
+	res, killed, err := c.rpcOnProc(ctx, p, "tools/call", map[string]any{"name": name, "arguments": args})
+	if killed {
+		c.clearProc(p)
+	}
 	if err != nil {
 		return nil, err
 	}

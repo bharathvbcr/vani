@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,12 +43,18 @@ func runFakeServer() {
 	if p := os.Getenv("VANI_FAKE_LOG"); p != "" {
 		logf, _ = os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	}
+	var sendMu sync.Mutex
 	out := bufio.NewWriter(os.Stdout)
 	send := func(v any) {
 		b, _ := json.Marshal(v)
+		sendMu.Lock()
 		out.Write(append(b, '\n'))
 		out.Flush()
+		sendMu.Unlock()
 	}
+	concurrent := os.Getenv("VANI_FAKE_CONCURRENT") == "1"
+	defaultDelayMS, _ := strconv.Atoi(os.Getenv("VANI_FAKE_DELAY_MS"))
+	quietNoise := os.Getenv("VANI_FAKE_QUIET") == "1"
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 1<<20), 8<<20)
 	for sc.Scan() {
@@ -69,18 +77,21 @@ func runFakeServer() {
 		if json.Unmarshal(line, &req) != nil || len(req.ID) == 0 {
 			continue // notification: no reply
 		}
+		idCopy := append(json.RawMessage(nil), req.ID...)
 		reply := func(result any) {
-			send(map[string]any{"jsonrpc": "2.0", "method": "notifications/message", "params": map[string]any{}})
-			send(map[string]any{"jsonrpc": "2.0", "id": 99, "method": "ping"})
-			send(map[string]any{"jsonrpc": "2.0", "id": 9999, "result": map[string]any{"stale": true}})
-			send(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID), "result": result})
+			if !quietNoise {
+				send(map[string]any{"jsonrpc": "2.0", "method": "notifications/message", "params": map[string]any{}})
+				send(map[string]any{"jsonrpc": "2.0", "id": 99, "method": "ping"})
+				send(map[string]any{"jsonrpc": "2.0", "id": 9999, "result": map[string]any{"stale": true}})
+			}
+			send(map[string]any{"jsonrpc": "2.0", "id": idCopy, "result": result})
 		}
 		switch req.Method {
 		case "initialize":
 			if os.Getenv("VANI_FAKE_INIT") == "ok" {
 				reply(map[string]any{"protocolVersion": "x"})
 			} else {
-				send(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID),
+				send(map[string]any{"jsonrpc": "2.0", "id": idCopy,
 					"error": map[string]any{"code": -32601, "message": "Method not found: initialize"}})
 			}
 		case "tools/list":
@@ -96,83 +107,100 @@ func runFakeServer() {
 			}})
 		case "tools/call":
 			a := req.Params.Arguments
-			switch a.JD {
-			case "HANG":
-				continue
-			case "STOPREAD":
+			if a.JD == "STOPREAD" {
 				// Answer, then never read stdin again: the pipe fills and the
-				// client's next large write cannot finish.
+				// client's next large write cannot finish. Must run inline on
+				// the scanner goroutine so stdin reading stops immediately.
 				reply(gapPayload(a.PageBudget, "stopped"))
 				time.Sleep(time.Minute)
 				os.Exit(5)
-			case "SLOW":
-				time.Sleep(500 * time.Millisecond)
-			case "DIE":
-				os.Exit(3)
-			case "STDERR":
-				fmt.Fprint(os.Stderr, strings.Repeat("x", 40000)+"TAILMARK")
-				os.Exit(4)
-			case "BIG":
-				reply(map[string]any{"blob": strings.Repeat("A", 1<<20)})
-				continue
-			case "ISERR":
-				reply(map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": strings.Repeat("boom ", 400)}}})
-				continue
-			case "RPCERR":
-				send(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(req.ID),
-					"error": map[string]any{"code": -32602, "message": "Missing required 'jd_text'"}})
-				continue
-			case "ENV":
-				var keys []string
-				for _, kv := range os.Environ() {
-					keys = append(keys, strings.SplitN(kv, "=", 2)[0])
-				}
-				reply(map[string]any{"env": keys})
-				continue
-			case "WRAPPED":
-				b, _ := json.Marshal(gapPayload(a.PageBudget, a.PersonaID))
-				reply(map[string]any{"content": []any{map[string]any{"type": "text", "text": string(b)}}})
-				continue
-			case "STRUCT":
-				reply(map[string]any{"structuredContent": gapPayload(a.PageBudget, a.PersonaID), "content": []any{}})
-				continue
-			case "NOMUST":
-				// DevPrism's 0 of 0: no must-have extracted, coverage 0.
-				reply(map[string]any{"coveragePercentage": 0, "extractionEmpty": true, "mustHave": map[string]any{"items": []any{}}})
-				continue
-			case "NULLNOMUST":
-				// DevPrism's newer answer to no must-have: coverage is null.
-				reply(map[string]any{"coveragePercentage": nil, "extractionEmpty": true, "mustHave": map[string]any{"items": []any{}}})
-				continue
-			case "NULLEMPTYITEMS":
-				reply(map[string]any{"coveragePercentage": nil, "mustHave": map[string]any{"items": []any{}}})
-				continue
-			case "NULLWITHITEMS":
-				// A null coverage next to must-haves is not a measurement and not "no must-haves".
-				reply(map[string]any{"coveragePercentage": nil, "mustHave": map[string]any{"items": []any{map[string]any{"skill": "go", "status": "covered"}}}})
-				continue
-			case "NULLNOMUSTHAVEKEY":
-				reply(map[string]any{"coveragePercentage": nil, "extractionEmpty": true})
-				continue
-			case "NOCOVERAGEKEY":
-				reply(map[string]any{"extractionEmpty": true, "mustHave": map[string]any{"items": []any{}}})
-				continue
-			case "BADSHAPE":
-				reply(map[string]any{"unexpected": 1})
-				continue
 			}
-			switch req.Params.Name {
-			case "resume_gap_analysis":
-				reply(gapPayload(a.PageBudget, a.PersonaID))
-			case "resume_score_and_select":
-				reply(map[string]any{"pageBudget": a.PageBudget, "selectedBlocks": []any{
-					map[string]any{"blockId": "blk-1", "score": 0.9},
-					map[string]any{"blockId": "blk-2", "score": 0.5},
-				}})
-			case "resume_analyze_jd":
-				reply(map[string]any{"profile": map[string]any{"roleTitle": "x"}, "metadata": map[string]any{}})
-			default:
-				reply(map[string]any{"ok": true})
+			toolName := req.Params.Name
+			handleCall := func() {
+				if msStr, ok := strings.CutPrefix(a.JD, "DELAY:"); ok {
+					if ms, err := strconv.Atoi(msStr); err == nil && ms > 0 {
+						time.Sleep(time.Duration(ms) * time.Millisecond)
+					}
+				} else if defaultDelayMS > 0 {
+					time.Sleep(time.Duration(defaultDelayMS) * time.Millisecond)
+				}
+				switch a.JD {
+				case "HANG":
+					return
+				case "SLOW":
+					time.Sleep(500 * time.Millisecond)
+				case "DIE":
+					os.Exit(3)
+				case "STDERR":
+					fmt.Fprint(os.Stderr, strings.Repeat("x", 40000)+"TAILMARK")
+					os.Exit(4)
+				case "BIG":
+					reply(map[string]any{"blob": strings.Repeat("A", 1<<20)})
+					return
+				case "ISERR":
+					reply(map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": strings.Repeat("boom ", 400)}}})
+					return
+				case "RPCERR":
+					send(map[string]any{"jsonrpc": "2.0", "id": idCopy,
+						"error": map[string]any{"code": -32602, "message": "Missing required 'jd_text'"}})
+					return
+				case "ENV":
+					var keys []string
+					for _, kv := range os.Environ() {
+						keys = append(keys, strings.SplitN(kv, "=", 2)[0])
+					}
+					reply(map[string]any{"env": keys})
+					return
+				case "WRAPPED":
+					b, _ := json.Marshal(gapPayload(a.PageBudget, a.PersonaID))
+					reply(map[string]any{"content": []any{map[string]any{"type": "text", "text": string(b)}}})
+					return
+				case "STRUCT":
+					reply(map[string]any{"structuredContent": gapPayload(a.PageBudget, a.PersonaID), "content": []any{}})
+					return
+				case "NOMUST":
+					// DevPrism's 0 of 0: no must-have extracted, coverage 0.
+					reply(map[string]any{"coveragePercentage": 0, "extractionEmpty": true, "mustHave": map[string]any{"items": []any{}}})
+					return
+				case "NULLNOMUST":
+					// DevPrism's newer answer to no must-have: coverage is null.
+					reply(map[string]any{"coveragePercentage": nil, "extractionEmpty": true, "mustHave": map[string]any{"items": []any{}}})
+					return
+				case "NULLEMPTYITEMS":
+					reply(map[string]any{"coveragePercentage": nil, "mustHave": map[string]any{"items": []any{}}})
+					return
+				case "NULLWITHITEMS":
+					// A null coverage next to must-haves is not a measurement and not "no must-haves".
+					reply(map[string]any{"coveragePercentage": nil, "mustHave": map[string]any{"items": []any{map[string]any{"skill": "go", "status": "covered"}}}})
+					return
+				case "NULLNOMUSTHAVEKEY":
+					reply(map[string]any{"coveragePercentage": nil, "extractionEmpty": true})
+					return
+				case "NOCOVERAGEKEY":
+					reply(map[string]any{"extractionEmpty": true, "mustHave": map[string]any{"items": []any{}}})
+					return
+				case "BADSHAPE":
+					reply(map[string]any{"unexpected": 1})
+					return
+				}
+				switch toolName {
+				case "resume_gap_analysis":
+					reply(gapPayload(a.PageBudget, a.PersonaID))
+				case "resume_score_and_select":
+					reply(map[string]any{"pageBudget": a.PageBudget, "selectedBlocks": []any{
+						map[string]any{"blockId": "blk-1", "score": 0.9},
+						map[string]any{"blockId": "blk-2", "score": 0.5},
+					}})
+				case "resume_analyze_jd":
+					reply(map[string]any{"profile": map[string]any{"roleTitle": "x"}, "metadata": map[string]any{}})
+				default:
+					reply(map[string]any{"ok": true})
+				}
+			}
+			if concurrent {
+				go handleCall()
+			} else {
+				handleCall()
 			}
 		}
 	}
@@ -748,5 +776,349 @@ func TestStartFailures(t *testing.T) {
 	cfg.StartTimeout = 300 * time.Millisecond
 	if _, err := Start(context.Background(), cfg); !errors.Is(err, ErrCallTimeout) {
 		t.Fatalf("silent server: err = %v, want ErrCallTimeout", err)
+	}
+}
+
+func waitPendingCount(t *testing.T, p *proc, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p.pendMu.Lock()
+		n := len(p.pending)
+		p.pendMu.Unlock()
+		if n == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	p.pendMu.Lock()
+	n := len(p.pending)
+	p.pendMu.Unlock()
+	t.Fatalf("pending count = %d, want %d", n, want)
+}
+
+func checkNoGoroutineLeak(t *testing.T, before int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= before {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("goroutine leak: before=%d after=%d", before, runtime.NumGoroutine())
+}
+
+// Concurrent CallTool requests against an out-of-order async MCP server must
+// overlap on the single stdio pipe and resolve to the exact caller by JSON-RPC id.
+func TestConcurrentOutOfOrderResponsesMatchByID(t *testing.T) {
+	c := startFake(t, fakeConfig(t, "VANI_FAKE_CONCURRENT=1"))
+	const n = 8
+	// Reverse delays so later requests finish well before earlier ones.
+	delays := []int{240, 210, 180, 150, 120, 90, 60, 20}
+	finishOrder := make(chan int, n)
+	errs := make(chan error, n)
+
+	start := time.Now()
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			persona := fmt.Sprintf("persona-%d", idx)
+			g, err := c.Gap(context.Background(), fmt.Sprintf("DELAY:%d", delays[idx]), persona)
+			if err != nil {
+				errs <- fmt.Errorf("call %d: %w", idx, err)
+				return
+			}
+			if len(g.MustHaves) == 0 || g.MustHaves[0].Requirement != persona {
+				errs <- fmt.Errorf("call %d: got persona %+v, want %q", idx, g.MustHaves, persona)
+				return
+			}
+			finishOrder <- idx
+		}(i)
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	close(finishOrder)
+	var order []int
+	for idx := range finishOrder {
+		order = append(order, idx)
+	}
+	// If calls were serialized, elapsed would be >= sum(delays) = 1070ms and
+	// order[0] would be 0. Overlapping calls finish well under 700ms and the
+	// fastest call finishes before the slowest one.
+	if elapsed >= 800*time.Millisecond {
+		t.Fatalf("calls appear serialized: elapsed %v (sum of delays = 1070ms)", elapsed)
+	}
+	if order[0] == 0 {
+		t.Fatalf("expected out-of-order completion, finish order = %v", order)
+	}
+	waitPendingCount(t, c.p, 0)
+}
+
+// A stalled stdin write kills the process, returns ErrCallTimeout to the
+// writing caller, fails all other in-flight callers with ErrServerGone, and
+// leaks zero goroutines.
+func TestConcurrentStalledWriteFailsAllInFlightCallers(t *testing.T) {
+	before := runtime.NumGoroutine()
+	cfg := fakeConfig(t, "VANI_FAKE_CONCURRENT=1")
+	cfg.CallTimeout = MaxCallTimeout
+	c, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	p := c.p
+
+	const inflight = 2
+	inFlightErrs := make(chan error, inflight)
+	for range inflight {
+		go func() {
+			_, err := c.Gap(context.Background(), "HANG", "")
+			inFlightErrs <- err
+		}()
+	}
+	waitPendingCount(t, p, inflight)
+
+	// Make the server stop reading stdin while the HANG callers remain pending.
+	if _, err := c.Gap(context.Background(), "STOPREAD", ""); err != nil {
+		t.Fatalf("STOPREAD: %v", err)
+	}
+
+	w := watchStdin(c, len(bigRequest))
+	ctx := newHandDeadline()
+	go func() {
+		<-w.entered
+		ctx.expire()
+	}()
+	if err := gapAsync(t, c, p, ctx, bigRequest)(10 * time.Second); !errors.Is(err, ErrCallTimeout) {
+		t.Fatalf("stalled writer: err = %v, want ErrCallTimeout", err)
+	}
+	waitClosed(t, w.returned, 2*closeGrace+time.Second, "the stuck write did not return")
+
+	for i := range inflight {
+		select {
+		case err := <-inFlightErrs:
+			if !errors.Is(err, ErrServerGone) {
+				t.Fatalf("in-flight caller %d: err = %v, want ErrServerGone", i, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("in-flight caller %d did not fail after stalled write kill", i)
+		}
+	}
+	_ = c.Close()
+	checkNoGoroutineLeak(t, before)
+}
+
+// A process crash mid-flight fails every concurrent in-flight caller with
+// ErrServerGone and leaks zero goroutines.
+func TestConcurrentProcessCrashFailsAllInFlightCallers(t *testing.T) {
+	before := runtime.NumGoroutine()
+	c, err := Start(context.Background(), fakeConfig(t, "VANI_FAKE_CONCURRENT=1"))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	p := c.p
+
+	const inflight = 3
+	errs := make(chan error, inflight+1)
+	for range inflight {
+		go func() {
+			_, err := c.Gap(context.Background(), "HANG", "")
+			errs <- err
+		}()
+	}
+	waitPendingCount(t, p, inflight)
+
+	go func() {
+		_, err := c.Gap(context.Background(), "DIE", "")
+		errs <- err
+	}()
+
+	for i := range inflight + 1 {
+		select {
+		case err := <-errs:
+			if !errors.Is(err, ErrServerGone) {
+				t.Fatalf("caller %d: err = %v, want ErrServerGone", i, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("caller %d hung after process crash", i)
+		}
+	}
+	_ = c.Close()
+	checkNoGoroutineLeak(t, before)
+}
+
+// An oversized response line fails all currently in-flight callers with
+// ErrResponseTooLarge, resyncs the stream for subsequent calls, and leaks zero
+// goroutines.
+func TestConcurrentOversizedResponseFailsAllInFlightCallersAndResyncs(t *testing.T) {
+	before := runtime.NumGoroutine()
+	cfg := fakeConfig(t, "VANI_FAKE_CONCURRENT=1")
+	cfg.MaxResponseBytes = 64 << 10
+	c, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	p := c.p
+
+	const inflight = 2
+	errs := make(chan error, inflight+1)
+	for range inflight {
+		go func() {
+			_, err := c.Gap(context.Background(), "HANG", "")
+			errs <- err
+		}()
+	}
+	waitPendingCount(t, p, inflight)
+
+	go func() {
+		_, err := c.Gap(context.Background(), "BIG", "")
+		errs <- err
+	}()
+
+	for i := range inflight + 1 {
+		select {
+		case err := <-errs:
+			if !errors.Is(err, ErrResponseTooLarge) {
+				t.Fatalf("caller %d: err = %v, want ErrResponseTooLarge", i, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("caller %d hung after oversized line", i)
+		}
+	}
+
+	g, err := c.Gap(context.Background(), "after", "resynced")
+	if err != nil || g.MustHaves[0].Requirement != "resynced" {
+		t.Fatalf("stream did not resync: %+v %v", g, err)
+	}
+	waitPendingCount(t, p, 0)
+	_ = c.Close()
+	checkNoGoroutineLeak(t, before)
+}
+
+// Cancelling a caller context cleans up its pending entry immediately and a
+// late response for that ID is discarded without disturbing other callers.
+func TestConcurrentCancelCleansUpPendingAndDiscardsLateResponse(t *testing.T) {
+	c := startFake(t, fakeConfig(t, "VANI_FAKE_CONCURRENT=1"))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	if _, err := c.Gap(ctx, "DELAY:200", "cancelled"); !errors.Is(err, ErrCallTimeout) {
+		t.Fatalf("err = %v, want ErrCallTimeout", err)
+	}
+	waitPendingCount(t, c.p, 0)
+
+	g, err := c.Gap(context.Background(), "DELAY:10", "fresh")
+	if err != nil || g.MustHaves[0].Requirement != "fresh" {
+		t.Fatalf("subsequent call failed: %+v %v", g, err)
+	}
+	// Wait past the cancelled call's 200ms late reply and ensure another call still works.
+	time.Sleep(220 * time.Millisecond)
+	g, err = c.Gap(context.Background(), "after-late", "still-fresh")
+	if err != nil || g.MustHaves[0].Requirement != "still-fresh" {
+		t.Fatalf("call after late reply failed: %+v %v", g, err)
+	}
+	waitPendingCount(t, c.p, 0)
+}
+
+// Restart and Close serialize with process lifecycle state without racing
+// against active concurrent callers.
+func TestConcurrentRestartAndCloseSerialized(t *testing.T) {
+	cfg := fakeConfig(t, "VANI_FAKE_CONCURRENT=1")
+	cfg.MaxRestarts = 4
+	c, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, err := c.Gap(context.Background(), "DELAY:80", fmt.Sprintf("p%d", idx))
+			if err != nil && !errors.Is(err, ErrServerGone) {
+				t.Errorf("caller %d unexpected err: %v", idx, err)
+			}
+		}(i)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := c.Restart(context.Background()); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	wg.Wait()
+
+	if g, err := c.Gap(context.Background(), "post-restart", "ok"); err != nil || g.MustHaves[0].Requirement != "ok" {
+		t.Fatalf("post-restart call: %+v %v", g, err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func BenchmarkClientCallTool(b *testing.B) {
+	const (
+		delayMS = 10
+		batch   = 16
+	)
+	for _, mode := range []struct {
+		name string
+		env  []string
+	}{
+		{"concurrent_server", []string{"VANI_FAKE_CONCURRENT=1", "VANI_FAKE_QUIET=1", fmt.Sprintf("VANI_FAKE_DELAY_MS=%d", delayMS)}},
+		{"serial_server", []string{"VANI_FAKE_QUIET=1", fmt.Sprintf("VANI_FAKE_DELAY_MS=%d", delayMS)}},
+	} {
+		for _, workers := range []int{1, 4} {
+			b.Run(fmt.Sprintf("%s/workers=%d", mode.name, workers), func(b *testing.B) {
+				c, err := Start(context.Background(), Config{
+					BinaryPath:   os.Args[0],
+					Args:         []string{"-test.run=^TestHelperProcess$"},
+					Env:          append([]string{"VANI_FAKE_SERVER=1"}, mode.env...),
+					CallTimeout:  10 * time.Second,
+					StartTimeout: 10 * time.Second,
+				})
+				if err != nil {
+					b.Fatalf("Start: %v", err)
+				}
+				b.Cleanup(func() { _ = c.Close() })
+
+				b.ResetTimer()
+				var total time.Duration
+				for range b.N {
+					start := time.Now()
+					jobs := make(chan int, batch)
+					for i := range batch {
+						jobs <- i
+					}
+					close(jobs)
+					var wg sync.WaitGroup
+					errCh := make(chan error, workers)
+					for range workers {
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							for range jobs {
+								if _, err := c.Gap(context.Background(), "jd", ""); err != nil {
+									errCh <- err
+									return
+								}
+							}
+						}()
+					}
+					wg.Wait()
+					total += time.Since(start)
+					close(errCh)
+					if err := <-errCh; err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.ReportMetric(float64(b.N*batch)/total.Seconds(), "calls/s")
+			})
+		}
 	}
 }

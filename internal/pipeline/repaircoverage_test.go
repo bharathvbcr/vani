@@ -56,7 +56,7 @@ func TestRepairUnknownCoverage(t *testing.T) {
 	if g := rec(t, l2, genuine); !g.LastEvent.Equal(before.LastEvent) || g.Annotations[ledger.AnnCoverage] != "0" || g.Annotations[ledger.AnnCoverageUnknown] != "" {
 		t.Fatalf("genuine zero changed: %v", g.Annotations)
 	}
-	if sc.calls != 0 {
-		t.Fatalf("repair called DevPrism %d time(s)", sc.calls)
+	if sc.calls.Load() != 0 {
+		t.Fatalf("repair called DevPrism %d time(s)", sc.calls.Load())
 	}
 }

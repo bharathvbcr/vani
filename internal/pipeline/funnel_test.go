@@ -512,8 +512,8 @@ func TestScoreFirstRunsDevPrismBeforeTriageAndDoesNotGate(t *testing.T) {
 		if err := r.Advance(ctx, p.Key); err != nil {
 			t.Fatal(err)
 		}
-		if got := log.String(); got != "gap,score,triage" {
-			t.Fatalf("coverage %v: call order %q, want gap,score,triage (each scored once)", cov, got)
+		if got := log.String(); got != "gap,score,triage" && got != "score,gap,triage" {
+			t.Fatalf("coverage %v: call order %q, want gap+score before triage (each scored once)", cov, got)
 		}
 		got := rec(t, l, p.Key)
 		if tr.calls != 1 || got.Status != posting.Explained || got.Annotations[ledger.AnnCoverage] == "" {

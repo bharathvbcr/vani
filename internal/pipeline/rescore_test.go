@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,12 +17,12 @@ import (
 // ends, as a DevPrism that never answers would.
 type countingScorer struct {
 	fakeScorer
-	calls int
+	calls atomic.Int64
 	block bool
 }
 
 func (c *countingScorer) Gap(ctx context.Context, jd, p string) (resume.Gap, error) {
-	c.calls++
+	c.calls.Add(1)
 	if c.block {
 		<-ctx.Done()
 		return resume.Gap{}, ctx.Err()
@@ -30,7 +31,7 @@ func (c *countingScorer) Gap(ctx context.Context, jd, p string) (resume.Gap, err
 }
 
 func (c *countingScorer) Score(ctx context.Context, jd, p string) (resume.Score, error) {
-	c.calls++
+	c.calls.Add(1)
 	return c.fakeScorer.Score(ctx, jd, p)
 }
 
@@ -120,13 +121,13 @@ func TestRescoreKeepsStatusAndExplanation(t *testing.T) {
 		t.Fatal("still unscored after a rescore")
 	}
 
-	calls, last := sc.calls, got.LastEvent
+	calls, last := sc.calls.Load(), got.LastEvent
 	r.Now = func() time.Time { return t0.Add(2 * time.Hour) }
 	if err := r.Rescore(ctx, k); err != nil {
 		t.Fatal(err)
 	}
-	if sc.calls != calls || !rec(t, l, k).LastEvent.Equal(last) {
-		t.Fatalf("a second rescore asked DevPrism (%d calls, was %d) or wrote an event", sc.calls, calls)
+	if sc.calls.Load() != calls || !rec(t, l, k).LastEvent.Equal(last) {
+		t.Fatalf("a second rescore asked DevPrism (%d calls, was %d) or wrote an event", sc.calls.Load(), calls)
 	}
 }
 
@@ -173,9 +174,9 @@ func TestRescoreFailuresWriteNothing(t *testing.T) {
 		want  error
 		calls int // DevPrism calls expected; -1 means any
 	}{
-		{name: "devprism down", sc: &countingScorer{fakeScorer: fakeScorer{gapErr: down}}, want: down, calls: 1},
+		{name: "devprism down", sc: &countingScorer{fakeScorer: fakeScorer{gapErr: down}}, want: down, calls: 2},
 		{name: "score fails", sc: &countingScorer{fakeScorer: fakeScorer{scoreErr: down}}, want: down, calls: 2},
-		{name: "timeout", sc: &countingScorer{block: true}, want: context.DeadlineExceeded, calls: 1,
+		{name: "timeout", sc: &countingScorer{block: true}, want: context.DeadlineExceeded, calls: 2,
 			ctx: func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, 20*time.Millisecond) }},
 		{name: "cancelled", sc: &countingScorer{}, want: context.Canceled, calls: 0,
 			ctx: func() (context.Context, context.CancelFunc) {
@@ -203,8 +204,8 @@ func TestRescoreFailuresWriteNothing(t *testing.T) {
 			if !errors.Is(err, c.want) {
 				t.Fatalf("err = %v, want %v", err, c.want)
 			}
-			if c.sc.calls != c.calls {
-				t.Errorf("%d DevPrism calls, want %d", c.sc.calls, c.calls)
+			if int(c.sc.calls.Load()) != c.calls {
+				t.Errorf("%d DevPrism calls, want %d", c.sc.calls.Load(), c.calls)
 			}
 			unchanged(t, l, before)
 		})
@@ -224,8 +225,8 @@ func TestRescoreSkipsAnEmptyDescription(t *testing.T) {
 		if err := r.Rescore(ctx, k); !errors.Is(err, ErrNoDescription) {
 			t.Fatalf("desc %q: err = %v, want ErrNoDescription", desc, err)
 		}
-		if sc.calls != 0 {
-			t.Errorf("desc %q: DevPrism asked %d times", desc, sc.calls)
+		if sc.calls.Load() != 0 {
+			t.Errorf("desc %q: DevPrism asked %d times", desc, sc.calls.Load())
 		}
 		unchanged(t, l, before)
 	}
@@ -256,8 +257,8 @@ func TestRescoreRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	digested := rec(t, l, k)
-	if err := r.Rescore(ctx, k); err != nil || sc.calls != 0 {
-		t.Fatalf("digested: err %v, %d DevPrism calls", err, sc.calls)
+	if err := r.Rescore(ctx, k); err != nil || sc.calls.Load() != 0 {
+		t.Fatalf("digested: err %v, %d DevPrism calls", err, sc.calls.Load())
 	}
 	unchanged(t, l, digested)
 }

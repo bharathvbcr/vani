@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -255,13 +256,44 @@ func (r *Runner) scoreAnnotations(ctx context.Context, rec ledger.Record) (map[s
 	if r.Scorer == nil {
 		return nil, fmt.Errorf("%w: scorer", ErrStageMissing)
 	}
-	gap, err := r.Scorer.Gap(ctx, rec.Posting.Description, "")
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: gap %s: %w", rec.Key, err)
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		gap   resume.Gap
+		sc    resume.Score
+		errMu sync.Mutex
+		first error
+		wg    sync.WaitGroup
+	)
+	recordErr := func(err error) {
+		errMu.Lock()
+		if first == nil {
+			first = err
+		}
+		errMu.Unlock()
+		cancel()
 	}
-	sc, err := r.Scorer.Score(ctx, rec.Posting.Description, "")
-	if err != nil {
-		return nil, fmt.Errorf("pipeline: score %s: %w", rec.Key, err)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		var err error
+		gap, err = r.Scorer.Gap(sctx, rec.Posting.Description, "")
+		if err != nil {
+			recordErr(fmt.Errorf("pipeline: gap %s: %w", rec.Key, err))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var err error
+		sc, err = r.Scorer.Score(sctx, rec.Posting.Description, "")
+		if err != nil {
+			recordErr(fmt.Errorf("pipeline: score %s: %w", rec.Key, err))
+		}
+	}()
+	wg.Wait()
+	if first != nil {
+		return nil, first
 	}
 	if gap.NoMustHaves {
 		// DevPrism found no must-have to measure, so its 0% is 0 of 0: an

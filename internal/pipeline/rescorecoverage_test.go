@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,11 +18,11 @@ import (
 type readsScorer struct {
 	reads           bool
 	gapErr, scorErr error
-	calls           int
+	calls           atomic.Int64
 }
 
 func (s *readsScorer) Gap(ctx context.Context, jd, p string) (resume.Gap, error) {
-	s.calls++
+	s.calls.Add(1)
 	if err := ctx.Err(); err != nil {
 		return resume.Gap{}, err
 	}
@@ -36,7 +37,7 @@ func (s *readsScorer) Gap(ctx context.Context, jd, p string) (resume.Gap, error)
 }
 
 func (s *readsScorer) Score(ctx context.Context, jd, p string) (resume.Score, error) {
-	s.calls++
+	s.calls.Add(1)
 	if s.scorErr != nil {
 		return resume.Score{}, s.scorErr
 	}
@@ -142,13 +143,13 @@ func TestRescoreUnknownMeasuresInPlace(t *testing.T) {
 			if ledger.CoverageUnknown(got) || CoverageRescorable(got) {
 				t.Fatal("still marked unknown after a measurement")
 			}
-			calls, last := sc.calls, got.LastEvent
+			calls, last := sc.calls.Load(), got.LastEvent
 			r.Now = func() time.Time { return t0.Add(2 * time.Hour) }
 			if wrote, err := r.RescoreUnknown(ctx, k); err != nil || wrote {
 				t.Fatalf("second pass = %v, %v; want false, nil", wrote, err)
 			}
-			if sc.calls != calls || !rec(t, l, k).LastEvent.Equal(last) {
-				t.Fatalf("a second pass asked DevPrism (%d calls, was %d) or wrote an event", sc.calls, calls)
+			if sc.calls.Load() != calls || !rec(t, l, k).LastEvent.Equal(last) {
+				t.Fatalf("a second pass asked DevPrism (%d calls, was %d) or wrote an event", sc.calls.Load(), calls)
 			}
 		})
 	}
@@ -176,7 +177,7 @@ func TestRescoreUnknownStillUnknownWritesNothing(t *testing.T) {
 	if err != nil || wrote {
 		t.Fatalf("RescoreUnknown = %v, %v; want false, nil", wrote, err)
 	}
-	if sc.calls == 0 {
+	if sc.calls.Load() == 0 {
 		t.Fatal("DevPrism was not asked")
 	}
 	got := rec(t, l, k)
@@ -232,8 +233,8 @@ func TestRescoreUnknownLeavesClosedPostingsAlone(t *testing.T) {
 			if wrote, err := r.RescoreUnknown(ctx, k); err != nil || wrote {
 				t.Fatalf("RescoreUnknown = %v, %v; want false, nil", wrote, err)
 			}
-			if sc.calls != 0 || !rec(t, l, k).LastEvent.Equal(before.LastEvent) {
-				t.Fatalf("asked DevPrism %d times or wrote an event", sc.calls)
+			if sc.calls.Load() != 0 || !rec(t, l, k).LastEvent.Equal(before.LastEvent) {
+				t.Fatalf("asked DevPrism %d times or wrote an event", sc.calls.Load())
 			}
 		})
 	}
