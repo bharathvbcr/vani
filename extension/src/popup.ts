@@ -22,6 +22,7 @@ import { draftStartError, type JobInfo } from "./draft";
 import { UNDRAFTED_NOTE, draftButton, draftEnabled, isDraftOffer } from "./suggest";
 import { formatJobDetails } from "./jobinfo";
 import { resumeRow } from "./resumerow";
+import { buildPickerPath } from "./picker";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
@@ -176,16 +177,17 @@ function statusError(e: unknown, prefix = ""): void {
 }
 
 /** Swap a button's label while it works; returns the restore. The icon stays. */
-function busy(btn: HTMLButtonElement | null, label: string): () => void {
+function busy(btn: HTMLButtonElement | null, label: string, isDisabled?: () => boolean): () => void {
   if (!btn) return () => undefined;
   const lbl = btn.querySelector<HTMLElement>(".lbl");
   const before = lbl?.textContent ?? "";
+  const wasDisabled = btn.disabled;
   btn.disabled = true;
   working.add(btn);
   if (lbl) lbl.textContent = label;
   return () => {
     working.delete(btn);
-    btn.disabled = false;
+    btn.disabled = isDisabled ? isDisabled() : wasDisabled;
     if (lbl) lbl.textContent = before;
   };
 }
@@ -388,7 +390,24 @@ function render(): void {
 // --- interactive edit modal -----------------------------------------------------------
 
 let editingKey: string | null = null;
+let editModalOpener: HTMLElement | null = null;
+let addModalOpener: HTMLElement | null = null;
+
+const FOCUSABLE_SELECTOR = 'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])';
+
+function modalFocusable(modal: HTMLElement): HTMLElement[] {
+  if (typeof modal.querySelectorAll !== "function") return [];
+  return [...modal.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(el => !el.hidden);
+}
+
+function restoreFocus(el: HTMLElement | null): void {
+  if (!el) return;
+  if ("isConnected" in el && el.isConnected === false) return;
+  if (typeof el.focus === "function") el.focus();
+}
+
 function openEditModal(a: Answer): void {
+  editModalOpener = (document.activeElement as HTMLElement | null) ?? null;
   editingKey = a.key;
   ($("#edit-key") as HTMLInputElement).value = a.key;
   ($("#edit-value") as HTMLTextAreaElement).value = a.value.join(", ");
@@ -400,6 +419,9 @@ function openEditModal(a: Answer): void {
 function closeEditModal(): void {
   $("#modal-edit").hidden = true;
   editingKey = null;
+  const opener = editModalOpener;
+  editModalOpener = null;
+  restoreFocus(opener);
 }
 
 $("#modal-edit-close").onclick = closeEditModal;
@@ -423,6 +445,7 @@ $("#modal-edit-save").onclick = async () => {
 
 function openAddModal(label?: string): void {
   if (!bankReady) return;
+  addModalOpener = (document.activeElement as HTMLElement | null) ?? null;
   ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
   ($("#add-value") as HTMLTextAreaElement).value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
@@ -436,7 +459,39 @@ function openAddModal(label?: string): void {
 
 function closeAddModal(): void {
   $("#modal-add").hidden = true;
+  const opener = addModalOpener;
+  addModalOpener = null;
+  restoreFocus(opener);
 }
+
+window.addEventListener("keydown", (e: KeyboardEvent) => {
+  const editModal = $("#modal-edit");
+  const addModal = $("#modal-add");
+  const openModal = editModal && !editModal.hidden ? editModal : addModal && !addModal.hidden ? addModal : null;
+  if (!openModal) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    if (openModal === editModal) closeEditModal();
+    else closeAddModal();
+    return;
+  }
+  if (e.key === "Tab") {
+    const items = modalFocusable(openModal);
+    if (items.length === 0) return;
+    const first = items[0]!;
+    const last = items[items.length - 1]!;
+    const active = document.activeElement as HTMLElement | null;
+    if (e.shiftKey) {
+      if (!active || active === first || !items.includes(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !items.includes(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+});
 
 $("#add-btn").onclick = () => openAddModal();
 $("#modal-add-close").onclick = closeAddModal;
@@ -922,26 +977,34 @@ function renderFrames(t: TabCoverage): void {
 /**
  * A page Vani tracks as a job: offer to mark it Applied.
  */
-async function appliedRow(tabId: number, url: string | undefined): Promise<void> {
+async function appliedRow(tabId: number, url: string | undefined, seq: number): Promise<void> {
   const row = $("#applied");
   const text = $("#applied-text");
   const yes = $("#applied-yes") as HTMLButtonElement;
   const no = $("#applied-no") as HTMLButtonElement;
+  row.hidden = true;
   let offer = (await bg<{ offer?: Offer | null }>({ type: "appliedPending", tabId }).catch(() => undefined))?.offer ?? null;
+  if (closed || seq !== rescanSeq) return;
   if (!offer && url) {
     const r = await bg<{ offer?: Offer | null }>({ type: "appliedSignal", url, tabId }).catch(() => undefined);
+    if (closed || seq !== rescanSeq) return;
     offer = r?.offer ?? null;
   }
-  if (!offer) return;
+  if (!offer) {
+    row.hidden = true;
+    return;
+  }
   const subject = offerSubject(offer);
   text.textContent = `Tracked job on this page: ${subject}.`;
   yes.hidden = no.hidden = false;
   yes.disabled = no.disabled = false;
   row.hidden = false;
   yes.onclick = async () => {
+    if (closed || seq !== rescanSeq) return;
     yes.disabled = no.disabled = true;
     const r: { ok?: boolean; error?: string } | undefined = await bg<{ ok?: boolean; error?: string }>({ type: "appliedMark", tabId })
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+    if (closed || seq !== rescanSeq) return;
     if (r?.ok) {
       text.textContent = `Marked ${subject} as Applied.`;
       yes.hidden = no.hidden = true;
@@ -952,7 +1015,9 @@ async function appliedRow(tabId: number, url: string | undefined): Promise<void>
     }
   };
   no.onclick = async () => {
+    if (closed || seq !== rescanSeq) return;
     await bg({ type: "appliedDismiss", tabId }).catch(() => undefined);
+    if (closed || seq !== rescanSeq) return;
     row.hidden = true;
   };
 }
@@ -977,10 +1042,14 @@ function initTabs(): void {
   });
 
   // Filter chips on Answers tab
-  const chips = document.querySelectorAll<HTMLButtonElement>(".chip-btn");
+  const chips = document.querySelectorAll<HTMLButtonElement>("#tab-answers .chip-btn");
   chips.forEach(chip => {
     chip.onclick = () => {
-      chips.forEach(c => c.classList.toggle("active", c === chip));
+      chips.forEach(c => {
+        const on = c === chip;
+        c.classList.toggle("active", on);
+        c.setAttribute("aria-pressed", String(on));
+      });
       activeFilter = chip.dataset.filter || "all";
       render();
     };
@@ -1262,7 +1331,7 @@ function syncSubmit(): void {
   const arm = document.querySelector<HTMLInputElement>("#submit-arm");
   const button = document.querySelector<HTMLButtonElement>("#submit-page");
   if (!arm || !button) return;
-  button.disabled = !arm.checked || !submitReady;
+  button.disabled = !arm.checked || !submitReady || working.has(button);
 }
 
 function renderMissedChecklist(audit?: FormAuditReport): void {
@@ -1836,23 +1905,32 @@ async function rescanTab(notify = false): Promise<void> {
       if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
     }
     if (tab?.id !== undefined) {
-      void appliedRow(tab.id, tab.url);
+      void appliedRow(tab.id, tab.url, seq);
       void chrome.tabs
         .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
         .then(r => {
+          if (closed || seq !== rescanSeq) return;
           syncCrawlButtons(r?.running === true);
           const out = $("#scraper-save-result");
           if (r?.running === true && out && r.text) out.textContent = r.text;
         })
-        .catch(() => syncCrawlButtons(false));
+        .catch(() => { if (!closed && seq === rescanSeq) syncCrawlButtons(false); });
+    } else {
+      $("#applied").hidden = true;
     }
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
-      pick: $("#resume-pick"), view: $("#resume-view"), remove: $("#resume-remove"),
+      pick: $("#resume-pick") as HTMLButtonElement, view: $("#resume-view") as HTMLButtonElement, remove: $("#resume-remove") as HTMLButtonElement,
     }, bg, async () => {
       const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { url: t?.url, tabId: t?.id };
-    }, tab?.id);
+    }, tab?.id, {
+      isCurrent: () => !closed && seq === rescanSeq,
+      openPicker: async target => {
+        const path = buildPickerPath({ mode: "resume", url: target.url, tabId: target.tabId, title: activeJob?.title });
+        await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
+      },
+    });
     // The popup is already drawn: the bank read (up to the store's own 5 s per native call, store.ts CALL_TIMEOUT_MS) runs
     // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
     // after the scan, so it reaches the same error state as before.
@@ -1931,7 +2009,7 @@ document.querySelector("#submit-arm")?.addEventListener("change", syncSubmit);
 $("#submit-page")?.addEventListener("click", async () => {
   const button = $("#submit-page") as HTMLButtonElement | null;
   if (!button || button.disabled) return;
-  const done = busy(button, "Submitting…");
+  const done = busy(button, "Submitting…", () => !($("#submit-arm") as HTMLInputElement | null)?.checked || !submitReady);
   try {
     const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
       { type: "submitPage", armed: true },
@@ -1953,7 +2031,7 @@ $("#submit-page")?.addEventListener("click", async () => {
 
 $("#fill").onclick = async () => {
   if (!bankReady) return;
-  const done = busy($("#fill") as HTMLButtonElement | null, "Filling…");
+  const done = busy($("#fill") as HTMLButtonElement | null, "Filling…", () => !formFound || !bankReady);
   try {
     // busy() only covers this click. The background gate is what stops a second fill, including after a frame timeout.
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -1991,7 +2069,7 @@ $("#fill").onclick = async () => {
 
 $("#save").onclick = async () => {
   if (!bankReady) return;
-  const done = busy($("#save") as HTMLButtonElement | null, "Saving…");
+  const done = busy($("#save") as HTMLButtonElement | null, "Saving…", () => !bankReady);
   try {
     const r = await toFrames<CaptureReply>({ type: "capture" }, { registered });
     const c = sumCaptures(r);
@@ -2107,20 +2185,9 @@ $("#export").onclick = async () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast("Answers exported to JSON.");
 };
-$("#import-btn").onclick = () => { $("#import").click(); };
-$("#import").onchange = async ev => {
+$("#import-btn").onclick = () => {
   if (!bankReady) return;
-  const input = ev.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) return;
-  if (!confirm("Replace all saved answers with this file?")) return;
-  try {
-    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json: await file.text() });
-    status(r.error ? `Import refused: ${r.error}` : `Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."));
-    toast(r.error ? "Import refused" : `Imported ${r.answers} answers!`);
-    await refresh();
-  } catch (e) { status(`Import failed: ${e instanceof Error ? e.message : String(e)}`); }
+  void chrome.tabs.create({ url: chrome.runtime.getURL(buildPickerPath({ mode: "import" })) });
 };
 
 buildBasics();

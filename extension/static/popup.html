@@ -41,6 +41,7 @@
     --accent-text: #047857;
     --rev-text: #b45309;
     --danger-text: #b91c1c;
+    --danger-hover: #b91c1c;
     /* Spacing scale for the header, tab bar and Home tab. */
     --s1: 4px;
     --s2: 8px;
@@ -300,11 +301,11 @@
   }
   button.danger {
     background: var(--danger-bg);
-    color: var(--danger);
+    color: var(--danger-text);
     border-color: var(--danger-border);
   }
   button.danger:hover:not(:disabled) {
-    background: var(--danger);
+    background: var(--danger-hover);
     color: #fff;
   }
   button.sm {
@@ -864,7 +865,7 @@
   .chip-btn.active {
     background: var(--ok-bg);
     border-color: var(--ok);
-    color: var(--ok);
+    color: var(--accent-text);
     font-weight: 600;
   }
 
@@ -1387,12 +1388,11 @@
       <div class="card-head">
         <h2 class="card-title">Job resume</h2>
         <div class="card-actions">
-          <label class="btn-file-upload">
+          <button type="button" id="resume-pick" class="sm">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-clip"/></svg><span>Attach PDF</span>
-            <input type="file" id="resume-pick" accept="application/pdf,.pdf">
-          </label>
+          </button>
           <button type="button" id="resume-view" class="sm primary" hidden title="Open this job's resume in Preview">View resume</button>
-          <button id="resume-remove" class="sm danger" hidden title="Remove attached resume">Remove</button>
+          <button type="button" id="resume-remove" class="sm danger" hidden title="Remove attached resume">Remove</button>
         </div>
       </div>
       <div class="resume-file-info">
@@ -1534,12 +1534,12 @@
     </div>
 
     <!-- Category Filter Chips -->
-    <div class="chips-row">
-      <button class="chip-btn active" data-filter="all">All</button>
-      <button class="chip-btn" data-filter="contact">Contact</button>
-      <button class="chip-btn" data-filter="work">Work</button>
-      <button class="chip-btn" data-filter="review">Needs Review</button>
-      <button class="chip-btn" data-filter="self_id">Self-ID</button>
+    <div class="chips-row" role="group" aria-label="Filter answers by category">
+      <button type="button" class="chip-btn active" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="chip-btn" data-filter="contact" aria-pressed="false">Contact</button>
+      <button type="button" class="chip-btn" data-filter="work" aria-pressed="false">Work</button>
+      <button type="button" class="chip-btn" data-filter="review" aria-pressed="false">Needs Review</button>
+      <button type="button" class="chip-btn" data-filter="self_id" aria-pressed="false">Self-ID</button>
     </div>
 
     <div class="row-between" style="margin: 4px 0 8px;">
@@ -1618,11 +1618,8 @@
     <div class="section-card">
       <div class="section-card-title">Backup & Restore</div>
       <div class="row">
-        <button id="export">Export answers (JSON)</button>
-        <label class="button" style="display:inline-flex;">
-          <input type="file" id="import" accept="application/json" style="display:none;">
-          <button type="button" id="import-btn">Import answers (JSON)</button>
-        </label>
+        <button type="button" id="export">Export answers (JSON)</button>
+        <button type="button" id="import-btn">Import answers (JSON)</button>
       </div>
     </div>
 
@@ -1632,11 +1629,11 @@
   </section>
 
   <!-- Interactive Modal: Edit Answer -->
-  <div id="modal-edit" class="modal-overlay" hidden>
+  <div id="modal-edit" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-edit-title" hidden>
     <div class="modal-card">
       <div class="modal-title">
-        <span>Edit Answer</span>
-        <button id="modal-edit-close" class="sm" style="border:none; background:transparent;">✕</button>
+        <span id="modal-edit-title">Edit Answer</span>
+        <button type="button" id="modal-edit-close" class="sm" aria-label="Close Edit Answer dialog" style="border:none; background:transparent;">✕</button>
       </div>
       <div class="modal-field">
         <label>Question Key</label>
@@ -1660,11 +1657,11 @@
   </div>
 
   <!-- Interactive Modal: Add Custom Answer -->
-  <div id="modal-add" class="modal-overlay" hidden>
+  <div id="modal-add" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-add-title" hidden>
     <div class="modal-card">
       <div class="modal-title">
-        <span>Add Saved Answer</span>
-        <button id="modal-add-close" class="sm" style="border:none; background:transparent;">✕</button>
+        <span id="modal-add-title">Add Saved Answer</span>
+        <button type="button" id="modal-add-close" class="sm" aria-label="Close Add Saved Answer dialog" style="border:none; background:transparent;">✕</button>
       </div>
       <div class="modal-field">
         <label>Question or Field Label</label>
@@ -1688,7 +1685,7 @@
   </div>
 
   <!-- Toast Notification -->
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="popup.js"></script>
 </body>
