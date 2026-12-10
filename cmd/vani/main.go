@@ -353,6 +353,11 @@ commands:
                              skills to build: what the selected roles ask for that DevPrism found
                              missing (ranked first) or your target summary does not name, by the
                              priority of the roles each blocks; display-only
+  jobs dedup [--json] [--apply | --dry-run]
+                             sweep all digested employer postings for strict duplicates (shingle)
+                             and detect dual-token mirror boards; defaults to dry-run preview
+                             (read-only, no ledger lock), writes ledger events only with --apply,
+                             protects owner work, and prints suggested watchlist remove commands
   retriage [--json] [--dry-run] [--title-drops | --policy-drops [--refresh-unjudged]]
                              return postings triaged with no backend reading to live; with
                              --title-drops, let back postings dropped on a title the current

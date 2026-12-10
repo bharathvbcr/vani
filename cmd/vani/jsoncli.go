@@ -136,6 +136,7 @@ var jsonLeaves = []jsonLeaf{
 	{"jobs cover build", jsonFlag, ""},
 	{"jobs cover use", jsonFlag, ""},
 	{"jobs gaps", jsonFlag, ""},
+	{"jobs dedup", jsonFlag, ""},
 	{"retriage", jsonFlag, ""},
 	{"rescore", jsonFlag, ""},
 	{"prefilter", jsonFlag, ""},

@@ -1109,7 +1109,7 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 			ann[k] = ""
 		}
 	}
-	if a.subj == subjDigestedBoard {
+	if a.rec.Status == posting.Digested {
 		// Already shown: a revive with the same text goes back to it
 		// (reviveEvent) rather than to Live, so it is not triaged or digested
 		// again.
