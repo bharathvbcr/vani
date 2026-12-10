@@ -159,6 +159,15 @@ export function contactToken(s: unknown): boolean {
   return windowed(s, contactNumberShape);
 }
 
+const CONTACT_EMAIL_GLOBAL = new RegExp(FIELDTRIAGE_PERSONAL.emailShapeRE, "g");
+const CONTACT_PHONE_GLOBAL = new RegExp(FIELDTRIAGE_PERSONAL.phoneShapeRE, "g");
+
+/** Redacts email- and phone-shaped tokens from text (matching Go's fieldtriage.ContactShape), leaving URLs and prose intact. */
+export function scrubContactTokens(text: string, replacement = "[redacted]"): string {
+  if (!text) return text;
+  return text.replace(CONTACT_EMAIL_GLOBAL, replacement).replace(CONTACT_PHONE_GLOBAL, replacement);
+}
+
 /** fieldtriage.PersonalValue: a saved or typed value with a contact shape, or one that names a guarded subject. Reads up to MAX_PERSONAL_RUNES. */
 export function personalValue(s: unknown): boolean {
   if (!readable(s) || personalShape(s) || mixedScript(s)) return true;

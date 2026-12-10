@@ -52,9 +52,15 @@ function matches(node: MEl, sel: string): boolean {
       if (node.tag !== tagMatch[0].toLowerCase()) continue;
       rest = rest.slice(tagMatch[0].length);
     }
-    if (!tagMatch && !rest.startsWith(".") && !rest.startsWith("[")) continue;
+    if (!tagMatch && !rest.startsWith(".") && !rest.startsWith("[") && !rest.startsWith("#")) continue;
     while (rest.length > 0 && ok) {
-      if (rest.startsWith(".")) {
+      if (rest.startsWith("#")) {
+        const idMatch = rest.match(/^#([a-zA-Z0-9_-]+)/);
+        if (idMatch) {
+          if (node.getAttribute("id") !== idMatch[1]!) ok = false;
+          rest = rest.slice(idMatch[0].length);
+        } else ok = false;
+      } else if (rest.startsWith(".")) {
         const clsMatch = rest.match(/^\.([a-zA-Z0-9_-]+)/);
         if (clsMatch) {
           if (!node.classes.includes(clsMatch[1]!)) ok = false;
@@ -153,6 +159,51 @@ describe("readJobInfo", () => {
     expect(info.title).toBe("Member of Technical Staff (Applied AI Engineer, Agent Capabilities)");
     expect(info.company).toBe("Perplexity");
     expect(info.description).toContain("Perplexity Computer is one of the defining products");
+  });
+
+  test("strips form nodes, prefilled applicant values, and logged-in account chrome from #content fallback", () => {
+    const doc = makeDoc([
+      el("meta", { property: "og:title", content: "Staff Distributed Systems Engineer" }),
+      el("meta", { property: "og:description", content: "Remote" }),
+      el("div", { id: "content" }, "", [
+        el("header", {}, "Signed in as Ada Lovelace ada@example.com"),
+        el("div", { class: "account-menu" }, "Account: Ada Lovelace (555-019-2834)"),
+        el("nav", {}, "My Applications Profile Sign Out"),
+        el("div", { class: "posting-prose" }, "We are hiring a Staff Distributed Systems Engineer to build fault-tolerant storage engines in Go."),
+        el("form", { id: "application_form" }, "", [
+          el("input", { name: "first_name", value: "Ada" }, "Ada"),
+          el("input", { name: "email", value: "ada@example.com" }, "ada@example.com"),
+          el("textarea", { name: "cover" }, "My phone is +1 415-555-0199 and I live at 123 Main St."),
+          el("select", { name: "visa" }, "Require sponsorship"),
+        ]),
+        el("div", { role: "form" }, "Prefilled secret applicant notes 415-555-0199"),
+      ]),
+    ], "Staff Distributed Systems Engineer at Acme");
+
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("fault-tolerant storage engines in Go");
+    expect(info.description).not.toContain("Ada Lovelace");
+    expect(info.description).not.toContain("ada@example.com");
+    expect(info.description).not.toContain("555-019-2834");
+    expect(info.description).not.toContain("415-555-0199");
+    expect(info.description).not.toContain("Require sponsorship");
+    expect(info.description).not.toContain("Prefilled secret applicant notes");
+  });
+
+  test("prefers specific .job__description inside #content over the outer #content wrapper", () => {
+    const doc = makeDoc([
+      el("meta", { property: "og:title", content: "Backend Engineer" }),
+      el("meta", { property: "og:description", content: "NYC" }),
+      el("div", { id: "content" }, "", [
+        el("div", { class: "job__description" }, "Design and operate low-latency APIs and data pipelines for global customers."),
+        el("div", { class: "application-sidebar" }, "Logged in user: applicant@example.com 555-0100"),
+      ]),
+    ], "Backend Engineer at BetaCo");
+
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("low-latency APIs and data pipelines");
+    expect(info.description).not.toContain("applicant@example.com");
+    expect(info.description).not.toContain("555-0100");
   });
 });
 

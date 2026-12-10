@@ -1,6 +1,7 @@
 // Messages between the content script, the popup and the background worker.
 // The background worker is the only writer to storage.
 import { isRecord } from "./guards";
+import { scrubContactTokens } from "./legal";
 import type { Bank, FieldInfo, Settings } from "./types";
 import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
@@ -500,4 +501,47 @@ export function isCaptureReply(r: unknown): r is CaptureReply {
 export function isScanReply(r: unknown): r is ScanReply {
   return isRecord(r) && isCount(r.fields) && isCount(r.matched) && typeof r.host === "string" && typeof r.disabled === "boolean" &&
     (r.coverage === undefined || isRecord(r.coverage));
+}
+
+/** Structural keys whose values are identifiers, metadata, or URLs rather than free-text page content. */
+const SANITIZE_SKIP_KEYS: ReadonlySet<string> = new Set([
+  "id", "kind", "provider", "state", "via", "updated_at", "url", "key",
+]);
+
+function sanitizeValue(v: unknown, skipKeys: ReadonlySet<string>): unknown {
+  if (typeof v === "string") return scrubContactTokens(v);
+  if (Array.isArray(v)) return v.map(item => sanitizeValue(item, skipKeys));
+  if (isRecord(v)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v)) {
+      out[k] = skipKeys.has(k) ? val : sanitizeValue(val, skipKeys);
+    }
+    return out;
+  }
+  return v;
+}
+
+/**
+ * Request-boundary sanitizer for direct `draft` messages: strips contact-shaped tokens
+ * (emails and phone numbers) from the question and posting before leaving the browser.
+ */
+export function sanitizeDraftPayload(question: string, job: JobInfo): { question: string; job: JobInfo } {
+  return {
+    question: scrubContactTokens(question),
+    job: {
+      company: scrubContactTokens(job.company),
+      title: scrubContactTokens(job.title),
+      description: scrubContactTokens(job.description),
+    },
+  };
+}
+
+/**
+ * Request-boundary sanitizer for `jobStart` payloads: strips contact-shaped tokens from
+ * outbound request strings before leaving the browser. `resumeJob` carries only a tracked
+ * posting key (no page text) and is left intact.
+ */
+export function sanitizeJobStartPayload(kind: JobKind, request: object): object {
+  if (kind === "resumeJob") return request;
+  return sanitizeValue(request, SANITIZE_SKIP_KEYS) as object;
 }

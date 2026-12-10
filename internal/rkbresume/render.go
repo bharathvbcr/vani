@@ -114,7 +114,7 @@ func (b *builder) render(ctx context.Context, req Request, edit []byte, r reply,
 	if err := b.refuseIneligible(r, p); err != nil {
 		return Result{}, err
 	}
-	ch, err := b.ownerChoice(edit, p, keywordText(req))
+	ch, err := b.ownerChoice(edit, p, scrubKeywordText(req, b.frameScrub))
 	if err != nil {
 		return Result{}, fail(CodeEdit, "%v", err)
 	}

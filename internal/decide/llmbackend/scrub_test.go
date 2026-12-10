@@ -1,0 +1,180 @@
+package llmbackend
+
+import (
+	"context"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
+	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
+)
+
+func TestScrubberRedactsContactShapesAndOwnerHeaders(t *testing.T) {
+	sc := NewScrubber([]string{
+		"Ada Lovelace",
+		"ada.lovelace@example.com | +1 415-555-0199 | linkedin.com/in/adalovelace",
+		"US", // shorter than minOwnerScrubRunes, must not be scrubbed
+	})
+	in := "Applicant Ada Lovelace (ADA LOVELACE) at other@test.org or 650-555-0123 or linkedin.com/in/adalovelace. US role in 2021-2025 at https://acme.example/jobs."
+	got := sc.Scrub(in)
+	for _, forbidden := range []string{"Ada Lovelace", "ADA LOVELACE", "other@test.org", "650-555-0123", "linkedin.com/in/adalovelace"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("Scrub left %q in output: %q", forbidden, got)
+		}
+	}
+	for _, kept := range []string{"US role", "2021-2025", "https://acme.example/jobs", RedactedMask} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("Scrub dropped %q from output: %q", kept, got)
+		}
+	}
+	if again := sc.Scrub(got); again != got {
+		t.Errorf("Scrub is not idempotent:\nfirst:  %q\nsecond: %q", got, again)
+	}
+}
+
+func TestScrubFramesOnlyTouchesUntrustedBlocks(t *testing.T) {
+	sc := NewScrubber([]string{"Ada Lovelace"})
+	trustedPrefix := "System schema: {\"ok\":true}\nTrusted evidence: built 415-555-0199 scale demo for Ada Lovelace (trusted@example.com).\n\n"
+	trustedMid := "\nMiddle trusted instructions for Ada Lovelace (mid@example.com).\n"
+	trustedSuffix := "\nReply with JSON only."
+
+	msg := trustedPrefix +
+		BeginMarker + "\nQuestion: Why Acme?\nLeaked Ada Lovelace, leak@example.com, +1 415-555-0199.\n" + EndMarker +
+		trustedMid +
+		BeginMarker + "\nSecond untrusted block: 555-0100 and ada lovelace.\n" + EndMarker +
+		trustedSuffix
+
+	got := sc.ScrubFrames(msg)
+
+	if !strings.HasPrefix(got, trustedPrefix+BeginMarker) {
+		t.Fatalf("trusted prefix was modified:\ngot:  %q\nwant prefix: %q", got, trustedPrefix+BeginMarker)
+	}
+	if !strings.HasSuffix(got, EndMarker+trustedSuffix) {
+		t.Fatalf("trusted suffix was modified:\ngot:  %q\nwant suffix: %q", got, EndMarker+trustedSuffix)
+	}
+	if !strings.Contains(got, EndMarker+trustedMid+BeginMarker) {
+		t.Fatalf("trusted middle section was modified: %q", got)
+	}
+	for _, forbidden := range []string{"leak@example.com", "555-0100", "ada lovelace"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("untrusted token %q survived ScrubFrames: %q", forbidden, got)
+		}
+	}
+}
+
+func TestScrubFramesUnclosedMarkerFailsClosedAndNoMarkerUnchanged(t *testing.T) {
+	sc := NewScrubber([]string{"Ada Lovelace"})
+	plain := "Trusted only: Ada Lovelace at ada@example.com (415-555-0199)."
+	if got := sc.ScrubFrames(plain); got != plain {
+		t.Errorf("text without markers changed:\ngot:  %q\nwant: %q", got, plain)
+	}
+
+	unclosed := "Trusted prefix.\n" + BeginMarker + "\nLeaked Ada Lovelace at ada@example.com"
+	got := sc.ScrubFrames(unclosed)
+	if !strings.HasPrefix(got, "Trusted prefix.\n"+BeginMarker) {
+		t.Errorf("trusted prefix before unclosed marker changed: %q", got)
+	}
+	if strings.Contains(got, "Ada Lovelace") || strings.Contains(got, "ada@example.com") {
+		t.Errorf("unclosed marker did not fail closed: %q", got)
+	}
+}
+
+type captureProvider struct {
+	lastReq llm.Request
+	gated   bool
+	priced  bool
+}
+
+func (c *captureProvider) Name() string { return "capture" }
+func (c *captureProvider) Capability(model string) (llm.Capability, bool) {
+	return llm.Capability{Provider: "capture", Model: model, MaxOutputTokens: 4096}, true
+}
+func (c *captureProvider) Stream(_ context.Context, req llm.Request) (llm.Stream, error) {
+	c.lastReq = req
+	return &oneShotStream{text: "ok"}, nil
+}
+func (c *captureProvider) AttemptGateSupported() bool       { return c.gated }
+func (c *captureProvider) AppliedMaxTokens(llm.Request) int { return 2048 }
+func (c *captureProvider) RejectionUnbilled(s int) bool     { return s == 400 }
+func (c *captureProvider) ReplayableOn(a, b string) bool    { return a == b }
+func (c *captureProvider) PriceOf(string) (budget.Prices, bool) {
+	if !c.priced {
+		return budget.Prices{}, false
+	}
+	return budget.Prices{Rates: budget.Rates{Input: 1000, Output: 2000, CacheWrite: 1000, CacheRead: 1000}}, true
+}
+
+type oneShotStream struct {
+	text string
+	done bool
+}
+
+func (s *oneShotStream) Next() (llm.Chunk, error) {
+	if s.done {
+		return llm.Chunk{}, io.EOF
+	}
+	s.done = true
+	return llm.Chunk{Kind: llm.ChunkText, Text: s.text}, nil
+}
+func (s *oneShotStream) Response() (llm.Response, error) {
+	return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock{Text: s.text}}}}, nil
+}
+func (s *oneShotStream) Close() error { return nil }
+
+func TestScrubbingProviderInterceptsStreamWithoutMutatingCallerAndForwardsContracts(t *testing.T) {
+	inner := &captureProvider{gated: true, priced: true}
+	wrapped := WrapScrubbing(inner, []string{"Ada Lovelace"})
+
+	origUser := "Trusted evidence.\n" + BeginMarker + "\nAda Lovelace ada@example.com 415-555-0199\n" + EndMarker + "\nTrusted end."
+	req := llm.Request{
+		Model:  "test-model",
+		System: "Trusted system prompt mentioning Ada Lovelace and support@example.com",
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: origUser}}},
+		},
+	}
+
+	reply, err := Turn(context.Background(), wrapped, req)
+	if err != nil || reply != "ok" {
+		t.Fatalf("Turn = (%q, %v), want (ok, nil)", reply, err)
+	}
+	// Caller's original request slice must not have been mutated.
+	if got := req.Messages[0].Content[0].(llm.TextBlock).Text; got != origUser {
+		t.Fatalf("caller request was mutated in place: %q", got)
+	}
+	// System prompt must be byte-for-byte unchanged.
+	if inner.lastReq.System != req.System {
+		t.Errorf("System prompt changed: %q", inner.lastReq.System)
+	}
+	sent := inner.lastReq.Messages[0].Content[0].(llm.TextBlock).Text
+	for _, forbidden := range []string{"Ada Lovelace", "ada@example.com", "415-555-0199"} {
+		if strings.Contains(sent, forbidden) {
+			t.Errorf("PII %q reached underlying provider: %q", forbidden, sent)
+		}
+	}
+	if !strings.HasPrefix(sent, "Trusted evidence.\n"+BeginMarker) || !strings.HasSuffix(sent, EndMarker+"\nTrusted end.") {
+		t.Errorf("trusted frame boundaries altered: %q", sent)
+	}
+
+	// Verify optional Manvi/Vani provider contracts are forwarded.
+	var p any = wrapped
+	if g, ok := p.(transport.AttemptGatedProvider); !ok || !g.AttemptGateSupported() {
+		t.Error("AttemptGateSupported not forwarded")
+	}
+	if r, ok := p.(budget.MaxTokensReporter); !ok || r.AppliedMaxTokens(req) != 2048 {
+		t.Error("AppliedMaxTokens not forwarded")
+	}
+	if r, ok := p.(budget.UnbilledRejector); !ok || !r.RejectionUnbilled(400) {
+		t.Error("RejectionUnbilled not forwarded")
+	}
+	if r, ok := p.(llm.ReasoningReplayer); !ok || !r.ReplayableOn("m", "m") || r.ReplayableOn("a", "b") {
+		t.Error("ReplayableOn not forwarded")
+	}
+	if pr, ok := p.(budget.Pricer); !ok {
+		t.Error("PriceOf not forwarded")
+	} else if _, ok := pr.PriceOf("test-model"); !ok {
+		t.Error("PriceOf returned false")
+	}
+}
