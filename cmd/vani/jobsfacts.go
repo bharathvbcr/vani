@@ -82,8 +82,13 @@ type jobsResident struct {
 	lookups semantic.Lookups
 	memo    *rankMemo
 
-	// mu orders Advance with the Snapshot it labels: gen counts the Advances
-	// that changed the records, so two reads with one gen saw the same records.
+	// advanceMu serializes Reader.Advance with the generation and Snapshot it
+	// labels. Lock order: advanceMu before mu. find never acquires advanceMu, so
+	// stale-while-revalidate finds never wait on an in-flight Advance or fold.
+	advanceMu sync.Mutex
+
+	// mu guards gen, readGen, finds, refresh state, and closed. It is never
+	// held across disk I/O or Reader.Advance.
 	mu  sync.Mutex
 	gen uint64
 
@@ -133,9 +138,11 @@ type jobsResident struct {
 	lastRefresh *findRefresh
 	// matchHook (nil: none) runs in each find just before its match, with mu
 	// released; viewHook (nil: none) in a refresh between its snapshot and
-	// its view's install, with mu released. Tests set them.
-	matchHook func()
-	viewHook  func()
+	// its view's install, with mu released; advanceHook (nil: none) runs inside
+	// advance with advanceMu held and mu released. Tests set them.
+	matchHook   func()
+	viewHook    func()
+	advanceHook func()
 
 	// cfgMu guards cfg, the config a find read last (jobsResident.config), and
 	// configReads, how many times a find read and validated the file.
@@ -148,26 +155,38 @@ type jobsResident struct {
 // generation the snapshot belongs to. A find after it reads these records or
 // newer (readGen).
 func (r *jobsResident) read() (ledger.Snapshot, uint64, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.advance(); err != nil {
+	r.advanceMu.Lock()
+	defer r.advanceMu.Unlock()
+	gen, err := r.advance()
+	if err != nil {
 		return ledger.Snapshot{}, 0, err
 	}
-	r.readGen = r.gen
-	return r.rd.Snapshot(), r.gen, nil
+	snap := r.rd.Snapshot()
+	r.mu.Lock()
+	if gen > r.readGen {
+		r.readGen = gen
+	}
+	r.mu.Unlock()
+	return snap, gen, nil
 }
 
 // advance advances the Reader to the events file's end, counting a change in
-// gen. r.mu is held.
-func (r *jobsResident) advance() error {
+// gen. r.advanceMu is held; r.mu is not.
+func (r *jobsResident) advance() (uint64, error) {
+	if r.advanceHook != nil {
+		r.advanceHook()
+	}
 	changed, err := r.rd.Advance()
 	if err != nil {
-		return fmt.Errorf("jobs: read the ledger: %w", err)
+		return 0, fmt.Errorf("jobs: read the ledger: %w", err)
 	}
+	r.mu.Lock()
 	if changed {
 		r.gen++
 	}
-	return nil
+	gen := r.gen
+	r.mu.Unlock()
+	return gen, nil
 }
 
 // now is the resident's clock.
@@ -257,30 +276,40 @@ func (r *jobsResident) refreshView() error {
 			return err
 		}
 	}
-	// The advance, and any checkpoint save it makes (ReaderOptions.SaveAfter,
-	// shared with the views' read), run under mu, as read() runs them: the
-	// generation must label the records it counts. A find that arrives
-	// meanwhile waits to pick its view until they end: about 1.5 s measured
-	// when a refresh folded 9 MiB of events and saved the checkpoint.
+	// advanceMu serializes Advance with the generation and Snapshot it labels,
+	// while mu stays released across the fold so stale-while-revalidate finds
+	// pick their current view and hydrate lock-free without waiting.
+	r.advanceMu.Lock()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
+		r.advanceMu.Unlock()
 		return errResidentClosed
 	}
+	r.mu.Unlock()
 	at := r.now()
-	if err := r.advance(); err != nil {
-		r.mu.Unlock()
+	gen, err := r.advance()
+	if err != nil {
+		r.advanceMu.Unlock()
 		return err
 	}
-	if r.finds != nil && r.finds.gen == r.gen {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		r.advanceMu.Unlock()
+		return errResidentClosed
+	}
+	if r.finds != nil && r.finds.gen == gen {
 		v := *r.finds
 		v.at = at
 		r.finds = &v
 		r.mu.Unlock()
+		r.advanceMu.Unlock()
 		return nil
 	}
-	snap, gen := r.rd.Snapshot(), r.gen
 	r.mu.Unlock()
+	snap := r.rd.Snapshot()
+	r.advanceMu.Unlock()
 	if r.viewHook != nil {
 		r.viewHook()
 	}

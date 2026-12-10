@@ -306,6 +306,61 @@ func replayFrom(src io.Reader, recs map[posting.Key]*slot, rd io.ReaderAt, lean 
 	}
 }
 
+// replayCowFrom folds events from src starting at byte base into copy-on-write
+// editors for Reader's immutable snapshots, stripping descriptions just like
+// replayFrom with a leanState.
+func replayCowFrom(src io.Reader, slots *cowSlotEditor, bodies *cowEditor[leanBody], fps *cowEditor[[16]byte], base int64) (good, last int64, torn bool, err error) {
+	r := bufio.NewReaderSize(src, 256*1024)
+	in := interner{}
+	good, last = base, base
+	var stripBuf []byte
+	for n := 1; ; n++ {
+		line, raw, hadNL, err := readLine(r)
+		if errors.Is(err, io.EOF) {
+			return good, last, false, nil
+		}
+		if err != nil {
+			return good, last, false, fmt.Errorf("%w: line %d: %v", ErrCorrupt, n, err)
+		}
+		if !hadNL {
+			return good, last, true, nil
+		}
+		var e Event
+		dec, cut, fp, spanned := line, 0, [16]byte{}, false
+		if l, start, end, ok := stripDescriptionSpan(line, stripBuf); ok {
+			dec, cut, stripBuf = l, end-start, l
+			fp, spanned = BodyFingerprint(line[start:end]), true
+		}
+		perr := json.Unmarshal(dec, &e)
+		if perr == nil {
+			perr = validate(e)
+		}
+		if perr != nil {
+			valid := json.Valid(line)
+			if _, pe := r.Peek(1); errors.Is(pe, io.EOF) && !valid {
+				return good, last, true, nil
+			}
+			return good, last, false, fmt.Errorf("%w: line %d: %v", ErrCorrupt, n, perr)
+		}
+		s := slots.slotFor(e)
+		fold(&s.Record, e, in)
+		if e.Posting != nil {
+			if !spanned {
+				fp = bodyFingerprintOf(s.Posting.Description)
+			}
+			fps.set(e.Key, fp)
+			if cut > 0 {
+				s.BodyEvicted = true
+				bodies.set(e.Key, leanBody{off: good, n: int32(raw), fp: fp})
+			} else {
+				bodies.del(e.Key)
+			}
+		}
+		last = good
+		good += int64(raw)
+	}
+}
+
 // Snapshot is the folded state read from a ledger directory without its lock.
 type Snapshot struct {
 	Records []Record // sorted by Key

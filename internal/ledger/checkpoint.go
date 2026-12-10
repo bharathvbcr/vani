@@ -76,40 +76,104 @@ var errCheckpointBusy = errors.New("another process is writing it")
 
 // SaveCheckpoint writes the Reader's fold to ReaderOptions.Checkpoint now.
 func (r *Reader) SaveCheckpoint() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.ev == nil {
+	st, ok := r.acquireState()
+	if !ok {
 		return ErrClosed
 	}
+	defer st.file.release()
 	if r.opts.Checkpoint == "" {
 		return errors.New("ledger: no checkpoint file configured")
 	}
-	err := r.saveCheckpoint()
+	err := r.saveCheckpointState(st)
 	r.noteSave(err)
 	return err
 }
 
-// maybeSave saves after a fold of at least SaveAfter bytes. Caller holds r.mu
-// (or owns r alone, in OpenReader).
-func (r *Reader) maybeSave() {
-	if r.opts.Checkpoint == "" || r.opts.SaveAfter <= 0 || r.info.Folded < r.opts.SaveAfter || r.stale {
+// maybeSaveSync saves synchronously after OpenReader when folded >= SaveAfter.
+func (r *Reader) maybeSaveSync(st *readerState, folded int64) {
+	if r.opts.Checkpoint == "" || r.opts.SaveAfter <= 0 || folded < r.opts.SaveAfter {
 		return
 	}
-	r.noteSave(r.saveCheckpoint())
+	r.noteSave(r.saveCheckpointState(st))
+}
+
+// maybeSaveAsync schedules a background checkpoint save for the newly published
+// immutable readerState when Advance folded at least SaveAfter bytes. At most
+// one background worker runs at a time; newer states coalesce in ckptPending.
+func (r *Reader) maybeSaveAsync(st *readerState, folded int64) {
+	if r.opts.Checkpoint == "" || r.opts.SaveAfter <= 0 || folded < r.opts.SaveAfter {
+		return
+	}
+	if !st.file.acquire() {
+		return
+	}
+	r.ckptMu.Lock()
+	if r.closed.Load() {
+		r.ckptMu.Unlock()
+		st.file.release()
+		return
+	}
+	if r.ckptRunning {
+		old := r.ckptPending
+		r.ckptPending = st
+		r.ckptMu.Unlock()
+		if old != nil {
+			old.file.release()
+		}
+		return
+	}
+	r.ckptRunning = true
+	r.ckptWG.Add(1)
+	r.ckptMu.Unlock()
+	go r.runCheckpointWorker(st)
+}
+
+func (r *Reader) runCheckpointWorker(st *readerState) {
+	defer r.ckptWG.Done()
+	for st != nil {
+		err := r.saveCheckpointState(st)
+		st.file.release()
+		r.noteSave(err)
+
+		r.ckptMu.Lock()
+		if r.closed.Load() || r.ckptPending == nil {
+			pending := r.ckptPending
+			r.ckptPending = nil
+			r.ckptRunning = false
+			r.ckptMu.Unlock()
+			if pending != nil {
+				pending.file.release()
+			}
+			return
+		}
+		st = r.ckptPending
+		r.ckptPending = nil
+		r.ckptMu.Unlock()
+	}
 }
 
 func (r *Reader) noteSave(err error) {
+	var status string
 	switch {
 	case err == nil:
-		r.info.Saved = "saved"
+		status = "saved"
 	case errors.Is(err, errCheckpointBusy):
-		r.info.Saved = "skipped: " + err.Error()
+		status = "skipped: " + err.Error()
 	default:
-		r.info.Saved = "failed: " + err.Error()
+		status = "failed: " + err.Error()
 	}
+	r.infoMu.Lock()
+	r.info.Saved = status
+	r.infoMu.Unlock()
 }
 
-func (r *Reader) saveCheckpoint() error {
+// saveCheckpointState encodes and atomically writes an immutable readerState
+// without copying records or taking any read lock. Caller holds a reference on
+// st.file (or owns st exclusively in OpenReader).
+func (r *Reader) saveCheckpointState(st *readerState) error {
+	if r.checkpointHook != nil {
+		r.checkpointHook()
+	}
 	lock, err := filelock.TryAcquire(r.opts.Checkpoint + ".lock")
 	if errors.Is(err, filelock.ErrWouldBlock) {
 		return errCheckpointBusy
@@ -118,15 +182,15 @@ func (r *Reader) saveCheckpoint() error {
 		return fmt.Errorf("ledger: checkpoint lock: %w", err)
 	}
 	defer lock.Release()
-	ck := checkpointFile{Format: checkpointFormat, Schema: SchemaVersion, ID: r.id,
-		Good: r.good, Last: r.last, LastSum: r.lastSum}
-	recs := sorted(r.recs)
+	ck := checkpointFile{Format: checkpointFormat, Schema: SchemaVersion, ID: st.id,
+		Good: st.good, Last: st.last, LastSum: st.lastSum}
+	recs := st.sortedRecords()
 	ck.Entries = make([]checkpointEntry, len(recs))
 	var withBody []int
 	for i, rec := range recs {
 		e := checkpointEntry{Record: rec}
-		e.FP, e.HasFP = r.lean.fps[rec.Key]
-		if b, ok := r.lean.bodies[rec.Key]; ok && rec.BodyEvicted {
+		e.FP, e.HasFP = st.fps.get(rec.Key)
+		if b, ok := st.bodies.get(rec.Key); ok && rec.BodyEvicted {
 			e.HasBody, e.BodyOff, e.BodyN = true, b.off, b.n
 			withBody = append(withBody, i)
 		}
@@ -134,7 +198,7 @@ func (r *Reader) saveCheckpoint() error {
 	}
 	for s := range min(checkpointSamples, len(withBody)) {
 		e := ck.Entries[withBody[s*len(withBody)/min(checkpointSamples, len(withBody))]]
-		sum, err := lineSum(r.ev, e.BodyOff, e.BodyOff+int64(e.BodyN))
+		sum, err := lineSum(st.file.f, e.BodyOff, e.BodyOff+int64(e.BodyN))
 		if err != nil {
 			return fmt.Errorf("ledger: checkpoint sample: %w", err)
 		}
@@ -150,72 +214,74 @@ func (r *Reader) saveCheckpoint() error {
 	return atomicfile.Write(r.opts.Checkpoint, buf.Bytes())
 }
 
-// loadCheckpoint installs the checkpoint into r when it describes the events
-// file r.ev (size bytes long), and returns why not otherwise. On a non-empty
-// answer r's fold state is unspecified; the caller resets it.
-func (r *Reader) loadCheckpoint(size int64) string {
+// loadCheckpoint decodes the checkpoint when it describes the events file ev
+// (with file ID id and size bytes), returning populated copy-on-write editors
+// and offsets. On a non-empty why, the checkpoint is ignored.
+func (r *Reader) loadCheckpoint(ev *os.File, id FileID, size int64) (*cowSlotEditor, *cowEditor[leanBody], *cowEditor[[16]byte], int64, int64, [32]byte, string) {
 	f, err := atomicfile.Open(r.opts.Checkpoint)
 	if errors.Is(err, os.ErrNotExist) {
-		return "no checkpoint yet"
+		return nil, nil, nil, 0, 0, [32]byte{}, "no checkpoint yet"
 	}
 	if err != nil {
-		return err.Error()
+		return nil, nil, nil, 0, 0, [32]byte{}, err.Error()
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return err.Error()
+		return nil, nil, nil, 0, 0, [32]byte{}, err.Error()
 	}
 	if !fi.Mode().IsRegular() || fi.Size() > maxCheckpointBytes {
-		return "the checkpoint is not a regular file of a plausible size"
+		return nil, nil, nil, 0, 0, [32]byte{}, "the checkpoint is not a regular file of a plausible size"
 	}
 	var ck checkpointFile
 	if err := gob.NewDecoder(bufio.NewReaderSize(f, 1<<20)).Decode(&ck); err != nil {
-		return "unreadable: " + err.Error()
+		return nil, nil, nil, 0, 0, [32]byte{}, "unreadable: " + err.Error()
 	}
 	switch {
 	case ck.Format != checkpointFormat || ck.Schema != SchemaVersion:
-		return fmt.Sprintf("format %d schema %d, this build reads %d and %d", ck.Format, ck.Schema, checkpointFormat, SchemaVersion)
-	case ck.ID != r.id:
-		return "it was taken of another events file"
+		return nil, nil, nil, 0, 0, [32]byte{}, fmt.Sprintf("format %d schema %d, this build reads %d and %d", ck.Format, ck.Schema, checkpointFormat, SchemaVersion)
+	case ck.ID != id:
+		return nil, nil, nil, 0, 0, [32]byte{}, "it was taken of another events file"
 	case ck.Good < 0 || ck.Good > size:
-		return "the events file is shorter than the checkpoint"
+		return nil, nil, nil, 0, 0, [32]byte{}, "the events file is shorter than the checkpoint"
 	}
 	if ck.Good > 0 {
-		if sum, err := lineSum(r.ev, ck.Last, ck.Good); err != nil || sum != ck.LastSum {
-			return "the last line it covers changed"
+		if sum, err := lineSum(ev, ck.Last, ck.Good); err != nil || sum != ck.LastSum {
+			return nil, nil, nil, 0, 0, [32]byte{}, "the last line it covers changed"
 		}
 	}
 	for _, s := range ck.Samples {
 		if s.Off < 0 || s.Off+int64(s.N) > ck.Good {
-			return "a sampled line is outside the bytes it covers"
+			return nil, nil, nil, 0, 0, [32]byte{}, "a sampled line is outside the bytes it covers"
 		}
-		if sum, err := lineSum(r.ev, s.Off, s.Off+int64(s.N)); err != nil || sum != s.Sum {
-			return "a sampled line changed"
+		if sum, err := lineSum(ev, s.Off, s.Off+int64(s.N)); err != nil || sum != s.Sum {
+			return nil, nil, nil, 0, 0, [32]byte{}, "a sampled line changed"
 		}
 	}
+	slots := newCowSlotEditor()
+	bodies := newCowEditor[leanBody]()
+	fps := newCowEditor[[16]byte]()
 	in := interner{}
 	for i := range ck.Entries {
 		e := &ck.Entries[i]
 		k := e.Record.Key
-		if _, dup := r.recs[k]; dup || k == "" {
-			return fmt.Sprintf("a duplicate or empty key %q", k)
+		if _, dup := slots.ed.get(k); dup || k == "" {
+			return nil, nil, nil, 0, 0, [32]byte{}, fmt.Sprintf("a duplicate or empty key %q", k)
 		}
 		s := &slot{Record: e.Record}
 		internRecord(&s.Record, in)
-		r.recs[k] = s
+		slots.ed.set(k, s)
 		if e.HasFP {
-			r.lean.fps[k] = e.FP
+			fps.set(k, e.FP)
 		}
 		if e.HasBody {
 			if e.BodyOff < 0 || e.BodyN <= 1 || e.BodyOff+int64(e.BodyN) > ck.Good || !s.BodyEvicted {
-				return fmt.Sprintf("the body of %s is outside the bytes it covers", k)
+				return nil, nil, nil, 0, 0, [32]byte{}, fmt.Sprintf("the body of %s is outside the bytes it covers", k)
 			}
-			r.lean.bodies[k] = leanBody{off: e.BodyOff, n: e.BodyN, fp: e.FP}
+			bodies.set(k, leanBody{off: e.BodyOff, n: e.BodyN, fp: e.FP})
 		}
 	}
-	r.good, r.last, r.lastSum = ck.Good, ck.Last, ck.LastSum
-	return ""
+	return slots, bodies, fps, ck.Good, ck.Last, ck.LastSum, ""
 }
 
 // internRecord gives a decoded record what fold gives a replayed one: a
