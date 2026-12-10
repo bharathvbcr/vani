@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -33,6 +34,43 @@ var maxGraphQLBody int64 = 2 << 20
 
 // ErrBoardNotFound is returned when Ashby has no such job board.
 var ErrBoardNotFound = srcutil.ErrBoardNotFound
+
+// MaxDetails is the most detail requests one GraphQL-fallback board spends in
+// one run.
+const MaxDetails = 300
+
+// errDetailGone is a job detail answering 404, 410, or a null jobPosting under
+// a board list that answered: the job closed after it was listed. Deliberately
+// not ErrBoardNotFound.
+var errDetailGone = errors.New("detail is gone")
+
+// Stats counts what one GraphQL-fallback List did. Every distinct listed job is
+// counted once, in Reused, Fetched, Refreshed, Skipped, Prefiltered, Deferred,
+// Gone or Unanswered.
+type Stats struct {
+	Listed int `json:"listed"`
+	// Reused jobs were returned as stored, with no request.
+	Reused int `json:"reused"`
+	// Fetched jobs were new and got a detail request; Refreshed jobs were stored
+	// and were re-read on their turn.
+	Fetched   int `json:"fetched"`
+	Refreshed int `json:"refreshed,omitempty"`
+	// Skipped jobs answered their detail and are not listed (unlisted, or a bad
+	// row skipped under a BadRowSink).
+	Skipped int `json:"skipped,omitempty"`
+	// Prefiltered jobs were new and dropped by DropListed without a request.
+	Prefiltered int `json:"prefiltered,omitempty"`
+	// Deferred jobs were new but past MaxDetails: fetched on a later run. Not
+	// being stored, their absence ages nothing.
+	Deferred int `json:"deferred,omitempty"`
+	// Gone jobs answered their detail with 404, 410, or a null jobPosting:
+	// closed since the board listed them.
+	Gone int `json:"gone,omitempty"`
+	// Unanswered jobs' detail request failed transiently (srcutil.DetailMisses)
+	// or was left after a rate limit: a stored one was returned as stored, a
+	// new one was left for a later run like a deferred one.
+	Unanswered int `json:"unanswered,omitempty"`
+}
 
 const baseURL = "https://api.ashbyhq.com/posting-api/job-board/"
 
@@ -329,44 +367,126 @@ func (s *source) listJobBoard(ctx context.Context, b sources.Board) ([]posting.P
 			teams[t.ID] = name
 		}
 	}
+	keys := make([]posting.Key, len(jobs))
 	seenID := map[string]bool{}
 	for i, j := range jobs {
 		id := strings.TrimSpace(j.ID)
-		if _, err := posting.AshbyKey(b.Token, id); err != nil {
+		key, err := posting.AshbyKey(b.Token, id)
+		if err != nil {
 			return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
 		}
 		if seenID[strings.ToLower(id)] {
 			return nil, fmt.Errorf("ashby %q: job %d: duplicate id %q", b.Token, i, id)
 		}
 		seenID[strings.ToLower(id)] = true
+		keys[i] = key
 	}
 	seen := s.now()
-	out := make([]posting.Posting, 0, len(jobs))
-	for i, j := range jobs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		id := strings.TrimSpace(j.ID)
-		detail, err := s.readDetail(ctx, b, id)
-		if err != nil {
-			return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
-		}
-		p, keep, err := detail.posting(b, j, teams, seen)
-		if err != nil {
-			return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
-		}
-		if keep {
-			out = append(out, p)
+	hasStored := s.forms != nil && s.forms.opt.Stored != nil
+	stored := map[posting.Key]posting.Posting{}
+	if hasStored {
+		for _, p := range s.forms.opt.Stored(b) {
+			stored[p.Key] = p
 		}
 	}
-	return out, nil
+	plan := make([]srcutil.DetailRow, len(jobs))
+	for i, j := range jobs {
+		key := keys[i]
+		_, ok := stored[key]
+		plan[i] = srcutil.DetailRow{
+			ID:       strings.ToLower(strings.TrimSpace(j.ID)),
+			Stored:   ok,
+			Unusable: ok && s.forms != nil && srcutil.Marked(s.forms.opt.Unusable, key),
+		}
+		if hasStored && !ok && s.forms.opt.DropListed != nil {
+			plan[i].Drop = s.forms.opt.DropListed(listedPosting(b, j, teams))
+		}
+	}
+	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
+	if !hasStored && pl.Deferred > 0 {
+		// Without stored postings a deferred job cannot be told from a stored one,
+		// and leaving out a stored one would age it as absent.
+		return nil, fmt.Errorf("ashby %q: %w: the board lists %d jobs and each costs a detail request, over the %d limit",
+			b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
+	}
+	st := Stats{Listed: len(jobs), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	if s.forms != nil && s.forms.opt.DetailReport != nil {
+		defer func() { s.forms.opt.DetailReport(b, st) }()
+	}
+	// Pass 0 so CountBadRows does not double-count total alongside DetailStep.
+	rows := srcutil.NewRows(ctx, b, 0)
+	formFailures := 0
+	res, err := srcutil.DetailStep{
+		Board: b, Rows: len(jobs), Plan: pl, CanDefer: hasStored,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			j := jobs[i]
+			detail, err := s.readDetail(ctx, b, strings.TrimSpace(j.ID), &formFailures)
+			if err != nil {
+				return nil, err
+			}
+			p, keep, err := detail.posting(b, j, teams, seen)
+			if err != nil {
+				if ferr := rows.Bad(err); ferr != nil {
+					return nil, ferr
+				}
+				return nil, nil
+			}
+			if !keep {
+				return nil, nil
+			}
+			return &p, nil
+		},
+		Reuse: func(i int) posting.Posting {
+			p := stored[keys[i]]
+			p.SeenAt = seen
+			return p
+		},
+		Gone: errDetailGone,
+		GoneErr: func(gone, fetch int) error {
+			return fmt.Errorf("ashby %q: %d of %d job details are not on the board; the detail endpoint is not answering", b.Token, gone, fetch)
+		},
+		FetchErr: func(i int, err error) error {
+			return fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
+		},
+		DoneErr: func(err error) error { return fmt.Errorf("ashby %q: %w", b.Token, err) },
+	}.Run(ctx)
+	st.Reused, st.Fetched, st.Refreshed, st.Skipped, st.Gone, st.Unanswered = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Done(); err != nil {
+		return nil, fmt.Errorf("ashby %q: %w", b.Token, err)
+	}
+	return srcutil.Postings(res.Slots), nil
+}
+
+func isGoneHTTP(err error) bool {
+	if errors.Is(err, srcutil.ErrBoardNotFound) {
+		return true
+	}
+	var se *egress.StatusError
+	return errors.As(err, &se) && se.Code == http.StatusGone
+}
+
+// listedPosting is what a job-board GraphQL row says of its job before any
+// detail: the fields DropListed may judge.
+func listedPosting(b sources.Board, j boardJob, teams map[string]string) posting.Posting {
+	return posting.Posting{
+		ATS:        posting.Ashby,
+		Company:    b.Company,
+		Title:      srcutil.Title(j.Title),
+		Location:   strings.TrimSpace(j.LocationName),
+		Remote:     strings.EqualFold(strings.TrimSpace(j.WorkplaceType), "Remote"),
+		Department: teams[j.TeamID],
+	}
 }
 
 // readDetail reads one posting's detail through the job-board GraphQL, with its
-// application form. A reply that errors with no posting at all may be the
-// form's doing, so it is asked once more without the form: the form is not
-// worth the posting. An answer that still has no posting is the real failure.
-func (s *source) readDetail(ctx context.Context, b sources.Board, id string) (postingPayload, error) {
+// application form unless formFailures has reached maxFormFailures. A reply
+// that errors with no posting at all may be the form's doing, so it is asked
+// once more without the form: the form is not worth the posting. An answer that
+// still has no posting is the real failure.
+func (s *source) readDetail(ctx context.Context, b sources.Board, id string, formFailures *int) (postingPayload, error) {
 	post := func(withForm bool) (d postingPayload, err error) {
 		req := gqlRequest{
 			OperationName: jobPostingOp,
@@ -377,18 +497,22 @@ func (s *source) readDetail(ctx context.Context, b sources.Board, id string) (po
 			},
 		}
 		if err := srcutil.PostJSONLimit(ctx, s.d, graphQLURL(jobPostingOp), req, nil, maxGraphQLBody, &d); err != nil {
-			if errors.Is(err, srcutil.ErrBoardNotFound) {
-				err = fmt.Errorf("job %s is not on the board", id)
+			if isGoneHTTP(err) {
+				return postingPayload{}, errDetailGone
 			}
 			return postingPayload{}, err
 		}
 		return d, nil
 	}
-	detail, err := post(true)
+	askForm := formFailures == nil || *formFailures < maxFormFailures
+	detail, err := post(askForm)
 	if err != nil {
 		return detail, err
 	}
-	if gqlMessage(detail.Errors) != "" && detail.Data.JobPosting == nil {
+	if askForm && gqlMessage(detail.Errors) != "" && detail.Data.JobPosting == nil {
+		if formFailures != nil {
+			*formFailures++
+		}
 		if detail, err = post(false); err != nil {
 			return detail, err
 		}
@@ -397,7 +521,7 @@ func (s *source) readDetail(ctx context.Context, b sources.Board, id string) (po
 		return detail, errors.New(msg)
 	}
 	if detail.Data.JobPosting == nil {
-		return detail, fmt.Errorf("job %s is not on the board", id)
+		return detail, errDetailGone
 	}
 	return detail, nil
 }

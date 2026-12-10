@@ -74,6 +74,20 @@ type FormOptions struct {
 	// Report, when set, receives each board's form counts after List reads it.
 	// The counts carry no question text.
 	Report func(sources.Board, FormStats)
+	// Stored returns the postings an earlier run stored for b: every record
+	// under b.KeyPrefix(), whatever its status. Used by the GraphQL fallback
+	// (listJobBoard) to reuse stored postings and defer new rows past MaxDetails.
+	Stored func(b sources.Board) []posting.Posting
+	// Unusable reports a stored posting whose text must not be reused (see
+	// srcutil.DetailRow.Unusable). Used by the GraphQL fallback. Nil marks none.
+	Unusable func(k posting.Key) bool
+	// DropListed reports whether the engine drops a posting before triage from
+	// what a GraphQL board row says (no description). A new job it drops is
+	// neither fetched nor returned when Stored is set. Nil drops nothing.
+	DropListed func(p posting.Posting) bool
+	// DetailReport, when set, receives each GraphQL-fallback board's detail
+	// counts, once, whether the board then succeeded or failed on a detail.
+	DetailReport func(sources.Board, Stats)
 }
 
 // FormStats counts what one board's form step did. Every posting the posting

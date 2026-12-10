@@ -263,11 +263,23 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.Greenhouse] = gh
-	ab, err := w.ashbySource(d, policy)
+	ab, err := w.ashbySourceWith(d, policy, storedFor, unusable.has)
 	if err != nil {
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.Ashby] = ab
+	// BambooHR's list has no description either: stored postings are reused,
+	// listed rows prefiltered, and at most bamboohr.MaxDetails requests go out
+	// per board per run.
+	srcs[posting.BambooHR] = bamboohr.NewWith(d, bamboohr.Options{
+		Stored:     storedFor,
+		Unusable:   unusable.has,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st bamboohr.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, bambooHRFetch(st))
+		},
+	})
 	// Workday costs a detail request per posting: stored postings are reused
 	// and new ones the title rule drops are never fetched, so a large board
 	// spends at most workday.MaxDetails requests a run.
@@ -941,6 +953,10 @@ func (u *unusableKeys) has(k posting.Key) bool {
 // reused while a posting's text is unchanged, a posting the policy drops is
 // never asked, and a board spends at most ashby.MaxFormsPerBoard requests a run.
 func (w *wired) ashbySource(d egress.Doer, policy pipeline.DropPolicy) (sources.Source, error) {
+	return w.ashbySourceWith(d, policy, nil, nil)
+}
+
+func (w *wired) ashbySourceWith(d egress.Doer, policy pipeline.DropPolicy, stored func(sources.Board) []posting.Posting, unusable func(posting.Key) bool) (sources.Source, error) {
 	return ashby.NewWithForms(d, ashby.FormOptions{
 		Known: func(k posting.Key) (posting.Posting, bool) {
 			r, ok := w.led.Get(k)
@@ -950,6 +966,13 @@ func (w *wired) ashbySource(d egress.Doer, policy pipeline.DropPolicy) (sources.
 		KeepsBody: w.keepsBody,
 		Report: func(b sources.Board, st ashby.FormStats) {
 			w.warnf("board %s/%s: forms %+v", b.ATS, b.Token, st)
+		},
+		Stored:     stored,
+		Unusable:   unusable,
+		DropListed: w.listedDrops(policy),
+		DetailReport: func(b sources.Board, st ashby.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, ashbyDetailFetch(st))
 		},
 	})
 }

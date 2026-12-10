@@ -409,8 +409,6 @@ func TestADetailThatCannotBeReadFailsTheBoard(t *testing.T) {
 		details[id] = detailJSON(id, "")
 	}
 	for name, rep := range map[string]srctest.Reply{
-		"404":                  {Status: 404, Body: []byte(`{}`)},
-		"410":                  {Status: 410, Body: []byte(`{}`)},
 		"429":                  {Status: 429, Header: http.Header{"Retry-After": {"0"}}},
 		"500":                  {Status: 500, Body: []byte(`{}`)},
 		"503":                  {Status: 503, Body: []byte(`{}`), Header: http.Header{"Retry-After": {"0"}}},
@@ -420,7 +418,6 @@ func TestADetailThatCannotBeReadFailsTheBoard(t *testing.T) {
 		"empty body":           ok(``),
 		"null":                 ok(`null`),
 		"empty object":         ok(`{}`),
-		"null job opening":     ok(`{"result":{"jobOpening":null}}`),
 		"no share url":         ok(strings.Replace(detailJSON("2", ""), `"jobOpeningShareUrl":"https://sortitt.bamboohr.com/careers/2",`, ``, 1)),
 		"blank share url":      ok(strings.Replace(detailJSON("2", ""), `"jobOpeningShareUrl":"https://sortitt.bamboohr.com/careers/2"`, `"jobOpeningShareUrl":"  "`, 1)),
 		"file share url":       ok(strings.Replace(detailJSON("2", ""), `https://sortitt.bamboohr.com/careers/2`, `file:///etc/passwd`, 1)),
