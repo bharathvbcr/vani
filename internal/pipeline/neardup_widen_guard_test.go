@@ -311,3 +311,107 @@ func TestNearDupFoldClearsStaleWidenAnnotations(t *testing.T) {
 		})
 	}
 }
+
+// A cut title under a related company folds only when every employer posting
+// it passes against names one role: two different longer roles under a related
+// company (or split across same and related companies) stay unfolded with no
+// related-company candidate or sibling annotation.
+func TestNearDupRelatedCutTitleMultiRoleAmbiguity(t *testing.T) {
+	jd := words("duty", 100)
+	full := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2027"
+	other := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2026"
+	cut := cutTitle(t, full, 80)
+	for _, tc := range []struct {
+		name     string
+		co1, co2 string
+	}{
+		{"two longer roles under one related company", "Acme", "Acme"},
+		{"one same-company role and one different related-company role", "Acme Systems", "Acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			ndPut(t, l, boardKey(t, "gh", "1"), tc.co1, full, "Santa Clara, CA", jd, t0, posting.Digested)
+			ndPut(t, l, boardKey(t, "gh", "2"), tc.co2, other, "Santa Clara, CA", jd, t0.Add(time.Minute), posting.Digested)
+			copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme Systems", cut, "Santa Clara, CA", jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 0 || rep.TitleWidened != 0 {
+				t.Fatalf("report %+v", rep)
+			}
+			wantStatus(t, l, copyK, posting.Digested)
+			if tc.co1 == "Acme" {
+				wantNoDupAnnotations(t, l, copyK)
+			}
+		})
+	}
+}
+
+// When a related employer lists both an exact 80-character title and a longer
+// title, relatedMatches reads both without double-counting the company and the
+// exact-role pass sets rolePass to block the cut-title fold regardless of rank.
+func TestNearDupRelatedExactRoleBlocksRelatedCutTitle(t *testing.T) {
+	jd := words("duty", 100)
+	engI := "Widget Platform Team, Rendering and Pipeline Tuning Groups - Software Engineer I"
+	for _, tc := range []struct {
+		name      string
+		longFirst bool
+	}{
+		{"longer title ranked first", true},
+		{"exact title ranked first", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			var exact posting.Key
+			if tc.longFirst {
+				ndPut(t, l, boardKey(t, "gh", "1"), "Acme", engI+"I", "Santa Clara, CA", jd, t0, posting.Digested)
+				exact = ndPut(t, l, boardKey(t, "gh", "2"), "Acme", engI, "Santa Clara, CA", jd, t0.Add(time.Minute), posting.Digested)
+			} else {
+				exact = ndPut(t, l, boardKey(t, "gh", "1"), "Acme", engI, "Santa Clara, CA", jd, t0, posting.Digested)
+				ndPut(t, l, boardKey(t, "gh", "2"), "Acme", engI+"I", "Santa Clara, CA", jd, t0.Add(time.Minute), posting.Digested)
+			}
+			copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme Systems", engI, "Santa Clara, CA", jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			wantWidened(t, l, copyK, exact, "company")
+			if rep.Duplicates != 1 || rep.CompanyWidened != 1 || rep.TitleWidened != 0 {
+				t.Fatalf("report %+v", rep)
+			}
+		})
+	}
+}
+
+// Generic-name guards apply to related cut-title lookups too: a wide cut-title
+// key or more than NearDupRelatedMaxNames distinct related employer names
+// across exact-role and cut-title lookups skips the related match and blocks
+// cut-title folding.
+func TestNearDupRelatedCutTitleGenericNameGuard(t *testing.T) {
+	jd := words("duty", 100)
+	full := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2027"
+	cut := cutTitle(t, full, 80)
+
+	t.Run("wide cut-title key", func(t *testing.T) {
+		l := openLedger(t)
+		for i := range NearDupRelatedMaxNames + 1 {
+			ndPut(t, l, boardKey(t, "gh", fmt.Sprint(i)), fmt.Sprintf("The Emp%d", i), full, "Santa Clara, CA", jd, t0.Add(time.Duration(i)*time.Second), posting.Digested)
+		}
+		copyK := ndPut(t, l, boardKey(t, "hm", "1"), "The Agency", cut, "Santa Clara, CA", jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.RelatedSkipped != 1 || rep.Duplicates != 0 || rep.TitleWidened != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+		wantNoDupAnnotations(t, l, copyK)
+	})
+
+	t.Run("NearDupRelatedMaxNames shared across exact and cut lookups", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", cut, "Santa Clara, CA", words("other1w", 100), t0, posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "2"), "Beta", cut, "Santa Clara, CA", words("other2w", 100), t0.Add(time.Minute), posting.Digested)
+		ndPut(t, l, boardKey(t, "gh", "3"), "Gamma", full, "Santa Clara, CA", jd, t0.Add(2*time.Minute), posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme Beta Gamma", cut, "Santa Clara, CA", jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.RelatedSkipped != 1 || rep.Duplicates != 0 || rep.TitleWidened != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+		wantNoDupAnnotations(t, l, copyK)
+	})
+}

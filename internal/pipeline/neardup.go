@@ -762,8 +762,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			}
 			if related {
 				// A related company name only ever makes a Duplicate: the same
-				// role, a place that fits, and the text (window or containment).
-				if !sameRole || !placeFits() {
+				// role (or a cut title of the employer's), a place that fits,
+				// and the text (window or containment).
+				if (!sameRole && !(onto && cutTitleOf(a, b))) || !placeFits() {
 					continue
 				}
 				m.widen |= widenCompany
@@ -774,10 +775,15 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					}
 					m.widen |= widenText
 				}
-				addDup(m)
-				// A same-role pass under a related name counts for the one-role
-				// check too: the copy's title is that posting's role, not a cut.
-				rolePass = rolePass || onto
+				if sameRole {
+					addDup(m)
+					// A same-role pass under a related name counts for the one-role
+					// check too: the copy's title is that posting's role, not a cut.
+					rolePass = rolePass || onto
+				} else {
+					m.widen |= widenTitle
+					cutPass = append(cutPass, m)
+				}
 				continue
 			}
 			switch {
@@ -1122,9 +1128,11 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 // titleMatches are the postings of a's company ranked before it whose titles overlap
 // a's by NearDupTitleMin, closest first, at most NearDupMaxCandidates of them.
 // capped says some were left out. A title its source cut inside a bracket
-// (a.cutTitle) finds employer postings by its words without that bracket, and
-// any other posting by its title as served, so a match between two job-board
-// postings is the same as without the cut-title rule.
+// (a.cutTitle) scores employer postings on the better of its title as served
+// and its words without that bracket (so an identical 80-character employer
+// title still matches), and any other posting by its title as served, so a
+// match between two job-board postings is the same as without the cut-title
+// rule.
 func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) (out []dupMatch, capped bool) {
 	count := func(words textsim.Set) map[int]int {
 		shared := map[int]int{}
@@ -1151,14 +1159,16 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) 
 		if j >= i || recs[j].rec.Key == a.rec.Key {
 			continue
 		}
-		words := a.title
+		sim := 0.0
+		if n > 0 {
+			sim = float64(n) / float64(len(a.title)+len(recs[j].title)-n)
+		}
 		if cut != nil && recs[j].tier == tierEmployer {
-			n, words = cut[j], a.cutTitle
+			if cn := cut[j]; cn > 0 {
+				sim = max(sim, float64(cn)/float64(len(a.cutTitle)+len(recs[j].title)-cn))
+			}
 		}
-		if n == 0 {
-			continue
-		}
-		if sim := float64(n) / float64(len(words)+len(recs[j].title)-n); sim >= NearDupTitleMin {
+		if sim >= NearDupTitleMin {
 			out = append(out, dupMatch{j: j, score: sim})
 		}
 	}
