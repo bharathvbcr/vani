@@ -1117,7 +1117,7 @@ describe("a search box found empty-until-typed is not probed again", () => {
     ({ info: { ...baseInfo(label, "select"), name, automationId }, els: [el as unknown as HTMLElement], widget: "combobox", manual: "" });
   const m = match("office", ["Springfield"]);
 
-  test("the second Fill on the host answers manual at once, without opening the box", async () => {
+  test("after two empty probes on the host, the third Fill answers manual at once, without opening the box", async () => {
     const memo = createSearchMemo();
     const doc = new FakeDoc();
     const b = searchBox(doc, "lb-s1");
@@ -1125,10 +1125,13 @@ describe("a search box found empty-until-typed is not probed again", () => {
     const first = await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
     expect(first[0]).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
     expect(b.seen.clicks).toBe(1);
-    const t0 = performance.now();
     const second = await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
     expect(second[0]).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
-    expect(b.seen.clicks).toBe(1);
+    expect(b.seen.clicks).toBe(2);
+    const t0 = performance.now();
+    const third = await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    expect(third[0]).toMatchObject({ filled: false, reason: "manual", detail: TYPE_TO_SEARCH });
+    expect(b.seen.clicks).toBe(2);
     expect(performance.now() - t0).toBeLessThan(300);
   });
 
@@ -1171,8 +1174,8 @@ describe("a search box found empty-until-typed is not probed again", () => {
     const doc = new FakeDoc();
     const b = searchBox(doc, "lb-s6");
     const ref = refOf(b.trigger, "Preferred office", "office");
-    for (let i = 0; i < 2; i++) await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
-    expect(b.seen.clicks).toBe(1);
+    for (let i = 0; i < 3; i++) await fillAll([ref], emptyBank(), "boards.example", { searchBoxes: memo, matches: new Map([[ref, m]]) });
+    expect(b.seen.clicks).toBe(2);
   });
 });
 

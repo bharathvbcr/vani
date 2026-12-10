@@ -9,18 +9,23 @@
 
 export const SEARCH_MEMO_ENTRIES = 500;
 export const SEARCH_MEMO_TTL_MS = 14 * 24 * 3_600_000;
+/** Confirmed empty-list strikes needed before a combobox is short-circuited without probing. */
+export const SEARCH_MEMO_STRIKES = 2;
 /** Longest host and field id kept in a key: page-controlled strings do not grow the set without bound. */
 const PART_MAX = 200;
 
-/** Where the entries (key and when it was found), oldest first, are kept. `load` returns whatever was saved (validated here). */
+export type SearchMemoEntry = [string, number, number];
+
+/** Where the entries (key, when it was found, strike count), oldest first, are kept. `load` returns whatever was saved (validated here). */
 export interface SearchMemoStore {
   load(): Promise<unknown>;
-  save(entries: Array<[string, number]>): Promise<void>;
+  save(entries: SearchMemoEntry[]): Promise<void>;
 }
 
 export interface SearchMemo {
   has(host: string, field: { name: string; automationId: string }): Promise<boolean>;
   add(host: string, field: { name: string; automationId: string }): Promise<void>;
+  clear(host: string, field: { name: string; automationId: string }): Promise<void>;
 }
 
 /** The key for a field, or null when it has no name or id to tell it apart by (then nothing is remembered). */
@@ -31,7 +36,7 @@ export function searchKey(host: string, field: { name: string; automationId: str
 }
 
 export function createSearchMemo(store?: SearchMemoStore, entries = SEARCH_MEMO_ENTRIES, ttlMs = SEARCH_MEMO_TTL_MS, now: () => number = Date.now): SearchMemo {
-  let memory: Array<[string, number]> = [];
+  let memory: SearchMemoEntry[] = [];
   let behind = false; // the last save failed: memory is ahead of the store
   let chain: Promise<unknown> = Promise.resolve();
   const locked = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -41,18 +46,23 @@ export function createSearchMemo(store?: SearchMemoStore, entries = SEARCH_MEMO_
   };
 
   /** Live entries only, within the bound. */
-  const live = (list: Array<[string, number]>): Array<[string, number]> => {
+  const live = (list: SearchMemoEntry[]): SearchMemoEntry[] => {
     const t = now();
     return list.filter(e => t - e[1] < ttlMs).slice(-entries);
   };
 
-  async function read(): Promise<Array<[string, number]>> {
+  async function read(): Promise<SearchMemoEntry[]> {
     if (!store || behind) return live(memory);
     try {
       const raw = await store.load();
       if (!Array.isArray(raw)) return [];
-      const ok: Array<[string, number]> = [];
-      for (const e of raw) if (Array.isArray(e) && e.length === 2 && typeof e[0] === "string" && typeof e[1] === "number" && Number.isFinite(e[1])) ok.push([e[0], e[1]]);
+      const ok: SearchMemoEntry[] = [];
+      for (const e of raw) {
+        if (!Array.isArray(e) || typeof e[0] !== "string" || typeof e[1] !== "number" || !Number.isFinite(e[1])) continue;
+        // Legacy 2-tuple [key, ts] entries remain valid and count as confirmed.
+        if (e.length === 2) ok.push([e[0], e[1], SEARCH_MEMO_STRIKES]);
+        else if (e.length === 3 && typeof e[2] === "number" && Number.isInteger(e[2]) && e[2] >= 1) ok.push([e[0], e[1], e[2]]);
+      }
       return live(ok);
     } catch { return live(memory); }
   }
@@ -60,14 +70,32 @@ export function createSearchMemo(store?: SearchMemoStore, entries = SEARCH_MEMO_
   return {
     has: (host, field) => {
       const k = searchKey(host, field);
-      return k === null ? Promise.resolve(false) : locked(async () => (await read()).some(e => e[0] === k));
+      return k === null ? Promise.resolve(false) : locked(async () => (await read()).some(e => e[0] === k && e[2] >= SEARCH_MEMO_STRIKES));
     },
     add: (host, field) => {
       const k = searchKey(host, field);
       if (k === null) return Promise.resolve();
       return locked(async () => {
-        const kept = (await read()).filter(e => e[0] !== k);
-        kept.push([k, now()]);
+        const current = await read();
+        let prevStrikes = 0;
+        const kept: SearchMemoEntry[] = [];
+        for (const e of current) {
+          if (e[0] === k) prevStrikes = Math.max(prevStrikes, e[2]);
+          else kept.push(e);
+        }
+        kept.push([k, now(), Math.min(SEARCH_MEMO_STRIKES, prevStrikes + 1)]);
+        memory = kept.slice(-entries);
+        if (!store) return;
+        try { await store.save(memory); behind = false; } catch { behind = true; }
+      });
+    },
+    clear: (host, field) => {
+      const k = searchKey(host, field);
+      if (k === null) return Promise.resolve();
+      return locked(async () => {
+        const current = await read();
+        const kept = current.filter(e => e[0] !== k);
+        if (kept.length === current.length && !behind) return;
         memory = kept.slice(-entries);
         if (!store) return;
         try { await store.save(memory); behind = false; } catch { behind = true; }

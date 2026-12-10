@@ -1,14 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_OBSERVED_ROOTS, carryMatches, observeRoots, recordAttempts, runRounds, untriedRefs, waitForQuiet } from "../src/rounds";
+import { type AttemptRecord, MAX_OBSERVED_ROOTS, carryMatches, observeRoots, recordAttempts, runRounds, summarizeFilledParents, untriedRefs, waitForQuiet } from "../src/rounds";
 
 // A fake page: fields appear when another is filled, as a state list does after the country.
-interface FakeEl { id: string; isConnected: boolean }
-interface FakeRef { id: string; els: FakeEl[]; info: { value: string[]; kind: string; label: string; name: string; options: string[] }; widget: string; manual: string }
-interface FakeOutcome { filled: boolean; reason?: string }
+interface FakeEl { id: string; isConnected: boolean; disabled?: boolean; attrs?: Record<string, string>; localName?: string; parentElement?: FakeEl | null; getAttribute?: (n: string) => string | null }
+interface FakeRef { id: string; els: FakeEl[]; info: { value: string[]; kind: string; label: string; name: string; options: string[]; autocomplete?: string }; widget: string; manual: string; entry?: { section: string; n: number } }
+interface FakeOutcome { filled: boolean; reason?: string; code?: string; detail?: string }
 
-const el = (id: string, isConnected = true): FakeEl => ({ id, isConnected });
+const el = (id: string, isConnected = true, extra: Partial<FakeEl> = {}): FakeEl => {
+  const attrs = extra.attrs ?? {};
+  return { id, isConnected, ...extra, attrs, getAttribute: n => attrs[n] ?? null };
+};
 const field = (id: string, e: FakeEl = el(id), value: string[] = []): FakeRef =>
   ({ id, els: [e], info: { value, kind: "text", label: id, name: id, options: [] }, widget: "native", manual: "" });
+const choiceField = (id: string, opts: { e?: FakeEl; kind?: string; widget?: string; label?: string; options?: string[]; entry?: { section: string; n: number } } = {}): FakeRef =>
+  ({
+    id,
+    els: [opts.e ?? el(id)],
+    info: { value: [], kind: opts.kind ?? "select", label: opts.label ?? id, name: id, options: opts.options ?? [] },
+    widget: opts.widget ?? "native",
+    manual: "",
+    ...(opts.entry ? { entry: opts.entry } : {}),
+  });
 const asEl = (e: FakeEl): Element => e as unknown as Element;
 
 function page(initial: FakeRef[]) {
@@ -174,18 +186,100 @@ describe("runRounds", () => {
 describe("untriedRefs / recordAttempts", () => {
   test("only never-attempted, attached, empty fields", () => {
     const a = field("a"), b = field("b"), c = field("c", el("c", false)), d = field("d", el("d"), ["v"]), e = field("e");
-    const seen = new WeakSet<Element>();
-    recordAttempts(seen, [a], [{ filled: true }]);
+    const seen = new WeakMap<Element, AttemptRecord>();
+    recordAttempts(seen, [a] as never, [{ filled: true }]);
     expect(untriedRefs(seen, [a, b, c, d, e] as never).map(r => (r as unknown as FakeRef).id)).toEqual(["b", "e"]);
   });
 
   test("every element of a group counts as attempted", () => {
     const radios: FakeRef = { ...field("g"), els: [el("g1"), el("g2")] };
-    const seen = new WeakSet<Element>();
+    const seen = new WeakMap<Element, AttemptRecord>();
     recordAttempts(seen, [radios] as never, [{ filled: true }]);
     const again: FakeRef = { ...field("g"), els: [radios.els[1]!] };
     expect(untriedRefs(seen, [again] as never)).toEqual([]);
     expect(seen.has(asEl(radios.els[0]!))).toBe(true);
+  });
+
+  test("re-admits a failed choice field when its option signature changes", () => {
+    const stateEl = el("state");
+    const r1 = choiceField("state", { e: stateEl, label: "State", options: ["Select state"] });
+    const seen = new WeakMap<Element, AttemptRecord>();
+    recordAttempts(seen, [r1] as never, [{ filled: false, reason: "no_match" }]);
+    // Unchanged options: not re-admitted.
+    expect(untriedRefs(seen, [choiceField("state", { e: stateEl, label: "State", options: ["Select state"] })] as never)).toEqual([]);
+    // Options populated: re-admitted.
+    const r2 = choiceField("state", { e: stateEl, label: "State", options: ["Select state", "Texas", "California"] });
+    expect(untriedRefs(seen, [r2] as never).map(r => (r as unknown as FakeRef).id)).toEqual(["state"]);
+  });
+
+  test("re-admits a failed choice field when its disabled state clears", () => {
+    const stateEl = el("state", true, { disabled: true });
+    const r1 = choiceField("state", { e: stateEl, label: "State", widget: "combobox" });
+    const seen = new WeakMap<Element, AttemptRecord>();
+    recordAttempts(seen, [r1] as never, [{ filled: false, reason: "manual", code: "list_empty" }]);
+    // Still disabled: not re-admitted.
+    expect(untriedRefs(seen, [r1] as never)).toEqual([]);
+    // Enabled: re-admitted.
+    stateEl.disabled = false;
+    expect(untriedRefs(seen, [r1] as never).map(r => (r as unknown as FakeRef).id)).toEqual(["state"]);
+  });
+
+  test("re-admits dependent combobox/multi-select/prompt failures when a higher-precedence parent fills, not unrelated static search boxes", () => {
+    const country = choiceField("country", { label: "Country", widget: "combobox" });
+    const state = choiceField("state", { label: "State", widget: "combobox" });
+    const staticBox = choiceField("office", { label: "Preferred office", widget: "combobox" });
+    const seen = new WeakMap<Element, AttemptRecord>();
+    const outcomes: FakeOutcome[] = [
+      { filled: true },
+      { filled: false, reason: "manual", code: "list_empty" },
+      { filled: false, reason: "manual", code: "list_empty" },
+    ];
+    recordAttempts(seen, [country, state, staticBox] as never, outcomes);
+    const summary = summarizeFilledParents([country, state, staticBox] as never, outcomes);
+    country.info.value = ["United States"];
+    const next = untriedRefs(seen, [country, state, staticBox] as never, summary);
+    expect(next.map(r => (r as unknown as FakeRef).id)).toEqual(["state"]);
+  });
+
+  test("re-admits a choice field after an earlier choice fill in the same explicit section, not across sections or before it", () => {
+    const sec1 = el("sec1", true, { localName: "fieldset" });
+    const sec2 = el("sec2", true, { localName: "fieldset" });
+    const before = choiceField("before", { e: el("b", true, { parentElement: sec1 }), widget: "combobox" });
+    const parent = choiceField("parent", { e: el("p", true, { parentElement: sec1 }), widget: "combobox" });
+    const child = choiceField("child", { e: el("c", true, { parentElement: sec1 }), widget: "combobox" });
+    const other = choiceField("other", { e: el("o", true, { parentElement: sec2 }), widget: "combobox" });
+    const seen = new WeakMap<Element, AttemptRecord>();
+    const refs = [before, parent, child, other];
+    const outcomes: FakeOutcome[] = [
+      { filled: false, reason: "manual", code: "no_option_matched" },
+      { filled: true },
+      { filled: false, reason: "manual", code: "no_option_matched" },
+      { filled: false, reason: "manual", code: "list_empty" },
+    ];
+    recordAttempts(seen, refs as never, outcomes);
+    const summary = summarizeFilledParents(refs as never, outcomes);
+    parent.info.value = ["Engineering"];
+    const next = untriedRefs(seen, refs as never, summary);
+    expect(next.map(r => (r as unknown as FakeRef).id)).toEqual(["child"]);
+  });
+
+  test("never re-admits terminal failures (has_value, untouchable, too_long, detached, fill_error) even if options change or a parent fills", () => {
+    const country = choiceField("country", { label: "Country", widget: "combobox" });
+    const terminal: Array<{ id: string; outcome: FakeOutcome }> = [
+      { id: "has_value", outcome: { filled: false, reason: "has_value" } },
+      { id: "untouchable", outcome: { filled: false, reason: "untouchable" } },
+      { id: "too_long", outcome: { filled: false, reason: "too_long" } },
+      { id: "detached", outcome: { filled: false, reason: "detached" } },
+      { id: "fill_error", outcome: { filled: false, reason: "manual", code: "fill_error" } },
+    ];
+    const refs = [country, ...terminal.map(t => choiceField(t.id, { label: "State", options: ["Select"], widget: "combobox" }))];
+    const outcomes: FakeOutcome[] = [{ filled: true }, ...terminal.map(t => t.outcome)];
+    const seen = new WeakMap<Element, AttemptRecord>();
+    recordAttempts(seen, refs as never, outcomes);
+    const summary = summarizeFilledParents(refs as never, outcomes);
+    country.info.value = ["United States"];
+    for (const r of refs.slice(1)) r.info.options = ["Select", "Texas"];
+    expect(untriedRefs(seen, refs as never, summary)).toEqual([]);
   });
 });
 

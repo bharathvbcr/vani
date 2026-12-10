@@ -7,19 +7,19 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, MAX_LABEL, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey } from "./contacts";
-import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./normalize";
+import { dialCodeOnly, normalizeLabel } from "./normalize";
 import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
 import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
-import { observeRoots } from "./rounds";
+import { hasParentFillInPass, observeRoots, placeLevel, summarizeFilledParents } from "./rounds";
 import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo } from "./searchmemo";
@@ -215,7 +215,7 @@ export const CONTACT_FROM_BANK = "Jarvis could not be asked, so this is your sav
 const SEARCH_MEMO_KEY = "vani.searchBoxes";
 
 /** Search boxes found empty-until-typed, kept in chrome.storage.local (a content script cannot read storage.session): host and field id only. */
-const searchBoxes: SearchMemo = createSearchMemo(typeof chrome !== "undefined" && chrome.storage?.local
+export const searchBoxes: SearchMemo = createSearchMemo(typeof chrome !== "undefined" && chrome.storage?.local
   ? {
       load: async () => (await chrome.storage.local.get(SEARCH_MEMO_KEY))[SEARCH_MEMO_KEY],
       save: entries => chrome.storage.local.set({ [SEARCH_MEMO_KEY]: entries }),
@@ -1592,7 +1592,7 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
   if (opts.forget !== false) forgetFills();
 }
 
-type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; recheck?: () => boolean };
+type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; recheck?: () => boolean; /** True when a combobox input probed empty with typeahead off (eligible for deferred search-memo strike). */ emptyList?: boolean };
 
 /** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it. */
 function keptResult(w: WriteResult): Result {
@@ -1680,11 +1680,16 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
         : undefined;
       const r = await driveCombo(el, p.pick, value, typeahead, seen, late, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
       const options = seen.options !== undefined ? { options: seen.options } : {};
-      if (r && picked !== null) return { ok: true, review: true, meaning: true, detail: `Your saved "${value.slice(0, 60)}" read as "${String(picked).slice(0, 60)}" by meaning, on this Mac: check it` };
+      if (r && picked !== null) {
+        if (el.localName === "input") await typing.memo.clear(typing.host, ref.info);
+        return { ok: true, review: true, meaning: true, detail: `Your saved "${value.slice(0, 60)}" read as "${String(picked).slice(0, 60)}" by meaning, on this Mac: check it` };
+      }
       // The owner's city typed into a search box is a guess at which place the site's list means: yellow.
-      if (r) return { ok: true, review: r === "check" || p.inferred() || (typing.city && seen.typed === true), ...options };
-      if (seen.emptyList) await typing.memo.add(typing.host, ref.info);
-      return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...options };
+      if (r) {
+        if (el.localName === "input") await typing.memo.clear(typing.host, ref.info);
+        return { ok: true, review: r === "check" || p.inferred() || (typing.city && seen.typed === true), ...options };
+      }
+      return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH, emptyList: true } : {}), ...(seen.why ? { code: seen.why } : {}), ...options };
     }
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
@@ -1735,6 +1740,11 @@ export interface FillOptions {
   host?: string;
   /** Where search boxes found empty-until-typed are remembered; chrome.storage.local by default. */
   searchBoxes?: SearchMemo;
+  /**
+   * When provided, empty search-box probes with no higher-precedence parent fill are reported here instead
+   * of immediately calling `searchBoxes.add`, so multi-round fills can record one strike after the final round.
+   */
+  onEmptySearchBox?: (ref: FieldRef) => void;
   /**
    * The resume chosen for this job, asked for only when the form has a resume input, and at most
    * once per fill. Without it every file input is left alone ("untouchable").
@@ -2109,10 +2119,10 @@ async function undoPass(onRestored?: (ref: FieldRef) => void, onEdited?: (ref: F
 
 // --- the fill of one field -------------------------------------------------------------------------
 
-async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<{ outcome: FillOutcome; written?: Written }> {
+async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<{ outcome: FillOutcome; written?: Written; emptyList?: boolean }> {
   const label = ref.info.label;
   const key = m.answer.key;
-  const no = (outcome: FillOutcome) => ({ outcome });
+  const no = (outcome: FillOutcome, emptyList?: boolean) => ({ outcome, ...(emptyList ? { emptyList: true } : {}) });
   if (ref.info.kind === "file" || ref.info.kind === "password") return no({ label, filled: false, reason: "untouchable" });
   if (ref.manual) return no({ label, filled: false, reason: "manual", key });
   if (ref.els.some(e => !e.isConnected)) return no({ label, filled: false, reason: "detached", key });
@@ -2137,7 +2147,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
       mark(ref, true, r.detail);
       return no({ label, filled: false, reason: "too_long", detail: r.detail, key });
     }
-    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), key });
+    if (!r.ok) return no({ label, filled: false, reason: r.reason ?? "no_option", ...(r.detail ? { detail: r.detail } : {}), ...(r.code ? { code: r.code } : {}), ...(r.options !== undefined ? { options: r.options } : {}), key }, r.emptyList);
     const review = m.review || r.review === true;
     // Yellow only for an embedding's reading (Match.meaning, or a pick made while the list was open for a match that was
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
@@ -2154,7 +2164,11 @@ export async function fillRef(ref: FieldRef, m: Match, opts: FillOptions = {}): 
   return asFillPass(async () => {
     const unwatch = watchPerson([ref]);
     try {
-      const { outcome, written } = await fillTracked(ref, m, opts);
+      const { outcome, written, emptyList } = await fillTracked(ref, m, opts);
+      if (emptyList) {
+        if (opts.onEmptySearchBox) opts.onEmptySearchBox(ref);
+        else await (opts.searchBoxes ?? searchBoxes).add(opts.host ?? ref.els[0]?.ownerDocument?.location?.hostname ?? "", ref.info);
+      }
       if (!written) return outcome;
       stampWrite(written);
       if ((await confirmLate([written])).size > 0) return revertedOutcome(outcome);
@@ -2293,23 +2307,11 @@ async function insertCoverBody(ref: FieldRef, get: () => Promise<CoverFetch>, op
 /** Widgets that open a list or wait on the page: filled after the plain fields, which settle at once. */
 const driven = (ref: FieldRef): boolean => ref.widget === "combobox" || ref.widget === "aria-radio" || ref.widget === "aria-checkbox";
 
-/** What a later entry ("(vani section 2)") and a Workday prompt ("State Select One Required") add to a label: not part of its wording. */
-const PLACE_NOISE = /(?: vani section \d{1,2})?(?: select one)?(?: required)?$/;
-const COUNTY = /^(?:location |home |current )?county(?: of residence)?$/;
-/** contactOf's state, plus the wider "State / Province / Region" (careers-amd.icims.com) it does not take as the contact basic. */
-const STATE = /^(?:location )?(?:state|province)(?: (?:or )?(?:province|region|territory))*(?: of residence)?$/;
+export { placeLevel };
 
-/**
- * Where a field sits in an address, as the order Fill writes it: 1 a country, 2 a county, 3 a state or province, 0 anything
- * else. Choosing a country or a county can reset or re-list the state, so a state is written after them (fillAll).
- */
-export function placeLevel(info: Pick<FieldInfo, "label" | "autocomplete">): 0 | 1 | 2 | 3 {
-  const label = normalizeLabel(info.label).replace(PLACE_NOISE, "");
-  const meaning = autocompleteKey(info.autocomplete) || contactOf(label);
-  if (meaning === "country") return 1;
-  if (COUNTY.test(label)) return 2;
-  if (meaning === "state" || STATE.test(label)) return 3;
-  return 0;
+/** Read the live option texts of a native `<select>`, cleaned the same way extract.ts scans them. */
+function liveSelectOptions(el: HTMLSelectElement): string[] {
+  return Array.from(el.options ?? []).map(o => (o.text ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_LABEL));
 }
 
 /**
@@ -2383,6 +2385,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
   const getCover = opts.cover ? () => (cover ??= opts.cover!()) : undefined;
   const written: Written[] = [];
   const at = new Map<Written, number>();
+  const emptyProbes: number[] = [];
   let asks = 0;
   let chooseDown = false;
   const now = opts.now ?? (() => performance.now());
@@ -2395,7 +2398,8 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     if (jarvisAbsent) return { label, filled: false, reason: "no_match" };
     return { label, filled: false, reason: "not_run", detail: note && note.includes(NOT_RUN_NOTE) ? note : NOT_RUN_NOTE };
   };
-  const one = async (ref: FieldRef): Promise<FillOutcome> => {
+  let wroteFirst = false;
+  const one = async (ref: FieldRef, idx: number): Promise<FillOutcome> => {
     if (ref.info.kind === "file" && isCoverField(ref.info)) {
       if (!getCover) return { label: ref.info.label, filled: false, reason: "no_cover", detail: NO_COVER_CHOSEN };
       return attachCover(ref, getCover, opts);
@@ -2422,6 +2426,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
           ? await writeSupplied(ref, got.text, false, catalog)
           : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), opts);
         if (t.written) written.push(t.written);
+        if ("emptyList" in t && t.emptyList) emptyProbes.push(idx);
         return t.outcome;
       }
       if (got.status === "not_run") {
@@ -2431,7 +2436,25 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
         jarvisMayBeNewer = got.owned !== false;
       }
     }
-    const found = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null);
+    // Before trusting a carried null (or stale scanned options) on a native <select>, check whether an earlier fill
+    // in this pass synchronously populated its options, and re-match immediately if they changed.
+    let found: Match | null;
+    const cached = opts.matches?.has(ref) ? opts.matches.get(ref) ?? null : undefined;
+    if (cached !== undefined && cached !== null) {
+      found = cached;
+    } else {
+      let refreshed = false;
+      if (wroteFirst && (ref.widget === "native" || ref.widget === undefined) && ref.els[0]?.localName === "select") {
+        const live = liveSelectOptions(ref.els[0] as HTMLSelectElement);
+        if (live.length !== ref.info.options.length || live.some((o, i) => o !== ref.info.options[i])) {
+          ref.info.options = live;
+          refreshed = true;
+        }
+      }
+      found = cached === undefined || refreshed
+        ? matchField(ref.info, bank, host, Date.now(), opts.pageKey ?? null)
+        : null;
+    }
     if (!found && contactsDown !== undefined) return notRun(ref.info.label, contactsDown);
     // Jarvis owns a contact once it holds one, and the popup's edits go there, so the bank's copy may be the older
     // one: filled for a look, never as confident as Jarvis's own value.
@@ -2462,9 +2485,9 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     if (!m) return { label: ref.info.label, filled: false, reason: "no_match" };
     const t = await fillTracked(ref, m, opts);
     if (t.written) written.push(t.written);
+    if (t.emptyList) emptyProbes.push(idx);
     return t.outcome;
   };
-  let wroteFirst = false;
   // A state is written after the page's countries and counties, a county after its countries (placeLevel): choosing one can
   // reset or re-list the state. Every other field keeps its place, so a page without them fills in the order it always did.
   const levels = refs.map(r => placeLevel(r.info));
@@ -2472,7 +2495,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     const seq = [false, true].flatMap(wave => refs.flatMap((r, i) => take(i) && driven(r) === wave ? [i] : []));
     for (const i of placeOrder(seq, levels)) {
       const t0 = now();
-      out[i] = await one(refs[i]!);
+      out[i] = await one(refs[i]!, i);
       ms[i] = Math.max(0, now() - t0);
       if (!wroteFirst && out[i]!.filled) {
         wroteFirst = true;
@@ -2496,6 +2519,16 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
     // A hidden tab's writes are only provisionally kept: the ones the page took back after all are reported so, and not remembered.
     const lost = await confirmLate(written);
     for (const w of lost) out[at.get(w)!] = revertedOutcome(out[at.get(w)!]!);
+    // Record search-box strikes only for comboboxes that probed empty with no higher-precedence parent fill in this pass.
+    if (emptyProbes.length > 0) {
+      const summary = summarizeFilledParents(refs, out);
+      const memo = opts.searchBoxes ?? searchBoxes;
+      for (const idx of emptyProbes) {
+        if (hasParentFillInPass(refs[idx]!, idx, summary)) continue;
+        if (opts.onEmptySearchBox) opts.onEmptySearchBox(refs[idx]!);
+        else await memo.add(opts.host ?? host, refs[idx]!.info);
+      }
+    }
     // Read once the whole pass is done, so a field a later one changed (a country resetting its state) is recorded as it ended up.
     remember(written.filter(w => !lost.has(w)));
   } finally { unwatch(); }

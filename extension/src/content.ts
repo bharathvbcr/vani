@@ -13,7 +13,7 @@
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { uploadItems, uploadRoot } from "./wdupload";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, searchBoxes, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
@@ -68,7 +68,7 @@ import { createBankMemo } from "./bankcache";
 import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
 import { crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
-import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
+import { QUIET_MS, carryMatches, createPausableClock, hasParentFillInPass, observeRoots, runRounds, summarizeFilledParents, waitForQuiet } from "./rounds";
 import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
 const PANEL_LIST = 8;
@@ -632,6 +632,8 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // the rounds scan again, and the matches carry over to the fields provably unchanged (carryMatches below).
     const fresh = initialIfFresh(first.refs);
     let roundsCut = false;
+    // Empty search-box probes with no parent fill are collected per element and committed once after the final round.
+    const pendingEmpty = new Map<Element, FieldRef>();
     const outcomes = await runRounds<FieldRef, FillOutcome>({
       ...(fresh ? { initial: fresh } : {}),
       scan: () => {
@@ -641,17 +643,18 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         roots = s.roots;
         return s.refs;
       },
-      fill: (refs, round) => {
+      fill: async (refs, round) => {
         tel.setRound(round);
         // The pre-fill pass matched every field of the page, so it is the one carried, with the model's answers in it (re-carried below once the phase is over).
         const carried = round === 1 ? carryMatches(refs, { refs: first.refs, matches: settled }) : undefined;
         // Fixed before the phase can change any match: the fields it cannot change are written first.
         const early = carried ? new Set(refs.filter(r => !awaitsMeaning(r, carried, overwrite))) : undefined;
         const late = early ? refs.length - early.size : 0;
-        return fillAll(refs, bk, location.hostname, {
+        const roundOutcomes = await fillAll(refs, bk, location.hostname, {
           overwrite: overwrite && round === 1,
           typeahead,
           typeCity,
+          onEmptySearchBox: ref => { if (ref.els[0]) pendingEmpty.set(ref.els[0], ref); },
           // Every native wait of the Fill ends by its hard deadline (nativewait.ts); the first fetch of a Fill that cannot be answered is a coded reason, as for an unreachable app.
           resume: () => resumeForThisJob(deadline.hard),
           cover: () => coverForThisJob(deadline.hard),
@@ -684,6 +687,15 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
             },
           } : {}),
         });
+        if (pendingEmpty.size > 0) {
+          const summary = summarizeFilledParents(refs, roundOutcomes);
+          for (let i = 0; i < refs.length; i++) {
+            const el = refs[i]!.els[0];
+            if (!el || !pendingEmpty.has(el)) continue;
+            if (roundOutcomes[i]?.filled || hasParentFillInPass(refs[i]!, i, summary)) pendingEmpty.delete(el);
+          }
+        }
+        return roundOutcomes;
       },
       settle: ms => waitForQuiet(observeDom(roots), QUIET_MS, ms),
       now: clock.now,
@@ -693,6 +705,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         if (s.round === 1 && s.stop === undefined) toast(`Filled ${s.filled}, checking for new fields...`);
       },
     });
+    for (const ref of pendingEmpty.values()) await searchBoxes.add(location.hostname, ref.info);
     const cut = roundsCut || promptBudget.cut === true; // the deadline ended some of the work above (the entries phase and the sweep say so themselves)
     const swept: Swept = await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => ({ removed: 0, stuck: 0, left: 0 })); // an entry Fill made and could not fill is not left empty
     meaning = await meaningRun; // already over when a late field waited for it; a fill with none to wait for ends it here
