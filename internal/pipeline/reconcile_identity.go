@@ -24,16 +24,25 @@ const minIDDigits = 3
 
 // identityURL reduces a posting link to the form identity is compared on: the
 // joburl form (tracking parameters, fragment and default port gone, Greenhouse
-// hosts folded) with http read as https. ok is false for a link that does not
-// parse, and for one that names no posting: a careers homepage is shared by
-// every job a company lists, so only a link whose path holds an id segment (at
-// least minIDDigits digits) or that keeps a job-naming parameter counts.
+// hosts folded) with http read as https, application sub-page tails stripped
+// (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting). ok is
+// false for a link that does not parse, and for one that names no posting: a
+// careers homepage is shared by every job a company lists, so only a
+// Workday-folded posting URL, a link whose path holds an id segment (at least
+// minIDDigits digits or a structured short alphanumeric posting id), or one
+// that keeps a job-naming parameter counts.
 func identityURL(raw string) (string, bool) {
 	n, err := joburl.Normalize(raw)
 	if err != nil {
 		return "", false
 	}
 	n = "https://" + strings.TrimPrefix(strings.TrimPrefix(n, "https://"), "http://")
+	if base, ok := joburl.ApplyBase(n); ok {
+		n = base
+	}
+	if wd, ok := joburl.WorkdayPosting(n); ok {
+		return wd, true
+	}
 	if !carriesID(n) {
 		return "", false
 	}
@@ -55,7 +64,86 @@ func carriesID(n string) bool {
 				digits++
 			}
 		}
-		if digits >= minIDDigits {
+		if digits >= minIDDigits || isShortAlnumID(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// minShortAlnumIDLen is the shortest compact alphanumeric path segment that
+// can count as a posting id when it has fewer than minIDDigits digits.
+const minShortAlnumIDLen = 6
+
+// isShortAlnumID reports whether seg is a structured short alphanumeric
+// posting id with fewer than minIDDigits digits (such as a Workable uppercase
+// shortcode, a mixed-case base62/nanoid token, an interleaved alphanumeric id,
+// an uppercase prefix-number req id like "JR-12", or a low-digit UUID), while
+// rejecting generic path segments such as "v2", "web3", "k8s", "i18n", "12",
+// "en-us", "phase2", "base64", or "level-2".
+func isShortAlnumID(seg string) bool {
+	if len(seg) < 4 {
+		return false
+	}
+	var digits, upper, lower, seps, transitions int
+	allHex := true
+	lastKind := 0 // 1 = digit, 2 = letter
+	for i := range len(seg) {
+		c := seg[i]
+		switch {
+		case c >= '0' && c <= '9':
+			digits++
+			if lastKind == 2 {
+				transitions++
+			}
+			lastKind = 1
+		case c >= 'A' && c <= 'Z':
+			upper++
+			if c > 'F' {
+				allHex = false
+			}
+			if lastKind == 1 {
+				transitions++
+			}
+			lastKind = 2
+		case c >= 'a' && c <= 'z':
+			lower++
+			if c > 'f' {
+				allHex = false
+			}
+			if lastKind == 1 {
+				transitions++
+			}
+			lastKind = 2
+		case c == '-' || c == '_':
+			seps++
+			if c == '_' {
+				allHex = false
+			}
+		default:
+			return false
+		}
+	}
+	letters := upper + lower
+	if digits == 0 || letters == 0 {
+		return false
+	}
+	if seps == 0 {
+		if len(seg) < minShortAlnumIDLen {
+			return false
+		}
+		// Mixed-case token (base62/nanoid), all-uppercase token (Workable
+		// shortcode), or lowercase token with interleaved digits.
+		return (upper > 0 && lower > 0) || lower == 0 || (digits >= 2 && transitions >= 2)
+	}
+	// Low-digit hyphenated hex UUID-like id.
+	if allHex && letters+digits >= 16 {
+		return true
+	}
+	// Structured uppercase prefix + separator + at least two digits (e.g. "JR-12", "REQ_42").
+	if seps == 1 && lower == 0 && digits >= 2 && upper >= 1 && upper <= 4 {
+		sep := strings.IndexAny(seg, "-_")
+		if sep == upper && len(seg)-sep-1 == digits {
 			return true
 		}
 	}
