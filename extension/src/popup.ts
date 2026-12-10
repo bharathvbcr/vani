@@ -3,7 +3,7 @@ import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, o
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
-import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
+import { type FanOut, type SubmitPageReply, sumCaptures, mergeFill, notAnswered, pickSubmitReply, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
 import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
@@ -1933,11 +1933,11 @@ $("#submit-page")?.addEventListener("click", async () => {
   if (!button || button.disabled) return;
   const done = busy(button, "Submitting…");
   try {
-    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
+    const r = await toFrames<SubmitPageReply>(
       { type: "submitPage", armed: true },
       { registered },
     );
-    const reply = r.answered.map(a => a.reply).find(x => x && (x.sent === true || typeof x.code === "string" || typeof x.error === "string"));
+    const reply = pickSubmitReply(r);
     if (!reply) {
       status(r.failed[0]?.error ?? "Submit did not get an answer from the page", "error");
       return;

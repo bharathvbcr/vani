@@ -66,6 +66,12 @@ export type PageToBackground =
   | { type: "jobKey"; url?: string }
   /** A content script started in the sender's frame (frames.ts): the frame is listed for the popup to ask. */
   | { type: "frameReady" }
+  /** A child frame's latest scan state (or `gone: true` on unload), relayed by the background to the top frame's panel. */
+  | { type: "frameState"; gone?: boolean; state?: ChildFrameState }
+  /** Top-frame job, portal, and applicationKey context, cached by the background and propagated to child frames. */
+  | { type: "topContext"; context: TopFrameContext }
+  /** Top-frame panel asks the background to jump to a missed field inside a child frame. */
+  | { type: "jumpToFrameMissed"; frameId: number; index: number }
   /** The registered frames of the sender's own tab. */
   | { type: "frames" }
   /** Scraped jobs for Vani (docs/EXTENSION_INGEST.md); `saveSearch` also saves the page as a daily search. Bounds: ingest.ts. `page.url` must be on the sender's origin. */
@@ -169,7 +175,44 @@ export type ToContent =
   /** Attach a resume PDF to the resume file input across frames */
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /** The Mac app opened this file in Preview. `name` is the file name, never a page URL. */
-  | { type: "resumeNoted"; name: string };
+  | { type: "resumeNoted"; name: string }
+  /** A child frame's scan state (or `gone: true` when it unloaded), delivered to the top frame's panel. */
+  | { type: "childFrameState"; frameId: number; gone?: boolean; state?: ChildFrameState }
+  /** Top-frame job, portal, and applicationKey context, delivered to child frames. */
+  | { type: "topContext"; context: TopFrameContext };
+
+/** Scan state a child frame reports to the top frame's unified floating panel. */
+export interface ChildFrameState {
+  host: string;
+  disabled: boolean;
+  bankUnreadable: boolean;
+  coverage?: Coverage;
+  audit?: FormAuditReport;
+  portal?: PortalInfo;
+}
+
+/** Job, portal, and posting-key context propagated from the top frame to child frames. */
+export interface TopFrameContext {
+  applicationKey: string | null;
+  job: JobInfo;
+  portal: PortalInfo;
+}
+
+export function isTopFrameContext(x: unknown): x is TopFrameContext {
+  if (!isRecord(x)) return false;
+  if (x.applicationKey !== null && (typeof x.applicationKey !== "string" || x.applicationKey.length > MAX_JOB_URL)) return false;
+  if (!isRecord(x.job) || typeof x.job.company !== "string" || typeof x.job.title !== "string" || typeof x.job.description !== "string") return false;
+  if (!isRecord(x.portal) || typeof x.portal.id !== "string" || typeof x.portal.name !== "string" || typeof x.portal.badge !== "string" || typeof x.portal.isJobBoard !== "boolean") return false;
+  return true;
+}
+
+export function isChildFrameState(x: unknown): x is ChildFrameState {
+  if (!isRecord(x)) return false;
+  return typeof x.host === "string" && typeof x.disabled === "boolean" && typeof x.bankUnreadable === "boolean" &&
+    (x.coverage === undefined || isRecord(x.coverage)) &&
+    (x.audit === undefined || isRecord(x.audit)) &&
+    (x.portal === undefined || isRecord(x.portal));
+}
 
 // Messages arrive as `unknown` (a buggy or stale script can send anything): each
 // receiver checks the shape here before acting, and answers anything else with
@@ -223,6 +266,9 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedMark: optTabId,
   appliedDismiss: optTabId,
   frameReady: () => true,
+  frameState: m => optBool(m.gone) && (m.state === undefined || isChildFrameState(m.state)),
+  topContext: m => isTopFrameContext(m.context),
+  jumpToFrameMissed: m => typeof m.frameId === "number" && Number.isInteger(m.frameId) && m.frameId > 0 && typeof m.index === "number" && Number.isInteger(m.index) && m.index >= 0 && m.index <= 10000,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
   coverGet: m => optBudget(m.budgetMs),
@@ -368,6 +414,9 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedMark: ANY,
   appliedDismiss: ANY,
   frameReady: PAGE,
+  frameState: ["subframe"],
+  topContext: ["topFrame"],
+  jumpToFrameMissed: ["topFrame"],
   frames: ANY,
   ingestJobs: ANY,
   coverGet: PAGE,
@@ -434,6 +483,8 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   draftField: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && optOrdinal(m.ordinal),
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   resumeNoted: m => typeof m.name === "string" && m.name.length > 0 && m.name.length <= 200,
+  childFrameState: m => typeof m.frameId === "number" && Number.isInteger(m.frameId) && m.frameId > 0 && optBool(m.gone) && (m.state === undefined || isChildFrameState(m.state)),
+  topContext: m => isTopFrameContext(m.context),
 };
 
 function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>, m: unknown): { msg: M } | { error: string } {

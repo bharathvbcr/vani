@@ -1,9 +1,8 @@
 // Read the questions on an application form from the DOM: native controls,
 // ARIA widgets (combobox, listbox, radio, checkbox, switch), contenteditable
-// editors, open shadow roots and same-origin iframes. Radio/checkbox groups,
-// split dates and split phone numbers each become one field. Everything here
-// is realm-safe (tag names, not instanceof) because iframe elements belong to
-// another window's constructors.
+// editors, and open shadow roots. Each iframe runs its own content script, so
+// walk() stays within the current document. Radio/checkbox groups, split dates
+// and split phone numbers each become one field.
 import type { FieldInfo, FieldKind } from "./types";
 import { normalizeLabel } from "./normalize";
 import { classify } from "./classify";
@@ -758,11 +757,7 @@ function isMultiWidget(el: HTMLElement): boolean {
 
 interface Walk { cands: HTMLElement[]; roots: ParentNode[]; scanned: number; capped: boolean; t0: number }
 
-function frameDoc(el: Element): Document | null {
-  try { return (el as HTMLIFrameElement).contentDocument; } catch { return null; }
-}
-
-/** Candidates in document order, descending into open shadow roots and same-origin frames. */
+/** Candidates in document order, descending into open shadow roots only (each iframe owns its own document). */
 function walk(root: ParentNode, w: Walk, depth: number): void {
   w.roots.push(root);
   const own = (root as Element).shadowRoot; // scanning from a shadow host itself
@@ -773,10 +768,6 @@ function walk(root: ParentNode, w: Walk, depth: number): void {
     if (el.matches(CANDIDATE)) w.cands.push(el);
     if (depth >= MAX_DEPTH) continue;
     if (el.shadowRoot) walk(el.shadowRoot, w, depth + 1);
-    else if (el.localName === "iframe" || el.localName === "frame") {
-      const d = frameDoc(el);
-      if (d) walk(d, w, depth + 1);
-    }
   }
 }
 

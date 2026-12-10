@@ -93,7 +93,11 @@ describe("adversarial: sender shapes", () => {
     replaceBank: { json: bankJson }, resumeInfo: { url: own }, resumeDelete: { url: own },
     filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, draft: { question: "Why?" }, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
-    jobRow: { url: own }, jobKey: { url: own }, frameReady: {}, resumeGet: { url: own }, resumePreview: {},
+    jobRow: { url: own }, jobKey: { url: own }, frameReady: {},
+    frameState: { state: { host: "boards.greenhouse.io", disabled: false, bankUnreadable: false } },
+    topContext: { context: { applicationKey: null, job: { company: "", title: "", description: "" }, portal: { id: "general", name: "General", badge: "General", isJobBoard: false } } },
+    jumpToFrameMissed: { frameId: 5, index: 0 },
+    resumeGet: { url: own }, resumePreview: {},
     resumeShow: { name: "R.pdf", pdf: pdfOf(32) }, attachResume: { name: "R.pdf", pdf: pdfOf(32), pickedAt: "" },
   };
 

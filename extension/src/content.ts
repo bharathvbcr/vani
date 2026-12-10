@@ -3,13 +3,13 @@
 // answers when you ask. Fill, Draft and scan never submit a form. Submit this
 // page is a separate action, off until the owner turns it on.
 //
-// Frames: a frame whose parent is same-origin does nothing itself; the parent's
-// script walks into it (extract.ts) and listens on its document, so one frame
-// owns each page and nothing is counted twice. A cross-origin frame (an iCIMS
-// or Greenhouse embed on a company site) runs its own copy where the manifest
-// matches its host or the popup injected it. On a host the manifest does not
-// match, the extension cannot enter a cross-origin frame at all. The popup asks
-// each frame that runs a copy on its own and adds the answers up (frames.ts).
+// Frames: every frame (top frame, same-origin iframe, and cross-origin iframe)
+// runs its own content script on its own document, registers via `frameReady`,
+// and handles its own uploads, live edits, tooltips, and submission natively.
+// Only the top frame mounts the floating panel: child frames publish scan
+// coverage and audit state through the background bridge, while the top frame
+// propagates job, portal, and applicationKey context down to child frames.
+// The popup asks each frame on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { uploadItems, uploadRoot } from "./wdupload";
@@ -33,8 +33,8 @@ import {
   DRAFT_JOB_TIMEOUT_MS, type FieldSuggestion, OLDER_VANI, SUGGEST_TIMEOUT_MS, type SuggestField, type SuggestRequest,
   buildSuggestRequest, runJob, runSuggest,
 } from "./suggestjob";
-import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
-import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
+import type { CaptureReply, ChildFrameState, DraftResponse, FillReply, ScanReply, PageToBackground, TopFrameContext } from "./messages";
+import { FILL_BUSY, type SubmitPageReply, contentListener, fillClaimHeld, fillInvokedByHolder, mergeTopPanelState } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { isUnsupportedSaveHost, unreadSite } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
@@ -124,9 +124,37 @@ function disabledHere(b: Bank | null): boolean {
   return !!b && hostDisabled(b, location.hostname);
 }
 
-function coveredByParent(): boolean {
-  if (window.parent === window) return false;
-  try { return !!window.parent.document; } catch { return false; }
+function isTopFrame(): boolean {
+  return window.top === window;
+}
+
+/** Job, portal, and posting-key context propagated from the top frame to child frames. */
+let topContext: TopFrameContext | null = null;
+/** Live scan snapshots from child frames, aggregated into the top frame's single floating panel. */
+const childFrameStates = new Map<number, ChildFrameState>();
+let lastTopScan: { reply: ScanReply; bankUnreadable: boolean } | undefined;
+let lastPublishedTopContext = "";
+
+function effectiveApplicationKey(): string | null {
+  if (!isTopFrame() && topContext?.applicationKey) return topContext.applicationKey;
+  return applicationKey(location.href);
+}
+
+function effectivePortal(): PortalInfo {
+  const own = detectPortal(document, location.href);
+  if (!isTopFrame() && topContext && own.id === "general" && topContext.portal.id !== "general") {
+    return topContext.portal;
+  }
+  return own;
+}
+
+function publishTopContext(job: JobInfo, portal: PortalInfo): void {
+  if (!isTopFrame()) return;
+  const context: TopFrameContext = { applicationKey: applicationKey(location.href), job, portal };
+  const serialized = JSON.stringify(context);
+  if (serialized === lastPublishedTopContext) return;
+  lastPublishedTopContext = serialized;
+  void send({ type: "topContext", context }).catch(() => undefined);
 }
 
 const NOTHING: CaptureReply = { added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, unchanged: 0 };
@@ -246,7 +274,7 @@ async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnread
   lastStats = statsOf(s);
   const matches = new Map<FieldRef, Match | null>();
   const job = jobInfo();
-  const coverage = coverageOf(s.refs, b, location.hostname, { capped: s.capped, unread: s.unread }, matches, job.description.trim().length, whyNoMatch, applicationKey(location.href));
+  const coverage = coverageOf(s.refs, b, location.hostname, { capped: s.capped, unread: s.unread }, matches, job.description.trim().length, whyNoMatch, effectiveApplicationKey());
   lastScan = { refs: s.refs, matches, bank: b };
   // A field is "unknown" exactly when it was matched (not skipped) and nothing matched; without a bank nothing is matched, so ask bucketOf.
   lastUnknown = b
@@ -254,7 +282,7 @@ async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnread
     : s.refs.filter(r => bucketOf(r.info, r.manual, b, location.hostname).bucket === "unknown");
   const audit = auditForm(s.refs);
   lastAudit = audit;
-  const portal = detectPortal(document, location.href);
+  const portal = effectivePortal();
   lastPortal = portal;
   // Only a posting actually read from this page is rated: a score for an empty or half-rendered read would look like a verdict.
   const estimate = isReadableJob(job)
@@ -388,7 +416,7 @@ let lastStats: ScanStats = { fields: 0, capped: false, nodesCapped: false, unrea
 let lastContactTexts: string[] = [];
 
 function portalId(): string {
-  try { return detectPortal(document, location.href).id; } catch { return "other"; }
+  try { return effectivePortal().id; } catch { return "other"; }
 }
 
 function personalNow(): string[] {
@@ -563,7 +591,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     try {
       entryResult = await runEntries({
         ...entryOps(deadline.soft), budget: promptBudget, page: location.href, bankKey: bankKeyOf(bk),
-        usable: info => matchField(info, bk, location.hostname, Date.now(), applicationKey(location.href)) !== null,
+        usable: info => matchField(info, bk, location.hostname, Date.now(), effectiveApplicationKey()) !== null,
       }, "fill");
     } catch { entryResult.notes.push("could not add entries"); }
     // Taken now: filling fires input events, whose scans replace lastScan while this runs.
@@ -573,7 +601,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     endScan();
     scanned = first;
     lastStats = statsOf(first);
-    const page = applicationKey(location.href);
+    const page = effectiveApplicationKey();
     const settled = matchAll(first.refs, bk, location.hostname, prior ? carryMatches(first.refs, prior) : undefined, page);
     // The meaning phase below can take seconds: say what it is about to read, and keep the phase for a second press.
     const answered = [...settled.values()].filter(m => m !== null).length;
@@ -858,10 +886,11 @@ function expandPanel(): void {
 }
 
 function ensurePanel(reopen = false): void {
+  if (!isTopFrame()) return; // never mount a floating panel inside a child iframe viewport
   if (reopen) panelDismissed = false;
   if (panelDismissed) return;
   const u = getUi();
-  if (panelH?.el.isConnected) return; // one panel in this frame; a same-origin child never gets here (coveredByParent)
+  if (panelH?.el.isConnected) return; // one panel in the top frame
   const h = buildPanel(document, {
     name: "Vani",
     shortcut: fillShortcutLabel(),
@@ -927,6 +956,11 @@ function renderMissed(audit: FormAuditReport): void {
   const items = audit.missed.map(m => ({
     text: m.description,
     onSelect: () => {
+      if (typeof m.frameId === "number" && m.frameId > 0) {
+        void send({ type: "jumpToFrameMissed", frameId: m.frameId, index: m.refIndex }).catch(() => undefined);
+        toast("Jumped to \"" + preview(m.label) + "\"");
+        return;
+      }
       const ref = lastRefs[m.refIndex];
       if (ref) { jumpToField(ref); toast("Jumped to \"" + preview(m.label) + "\""); }
     },
@@ -1172,10 +1206,20 @@ function jobInfo(): JobInfo {
   if (unreadSite(location.hostname)) return { company: "", title: "", description: "" };
   const key = postingKey(document, location.href);
   if (jobCache?.key !== key) {
-    const ctx = { href: location.href, loadedHref: loadedHref(), portal: detectPortal(document, location.href).id };
+    const ctx = { href: location.href, loadedHref: loadedHref(), portal: effectivePortal().id };
     jobCache = { key, job: readJobInfo(document, ctx) };
   }
-  return jobCache.job;
+  const own = jobCache.job;
+  if (!isTopFrame() && topContext) {
+    const tj = topContext.job;
+    if (!isReadableJob(own) && isReadableJob(tj)) return tj;
+    return {
+      company: own.company || tj.company,
+      title: own.title || tj.title,
+      description: own.description.trim().length >= 40 ? own.description : (tj.description || own.description),
+    };
+  }
+  return own;
 }
 
 /** One draft. The request is the question and the posting; the field's text never leaves the page. */
@@ -1496,7 +1540,7 @@ async function reviewAll(): Promise<void> {
   if (!b) { toast("Review needs your saved answers, and they could not be read."); return; }
   if (disabledHere(b)) { toast("Vani is turned off on this site."); return; }
   const refs = scanForm(document).refs;
-  const page = applicationKey(location.href);
+  const page = effectiveApplicationKey();
   reviewing = true;
   if (button) button.disabled = true;
   try {
@@ -1839,7 +1883,8 @@ function renderUnknown(c: Coverage): void {
   const job = jobInfo();
   const posting = job.description.trim().length;
   const heldRows = Array.isArray(c.held) ? c.held : [];
-  if (lastUnknown.length === 0 && c.manual === 0 && heldRows.length === 0) {
+  const remoteUnknown = (Array.isArray(c.questions) ? c.questions : []).filter(q => typeof q.frameId === "number" && q.frameId > 0);
+  if (lastUnknown.length === 0 && remoteUnknown.length === 0 && c.manual === 0 && heldRows.length === 0) {
     const li = document.createElement("li");
     li.className = "more";
     li.textContent = c.found > 0 ? "Every detected field has a saved answer." : "No fields detected on this page yet.";
@@ -1956,7 +2001,7 @@ function renderUnknown(c: Coverage): void {
         });
         row.append(b);
       }
-      const held = heldReview(ref.info, lastBank, location.hostname, applicationKey(location.href));
+      const held = heldReview(ref.info, lastBank, location.hostname, effectiveApplicationKey());
       if (held) {
         const b = btn("c", `Use: ${preview(held.value.join(", "))}`);
         b.title = "Saved for a different posting. It is not filled on its own.";
@@ -2018,6 +2063,26 @@ function renderUnknown(c: Coverage): void {
       row.append(sb);
     }
     if (row.childElementCount) li.append(row);
+    listEl.append(li);
+  }
+  const localShown = Math.min(lastUnknown.length, PANEL_LIST);
+  for (const rq of remoteUnknown.slice(0, Math.max(0, PANEL_LIST - localShown))) {
+    const li = document.createElement("li");
+    li.dataset.q = rq.label;
+    if (typeof rq.ordinal === "number") li.dataset.i = String(rq.ordinal);
+    const title = document.createElement("div");
+    title.className = "q";
+    title.textContent = rq.label;
+    const chip = document.createElement("span");
+    chip.className = chipClass(rq.offer);
+    chip.textContent = rq.offer === "draft" ? "Draft" : rq.offer === "regenerate" ? "Regenerate" : rq.offer === "replace" ? "Replace" : rq.offer === "needs-posting" ? "Needs posting" : "New";
+    li.append(title, chip);
+    for (const line of noteLines(rq)) {
+      const m = document.createElement("div");
+      m.className = "why";
+      m.textContent = line;
+      li.append(m);
+    }
     listEl.append(li);
   }
   if (c.unknown > PANEL_LIST) {
@@ -2107,11 +2172,35 @@ async function scheduleScan(): Promise<void> {
     return;
   }
   scanRetries = 0;
-  const { reply: s, bankUnreadable } = await scanRead(true);
-  const c = s.coverage;
+  const scanOut = await scanRead(true);
+  if (!isTopFrame()) {
+    const s = scanOut.reply;
+    const state: ChildFrameState = {
+      host: s.host,
+      disabled: s.disabled,
+      bankUnreadable: scanOut.bankUnreadable,
+      ...(s.coverage ? { coverage: s.coverage } : {}),
+      ...(s.audit ? { audit: s.audit } : {}),
+      ...(s.portal ? { portal: s.portal } : {}),
+    };
+    void send({ type: "frameState", state }).catch(() => undefined);
+    return;
+  }
+  lastTopScan = scanOut;
+  if (scanOut.reply.job && scanOut.reply.portal) publishTopContext(scanOut.reply.job, scanOut.reply.portal);
+  renderTopPanel(scanOut);
+}
+
+function renderTopPanel(scanOut: { reply: ScanReply; bankUnreadable: boolean }): void {
+  if (!isTopFrame()) return;
+  const s = scanOut.reply;
+  const merged = mergeTopPanelState(scanOut, childFrameStates);
+  const c = merged.coverage;
+  const bankUnreadable = merged.bankUnreadable;
+  const portal = merged.portal;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
-  const isJobPage = s.portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
-  if (s.disabled || (!isJobPage && (!c || c.found < MIN_FORM_FIELDS))) {
+  const isJobPage = portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
+  if (merged.disabled || (!isJobPage && c.found < MIN_FORM_FIELDS)) {
     // An in-app navigation away from a posting: its score must not stay on a panel left open.
     showRelevance(undefined);
     showRepeat(undefined, location.href);
@@ -2124,26 +2213,26 @@ async function scheduleScan(): Promise<void> {
   const h = panelH;
   if (!h) return;
   if (bankUnreadable) renderBankUnreadable();
-  else if (c && c.found >= MIN_FORM_FIELDS) renderUnknown(c);
+  else if (c.found >= MIN_FORM_FIELDS) renderUnknown(c);
   if (listWrap && !helpBusy && !reviewOpen && listForced === null) {
-    listWrap.open = bankUnreadable || !!c && (c.unknown > 0 || c.manual > 0 || (Array.isArray(c.held) && c.held.length > 0));
+    listWrap.open = bankUnreadable || (c.unknown > 0 || c.manual > 0 || (Array.isArray(c.held) && c.held.length > 0));
   }
   syncList();
 
-  portalBadge = s.portal && s.portal.id !== "general"
-    ? { text: s.portal.badge + (s.portal.stepInfo ? " " + s.portal.stepInfo.currentStep + "/" + s.portal.stepInfo.totalSteps : ""), tone: "muted" }
+  portalBadge = portal && portal.id !== "general"
+    ? { text: portal.badge + (portal.stepInfo ? " " + portal.stepInfo.currentStep + "/" + portal.stepInfo.totalSteps : ""), tone: "muted" }
     : null;
   syncBadge();
 
   showRelevance(s.relevance);
   showRepeat(note, location.href);
 
-  if (s.audit && s.audit.missedCount > 0) renderMissed(s.audit);
+  if (merged.audit.missedCount > 0) renderMissed(merged.audit);
   else missedBox?.replaceChildren();
 
   // The board card (Scrape, and Stop while a crawl runs) is there on a job board or a page with job listings.
   if (h.board) {
-    const isBoard = s.portal?.isJobBoard || document.querySelectorAll(
+    const isBoard = portal?.isJobBoard || document.querySelectorAll(
       "a[href*='/jobs/'], a[href*='/job/'], a[href*='/careers/'], a[href*='/positions/'], .ashby-job-posting-brief, [class*='job-card'], [class*='job-post'], tr.job-post, .opening, .posting"
     ).length >= 2;
     setHidden(h.board.el, !(isBoard && !unreadSite(location.hostname)));
@@ -2151,7 +2240,7 @@ async function scheduleScan(): Promise<void> {
 
   if (Date.now() >= heldUntil && !statusMain.startsWith("Filled") && !statusMain.startsWith("Saved")) {
     if (bankUnreadable) setStatus(BANK_UNREADABLE);
-    else if (c && c.found >= MIN_FORM_FIELDS) setStatus(coverageLine(c));
+    else if (c.found >= MIN_FORM_FIELDS) setStatus(coverageLine(c));
     else if (isJobPage) setStatus(s.relevance ? s.relevance.fitLabel : "Job page");
   }
 }
@@ -2504,13 +2593,17 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
 }
 
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
-async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string }> {
+async function submitThisPage(): Promise<SubmitPageReply> {
   const refs = scanForm(document).refs;
+  const finals = finalLabels(document);
+  if (refs.length === 0 && finals.length === 0) {
+    return { sent: false, empty: true, code: "controls", detail: "Expected one submit control, found none." };
+  }
   const audit = auditForm(refs);
   const decision = decideSubmit({
     armed: true,
     missed: audit.missedCount,
-    finals: finalLabels(document),
+    finals,
     writes: writesOf(refs),
     cover: await coverGate(refs),
     unconfirmed: submitUnconfirmed,
@@ -2531,7 +2624,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
   return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
 }
 
-if (!window.__vaniApply && !coveredByParent()) {
+if (!window.__vaniApply) {
   window.__vaniApply = true;
   tracker = createTracker({
     doc: document,
@@ -2539,7 +2632,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     // A scan's copy (under 2 s old) serves the commit timer's read; an explicit save reads the bank as it is now.
     getBank: fresh => (fresh ? bank() : scanBank()),
     send: async (fields, ctx) => {
-      const key = applicationKey(location.href);
+      const key = effectiveApplicationKey();
       const r = await send<CaptureReply | { error: string }>({ type: "capture", host: location.hostname, fields, ...(key ? { postingKey: key } : {}), ...(ctx?.final && learnableNow() ? { submitted: true } : {}) });
       bankMemo.invalidate(); // the scan that follows must see what was just saved
       if (r && "added" in r) return r;
@@ -2645,6 +2738,18 @@ if (!window.__vaniApply && !coveredByParent()) {
       return { ok: true };
     },
     resumeNoted: name => showResumeNote(name),
+    childFrameState: (frameId, state) => {
+      if (!isTopFrame()) return;
+      if (state === null) childFrameStates.delete(frameId);
+      else childFrameStates.set(frameId, state);
+      if (lastTopScan) renderTopPanel(lastTopScan);
+      else void scheduleScan();
+    },
+    topContext: ctx => {
+      if (isTopFrame()) return;
+      topContext = ctx;
+      void scheduleScan();
+    },
     attachResume: async (name, pdf, pickedAt) => {
       const file = checkResumeFile(name, pdf);
       if ("error" in file) return { error: file.error };
@@ -2658,8 +2763,25 @@ if (!window.__vaniApply && !coveredByParent()) {
       return { outcomes };
     },
   }));
-  // The popup cannot list a cross-origin frame it may not script; this frame tells the background it is here.
-  void send({ type: "frameReady" }).catch(() => undefined);
+  // Each frame registers with the background and receives any cached topContext (subframe) or childStates (top frame).
+  void send<{ ok?: boolean; topContext?: TopFrameContext; childStates?: Array<{ frameId: number; state: ChildFrameState }> }>({ type: "frameReady" })
+    .then(r => {
+      if (!r || typeof r !== "object") return;
+      if (!isTopFrame() && r.topContext) {
+        topContext = r.topContext;
+        void scheduleScan();
+      } else if (isTopFrame() && Array.isArray(r.childStates) && r.childStates.length > 0) {
+        for (const item of r.childStates) childFrameStates.set(item.frameId, item.state);
+        if (lastTopScan) renderTopPanel(lastTopScan);
+        else void scheduleScan();
+      }
+    })
+    .catch(() => undefined);
+  if (!isTopFrame()) {
+    window.addEventListener("pagehide", () => {
+      void send({ type: "frameState", gone: true }).catch(() => undefined);
+    });
+  }
   wireTooltips();
   // The board card shows Stop while a crawl runs; the save row's crawl button and status line follow it.
   onCrawlState((active, text) => {

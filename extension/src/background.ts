@@ -15,8 +15,8 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
-import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { type ChildFrameState, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, type TopFrameContext, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
+import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
@@ -546,13 +546,30 @@ async function askTopToShow(tabId: number): Promise<boolean> {
   }
 }
 
+// Per-tab cross-frame bridge state: child frame scan snapshots (relayed to top frame) and top-frame job/portal context (relayed to child frames).
+const tabChildStates = new Map<number, Map<number, ChildFrameState>>();
+const tabTopContexts = new Map<number, TopFrameContext>();
+
+function boundMap<K, V>(map: Map<K, V>, max: number): void {
+  while (map.size > max) {
+    const first = map.keys().next().value;
+    if (first === undefined) break;
+    map.delete(first);
+  }
+}
+
+function clearTabBridge(tabId: number): void {
+  tabChildStates.delete(tabId);
+  tabTopContexts.delete(tabId);
+}
+
 // Navigation clears a tab's badge; put it back while the question waits, and forget a closed tab's.
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") { void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
+  if (info.status === "loading") { void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); clearTabBridge(tabId); } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
 });
-chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); noFieldsTabs.delete(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
+chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); noFieldsTabs.delete(tabId); clearTabBridge(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
 
 /**
  * Count one more fill on each answer used (once per occurrence in `keys`). With the Mac app that is a
@@ -840,6 +857,55 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
+      if (ctx.kind === "subframe") {
+        const topContext = tabTopContexts.get(ctx.tabId);
+        if (topContext) return { ok: true, topContext };
+      } else if (ctx.kind === "topFrame") {
+        const children = tabChildStates.get(ctx.tabId);
+        if (children && children.size > 0) {
+          return { ok: true, childStates: [...children.entries()].map(([frameId, state]) => ({ frameId, state })) };
+        }
+      }
+      return { ok: true };
+    }
+    case "frameState": {
+      if (ctx.kind !== "subframe" || ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a subframe", code: "bad_request" };
+      const tabId = ctx.tabId;
+      const frameId = ctx.frameId;
+      if (msg.gone) {
+        const children = tabChildStates.get(tabId);
+        children?.delete(frameId);
+        if (children && children.size === 0) tabChildStates.delete(tabId);
+        void chrome.tabs.sendMessage(tabId, { type: "childFrameState", frameId, gone: true } satisfies ToContent, { frameId: 0 }).catch(() => undefined);
+        return { ok: true };
+      }
+      if (!msg.state) return { error: "missing frame state", code: "bad_request" };
+      let children = tabChildStates.get(tabId);
+      if (!children) {
+        children = new Map();
+        tabChildStates.set(tabId, children);
+        boundMap(tabChildStates, MAX_TABS);
+      }
+      children.set(frameId, msg.state);
+      boundMap(children, MAX_FRAMES_PER_TAB);
+      void chrome.tabs.sendMessage(tabId, { type: "childFrameState", frameId, state: msg.state } satisfies ToContent, { frameId: 0 }).catch(() => undefined);
+      return { ok: true };
+    }
+    case "topContext": {
+      if (ctx.kind !== "topFrame" || ctx.tabId === undefined) return { error: "not from a top frame", code: "bad_request" };
+      const tabId = ctx.tabId;
+      tabTopContexts.set(tabId, msg.context);
+      boundMap(tabTopContexts, MAX_TABS);
+      const ids = await frameRegistry.list(tabId);
+      for (const frameId of ids) {
+        if (frameId === 0) continue;
+        void chrome.tabs.sendMessage(tabId, { type: "topContext", context: msg.context } satisfies ToContent, { frameId }).catch(() => undefined);
+      }
+      return { ok: true };
+    }
+    case "jumpToFrameMissed": {
+      if (ctx.kind !== "topFrame" || ctx.tabId === undefined) return { error: "not from a top frame", code: "bad_request" };
+      void chrome.tabs.sendMessage(ctx.tabId, { type: "jumpToMissed", index: msg.index } satisfies ToContent, { frameId: msg.frameId }).catch(() => undefined);
       return { ok: true };
     }
     case "frames": {

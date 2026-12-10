@@ -512,11 +512,12 @@ async function shadowAndFrames(): Promise<void> {
     return;
   }
   const wrapSrc = q<HTMLElement>(document, "#if-wrap-src"), wrapDst = q<HTMLElement>(document, "#if-wrap-dst");
-  const s = scanForm(wrapSrc).refs;
-  check("same-origin iframe: fields found through the iframe element", s.length === 2 && s[0]!.info.label === "GitHub URL" && s[0]!.info.value.join() === "https://github.example/sam", `${s.length}: ${labels(wrapSrc).join(" | ")}`);
-  const fb = learn(wrapSrc);
-  const out = await fillAll(scanForm(wrapDst).refs, fb, "x.example");
-  check("same-origin iframe: filled across the frame boundary", (dstDoc.getElementById("g") as HTMLInputElement).value === "https://github.example/sam" && (dstDoc.getElementById("nm") as HTMLInputElement).value === "Sammy", out.map(o => `${o.label}:${o.reason ?? "ok"}`).join(" "));
+  check("same-origin iframe: parent scanForm does not descend into child iframe", scanForm(wrapSrc).refs.length === 0 && scanForm(wrapDst).refs.length === 0, `src=${scanForm(wrapSrc).refs.length} dst=${scanForm(wrapDst).refs.length}`);
+  const s = scanForm(srcDoc).refs;
+  check("same-origin iframe: child document scans its own fields natively", s.length === 2 && s[0]!.info.label === "GitHub URL" && s[0]!.info.value.join() === "https://github.example/sam", `${s.length}: ${labels(srcDoc).join(" | ")}`);
+  const fb = learn(srcDoc);
+  const out = await fillAll(scanForm(dstDoc).refs, fb, "x.example");
+  check("same-origin iframe: child document fills its own fields natively", (dstDoc.getElementById("g") as HTMLInputElement).value === "https://github.example/sam" && (dstDoc.getElementById("nm") as HTMLInputElement).value === "Sammy", out.map(o => `${o.label}:${o.reason ?? "ok"}`).join(" "));
   check("same-origin iframe: file input untouched", (dstDoc.getElementById("f") as HTMLInputElement).value === "" && out.some(o => o.reason === "untouchable"));
 }
 

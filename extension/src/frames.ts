@@ -18,10 +18,13 @@
 // The content side answers every message it accepts, empty results included,
 // so no sender is left with an open port.
 import {
-  type CaptureReply, type FillReply, type ScanReply, type ToContent,
+  type CaptureReply, type ChildFrameState, type FillReply, type ScanReply, type ToContent, type TopFrameContext,
   checkToContent, isCaptureReply, isFillReply, isScanReply,
 } from "./messages";
 import type { FillOutcome } from "./fill";
+import { type Coverage, type FrameAnswer, tabCoverage } from "./coverage";
+import type { FormAuditReport, MissedFilling } from "./formaudit";
+import type { PortalInfo } from "./portal";
 import { checkResumeFile, checkResumeName } from "./resume";
 
 /** Reply when a fill is already writing. Not an empty outcome list: that would look like a successful fill of nothing. */
@@ -80,7 +83,7 @@ function callHeldFill<T>(fn: () => T): T {
 
 declare global {
   interface Window {
-    /** Set by the content script in the frame that owns a page (a same-origin child frame leaves it to its parent). */
+    /** Set by the content script in each frame (top frame and child iframes alike). */
     __vaniApply?: boolean;
   }
 }
@@ -151,7 +154,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   fill: isFillReply,
   stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
   noFields: r => typeof r === "object" && r !== null && "shown" in r,
-  submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
+  submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "empty" in r || "code" in r || "error" in r),
   capture: isCaptureReply,
   clearMarks: () => true,
   appliedShow: r => typeof r === "object" && r !== null && "shown" in r,
@@ -164,6 +167,8 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
     ((r as { ok?: unknown }).ok === true || typeof (r as { error?: unknown }).error === "string"),
   attachResume: isFillReply,
   resumeNoted: r => typeof r === "object" && r !== null && "shown" in r,
+  childFrameState: () => true,
+  topContext: () => true,
 };
 
 export interface ToFramesOptions {
@@ -376,6 +381,88 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
   };
 }
 
+export interface SubmitPageReply {
+  sent?: boolean;
+  empty?: boolean;
+  code?: string;
+  detail?: string;
+  error?: string;
+}
+
+/**
+ * Pick the authoritative submitPage reply across all frames of a tab:
+ * 1. Any frame that actually submitted (`sent === true`) wins.
+ * 2. Next, any non-empty frame with a blocking reason (preferring non-"controls" reasons like audit/readback/unconfirmed over "controls" from an empty frame).
+ * 3. Finally, fall back to the first reply carrying a code or error (e.g. when every frame on the page is empty).
+ */
+export function pickSubmitReply(r: FanOut<SubmitPageReply>): SubmitPageReply | undefined {
+  const replies = r.answered.map(a => a.reply).filter((x): x is SubmitPageReply => typeof x === "object" && x !== null);
+  const sent = replies.find(x => x.sent === true);
+  if (sent) return sent;
+  const nonEmptyActionable = replies.find(x => x.empty !== true && typeof x.code === "string" && x.code !== "controls");
+  if (nonEmptyActionable) return nonEmptyActionable;
+  const nonEmpty = replies.find(x => x.empty !== true && (typeof x.code === "string" || typeof x.error === "string"));
+  if (nonEmpty) return nonEmpty;
+  return replies.find(x => typeof x.code === "string" || typeof x.error === "string");
+}
+
+export interface MergedTopPanelState {
+  coverage: Coverage;
+  audit: FormAuditReport;
+  portal?: PortalInfo;
+  bankUnreadable: boolean;
+  disabled: boolean;
+}
+
+/** Combine the top frame's own scan with all live child frame states for the unified top-frame floating panel. */
+export function mergeTopPanelState(
+  top: { reply: ScanReply; bankUnreadable: boolean },
+  children: ReadonlyMap<number, ChildFrameState>,
+): MergedTopPanelState {
+  const answers: FrameAnswer[] = [
+    { frameId: 0, result: { host: top.reply.host, disabled: top.reply.disabled, fields: top.reply.fields, coverage: top.reply.coverage } },
+  ];
+  const sortedChildren = [...children.entries()].sort((a, b) => a[0] - b[0]);
+  for (const [frameId, child] of sortedChildren) {
+    answers.push({
+      frameId,
+      result: { host: child.host, disabled: child.disabled, fields: child.coverage?.found ?? 0, coverage: child.coverage },
+    });
+  }
+  const tc = tabCoverage(answers);
+
+  let totalFields = top.reply.audit?.totalFields ?? 0;
+  let fileMissing = top.reply.audit?.fileMissing ?? false;
+  const missed: MissedFilling[] = (top.reply.audit?.missed ?? []).map(m => ({ ...m, frameId: 0 }));
+  for (const [frameId, child] of sortedChildren) {
+    if (!child.audit) continue;
+    totalFields += child.audit.totalFields;
+    if (child.audit.fileMissing) fileMissing = true;
+    for (const m of child.audit.missed) missed.push({ ...m, frameId });
+  }
+  const audit: FormAuditReport = {
+    totalFields,
+    missedCount: missed.length,
+    missed,
+    fileMissing,
+    isReadyToSubmit: missed.length === 0,
+  };
+
+  let portal = top.reply.portal;
+  for (const [, child] of sortedChildren) {
+    if (!child.portal) continue;
+    if (!portal || (portal.id === "general" && child.portal.id !== "general")) {
+      portal = child.portal;
+    } else if (portal.id === child.portal.id && !portal.stepInfo && child.portal.stepInfo) {
+      portal = { ...portal, stepInfo: child.portal.stepInfo };
+    }
+  }
+
+  const bankUnreadable = top.bankUnreadable || sortedChildren.some(([, c]) => c.bankUnreadable);
+  const disabled = tc.frames.length > 0 ? tc.disabled : top.reply.disabled;
+  return { coverage: tc.total, audit, ...(portal ? { portal } : {}), bankUnreadable, disabled };
+}
+
 export function mergeFill(r: FanOut<FillReply>): FillOutcome[] {
   return r.answered.flatMap(a => a.reply.outcomes);
 }
@@ -422,6 +509,10 @@ export interface ContentHandlers {
   fillBusy?(): void;
   /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
   stillFilling?(): boolean;
+  /** Top frame receives a child frame's scan state (null when the child unloaded). */
+  childFrameState?(frameId: number, state: ChildFrameState | null): void;
+  /** Child frame receives the top frame's job, portal, and applicationKey context. */
+  topContext?(context: TopFrameContext): void;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -507,6 +598,16 @@ export function contentListener(h: ContentHandlers): Listener {
       if (!name || !h.resumeNoted) { sendResponse({ shown: false }); return false; }
       h.resumeNoted(name);
       sendResponse({ shown: true });
+      return false;
+    }
+    if (msg.type === "childFrameState") {
+      try { h.childFrameState?.(msg.frameId, msg.gone ? null : (msg.state ?? null)); } catch { /* panel sync never throws */ }
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (msg.type === "topContext") {
+      try { h.topContext?.(msg.context); } catch { /* context update never throws */ }
+      sendResponse({ ok: true });
       return false;
     }
     if (msg.type === "submitPage") {
