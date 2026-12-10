@@ -126,7 +126,9 @@ export type ExtensionToBackground =
    * Fill the active tab (or `tabId`) from the popup. The background claims the tab's fill gate, then asks each frame.
    * Refused, with no frames asked, when that tab already has a fill in flight.
    */
-  | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number };
+  | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
+  /** Reconcile dynamic content script registrations with browser-granted optional host permissions. */
+  | { type: "syncHostPermissions" };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -239,6 +241,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   fillSettled: () => true,
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
+  syncHostPermissions: () => true,
 };
 
 /**
@@ -385,6 +388,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   fillSettled: PAGE,
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
+  syncHostPermissions: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };

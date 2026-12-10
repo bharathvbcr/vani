@@ -13,6 +13,7 @@ export type PortalId =
   | "ashby"
   | "taleo"
   | "smartrecruiters"
+  | "successfactors"
   | "icims"
   | "bamboohr"
   | "rippling"
@@ -205,6 +206,38 @@ export function detectPortal(
       isMultiStep: true,
       tips: [
         "SmartRecruiters splits Personal Info and Experience. Step through each section to auto-fill.",
+      ],
+    };
+  }
+
+  // 5b. SAP SuccessFactors
+  const isSuccessFactorsHost = /(^|\.)(successfactors\.(com|eu)|sapsf\.(com|eu))$/.test(host);
+  if (
+    isSuccessFactorsHost ||
+    q("[data-sap-ui], .rcmApplication, #career_job_req_id, [name='career_job_req_id'], [id*='rcmApplication'], iframe[src*='successfactors.com'], iframe[src*='successfactors.eu'], iframe[src*='sapsf.com'], iframe[src*='sapsf.eu'], form[action*='successfactors'], form[action*='sapsf']") !== null ||
+    (qa("script") as Array<{ src?: string }>).some(s => /successfactors\.(com|eu)|sapsf\.(com|eu)/i.test(s.src ?? ""))
+  ) {
+    const hasJobParam = url.searchParams.has("career_job_req_id") || url.searchParams.has("jobId");
+    const hasAppForm = q("input[type=file], .rcmApplication") !== null;
+    const isSearchPath =
+      path.includes("/search") ||
+      path.includes("/go/") ||
+      url.searchParams.get("career_ns") === "job_listing_summary";
+    const hasListingLinks = qa("a[href*='career_job_req_id'], a[href*='jobId='], .jobTitle-link").length > 0;
+    const isJobBoard =
+      !hasJobParam &&
+      !hasAppForm &&
+      (isSearchPath || hasListingLinks || (!path.includes("/job/") && !q("form")));
+    return {
+      id: "successfactors",
+      name: "SAP SuccessFactors",
+      badge: "SuccessFactors",
+      icon: "🏢",
+      isATS: true,
+      isJobBoard,
+      isMultiStep: true,
+      tips: [
+        "SuccessFactors forms span multiple pages and frames: enable automatic fill for this site so Vani stays active across steps.",
       ],
     };
   }

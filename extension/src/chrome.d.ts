@@ -63,11 +63,31 @@ declare namespace chrome {
     /** The badge text on one tab, so a temporary "PDF" is not cleared over a question that is waiting. */
     getBadgeText(d: { tabId: number }): Promise<string>;
   } | undefined;
+  /** Optional host permissions API. May be absent or partial in Safari or test environments. */
+  const permissions: {
+    contains(permissions: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+    request(permissions: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+    remove(permissions: { permissions?: string[]; origins?: string[] }): Promise<boolean>;
+    getAll(): Promise<{ permissions?: string[]; origins?: string[] }>;
+    onAdded?: { addListener(cb: (permissions: { permissions?: string[]; origins?: string[] }) => void): void };
+    onRemoved?: { addListener(cb: (permissions: { permissions?: string[]; origins?: string[] }) => void): void };
+  } | undefined;
   namespace scripting {
     /** One entry per frame the script ran in; `result` is the function's return value (a returned promise is awaited). */
     interface InjectionResult<T> { frameId: number; result?: T }
+    interface RegisteredContentScript {
+      id: string;
+      matches?: string[];
+      js?: string[];
+      allFrames?: boolean;
+      runAt?: "document_start" | "document_end" | "document_idle";
+      persistAcrossSessions?: boolean;
+    }
     function executeScript(d: { target: { tabId: number; allFrames?: boolean }; files: string[] }): Promise<InjectionResult<unknown>[]>;
     function executeScript<T>(d: { target: { tabId: number; allFrames?: boolean }; func: () => T | Promise<T> }): Promise<InjectionResult<T>[]>;
+    const registerContentScripts: ((scripts: RegisteredContentScript[]) => Promise<void>) | undefined;
+    const getRegisteredContentScripts: ((filter?: { ids?: string[] }) => Promise<RegisteredContentScript[]>) | undefined;
+    const unregisterContentScripts: ((filter?: { ids?: string[] }) => Promise<void>) | undefined;
   }
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };

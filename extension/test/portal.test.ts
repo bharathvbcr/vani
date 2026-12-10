@@ -190,6 +190,63 @@ describe("portal detection & adaptation", () => {
     expect(taleo.id).toBe("taleo");
   });
 
+  test("detects EU Greenhouse hosts", () => {
+    const appDoc = makeDoc('<form id="application_form"><input type="text" name="first_name"></form>');
+    const p1 = detectPortal(appDoc, "https://boards.eu.greenhouse.io/acme/jobs/12345");
+    expect(p1.id).toBe("greenhouse");
+    expect(p1.isATS).toBe(true);
+    expect(p1.isJobBoard).toBe(false);
+
+    const boardDoc = makeDoc('<div data-qa="greenhouse-job-board"></div>');
+    const p2 = detectPortal(boardDoc, "https://job-boards.eu.greenhouse.io/acme");
+    expect(p2.id).toBe("greenhouse");
+    expect(p2.isATS).toBe(true);
+    expect(p2.isJobBoard).toBe(true);
+  });
+
+  test("detects SAP SuccessFactors on hosts, white-label DOMs, and distinguishes boards from postings", () => {
+    for (const url of [
+      "https://performancemanager8.successfactors.com/career?career_ns=job_listing&career_job_req_id=45678&company=acme",
+      "https://career4.successfactors.eu/sfcareer/jobreqcareer?jobId=98765&company=acme",
+      "https://career2.sapsf.com/career?career_job_req_id=111",
+      "https://career5.sapsf.eu/sfcareer/jobreqcareer?jobId=222",
+    ]) {
+      const p = detectPortal(makeDoc('<form><input type="text" name="firstName"></form>'), url);
+      expect(p.id).toBe("successfactors");
+      expect(p.isATS).toBe(true);
+      expect(p.isMultiStep).toBe(true);
+      expect(p.isJobBoard).toBe(false);
+    }
+
+    const sfBoard = detectPortal(
+      makeDoc('<a class="jobTitle-link" href="/career?career_job_req_id=101">Engineer</a>'),
+      "https://performancemanager8.successfactors.com/career?career_ns=job_listing_summary&company=acme",
+    );
+    expect(sfBoard.id).toBe("successfactors");
+    expect(sfBoard.isATS).toBe(true);
+    expect(sfBoard.isMultiStep).toBe(true);
+    expect(sfBoard.isJobBoard).toBe(true);
+
+    const sfIframe = detectPortal(
+      makeDoc('<iframe src="https://career4.successfactors.eu/sfcareer/jobreqcareer?jobId=98765"></iframe>'),
+      "https://careers.white-label-corp.com/apply",
+    );
+    expect(sfIframe.id).toBe("successfactors");
+    expect(sfIframe.isATS).toBe(true);
+    expect(sfIframe.isMultiStep).toBe(true);
+
+    const sfDom = detectPortal(
+      makeDoc('<div class="rcmApplication"><input type="hidden" name="career_job_req_id" value="42"></div>'),
+      "https://careers.white-label-corp.com/apply",
+    );
+    expect(sfDom.id).toBe("successfactors");
+    expect(sfDom.isJobBoard).toBe(false);
+
+    // Non-SuccessFactors host that only contains the substring is not matched by host.
+    const decoy = detectPortal(makeDoc("<div>Hello</div>"), "https://not-successfactors.com.evil.example/");
+    expect(decoy.id).not.toBe("successfactors");
+  });
+
   test("detects LinkedIn and Indeed job boards", () => {
     const linkedin = detectPortal(makeDoc(""), "https://www.linkedin.com/jobs/search/?keywords=golang");
     expect(linkedin.id).toBe("linkedin");

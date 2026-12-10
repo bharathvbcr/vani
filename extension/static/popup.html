@@ -329,6 +329,7 @@
   #tab-page > * { flex: none; }
   #tab-page > #status { order: 0; }
   #tab-page > #applied { order: 1; }
+  #tab-page > #host-perm { order: 1; }
   #tab-page > #portal-card { order: 2; }
   #tab-page > #home-empty-card, #tab-page > #form-view, #tab-page > #resume { order: 3; }
   #tab-page > #missed-card { order: 4; }
@@ -687,6 +688,25 @@
   #applied[hidden] { display: none; }
   #applied-text { font-weight: 600; font-size: 12px; flex: 1; color: var(--text); }
   .banner-actions { display: flex; gap: 6px; flex: none; }
+
+  /* Optional host permission prompt banner */
+  .perm-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+    background: var(--surface-card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius);
+    padding: var(--s2) var(--s3);
+    margin-bottom: var(--s3);
+    box-shadow: var(--shadow-sm);
+  }
+  .perm-banner[hidden] { display: none; }
+  .perm-banner-copy { flex: 1; min-width: 0; }
+  .perm-banner-title { font-weight: 700; font-size: 12px; color: var(--text); }
+  .perm-banner-desc { font-size: 11px; color: var(--muted); line-height: 1.4; margin-top: 2px; }
   .security-note {
     display: flex;
     align-items: center;
@@ -1219,6 +1239,15 @@
         <button id="applied-yes" class="primary sm">Mark applied</button>
         <button id="applied-no" class="sm">Not now</button>
       </div>
+    </div>
+
+    <!-- Optional Host Permission Banner -->
+    <div id="host-perm" class="perm-banner" hidden>
+      <div class="perm-banner-copy">
+        <div id="host-perm-title" class="perm-banner-title">Enable automatic fill on this site</div>
+        <div id="host-perm-desc" class="perm-banner-desc">Allow Vani to inject automatically across multi-step forms and embedded frames.</div>
+      </div>
+      <button id="host-perm-enable" type="button" class="primary sm">Enable</button>
     </div>
 
     <!-- The posting on this page: shown with a form or on a job page, never on the dashboard -->

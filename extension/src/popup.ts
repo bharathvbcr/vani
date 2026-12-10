@@ -26,6 +26,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { collectCandidateOrigins, isOptionalATSHost, originPattern } from "./hostperms";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -127,6 +128,8 @@ let closed = false;
 window.addEventListener("pagehide", () => { closed = true; });
 let activeJob: JobInfo | undefined;
 let host = "";
+let pendingHostOrigins: string[] = [];
+let pendingHostTabId: number | undefined;
 let mode: "mac-app" | "browser" = "browser";
 let note: string | null = null;
 let activeFilter = "all";
@@ -1758,6 +1761,101 @@ function initScraper(): void {
   renderScraper();
 }
 
+/** Read iframe src URLs from the top frame so white-label portals embedding SuccessFactors/EU Greenhouse can request both origins. */
+async function probeIframeUrls(tabId: number | undefined): Promise<string[]> {
+  if (tabId === undefined || typeof chrome.scripting?.executeScript !== "function") return [];
+  try {
+    const res = await chrome.scripting.executeScript<string[]>({
+      target: { tabId, allFrames: false },
+      func: () => Array.from(document.querySelectorAll("iframe[src]"))
+        .map(el => el.getAttribute("src") ?? "")
+        .filter(Boolean),
+    });
+    const urls = res?.[0]?.result;
+    return Array.isArray(urls) ? urls.filter((u): u is string => typeof u === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Show the one-click host permission banner on ungranted ATS pages (SuccessFactors, EU Greenhouse,
+ * or custom-domain portals) so the user can grant persistent all-frames injection from a direct click.
+ */
+async function updateHostPermissionBanner(
+  tab: chrome.tabs.Tab | undefined,
+  portal: PortalInfo | undefined,
+  foundFields: number,
+  seq: number,
+): Promise<void> {
+  const banner = $("#host-perm");
+  if (!banner) return;
+  const hide = () => {
+    pendingHostOrigins = [];
+    pendingHostTabId = undefined;
+    banner.hidden = true;
+  };
+  if (
+    !tab?.url ||
+    typeof chrome.permissions?.contains !== "function" ||
+    typeof chrome.permissions?.request !== "function"
+  ) {
+    hide();
+    return;
+  }
+  const tabPat = originPattern(tab.url);
+  if (!tabPat) {
+    hide();
+    return;
+  }
+  const frameUrls = await probeIframeUrls(tab.id);
+  if (closed || seq !== rescanSeq) return;
+  const candidates = collectCandidateOrigins(tab.url, frameUrls);
+  if (candidates.length === 0) {
+    hide();
+    return;
+  }
+  const tabHost = tabPat.slice("https://".length, -2);
+  const hasOptionalFrame = candidates.some(p => p !== tabPat);
+  const isATSPage =
+    portal?.isATS === true ||
+    foundFields > 0 ||
+    isOptionalATSHost(tabHost) ||
+    hasOptionalFrame;
+  if (!isATSPage) {
+    hide();
+    return;
+  }
+  const missing: string[] = [];
+  for (const origin of candidates) {
+    try {
+      const has = await chrome.permissions.contains({ origins: [origin] });
+      if (!has) missing.push(origin);
+    } catch {
+      hide();
+      return;
+    }
+  }
+  if (closed || seq !== rescanSeq) return;
+  if (missing.length === 0) {
+    hide();
+    return;
+  }
+  pendingHostOrigins = missing;
+  pendingHostTabId = tab.id;
+  const titleEl = $("#host-perm-title");
+  if (titleEl) {
+    titleEl.textContent = `Enable automatic fill on ${tabHost}`;
+  }
+  const descEl = $("#host-perm-desc");
+  if (descEl) {
+    descEl.textContent = missing.length > 1
+      ? "Allow Vani on this site and its embedded ATS frame so multi-step forms inject automatically."
+      : "Allow Vani on this site so multi-step forms and embedded frames inject automatically.";
+  }
+  banner.hidden = false;
+}
+
 async function init(): Promise<void> {
   initTabs();
   initScraper();
@@ -1779,6 +1877,37 @@ async function init(): Promise<void> {
   const btnEmptyRescan = $("#btn-empty-rescan");
   if (btnEmptyRescan) {
     btnEmptyRescan.onclick = () => void rescanTab(true);
+  }
+  const btnHostPerm = $("#host-perm-enable") as HTMLButtonElement | null;
+  if (btnHostPerm) {
+    btnHostPerm.onclick = async () => {
+      const origins = [...pendingHostOrigins];
+      const tabId = pendingHostTabId;
+      if (origins.length === 0 || typeof chrome.permissions?.request !== "function") return;
+      btnHostPerm.disabled = true;
+      try {
+        // Must run synchronously inside the direct user gesture; no prior await.
+        const granted = await chrome.permissions.request({ origins });
+        if (!granted) {
+          toast("Site permission was not granted.");
+          return;
+        }
+        await bg({ type: "syncHostPermissions" }).catch(() => undefined);
+        if (tabId !== undefined && typeof chrome.scripting?.executeScript === "function") {
+          await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js"] }).catch(() => undefined);
+        }
+        const banner = $("#host-perm");
+        if (banner) banner.hidden = true;
+        pendingHostOrigins = [];
+        pendingHostTabId = undefined;
+        toast("Automatic fill enabled for this site.");
+        await rescanTab(false);
+      } catch (e) {
+        statusError(e, "Could not enable site access");
+      } finally {
+        btnHostPerm.disabled = false;
+      }
+    };
   }
 
   // Keyboard shortcut for re-scan: ⌥⇧R
@@ -1825,8 +1954,10 @@ async function rescanTab(notify = false): Promise<void> {
   const emptyRescan = $("#btn-empty-rescan") as HTMLButtonElement | null;
   if (emptyRescan) emptyRescan.disabled = true;
 
+  let currentTab: chrome.tabs.Tab | undefined;
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    currentTab = tab;
     if (closed || seq !== rescanSeq) return; // a newer rescan, or a closed popup, owns the shared state and the screen
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
@@ -1895,6 +2026,7 @@ async function rescanTab(notify = false): Promise<void> {
     }
     renderJobActions(t.job, tab?.url);
     setHomeView(view);
+    void updateHostPermissionBanner(tab, t.portal, t.tabCoverage.total.found, seq);
     void followRow(t, homeInput, view, tab, seq);
     if (notify) toast("Tab scan refreshed!");
   } catch (e) {
@@ -1902,6 +2034,7 @@ async function rescanTab(notify = false): Promise<void> {
     statusError(e);
     renderPortal(undefined);
     setHomeView("error");
+    void updateHostPermissionBanner(currentTab, undefined, 0, seq);
     updateMeter({
       found: 0,
       known: 0,

@@ -27,8 +27,24 @@ import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume
 import { runCover } from "./cover";
 import { budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
+import { createHostScriptManager } from "./hostperms";
 
 const draft = createDrafter();
+
+/**
+ * Dynamic content script manager for user-granted optional host permissions.
+ * Guarded with capability checks so Safari builds degrade gracefully when
+ * chrome.permissions or chrome.scripting.registerContentScripts is unavailable.
+ */
+const hostScripts = createHostScriptManager({
+  permissions: chrome.permissions,
+  scripting: chrome.scripting,
+});
+if (hostScripts.supported) {
+  chrome.permissions?.onAdded?.addListener(() => { void hostScripts.sync(); });
+  chrome.permissions?.onRemoved?.addListener(() => { void hostScripts.sync(); });
+  void hostScripts.sync();
+}
 
 /** The build id build.ts injected; "" when the script was not bundled (tests, live checks). */
 const BUILD = typeof VANI_BUILD_ID === "string" ? VANI_BUILD_ID : "";
@@ -980,6 +996,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
       return { outcomes: mergeFill(r) };
     }
+    case "syncHostPermissions":
+      return hostScripts.sync();
     default:
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.
       return { error: UNKNOWN_MESSAGE };
