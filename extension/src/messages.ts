@@ -10,7 +10,7 @@ import { MAX_ATTEMPT, type DraftReply, type JobInfo } from "./draft";
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
-import type { RepeatApply } from "./repeatapply";
+import type { RepeatApply } from "./repeatapplywire";
 import type { FormAuditReport } from "./formaudit";
 import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";

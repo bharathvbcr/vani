@@ -47,8 +47,10 @@ describe("built bundles", () => {
   });
 
   test("escaped combining-mark regex still strips accents", () => {
-    const bg = readFileSync(join(root, "dist-safari/background.js"), "latin1");
-    expect(bg).toContain("/[\\u0300-\\u036f]/g");
+    // Tree-shaking removes unused DOM field helpers (resume.ts/cover.ts) from background.js;
+    // the combining-mark regex lives in content.js where those helpers run.
+    const content = readFileSync(join(root, "dist-safari/content.js"), "latin1");
+    expect(content).toContain("/[\\u0300-\\u036f]/g");
     expect(new Function('return "Renée".normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")')()).toBe("Renee");
   });
 });
