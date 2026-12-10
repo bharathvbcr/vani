@@ -38,3 +38,27 @@ func TestJobBoardRowsNameTheirSourceAndCarryTheirNotes(t *testing.T) {
 		t.Fatalf("notes or sources without job-board rows:\n%s", only)
 	}
 }
+
+func TestScrapedAggregatorRowsShowSourceAttribution(t *testing.T) {
+	recs := []ledger.Record{
+		rec("pg:www-glassdoor-co-uk-scrape:1", posting.Explained, "Glassdoor role", map[string]string{"rank": "80", "explanation": "x"}),
+		rec("pg:www-linkedin-com-scrape:2", posting.Explained, "LinkedIn role", map[string]string{"rank": "70", "explanation": "y"}),
+		rec("pg:careers-acme-com-scrape:3", posting.Explained, "Company scrape role", map[string]string{"rank": "60", "explanation": "z"}),
+	}
+	md, _ := Render(recs, nil, day, Counts{})
+	if strings.Count(md, "- Source: Glassdoor\n") != 1 || strings.Count(md, "- Source: LinkedIn\n") != 1 {
+		t.Fatalf("scraped aggregator source lines wrong:\n%s", md)
+	}
+	if strings.Count(md, "- Source:") != 2 {
+		t.Fatalf("non-aggregator company scrape got a source line:\n%s", md)
+	}
+	if got := viaSource("pg:www-glassdoor-com-scrape:1"); got != " · via Glassdoor" {
+		t.Fatalf("viaSource(glassdoor) = %q", got)
+	}
+	if got := viaSource("pg:www-linkedin-com-scrape:2"); got != " · via LinkedIn" {
+		t.Fatalf("viaSource(linkedin) = %q", got)
+	}
+	if got := viaSource("pg:careers-acme-com-scrape:3"); got != "" {
+		t.Fatalf("viaSource(company scrape) = %q", got)
+	}
+}

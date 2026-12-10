@@ -166,3 +166,23 @@ func TestCheckRejectsUnknownVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBuildScrapedAggregatorSource(t *testing.T) {
+	cases := []struct {
+		key  string
+		want string
+	}{
+		{"pg:www-glassdoor-com-scrape:abc", "Glassdoor"},
+		{"pg:www-glassdoor-co-in-scrape:abc", "Glassdoor"},
+		{"pg:www-linkedin-com-scrape:abc", "LinkedIn"},
+		{"pg:wellfound-com-scrape:abc", "Wellfound"},
+		{"pg:www-naukri-com-scrape:abc", "Naukri"},
+		{"pg:careers-acme-com-scrape:abc", ""},
+	}
+	for _, tc := range cases {
+		r := Build(Inputs{Key: tc.key, Status: "scored"})
+		if r.Source != tc.want || r.SourceNote != "" {
+			t.Errorf("Build(%q): Source=%q SourceNote=%q, want Source=%q SourceNote=\"\"", tc.key, r.Source, r.SourceNote, tc.want)
+		}
+	}
+}
