@@ -83,7 +83,7 @@ func TestNearDupNewArrivalFoldsOntoADigestedPosting(t *testing.T) {
 	shown := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
 	repost := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
 	rep := annotate(t, l, t1, NearDupOptions{})
-	if rep.Duplicates != 1 || rep.Records != 2 || rep.Subjects != 1 {
+	if rep.Duplicates != 1 || rep.Records != 2 || rep.Subjects != 2 || rep.DigestedEmployerSubjects != 1 {
 		t.Fatalf("report %+v", rep)
 	}
 	wantDuplicate(t, l, repost, shown)
@@ -229,39 +229,54 @@ func TestNearDupEmptyOrOnlyDigestedLedgerWritesNothing(t *testing.T) {
 	if rep := annotate(t, l, t1, NearDupOptions{}); rep.Records != 0 || rep.Subjects != 0 || rep.Written != 0 || rep.Partial {
 		t.Fatalf("empty: %+v", rep)
 	}
-	jd := words("duty", 100)
-	ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
-	ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+	// Distinct digested employer postings are fold-only subjects and write
+	// nothing; duplicate ones fold once and a rerun writes nothing.
+	ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", words("duty", 100), t0, posting.Digested)
+	ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", shares(80, 100), t1, posting.Digested)
 	before := l.All()
 	rep := annotate(t, l, t1, NearDupOptions{})
-	if rep.Records != 2 || rep.Subjects != 0 || rep.Examined != 0 || rep.Written != 0 || rep.Partial || !reflect.DeepEqual(l.All(), before) {
-		t.Fatalf("only digested: %+v", rep)
+	if rep.Records != 2 || rep.Subjects != 2 || rep.DigestedEmployerSubjects != 2 || rep.Examined != 2 || rep.Written != 0 || rep.Partial || !reflect.DeepEqual(l.All(), before) {
+		t.Fatalf("only non-duplicate digested: %+v", rep)
 	}
 }
 
 // A spent deadline still decides the newest posting when every posting it is
-// compared with is a digested employer posting (a survivor in every run, so
-// its status is known without comparing), and it reaches the outcome a full
-// run reaches.
+// compared with is a leaf digested employer posting (no strict candidates of
+// its own, so its status is known without comparing), and it reaches the
+// outcome a full run reaches. When a candidate digested employer posting has a
+// strict candidate of its own, a spent deadline conservatively leaves the
+// newest undecided rather than disagreeing with a full run.
 func TestNearDupSpentDeadlineDecidesTheNewestAgainstDigestedSurvivors(t *testing.T) {
 	jd := words("duty", 100)
-	setup := func() (ledger.Ledger, posting.Key, posting.Key) {
+	t.Run("leaf digested survivor", func(t *testing.T) {
+		setup := func() (ledger.Ledger, posting.Key) {
+			l := openLedger(t)
+			ndPut(t, l, boardKey(t, "gh", "0"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+			return l, ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
+		}
+		l, newest := setup()
+		rep, err := AnnotateNearDuplicates(ctx, l, t1, NearDupOptions{Deadline: -time.Second})
+		if err != nil || rep.Examined != 2 || rep.Duplicates != 1 {
+			t.Fatalf("spent deadline: %+v %v", rep, err)
+		}
+		cut := rec(t, l, newest)
+		full, newestFull := setup()
+		annotate(t, full, t1, NearDupOptions{})
+		if want := rec(t, full, newestFull); cut.Status != want.Status || cut.Annotations[DuplicateOfKey] != want.Annotations[DuplicateOfKey] {
+			t.Fatalf("spent deadline %+v, full run %+v", cut, want)
+		}
+	})
+	t.Run("non-leaf digested candidate left undecided", func(t *testing.T) {
 		l := openLedger(t)
 		ndPut(t, l, boardKey(t, "gh", "0"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
-		shown := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
-		return l, shown, ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
-	}
-	l, _, newest := setup()
-	rep, err := AnnotateNearDuplicates(ctx, l, t1, NearDupOptions{Deadline: -time.Second})
-	if err != nil || rep.Examined != 1 || rep.Duplicates != 1 {
-		t.Fatalf("spent deadline: %+v %v", rep, err)
-	}
-	cut := rec(t, l, newest)
-	full, _, newestFull := setup()
-	annotate(t, full, t1, NearDupOptions{})
-	if want := rec(t, full, newestFull); cut.Status != want.Status || cut.Annotations[DuplicateOfKey] != want.Annotations[DuplicateOfKey] {
-		t.Fatalf("spent deadline %+v, full run %+v", cut, want)
-	}
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		newest := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
+		rep, err := AnnotateNearDuplicates(ctx, l, t1, NearDupOptions{Deadline: -time.Second})
+		if err != nil || !rep.Partial || rep.Written != 0 {
+			t.Fatalf("spent deadline: %+v %v", rep, err)
+		}
+		wantLive(t, l, newest)
+	})
 }
 
 // A key repeated in a damaged ledger's listing, with copies on a job board:

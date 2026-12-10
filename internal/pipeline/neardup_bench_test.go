@@ -121,6 +121,7 @@ func benchNearDupStage(b *testing.B, l *eventLedger) {
 	b.ReportMetric(float64(rep.CompareTook.Microseconds())/1000, "compare-ms")
 	b.ReportMetric(float64(rep.Subjects), "subjects")
 	b.ReportMetric(float64(rep.DigestedBoardDuplicates), "board-folds")
+	b.ReportMetric(float64(rep.DigestedEmployerDuplicates), "employer-folds")
 	if rep.Partial {
 		b.ReportMetric(1, "partial")
 	}

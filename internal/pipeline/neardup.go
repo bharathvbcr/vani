@@ -99,16 +99,17 @@ type NearDupOptions struct {
 	// Protected names postings that must never be demoted (the user's marks).
 	// A protected posting that would be a duplicate is annotated as a candidate.
 	Protected func(posting.Key) bool
-	// WorkedOn says whether a digested job-board posting (copy) the owner has
-	// done something with beyond a mark (a resume or letter built for it, a
+	// WorkedOn says whether a digested posting (copy) the owner has done
+	// something with beyond a mark (a resume or letter built for it, a
 	// would_apply label, a re-triage reading, ...) must stay rather than fold
 	// onto survivor, the posting it would be a Duplicate of: the owner's work
 	// on the copy may or may not already live on the survivor, and the caller
-	// decides. It is asked only about a would-be duplicate, and protects a
-	// digested job-board posting only: one already shown may have been worked
-	// on, and is never demoted then. A posting not yet digested is protected
-	// by Protected alone. Nil protects nothing more; a caller that could not
-	// read what the owner worked on passes one that protects every posting.
+	// decides. It is asked only about a would-be duplicate, and protects
+	// digested postings only (job-board and employer): one already shown may
+	// have been worked on, and is never demoted then. A posting not yet digested
+	// is protected by Protected alone. Nil protects nothing more; a caller that
+	// could not read what the owner worked on passes one that protects every
+	// posting.
 	WorkedOn func(copy, survivor posting.Key) bool
 	// Similarity is an optional second opinion on a candidate pair (an embedding
 	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
@@ -132,10 +133,10 @@ type NearDupReport struct {
 	// company and a title that the stage indexed: every one can be a survivor.
 	Records int
 	// Subjects are the Records the stage may demote or annotate: every
-	// posting not yet digested, and every digested job-board posting
-	// (DigestedBoardSubjects of them). An employer's digested posting is only
-	// ever a survivor.
-	Subjects, DigestedBoardSubjects int
+	// posting not yet digested, every digested job-board posting
+	// (DigestedBoardSubjects of them), and every digested employer posting
+	// (DigestedEmployerSubjects of them, fold-only under strict rules).
+	Subjects, DigestedBoardSubjects, DigestedEmployerSubjects int
 	// Examined is how many Subjects were decided before the stage stopped.
 	Examined int
 	Compared int // pairs scored
@@ -158,6 +159,13 @@ type NearDupReport struct {
 	// run, once the survivor is digested. A copy whose strict survivor is not
 	// yet digested waits for it even when a widened survivor is digested.
 	DigestedBoardWaiting int
+	// DigestedEmployerDuplicates is the part of Duplicates that were digested
+	// employer postings (folded under strict rules only); DigestedEmployerKept
+	// counts digested employer postings kept because of Protected or WorkedOn;
+	// DigestedEmployerWaiting counts digested employer postings whose only
+	// strict match is not yet digested. Digested employer postings are
+	// fold-only and carry no candidate or sibling annotations.
+	DigestedEmployerDuplicates, DigestedEmployerKept, DigestedEmployerWaiting int
 	// PlaceWidened is the part of Duplicates that a job board's copy of an
 	// employer's posting became under boardPlaceFit rather than equal places
 	// (dup.method DupMethodShingleBoard, or DupMethodBoardFit when it needed a
@@ -466,8 +474,11 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	order := decideOrder(recs)
 	rep.Subjects = len(order)
 	for _, i := range order {
-		if recs[i].subj == subjDigestedBoard {
+		switch recs[i].subj {
+		case subjDigestedBoard:
 			rep.DigestedBoardSubjects++
+		case subjDigestedEmployer:
+			rep.DigestedEmployerSubjects++
 		}
 	}
 
@@ -835,12 +846,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 
 	o := &nearDupOutcome{}
-	digested := a.subj == subjDigestedBoard
-	// A digested job-board posting, shown already, is demoted only onto a
-	// survivor that is shown too (Digested): one not yet digested may still be
-	// dropped by triage or an exclusion, and a Dropped survivor does not bring
-	// its duplicate back. Matching only such survivors, it waits as a
-	// candidate.
+	digestedBoard := a.subj == subjDigestedBoard
+	digestedEmployer := a.subj == subjDigestedEmployer
+	digested := digestedBoard || digestedEmployer
+	// A digested posting, shown already, is demoted only onto a survivor that
+	// is shown too (Digested): one not yet digested may still be dropped by
+	// triage or an exclusion, and a Dropped survivor does not bring its
+	// duplicate back. Matching only such survivors, it waits (a job-board
+	// posting as a candidate; an employer posting fold-only, with no event).
 	// A strict survivor not yet digested is waited for even when a widened one
 	// is digested: the widened match is the weaker evidence.
 	waiting := false
@@ -857,18 +870,22 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	want := map[string]string{}
 	rep := d.rep
 	// A would-be duplicate the owner marked or worked on, or one waiting for
-	// its survivor, is noted, not demoted: as a candidate, unless it was found
-	// under a related company name (candidates stay a same-company notion), when
-	// it is only counted.
+	// its survivor, is noted, not demoted: as a candidate for open and digested
+	// job-board postings (unless found under a related company name), and
+	// counted only for fold-only digested employer postings.
 	noted := haveDup && (protected || waiting)
 	if noted {
 		switch {
+		case waiting && digestedEmployer:
+			rep.DigestedEmployerWaiting++
 		case waiting:
 			rep.DigestedBoardWaiting++
-		case digested:
+		case digestedEmployer:
+			rep.DigestedEmployerKept++
+		case digestedBoard:
 			rep.DigestedBoardKept++
 		}
-		if dup.widen&widenCompany == 0 {
+		if !digestedEmployer && dup.widen&widenCompany == 0 {
 			cand, haveCand = dup, true
 		}
 	}
@@ -892,10 +909,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		if dup.widen&widenTitle != 0 {
 			rep.TitleWidened++
 		}
-		if digested {
+		if digestedBoard {
 			rep.DigestedBoardDuplicates++
+		} else if digestedEmployer {
+			rep.DigestedEmployerDuplicates++
 		}
-	case noted && dup.widen&widenCompany == 0, !haveSib && haveCand:
+	case !digestedEmployer && (noted && dup.widen&widenCompany == 0 || !haveSib && haveCand):
 		want[AnnDupCandidateOf] = string(d.recs[cand.j].rec.Key)
 		want[AnnDupScore] = scoreText(cand.score)
 		if cand.widen&widenText != 0 {
@@ -922,12 +941,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// No reading leaves no dup.cosine: a stale one is forgotten below.
 		}
 		rep.Candidates++
-	case haveSib:
+	case !digestedEmployer && haveSib:
 		want[AnnDupSiblingOf] = string(d.recs[sib.j].rec.Key)
 		want[AnnDupScore] = scoreText(sib.score)
 		rep.Siblings++
 	}
-	if !o.demoted {
+	if !o.demoted && !digestedEmployer {
 		ann := map[string]string{}
 		for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupScore, AnnDupCosine, AnnDupContainment} {
 			if a.rec.Annotations[k] != want[k] {
@@ -1109,7 +1128,7 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 			ann[k] = ""
 		}
 	}
-	if a.subj == subjDigestedBoard {
+	if a.subj == subjDigestedBoard || a.subj == subjDigestedEmployer {
 		// Already shown: a revive with the same text goes back to it
 		// (reviveEvent) rather than to Live, so it is not triaged or digested
 		// again.
@@ -1149,6 +1168,11 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) 
 		// A key a damaged ledger lists twice is never its own survivor; a
 		// separate posting with the same text still is a candidate.
 		if j >= i || recs[j].rec.Key == a.rec.Key {
+			continue
+		}
+		// Digested employer postings are fold-only under strict rules, so only
+		// postings with the same role and place can match them.
+		if a.subj == subjDigestedEmployer && (a.role != recs[j].role || a.loc != recs[j].loc) {
 			continue
 		}
 		words := a.title

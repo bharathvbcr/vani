@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -187,11 +188,15 @@ func appendStoreFile(t *testing.T, path, content string) {
 // run report treats an owner's-work check that could not run as needing
 // attention.
 func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
-	s := summarizeNearDup(pipeline.NearDupReport{Records: 9, Subjects: 4, Examined: 4, DigestedBoardSubjects: 2,
-		Duplicates: 3, DigestedBoardDuplicates: 1, DigestedBoardKept: 1, DigestedBoardWaiting: 3, PlaceWidened: 2,
+	s := summarizeNearDup(pipeline.NearDupReport{Records: 9, Subjects: 7, Examined: 7, DigestedBoardSubjects: 2,
+		DigestedEmployerSubjects: 3, DigestedEmployerDuplicates: 2, DigestedEmployerKept: 1, DigestedEmployerWaiting: 4,
+		Duplicates: 5, DigestedBoardDuplicates: 1, DigestedBoardKept: 1, DigestedBoardWaiting: 3, PlaceWidened: 2,
 		PlaceFitWidened: 1, CompanyWidened: 2, TextWidened: 1, TitleWidened: 1, RelatedCapped: 4, RelatedSkipped: 5}, nil)
-	if s.Subjects != 4 || s.DigestedBoardSubjects != 2 || s.DigestedBoardDuplicates != 1 || s.DigestedBoardKept != 1 || s.DigestedBoardWaiting != 3 || s.PlaceWidened != 2 {
+	if s.Subjects != 7 || s.DigestedBoardSubjects != 2 || s.DigestedBoardDuplicates != 1 || s.DigestedBoardKept != 1 || s.DigestedBoardWaiting != 3 || s.PlaceWidened != 2 {
 		t.Fatalf("summary %+v", s)
+	}
+	if s.DigestedEmployerSubjects != 3 || s.DigestedEmployerDuplicates != 2 || s.DigestedEmployerKept != 1 || s.DigestedEmployerWaiting != 4 {
+		t.Fatalf("digested employer counts %+v", s)
 	}
 	if s.PlaceFitWidened != 1 || s.CompanyWidened != 2 || s.TextWidened != 1 || s.TitleWidened != 1 || s.RelatedCapped != 4 || s.RelatedSkipped != 5 {
 		t.Fatalf("widened counts %+v", s)
@@ -200,7 +205,8 @@ func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{`"place_fit_widened":1`, `"company_widened":2`, `"text_widened":1`, `"title_widened":1`, `"related_capped":4`, `"related_skipped":5`} {
+	for _, k := range []string{`"place_fit_widened":1`, `"company_widened":2`, `"text_widened":1`, `"title_widened":1`, `"related_capped":4`, `"related_skipped":5`,
+		`"digested_employer_subjects":3`, `"digested_employer_duplicates":2`, `"digested_employer_kept":1`, `"digested_employer_waiting":4`} {
 		if !strings.Contains(string(b), k) {
 			t.Fatalf("%s missing from %s", k, b)
 		}
@@ -391,5 +397,94 @@ func TestReadBoundedLineDropsPastMax(t *testing.T) {
 	}
 	if _, _, err := readBoundedLine(r, 20); !errors.Is(err, io.EOF) {
 		t.Fatalf("after the last line: %v", err)
+	}
+}
+
+// readWorkedOn protects digested employer postings with any owner work (mark,
+// note, eval label, resume, cover letter, sole manual triage reading) and
+// fails closed when any owner-work store is unreadable.
+func TestWorkedOnProtectsDigestedEmployerPostings(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	jd := strings.Repeat("engineering ", 60)
+	const surv, copyK posting.Key = "gh:acme:9a", "gh:acme:9b"
+
+	for _, tc := range []struct {
+		name     string
+		setup    func(t *testing.T, state string)
+		wantKept bool
+	}{
+		{"untouched folds", func(t *testing.T, state string) {}, false},
+		{"mark keeps", func(t *testing.T, state string) {
+			if _, err := marks.SetMark(marks.Dir(state), copyK, marks.Saved, t1); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"note keeps", func(t *testing.T, state string) {
+			if _, err := marks.SetNote(marks.Dir(state), copyK, "worth a look", t1); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"eval label keeps", func(t *testing.T, state string) {
+			putEntry(t, state, eval.Entry{Key: copyK, Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual})
+		}, true},
+		{"resume keeps", func(t *testing.T, state string) {
+			rvSave(t, state, string(copyK), nil)
+		}, true},
+		{"cover letter keeps", func(t *testing.T, state string) {
+			st, err := letterstore.Open(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Save(context.Background(), string(copyK), "Letter for Acme.", "", nil); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"sole manual triage reading keeps", func(t *testing.T, state string) {
+			rtSetReading(t, state, string(copyK), "Engineer")
+		}, true},
+		{"shared manual triage reading folds", func(t *testing.T, state string) {
+			rtSetReading(t, state, string(copyK), "Engineer")
+			rtSetReading(t, state, string(surv), "Engineer")
+		}, false},
+		{"unreadable store fails closed and keeps", func(t *testing.T, state string) {
+			writeStoreFile(t, filepath.Join(marks.Dir(state), "marks.jsonl"), "{}\n")
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			tc.setup(t, state)
+			led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []struct {
+				k  posting.Key
+				at time.Time
+			}{{surv, t0}, {copyK, t1}} {
+				post := posting.Posting{Key: p.k, ATS: posting.Greenhouse, Company: "Acme", Title: "Software Engineer", Location: "Austin, TX", Description: jd}
+				if err := led.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: p.at, Key: p.k, Status: posting.Digested, Posting: &post}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := readWorkedOn(state)
+			rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1, pipeline.NearDupOptions{WorkedOn: w.protects})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := led.Get(copyK)
+			if !ok {
+				t.Fatalf("missing %s", copyK)
+			}
+			if tc.wantKept {
+				if rep.DigestedEmployerKept != 1 || rep.DigestedEmployerDuplicates != 0 || got.Status != posting.Digested {
+					t.Fatalf("report %+v, status %s", rep, got.Status)
+				}
+			} else {
+				if rep.DigestedEmployerKept != 0 || rep.DigestedEmployerDuplicates != 1 || got.Status != posting.Duplicate {
+					t.Fatalf("report %+v, status %s", rep, got.Status)
+				}
+			}
+		})
 	}
 }
