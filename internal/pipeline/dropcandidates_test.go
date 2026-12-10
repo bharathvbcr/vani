@@ -37,7 +37,7 @@ func TestDropCandidatesMatchEvaluate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := decide.Answer{Backend: "d1-ultra", Slots: tc.slots}
-			got := pol.DropCandidates(a)
+			got := pol.DropCandidates(a, "")
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("DropCandidates = %v, want %v", got, tc.want)
 			}

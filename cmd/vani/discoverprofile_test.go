@@ -206,19 +206,19 @@ func profileResults(q string) srctest.Reply {
 			acme1, wd,
 			fhJob{"greenhouse", "gamma:1", "https://boards.greenhouse.io/gamma/jobs/1", "Gamma", "Rust Inference Engineer"},
 			fhJob{"greenhouse", "acme:3", "https://boards.greenhouse.io/acme/jobs/3", "Acme", "Inference Intern"},
-			fhJob{"greenhouse", "staff:1", "https://boards.greenhouse.io/staffco/jobs/1", "StaffCo", "Staff Inference Engineer"},
+			fhJob{"greenhouse", "mgr:1", "https://boards.greenhouse.io/mgrco/jobs/1", "MgrCo", "Inference Manager"},
 		)}
 	}
 	return srctest.Reply{Status: 200, Body: fhBody(0)}
 }
 
 // profileRules are the owner's rules profileResults is judged by: two role
-// words, an excluded company, and a Staff title read and dropped.
+// words, an excluded company, and a Manager title read and dropped.
 func profileRules(c *config.Config) {
 	c.TitleSignals.Include = []string{"Inference", "LLM Engineer"}
 	c.Exclude = config.Exclude{Companies: []string{"BadCo"}}
-	c.TitleSignals.Read = []config.TitleRead{{Slot: "seniority", Value: "staff_plus", Match: []string{"Staff"}}}
-	c.DropRules = append(c.DropRules, config.DropRule{Slot: "seniority", Values: []string{"staff_plus"}})
+	c.TitleSignals.Read = []config.TitleRead{{Slot: "seniority", Value: "manager", Match: []string{"Manager"}}}
+	c.DropRules = append(c.DropRules, config.DropRule{Slot: "seniority", Values: []string{"manager"}})
 }
 
 func TestDiscoverProfileMergesAndKeepsOnlyOnProfileTitles(t *testing.T) {
@@ -231,7 +231,7 @@ func TestDiscoverProfileMergesAndKeepsOnlyOnProfileTitles(t *testing.T) {
 	}
 	doc := profileDocOf(t, o)
 	// Off-profile: Sales Manager (no include word), BadCo (excluded company),
-	// Inference Intern (title_signals.exclude), Staff (a drop rule read from
+	// Inference Intern (title_signals.exclude), Manager (a drop rule read from
 	// the title).
 	if m := doc.Meta; m.OffProfile != 4 || m.Kept != 7 || m.Repeated != 2 || m.Distinct != 5 {
 		t.Errorf("meta %+v", m)
@@ -240,7 +240,7 @@ func TestDiscoverProfileMergesAndKeepsOnlyOnProfileTitles(t *testing.T) {
 		t.Errorf("first search %+v", s)
 	}
 	for _, b := range doc.Boards {
-		if b.Token == "badco" || b.Token == "staffco" {
+		if b.Token == "badco" || b.Token == "mgrco" {
 			t.Errorf("an off-profile board is listed: %+v", b)
 		}
 	}
@@ -397,7 +397,7 @@ func TestDiscoverProfileWithoutTheKnowledgeBase(t *testing.T) {
 // host not yet allowed is added only with --allow-board-hosts, which adds that
 // host and no other.
 func TestDiscoverProfileAdd(t *testing.T) {
-	// BadCo is excluded and StaffCo's only title is dropped, so neither is a
+	// BadCo is excluded and MgrCo's only title is dropped, so neither is a
 	// candidate, let alone added.
 	cfgPath := profileSetup(t, profileRules)
 	fakeStacks(t, []string{"Rust", "Rust", "Rust"}, nil)
