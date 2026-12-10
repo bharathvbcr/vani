@@ -27,6 +27,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/exefile"
+	"github.com/bharathvbcr/Vani/internal/promptframe"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -61,7 +62,7 @@ const (
 	// MaxBudget bounds Config.Budget well under the triage bound.
 	MaxBudget = 30 * time.Second
 
-	protocolVersion = 1
+	protocolVersion = 2
 	// Request bounds, held equal to OnDeviceDecider (macos/Sources/VaniApplyKit).
 	maxQuestionBytes     = 8 << 10
 	maxInstructionsBytes = 4 << 10
@@ -191,11 +192,12 @@ func usable(p string) bool {
 }
 
 type request struct {
-	V            int      `json:"v"`
-	Task         string   `json:"task"`
-	Question     string   `json:"question"`
-	Options      []string `json:"options"`
-	Instructions string   `json:"instructions,omitempty"`
+	V                int      `json:"v"`
+	Task             string   `json:"task"`
+	Prompt           string   `json:"prompt"`
+	UntrustedContext string   `json:"untrusted_context"`
+	Options          []string `json:"options"`
+	Instructions     string   `json:"instructions,omitempty"`
 }
 
 type reply struct {
@@ -301,8 +303,9 @@ func (b *Backend) buildRequest(q decide.Question, s decide.Slot) ([]byte, *decid
 	refuse := func(d string) ([]byte, *decide.SlotReading) {
 		return nil, &decide.SlotReading{Reading: decide.Refused, Detail: d}
 	}
-	question := q.Prompt + "\n\n" + string(q.Context)
-	if len(question) > maxQuestionBytes {
+	prompt := q.Prompt
+	untrusted := promptframe.Unmark(string(q.Context))
+	if len(prompt)+len(untrusted) > maxQuestionBytes {
 		return refuse("question_too_large")
 	}
 	opts := s.Options
@@ -330,7 +333,7 @@ func (b *Backend) buildRequest(q decide.Question, s decide.Slot) ([]byte, *decid
 	if len(instr) > maxInstructionsBytes {
 		return refuse("instructions_too_large")
 	}
-	raw, err := json.Marshal(request{V: protocolVersion, Task: q.Task, Question: question, Options: opts, Instructions: instr})
+	raw, err := json.Marshal(request{V: protocolVersion, Task: q.Task, Prompt: prompt, UntrustedContext: untrusted, Options: opts, Instructions: instr})
 	if err != nil || len(raw) > maxRequestBytes {
 		return refuse("request_too_large")
 	}

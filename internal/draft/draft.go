@@ -34,6 +34,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/promptframe"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 )
 
@@ -517,7 +518,7 @@ func repairMessage(cs []claim, words int) string {
 	seen := map[string]bool{}
 	for _, c := range cs {
 		t := strings.Join(strings.Fields(strings.ReplaceAll(clip(c.text, maxFigureRunes), `"`, "")), " ")
-		t = llmbackend.Unmark(t)
+		t = promptframe.Unmark(t)
 		if t == "" || seen[t] {
 			continue
 		}
@@ -568,7 +569,7 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 		}
 		if notes != "" {
 			// Trusted, but still free text: it must not pass for a frame marker.
-			fmt.Fprintf(&b, "\n%s: %s\n", notesLabel, llmbackend.Unmark(notes))
+			fmt.Fprintf(&b, "\n%s: %s\n", notesLabel, promptframe.Unmark(notes))
 		}
 		b.WriteString("\nThe seeker's evidence closest to this role (trusted, from their own knowledge base):\n")
 	} else {
@@ -594,9 +595,7 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 	}
 	writePosting(&in, post)
 	// Unmarked as one piece, so a marker split across fields or lines is caught too.
-	b.WriteString("\n" + llmbackend.BeginMarker + "\n")
-	b.WriteString(llmbackend.Unmark(in.String()))
-	b.WriteString(llmbackend.EndMarker + "\n")
+	b.WriteString("\n" + promptframe.Frame(in.String()) + "\n")
 	return b.String()
 }
 

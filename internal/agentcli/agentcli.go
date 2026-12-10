@@ -25,10 +25,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/exefile"
+	"github.com/bharathvbcr/Vani/internal/promptframe"
 )
 
 // The CLIs this package can drive, by their provider name.
@@ -119,7 +121,23 @@ type Provider struct {
 	bin  string
 	home string
 	run  runner
+
+	agyMu   sync.Mutex
+	agyMode agyInputMode
 }
+
+type agyInputMode int
+
+const (
+	agyInputUnknown agyInputMode = iota
+	agyInputUnsupported
+	agyInputPromptFile // --prompt-file <path>
+	agyInputPrintFile  // --print-file <path>
+	agyInputStdinFlag  // --print --stdin (with stdin)
+	agyInputStdin      // --print (with stdin)
+)
+
+const agyProbeTimeout = 5 * time.Second
 
 // runner starts one CLI process. It is replaced in tests.
 type runner func(ctx context.Context, inv invocation) (stdout, stderr []byte, err error)
@@ -353,7 +371,24 @@ func (p *Provider) Stream(ctx context.Context, req llm.Request) (llm.Stream, err
 		inv.args = claudeArgs(req.System, model, req.Effort, schema)
 		inv.stdin = []byte(prompt)
 	case Antigravity:
-		inv.args = agyArgs(req.System, prompt, model, schema, p.opt.Timeout)
+		mode, err := p.agyInput(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		full := agyPrompt(req.System, prompt)
+		switch mode {
+		case agyInputPromptFile, agyInputPrintFile:
+			promptPath := filepath.Join(dir, "prompt.txt")
+			if err := os.WriteFile(promptPath, []byte(full), 0o600); err != nil {
+				return nil, fail(CodeProvider, "agentcli: write prompt file: %v", err)
+			}
+			inv.args = agyArgs(model, schema, p.opt.Timeout, mode, promptPath)
+		case agyInputStdinFlag, agyInputStdin:
+			inv.args = agyArgs(model, schema, p.opt.Timeout, mode, "")
+			inv.stdin = []byte(full)
+		default:
+			return nil, fail(CodeBadRequest, "agentcli: antigravity binary %q does not support non-argv prompt input (stdin or prompt file); refusing headless execution", p.bin)
+		}
 	}
 	start := time.Now()
 	stdout, stderr, runErr := p.run(ctx, inv)
@@ -477,7 +512,70 @@ func (p *Provider) forget(ctx context.Context, inv invocation, stdout []byte) {
 	_, _, _ = p.run(cctx, invocation{bin: inv.bin, env: inv.env, dir: inv.dir, timeout: forgetTimeout, args: []string{"conversations", "clean", "--yes", env.ID}})
 }
 
-func agyArgs(system, prompt, model string, schema json.RawMessage, timeout time.Duration) []string {
+// agyInput probes the installed agy binary once to find a non-argv prompt
+// transport (prompt file or stdin). Binaries that only accept prompts via argv
+// are refused with CodeBadRequest so untrusted page text never enters argv.
+func (p *Provider) agyInput(ctx context.Context, dir string) (agyInputMode, error) {
+	p.agyMu.Lock()
+	mode := p.agyMode
+	p.agyMu.Unlock()
+	if mode != agyInputUnknown {
+		if mode == agyInputUnsupported {
+			return mode, fail(CodeBadRequest, "agentcli: antigravity binary %q does not support non-argv prompt input (stdin or prompt file); refusing headless execution", p.bin)
+		}
+		return mode, nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, agyProbeTimeout)
+	defer cancel()
+	stdout, stderr, err := p.run(probeCtx, invocation{
+		bin:     p.bin,
+		env:     p.env(),
+		dir:     dir,
+		timeout: agyProbeTimeout,
+		args:    []string{"--help"},
+	})
+	if ctx.Err() != nil {
+		return agyInputUnknown, &Error{Code: CodeTimeout, Err: fmt.Errorf("agentcli: %s: %w", p.opt.Kind, ctx.Err())}
+	}
+	help := string(stdout) + "\n" + string(stderr)
+	detected := detectAgyInputMode(help, err)
+	p.agyMu.Lock()
+	p.agyMode = detected
+	p.agyMu.Unlock()
+	if detected == agyInputUnsupported {
+		return detected, fail(CodeBadRequest, "agentcli: antigravity binary %q does not support non-argv prompt input (stdin or prompt file); refusing headless execution", p.bin)
+	}
+	return detected, nil
+}
+
+func detectAgyInputMode(help string, runErr error) agyInputMode {
+	if runErr != nil && strings.TrimSpace(help) == "" {
+		return agyInputUnsupported
+	}
+	low := strings.ToLower(help)
+	switch {
+	case strings.Contains(low, "--prompt-file"):
+		return agyInputPromptFile
+	case strings.Contains(low, "--print-file"):
+		return agyInputPrintFile
+	case strings.Contains(low, "--stdin"):
+		return agyInputStdinFlag
+	case strings.Contains(low, "from stdin") || strings.Contains(low, "standard input") || strings.Contains(low, "via stdin"):
+		return agyInputStdin
+	default:
+		return agyInputUnsupported
+	}
+}
+
+func agyPrompt(system, prompt string) string {
+	safe := promptframe.UnmarkTags(prompt, "instructions")
+	if system == "" {
+		return safe
+	}
+	return "<instructions>\n" + system + "\n</instructions>\n\n" + safe
+}
+
+func agyArgs(model string, schema json.RawMessage, timeout time.Duration, mode agyInputMode, promptPath string) []string {
 	args := []string{"--output-format", "json", "--disable-slash-commands", "--settings", agyDeny,
 		"--print-timeout", strconv.Itoa(int(timeout.Seconds())) + "s"}
 	if model != "" {
@@ -486,12 +584,17 @@ func agyArgs(system, prompt, model string, schema json.RawMessage, timeout time.
 	if len(schema) > 0 {
 		args = append(args, "--json-schema", string(schema))
 	}
-	full := prompt
-	if system != "" {
-		full = "<instructions>\n" + system + "\n</instructions>\n\n" + prompt
+	switch mode {
+	case agyInputPromptFile:
+		args = append(args, "--prompt-file", promptPath)
+	case agyInputPrintFile:
+		args = append(args, "--print-file", promptPath)
+	case agyInputStdinFlag:
+		args = append(args, "--print", "--stdin")
+	case agyInputStdin:
+		args = append(args, "--print")
 	}
-	// --print=VALUE, so a prompt that starts with "-" is never read as a flag.
-	return append(args, "--print="+full)
+	return args
 }
 
 // flatten turns the conversation into one prompt. A single user turn is sent

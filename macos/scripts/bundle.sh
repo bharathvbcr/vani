@@ -103,8 +103,11 @@ sign --identifier dev.vbcr.vani.fm "$APP/Contents/MacOS/vani-fm"
 sign --entitlements "$MACOS/Support/Group.entitlements" "$APP"
 codesign --verify --deep --strict "$APP"
 # vani finds the on-device helper as ../MacOS/vani-fm from the folder it runs in
-# (internal/decide/fmbackend): refuse a bundle where that path is not an executable file.
+# (internal/decide/fmbackend): refuse a bundle where that path is not an executable file
+# or does not speak the v2 split-field protocol.
 [ -f "$APP/Contents/Helpers/../MacOS/vani-fm" ] && [ -x "$APP/Contents/Helpers/../MacOS/vani-fm" ] || { echo "bundle.sh: vani-fm is not at Contents/MacOS/vani-fm" >&2; exit 1; }
+FM_V1_REPLY="$(printf '{"v":1,"task":"career.form_field","question":"x","options":["essay"]}' | "$APP/Contents/MacOS/vani-fm")"
+[ "$FM_V1_REPLY" = '{"detail":"bad_request_version","reading":"failed","v":2}' ] || { echo "bundle.sh: packaged vani-fm did not enforce v2 contract (got: $FM_V1_REPLY)" >&2; exit 1; }
 rm -rf "$FINAL"
 mv "$APP" "$FINAL"
 echo "built and signed: $FINAL"

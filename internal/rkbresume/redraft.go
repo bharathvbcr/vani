@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/promptframe"
 )
 
 // A redraft asks Opus again for a job that already has a version: with the
@@ -466,7 +466,7 @@ func (b *builder) cleanInstruction(s string) string {
 	if s == "" {
 		return ""
 	}
-	s = b.scrub.clean(llmbackend.Unmark(s))
+	s = b.scrub.clean(promptframe.Unmark(s))
 	return strings.TrimSpace(runesPrefix(s, MaxInstructionRunes))
 }
 

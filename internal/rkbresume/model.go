@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
+	"github.com/bharathvbcr/Vani/internal/promptframe"
 )
 
 // Bounds on what the model may choose and on what it is shown. All are ceilings.
@@ -345,9 +346,7 @@ func (b *builder) prompt(p pool, req Request, baseBullets int) string {
 	if p.omitted > 0 {
 		fmt.Fprintf(&s, "(%d more bullets were left out to keep this short.)\n", p.omitted)
 	}
-	s.WriteString("\n" + llmbackend.BeginMarker + "\n")
-	s.WriteString(llmbackend.Unmark(jobText(req)))
-	s.WriteString("\n" + llmbackend.EndMarker + "\n")
+	s.WriteString("\n" + promptframe.Frame(jobText(req)) + "\n")
 	return s.String()
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
+	"github.com/bharathvbcr/Vani/internal/promptframe"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -30,8 +31,8 @@ const (
 	// None is the reply that means "no option fits"; an option may not use it.
 	None = "none"
 
-	BeginMarker = "--- BEGIN UNTRUSTED CONTENT ---"
-	EndMarker   = "--- END UNTRUSTED CONTENT ---"
+	BeginMarker = promptframe.BeginMarker
+	EndMarker   = promptframe.EndMarker
 )
 
 // Config configures New.
@@ -144,9 +145,7 @@ func userMessage(q decide.Question) string {
 		enc, _ := json.Marshal(s.Options) // []string always marshals
 		fmt.Fprintf(&sb, "- %q: %s\n", s.Name, enc)
 	}
-	sb.WriteString("\n" + BeginMarker + "\n")
-	sb.WriteString(frame(q.Context))
-	sb.WriteString("\n" + EndMarker + "\n")
+	sb.WriteString("\n" + promptframe.FrameBytes(q.Context) + "\n")
 	return sb.String()
 }
 

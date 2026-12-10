@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/promptframe"
 )
 
 // Answer answers a page's fact and choice questions ("Are you willing to
@@ -260,9 +261,7 @@ func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, targ
 		fmt.Fprintf(&in, "Job title: %s\n", job.Title)
 	}
 	writePosting(&in, post)
-	b.WriteString("\n" + llmbackend.BeginMarker + "\n")
-	b.WriteString(llmbackend.Unmark(in.String()))
-	b.WriteString("\n" + llmbackend.EndMarker + "\n")
+	b.WriteString("\n" + promptframe.Frame(in.String()) + "\n")
 	return b.String()
 }
 
