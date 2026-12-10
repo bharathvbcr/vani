@@ -83,12 +83,12 @@ describe("import picker binding", () => {
     expect(handler).toContain("replaceBank");
   });
 
-  test("a label around the button is not the only opener, and #export onclick stays assigned", () => {
-    const label = wrappingLabel(html, "import-btn");
-    expect(label).not.toBeNull();
-    expect(label).toContain('id="import"');
-    expect(label).toContain("<button");
-    // Interactive descendants do not activate the label, so this script line is the opener.
+  test("#import-btn is not nested inside a <label> with #import, and #export onclick stays assigned", () => {
+    expect(wrappingLabel(html, "import-btn")).toBeNull();
+    expect(wrappingLabel(html, "import")).toBeNull();
+    const input = startTag(html, "import");
+    expect(input).toMatch(/\baria-hidden="true"/);
+    // The script listener is the opener for the hidden file input.
     expect(ts).toContain('$("#import-btn").onclick = () => { $("#import").click(); };');
 
     const onlyLabel = '<label class="button"><input type="file" id="import" style="display:none"><button type="button" id="import-btn">Import</button></label>';

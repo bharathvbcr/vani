@@ -817,8 +817,30 @@
     margin-bottom: 8px;
     align-items: center;
   }
+  .inline-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+    flex: none;
+  }
+  .sort-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .compact-select {
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+  }
   .filter-input-wrap {
     flex: 1;
+    min-width: 0;
     position: relative;
     display: flex;
     align-items: center;
@@ -1030,14 +1052,19 @@
     padding: 10px 0;
     border-bottom: 1px solid var(--border);
   }
+  .setting-row:last-child {
+    border-bottom: none;
+  }
   .setting-info {
     flex: 1;
     padding-right: 12px;
   }
   .setting-title {
+    display: block;
     font-weight: 600;
     font-size: 12px;
     margin-bottom: 2px;
+    cursor: pointer;
   }
   .setting-desc {
     font-size: 11px;
@@ -1112,6 +1139,10 @@
     background: var(--surface);
     color: var(--text);
     outline: none;
+  }
+  .modal-field input[readonly] {
+    opacity: 0.7;
+    cursor: not-allowed;
   }
   .modal-field textarea {
     min-height: 80px;
@@ -1526,8 +1557,9 @@
   <!-- TAB 3: Saved Answers Bank -->
   <section id="tab-answers" class="tab-pane">
     <div class="filter-bar">
+      <label class="inline-label" for="filter">Filter</label>
       <div class="filter-input-wrap">
-        <span class="search-icon">🔍</span>
+        <span class="search-icon" aria-hidden="true">🔍</span>
         <input type="search" id="filter" placeholder="Filter questions or answers...">
       </div>
       <button id="add-btn" class="primary sm">+ Add answer</button>
@@ -1544,11 +1576,14 @@
 
     <div class="row-between" style="margin: 4px 0 8px;">
       <strong id="count" style="font-size: 12px;">0 saved answers</strong>
-      <select id="sort-answers" style="font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text);">
-        <option value="recent">Recently updated</option>
-        <option value="alpha">Alphabetical</option>
-        <option value="uses">Most filled</option>
-      </select>
+      <div class="sort-control">
+        <label class="inline-label" for="sort-answers">Sort by</label>
+        <select id="sort-answers" class="compact-select">
+          <option value="recent">Recently updated</option>
+          <option value="alpha">Alphabetical</option>
+          <option value="uses">Most filled</option>
+        </select>
+      </div>
     </div>
 
     <div class="scroll">
@@ -1574,30 +1609,34 @@
   <section id="tab-settings" class="tab-pane">
     <div class="section-card">
       <div class="section-card-title">Site & Privacy Settings</div>
-      <div class="setting-row">
-        <div class="setting-info">
-          <div class="setting-title">Disable on this site</div>
-          <div class="setting-desc">Vani won't scan or auto-fill on this domain.</div>
+      <div id="settings-site-list">
+        <div class="setting-row">
+          <div class="setting-info">
+            <label class="setting-title" for="disabled">Disable on this site</label>
+            <div class="setting-desc" id="disabled-desc">Vani won't scan or auto-fill on this domain.</div>
+          </div>
+          <input type="checkbox" id="disabled" aria-describedby="disabled-desc">
         </div>
-        <input type="checkbox" id="disabled">
-      </div>
-      <div class="setting-row" style="border-bottom: none;">
-        <div class="setting-info">
-          <div class="setting-title">Voluntary Self-ID answers</div>
-          <div class="setting-desc">Save and fill demographic questions (gender, race, veteran, disability).</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <label class="setting-title" for="selfid">Voluntary Self-ID answers</label>
+            <div class="setting-desc" id="selfid-desc">Save and fill demographic questions (gender, race, veteran, disability).</div>
+          </div>
+          <input type="checkbox" id="selfid" aria-describedby="selfid-desc">
         </div>
-        <input type="checkbox" id="selfid">
       </div>
     </div>
 
     <div class="section-card">
       <div class="section-card-title">AI review</div>
-      <div class="setting-row" style="border-bottom: none;">
-        <div class="setting-info">
-          <label class="setting-title" for="autofill-provider">AI review provider</label>
-          <div class="setting-desc">Who checks a filled form when you press Review in the page panel. Review sends the page's questions, their current values and your saved answers (never secret ones; self-ID only when that is on).</div>
+      <div id="settings-ai-list">
+        <div class="setting-row">
+          <div class="setting-info">
+            <label class="setting-title" for="autofill-provider">AI review provider</label>
+            <div class="setting-desc" id="autofill-provider-desc">Who checks a filled form when you press Review in the page panel. Review sends the page's questions, their current values and your saved answers (never secret ones; self-ID only when that is on).</div>
+          </div>
+          <select id="autofill-provider" class="compact-select" aria-describedby="autofill-provider-desc"></select>
         </div>
-        <select id="autofill-provider" style="font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); color: var(--text);"></select>
       </div>
     </div>
 
@@ -1619,10 +1658,8 @@
       <div class="section-card-title">Backup & Restore</div>
       <div class="row">
         <button id="export">Export answers (JSON)</button>
-        <label class="button" style="display:inline-flex;">
-          <input type="file" id="import" accept="application/json" style="display:none;">
-          <button type="button" id="import-btn">Import answers (JSON)</button>
-        </label>
+        <input type="file" id="import" accept="application/json" style="display:none;" aria-hidden="true">
+        <button type="button" id="import-btn">Import answers (JSON)</button>
       </div>
     </div>
 
@@ -1638,13 +1675,15 @@
         <span>Edit Answer</span>
         <button id="modal-edit-close" class="sm" style="border:none; background:transparent;">✕</button>
       </div>
-      <div class="modal-field">
-        <label>Question Key</label>
-        <input type="text" id="edit-key" readonly style="opacity: 0.7; cursor: not-allowed;">
-      </div>
-      <div class="modal-field">
-        <label>Answer Value</label>
-        <textarea id="edit-value" placeholder="Enter answer value..."></textarea>
+      <div id="modal-edit-fields">
+        <div class="modal-field">
+          <label for="edit-key">Question Key</label>
+          <input type="text" id="edit-key" readonly>
+        </div>
+        <div class="modal-field">
+          <label for="edit-value">Answer Value</label>
+          <textarea id="edit-value" placeholder="Enter answer value..."></textarea>
+        </div>
       </div>
       <div class="modal-field">
         <label class="toggle-label">
@@ -1666,13 +1705,15 @@
         <span>Add Saved Answer</span>
         <button id="modal-add-close" class="sm" style="border:none; background:transparent;">✕</button>
       </div>
-      <div class="modal-field">
-        <label>Question or Field Label</label>
-        <input type="text" id="add-label" placeholder="e.g. Portfolio Website, Preferred name, Years of experience">
-      </div>
-      <div class="modal-field">
-        <label>Answer Value</label>
-        <textarea id="add-value" placeholder="e.g. https://myportfolio.com or Yes"></textarea>
+      <div id="modal-add-fields">
+        <div class="modal-field">
+          <label for="add-label">Question or Field Label</label>
+          <input type="text" id="add-label" placeholder="e.g. Portfolio Website, Preferred name, Years of experience">
+        </div>
+        <div class="modal-field">
+          <label for="add-value">Answer Value</label>
+          <textarea id="add-value" placeholder="e.g. https://myportfolio.com or Yes"></textarea>
+        </div>
       </div>
       <div class="modal-field">
         <label class="toggle-label">

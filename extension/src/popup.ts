@@ -26,6 +26,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { buildLabeledInput, buildLabeledSelect, buildLabeledTextarea, buildSettingRow } from "./formcontrols";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -498,36 +499,103 @@ function option(value: string, text = value): HTMLOptionElement {
 
 /** One row per basic, in its group: a dropdown where the answer is a choice, else a text box. */
 function buildBasics(): void {
-  for (const b of BASICS) {
-    const label = document.createElement("label");
-    label.htmlFor = `basic-${b.id}`;
-    label.textContent = b.label;
-    let box: HTMLInputElement | HTMLSelectElement;
-    if (b.options) {
-      box = document.createElement("select");
-      box.append(option("", "—"), ...b.options.map(o => option(o)));
-      box.onchange = () => { basicsTyped = true; };
-      box.onkeydown = (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          void saveBasics();
-        }
-      };
-    } else {
-      box = document.createElement("input");
-      box.type = b.kind === "email" || b.kind === "tel" || b.kind === "url" ? b.kind : "text";
-      box.setAttribute("autocomplete", b.autocomplete || "off");
-      if (b.list) box.placeholder = "Comma-separated, such as Go, Rust, SQL";
-      box.oninput = () => { basicsTyped = true; };
-      box.onkeydown = (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          void saveBasics();
-        }
-      };
+  const onEnterSave = (e: KeyboardEvent): void => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void saveBasics();
     }
-    box.id = `basic-${b.id}`;
-    $(`#basic-${b.group}`)?.append(label, box);
+  };
+  for (const b of BASICS) {
+    if (b.options) {
+      const { label, control } = buildLabeledSelect({
+        id: `basic-${b.id}`,
+        label: b.label,
+        options: [{ value: "", text: "—" }, ...b.options.map(o => ({ value: o, text: o }))],
+        onChange: () => { basicsTyped = true; },
+        onKeyDown: onEnterSave,
+      });
+      $(`#basic-${b.group}`)?.append(label, control);
+    } else {
+      const { label, control } = buildLabeledInput({
+        id: `basic-${b.id}`,
+        label: b.label,
+        type: b.kind === "email" || b.kind === "tel" || b.kind === "url" ? b.kind : "text",
+        autocomplete: b.autocomplete || "off",
+        placeholder: b.list ? "Comma-separated, such as Go, Rust, SQL" : undefined,
+        onInput: () => { basicsTyped = true; },
+        onKeyDown: onEnterSave,
+      });
+      $(`#basic-${b.group}`)?.append(label, control);
+    }
+  }
+}
+
+/** Build the Settings tab rows through the shared accessible builder so labels and descriptions stay wired. */
+function buildSettingsControls(): void {
+  const siteList = $("#settings-site-list");
+  if (siteList) {
+    const disabledRow = buildSettingRow({
+      kind: "checkbox",
+      id: "disabled",
+      label: "Disable on this site",
+      description: "Vani won't scan or auto-fill on this domain.",
+    });
+    const selfIdRow = buildSettingRow({
+      kind: "checkbox",
+      id: "selfid",
+      label: "Voluntary Self-ID answers",
+      description: "Save and fill demographic questions (gender, race, veteran, disability).",
+    });
+    siteList.replaceChildren(disabledRow.row, selfIdRow.row);
+  }
+  const aiList = $("#settings-ai-list");
+  if (aiList) {
+    const providerRow = buildSettingRow({
+      kind: "select",
+      id: "autofill-provider",
+      label: "AI review provider",
+      description: "Who checks a filled form when you press Review in the page panel. Review sends the page's questions, their current values and your saved answers (never secret ones; self-ID only when that is on).",
+      controlClassName: "compact-select",
+    });
+    aiList.replaceChildren(providerRow.row);
+  }
+}
+
+/** Build the Edit and Add answer modal fields through the shared accessible builder. */
+function buildModalFields(): void {
+  const editFields = $("#modal-edit-fields");
+  if (editFields) {
+    const keyField = buildLabeledInput({
+      id: "edit-key",
+      label: "Question Key",
+      type: "text",
+      readonly: true,
+      fieldClassName: "modal-field",
+    });
+    const valueField = buildLabeledTextarea({
+      id: "edit-value",
+      label: "Answer Value",
+      placeholder: "Enter answer value...",
+      fieldClassName: "modal-field",
+    });
+    editFields.replaceChildren(keyField.field, valueField.field);
+  }
+  const addFields = $("#modal-add-fields");
+  if (addFields) {
+    const labelField = buildLabeledInput({
+      id: "add-label",
+      label: "Question or Field Label",
+      type: "text",
+      placeholder: "e.g. Portfolio Website, Preferred name, Years of experience",
+      fieldClassName: "modal-field",
+    });
+    const valueField = buildLabeledTextarea({
+      id: "add-value",
+      label: "Answer Value",
+      placeholder: "e.g. https://myportfolio.com or Yes",
+      fieldClassName: "modal-field",
+    });
+    addFields.replaceChildren(labelField.field, valueField.field);
   }
 }
 
@@ -2022,6 +2090,8 @@ if (clearMarksBtn) {
   };
 }
 
+buildSettingsControls();
+buildModalFields();
 $("#basic-save").onclick = () => { void saveBasics(); };
 $("#filter").oninput = render;
 $("#selfid").onchange = async () => {
