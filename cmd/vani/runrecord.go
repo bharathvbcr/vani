@@ -225,10 +225,11 @@ type nearDupSummary struct {
 	// counts the job-board postings whose related-company candidates were
 	// capped, and RelatedSkipped those whose related-company lookup the
 	// generic-name guard cut (not "no match"). Additive.
-	Subjects                int `json:"subjects,omitempty"`
-	DigestedBoardSubjects   int `json:"digested_board_subjects,omitempty"`
-	DigestedBoardDuplicates int `json:"digested_board_duplicates,omitempty"`
-	DigestedBoardKept       int `json:"digested_board_kept,omitempty"`
+	Subjects                 int `json:"subjects,omitempty"`
+	DigestedBoardSubjects    int `json:"digested_board_subjects,omitempty"`
+	DigestedBoardDuplicates  int `json:"digested_board_duplicates,omitempty"`
+	DigestedBoardCarriedOver int `json:"digested_board_carried_over,omitempty"`
+	DigestedBoardKept        int `json:"digested_board_kept,omitempty"`
 	DigestedBoardWaiting    int `json:"digested_board_waiting,omitempty"`
 	PlaceWidened            int `json:"place_widened,omitempty"`
 	PlaceFitWidened         int `json:"place_fit_widened,omitempty"`
@@ -266,7 +267,7 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		Partial: nd.Partial, SimilarityErrors: nd.SimilarityErrors, SimilaritySkipped: nd.SimilaritySkipped,
 		SimilarityFirstError: oneLine(nd.SimilarityFirstError, maxStageNote), SimilarityNoData: nd.SimilarityNoData,
 		Subjects: nd.Subjects, DigestedBoardSubjects: nd.DigestedBoardSubjects, DigestedBoardDuplicates: nd.DigestedBoardDuplicates,
-		DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting, PlaceWidened: nd.PlaceWidened,
+		DigestedBoardCarriedOver: nd.DigestedBoardCarriedOver, DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting, PlaceWidened: nd.PlaceWidened,
 		PlaceFitWidened: nd.PlaceFitWidened, CompanyWidened: nd.CompanyWidened, TextWidened: nd.TextWidened, TitleWidened: nd.TitleWidened,
 		RelatedCapped: nd.RelatedCapped, RelatedSkipped: nd.RelatedSkipped,
 	}

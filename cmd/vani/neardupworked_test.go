@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -26,7 +28,7 @@ import (
 func TestWorkedOnReadsEachStoreOfTheOwnersWork(t *testing.T) {
 	state := t.TempDir()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	if w := readWorkedOn(state); w.protects("dc:dice:x", noSurvivor) || w.note() != "" {
+	if w := readWorkedOn(state, nil, nil); w.protects("dc:dice:x", noSurvivor) || w.note() != "" {
 		t.Fatalf("an empty state protected a posting (note %q)", w.note())
 	}
 	if _, err := marks.SetMark(marks.Dir(state), "dc:dice:marked", marks.Saved, at); err != nil {
@@ -44,7 +46,7 @@ func TestWorkedOnReadsEachStoreOfTheOwnersWork(t *testing.T) {
 	if _, err := st.Save(context.Background(), "dc:dice:letter", "Letter for Acme.", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	w := readWorkedOn(state)
+	w := readWorkedOn(state, nil, nil)
 	for _, k := range []posting.Key{"dc:dice:marked", "dc:dice:noted", "dc:dice:labelled", "dc:dice:resume", "dc:dice:letter"} {
 		if !w.protects(k, noSurvivor) {
 			t.Errorf("%s is not protected", k)
@@ -86,7 +88,7 @@ func TestWorkedOnToleratesLinesThatNameAPosting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := t.TempDir()
 			tc.break_(t, state)
-			w := readWorkedOn(state)
+			w := readWorkedOn(state, nil, nil)
 			for _, k := range tc.want {
 				if !w.protects(k, noSurvivor) {
 					t.Errorf("%s is not protected", k)
@@ -146,7 +148,7 @@ func TestWorkedOnUnreadableStoreProtectsEverything(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := t.TempDir()
 			tc.break_(t, state)
-			w := readWorkedOn(state)
+			w := readWorkedOn(state, nil, nil)
 			if !w.protects("dc:dice:anything", noSurvivor) || !w.protects("gh:acme:2", noSurvivor) {
 				t.Fatal("an unreadable store let a posting through")
 			}
@@ -188,9 +190,9 @@ func appendStoreFile(t *testing.T, path, content string) {
 // attention.
 func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
 	s := summarizeNearDup(pipeline.NearDupReport{Records: 9, Subjects: 4, Examined: 4, DigestedBoardSubjects: 2,
-		Duplicates: 3, DigestedBoardDuplicates: 1, DigestedBoardKept: 1, DigestedBoardWaiting: 3, PlaceWidened: 2,
+		Duplicates: 3, DigestedBoardDuplicates: 2, DigestedBoardCarriedOver: 1, DigestedBoardKept: 1, DigestedBoardWaiting: 3, PlaceWidened: 2,
 		PlaceFitWidened: 1, CompanyWidened: 2, TextWidened: 1, TitleWidened: 1, RelatedCapped: 4, RelatedSkipped: 5}, nil)
-	if s.Subjects != 4 || s.DigestedBoardSubjects != 2 || s.DigestedBoardDuplicates != 1 || s.DigestedBoardKept != 1 || s.DigestedBoardWaiting != 3 || s.PlaceWidened != 2 {
+	if s.Subjects != 4 || s.DigestedBoardSubjects != 2 || s.DigestedBoardDuplicates != 2 || s.DigestedBoardCarriedOver != 1 || s.DigestedBoardKept != 1 || s.DigestedBoardWaiting != 3 || s.PlaceWidened != 2 {
 		t.Fatalf("summary %+v", s)
 	}
 	if s.PlaceFitWidened != 1 || s.CompanyWidened != 2 || s.TextWidened != 1 || s.TitleWidened != 1 || s.RelatedCapped != 4 || s.RelatedSkipped != 5 {
@@ -200,7 +202,7 @@ func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{`"place_fit_widened":1`, `"company_widened":2`, `"text_widened":1`, `"title_widened":1`, `"related_capped":4`, `"related_skipped":5`} {
+	for _, k := range []string{`"digested_board_carried_over":1`, `"place_fit_widened":1`, `"company_widened":2`, `"text_widened":1`, `"title_widened":1`, `"related_capped":4`, `"related_skipped":5`} {
 		if !strings.Contains(string(b), k) {
 			t.Fatalf("%s missing from %s", k, b)
 		}
@@ -210,6 +212,9 @@ func TestNearDupSummaryCarriesDigestedBoardCounts(t *testing.T) {
 	text := (&env{stateDir: t.TempDir(), stderr: &bytes.Buffer{}}).runReportOf(runRef{ID: runID(rec), Source: "last", Path: "last.json", Rec: rec}, histT0, true)
 	if text.HasFailures {
 		t.Fatalf("a clean stage needs attention:\n%s", text.Text)
+	}
+	if !strings.Contains(text.Text, "Near-duplicates: 1 reading(s) carried over") {
+		t.Fatalf("carried-over line missing from run report:\n%s", text.Text)
 	}
 	rec.NearDup.WorkedOnTolerated = "labels: 2 line(s) read by key"
 	if text := (&env{stateDir: t.TempDir(), stderr: &bytes.Buffer{}}).runReportOf(runRef{ID: runID(rec), Source: "last", Path: "last.json", Rec: rec}, histT0, true); text.HasFailures {
@@ -259,6 +264,10 @@ func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
 		}
 	}
 	type put func(t *testing.T, state string, k posting.Key)
+	openRecs := []ledger.Record{
+		{Key: copyK, Status: posting.Digested, Posting: rtPosting(string(copyK), "Engineer")},
+		{Key: surv, Status: posting.Digested, Posting: rtPosting(string(surv), "Engineer")},
+	}
 	for _, tc := range []struct {
 		name       string
 		onCopy     []put
@@ -289,7 +298,7 @@ func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
 			for _, p := range tc.onSurvivor {
 				p(t, state, surv)
 			}
-			w := readWorkedOn(state)
+			w := readWorkedOn(state, openRecs, nil)
 			if got := w.protects(copyK, surv); got != tc.kept {
 				t.Fatalf("protects = %v, want %v", got, tc.kept)
 			}
@@ -305,7 +314,7 @@ func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
 		reading(t, state, copyK)
 		reading(t, state, surv)
 		appendStoreFile(t, manualtriage.File(manualtriage.Dir(state)), "{\"key\":\"not a key\"}\n")
-		w := readWorkedOn(state)
+		w := readWorkedOn(state, openRecs, nil)
 		if !w.protects(copyK, surv) || !w.protects("dc:dice:other", surv) {
 			t.Fatal("an unreadable store let a copy through")
 		}
@@ -320,12 +329,387 @@ func TestWorkedOnWeighsTheCopyAgainstItsSurvivor(t *testing.T) {
 		state := t.TempDir()
 		writeStoreFile(t, manualtriage.File(manualtriage.Dir(state)),
 			"{\"v\":1,\"key\":\""+string(copyK)+"\",\"op\":\"unknown\"}\n{\"v\":1,\"key\":\""+string(surv)+"\",\"op\":\"unknown\"}\n")
-		w := readWorkedOn(state)
+		w := readWorkedOn(state, openRecs, nil)
 		if !w.protects(copyK, surv) {
 			t.Fatal("a survivor known only by key released the copy")
 		}
 		if w.tolerated() != "manual triage: read by key" || w.note() != "" {
 			t.Fatalf("tolerated %q, note %q", w.tolerated(), w.note())
+		}
+	})
+}
+
+// Stale readings (TextChanged) on the survivor do not release a copy with a
+// current reading, and a stale reading on the copy does not block folding when
+// no other owner work exists on the copy.
+func TestWorkedOnReadingCurrency(t *testing.T) {
+	const copyK, surv posting.Key = "dc:dice:copy", "gh:acme:own"
+	copyP := rtPosting(string(copyK), "Engineer")
+	survP := rtPosting(string(surv), "Engineer")
+
+	t.Run("stale survivor reading does not release current copy reading", func(t *testing.T) {
+		state := t.TempDir()
+		rtSetReading(t, state, string(copyK), "Engineer")
+		rtSetReading(t, state, string(surv), "Engineer")
+		editedSurv := survP
+		editedSurv.Description = survP.Description + " Updated requirements."
+		recs := []ledger.Record{
+			{Key: copyK, Status: posting.Digested, Posting: copyP},
+			{Key: surv, Status: posting.Digested, Posting: editedSurv},
+		}
+		w := readWorkedOn(state, recs, nil)
+		if !w.protects(copyK, surv) {
+			t.Fatal("stale survivor reading released a copy with a current reading")
+		}
+	})
+
+	t.Run("stale copy reading does not block folding", func(t *testing.T) {
+		state := t.TempDir()
+		rtSetReading(t, state, string(copyK), "Engineer")
+		editedCopy := copyP
+		editedCopy.Description = copyP.Description + " Updated requirements."
+		recs := []ledger.Record{
+			{Key: copyK, Status: posting.Digested, Posting: editedCopy},
+			{Key: surv, Status: posting.Digested, Posting: survP},
+		}
+		w := readWorkedOn(state, recs, nil)
+		if w.protects(copyK, surv) {
+			t.Fatal("stale copy reading blocked folding when no other work exists")
+		}
+	})
+}
+
+func neardupTestJD(extra string) string {
+	var b strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&b, "duty%d ", i)
+	}
+	b.WriteString(extra)
+	return b.String()
+}
+
+func neardupSeedPosting(t *testing.T, led *ledger.File, p posting.Posting, st posting.Status, at time.Time) {
+	t.Helper()
+	if err := led.Append(context.Background(), ledger.Event{
+		V: ledger.SchemaVersion, At: at, Key: p.Key, Status: st, Posting: &p, Reason: "seed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// End-to-end carryover through AnnotateNearDuplicates: a digested job-board
+// copy holding only a current re-triage reading transfers it to its digested
+// employer survivor and folds, clearing provenance hashes when descriptions
+// differ and preserving them when they match.
+func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	provHash := strings.Repeat("a", 64)
+	fixHash := strings.Repeat("b", 64)
+	promptHash := strings.Repeat("c", 64)
+
+	runCase := func(t *testing.T, copyDesc, survDesc string, wantProv bool) {
+		t.Helper()
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: survDesc}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: copyDesc}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		orig := manualtriage.Reading{
+			Key:        copyP.Key,
+			Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Model:      rtSonnet,
+			At:         t1,
+			Text:       manualtriage.TextSHA256(copyP),
+			Prompt:     manualtriage.PromptSHA256("test-prompt"),
+			TextSHA256: provHash,
+			FixtureSHA: fixHash,
+			PromptHash: promptHash,
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), orig); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		if n := w.note(); n != "" {
+			t.Fatalf("unexpected note: %q", n)
+		}
+		rec, ok := led.Get(copyP.Key)
+		if !ok || rec.Status != posting.Duplicate || rec.Annotations[pipeline.DuplicateOfKey] != string(surv.Key) {
+			t.Fatalf("copy record = %+v, want Duplicate of %s", rec, surv.Key)
+		}
+
+		stored := rtStored(t, state)
+		got, ok := stored[surv.Key]
+		if !ok {
+			t.Fatalf("survivor %s has no carried-over reading", surv.Key)
+		}
+		if got.Key != surv.Key || got.Text != manualtriage.TextSHA256(surv) || got.Model != orig.Model || !got.At.Equal(orig.At) || got.Prompt != orig.Prompt {
+			t.Fatalf("carried reading mismatch:\ngot  %+v\norig %+v", got, orig)
+		}
+		if got.Slots["role_fit"] != "strong_fit" || got.Slots["seniority"] != "senior" {
+			t.Fatalf("slots not preserved: %v", got.Slots)
+		}
+		if wantProv {
+			if got.TextSHA256 != provHash || got.FixtureSHA != fixHash || got.PromptHash != promptHash {
+				t.Fatalf("expected provenance preserved, got %+v", got)
+			}
+		} else {
+			if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
+				t.Fatalf("expected provenance cleared when descriptions differ, got %+v", got)
+			}
+		}
+	}
+
+	t.Run("identical descriptions preserve provenance", func(t *testing.T) {
+		jd := neardupTestJD("exact match")
+		runCase(t, jd, jd, true)
+	})
+
+	t.Run("different descriptions clear provenance", func(t *testing.T) {
+		base := neardupTestJD("")
+		runCase(t, base+" Apply via Dice today.", base, false)
+	})
+
+	t.Run("two copies targeting same survivor do not overwrite", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		jd := neardupTestJD("shared")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		c1 := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		c2 := posting.Posting{Key: "dc:dice:2", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, c1, posting.Digested, t1)
+		neardupSeedPosting(t, led, c2, posting.Digested, t1.Add(time.Minute))
+
+		for _, item := range []struct {
+			p   posting.Posting
+			fit string
+		}{
+			{c1, "strong_fit"},
+			{c2, "partial_fit"},
+		} {
+			rd := manualtriage.Reading{
+				Key: item.p.Key, Model: rtSonnet, At: t1,
+				Slots:  map[string]string{"role_fit": item.fit, "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+				Text:   manualtriage.TextSHA256(item.p),
+				Prompt: manualtriage.PromptSHA256("p"),
+			}
+			if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		writes := 0
+		w.setReading = func(dir string, rd manualtriage.Reading) error {
+			writes++
+			return manualtriage.Set(dir, rd)
+		}
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(2*time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if writes != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardDuplicates != 2 {
+			t.Fatalf("writes=%d report=%+v, want 1 write, 1 carried over, 2 duplicates", writes, rep)
+		}
+	})
+
+	t.Run("copy with mark or note or label stays protected without carryover", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		jd := neardupTestJD("protected")
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		rd := manualtriage.Reading{
+			Key: copyP.Key, Model: rtSonnet, At: t1,
+			Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(copyP),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := marks.SetNote(marks.Dir(state), copyP.Key, "owner note", t1); err != nil {
+			t.Fatal(err)
+		}
+
+		w := readWorkedOn(state, led.All(), nil)
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardKept != 1 || rep.DigestedBoardCarriedOver != 0 || rep.Duplicates != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		if _, has := rtStored(t, state)[surv.Key]; has {
+			t.Fatal("survivor unexpectedly received a carried-over reading for a noted copy")
+		}
+	})
+}
+
+// If manualtriage.Set returns ErrBusy, ErrFull, or any I/O error during
+// carryover, the copy stays open, counts under DigestedBoardKept, and adds a
+// sanitized warning to WorkedOnUnread (w.note()).
+func TestWorkedOnCarryOverFailureFailsClosed(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	jd := neardupTestJD("fail closed")
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"ErrBusy", manualtriage.ErrBusy},
+		{"ErrFull", manualtriage.ErrFull},
+		{"io error", errors.New("disk full on dc:dice:1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			led, err := ledger.Open(filepath.Join(state, "ledger"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer led.Close()
+
+			surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+			copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+			neardupSeedPosting(t, led, surv, posting.Digested, t0)
+			neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+			rd := manualtriage.Reading{
+				Key: copyP.Key, Model: rtSonnet, At: t1,
+				Slots:  map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+				Text:   manualtriage.TextSHA256(copyP),
+				Prompt: manualtriage.PromptSHA256("p"),
+			}
+			if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+				t.Fatal(err)
+			}
+
+			w := readWorkedOn(state, led.All(), nil)
+			w.setReading = func(string, manualtriage.Reading) error { return tc.err }
+			rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+				WorkedOn:  w.protects,
+				CarryOver: w.carryOver,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.DigestedBoardKept != 1 || rep.DigestedBoardCarriedOver != 0 || rep.Duplicates != 0 {
+				t.Fatalf("report %+v", rep)
+			}
+			rec, ok := led.Get(copyP.Key)
+			if !ok || rec.Status != posting.Digested {
+				t.Fatalf("copy status = %v, want Digested", rec.Status)
+			}
+			note := w.note()
+			if !strings.Contains(note, "manual triage carryover failed for 1 posting(s), kept") {
+				t.Fatalf("note %q, want carryover failure warning", note)
+			}
+			if strings.Contains(note, "dc:dice:1") {
+				t.Fatalf("note %q leaked posting key", note)
+			}
+		})
+	}
+}
+
+// A copy labeled in a configured eval_labels_dirs directory stays protected
+// and unfolded, and an oversized or malformed configured label file causes
+// WorkedOn to fail closed.
+func TestWorkedOnCustomEvalLabelsDirs(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	jd := neardupTestJD("custom labels")
+
+	t.Run("labeled copy in custom dir stays protected", func(t *testing.T) {
+		state := t.TempDir()
+		customDir := filepath.Join(t.TempDir(), "git-labels")
+		s, err := eval.NewStore(customDir, filepath.Join(state, "eval", "text"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: "dc:dice:1", Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.SourceManual}); err != nil {
+			t.Fatal(err)
+		}
+
+		led, err := ledger.Open(filepath.Join(state, "ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer led.Close()
+
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: jd}
+		neardupSeedPosting(t, led, surv, posting.Digested, t0)
+		neardupSeedPosting(t, led, copyP, posting.Digested, t1)
+
+		w := readWorkedOn(state, led.All(), []string{customDir})
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t1.Add(time.Minute), pipeline.NearDupOptions{
+			WorkedOn:  w.protects,
+			CarryOver: w.carryOver,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.DigestedBoardKept != 1 || rep.Duplicates != 0 {
+			t.Fatalf("report %+v, want labeled copy kept", rep)
+		}
+		if n := w.note(); n != "" {
+			t.Fatalf("unexpected note %q", n)
+		}
+	})
+
+	t.Run("oversized custom labels file fails closed", func(t *testing.T) {
+		state := t.TempDir()
+		customDir := filepath.Join(t.TempDir(), "oversized-labels")
+		p := filepath.Join(customDir, eval.LabelsFile)
+		writeStoreFile(t, p, "{\"key\":\"dc:dice:1\"}\n")
+		if err := os.Truncate(p, maxLabelsFileBytes+1); err != nil {
+			t.Fatal(err)
+		}
+		w := readWorkedOn(state, nil, []string{customDir})
+		if !w.protects("dc:dice:other", noSurvivor) {
+			t.Fatal("oversized configured labels file did not fail closed")
+		}
+		if n := w.note(); !strings.Contains(n, "eval_labels_dirs[0]") {
+			t.Fatalf("note %q, want eval_labels_dirs[0]", n)
 		}
 	})
 }

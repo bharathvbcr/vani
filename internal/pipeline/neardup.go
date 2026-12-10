@@ -110,6 +110,13 @@ type NearDupOptions struct {
 	// by Protected alone. Nil protects nothing more; a caller that could not
 	// read what the owner worked on passes one that protects every posting.
 	WorkedOn func(copy, survivor posting.Key) bool
+	// CarryOver, when set, is called for a digested job-board duplicate that
+	// WorkedOn protected (and Protected did not) to try carrying its work (such
+	// as a current re-triage reading) over to survivor so the copy can fold.
+	// Returning true folds the copy and counts it under
+	// DigestedBoardCarriedOver; returning false fails closed and keeps the copy
+	// under DigestedBoardKept.
+	CarryOver func(copy, survivor posting.Key) bool
 	// Similarity is an optional second opinion on a candidate pair (an embedding
 	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
 	// status depends on it. Nil means not configured, and the report says so. An
@@ -144,11 +151,13 @@ type NearDupReport struct {
 	// annotation after the run (new or not).
 	Duplicates, Siblings, Candidates int
 	// DigestedBoardDuplicates is the part of Duplicates that were digested
-	// job-board postings; DigestedBoardKept counts the digested job-board
+	// job-board postings; DigestedBoardCarriedOver is the part of those whose
+	// work (such as a current re-triage reading) was carried over to the
+	// survivor before folding; DigestedBoardKept counts the digested job-board
 	// postings that would have been Duplicates but were kept because the owner
 	// had worked on them (Protected or WorkedOn); a same-company match is
 	// annotated as a candidate, a related-company one with nothing.
-	DigestedBoardDuplicates, DigestedBoardKept int
+	DigestedBoardDuplicates, DigestedBoardCarriedOver, DigestedBoardKept int
 	// DigestedBoardWaiting counts the digested job-board postings that match
 	// a posting not yet digested (a Duplicate's text, role and place) and no
 	// digested one: they are not demoted this run, because a survivor not yet
@@ -852,8 +861,20 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 	}
 	// The owner's marks and work are read only for a would-be duplicate.
-	protected := haveDup && !waiting && (d.opt.Protected != nil && d.opt.Protected(a.rec.Key) ||
-		digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key))
+	protected := false
+	carriedOver := false
+	if haveDup && !waiting {
+		switch {
+		case d.opt.Protected != nil && d.opt.Protected(a.rec.Key):
+			protected = true
+		case digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key):
+			if d.opt.CarryOver != nil && d.opt.CarryOver(a.rec.Key, d.recs[dup.j].rec.Key) {
+				carriedOver = true
+			} else {
+				protected = true
+			}
+		}
+	}
 	want := map[string]string{}
 	rep := d.rep
 	// A would-be duplicate the owner marked or worked on, or one waiting for
@@ -894,6 +915,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		if digested {
 			rep.DigestedBoardDuplicates++
+			if carriedOver {
+				rep.DigestedBoardCarriedOver++
+			}
 		}
 	case noted && dup.widen&widenCompany == 0, !haveSib && haveCand:
 		want[AnnDupCandidateOf] = string(d.recs[cand.j].rec.Key)
