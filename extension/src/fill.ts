@@ -11,9 +11,9 @@ import {
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
 import { searchWordsFor } from "./optionfamilies";
-import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey } from "./contacts";
+import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
 import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./normalize";
-import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
+import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
@@ -1494,7 +1494,7 @@ function codeDigitsOffered(el: HTMLElement): string[] {
   return texts.map(codeDigits).filter(Boolean);
 }
 
-async function fillSplitPhone(ref: FieldRef, saved: string): Promise<Result> {
+async function fillSplitPhone(ref: FieldRef, saved: string, country = ""): Promise<Result> {
   const [codeEl, numEl] = ref.els as [HTMLElement, HTMLElement];
   const p = parsePhone(saved, codeDigitsOffered(codeEl));
   const none: Result = { ok: false, reason: "no_option" };
@@ -1503,23 +1503,32 @@ async function fillSplitPhone(ref: FieldRef, saved: string): Promise<Result> {
   const codeTyped = codeEl.localName !== "select" && codeEl.getAttribute("role") !== "combobox" && codeEl.getAttribute("aria-haspopup") !== "listbox";
   const long = tooLong(numEl, p.national, "answer") ?? (p.cc && codeTyped ? tooLong(codeEl, `+${p.cc}`, "answer") : null);
   if (long) return { ok: false, reason: "too_long", detail: long };
+  let review = false;
+  let codeRecheck: (() => boolean) | undefined;
   if (p.cc) {
-    let ok: boolean;
     if (codeEl.localName === "select") {
       const s = codeEl as HTMLSelectElement;
-      const o = Array.from(s.options).find(x => codeDigits(x.text) === p.cc);
-      ok = !!o;
-      if (o) { s.value = o.value; fire(s, "input"); fire(s, "change"); }
+      const opts = Array.from(s.options);
+      const picked = pickPhoneCode(opts.map(x => x.text), p.cc, country);
+      const o = picked !== null ? opts.find(x => x.text === picked) : undefined;
+      if (!o) return none; // a number without its code would land under the wrong country
+      s.value = o.value; fire(s, "input"); fire(s, "change");
     } else if (codeEl.getAttribute("role") === "combobox" || codeEl.getAttribute("aria-haspopup") === "listbox") {
-      ok = (await driveCombo(codeEl, opts => opts.find(o => codeDigits(o) === p.cc) ?? null, "", false)) !== false;
+      const r = await driveCombo(codeEl, opts => pickPhoneCode(opts, p.cc, country), "", false);
+      if (r === false) return none;
+      if (r === "check") review = true;
     } else {
-      setText(codeEl as HTMLInputElement, `+${p.cc}`);
-      ok = true;
+      const res = keptResult(await writeKept(codeEl as HTMLInputElement, `+${p.cc}`, textKept));
+      if (!res.ok) return res;
+      codeRecheck = res.recheck;
     }
-    if (!ok) return none; // a number without its code would land under the wrong country
   }
-  setText(numEl as HTMLInputElement, p.national);
-  return (numEl as HTMLInputElement).value !== "" ? { ok: true } : none;
+  const numRes = keptResult(await writeKept(numEl as HTMLInputElement, p.national, textKept));
+  if (!numRes.ok) return numRes;
+  const recheck = codeRecheck && numRes.recheck
+    ? () => codeRecheck() && numRes.recheck!()
+    : codeRecheck ?? numRes.recheck;
+  return { ok: true, ...(review ? { review: true } : {}), ...(recheck ? { recheck } : {}) };
 }
 
 // --- the fill loop ------------------------------------------------------------------------------
@@ -1652,6 +1661,8 @@ interface Typing {
   cityField: boolean;
   /** The owner's saved city widened to "City, State" candidates (contacts.ts cityPlaces), to pick among a city search's options. */
   places?: (city: string) => string[];
+  /** The owner's saved country, to disambiguate shared phone calling codes in split-phone controls. */
+  country?: string;
   memo: SearchMemo; host: string; overwrite: boolean; budget: PromptBudget; excluding?: FillOptions["excluding"];
   /** Whether the person has edited this field since Fill began writing it: a split date stops there (fillSplitDate). */
   edited?: () => boolean;
@@ -1697,7 +1708,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
       if (r.gone) return { ok: false, reason: "detached" }; // a part left the page while Fill waited: nothing is claimed
       return r.long ? { ok: false, reason: "too_long", detail: r.long } : { ok: false, reason: "no_option" };
     }
-    case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "");
+    case "split-phone": return fillSplitPhone(ref, m.value[0] ?? "", typing.country);
     default: break;
   }
   if (el.localName === "select") {
@@ -1731,6 +1742,8 @@ export interface FillOptions {
   typeCity?: boolean;
   /** The places a saved city may be widened to ("City, State") to pick among a city search's options; fillAll sets it from the bank. Only the pick uses it: the typed text stays the bare city. */
   cityPlaces?: (city: string) => string[];
+  /** The owner's saved country, to disambiguate shared phone calling codes ("United States (+1)" vs "Canada (+1)"); fillAll resolves it from contacts or the bank. */
+  country?: string;
   /** The page's host, which a search box found empty-until-typed is remembered under. fillAll fills it from its own `host`. */
   host?: string;
   /** Where search boxes found empty-until-typed are remembered; chrome.storage.local by default. */
@@ -2130,6 +2143,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
       overwrite: opts.overwrite === true, budget: opts.promptBudget ?? newPromptBudget(), ...(opts.excluding ? { excluding: opts.excluding } : {}),
       edited: () => personSince(ref, seq0, true),
       ...(opts.cityPlaces ? { places: opts.cityPlaces } : {}),
+      ...(opts.country ? { country: opts.country } : {}),
     };
     const r = await fillOne(ref, m, opts.typeahead === true || city, opts.pickOption, typing);
     if (r.reason === "too_long" && r.detail) {
@@ -2381,6 +2395,19 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
   const getResume = opts.resume ? () => (resume ??= opts.resume!()) : undefined;
   let cover: Promise<CoverFetch> | undefined;
   const getCover = opts.cover ? () => (cover ??= opts.cover!()) : undefined;
+  let resolvedCountry: Promise<string> | undefined;
+  const getCountry = (): Promise<string> => (resolvedCountry ??= (async () => {
+    if (opts.country !== undefined) return opts.country;
+    if (opts.contacts) {
+      try {
+        const got = await opts.contacts.get("country");
+        if (got.status === "value" && got.text?.trim()) return got.text.trim();
+      } catch { /* fall back to bank */ }
+    }
+    return savedCountry(bank);
+  })());
+  const fillOptsFor = async (ref: FieldRef): Promise<FillOptions> =>
+    ref.widget === "split-phone" && opts.country === undefined ? { ...opts, country: await getCountry() } : opts;
   const written: Written[] = [];
   const at = new Map<Written, number>();
   let asks = 0;
@@ -2420,7 +2447,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
         // like a saved answer; typing it into the picker's box would leave nothing selected.
         const t = ref.widget === "native" || ref.widget === undefined
           ? await writeSupplied(ref, got.text, false, catalog)
-          : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), opts);
+          : await fillTracked(ref, contactMatch(ref.info, catalog, got.text), await fillOptsFor(ref));
         if (t.written) written.push(t.written);
         return t.outcome;
       }
@@ -2460,7 +2487,7 @@ async function fillAllPass(refs: FieldRef[], bank: Bank, host: string, opts: Fil
       return { label: ref.info.label, filled: false, reason: "no_match" };
     }
     if (!m) return { label: ref.info.label, filled: false, reason: "no_match" };
-    const t = await fillTracked(ref, m, opts);
+    const t = await fillTracked(ref, m, await fillOptsFor(ref));
     if (t.written) written.push(t.written);
     return t.outcome;
   };
