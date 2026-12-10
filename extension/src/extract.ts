@@ -13,7 +13,7 @@ import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
-import { readsAsApplicationDoc, uploadRoot, uploadSeen } from "./wdupload";
+import { matchUploadAdapter, readsAsApplicationDoc, uploadSeen } from "./uploadadapters";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
 
@@ -327,9 +327,9 @@ function labelledControl(el: HTMLElement): HTMLLabelElement | undefined {
   return i.localName === "input" && (i.type === "checkbox" || i.type === "radio") ? i.labels?.[0] : undefined;
 }
 
-/** A file input in a Workday upload widget whose section asks for the resume or a cover letter: the only hidden uploads the scan reads. */
+/** A file input in a registered ATS upload widget whose section asks for the resume or a cover letter: the only hidden uploads the scan reads. */
 function appDocUpload(el: HTMLElement): boolean {
-  return uploadRoot(el) !== null && readsAsApplicationDoc(groupLabel([el]));
+  return matchUploadAdapter(el) !== null && readsAsApplicationDoc(fileLabel(el));
 }
 
 function visibleEl(el: HTMLElement, strict: boolean): boolean {
@@ -348,15 +348,19 @@ function visibleEl(el: HTMLElement, strict: boolean): boolean {
     return !!lab && trulyVisible(lab);
   }
   if (el.getClientRects().length === 0) {
-    // Workday's resume input has no rects of its own: its upload widget is what the person sees and clicks.
-    if (uploadSeen(el) && appDocUpload(el)) return true;
+    // ATS upload widgets often hide the native file input (display:none): their visible trigger button/dropzone is what the person sees and clicks.
+    if (matchUploadAdapter(el)) return uploadSeen(el) && appDocUpload(el);
     // Custom-styled radios and checkboxes often hide the native input; their
     // visible <label> is what the user clicks, so count it.
     const lab = (el as HTMLInputElement).labels?.[0];
     return !!lab && lab.getClientRects().length > 0;
   }
   const cs = el.ownerDocument.defaultView?.getComputedStyle(el);
-  return cs ? cs.visibility !== "hidden" : true;
+  if (cs && cs.visibility === "hidden") {
+    // Allow visibility:hidden file inputs when a registered ATS adapter reports that its trigger widget is visible and enabled.
+    return uploadSeen(el) && appDocUpload(el);
+  }
+  return true;
 }
 
 /** Whether capture would read this control (see trulyVisible). Exported for the tests. */
@@ -392,7 +396,7 @@ function searchBox(el: HTMLElement): boolean {
  */
 function requiredProxy(el: HTMLElement, kind: FieldKind): boolean {
   if (el.localName === "select" || kind === "checkbox" || kind === "radio") return false;
-  if (appDocUpload(el)) return false; // a Workday resume or cover letter input is the widget's own, not a mirror of another control
+  if (uploadSeen(el) && appDocUpload(el)) return false; // a registered ATS resume or cover letter input is the widget's own, not a mirror of another control
   return el.getAttribute("aria-hidden") === "true" && el.tabIndex < 0;
 }
 
@@ -434,8 +438,14 @@ const UPLOAD_VERB = /^(attach|upload|browse|choose|select|add)( (a |your )?(file
  * (Resume/CV, Cover Letter) is the label of the group around it.
  */
 function fileLabel(el: HTMLElement): string {
-  // Workday's resume input has no question of its own (its id or button text would be the label): the section it sits in asks it.
-  if (uploadRoot(el)) return groupLabel([el]) || labelOf(el);
+  // An ATS upload widget's hidden input often has no question of its own (its id or button text would be the label): prefer the section/group label unless it is only a verb.
+  if (matchUploadAdapter(el)) {
+    const grp = groupLabel([el]);
+    if (grp && !UPLOAD_VERB.test(grp)) return grp;
+    const own = labelOf(el);
+    if (own && !UPLOAD_VERB.test(own)) return own;
+    return grp || own;
+  }
   const own = labelOf(el);
   if (own && !UPLOAD_VERB.test(own)) return own;
   return groupLabel([el]) || own;

@@ -17,7 +17,7 @@ import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
-import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent } from "./wdupload";
+import { UPLOAD_CONFIRM_MS, forgetUploadSent, matchUploadAdapter, noteUploadSent, uploadItems, uploadRoot, uploadWaitMs, uploadWasSent } from "./uploadadapters";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
@@ -1556,7 +1556,7 @@ function markTarget(ref: FieldRef): HTMLElement {
   if (ref.widget === "split-phone" || ref.widget === "split-date") return first.parentElement ?? first;
   if (first.localName === "input" && ref.widget === "combobox") return first.parentElement ?? first;
   // An upload input is usually hidden behind its button: outline the widget around it.
-  if (ref.info.kind === "file") return (first.closest("[role=group], fieldset") as HTMLElement | null) ?? first.parentElement ?? first;
+  if (ref.info.kind === "file") return (uploadRoot(first) as HTMLElement | null) ?? (first.closest("[role=group], fieldset") as HTMLElement | null) ?? first.parentElement ?? first;
   return first;
 }
 
@@ -2215,13 +2215,13 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   }
   const got = el.files?.[0];
   if (el.files?.length !== 1 || !got || got.name !== name || got.size !== bytes.length) return "refused";
-  const widget = uploadRoot(el);
-  const before = widget ? uploadSnapshot(widget) : null;
+  const matched = matchUploadAdapter(el);
+  const before = matched ? matched.adapter.snapshot(matched.root) : null;
   fire(el, "input");
   fire(el, "change");
-  if (!widget || !before) return "taken";
+  if (!matched || !before) return "taken";
   noteUploadSent(el);
-  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
+  const wait = waitFor(() => { const root = matched.root.isConnected ? matched.root : matched.adapter.root(el); return root !== null && matched.adapter.changed(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
   if (await (opts.excluding ? opts.excluding(wait) : wait)) return "taken";
   const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
   if (kept() === 0) { forgetUploadSent(el); return "refused"; }

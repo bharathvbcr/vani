@@ -2,6 +2,7 @@
 // Allows applicants to immediately spot what is missing before submitting and jump to it.
 import type { FieldRef } from "./extract";
 import { overLimit } from "./guards";
+import { uploadItems } from "./uploadadapters";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -116,6 +117,7 @@ export function hasValue(ref: FieldRef): boolean {
     if (uploadedEls.has(el)) return true;
     const id = fieldIdentity(ref.info.name, ref.info.automationId);
     if (id !== null && uploadedFields.has(id)) return true;
+    if (uploadItems(el) > 0) return true;
     // Check if immediate container shows an uploaded file pill / preview
     const container = typeof el.closest === "function"
       ? (el.closest(".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']") ?? el.parentElement)
