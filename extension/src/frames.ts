@@ -91,18 +91,45 @@ declare global {
  */
 export const FRAME_REPLY_MS = 20_000;
 
+export type FrameFailureKind = "timeout" | "transport" | "reply";
+
+export interface FrameFailure {
+  frameId: number;
+  error: string;
+}
+
 export interface FanOut<T> {
   /** Frames with a live listener that were asked (answered + failed). */
   asked: number;
   answered: Array<{ frameId: number; reply: T }>;
   /** Asked but no usable answer: an error reply, a malformed one, or no answer in time. */
-  failed: Array<{ frameId: number; error: string }>;
+  failed: FrameFailure[];
   /** Listed but with no listener any more (the frame navigated or was removed): not Vani frames, not counted. */
   gone: number[];
 }
 
-/** Chrome's error for a message to a frame with no onMessage listener. */
-const NO_RECEIVER = /Receiving end does not exist/;
+/** Thrown by `bounded` when a frame or tab call does not answer within its timeout budget. */
+export class FrameTimeoutError extends Error {
+  constructor(what: string, ms: number) {
+    super(`${what}: no answer in ${Math.round(ms / 1000)} s`);
+    this.name = "FrameTimeoutError";
+  }
+}
+
+const failureKinds = new WeakMap<FrameFailure, FrameFailureKind>();
+
+/**
+ * Classify an error thrown while messaging a frame: a `bounded` timeout vs a `tabs.sendMessage`
+ * transport rejection (no listener, closed port, navigated/unloaded frame in any browser or locale).
+ */
+export function classifyFrameError(e: unknown): "timeout" | "transport" {
+  return e instanceof FrameTimeoutError ? "timeout" : "transport";
+}
+
+/** Structural failure kind for a `FanOut.failed` entry: "timeout", "transport", or "reply". */
+export function frameFailureKind(f: FrameFailure): FrameFailureKind {
+  return failureKinds.get(f) ?? "reply";
+}
 
 function errorText(x: unknown): string | null {
   return typeof x === "object" && x !== null && "error" in x && typeof x.error === "string" ? x.error : null;
@@ -112,7 +139,7 @@ function errorText(x: unknown): string | null {
 async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what}: no answer in ${Math.round(ms / 1000)} s`)), ms); })]);
+    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new FrameTimeoutError(what, ms)), ms); })]);
   } finally {
     clearTimeout(timer);
   }
@@ -121,20 +148,24 @@ async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 /** Ask each frame on its own and wait for all of them, each for at most `timeoutMs`. Never throws. */
 export async function fanOut<T>(frameIds: number[], send: (frameId: number) => Promise<unknown>, accept: (r: unknown) => r is T, timeoutMs: number): Promise<FanOut<T>> {
   const out: FanOut<T> = { asked: 0, answered: [], failed: [], gone: [] };
-  type Settled = { ok: true; frameId: number; reply: T } | { ok: false; frameId: number; error: string };
+  type Settled = { ok: true; frameId: number; reply: T } | { ok: false; frameId: number; error: string; kind: FrameFailureKind };
   const settled = await Promise.all([...new Set(frameIds)].map(async (frameId): Promise<Settled> => {
     try {
       const r = await bounded(send(frameId), timeoutMs, `frame ${frameId}`);
       if (accept(r)) return { ok: true, frameId, reply: r };
-      return { ok: false, frameId, error: errorText(r) ?? "malformed reply" };
+      return { ok: false, frameId, error: errorText(r) ?? "malformed reply", kind: "reply" };
     } catch (e) {
-      return { ok: false, frameId, error: e instanceof Error ? e.message : String(e) };
+      return { ok: false, frameId, error: e instanceof Error ? e.message : String(e), kind: classifyFrameError(e) };
     }
   }));
   for (const s of settled.sort((a, b) => a.frameId - b.frameId)) {
     if (s.ok) out.answered.push({ frameId: s.frameId, reply: s.reply });
-    else if (NO_RECEIVER.test(s.error)) out.gone.push(s.frameId);
-    else out.failed.push({ frameId: s.frameId, error: s.error });
+    else if (s.kind === "transport") out.gone.push(s.frameId);
+    else {
+      const item: FrameFailure = { frameId: s.frameId, error: s.error };
+      failureKinds.set(item, s.kind);
+      out.failed.push(item);
+    }
   }
   out.asked = out.answered.length + out.failed.length;
   return out;

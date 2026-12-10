@@ -16,7 +16,7 @@ import {
   updateBank,
 } from "./store";
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
-import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, frameFailureKind, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
@@ -102,12 +102,12 @@ function frameKey(ctx: SenderContext): string | null {
 }
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
-/** The reply of a host with no Jarvis behind it (contacts.ts noJarvisHere + "unsupported"), kept for this worker's life; undefined until one answered so. */
-let noJarvis: unknown;
+/** The reply of a host that does not support contacts (`code: "unsupported"`), kept for this worker's life; undefined until one answered so. */
+let contactsUnsupported: unknown;
 
-function hasNoJarvis(reply: unknown): boolean {
+function isContactsUnsupported(reply: unknown): boolean {
   const r = replyRecord(reply);
-  return r !== null && r.code === "unsupported" && r.jarvis_owns_contacts === false;
+  return r !== null && r.code === "unsupported";
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -363,8 +363,6 @@ export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanO
  * fillSettled clears a frame that did write, and closing the tab clears the gate.
  */
 
-/** Chrome's error when the receiving document is gone. The reply-budget error ("no answer in") is not this. */
-const PORT_CLOSED = /The message port closed before a response was received/;
 const fillGates = new Map<number, { pending: Set<number>; sealed: boolean }>();
 
 function claimFillGate(tabId: number): boolean {
@@ -420,7 +418,7 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
       const report = validateFillReport({
-        v: 1, trigger: "frames", exit: /no answer in/.test(f.error) ? "timeout" : "done", portal: "other",
+        v: 1, trigger: "frames", exit: frameFailureKind(f) === "timeout" ? "timeout" : "done", portal: "other",
         scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0,
         rows: [{ reason: "frame_no_answer", kind: "", widget: "", cls: "standard", label: "", name: "", automationId: "", autocomplete: "", required: false, options: 0 }],
       });
@@ -475,7 +473,7 @@ async function dispatchFill(tabId: number, msg: FillMessage, timeoutMs?: number,
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
     });
     for (const id of r.gone) settleFillFrame(tabId, id);
-    for (const f of r.failed) if (PORT_CLOSED.test(f.error)) settleFillFrame(tabId, f.frameId);
+    for (const f of r.failed) if (frameFailureKind(f) === "transport") settleFillFrame(tabId, f.frameId);
     void reportSilentFrames(tabId, r.failed);
     await noticeNoFields(tabId, r);
     return r;
@@ -549,7 +547,7 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 // Navigation clears a tab's badge; put it back while the question waits, and forget a closed tab's.
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") { void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
+  if (info.status === "loading") { clearFillGate(tabId); void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
 });
 chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); noFieldsTabs.delete(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
@@ -726,8 +724,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      // A host that has no Jarvis behind it answers every get and choose the same way: once it has, they are answered here.
-      if (noJarvis && (msg.op === "get" || msg.op === "choose")) return noJarvis;
+      // A host that does not support contacts answers every get and choose the same way: once it has, they are answered here.
+      if (contactsUnsupported && (msg.op === "get" || msg.op === "choose")) return contactsUnsupported;
       const ms = msg.op === "choose" ? 45_000 : 8_000;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
@@ -737,7 +735,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
       const reply = await call({ op: "contacts", request }, ms);
-      if ((msg.op === "get" || msg.op === "choose") && hasNoJarvis(reply)) noJarvis = reply;
+      if ((msg.op === "get" || msg.op === "choose") && isContactsUnsupported(reply)) contactsUnsupported = reply;
       return reply;
     }
     case "contactsCopied": {

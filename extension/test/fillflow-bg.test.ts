@@ -146,7 +146,7 @@ describe("the notice is not sent when 'no fields' is not what the frames said", 
 
   test("one frame did not answer: its fields are unknown", async () => {
     await register(0, 3);
-    fillReply = id => { if (id === 3) throw new Error("The message port closed before a response was received."); return NO_FIELDS; };
+    fillReply = id => (id === 3 ? { error: "frame failed" } : NO_FIELDS);
     await ask({ type: "fillRun" }, frame(0));
     await settle();
     expect(notices()).toEqual([]);

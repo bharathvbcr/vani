@@ -8,7 +8,7 @@
 // - a message to a frame with no listener fails "Receiving end does not exist".
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  ACCEPT, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, contentListener, createFrameRegistry, mergeFill, notAnswered, sumCaptures, toFrames,
+  ACCEPT, FrameTimeoutError, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, classifyFrameError, contentListener, createFrameRegistry, fanOut, frameFailureKind, mergeFill, notAnswered, sumCaptures, toFrames,
 } from "../src/frames";
 import { type CaptureReply, type FillReply, type ScanReply, SENDER_POLICY, TO_BACKGROUND, TO_CONTENT } from "../src/messages";
 import { MAX_RESUME_BYTES, toBase64 } from "../src/resume";
@@ -239,11 +239,71 @@ describe("attachResume and tabId across frames", () => {
     await expect(toFrames<FillReply>(attach, { registered: async () => [0], tabId: 7 })).rejects.toThrow("Vani could not start on this page");
   });
 
-  test("a frame that throws is reported as failed, with its error", async () => {
-    twoTabs(() => { throw new Error("boom"); });
+  test("a frame that replies with an error is reported as failed, with its error", async () => {
+    twoTabs(() => ({ error: "boom" }));
     const r = await toFrames<FillReply>(attach, { registered: async () => [0], tabId: 7 });
     expect(r.failed).toEqual([{ frameId: 0, error: "boom" }]);
+    expect(frameFailureKind(r.failed[0]!)).toBe("reply");
     expect(mergeFill(r)).toEqual([]);
+  });
+
+  test("non-Chromium tabs.sendMessage transport rejections classify as gone in fanOut and trigger executeScript in toFrames", async () => {
+    expect(classifyFrameError(new FrameTimeoutError("frame 0", 1000))).toBe("timeout");
+    expect(classifyFrameError(new Error("Unable to send message"))).toBe("transport");
+    expect(classifyFrameError(new Error("メッセージの送信に失敗しました"))).toBe("transport");
+
+    const safariErrors = [
+      "Unable to send message",
+      "Invalid call to tabs.sendMessage(). The tab was not found.",
+      "メッセージの送信に失敗しました",
+    ];
+    for (const msg of safariErrors) {
+      const fan = await fanOut<FillReply>(
+        [0, 3, 5, 7],
+        async frameId => {
+          if (frameId === 0) return { outcomes: [filled("Email")] };
+          if (frameId === 3) throw new Error(msg);
+          if (frameId === 5) return { error: "storage refused" };
+          return never();
+        },
+        (r: unknown): r is FillReply => ACCEPT.fill(r),
+        40,
+      );
+      expect(fan.answered.map(a => a.frameId)).toEqual([0]);
+      expect(fan.gone).toEqual([3]);
+      expect(fan.failed.map(f => f.frameId)).toEqual([5, 7]);
+      expect(frameFailureKind(fan.failed[0]!)).toBe("reply");
+      expect(frameFailureKind(fan.failed[1]!)).toBe("timeout");
+      expect(fan.asked).toBe(3);
+    }
+
+    // In toFrames, when all frames reject with a non-Chromium Safari error, executeScript runs and fills.
+    let injected = 0;
+    let hasScript = false;
+    g.chrome = {
+      tabs: {
+        query: async () => [{ id: 42 }],
+        sendMessage: async (_tabId: number, _msg: unknown, o?: { frameId?: number }) => {
+          if (!hasScript) throw new Error("Unable to send message");
+          return { outcomes: [filled(`Frame ${o?.frameId}`)] };
+        },
+      },
+      scripting: {
+        executeScript: async (d: { files?: string[]; func?: () => unknown }) => {
+          if (d.files) {
+            injected++;
+            hasScript = true;
+            return [{ frameId: 0 }];
+          }
+          return hasScript ? [{ frameId: 0, result: true }] : [{ frameId: 0, result: false }];
+        },
+      },
+    };
+    const r = await toFrames<FillReply>({ type: "fill" }, reg([0]));
+    expect(injected).toBe(1);
+    expect(r.asked).toBe(1);
+    expect(r.gone).toEqual([]);
+    expect(mergeFill(r).map(o => o.label)).toEqual(["Frame 0"]);
   });
 
   test("every ToContent type has an ACCEPT check, and the shape tables list the same types", () => {

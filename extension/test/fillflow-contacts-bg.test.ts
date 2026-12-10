@@ -1,7 +1,8 @@
-// The background stops asking a host that has no Jarvis behind it (Safari's appex answers every contacts get and choose with
-// code "unsupported" and jarvis_owns_contacts false), for the rest of its life: those calls cannot succeed, and a choose is a 45 s call.
-// Anything else that did not run (Jarvis owned, unreachable, silent, uncoded) is asked again next time.
+// The background stops asking a host that does not support contacts (code "unsupported", regardless of
+// jarvis_owns_contacts) for the rest of its life: those calls cannot succeed, and a choose is a 45 s call.
+// Anything else that did not run (uncoded, unreachable, silent) is asked again next time.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { readChoice, readGet } from "../src/contacts";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 
@@ -11,7 +12,7 @@ let listener: Listener | undefined;
 const natives: Array<{ op?: string; request?: { op?: string } }> = [];
 let nativeReply: (m: object) => unknown = () => undefined;
 
-beforeAll(async () => {
+function installChrome(): void {
   g.browser = undefined;
   g.chrome = {
     runtime: {
@@ -33,6 +34,10 @@ beforeAll(async () => {
     scripting: { executeScript: async () => [] },
     commands: { onCommand: { addListener() {} } },
   };
+}
+
+beforeAll(async () => {
+  installChrome();
   await import("../src/background.ts?fillflowcontacts");
 });
 afterAll(() => { g.chrome = savedGlobals.chrome; g.browser = savedGlobals.browser; });
@@ -53,10 +58,10 @@ const choose = { type: "contacts", op: "choose", label: "Hobby", kind: "text" };
 const contactCalls = (op?: string) => natives.filter(n => n.op === "contacts" && (op === undefined || n.request?.op === op)).length;
 const unsupported = (owns: boolean | undefined) => ({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", ...(owns === undefined ? {} : { jarvis_owns_contacts: owns }) });
 
-describe("a host with no Jarvis behind it is asked once", () => {
-  test("replies that are not that stay askable: Jarvis owned, uncoded, no owned flag, unreachable, silent", async () => {
-    // Each is asked twice, so a memo set by any of them would show as a missing second call.
-    const replies: unknown[] = [unsupported(true), unsupported(undefined), { status: "not_run", note: "the check did not run", jarvis_owns_contacts: false }, { error: "x", code: "unreachable" }, undefined];
+describe("a host that does not support contacts is asked once", () => {
+  test("replies without code unsupported stay askable: uncoded, unreachable, silent", async () => {
+    // Each is asked three times, so a memo set by any of them would show as a missing call.
+    const replies: unknown[] = [{ status: "not_run", note: "the check did not run", jarvis_owns_contacts: false }, { error: "x", code: "unreachable" }, undefined];
     for (const reply of replies) {
       nativeReply = () => reply;
       const before = contactCalls();
@@ -67,19 +72,24 @@ describe("a host with no Jarvis behind it is asked once", () => {
     }
   });
 
-  test("the first unsupported reply reaches the page as sent; get and choose are then answered here, in the same shape, with no host call", async () => {
+  test("the first unsupported reply (jarvis_owns_contacts: false) is cached for get and choose and preserves absent: true", async () => {
     nativeReply = () => unsupported(false);
     const before = contactCalls();
-    expect(await ask(get, page)).toEqual(unsupported(false));
+    const first = await ask(get, page);
+    expect(first).toEqual(unsupported(false));
     expect(contactCalls() - before).toBe(1);
     nativeReply = () => { throw new Error("the host must not be asked again"); };
-    expect(await ask(get, page)).toEqual(unsupported(false));
-    expect(await ask(choose, page)).toEqual(unsupported(false));
+    const secondGet = await ask(get, page);
+    const secondChoose = await ask(choose, page);
+    expect(secondGet).toEqual(unsupported(false));
+    expect(secondChoose).toEqual(unsupported(false));
     expect(await ask({ ...get, key: "phone" }, page)).toEqual(unsupported(false));
     expect(contactCalls() - before).toBe(1);
+    expect(readGet(secondGet)).toMatchObject({ status: "not_run", owned: false, absent: true });
+    expect(readChoice(secondChoose)).toMatchObject({ status: "not_run", absent: true });
   });
 
-  test("put, list and import still reach the host: only get and choose are known to be doomed", async () => {
+  test("put, list and import still reach the host: only get and choose are cached", async () => {
     nativeReply = () => ({ stored: true, status: "ok" });
     const before = contactCalls();
     await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup);
@@ -87,5 +97,37 @@ describe("a host with no Jarvis behind it is asked once", () => {
     await ask({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] }, popup);
     expect(natives.slice(-3).map(n => n.request?.op)).toEqual(["put", "list", "import"]);
     expect(contactCalls() - before).toBe(3);
+  });
+
+  test("code: unsupported with jarvis_owns_contacts: true is cached for get and choose, prevents repeat native calls, and preserves owned: true", async () => {
+    installChrome();
+    await import("../src/background.ts?fillflowcontacts-owned");
+    nativeReply = () => unsupported(true);
+    const before = contactCalls();
+    const first = await ask(get, page);
+    expect(first).toEqual(unsupported(true));
+    expect(contactCalls() - before).toBe(1);
+
+    nativeReply = () => { throw new Error("the host must not be asked again"); };
+    const cachedGet = await ask({ ...get, key: "phone" }, page);
+    const cachedChoose = await ask(choose, page);
+    expect(cachedGet).toEqual(unsupported(true));
+    expect(cachedChoose).toEqual(unsupported(true));
+    expect(contactCalls() - before).toBe(1);
+
+    // Preserves jarvis_owns_contacts: true so contacts.ts reports owned: true (not absent: true).
+    const parsedGet = readGet(cachedGet);
+    expect(parsedGet).toMatchObject({ status: "not_run", owned: true });
+    expect(parsedGet.absent).toBeUndefined();
+    const parsedChoose = readChoice(cachedChoose);
+    expect(parsedChoose).toMatchObject({ status: "not_run" });
+    expect(parsedChoose.absent).toBeUndefined();
+
+    // Explicit user actions (put, list, import) still bypass the get/choose negative cache.
+    nativeReply = () => ({ stored: true, status: "ok" });
+    await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup);
+    await ask({ type: "contacts", op: "list" }, popup);
+    await ask({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] }, popup);
+    expect(contactCalls() - before).toBe(4);
   });
 });
