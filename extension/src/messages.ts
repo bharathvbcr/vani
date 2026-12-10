@@ -27,12 +27,13 @@ type ContactsMessage =
   | { type: "contacts"; op: "import"; items: { key: string; text: string }[] };
 
 /**
- * What a content script sends. A page message names no tab, and no URL except appliedSignal, jobRow and jobKey
- * (PAGE_URL_TYPES), whose `url` is the page as it is now: the browser's sender URL is fixed when the document loads and
- * misses history.pushState on single-page boards. pageSentURL accepts it only on the sender's own origin. The background
- * reads everything else from the browser's sender (SenderContext), so a page, or a script that has been taken over,
- * cannot point a message at another site or another tab. checkSender refuses any other message that carries either field,
- * and the content scripts' `send` accepts only this type, so the compiler proves they do not add one.
+ * What a content script sends. A page message names no tab, and no URL except PAGE_URL_TYPES (appliedSignal, jobRow,
+ * jobKey, coverGet, resumeGet, resumePut, resumeUseRecent and resumePreview), whose `url` is the page as it is now: the
+ * browser's sender URL is fixed when the document loads and misses history.pushState on single-page boards. pageSentURL
+ * accepts it only on the sender's own origin. The background reads everything else from the browser's sender
+ * (SenderContext), so a page, or a script that has been taken over, cannot point a message at another site or another
+ * tab. checkSender refuses any other message that carries either field, and the content scripts' `send` accepts only
+ * this type, so the compiler proves they do not add one.
  */
 export type PageToBackground =
   | { type: "getBank"; fresh?: boolean } // fresh: skip the background's 2 s memo (Fill: the Mac app may have changed behind it)
@@ -70,16 +71,16 @@ export type PageToBackground =
   | { type: "frames" }
   /** Scraped jobs for Vani (docs/EXTENSION_INGEST.md); `saveSearch` also saves the page as a daily search. Bounds: ingest.ts. `page.url` must be on the sender's origin. */
   | { type: "ingestJobs"; page: IngestPage; saveSearch: boolean; jobs: IngestJob[] }
-  // The resume and cover letter chosen for the sender's page (resume.ts keys them by the browser's sender URL).
-  // resumePreview asks the Mac app to open that file in Preview for the sender's own frame.
-  // budgetMs: the time a Fill has left (nativewait.ts); the background waits on the Mac app no longer than that.
-  | { type: "coverGet"; budgetMs?: number }
-  | { type: "resumeGet"; budgetMs?: number }
+  // The resume and cover letter chosen for the sender's page (resume.ts keys them by pageURL: the page's same-origin
+  // URL when sent, else the browser's sender URL). resumePreview asks the Mac app to open that file in Preview for the
+  // sender's own frame. budgetMs: the time a Fill has left (nativewait.ts); the background waits on the Mac app no longer than that.
+  | { type: "coverGet"; budgetMs?: number; url?: string }
+  | { type: "resumeGet"; budgetMs?: number; url?: string }
   // The newest resume bound for any job (name and date only), and binding it to the sender's page: the one-click offer.
   | { type: "resumeRecent" }
-  | { type: "resumeUseRecent" }
-  | { type: "resumePut"; name: string; pdf: string }
-  | { type: "resumePreview" }
+  | { type: "resumeUseRecent"; url?: string }
+  | { type: "resumePut"; name: string; pdf: string; url?: string }
+  | { type: "resumePreview"; url?: string }
   | { type: "resumeShow"; name: string; pdf: string }
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /**
@@ -232,7 +233,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumeRecent: () => true,
   resumeUseRecent: () => true,
   resumeInfo: m => typeof m.url === "string" && optTabId(m),
-  resumePut: m => (m.url === undefined || typeof m.url === "string") && typeof m.name === "string" && typeof m.pdf === "string",
+  resumePut: m => typeof m.name === "string" && typeof m.pdf === "string",
   resumeDelete: m => typeof m.url === "string",
   resumePreview: m => (m.key === undefined || (typeof m.key === "string" && m.key.length <= 2048)) && optTabId(m),
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
@@ -305,7 +306,10 @@ export function senderContext(sender: SenderLike, ownURL: string, named?: unknow
 export const MAX_JOB_URL = 2048;
 
 /** The only page messages that may carry a `url`: the page being viewed, which the browser's sender.url misses after history.pushState. */
-export const PAGE_URL_TYPES: ReadonlySet<string> = new Set(["appliedSignal", "jobRow", "jobKey"]);
+export const PAGE_URL_TYPES: ReadonlySet<string> = new Set([
+  "appliedSignal", "jobRow", "jobKey",
+  "coverGet", "resumeGet", "resumePut", "resumeUseRecent", "resumePreview",
+]);
 
 /**
  * The page URL a page sender's message names: {} when it names none (or is not a PAGE_URL_TYPES message, which

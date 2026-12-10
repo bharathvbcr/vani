@@ -24,7 +24,7 @@ import { type OfferStore, type StoredOffer, createBroker, parseFindKey } from ".
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume";
-import { runCover } from "./cover";
+import { coverKey, runCover } from "./cover";
 import { budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 
@@ -600,14 +600,14 @@ function refusedByApp(counts: Omit<CaptureResult, "bank">, dropped: number): Omi
   return { ...counts, added: counts.added - fromAdded, updated: counts.updated - (n - fromAdded), skippedSecret: counts.skippedSecret + n, ...(n > 0 ? { stored: [] } : {}) };
 }
 
-/** A field an extension sender's message may carry. A page's `url` is read only through pageSentURL (appliedSignal, jobRow, jobKey); a page's `key` is refused by checkSender. */
+/** A field an extension sender's message may carry. A page's `url` is read only through pageSentURL (PAGE_URL_TYPES); a page's `key` is refused by checkSender. */
 const claimed = (m: object, field: "url" | "key"): string | undefined => {
   const v = (m as Record<string, unknown>)[field];
   return typeof v === "string" ? v : undefined;
 };
 
 /**
- * The page a message is about. A page sender: the URL it sent on appliedSignal, jobRow or jobKey when it is on the
+ * The page a message is about. A page sender: the URL it sent on a PAGE_URL_TYPES message when it is on the
  * sender's own origin (pageSentURL; a single-page board changes the page URL without a new document, and the browser's
  * sender.url keeps the one it loaded at), else the browser's URL for the frame (its tab's when the frame's is unknown).
  * A url that was sent and fails pageSentURL gives undefined, never a guess (checkSender has refused it already). An
@@ -863,7 +863,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
-      return runCover({ type: msg.type, url }, op => call(op, JOB_CALL_MS));
+      const nativeOp = (op: object): Promise<unknown> => call(op, JOB_CALL_MS);
+      const r = await runCover({ type: msg.type, url }, nativeOp);
+      if (msg.type === "coverGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
+        return runCover({ type: "coverGet", url: ctx.tabURL }, nativeOp);
+      }
+      return r;
     }
     case "resumeRecent":
       // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
@@ -899,7 +904,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A content script is its own frame. A key or tab id it sends is ignored, so it cannot name
       // another page's file. The popup is not in a tab: the background reads the tab.
       if (isPageKind(ctx.kind)) {
-        const frameURL = ctx.url ?? ctx.tabURL ?? "";
+        const frameURL = pageURL(ctx, msg);
+        if (frameURL === undefined) return { error: "no page URL", code: "bad_request" };
         const frame = ctx.kind === "subframe" ? 1 : 0;
         const top = ctx.tabURL ?? "";
         const open = async (url: string) => withoutResumeBytes(await runResume({ type: "resumeOpen", url }, native));

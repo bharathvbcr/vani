@@ -4,7 +4,7 @@
 import { isRecord } from "./guards";
 import type { FieldInfo } from "./types";
 import { postingKey } from "./applied";
-import { fromBase64, isPdf, MAX_RESUME_BYTES } from "./resume";
+import { checkResumeName, fromBase64, isPdf, MAX_RESUME_BYTES } from "./resume";
 
 const MAX_READ = 300;
 const BAN = new Set(["resume", "resumes", "cv", "cvs", "transcript", "transcripts", "other", "vitae"]);
@@ -57,7 +57,7 @@ export function parseCoverGet(r: unknown): CoverFetch {
   if (r.found !== true) return { ok: false, reason: "cover_unavailable", detail: "the cover letter reply was not understood" };
   const body = typeof r.body === "string" ? r.body : "";
   if (body.trim() === "") return { ok: false, reason: "no_cover", detail: "the used letter has no text" };
-  const name = typeof r.name === "string" && r.name.endsWith(".pdf") ? r.name : "Cover_Letter.pdf";
+  const name = checkResumeName(r.name) ?? "Cover_Letter.pdf";
   let bytes: Uint8Array<ArrayBufferLike> = new Uint8Array();
   let hasPDF = false;
   if (typeof r.pdf === "string" && r.pdf !== "") {

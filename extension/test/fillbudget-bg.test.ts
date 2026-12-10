@@ -114,6 +114,16 @@ describe("a native wait made for a Fill is cut at the time the Fill has left", (
     expect(ms).toBeLessThan(SLACK);
   });
 
+  test("subframe coverGet fallback shares the one budget too", async () => {
+    natives.length = 0;
+    nativeReply = m => (m.op === "coverGet" && natives.filter(n => n.op === "coverGet").length === 1 ? { found: false } : HANG);
+    const frame = { tab: { id: 7, url: "https://jobs.example/apply" }, frameId: 3, url: "https://jobs.example/embed/form" };
+    const { reply, ms } = await ask({ type: "coverGet", budgetMs: 300 }, frame);
+    expect(calls("coverGet")).toBe(2);
+    expect(reply).toMatchObject(CUT);
+    expect(ms).toBeLessThan(SLACK);
+  });
+
   test("an answer inside the budget is the answer, whatever the budget", async () => {
     nativeReply = () => ({ found: false });
     natives.length = 0;
