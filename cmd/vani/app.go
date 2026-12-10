@@ -783,8 +783,12 @@ func countsFor(recs []ledger.Record, mk map[posting.Key]marks.Mark, date time.Ti
 		if same(r.FirstSeen) {
 			c.New++
 		}
-		if pipeline.NotesDeferred(r) && digest.Listable(mk[r.Key]) {
-			c.NotesDeferred++
+		if digest.Listable(mk[r.Key]) {
+			if r.Status == posting.Scored && pipeline.NotesDeferredByBudget(r) {
+				c.NotesPending++
+			} else if pipeline.NotesDeferred(r) {
+				c.NotesDeferred++
+			}
 		}
 		switch r.Status {
 		case posting.Live:

@@ -220,30 +220,47 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 			if r.SkipExplain {
 				return r.emit(ctx, key, posting.Explained, "explanations disabled", nil)
 			}
-			if r.Explainer == nil {
-				return fmt.Errorf("%w: explainer", ErrStageMissing)
+			return r.explainStage(ctx, rec, posting.Explained, "explained")
+		case posting.Digested:
+			if !NotesDeferredByBudget(rec) || r.SkipExplain {
+				return nil
 			}
-			if handled, err := r.gateNotes(ctx, rec); handled || err != nil {
-				return err
-			}
-			text, err := r.Explainer.Explain(ctx, rec)
-			if err != nil {
-				return fmt.Errorf("pipeline: explain %s: %w", key, err)
-			}
-			if text == "" {
-				return fmt.Errorf("pipeline: explain %s: empty explanation", key)
-			}
-			if rs := []rune(text); len(rs) > maxExplanationRunes {
-				text = string(rs[:maxExplanationRunes])
-			}
-			if err := r.emit(ctx, key, posting.Explained, "explained", map[string]string{ledger.AnnExplanation: text, AnnNotesDeferred: ""}); err != nil {
-				return err
-			}
-			return nil
+			return r.explainStage(ctx, rec, posting.Digested, "notes backfilled")
 		default:
 			return nil // Explained, or terminal: nothing further to run
 		}
 	}
+}
+
+// CanBackfillNotes reports whether the runner can currently backfill notes for
+// budget-deferred postings: explanations are enabled, an Explainer is
+// configured, and the notes budget has headroom (fail closed if spent or
+// unreadable).
+func (r *Runner) CanBackfillNotes(ctx context.Context) bool {
+	if r == nil || r.SkipExplain || r.Explainer == nil {
+		return false
+	}
+	return r.Notes.HasBudget(ctx)
+}
+
+func (r *Runner) explainStage(ctx context.Context, rec ledger.Record, targetStatus posting.Status, reason string) error {
+	if r.Explainer == nil {
+		return fmt.Errorf("%w: explainer", ErrStageMissing)
+	}
+	if handled, err := r.gateNotes(ctx, rec); handled || err != nil {
+		return err
+	}
+	text, err := r.Explainer.Explain(ctx, rec)
+	if err != nil {
+		return fmt.Errorf("pipeline: explain %s: %w", rec.Key, err)
+	}
+	if text == "" {
+		return fmt.Errorf("pipeline: explain %s: empty explanation", rec.Key)
+	}
+	if rs := []rune(text); len(rs) > maxExplanationRunes {
+		text = string(rs[:maxExplanationRunes])
+	}
+	return r.emit(ctx, rec.Key, targetStatus, reason, map[string]string{ledger.AnnExplanation: text, AnnNotesDeferred: ""})
 }
 
 // scoreAnnotations asks DevPrism about rec's description and returns what a
@@ -346,6 +363,9 @@ func MarkDigested(ctx context.Context, l ledger.Ledger, keys []posting.Key, at t
 		if rec.Status == posting.Digested {
 			continue
 		}
+		// Annotations is intentionally nil so existing annotations (including
+		// AnnNotesDeferred = DeferBudget on budget-deferred roles published
+		// without notes) remain intact for post-rollover backfill.
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: at, Key: k, Status: posting.Digested, Reason: reason})
 	}
 	done, err := appendBatched(ctx, l, evs)

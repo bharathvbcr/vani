@@ -54,49 +54,61 @@ func w4aPublishDigest(t *testing.T, l ledger.Ledger) string {
 	return string(raw)
 }
 
-// A scored posting whose note is deferred is not in the digest until it is
-// explained (the digest lists explained and unsure roles), so the footer counts
-// the ones held back: otherwise a posting waiting on the notes budget or on an
-// unknown relevance is not in the digest and is not said to exist. When the
-// note is written the posting is explained and listed: the second half only
-// checks the digest's side of that (it lists explained roles, and the footer
-// stops counting the posting). That a later run does write the note, for each
-// deferral reason, is internal/pipeline's TestW4aDeferredNoteIsExplainedOnALaterRun.
+// A scored posting deferred for unknown relevance is held back from the digest
+// and counted under "Notes deferred". A scored posting deferred because the
+// daily notes budget was spent is published immediately with a note-pending
+// indicator, counted under "Notes pending budget", and marked Digested while
+// keeping AnnNotesDeferred = DeferBudget for post-rollover backfill (without
+// being re-listed as new once backfilled).
 func TestW4aDigestCountsPostingsWithDeferredNotes(t *testing.T) {
 	l := w4aDeferredLedger(t)
 	md := w4aPublishDigest(t, l)
-	for _, k := range []string{"gh:a:unknown", "gh:a:budget", "gh:a:fresh"} {
+	for _, k := range []string{"gh:a:unknown", "gh:a:fresh"} {
 		if w4aListed(md, k) {
-			t.Errorf("%s was digested before its note was written:\n%s", k, md)
+			t.Errorf("%s was digested before it should be:\n%s", k, md)
 		}
 	}
-	if !w4aListed(md, "gh:a:ready") {
-		t.Fatalf("the explained posting is missing:\n%s", md)
+	for _, k := range []string{"gh:a:ready", "gh:a:budget"} {
+		if !w4aListed(md, k) {
+			t.Fatalf("%s is missing from the digest:\n%s", k, md)
+		}
 	}
-	if !strings.Contains(md, "Notes deferred: 2 scored posting(s)") {
-		t.Fatalf("the footer does not count the 2 postings held back (a scored posting not yet gated is not deferred):\n%s", md)
+	if !strings.Contains(md, "Note: pending daily notes budget") {
+		t.Fatalf("budget-deferred role missing note-pending indicator:\n%s", md)
+	}
+	if !strings.Contains(md, "Notes deferred: 1 scored posting(s)") {
+		t.Fatalf("the footer does not count the 1 unknown-relevance posting held back:\n%s", md)
+	}
+	if !strings.Contains(md, "Notes pending budget: 1 role(s)") {
+		t.Fatalf("the footer does not count the 1 budget-deferred role listed without notes:\n%s", md)
+	}
+	if got := l.recs["gh:a:budget"]; got.Status != posting.Digested || got.Annotations[pipeline.AnnNotesDeferred] != pipeline.DeferBudget {
+		t.Fatalf("budget-deferred role after MarkDigested: status=%s ann=%v", got.Status, got.Annotations)
 	}
 
-	// The later run: the budget is back, the note is written, the posting is explained.
-	for _, k := range []posting.Key{"gh:a:unknown", "gh:a:budget"} {
-		r := l.recs[k]
-		r.Status, r.Annotations = posting.Explained, map[string]string{"score.total": "70", pipeline.AnnNotesDeferred: ""}
-	}
+	// The later run: unknown relevance is resolved and explained; the already-digested
+	// budget-deferred role is backfilled in place (status stays Digested).
+	unk := l.recs["gh:a:unknown"]
+	unk.Status, unk.Annotations = posting.Explained, map[string]string{"score.total": "70", pipeline.AnnNotesDeferred: ""}
+	bud := l.recs["gh:a:budget"]
+	bud.Annotations = map[string]string{"score.total": "70", ledger.AnnExplanation: "Strong fit.", pipeline.AnnNotesDeferred: ""}
+
 	md = w4aPublishDigest(t, l)
-	for _, k := range []string{"gh:a:unknown", "gh:a:budget"} {
-		if !w4aListed(md, k) {
-			t.Errorf("%s was not digested once explained:\n%s", k, md)
-		}
+	if !w4aListed(md, "gh:a:unknown") {
+		t.Errorf("gh:a:unknown was not digested once explained:\n%s", md)
 	}
-	if strings.Contains(md, "Notes deferred") {
-		t.Errorf("the footer still counts postings whose note was written:\n%s", md)
+	if w4aListed(md, "gh:a:budget") {
+		t.Errorf("gh:a:budget was re-listed as new after note backfill:\n%s", md)
+	}
+	if strings.Contains(md, "Notes deferred") || strings.Contains(md, "Notes pending budget") {
+		t.Errorf("the footer still counts postings whose notes were written:\n%s", md)
 	}
 }
 
-// A day with nothing held back says nothing about it.
+// A day with nothing held back or pending says nothing about it.
 func TestW4aDigestFooterOmitsZeroNotesDeferred(t *testing.T) {
 	md, _ := digest.Render(nil, nil, time.Date(2026, 10, 18, 16, 0, 0, 0, time.UTC), digest.Counts{})
-	if strings.Contains(md, "Notes deferred") {
+	if strings.Contains(md, "Notes deferred") || strings.Contains(md, "Notes pending budget") {
 		t.Fatalf("digest:\n%s", md)
 	}
 }

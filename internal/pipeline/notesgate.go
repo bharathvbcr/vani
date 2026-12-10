@@ -32,6 +32,12 @@ func NotesDeferred(r ledger.Record) bool {
 	return r.Status == posting.Scored && r.Annotations[AnnNotesDeferred] != ""
 }
 
+// NotesDeferredByBudget reports whether r is a scored or digested posting whose
+// note was held back because the daily notes budget was spent.
+func NotesDeferredByBudget(r ledger.Record) bool {
+	return (r.Status == posting.Scored || r.Status == posting.Digested) && r.Annotations[AnnNotesDeferred] == DeferBudget
+}
+
 // NotesCounts is what the gate did this run.
 type NotesCounts struct {
 	// Below is postings explained without a note: relevance under the floor.
@@ -73,6 +79,26 @@ func (g *NotesGate) Counts() NotesCounts {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.c
+}
+
+// HasBudget reports whether the notes gate currently has budget headroom to
+// write notes. It fails closed (returns false) when the daily cap is exhausted
+// or unreadable.
+func (g *NotesGate) HasBudget(ctx context.Context) bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	exhausted := g.exhausted
+	spend, key := g.Spend, g.SpendKey
+	g.mu.Unlock()
+	if exhausted {
+		return false
+	}
+	if spend == nil {
+		return true
+	}
+	return spend.Allow(ctx, key) == nil
 }
 
 type notesVerdict int
@@ -138,15 +164,21 @@ func (r *Runner) gateNotes(ctx context.Context, rec ledger.Record) (handled bool
 	if err != nil {
 		return false, err
 	}
+	explainedStatus := posting.Explained
+	deferredStatus := posting.Scored
+	if rec.Status == posting.Digested {
+		explainedStatus = posting.Digested
+		deferredStatus = posting.Digested
+	}
 	switch v {
 	case notesBelow:
-		return true, r.emit(ctx, rec.Key, posting.Explained, "notes skipped: "+reason,
+		return true, r.emit(ctx, rec.Key, explainedStatus, "notes skipped: "+reason,
 			map[string]string{AnnNotesSkipped: reason, AnnNotesDeferred: ""})
 	case notesDefer:
 		if rec.Annotations[AnnNotesDeferred] == reason {
 			return true, nil // already recorded; do not grow the ledger every run
 		}
-		return true, r.emit(ctx, rec.Key, posting.Scored, "notes deferred: "+reason, map[string]string{AnnNotesDeferred: reason})
+		return true, r.emit(ctx, rec.Key, deferredStatus, "notes deferred: "+reason, map[string]string{AnnNotesDeferred: reason})
 	}
 	return false, nil
 }

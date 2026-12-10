@@ -41,7 +41,7 @@ const (
 // behind every posting that can move, notes budget or not), one with no
 // first-seen time or one in the future (a clock fault is not a wait), and a run
 // whose slots give the share none (under 4) or that fits everything.
-func promoteStarved(todo []ledger.Record, slots int, at time.Time) {
+func promoteStarved(todo []ledger.Record, slots int, at time.Time, notesBudget bool) {
 	share := slots / starvedShare
 	if share < 1 || len(todo) <= slots {
 		return
@@ -53,7 +53,7 @@ func promoteStarved(todo []ledger.Record, slots int, at time.Time) {
 	var waiting []waiter
 	for i := slots; i < len(todo); i++ {
 		r := todo[i]
-		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || pipeline.NotesDeferred(r) {
+		if r.FirstSeen.IsZero() || at.Sub(r.FirstSeen) < starvedAfter || isDemotedDeferred(r, notesBudget) {
 			continue
 		}
 		waiting = append(waiting, waiter{i, r.FirstSeen})
@@ -76,4 +76,11 @@ func promoteStarved(todo []ledger.Record, slots int, at time.Time) {
 		}
 	}
 	copy(todo, out)
+}
+
+func isDemotedDeferred(r ledger.Record, notesBudget bool) bool {
+	if notesBudget && pipeline.NotesDeferredByBudget(r) {
+		return false
+	}
+	return pipeline.NotesDeferred(r) || pipeline.NotesDeferredByBudget(r)
 }

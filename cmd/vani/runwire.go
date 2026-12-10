@@ -150,6 +150,41 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 	return p
 }
 
+// runAdvancePlan is the daily run's AdvancePlan wired with notes-budget
+// awareness: when jev-notes.json has headroom, budget-deferred Digested and
+// Scored postings are selected and prioritized for note backfill; when the cap
+// is exhausted or unreadable, DeferBudget postings are excluded from selection
+// and demoted in orderAdvance so they neither waste slots nor thrash the ledger.
+func (w *wired) runAdvancePlan(ctx context.Context, runner *pipeline.Runner) pipeline.AdvancePlan {
+	hasBudget := runner != nil && runner.CanBackfillNotes(ctx)
+	w.mu.Lock()
+	tuned := w.tuned
+	usFirst := withUSFirst(tuned.USFirst || w.cfg.AdvanceUSFirst)
+	w.mu.Unlock()
+	p := w.advancePlan(kindRun, runner.Policy)
+	rank := w.titleRank()
+	slots := withSlots(p.Limit)
+	baseOrder := func(todo, all []ledger.Record) {
+		orderAdvance(todo, all, rank, w.advanceOrder(), usFirst, slots, withNotesBudget(hasBudget))
+	}
+	if tuned.scoped() {
+		sc := tuned.scope()
+		p.Select = func(r ledger.Record) bool {
+			return pipeline.AdvanceableForNotesBudget(r, hasBudget) && sc.Keep(r.Posting)
+		}
+		p.Order = func(todo, all []ledger.Record) {
+			warnScope(todo, tuned, w.warnf)
+			baseOrder(todo, all)
+		}
+	} else {
+		p.Select = func(r ledger.Record) bool {
+			return pipeline.AdvanceableForNotesBudget(r, hasBudget)
+		}
+		p.Order = baseOrder
+	}
+	return p
+}
+
 // skipsAdvance reports whether the run being started is a --list-only one (the
 // tuned override), which never asks a decision backend anything.
 func (w *wired) skipsAdvance() bool {
@@ -199,7 +234,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressLogos})
 			w.refreshLogos(ctx)
 		},
-		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy) },
+		Plan: func() pipeline.AdvancePlan { return w.runAdvancePlan(ctx, runner) },
 		Warm: func(ctx context.Context) {
 			w.noteLive(runProgress{Stage: progressWarm})
 			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropper())

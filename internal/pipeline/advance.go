@@ -141,6 +141,19 @@ func Advanceable(r ledger.Record) bool {
 	return false
 }
 
+// AdvanceableForNotesBudget is the budget-aware advance selector. When
+// hasNotesBudget is true, budget-deferred Digested records join Advanceable
+// records so their notes can backfill once the daily cap resets. When
+// hasNotesBudget is false (cap spent or unreadable), DeferBudget records
+// (Scored or Digested) are excluded so they neither consume advance slots nor
+// thrash the ledger.
+func AdvanceableForNotesBudget(r ledger.Record, hasNotesBudget bool) bool {
+	if hasNotesBudget {
+		return Advanceable(r) || NotesDeferredByBudget(r)
+	}
+	return Advanceable(r) && !NotesDeferredByBudget(r)
+}
+
 // Advance advances up to plan.Limit postings. They go in plan.Order (the
 // daily run: highest title rank first, then freshest first, ties in ledger
 // order), so the cap spends itself on new postings with the titles the active

@@ -38,6 +38,9 @@ func TestW4aAdvNotesDeferredIgnoresHiddenRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), "Notes deferred: 1 scored posting(s)") {
-		t.Fatalf("one visible deferred posting expected (the other is hidden, the third closed):\n%s", raw)
+		t.Fatalf("one visible unknown-relevance deferred posting expected:\n%s", raw)
+	}
+	if strings.Contains(string(raw), "Notes pending budget") || w4aListed(string(raw), "gh:a:budget") {
+		t.Fatalf("hidden budget-deferred role should be neither listed nor counted:\n%s", raw)
 	}
 }

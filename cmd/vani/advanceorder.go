@@ -41,6 +41,11 @@ type orderSettings struct {
 	// slots is the run's cap on postings advanced (advance_per_run); above 0 it
 	// turns on the starvation guard (withSlots, advancestarve.go).
 	slots int
+	// notesBudget is true when the daily notes budget has headroom (withNotesBudget).
+	// When false (default, or when exhausted/unreadable), DeferBudget postings are
+	// demoted behind untriaged work; when true, they sort ahead so they backfill
+	// without starving behind Live backlogs.
+	notesBudget bool
 }
 
 func settingsOf(opts []orderOption) orderSettings {
@@ -197,18 +202,45 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 		}
 		return y.fresh.Compare(x.fresh)
 	})
-	// A scored posting whose note is deferred (unknown relevance, notes budget
-	// spent) costs no call but still takes an advance slot each run; it waits
-	// behind every posting that can move. Stable, so the order above holds. A
-	// warm has no such slots to spend.
+	// A scored posting whose note is deferred (unknown relevance, or notes budget
+	// spent when the cap has no headroom) costs no call but still takes an
+	// advance slot each run; it waits behind every posting that can move. When
+	// the notes budget has headroom, budget-deferred postings (Scored or
+	// Digested) sort ahead of untriaged work so they backfill without starving
+	// behind Live backlogs. Stable, so the order above holds. A warm has no such
+	// slots to spend.
 	if set.warm {
 		return scores
 	}
 	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
-		return cmp.Compare(boolInt(pipeline.NotesDeferred(a)), boolInt(pipeline.NotesDeferred(b)))
+		return cmp.Compare(notesOrderTier(a, set.notesBudget), notesOrderTier(b, set.notesBudget))
 	})
-	promoteStarved(todo, set.slots, at)
+	promoteStarved(todo, set.slots, at, set.notesBudget)
 	return scores
+}
+
+// withNotesBudget tells orderAdvance whether the daily notes budget currently
+// has headroom. Default false (fail closed) demotes DeferBudget postings; true
+// prioritizes them for note backfill ahead of Live backlogs.
+func withNotesBudget(ok bool) orderOption {
+	return func(s *orderSettings) { s.notesBudget = ok }
+}
+
+func notesOrderTier(r ledger.Record, notesBudget bool) int {
+	if notesBudget {
+		switch {
+		case pipeline.NotesDeferredByBudget(r):
+			return 0
+		case pipeline.NotesDeferred(r):
+			return 2
+		default:
+			return 1
+		}
+	}
+	if pipeline.NotesDeferred(r) || pipeline.NotesDeferredByBudget(r) {
+		return 1
+	}
+	return 0
 }
 
 // withSlots tells the order how many postings the run advances (its cap), so
