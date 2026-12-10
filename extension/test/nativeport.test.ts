@@ -19,7 +19,7 @@ class FakePort implements NativePort {
   hangUp() { for (const cb of this.onDis) cb(); }
 }
 
-function rig(o: { callTimeoutMs?: number; maxInFlight?: number; maxQueued?: number; backoff?: number[]; onConnect?: (p: FakePort, i: number) => void } = {}) {
+function rig(o: { callTimeoutMs?: number; maxInFlight?: number; maxQueued?: number; maxTombstones?: number; backoff?: number[]; onConnect?: (p: FakePort, i: number) => void } = {}) {
   const ports: FakePort[] = [];
   const spawned: { op: string; n?: number }[] = [];
   let clock = 0;
@@ -34,6 +34,7 @@ function rig(o: { callTimeoutMs?: number; maxInFlight?: number; maxQueued?: numb
     callTimeoutMs: o.callTimeoutMs ?? 5_000,
     maxInFlight: o.maxInFlight,
     maxQueued: o.maxQueued,
+    maxTombstones: o.maxTombstones,
     backoff: o.backoff ?? [1000, 2000, 4000],
     now: () => clock,
   });
@@ -990,7 +991,7 @@ describe("job budget and a timed-out write", () => {
     });
   });
 
-  test("unreplied tombstones do not fill the queue forever or count as a failed connect", async () => {
+  test("unreplied tombstones disconnect at maxTombstones, engage backoff via spawn, and reconnect after backoff", async () => {
     await underFakeTimers(async () => {
       const { t, ports, spawned, advance } = rig({ maxQueued: 2, maxInFlight: 4 });
       const a = track(t({ op: "get", n: 1 }));
@@ -1001,16 +1002,21 @@ describe("job budget and a timed-out write", () => {
       expect(b.box.ok).toBe(false);
       expect(ports[0].disconnected).toBe(true);
       advance(0);
-      const next = track(t({ op: "get", n: 3 }));
-      expect(spawned).toEqual([]);
+      const duringBackoff = track(t({ op: "get", n: 3 }));
+      await flush();
+      expect(duringBackoff.box).toMatchObject({ settled: true, ok: true, v: { via: "spawn" } });
+      expect(spawned).toEqual([{ op: "get", n: 3 }]);
+      expect(ports.length).toBe(1);
+      advance(1_000);
+      const next = track(t({ op: "get", n: 4 }));
       expect(ports.length).toBe(2);
       expect(ports[1].disconnected).toBe(false);
-      ports[0].say({ ok: true, n: 3, stolen: true });
+      ports[0].say({ ok: true, n: 4, stolen: true });
       await flush();
       expect(next.box.settled).toBe(false);
       ports[1].answerNext();
       await flush();
-      expect(next.box).toMatchObject({ settled: true, ok: true, v: { ok: true, n: 3, op: "get" } });
+      expect(next.box).toMatchObject({ settled: true, ok: true, v: { ok: true, n: 4, op: "get" } });
     });
   });
 });
@@ -1200,7 +1206,7 @@ describe("adversarial: tombstones, job budget, and close", () => {
     });
   });
 
-  test("tombstones plus live calls fill maxQueued without disconnecting until every slot is a tombstone", async () => {
+  test("tombstones plus live calls stay up below maxTombstones, then disconnect with backoff at maxTombstones", async () => {
     await underFakeTimers(async () => {
       const { t, ports, spawned, advance } = rig({ maxQueued: 3, maxInFlight: 3, backoff: [1_000, 2_000, 4_000] });
       const a = track(t({ op: "get", n: 1 }, 1_000));
@@ -1250,16 +1256,21 @@ describe("adversarial: tombstones, job budget, and close", () => {
       expect(ports[0].disconnected).toBe(true);
       expect(spawned).toEqual([]);
       advance(0);
-      const next = track(t({ op: "put", n: 9 }));
+      const duringBackoff = track(t({ op: "put", n: 9 }));
       await flush();
-      expect(spawned).toEqual([]);
+      expect(duringBackoff.box).toMatchObject({ settled: true, ok: true, v: { via: "spawn" } });
+      expect(spawned).toEqual([{ op: "put", n: 9 }]);
+      expect(ports.length).toBe(1);
+      advance(1_000);
+      const next = track(t({ op: "put", n: 10 }));
+      await flush();
       expect(ports.length).toBe(2);
-      ports[0].say({ ok: true, n: 9, stolen: true });
+      ports[0].say({ ok: true, n: 10, stolen: true });
       await flush();
       expect(next.box.settled).toBe(false);
-      ports[1].say({ ok: true, n: 9, op: "put" });
+      ports[1].say({ ok: true, n: 10, op: "put" });
       await flush();
-      expect(next.box).toMatchObject({ settled: true, ok: true, v: { ok: true, n: 9, op: "put" } });
+      expect(next.box).toMatchObject({ settled: true, ok: true, v: { ok: true, n: 10, op: "put" } });
     });
   });
 
@@ -1423,7 +1434,7 @@ describe("adversarial: tombstones, job budget, and close", () => {
     });
   });
 
-  test("every short port op clamps 10000 to 5000, and a missing deadline is 5000", async () => {
+  test("every short port op clamps 10000 to 5000, and 4 unreplied timeouts disconnect, reject live writes, and drain queued calls to spawn", async () => {
     await underFakeTimers(async () => {
       const { t, ports, spawned } = rig();
       const ops = ["ping", "get", "getChunk", "put", "patch", "log", "resumePut", "resumeGet", "resumeInfo", "resumeDelete"];
@@ -1441,16 +1452,44 @@ describe("adversarial: tombstones, job budget, and close", () => {
       expect(ports[0].disconnected).toBe(false);
       jest.advanceTimersByTime(1);
       await flush();
-      for (const c of calls) {
+      // First 4 written calls time out at 5000ms, hitting default maxTombstones (4) and abandoning the port.
+      for (const c of calls.slice(0, 4)) {
         expect(c.box.ok).toBe(false);
         expect((c.box.e as PortError).kind).toBe("timeout");
         expect(String((c.box.e as Error).message)).toMatch(/timed out after 5000 ms/);
       }
-      expect(omitted.box.ok).toBe(false);
-      expect(String((omitted.box.e as Error).message)).toMatch(/timed out after 5000 ms/);
-      expect(ports[0].disconnected).toBe(false);
-      expect(spawned).toEqual([]);
+      // Calls 4..6 (patch, log, resumePut) were pumped onto the port as tombstones 1..3 arrived, then
+      // rejected with "disconnect" when tombstone #4 abandoned the port (writes are never retried).
+      for (const c of calls.slice(4, 7)) {
+        expect(c.box.ok).toBe(false);
+        expect((c.box.e as PortError).kind).toBe("disconnect");
+      }
+      // Calls 7..9 and omitted remained unwritten in queue, were drained to opts.spawn during backoff,
+      // and hit their own 5000ms deadline on the same tick (ignoring late spawn settlement).
+      for (const c of [...calls.slice(7), omitted]) {
+        expect(c.box.ok).toBe(false);
+        expect((c.box.e as PortError).kind).toBe("timeout");
+        expect(String((c.box.e as Error).message)).toMatch(/timed out after 5000 ms/);
+      }
+      expect(ports[0].disconnected).toBe(true);
+      expect(spawned.map(m => m.op)).toEqual(["resumeGet", "resumeInfo", "resumeDelete", "get"]);
       expect(ports.length).toBe(1);
+      expect(jest.getTimerCount()).toBe(0);
+
+      // Verify each short port op individually clamps 10000 to 5000 (and omitted defaults to 5000).
+      for (const op of ops) {
+        const single = rig();
+        const call = track(single.t({ op }, 10_000));
+        jest.advanceTimersByTime(4_999);
+        await flush();
+        expect(call.box.settled).toBe(false);
+        jest.advanceTimersByTime(1);
+        await flush();
+        expect(call.box.ok).toBe(false);
+        expect((call.box.e as PortError).kind).toBe("timeout");
+        expect(String((call.box.e as Error).message)).toMatch(/timed out after 5000 ms/);
+        expect(single.ports[0].disconnected).toBe(false);
+      }
     });
   });
 
@@ -1598,6 +1637,214 @@ describe("adversarial: tombstones, job budget, and close", () => {
       expect(start.box.ok).toBe(false);
       expect(ports[0].disconnected).toBe(false);
       expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+});
+
+describe("port transport: tombstone cap and spawn backoff", () => {
+  test("1 to 3 short-deadline timeouts keep a healthy port open and discard late replies in FIFO order, while the 4th disconnects with backoff", async () => {
+    await underFakeTimers(async () => {
+      const { t, ports, spawned, advance } = rig({ backoff: [1_000, 2_000, 4_000] });
+      const t1 = track(t({ op: "get", n: 1 }, 100));
+      const t2 = track(t({ op: "put", n: 2 }, 100));
+      const t3 = track(t({ op: "ping", n: 3 }, 100));
+      const live = track(t({ op: "get", n: 4 }));
+      jest.advanceTimersByTime(100);
+      await flush();
+      expect(t1.box.ok).toBe(false);
+      expect(t2.box.ok).toBe(false);
+      expect(t3.box.ok).toBe(false);
+      expect(live.box.settled).toBe(false);
+      expect(ports[0].disconnected).toBe(false);
+      expect(spawned).toEqual([]);
+      // Retire all 3 tombstones and deliver the 4th reply.
+      ports[0].say({ ok: true, n: 1 });
+      ports[0].say({ ok: true, n: 2 });
+      ports[0].say({ ok: true, n: 3 });
+      await flush();
+      expect(live.box.settled).toBe(false);
+      ports[0].say({ ok: true, n: 4, op: "get" });
+      await flush();
+      expect(live.box).toMatchObject({ settled: true, ok: true, v: { ok: true, n: 4, op: "get" } });
+      expect(ports[0].disconnected).toBe(false);
+
+      // Now 4 unreplied timeouts hit the default maxTombstones (4) and drop the port with backoff.
+      const w1 = track(t({ op: "put", n: 11 }, 200));
+      const w2 = track(t({ op: "put", n: 12 }, 200));
+      const w3 = track(t({ op: "put", n: 13 }, 200));
+      const w4 = track(t({ op: "put", n: 14 }, 200));
+      jest.advanceTimersByTime(200);
+      await flush();
+      expect([w1, w2, w3, w4].every(c => c.box.settled && !c.box.ok && (c.box.e as PortError).kind === "timeout")).toBe(true);
+      expect(ports[0].disconnected).toBe(true);
+      // During backoff, subsequent calls go through opts.spawn without opening a new port.
+      const during = track(t({ op: "put", n: 15 }));
+      await flush();
+      expect(during.box).toMatchObject({ settled: true, ok: true, v: { via: "spawn" } });
+      expect(spawned).toEqual([{ op: "put", n: 15 }]);
+      expect(ports.length).toBe(1);
+      advance(999);
+      const stillBackingOff = track(t({ op: "get", n: 16 }));
+      await flush();
+      expect(stillBackingOff.box).toMatchObject({ settled: true, ok: true, v: { via: "spawn" } });
+      expect(ports.length).toBe(1);
+      // After backoff expires, a fresh port opens and a good reply resets failure backoff.
+      advance(1);
+      const recovered = track(t({ op: "get", n: 17 }));
+      expect(ports.length).toBe(2);
+      ports[1].answerNext();
+      await flush();
+      expect(recovered.box).toMatchObject({ settled: true, ok: true, v: { ok: true, n: 17, op: "get" } });
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  test("maxTombstones clamps between 1 and maxQueued and ignores non-finite values", async () => {
+    await underFakeTimers(async () => {
+      // 0 and negative clamp to 1: a single written timeout disconnects and engages backoff.
+      for (const bad of [0, -5]) {
+        const { t, ports, spawned } = rig({ maxTombstones: bad, maxQueued: 4 });
+        const a = track(t({ op: "put", n: 1 }, 100));
+        jest.advanceTimersByTime(100);
+        await flush();
+        expect(a.box.ok).toBe(false);
+        expect((a.box.e as PortError).kind).toBe("timeout");
+        expect(ports[0].disconnected).toBe(true);
+        const next = track(t({ op: "put", n: 2 }));
+        await flush();
+        expect(next.box).toMatchObject({ settled: true, ok: true, v: { via: "spawn" } });
+        expect(spawned).toEqual([{ op: "put", n: 2 }]);
+        expect(ports.length).toBe(1);
+      }
+
+      // Values above maxQueued clamp to maxQueued.
+      const capped = rig({ maxTombstones: 100, maxQueued: 2, maxInFlight: 2 });
+      const c1 = track(capped.t({ op: "put", n: 1 }, 100));
+      const c2 = track(capped.t({ op: "put", n: 2 }, 200));
+      jest.advanceTimersByTime(100);
+      await flush();
+      expect(c1.box.ok).toBe(false);
+      expect(capped.ports[0].disconnected).toBe(false);
+      jest.advanceTimersByTime(100);
+      await flush();
+      expect(c2.box.ok).toBe(false);
+      expect(capped.ports[0].disconnected).toBe(true);
+
+      // NaN / Infinity fall back to 4 (clamped to maxQueued).
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        const r = rig({ maxTombstones: bad, maxQueued: 6, maxInFlight: 6 });
+        const calls = [1, 2, 3].map(n => track(r.t({ op: "put", n }, 100)));
+        const fourth = track(r.t({ op: "put", n: 4 }, 200));
+        jest.advanceTimersByTime(100);
+        await flush();
+        expect(calls.every(c => !c.box.ok)).toBe(true);
+        expect(r.ports[0].disconnected).toBe(false);
+        jest.advanceTimersByTime(100);
+        await flush();
+        expect(fourth.box.ok).toBe(false);
+        expect(r.ports[0].disconnected).toBe(true);
+      }
+    });
+  });
+
+  test("live calls sharing c.inFlight when maxTombstones is reached reject writes with disconnect and retry read-only ops via spawn", async () => {
+    await underFakeTimers(async () => {
+      const { t, ports, spawned } = rig({ maxTombstones: 2, maxInFlight: 4, backoff: [1_000, 2_000] });
+      const t1 = track(t({ op: "put", n: 1 }, 100));
+      const t2 = track(t({ op: "put", n: 2 }, 100));
+      const liveWrite = track(t({ op: "put", n: 3 }, 5_000));
+      const liveRead = track(t({ op: "get", n: 4 }, 5_000));
+      expect(ports[0].posted.map(m => m.n)).toEqual([1, 2, 3, 4]);
+      jest.advanceTimersByTime(100);
+      await flush();
+      expect(t1.box.ok).toBe(false);
+      expect((t1.box.e as PortError).kind).toBe("timeout");
+      expect(t2.box.ok).toBe(false);
+      expect((t2.box.e as PortError).kind).toBe("timeout");
+      expect(ports[0].disconnected).toBe(true);
+      // Live write is rejected with "disconnect" and not retried.
+      expect(liveWrite.box.ok).toBe(false);
+      expect((liveWrite.box.e as PortError).kind).toBe("disconnect");
+      // Live read-only op retries once through opts.spawn during backoff and succeeds.
+      await liveRead.done;
+      expect(liveRead.box).toMatchObject({ settled: true, ok: true, v: { via: "spawn" } });
+      expect(spawned).toEqual([{ op: "get", n: 4 }]);
+      expect(ports.length).toBe(1);
+      // Timers for live calls were cleared.
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  test("unwritten queued calls drain to opts.spawn during backoff with remaining timeout budget and ignore late settlement after timeout or close", async () => {
+    await underFakeTimers(async () => {
+      // Part 1: remaining timeout budget is preserved when draining queued calls to opts.spawn.
+      let clock = 0;
+      const ports: FakePort[] = [];
+      const seen: { op: unknown; n?: number; ms: number | undefined }[] = [];
+      const deferred: { resolve: (v: unknown) => void; reject: (e: Error) => void }[] = [];
+      const t = createPortTransport({
+        connect: () => { const p = new FakePort(); ports.push(p); return p; },
+        spawn: (msg, ms) => new Promise((resolve, reject) => {
+          const m = msg as { op?: unknown; n?: number };
+          seen.push({ op: m.op, n: m.n, ms });
+          deferred.push({ resolve, reject });
+        }),
+        maxInFlight: 2,
+        maxTombstones: 2,
+        backoff: [5_000],
+        now: () => clock,
+      });
+
+      const a = track(t({ op: "put", n: 1 }, 1_000));
+      const b = track(t({ op: "put", n: 2 }, 1_000));
+      // Queued behind a & b: c gets pumped onto the port when a times out (and rejected with disconnect
+      // when b hits maxTombstones=2); d and e stay unwritten in queue and drain to opts.spawn.
+      const c = track(t({ op: "put", n: 3 }, 4_000));
+      const d = track(t({ op: "put", n: 4 }, 3_500));
+      const e = track(t({ op: "put", n: 5 }, 2_500));
+      expect(ports[0].posted.map(m => m.n)).toEqual([1, 2]);
+
+      clock += 1_000;
+      jest.advanceTimersByTime(1_000);
+      await flush();
+
+      expect(a.box.ok).toBe(false);
+      expect(b.box.ok).toBe(false);
+      expect(c.box.ok).toBe(false);
+      expect((c.box.e as PortError).kind).toBe("disconnect");
+      expect(ports[0].disconnected).toBe(true);
+      expect(ports.length).toBe(1);
+      // d had 3500 - 1000 = 2500ms remaining; e had 2500 - 1000 = 1500ms remaining.
+      expect(seen).toEqual([
+        { op: "put", n: 4, ms: 2_500 },
+        { op: "put", n: 5, ms: 1_500 },
+      ]);
+      expect(d.box.settled).toBe(false);
+      expect(e.box.settled).toBe(false);
+
+      // e times out at its remaining budget (1500ms more -> total 2500ms); late spawn resolution is ignored.
+      clock += 1_500;
+      jest.advanceTimersByTime(1_500);
+      await flush();
+      expect(e.box.ok).toBe(false);
+      expect((e.box.e as PortError).kind).toBe("timeout");
+      deferred[1].resolve({ via: "spawn", late: true });
+      await flush();
+      expect(e.box.ok).toBe(false);
+      expect(e.box.v).toBeUndefined();
+
+      // d is still pending in spawn; transport.close() rejects it as "closed", clears its timer,
+      // and ignores any late settlement from spawn.
+      t.close();
+      await flush();
+      expect(d.box.ok).toBe(false);
+      expect((d.box.e as PortError).kind).toBe("closed");
+      expect(jest.getTimerCount()).toBe(0);
+      deferred[0].resolve({ via: "spawn", lateAfterClose: true });
+      await flush();
+      expect(d.box.ok).toBe(false);
+      expect(d.box.v).toBeUndefined();
+      expect((d.box.e as PortError).kind).toBe("closed");
     });
   });
 });
