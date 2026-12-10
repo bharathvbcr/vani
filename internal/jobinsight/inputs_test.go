@@ -29,7 +29,7 @@ func TestInputsForMissingAnnotations(t *testing.T) {
 	r := rec("gh:a:1", "Acme", time.Hour, nil)
 	c := NewRankContext([]ledger.Record{r, rec("gh:a:0", "Acme", 48*time.Hour, nil)}, nil, inT0)
 	in := InputsFor(r, c)
-	want := Inputs{AgeKnown: true, AgeDays: 0}
+	want := Inputs{AgeKnown: true, AgeDays: 0, AgeSource: FromSeen}
 	if !reflect.DeepEqual(in, want) {
 		t.Fatalf("got %+v, want %+v", in, want)
 	}

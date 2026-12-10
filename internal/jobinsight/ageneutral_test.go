@@ -134,3 +134,159 @@ func TestAgeNeutralKeysAreNormalised(t *testing.T) {
 		t.Errorf("an empty list must give a nil set")
 	}
 }
+
+func TestAgeNeutralRankContextMultiDay(t *testing.T) {
+	now := inT0
+	w := DefaultWeights()
+	day := 24 * time.Hour
+
+	// Day-1 first-crawl undated Google posting (30 days ago) and Day-2+ undated
+	// Google sightings (2, 6, 20, 60 days after first crawl -> 28, 24, 10, 0d ago
+	// or seen 2d, 6d, 20d ago on a board first crawled 40d ago).
+	day1 := rec("gg:google:day1", "Google", 40*day, nil)
+	day2Fresh := rec("gg:google:d2", "Google", 2*day, nil)
+	day2Week := rec("gg:google:d6", "Google", 6*day, nil)
+	day2Old := rec("gg:google:d20", "Google", 20*day, nil)
+
+	// Board-dated Google posting (20 days old) and identical Acme posting.
+	googleDated := rec("gg:google:dated", "Google", 15*day, nil)
+	googleDated.Posting.PostedAt = now.Add(-20 * day)
+	acmeDated := rec("gh:acme:dated", "Acme", 15*day, nil)
+	acmeDated.Posting.PostedAt = now.Add(-20 * day)
+
+	// Non-age-neutral Day-2+ undated posting for comparison.
+	acmeFirstCrawl := rec("gh:acme:day1", "Acme", 40*day, nil)
+	acmeDay2 := rec("gh:acme:d20", "Acme", 20*day, nil)
+
+	// Zero PostedAt and zero FirstSeen Google posting must still get FreshFloor.
+	googleZero := ledger.Record{
+		Key:     "gg:google:zero",
+		Posting: day1.Posting,
+	}
+	googleZero.Posting.Key = googleZero.Key
+
+	recs := []ledger.Record{day1, day2Fresh, day2Week, day2Old, googleDated, acmeDated, acmeFirstCrawl, acmeDay2, googleZero}
+	c := NewRankContext(recs, nil, now)
+	c.AgeNeutral = AgeNeutralSet([]string{"Google"})
+
+	// Every undated Google posting (Day-1 first crawl and Day-2+ sightings) must
+	// hold flat NeutralFresh with Factor.Known == false and NoteAgeNeutral, and
+	// Day-2+ postings must never decay below Day-1 first-crawl postings.
+	for _, r := range []ledger.Record{day1, day2Fresh, day2Week, day2Old} {
+		in := InputsFor(r, c)
+		if in.AgeSource != FromSeen {
+			t.Errorf("%s: AgeSource = %q, want %q", r.Key, in.AgeSource, FromSeen)
+		}
+		res := c.ScoreOf(r)
+		if math.Abs(res.Fresh-w.NeutralFresh) > 1e-9 {
+			t.Errorf("%s: Fresh = %.6f, want flat %.6f", r.Key, res.Fresh, w.NeutralFresh)
+		}
+		if f := factorOf(t, res, "fresh"); f.Known || f.Note != NoteAgeNeutral {
+			t.Errorf("%s: fresh factor = %+v, want Known=false Note=%q", r.Key, f, NoteAgeNeutral)
+		}
+		ord := c.OrderOf(r)
+		if ord.Fresh != res.Fresh || ord.Score != res.Score {
+			t.Errorf("%s: OrderOf (%v, %v) != ScoreOf (%v, %v)", r.Key, ord.Fresh, ord.Score, res.Fresh, res.Score)
+		}
+	}
+	if d1, d20 := c.ScoreOf(day1), c.ScoreOf(day2Old); d1.Fresh != d20.Fresh || d1.Score != d20.Score {
+		t.Errorf("Day-2+ undated Google posting (fresh %.4f, score %.1f) differed from Day-1 (fresh %.4f, score %.1f)",
+			d20.Fresh, d20.Score, d1.Fresh, d1.Score)
+	}
+
+	// Board-dated Google posting (FromPosted) decays identically to Acme's.
+	if got := InputsFor(googleDated, c).AgeSource; got != FromPosted {
+		t.Errorf("googleDated: AgeSource = %q, want %q", got, FromPosted)
+	}
+	gRes, aRes := c.ScoreOf(googleDated), c.ScoreOf(acmeDated)
+	if gRes.Fresh != aRes.Fresh || gRes.Score != aRes.Score {
+		t.Errorf("board-dated Google (fresh %.6f, score %.1f) != Acme (fresh %.6f, score %.1f)",
+			gRes.Fresh, gRes.Score, aRes.Fresh, aRes.Score)
+	}
+	if f := factorOf(t, gRes, "fresh"); !f.Known || f.Note != "" {
+		t.Errorf("board-dated Google fresh factor = %+v, want Known=true Note=\"\"", f)
+	}
+
+	// Standard employer Day-2+ undated posting still decays normally.
+	if aDay2 := c.ScoreOf(acmeDay2); aDay2.Fresh >= w.NeutralFresh {
+		t.Errorf("standard employer Day-2+ undated posting (20d): Fresh = %.4f, want < %.4f", aDay2.Fresh, w.NeutralFresh)
+	}
+
+	// Zero PostedAt and zero FirstSeen still receive FreshFloor even when AgeNeutral.
+	zRes := c.ScoreOf(googleZero)
+	if zRes.Fresh != w.FreshFloor {
+		t.Errorf("zero-date Google posting: Fresh = %.4f, want FreshFloor %.4f", zRes.Fresh, w.FreshFloor)
+	}
+	if f := factorOf(t, zRes, "fresh"); f.Known || f.Note != "" {
+		t.Errorf("zero-date Google fresh factor = %+v, want Known=false Note=\"\"", f)
+	}
+}
+
+func TestAgeNeutralDirectInputsAgeSource(t *testing.T) {
+	w := DefaultWeights()
+	now := inT0
+	day := 24 * time.Hour
+
+	// Direct Inputs with FromSeen + AgeKnown (Day-2+ undated) matches RankContext.ScoreOf.
+	directDay2 := Inputs{
+		AgeKnown: true, AgeDays: 20, AgeSource: FromSeen, AgeNeutral: true,
+	}
+	rDirect := ScoreWith(directDay2, w)
+	if math.Abs(rDirect.Fresh-w.NeutralFresh) > 1e-9 {
+		t.Errorf("direct Day-2+ FromSeen: Fresh = %.6f, want %.6f", rDirect.Fresh, w.NeutralFresh)
+	}
+	if f := factorOf(t, rDirect, "fresh"); f.Known || f.Note != NoteAgeNeutral {
+		t.Errorf("direct Day-2+ FromSeen: fresh factor = %+v, want Known=false Note=%q", f, NoteAgeNeutral)
+	}
+
+	day1Rec := rec("gg:google:1", "Google", 40*day, nil)
+	day2Rec := rec("gg:google:2", "Google", 20*day, nil)
+	rc := NewRankContext([]ledger.Record{day1Rec, day2Rec}, nil, now)
+	rc.AgeNeutral = AgeNeutralSet([]string{"Google"})
+	rCtx := rc.ScoreOf(day2Rec)
+	if rDirect.Fresh != rCtx.Fresh || rDirect.Score != rCtx.Score {
+		t.Errorf("direct Inputs (fresh %.6f, score %.1f) != RankContext.ScoreOf (fresh %.6f, score %.1f)",
+			rDirect.Fresh, rDirect.Score, rCtx.Fresh, rCtx.Score)
+	}
+
+	// Direct Inputs with FromSeen + SeenKnown (Day-1 first-crawl undated).
+	directDay1 := Inputs{
+		SeenKnown: true, SeenDays: 40, AgeSource: FromSeen, AgeNeutral: true,
+	}
+	rDay1 := ScoreWith(directDay1, w)
+	if math.Abs(rDay1.Fresh-w.NeutralFresh) > 1e-9 {
+		t.Errorf("direct Day-1 FromSeen: Fresh = %.6f, want %.6f", rDay1.Fresh, w.NeutralFresh)
+	}
+	if f := factorOf(t, rDay1, "fresh"); f.Known || f.Note != NoteAgeNeutral {
+		t.Errorf("direct Day-1 FromSeen: fresh factor = %+v, want Known=false Note=%q", f, NoteAgeNeutral)
+	}
+
+	// Direct Inputs with FromPosted decays identically to standard employers.
+	postedNeutral := Inputs{AgeKnown: true, AgeDays: 20, AgeSource: FromPosted, AgeNeutral: true}
+	postedPlain := Inputs{AgeKnown: true, AgeDays: 20, AgeSource: FromPosted, AgeNeutral: false}
+	if a, b := ScoreWith(postedNeutral, w), ScoreWith(postedPlain, w); a.Fresh != b.Fresh {
+		t.Errorf("FromPosted: AgeNeutral %.6f != standard %.6f", a.Fresh, b.Fresh)
+	}
+	if f := factorOf(t, ScoreWith(postedNeutral, w), "fresh"); !f.Known || f.Note != "" {
+		t.Errorf("FromPosted: fresh factor = %+v, want Known=true Note=\"\"", f)
+	}
+
+	// Backward compatibility: empty AgeSource with AgeKnown true decays normally.
+	legacyNeutral := Inputs{AgeKnown: true, AgeDays: 20, AgeNeutral: true}
+	if a, b := ScoreWith(legacyNeutral, w), ScoreWith(postedPlain, w); a.Fresh != b.Fresh {
+		t.Errorf("legacy empty AgeSource with AgeKnown: %.6f != %.6f", a.Fresh, b.Fresh)
+	}
+	if f := factorOf(t, ScoreWith(legacyNeutral, w), "fresh"); !f.Known || f.Note != "" {
+		t.Errorf("legacy empty AgeSource with AgeKnown: fresh factor = %+v, want Known=true Note=\"\"", f)
+	}
+
+	// Zero-date posting (neither AgeKnown nor SeenKnown) with FromSeen still gets FreshFloor.
+	noDates := Inputs{AgeSource: FromSeen, AgeNeutral: true}
+	rNoDates := ScoreWith(noDates, w)
+	if rNoDates.Fresh != w.FreshFloor {
+		t.Errorf("zero-date FromSeen: Fresh = %.6f, want FreshFloor %.6f", rNoDates.Fresh, w.FreshFloor)
+	}
+	if f := factorOf(t, rNoDates, "fresh"); f.Known || f.Note != "" {
+		t.Errorf("zero-date FromSeen: fresh factor = %+v, want Known=false Note=\"\"", f)
+	}
+}

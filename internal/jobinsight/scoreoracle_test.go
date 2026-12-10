@@ -189,9 +189,7 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	}
 	freshNote := ""
 	switch {
-	case in.AgeKnown:
-		fresh = floor + (1-floor)*math.Exp2(-float64(max(in.AgeDays, 0))/half)
-	case in.SeenKnown && in.AgeNeutral:
+	case in.AgeNeutral && ((in.AgeKnown && in.AgeSource == FromSeen) || (!in.AgeKnown && in.SeenKnown)):
 		freshNote = NoteAgeNeutral
 		// The employer closes by application cap, so how long ago Vani first saw an
 		// undated posting is not a sign it has gone stale: no ageing, and still
@@ -201,6 +199,8 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 			fresh = DefaultNeutralFresh
 		}
 		fresh = max(fresh, floor)
+	case in.AgeKnown:
+		fresh = floor + (1-floor)*math.Exp2(-float64(max(in.AgeDays, 0))/half)
 	case in.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a
 		// listed posting typically already is: a lower bound and a prior, so it
@@ -250,7 +250,7 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	}
 	r.Factors = append(r.Factors,
 		Factor{Name: "gate", Value: gate, Known: true},
-		Factor{Name: "fresh", Value: fresh, Known: in.AgeKnown, Note: freshNote},
+		Factor{Name: "fresh", Value: fresh, Known: in.AgeKnown && freshNote != NoteAgeNeutral, Note: freshNote},
 		Factor{Name: "company", Value: company, Known: true})
 	return r
 }

@@ -142,11 +142,11 @@ func (c RankContext) CloseOrder(b *Blend, r ledger.Record) Result {
 // company's marks less its own.
 func (c RankContext) ClosingFor(r ledger.Record) Closing {
 	cl := Closing{HalfLifeDays: c.HalfLifeDays, AgeDays: -1, AgeNeutral: c.AgeNeutral[companyKey(r.Posting.Company)]}
-	if at, _, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known {
-		cl.AgeDays, cl.AgeKnown = AgeDays(at, c.Now), true
+	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known {
+		cl.AgeDays, cl.AgeKnown, cl.AgeSource = AgeDays(at, c.Now), true, src
 	} else if !at.IsZero() {
 		// Age unknown, but the first sighting bounds it from below (Score).
-		cl.SeenDays, cl.SeenKnown = AgeDays(at, c.Now), true
+		cl.SeenDays, cl.SeenKnown, cl.AgeSource = AgeDays(at, c.Now), true, src
 	}
 	cl.Company = c.Company[companyKey(r.Posting.Company)]
 	switch c.Marks[r.Key] {
@@ -315,7 +315,7 @@ func InputsFor(r ledger.Record, c RankContext) Inputs {
 	in := blendInputsFor(r, c)
 	cl := c.ClosingFor(r)
 	in.HalfLifeDays, in.AgeNeutral, in.Company = cl.HalfLifeDays, cl.AgeNeutral, cl.Company
-	in.AgeKnown, in.AgeDays, in.SeenKnown, in.SeenDays = cl.AgeKnown, cl.AgeDays, cl.SeenKnown, cl.SeenDays
+	in.AgeKnown, in.AgeDays, in.AgeSource, in.SeenKnown, in.SeenDays = cl.AgeKnown, cl.AgeDays, cl.AgeSource, cl.SeenKnown, cl.SeenDays
 	return in
 }
 

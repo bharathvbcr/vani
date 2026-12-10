@@ -57,6 +57,7 @@ func (b *Blend) FitReading() (backend, value string) { return b.fitBackend, b.fi
 type Closing struct {
 	AgeKnown     bool
 	AgeDays      int
+	AgeSource    FreshSource
 	SeenKnown    bool
 	SeenDays     int
 	AgeNeutral   bool
@@ -66,7 +67,7 @@ type Closing struct {
 
 // ClosingOf is the part of in that Blend.Close reads.
 func ClosingOf(in Inputs) Closing {
-	return Closing{AgeKnown: in.AgeKnown, AgeDays: in.AgeDays, SeenKnown: in.SeenKnown, SeenDays: in.SeenDays,
+	return Closing{AgeKnown: in.AgeKnown, AgeDays: in.AgeDays, AgeSource: in.AgeSource, SeenKnown: in.SeenKnown, SeenDays: in.SeenDays,
 		AgeNeutral: in.AgeNeutral, HalfLifeDays: in.HalfLifeDays, Company: in.Company}
 }
 
@@ -288,7 +289,7 @@ func (b *Blend) Close(c Closing, w Weights) Result {
 	}
 	r.Factors = append(r.Factors,
 		Factor{Name: "gate", Value: b.gate, Known: true},
-		Factor{Name: "fresh", Value: fresh, Known: c.AgeKnown, Note: freshNote},
+		Factor{Name: "fresh", Value: fresh, Known: c.AgeKnown && freshNote != NoteAgeNeutral, Note: freshNote},
 		Factor{Name: "company", Value: company, Known: true})
 	return r
 }
@@ -321,9 +322,7 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 	}
 	freshNote := ""
 	switch {
-	case c.AgeKnown:
-		fresh = floor + (1-floor)*math.Exp2(-float64(max(c.AgeDays, 0))/half)
-	case c.SeenKnown && c.AgeNeutral:
+	case c.AgeNeutral && ((c.AgeKnown && c.AgeSource == FromSeen) || (!c.AgeKnown && c.SeenKnown)):
 		freshNote = NoteAgeNeutral
 		// The employer closes by application cap, so how long ago Vani first saw an
 		// undated posting is not a sign it has gone stale: no ageing, and still
@@ -333,6 +332,8 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 			fresh = DefaultNeutralFresh
 		}
 		fresh = max(fresh, floor)
+	case c.AgeKnown:
+		fresh = floor + (1-floor)*math.Exp2(-float64(max(c.AgeDays, 0))/half)
 	case c.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a
 		// listed posting typically already is: a lower bound and a prior, so it

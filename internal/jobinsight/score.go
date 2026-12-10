@@ -155,6 +155,10 @@ type Inputs struct {
 	// AgeDays is whole days since the posting's freshness date, read only when
 	// AgeKnown. A known negative age (clock skew) counts as today.
 	AgeDays int
+	// AgeSource says which date the age or sighting came from (FromPosted or
+	// FromSeen). Empty ("") with AgeKnown true is treated as a known posted
+	// date for backward compatibility with callers that do not set AgeSource.
+	AgeSource FreshSource
 	// SeenKnown is true when SeenDays holds the days since Vani first saw the
 	// posting. It is read only when AgeKnown is false: an undated posting from
 	// its board's first crawl may be arbitrarily old, but it is no older than
@@ -164,8 +168,9 @@ type Inputs struct {
 	SeenDays  int
 	// AgeNeutral is true when the posting's employer closes postings by an
 	// application cap, not by age (the config's age_neutral_companies). Its age is
-	// then no evidence of staleness: when AgeKnown is false the guess is held at
-	// Weights.NeutralFresh and does not age. A date the board gave still counts.
+	// then no evidence of staleness: when the date is not from the board
+	// (AgeSource == FromSeen, or AgeKnown is false with SeenKnown true) the guess
+	// is held at Weights.NeutralFresh and does not age. A date the board gave still counts.
 	AgeNeutral bool
 
 	// KBMatch is a language model's read of whether the posting's work is the

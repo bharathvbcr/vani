@@ -128,6 +128,7 @@ func randomInputs(rng *rand.Rand) jobinsight.Inputs {
 		HasSemantic:       rng.IntN(3) > 0,
 		AgeKnown:          rng.IntN(2) == 0,
 		AgeDays:           rng.IntN(60) - 2,
+		AgeSource:         []jobinsight.FreshSource{"", jobinsight.FromPosted, jobinsight.FromSeen}[rng.IntN(3)],
 		SeenKnown:         rng.IntN(2) == 0,
 		SeenDays:          rng.IntN(30),
 		AgeNeutral:        rng.IntN(5) == 0,
