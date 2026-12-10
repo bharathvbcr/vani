@@ -248,9 +248,13 @@ type nearDupSummary struct {
 	// SimilarityFirstError is the first failed reading's error, one line;
 	// SimilarityNoData the pairs with nothing to compare (a blank
 	// description), which are not errors.
-	SimilarityFirstError string `json:"similarity_first_error,omitempty"`
-	SimilarityNoData     int    `json:"similarity_no_data,omitempty"`
-	Note                 string `json:"note,omitempty"`
+	SimilarityFirstError       string `json:"similarity_first_error,omitempty"`
+	SimilarityNoData           int    `json:"similarity_no_data,omitempty"`
+	DigestedSimilarityRead     int    `json:"digested_similarity_read,omitempty"`
+	DigestedSimilaritySkipped  int    `json:"digested_similarity_skipped,omitempty"`
+	DigestedSemanticCandidates int    `json:"digested_semantic_candidates,omitempty"`
+	DigestedVetoed             int    `json:"digested_vetoed,omitempty"`
+	Note                       string `json:"note,omitempty"`
 	// SimilarityOff is why the cosine did not run. Empty when it ran, and when
 	// semantic matching is off: a load failure is not a shingles-only pass.
 	SimilarityOff string `json:"similarity_off,omitempty"`
@@ -265,6 +269,8 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		Duplicates: nd.Duplicates, Siblings: nd.Siblings, Candidates: nd.Candidates,
 		Partial: nd.Partial, SimilarityErrors: nd.SimilarityErrors, SimilaritySkipped: nd.SimilaritySkipped,
 		SimilarityFirstError: oneLine(nd.SimilarityFirstError, maxStageNote), SimilarityNoData: nd.SimilarityNoData,
+		DigestedSimilarityRead: nd.DigestedSimilarityRead, DigestedSimilaritySkipped: nd.DigestedSimilaritySkipped,
+		DigestedSemanticCandidates: nd.DigestedSemanticCandidates, DigestedVetoed: nd.DigestedVetoed,
 		Subjects: nd.Subjects, DigestedBoardSubjects: nd.DigestedBoardSubjects, DigestedBoardDuplicates: nd.DigestedBoardDuplicates,
 		DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting, PlaceWidened: nd.PlaceWidened,
 		PlaceFitWidened: nd.PlaceFitWidened, CompanyWidened: nd.CompanyWidened, TextWidened: nd.TextWidened, TitleWidened: nd.TitleWidened,

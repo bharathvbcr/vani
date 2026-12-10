@@ -86,20 +86,22 @@ func TestNearDupWorkedOnProtectsOnlyDigestedJobBoardPostings(t *testing.T) {
 	}
 }
 
-// A digested job-board posting takes no similarity reading (the budget is
-// the open postings'), keeps a reading it already has while its candidate is
-// the same, and forgets it when the candidate changes.
-func TestNearDupDigestedJobBoardPostingTakesNoSimilarityReading(t *testing.T) {
+// A digested job-board posting takes a similarity reading when remaining budget
+// allows (never changing Status to Duplicate); when the digested budget is
+// exhausted it keeps a reading it already has while its candidate is the same,
+// and forgets it when the candidate changes.
+func TestNearDupDigestedJobBoardPostingTwoTierSimilarityBudget(t *testing.T) {
 	calls := 0
 	sim := func(context.Context, string, string) (float64, bool, error) { calls++; return 0.9, true, nil }
-	t.Run("no reading", func(t *testing.T) {
+	t.Run("reads when budget remains", func(t *testing.T) {
 		l := openLedger(t)
 		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", words("duty", 100), t0, posting.Digested)
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", shares(80, 100), t1, posting.Digested)
 		calls = 0
 		rep := annotate(t, l, t1, NearDupOptions{Similarity: sim})
-		if calls != 0 || rep.Candidates != 1 || rec(t, l, copyK).Annotations[AnnDupCosine] != "" {
-			t.Fatalf("%d calls, report %+v", calls, rep)
+		r := rec(t, l, copyK)
+		if calls != 1 || rep.Candidates != 1 || rep.DigestedSimilarityRead != 1 || r.Status != posting.Digested || r.Annotations[AnnDupCosine] != "0.900" {
+			t.Fatalf("%d calls, status %s, ann %v, report %+v", calls, r.Status, r.Annotations, rep)
 		}
 	})
 	t.Run("an open posting still takes one", func(t *testing.T) {
@@ -116,8 +118,8 @@ func TestNearDupDigestedJobBoardPostingTakesNoSimilarityReading(t *testing.T) {
 		name, candidate string
 		wantCos         string
 	}{
-		{"kept for the same candidate", "gh:acme:1", "0.912"},
-		{"forgotten for another", "gh:acme:2", ""},
+		{"kept for the same candidate when budget spent", "gh:acme:1", "0.912"},
+		{"forgotten for another when budget spent", "gh:acme:2", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -127,9 +129,22 @@ func TestNearDupDigestedJobBoardPostingTakesNoSimilarityReading(t *testing.T) {
 				Annotations: map[string]string{AnnDupCandidateOf: tc.candidate, AnnDupCosine: "0.912"}, Reason: "test"}); err != nil {
 				t.Fatal(err)
 			}
+			// Exhaust primary similarity budget with a slow open candidate first so
+			// digestedSimBudget is 0.
+			ndPut(t, l, boardKey(t, "gh", "open1"), "OtherCo", "Analyst", "Remote", words("duty", 100), t0, posting.Digested)
+			ndPut(t, l, boardKey(t, "gh", "open2"), "OtherCo", "Analyst", "Remote", shares(80, 100), t1, posting.Live)
+			const deadline = 120 * time.Millisecond
+			budget := time.Duration(float64(deadline) * NearDupSimilarityShare)
 			calls = 0
-			annotate(t, l, t1, NearDupOptions{Similarity: sim})
-			if got := rec(t, l, copyK).Annotations; calls != 0 || got[AnnDupCosine] != tc.wantCos || got[AnnDupCandidateOf] != "gh:acme:1" {
+			annotate(t, l, t1, NearDupOptions{
+				Deadline: deadline,
+				Similarity: func(context.Context, string, string) (float64, bool, error) {
+					calls++
+					time.Sleep(budget + 10*time.Millisecond)
+					return 0.85, true, nil
+				},
+			})
+			if got := rec(t, l, copyK).Annotations; calls != 1 || got[AnnDupCosine] != tc.wantCos || got[AnnDupCandidateOf] != "gh:acme:1" {
 				t.Fatalf("%d calls, %v", calls, got)
 			}
 		})

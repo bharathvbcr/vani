@@ -572,9 +572,9 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 // digested job-board posting, and a store it could not read guards them all
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
-	sim, finish := w.nearDupSimilarity(ctx)
+	sim, cachedVec, finish := w.nearDupSemantic(ctx)
 	worked := readWorkedOn(w.stateDir)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, Similarity: sim})
+	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, Similarity: sim, CachedVector: cachedVec})
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)

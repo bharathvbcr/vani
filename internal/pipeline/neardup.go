@@ -3,6 +3,7 @@ package pipeline
 import (
 	"cmp"
 	"context"
+	"math"
 	"regexp"
 	"runtime"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/location"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/textsim"
 )
@@ -40,6 +42,10 @@ const (
 	AnnDupScore       = "dup.score"        // shingle overlap with that posting, two decimals
 	AnnDupMethod      = "dup.method"       // on a Duplicate: how it was found
 	AnnDupCosine      = "dup.cosine"       // the optional similarity's reading of a candidate pair
+	// AnnDupVeto flags a lexical contrast mismatch ("seniority", "season",
+	// "track", comma-separated) on a high-cosine candidate annotation. It only
+	// annotates (Rule 7) for human and audit review.
+	AnnDupVeto = "dup.veto"
 	// AnnDupWidened, on a job board's copy folded onto an employer's posting,
 	// names the gates the fold widened (see neardup_widen.go): some of
 	// "company", "place", "text", "title", comma-separated in that order. A
@@ -89,6 +95,13 @@ const (
 	// NearDupSimilarityBreaker is how many similarity errors in a row stop the
 	// readings for the rest of the stage.
 	NearDupSimilarityBreaker = 3
+	// NearDupSemanticCandidateCos is the minimum cosine for annotating a
+	// digested job-board posting against a same-country employer posting via
+	// cached vectors when no lexical candidate matched.
+	NearDupSemanticCandidateCos = 0.88
+	// NearDupVetoMinCos is the minimum cosine at which JobLexicalVeto is
+	// recorded as AnnDupVeto on a candidate annotation.
+	NearDupVetoMinCos = 0.88
 
 	maxLooseTitleBytes   = 512
 	maxLooseCompanyBytes = 256
@@ -121,6 +134,17 @@ type NearDupOptions struct {
 	// read (SimilaritySkipped) and the shingle pass goes on. A Similarity that
 	// ignores ctx can still outrun the stage's deadline.
 	Similarity func(ctx context.Context, a, b string) (cos float64, ok bool, err error)
+	// CachedVector returns the cached unit embedding vector for a posting's
+	// title and description without calling the embedder, or nil, false on a
+	// cache miss. When set, digested job-board postings that matched no lexical
+	// candidate are searched against cached same-country employer vectors inside
+	// the digested similarity budget. Only annotates (Rule 7).
+	CachedVector func(title, desc string) ([]float32, bool)
+	// DigestedSimilarityBudget is an optional dedicated similarity budget for
+	// digested job-board postings (bounded by Deadline). When zero, digested
+	// job-board postings consume whatever remains of the primary similarity
+	// budget after all untriaged open postings finish.
+	DigestedSimilarityBudget time.Duration
 	// Deadline bounds the stage; zero is NearDupDeadline, and a negative value
 	// is an already-expired deadline (for tests).
 	Deadline time.Duration
@@ -201,11 +225,22 @@ type NearDupReport struct {
 	// put an "N similarity error(s)" attention line on runs where nothing
 	// had failed.
 	SimilarityNoData int
-	// SimilaritySkipped counts candidate pairs left without a reading because
-	// the similarity's budget ran out (SimilarityBudgetSpent) or its breaker
-	// opened (SimilarityBreakerOpen); a reading the budget cut off mid-way is
-	// one of them. Their statuses and shingle annotations are decided as usual.
+	// SimilaritySkipped counts open candidate pairs left without a reading
+	// because the similarity's budget ran out (SimilarityBudgetSpent) or its
+	// breaker opened (SimilarityBreakerOpen); a reading the budget cut off
+	// mid-way is one of them. Their statuses and shingle annotations are decided
+	// as usual.
 	SimilaritySkipped int
+	// DigestedSimilarityRead counts digested job-board postings that received a
+	// cosine reading (lexical candidate or cached semantic candidate);
+	// DigestedSimilaritySkipped counts those skipped because the digested
+	// similarity budget ran out or the breaker opened; DigestedSemanticCandidates
+	// counts those matched via cached same-country semantic lookup; DigestedVetoed
+	// counts digested board candidates flagged with AnnDupVeto.
+	DigestedSimilarityRead     int
+	DigestedSimilaritySkipped  int
+	DigestedSemanticCandidates int
+	DigestedVetoed             int
 	// Shingled counts the descriptions read and shingled, the work the
 	// deadline is spent on. A posting whose title matches none ranked before it
 	// at its company is never read, so this stays far under Records on a ledger of
@@ -316,9 +351,24 @@ type dupRec struct {
 	fullDone   bool
 	relSkipped bool        // relatedMatches: the guard left some of the lookup out
 	cutOK      bool        // markCutTitles: a cut title the cut-title rule may read as one
-	pl         *placeParse // place: the location parsed once, for boardPlaceFit
-	tier       int8        // tierEmployer or tierJobBoard (tierOf)
-	subj       subjKind    // what the stage may do to it (subjectOf)
+	pl          *placeParse // place: the location parsed once, for boardPlaceFit
+	srcDesc     string      // sourceDesc: SourceText cached without shingling
+	srcDescDone bool
+	tier        int8     // tierEmployer or tierJobBoard (tierOf)
+	subj        subjKind // what the stage may do to it (subjectOf)
+}
+
+// sourceDesc returns srcutil.SourceText(d.rec.Posting.Description) without
+// shingling or marking d.read. Only called from the decide phase.
+func (d *dupRec) sourceDesc() string {
+	if d.read {
+		return d.desc
+	}
+	if !d.srcDescDone {
+		d.srcDesc = srcutil.SourceText(d.rec.Posting.Description)
+		d.srcDescDone = true
+	}
+	return d.srcDesc
 }
 
 // place is the record's location parsed for boardPlaceFit, once. It is only
@@ -397,7 +447,7 @@ func better(a dupMatch, have dupMatch, haveOK bool) bool {
 // digested job-board ones, and those not reached keep what they had. A
 // cancelled ctx is an error.
 func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Time, opt NearDupOptions) (NearDupReport, error) {
-	rep := NearDupReport{SimilarityConfigured: opt.Similarity != nil}
+	rep := NearDupReport{SimilarityConfigured: opt.Similarity != nil || opt.CachedVector != nil}
 	if err := ctx.Err(); err != nil {
 		return rep, err
 	}
@@ -548,11 +598,38 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// ones a pass in rank order would reach.
 	d := &nearDup{recs: recs, index: index, relIndex: relIndex, opt: opt, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
-		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare)}
+		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare),
+		openPhase: true,
+		digested:  map[int]digestedCand{}}
+	// Phase 1: decide all untriaged open postings first so they keep exclusive
+	// priority over the primary similarity budget (simBudget).
+	digestedStart := len(order)
 	for n, i := range order {
-		// Only the newest open posting has the deadline exemption.
-		if !d.decide(i, n == 0 && recs[i].subj == subjOpen) {
+		if recs[i].subj != subjOpen {
+			digestedStart = n
 			break
+		}
+		// Only the newest open posting has the deadline exemption.
+		if !d.decide(i, n == 0) {
+			break
+		}
+	}
+	// Phase 2: decide digested job-board postings and run their two-tier
+	// similarity pass using remaining primary budget (or dedicated budget).
+	d.openPhase = false
+	if opt.DigestedSimilarityBudget > 0 {
+		d.digestedSimBudget = opt.DigestedSimilarityBudget
+	} else {
+		d.digestedSimBudget = max(d.simBudget-d.simSpent, 0)
+	}
+	if !d.cut {
+		for _, i := range order[digestedStart:] {
+			if !d.decide(i, false) {
+				break
+			}
+			if !d.annotateDigestedSimilarity(i) {
+				break
+			}
 		}
 	}
 	rep.CompareTook, rep.SimilarityTook = time.Since(compareStart), d.simSpent
@@ -620,10 +697,28 @@ type nearDup struct {
 	cut        bool              // the deadline stopped the phase
 
 	// The similarity's own budget: time spent in readings, all together.
-	simBudget, simSpent time.Duration
-	simFails            int  // errors in a row
-	simOpen             bool // the breaker opened: no more readings
-	simOverran          bool // the stage's deadline ran out during a reading
+	simBudget, simSpent               time.Duration
+	digestedSimBudget, digestedSimSpent time.Duration
+	simFails                          int  // errors in a row
+	simOpen                           bool // the breaker opened: no more readings
+	simOverran                        bool // the stage's deadline ran out during a reading
+
+	openPhase    bool
+	digested     map[int]digestedCand
+	empVecs      []empVec
+	empVecsBuilt bool
+}
+
+type digestedCand struct {
+	haveCand bool
+	candJ    int
+	haveSib  bool
+	want     map[string]string
+}
+
+type empVec struct {
+	j   int
+	vec []float32
 }
 
 // decide settles posting i, and first every posting ranked before it that it
@@ -905,11 +1000,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		switch {
 		case digested:
-			// A digested posting takes no similarity reading: the budget is
-			// kept for the postings about to be triaged. A reading it already
-			// has stays while it names the same candidate.
+			// Deferred to Phase 2 (annotateDigestedSimilarity) so open postings
+			// keep exclusive priority over the primary similarity budget. Until
+			// then, preserve an existing reading while it names the same candidate.
 			if a.rec.Annotations[AnnDupCandidateOf] == want[AnnDupCandidateOf] {
 				want[AnnDupCosine] = a.rec.Annotations[AnnDupCosine]
+				want[AnnDupVeto] = a.rec.Annotations[AnnDupVeto]
 			}
 		case d.opt.Similarity != nil:
 			cos, read, ok := d.cosine(a.desc, d.recs[cand.j].desc, newest)
@@ -918,6 +1014,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			}
 			if read {
 				want[AnnDupCosine] = strconv.FormatFloat(cos, 'f', 3, 64)
+				if cos >= NearDupVetoMinCos {
+					if v := semantic.JobLexicalVeto(a.rec.Posting.Title, d.recs[cand.j].rec.Posting.Title); v != "" {
+						want[AnnDupVeto] = v
+					}
+				}
 			}
 			// No reading leaves no dup.cosine: a stale one is forgotten below.
 		}
@@ -928,16 +1029,15 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		rep.Siblings++
 	}
 	if !o.demoted {
-		ann := map[string]string{}
-		for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupScore, AnnDupCosine, AnnDupContainment} {
-			if a.rec.Annotations[k] != want[k] {
-				ann[k] = want[k] // "" forgets a stale key
+		if digested {
+			d.digested[i] = digestedCand{
+				haveCand: noted && dup.widen&widenCompany == 0 || (!haveSib && haveCand),
+				candJ:    cand.j,
+				haveSib:  haveSib,
+				want:     want,
 			}
 		}
-		if len(ann) > 0 {
-			o.event = &ledger.Event{V: ledger.SchemaVersion, At: d.now, Key: a.rec.Key, Status: a.rec.Status,
-				Annotations: ann, Reason: "near-duplicate annotation"}
-		}
+		o.event = annotationEvent(d.now, a, want)
 	}
 	rep.Compared += compared
 	rep.Skipped += skipped
@@ -1057,6 +1157,194 @@ func (d *nearDup) cosine(a, b string, newest bool) (cos float64, read, ok bool) 
 	return 0, false, true
 }
 
+func annotationEvent(now time.Time, a *dupRec, want map[string]string) *ledger.Event {
+	ann := map[string]string{}
+	for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupScore, AnnDupCosine, AnnDupVeto, AnnDupContainment} {
+		if a.rec.Annotations[k] != want[k] {
+			ann[k] = want[k] // "" forgets a stale key
+		}
+	}
+	if len(ann) == 0 {
+		return nil
+	}
+	return &ledger.Event{V: ledger.SchemaVersion, At: now, Key: a.rec.Key, Status: a.rec.Status,
+		Annotations: ann, Reason: "near-duplicate annotation"}
+}
+
+// annotateDigestedSimilarity runs Phase 2 similarity for a non-demoted digested
+// job-board posting i inside the digested similarity budget. It never changes
+// Status from Digested to Duplicate (Rule 7).
+func (d *nearDup) annotateDigestedSimilarity(i int) bool {
+	dc, ok := d.digested[i]
+	if !ok || (d.opt.Similarity == nil && d.opt.CachedVector == nil) {
+		return true
+	}
+	if d.expired() {
+		d.cut = true
+		return false
+	}
+	a := d.recs[i]
+	want := dc.want
+	switch {
+	case dc.haveCand:
+		if d.opt.Similarity == nil {
+			return true
+		}
+		cos, read, ok, skipped := d.digestedCosine(a.desc, d.recs[dc.candJ].desc)
+		if !ok {
+			return false
+		}
+		switch {
+		case read:
+			want[AnnDupCosine] = strconv.FormatFloat(cos, 'f', 3, 64)
+			d.rep.DigestedSimilarityRead++
+			delete(want, AnnDupVeto)
+			if cos >= NearDupVetoMinCos {
+				if v := semantic.JobLexicalVeto(a.rec.Posting.Title, d.recs[dc.candJ].rec.Posting.Title); v != "" {
+					want[AnnDupVeto] = v
+					d.rep.DigestedVetoed++
+				}
+			}
+		case !skipped:
+			delete(want, AnnDupCosine)
+			delete(want, AnnDupVeto)
+		}
+	case !dc.haveSib:
+		if d.opt.CachedVector == nil {
+			return true
+		}
+		if d.simOpen || d.digestedSimSpent >= d.digestedSimBudget {
+			d.rep.DigestedSimilaritySkipped++
+			return true
+		}
+		bestJ, bestCos, found := d.semanticCandidate(i)
+		if found {
+			want[AnnDupCandidateOf] = string(d.recs[bestJ].rec.Key)
+			want[AnnDupCosine] = strconv.FormatFloat(bestCos, 'f', 3, 64)
+			if v := semantic.JobLexicalVeto(a.rec.Posting.Title, d.recs[bestJ].rec.Posting.Title); v != "" {
+				want[AnnDupVeto] = v
+				d.rep.DigestedVetoed++
+			}
+			d.rep.Candidates++
+			d.rep.DigestedSimilarityRead++
+			d.rep.DigestedSemanticCandidates++
+		}
+	}
+	d.out[i].event = annotationEvent(d.now, a, want)
+	return true
+}
+
+// digestedCosine takes a similarity reading for a digested job-board lexical
+// candidate within d.digestedSimBudget, sharing the circuit breaker with open
+// postings but counting skips separately in DigestedSimilaritySkipped.
+func (d *nearDup) digestedCosine(a, b string) (cos float64, read, ok, skipped bool) {
+	rep := d.rep
+	if d.simOpen || d.digestedSimSpent >= d.digestedSimBudget {
+		rep.DigestedSimilaritySkipped++
+		return 0, false, true, true
+	}
+	cctx, cancel := context.WithTimeout(d.sctx, d.digestedSimBudget-d.digestedSimSpent)
+	start := time.Now()
+	cos, has, err := d.opt.Similarity(cctx, a, b)
+	elapsed := time.Since(start)
+	d.digestedSimSpent += elapsed
+	d.simSpent += elapsed
+	budgetCut := cctx.Err() != nil
+	cancel()
+	taken := err == nil && has
+	if d.expired() {
+		d.simOverran = true
+		if !taken {
+			d.cut = true
+			return 0, false, false, false
+		}
+	}
+	switch {
+	case taken:
+		d.simFails = 0
+		return cos, true, true, false
+	case err != nil && budgetCut:
+		d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
+		rep.DigestedSimilaritySkipped++
+		return 0, false, true, true
+	case err != nil:
+		rep.SimilarityErrors++
+		if rep.SimilarityFirstError == "" {
+			rep.SimilarityFirstError = similarityErrorLine(err)
+		}
+		if d.simFails++; d.simFails >= NearDupSimilarityBreaker {
+			d.simOpen = true
+			rep.SimilarityBreakerOpen = true
+		}
+	default:
+		rep.SimilarityNoData++
+	}
+	return 0, false, true, false
+}
+
+// semanticCandidate searches cached employer vectors for the closest
+// same-country (boardPlaceFit != placeConflict) employer posting to digested
+// job-board posting i. Never invokes the embedder.
+func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found bool) {
+	a := d.recs[i]
+	start := time.Now()
+	defer func() {
+		elapsed := time.Since(start)
+		d.digestedSimSpent += elapsed
+		d.simSpent += elapsed
+	}()
+	vecA, ok := d.opt.CachedVector(a.rec.Posting.Title, a.sourceDesc())
+	if !ok || len(vecA) == 0 {
+		return -1, 0, false
+	}
+	if !d.empVecsBuilt {
+		d.empVecsBuilt = true
+		for j, b := range d.recs {
+			if b.tier != tierEmployer {
+				continue
+			}
+			if d.out[j] != nil && d.out[j].demoted {
+				continue
+			}
+			if v, ok := d.opt.CachedVector(b.rec.Posting.Title, b.sourceDesc()); ok && len(v) > 0 {
+				d.empVecs = append(d.empVecs, empVec{j: j, vec: v})
+			}
+		}
+	}
+	bestJ = -1
+	for idx, ev := range d.empVecs {
+		if idx&255 == 255 && (d.expired() || d.digestedSimSpent+time.Since(start) >= d.digestedSimBudget) {
+			break
+		}
+		if ev.j >= i || d.recs[ev.j].rec.Key == a.rec.Key {
+			continue
+		}
+		// Enforce country isolation (boardPlaceFit != placeConflict) before scoring.
+		if placeFitOf(a.place(), d.recs[ev.j].place()) == placeConflict {
+			continue
+		}
+		if len(vecA) != len(ev.vec) {
+			continue
+		}
+		cos := dot32(vecA, ev.vec)
+		if math.IsNaN(cos) || cos < NearDupSemanticCandidateCos {
+			continue
+		}
+		if bestJ < 0 || cos > bestCos || (cos == bestCos && ev.j < bestJ) {
+			bestJ, bestCos = ev.j, cos
+		}
+	}
+	return bestJ, bestCos, bestJ >= 0
+}
+
+func dot32(a, b []float32) float64 {
+	var s float64
+	for i := range a {
+		s += float64(a[i]) * float64(b[i])
+	}
+	return math.Max(-1, math.Min(1, s))
+}
+
 // maxSimilarityErrorRunes bounds SimilarityFirstError.
 const maxSimilarityErrorRunes = 200
 
@@ -1104,7 +1392,7 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 	// The ledger keeps an annotation an event omits: clear what the record
 	// carries from before (a candidate's, or an earlier fold's before a
 	// revive) and this fold does not set.
-	for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupCosine, AnnDupContainment, AnnDupWidened} {
+	for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupCosine, AnnDupVeto, AnnDupContainment, AnnDupWidened} {
 		if _, set := ann[k]; !set && a.rec.Annotations[k] != "" {
 			ann[k] = ""
 		}
