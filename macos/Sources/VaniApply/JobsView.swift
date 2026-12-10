@@ -1690,6 +1690,8 @@ private struct JobDetail: View {
 private struct JobDetailContent: View {
     private struct OtherPostingsKey: Equatable {
         let jobKey: String
+        let company: String
+        let title: String
         let page: JobsPage?
     }
 
@@ -1766,7 +1768,7 @@ private struct JobDetailContent: View {
             }
             .backToTop(headerScrolledOff) { proxy.scrollTo(Self.topID, anchor: .top) }
         }
-        .onChange(of: OtherPostingsKey(jobKey: job.key, page: jobs.page), initial: true) {
+        .onChange(of: OtherPostingsKey(jobKey: job.key, company: job.company, title: job.title, page: jobs.page), initial: true) {
             otherPostings = computeOtherPostings()
         }
     }

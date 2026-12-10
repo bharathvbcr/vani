@@ -164,7 +164,7 @@ private struct RelevanceScatterBaseChart: View {
             .foregroundStyle(by: .value("Fit", Job.label(for: job.triage?["role_fit"] ?? "none")))
             .symbol(job.freshSource == .seen ? .triangle : .circle)
             .symbolSize(28)
-            .opacity(0.85)
+            .opacity(0.7)
         }
         .chartForegroundStyleScale(domain: fitDomain, range: fitDomain.map { fitColor(label: $0) })
         .chartLegend(.hidden)
