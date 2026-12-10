@@ -36,7 +36,7 @@ type ContactsMessage =
  */
 export type PageToBackground =
   | { type: "getBank"; fresh?: boolean } // fresh: skip the background's 2 s memo (Fill: the Mac app may have changed behind it)
-  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
+  | { type: "capture"; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "filled"; keys: string[] }
   /** What a Fill, step, Submit, Review, Apply, Suggest, correction or undo could not finish (fillreportwire.ts): page text and reasons, never values. The background adds the hosts from the sender. */
   | { type: "fillReport"; report: FillReport }
@@ -96,7 +96,7 @@ export type PageToBackground =
  */
 export type ExtensionToBackground =
   | { type: "getBank"; fresh?: boolean }
-  | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
+  | { type: "capture"; host?: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "setSettings"; settings: Partial<Settings> }
   | { type: "deleteAnswer"; key: string }
   | { type: "editAnswer"; key: string; value: string[]; review?: boolean }
@@ -199,7 +199,7 @@ const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
 export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, unknown>) => boolean } = {
   getBank: m => m.fresh === undefined || typeof m.fresh === "boolean",
-  capture: m => Array.isArray(m.fields) && typeof m.host === "string" && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
+  capture: m => Array.isArray(m.fields) && (m.host === undefined || (typeof m.host === "string" && m.host.length > 0 && m.host.length <= 255)) && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
   filled: m => Array.isArray(m.keys) && m.keys.every(k => typeof k === "string"),
   fillReport: m => validateFillReport(m.report) !== null,
   setSettings: m => isRecord(m.settings),
@@ -392,7 +392,7 @@ const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTa
 /**
  * Null when this sender may send this message; otherwise the refusal to reply with. A page sender's message
  * carries no `tabId` (the browser's sender says it), no `url` except on PAGE_URL_TYPES (and then one that
- * pageSentURL accepts), no `key` for resumePreview, and an ingestJobs
+ * pageSentURL accepts), no `host` for capture, no `key` for resumePreview, and an ingestJobs
  * `page.url` on the sender's own origin: a page cannot save a search for, or ingest jobs under, another site.
  */
 export function checkSender(msg: ToBackground, ctx: SenderContext): { error: string; code: "bad_request" } | null {
@@ -406,6 +406,7 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
     const sent = pageSentURL(msg, ctx);
     if ("error" in sent) return refuse(`${key} ${sent.error}`);
   }
+  if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
   if (msg.type === "ingestJobs") {
     let pageOrigin: string | null = null;

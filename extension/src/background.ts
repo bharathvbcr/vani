@@ -2,7 +2,7 @@
 // keyboard shortcut. It makes no network requests.
 import { createLock } from "./guards";
 import { type Answer, type Bank, ownAnswer } from "./types";
-import { type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
+import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
   logActivity,
   logFillReport,
@@ -600,8 +600,9 @@ function refusedByApp(counts: Omit<CaptureResult, "bank">, dropped: number): Omi
   return { ...counts, added: counts.added - fromAdded, updated: counts.updated - (n - fromAdded), skippedSecret: counts.skippedSecret + n, ...(n > 0 ? { stored: [] } : {}) };
 }
 
-/** A field an extension sender's message may carry. A page's `url` is read only through pageSentURL (appliedSignal, jobRow, jobKey); a page's `key` is refused by checkSender. */
-const claimed = (m: object, field: "url" | "key"): string | undefined => {
+/** A field an extension sender's message may carry. A page's `url` is read only through pageSentURL (appliedSignal, jobRow, jobKey); a page's `key` and `host` are refused by checkSender. */
+const claimed = (m: object, field: "url" | "key" | "host"): string | undefined => {
+  if (!Object.hasOwn(m, field)) return undefined;
   const v = (m as Record<string, unknown>)[field];
   return typeof v === "string" ? v : undefined;
 };
@@ -640,12 +641,15 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }), ...(native ? { native } : {}) };
     }
     case "capture": {
-      if (!Array.isArray(msg.fields) || msg.fields.length > 500 || typeof msg.host !== "string") return { error: "bad capture" };
+      if (!Array.isArray(msg.fields) || msg.fields.length > 500) return { error: "bad capture" };
       // A page's capture is checked here as well as on the page: a page script or a stale content script
-      // cannot talk the background out of the owner's disabled list. The popup (no tab) saves what the owner typed.
+      // cannot talk the background out of the owner's disabled list or spoof another site's host.
+      // The popup (no tab) saves what the owner typed under BASICS_HOST (or its named host).
+      let captureHost: string;
       if (isPageKind(ctx.kind)) {
         const hosts = ctx.hosts;
-        if (hosts === null) return { error: "capture refused: the page's host could not be determined", code: "bad_request" };
+        if (hosts === null || hosts[0] === undefined) return { error: "capture refused: the page's host could not be determined", code: "bad_request" };
+        captureHost = hosts[0];
         let held: Bank;
         try {
           held = await loadBank({ fresh: true });
@@ -653,11 +657,13 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           return { error: "capture refused: the answer bank could not be read to check the disabled sites", code: "bank_unreadable" };
         }
         if (hosts.some(h => hostDisabled(held, h))) return { error: "capture is turned off for this site", code: "host_disabled" };
+      } else {
+        captureHost = claimed(msg, "host") ?? BASICS_HOST;
       }
       let result: Omit<CaptureResult, "bank"> | undefined;
       const mode = await storageMode();
       const inBrowser = () => update(b => {
-        const { bank, ...counts } = mergeCapture(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
+        const { bank, ...counts } = mergeCapture(b, msg.fields, captureHost, new Date(), msg.postingKey ?? null, msg.submitted === true);
         result = counts;
         return bank;
       });
@@ -670,7 +676,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
             if (rev === null) { await inBrowser(); break; } // the Mac app went away since the mode check
             // Each read is checked again: the owner may have turned capture off for this site in the save that moved the bank.
             if (isPageKind(ctx.kind) && ctx.hosts?.some(h => hostDisabled(b, h))) return { error: "capture is turned off for this site", code: "host_disabled" };
-            const delta = mergeCaptureDelta(b, msg.fields, msg.host, new Date(), msg.postingKey ?? null, msg.submitted === true);
+            const delta = mergeCaptureDelta(b, msg.fields, captureHost, new Date(), msg.postingKey ?? null, msg.submitted === true);
             const out = await patchAnswers(delta.upsert, delta.deleteKeys, rev);
             if (!out.conflict) { result = refusedByApp(delta.counts, out.droppedSecret); break; }
             if (attempt >= CAPTURE_ATTEMPTS - 1) throw new Error("answer bank changed concurrently; try again");
@@ -683,7 +689,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         const where = mode === "mac-app" ? "the Mac app did not save it" : "this browser did not save it (the Mac app is not reachable)";
         throw new Error(`${where}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
       }
-      if (result) { const { stored: _, ...counts } = result; void logActivity({ event: "capture", host: msg.host, counts }); }
+      if (result) { const { stored: _, ...counts } = result; void logActivity({ event: "capture", host: captureHost, counts }); }
       return result;
     }
     case "filled": {
