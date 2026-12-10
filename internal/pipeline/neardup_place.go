@@ -68,8 +68,10 @@ func placeFitWidens(f placeFit) bool { return f == placeState || f == placeArea 
 //     minAreaRunes) written as whole words in the other side's location text
 //     fits (placeArea). A phrase that is the searched side's own state code,
 //     state name or region counts only when it is also one of that side's
-//     areas, so a state name never stands in for a city ("New York, New
-//     York, USA" does not fit "Yorktown Heights, New York, United States").
+//     areas — or, for a state name, when the same place also names the state
+//     by its USPS code — so a state-only mention never stands in for a city
+//     ("New York, New York, USA" fits "United States - NY New York", but not
+//     "Yorktown Heights, New York, United States").
 //
 // Anything else is a conflict. It reads internal/location's parse of each side
 // and is bounded as that parse is.
@@ -228,7 +230,8 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 // minAreaRunes; fromStates their states, placeParse.states) is written as
 // whole words in y.hay, the other side's folded location text. A phrase that
 // is y's own state code, state name or region does not count unless it is
-// also one of y's areas. conflict says a phrase found is the area of one of
+// also one of y's areas, except that a state name counts as a city when the
+// same place also names the state by its USPS code. conflict says a phrase found is the area of one of
 // y's places in another state than the state of the place from that searched
 // for it (both named, by placeStateOf, so a state before a tag counts).
 func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (found, conflict bool) {
@@ -243,7 +246,11 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 		}
 	}
 	for _, s := range distinctStates(y.states) {
-		names = append(names, location.NormArea(location.StateName(s)), strings.ToLower(s))
+		code := strings.ToLower(s)
+		names = append(names, code)
+		if stateName := location.NormArea(location.StateName(s)); stateName != "" && !stateNamedWithCode(y, s, code, stateName) {
+			names = append(names, stateName)
+		}
 	}
 	for i, p := range from {
 		ar := location.NormArea(p.Area)
@@ -261,6 +268,24 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 		found = true
 	}
 	return found, false
+}
+
+// stateNamedWithCode reports whether y writes both the USPS code and the full
+// state name for state in the same place (in that place's Region, or in y.hay
+// when y has only one place), indicating the state name can stand for a city
+// of the same name (e.g. "United States - NY New York").
+func stateNamedWithCode(y *placeParse, state, code, stateName string) bool {
+	codeWord, nameWord := " "+code+" ", " "+stateName+" "
+	for i, p := range y.loc.Places {
+		if y.states[i] != state || p.Region == "" {
+			continue
+		}
+		reg := " " + location.NormArea(p.Region) + " "
+		if strings.Contains(reg, codeWord) && strings.Contains(reg, nameWord) {
+			return true
+		}
+	}
+	return len(y.loc.Places) == 1 && strings.Contains(y.hay, codeWord) && strings.Contains(y.hay, nameWord)
 }
 
 // maxPlaceTextBytes bounds the location text the area-text fit searches, as
