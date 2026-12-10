@@ -124,6 +124,151 @@ describe("design tokens match the popup", () => {
   });
 });
 
+describe("WCAG 2.2 contrast ratios for :root and :host tokens", () => {
+  type RGB = [number, number, number];
+  type RGBA = [number, number, number, number];
+
+  const popup = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
+  const darkTokens = (css: string, sel: string): Map<string, string> => {
+    const at = css.indexOf("prefers-color-scheme: dark");
+    return tokens(blockAfter(css, at, sel));
+  };
+  const mergeTheme = (light: Map<string, string>, dark: Map<string, string>): Map<string, string> => {
+    const merged = new Map(light);
+    for (const [k, v] of dark) merged.set(k, v);
+    return merged;
+  };
+  const parseColor = (raw: string): RGBA => {
+    const s = raw.trim();
+    const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+    if (hex) {
+      const h = hex[1]!;
+      if (h.length === 3) {
+        return [parseInt(h[0]! + h[0]!, 16), parseInt(h[1]! + h[1]!, 16), parseInt(h[2]! + h[2]!, 16), 1];
+      }
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+    }
+    const rgba = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)$/i.exec(s);
+    if (rgba) {
+      return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), rgba[4] !== undefined ? Number(rgba[4]) : 1];
+    }
+    throw new Error("Unsupported color value: " + raw);
+  };
+  const composite = ([r, g, b, a]: RGBA, [br, bg, bb]: RGB): RGB => [
+    r * a + br * (1 - a),
+    g * a + bg * (1 - a),
+    b * a + bb * (1 - a)
+  ];
+  const luminance = ([r, g, b]: RGB): number => {
+    const lin = (c: number): number => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  };
+  const contrast = (fg: RGB, bg: RGB): number => {
+    const l1 = luminance(fg);
+    const l2 = luminance(bg);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+  const resolveColor = (ref: string, map: Map<string, string>): RGBA => {
+    const val = ref.startsWith("--") ? map.get(ref) : ref;
+    if (!val) throw new Error("Missing token: " + ref);
+    return parseColor(val);
+  };
+  const resolveSurface = (layers: readonly string[], map: Map<string, string>): RGB => {
+    const first = resolveColor(layers[0]!, map);
+    if (first[3] < 1) throw new Error("Base layer must be opaque: " + layers[0]);
+    let rgb: RGB = [first[0], first[1], first[2]];
+    for (let i = 1; i < layers.length; i++) rgb = composite(resolveColor(layers[i]!, map), rgb);
+    return rgb;
+  };
+
+  const themes: Array<{ source: string; mode: string; map: Map<string, string> }> = [
+    { source: ":root", mode: "light", map: tokens(blockAfter(popup, 0, ":root")) },
+    { source: ":root", mode: "dark", map: mergeTheme(tokens(blockAfter(popup, 0, ":root")), darkTokens(popup, ":root")) },
+    { source: ":host", mode: "light", map: tokens(blockAfter(PAGE_CSS, 0, ":host")) },
+    { source: ":host", mode: "dark", map: mergeTheme(tokens(blockAfter(PAGE_CSS, 0, ":host")), darkTokens(PAGE_CSS, ":host")) }
+  ];
+
+  test("every light and dark text pairing in :root and :host meets WCAG 2.2 SC 1.4.3 (>= 4.5:1)", () => {
+    const pairings: Array<{ label: string; fg: string; bg: readonly string[] }> = [
+      { label: "text on bg", fg: "--text", bg: ["--bg"] },
+      { label: "text on surface", fg: "--text", bg: ["--surface"] },
+      { label: "text on surface-card", fg: "--text", bg: ["--surface-card"] },
+      { label: "text on surface-hover", fg: "--text", bg: ["--surface-hover"] },
+      { label: "text on surface-active", fg: "--text", bg: ["--surface-active"] },
+      { label: "muted on bg", fg: "--muted", bg: ["--bg"] },
+      { label: "muted on surface", fg: "--muted", bg: ["--surface"] },
+      { label: "muted on surface-card", fg: "--muted", bg: ["--surface-card"] },
+      { label: "muted on surface-hover", fg: "--muted", bg: ["--surface-hover"] },
+      { label: "muted on surface-active", fg: "--muted", bg: ["--surface-active"] },
+      { label: "accent-text on bg", fg: "--accent-text", bg: ["--bg"] },
+      { label: "accent-text on surface", fg: "--accent-text", bg: ["--surface"] },
+      { label: "accent-text on surface-card", fg: "--accent-text", bg: ["--surface-card"] },
+      { label: "accent-text on ok-bg over bg", fg: "--accent-text", bg: ["--bg", "--ok-bg"] },
+      { label: "accent-text on ok-bg over surface", fg: "--accent-text", bg: ["--surface", "--ok-bg"] },
+      { label: "accent-text on ok-bg over surface-card", fg: "--accent-text", bg: ["--surface-card", "--ok-bg"] },
+      { label: "rev-text on surface-card", fg: "--rev-text", bg: ["--surface-card"] },
+      { label: "rev-text on rev-bg over surface", fg: "--rev-text", bg: ["--surface", "--rev-bg"] },
+      { label: "rev-text on rev-bg over surface-card", fg: "--rev-text", bg: ["--surface-card", "--rev-bg"] },
+      { label: "ai-text on ai-bg over surface", fg: "--ai-text", bg: ["--surface", "--ai-bg"] },
+      { label: "ai-text on ai-bg over surface-card", fg: "--ai-text", bg: ["--surface-card", "--ai-bg"] },
+      { label: "danger-text on danger-bg over bg", fg: "--danger-text", bg: ["--bg", "--danger-bg"] },
+      { label: "danger-text on danger-bg over surface", fg: "--danger-text", bg: ["--surface", "--danger-bg"] },
+      { label: "danger-text on danger-bg over surface-card", fg: "--danger-text", bg: ["--surface-card", "--danger-bg"] },
+      { label: "white on accent", fg: "#ffffff", bg: ["--accent"] },
+      { label: "white on accent-hover", fg: "#ffffff", bg: ["--accent-hover"] },
+      { label: "white on ai", fg: "#ffffff", bg: ["--ai"] },
+      { label: "white on danger-fill", fg: "#ffffff", bg: ["--danger-fill"] },
+      { label: "white on kbd-bg over accent", fg: "#ffffff", bg: ["--accent", "--kbd-bg"] },
+      { label: "white on kbd-bg over accent-hover", fg: "#ffffff", bg: ["--accent-hover", "--kbd-bg"] }
+    ];
+
+    for (const { source, mode, map } of themes) {
+      for (const p of pairings) {
+        const bg = resolveSurface(p.bg, map);
+        const fg = composite(resolveColor(p.fg, map), bg);
+        const ratio = contrast(fg, bg);
+        expect({ source, mode, pair: p.label, ratio: Number(ratio.toFixed(2)), ok: ratio >= 4.5 }).toMatchObject({ ok: true });
+      }
+    }
+  });
+
+  test("focus outlines in :root and :host meet WCAG 2.2 SC 1.4.11 (>= 3:1)", () => {
+    const surfaces = ["--bg", "--surface", "--surface-card"] as const;
+    const outlines = ["--accent-text", "--ai-text"] as const;
+
+    for (const { source, mode, map } of themes) {
+      for (const outline of outlines) {
+        for (const surface of surfaces) {
+          const bg = resolveSurface([surface], map);
+          const fg = composite(resolveColor(outline, map), bg);
+          const ratio = contrast(fg, bg);
+          expect({ source, mode, outline, surface, ratio: Number(ratio.toFixed(2)), ok: ratio >= 3.0 }).toMatchObject({ ok: true });
+        }
+      }
+    }
+  });
+
+  test("popup and pageui component rules reference the accessible foreground, hover, and kbd tokens", () => {
+    expect(popup).toContain("color: var(--accent-text) !important;");
+    expect(popup).toContain("color: var(--danger-text);");
+    expect(popup).toContain("background: var(--danger-fill);");
+    expect(popup).toContain(".q-chip.on { background: var(--ai-bg); color: var(--ai-text); }");
+    expect(popup).toContain("background: var(--kbd-bg);");
+    expect(popup).toContain('style="color:var(--rev-text);"');
+    expect(popup).not.toContain('style="color:var(--rev-dark);"');
+    expect(popup).not.toContain("background: rgba(255, 255, 255, 0.2");
+
+    expect(PAGE_CSS).toContain(".badge-ai { background: var(--ai-bg); color: var(--ai-text); border: 1px solid var(--ai-border); }");
+    expect(PAGE_CSS).toContain(".chip.on { background: var(--ai-bg); color: var(--ai-text); }");
+    expect(PAGE_CSS).toContain("button.danger:hover:not(:disabled) { background: var(--danger-fill); color: #fff; }");
+    expect(PAGE_CSS).toContain(".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg);");
+    expect(PAGE_CSS).toContain(".dr textarea:focus-visible { outline: 2px solid var(--ai-text); outline-offset: 1px; }");
+  });
+});
+
 describe("source hygiene", () => {
   test("PAGE_CSS and the module source are ASCII only", () => {
     const src = readFileSync(join(import.meta.dir, "../src/pageui.ts"), "utf8");
