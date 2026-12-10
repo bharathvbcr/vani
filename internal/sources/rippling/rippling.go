@@ -1,9 +1,12 @@
 // Package rippling lists postings from a public Rippling board
 // (GET https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs).
 // The list has no description, so each job costs a detail request, and a
-// detail that cannot be read fails the board: a partial list would age the
-// missing jobs out. The exception is a transient miss (srcutil.DetailMisses)
-// under NewWith, left for a later run as a deferred job is.
+// detail that cannot be read fails the board, with two exceptions that leave
+// the row out: a 404 under a list that answered (the job closed after it was
+// listed; bounded by srcutil.MaxGone, since many at once are the endpoint
+// failing) and, under NewWith, a transient miss (srcutil.DetailMisses), left
+// for a later run as a deferred job is. A detail that answers and is wrong
+// still fails the board: a partial list would age the missing jobs out.
 //
 // Detail volume is bounded as Workday's is (srcutil.PlanDetails): a source
 // from New fails a board that needs more than MaxDetails detail requests; one
@@ -45,8 +48,13 @@ var maxDetailBody int64 = 2 << 20
 // (2026-10-27).
 const MaxDetails = 300
 
+// errDetailGone is a job detail answering 404 under a list that answered: the
+// job closed after it was listed. Deliberately not ErrBoardNotFound.
+var errDetailGone = errors.New("detail is gone (HTTP 404)")
+
 // Stats counts what one List did. Every distinct listed job is counted once,
-// in Reused, Fetched, Refreshed, Prefiltered, Deferred, Unlisted or Unanswered.
+// in Reused, Fetched, Refreshed, Prefiltered, Deferred, Unlisted, Gone or
+// Unanswered.
 type Stats struct {
 	Listed int `json:"listed"`
 	// Reused jobs were returned as stored, with no request.
@@ -62,6 +70,9 @@ type Stats struct {
 	Deferred int `json:"deferred,omitempty"`
 	// Unlisted jobs' details said they are hidden from search: not returned.
 	Unlisted int `json:"unlisted,omitempty"`
+	// Gone jobs answered their detail with 404: closed since the board listed
+	// them.
+	Gone int `json:"gone,omitempty"`
 	// Unanswered jobs' detail request failed transiently (srcutil.DetailMisses): a
 	// stored one was returned as stored, a new one was left for a later run
 	// like a deferred one.
@@ -222,6 +233,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			var d detail
 			endpoint := jobsURL(b.Token) + "/" + url.PathEscape(strings.TrimSpace(j.UUID))
 			if err := srcutil.GetJSONLimit(ctx, s.d, endpoint, maxDetailBody, &d); err != nil {
+				if errors.Is(err, srcutil.ErrBoardNotFound) {
+					return nil, errDetailGone
+				}
 				return nil, err
 			}
 			p, keep, err := d.posting(b, j, places[strings.ToLower(strings.TrimSpace(j.UUID))], seen)
@@ -235,15 +249,16 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			p.SeenAt = seen
 			return p
 		},
+		Gone: errDetailGone,
+		GoneErr: func(gone, fetch int) error {
+			return fmt.Errorf("rippling %q: %d of %d job details are gone (HTTP 404); the detail endpoint is not answering", b.Token, gone, fetch)
+		},
 		FetchErr: func(i int, err error) error {
-			if errors.Is(err, srcutil.ErrBoardNotFound) {
-				err = fmt.Errorf("job %s is not on the board", strings.TrimSpace(uniq[i].UUID))
-			}
 			return fmt.Errorf("rippling %q: job %d: %w", b.Token, i, err)
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("rippling %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Unanswered = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Unanswered
+	st.Reused, st.Fetched, st.Refreshed, st.Unlisted, st.Gone, st.Unanswered = res.Reused, res.Fetched, res.Refreshed, res.Skipped, res.Gone, res.Unanswered
 	if err != nil {
 		return nil, err
 	}
