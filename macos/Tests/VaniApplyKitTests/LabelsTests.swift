@@ -24,6 +24,7 @@ final class LabelsTests: XCTestCase {
         let g = try golden()
         XCTAssertEqual(g.v, LabelVocabulary.supportedVersion, "bump LabelVocabulary.supportedVersion with jobview.LabelsVersion")
         XCTAssertEqual(g.fit.first, .init("strong_fit", "Strong fit"))
+        XCTAssertEqual(g.label(for: "held"), "Held")
         XCTAssertEqual(g.label(for: "dead"), "Closed")
         XCTAssertEqual(g.label(for: "onsite"), "On-site")
         XCTAssertNil(g.label(for: "future_value"))

@@ -100,7 +100,7 @@ func TestAbsentOnceThenTwiceIsDead(t *testing.T) {
 		t.Fatalf("first miss: %+v", s)
 	}
 	rb := rec(t, l, b.Key)
-	if rb.MissedRuns != 1 || rb.Status != posting.Live {
+	if rb.MissedRuns != 1 || rb.Status != posting.Held || rb.Annotations[HeldFromKey] != string(posting.Live) {
 		t.Fatalf("after one miss: %+v", rb)
 	}
 	s, _ = Reconcile(ctx, l, board, []posting.Posting{a}, t0.Add(21*time.Hour))
@@ -132,8 +132,8 @@ func TestAbsentDigestedPostingsBecomeDead(t *testing.T) {
 		t.Fatalf("first miss: %+v %v", s, err)
 	}
 	rb := rec(t, l, b.Key)
-	if rb.MissedRuns != 1 || rb.Status != posting.Digested {
-		t.Fatalf("after one miss: status=%v missed=%d", rb.Status, rb.MissedRuns)
+	if rb.MissedRuns != 1 || rb.Status != posting.Held || rb.Annotations[HeldFromKey] != string(posting.Digested) {
+		t.Fatalf("after one miss: status=%v missed=%d held_from=%q", rb.Status, rb.MissedRuns, rb.Annotations[HeldFromKey])
 	}
 	// Second run without b: transitions to Dead and sets DiedFrom
 	s, err = Reconcile(ctx, l, board, []posting.Posting{a}, t0.Add(21*time.Hour))
@@ -217,7 +217,7 @@ func TestDigestedAbsentTwiceIsDead(t *testing.T) {
 	if err != nil || s.Missed != 1 || s.Dead != 0 {
 		t.Fatalf("first miss: %+v %v", s, err)
 	}
-	if r := rec(t, l, a.Key); r.Status != posting.Digested || r.MissedRuns != 1 {
+	if r := rec(t, l, a.Key); r.Status != posting.Held || r.Annotations[HeldFromKey] != string(posting.Digested) || r.MissedRuns != 1 {
 		t.Fatalf("after one miss: %+v", r)
 	}
 	s, err = Reconcile(ctx, l, board, nil, t0.Add(21*time.Hour))
@@ -242,7 +242,7 @@ func TestDigestedReappearanceResetsMissedRuns(t *testing.T) {
 		t.Fatalf("reappearance: %+v %+v", s, r)
 	}
 	Reconcile(ctx, l, board, nil, t0.Add(3*time.Hour))
-	if r := rec(t, l, a.Key); r.Status != posting.Digested || r.MissedRuns != 1 {
+	if r := rec(t, l, a.Key); r.Status != posting.Held || r.Annotations[HeldFromKey] != string(posting.Digested) || r.MissedRuns != 1 {
 		t.Fatalf("miss count not restarted: %+v", r)
 	}
 }

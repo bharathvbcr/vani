@@ -50,10 +50,14 @@ import (
 var ErrBodyUnavailable = errors.New("ledger: evicted description is unavailable")
 
 // evicts reports whether a record in status s keeps no resident description.
+// posting.Held is explicitly excluded because held postings may reopen when a
+// board recovers.
 func evicts(s posting.Status) bool {
 	switch s {
 	case posting.Dead, posting.Dropped, posting.Duplicate:
 		return true
+	case posting.Held:
+		return false
 	}
 	return false
 }

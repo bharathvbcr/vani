@@ -86,6 +86,7 @@ var statusLabels = map[string]string{
 	"scored":     "Scored",
 	"explained":  "Explained",
 	"digested":   "Digested",
+	"held":       "Held",
 	"dead":       "Closed",
 	"duplicate":  "Duplicate",
 	"dropped":    "Dropped",

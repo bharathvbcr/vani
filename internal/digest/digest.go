@@ -156,6 +156,10 @@ type Options struct {
 	// "what is the best open role" answer beside the new roles' "what is new".
 	// Zero lists none. At most MaxTopOpen.
 	TopOpen int
+	// TopOpenMaxAge caps how old a Digested role may be and still appear in
+	// Top open, so healthy long-lived postings do not pin Top open indefinitely.
+	// Zero uses DefaultTopOpenMaxAge (30 days); a negative value disables the cap.
+	TopOpenMaxAge time.Duration
 	// ExploreBelowFold and ExploreDropped list this many roles picked at
 	// random (seeded by the date) from digested roles the owner has not marked
 	// and from dropped roles, under "Explore", so their judgement reaches the
@@ -174,6 +178,8 @@ type Options struct {
 const (
 	MaxTopOpen = 50
 	MaxExplore = 10
+	// DefaultTopOpenMaxAge is the default age cap for Top open roles.
+	DefaultTopOpenMaxAge = 30 * 24 * time.Hour
 )
 
 // Shown is one role a rendered digest lists, in reading order: the record
@@ -257,17 +263,31 @@ func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer) 
 // topOpen is up to n roles already digested, still listed and not marked
 // (saved roles have their own section; hidden and applied ones are done), by
 // Relevance, then Score, then key (jobinsight.CompareRelevance), diversified
-// (jobinsight.Diversify). similar counts, per listed role, the roles collapsed
-// into it.
-func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, n int) (top []ledger.Record, similar map[posting.Key]int) {
+// (jobinsight.Diversify). Roles older than maxAge relative to date are excluded
+// so healthy long-lived postings do not pin Top open indefinitely. similar
+// counts, per listed role, the roles collapsed into it.
+func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, date time.Time, maxAge time.Duration, n int) (top []ledger.Record, similar map[posting.Key]int) {
 	if n <= 0 {
 		return nil, nil
 	}
+	if maxAge == 0 {
+		maxAge = DefaultTopOpenMaxAge
+	}
 	var out []ledger.Record
 	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None {
-			out = append(out, r)
+		if r.Status != posting.Digested || m[r.Key] != marks.None {
+			continue
 		}
+		if maxAge > 0 && !date.IsZero() {
+			ref := r.FirstSeen
+			if ref.IsZero() {
+				ref = r.Posting.PostedAt
+			}
+			if !ref.IsZero() && date.Sub(ref) > maxAge {
+				continue
+			}
+		}
+		out = append(out, r)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return jobinsight.CompareRelevance(sc.score(out[i]), sc.score(out[j]), string(out[i].Key), string(out[j].Key)) < 0
@@ -558,7 +578,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 			show(r, SectionUnsure)
 		}
 	}
-	top, similar := topOpen(recs, m, sc, min(o.TopOpen, MaxTopOpen))
+	top, similar := topOpen(recs, m, sc, date, o.TopOpenMaxAge, min(o.TopOpen, MaxTopOpen))
 	if len(top) > 0 {
 		fmt.Fprintf(&b, "## Top open (%d)\n\n", len(top))
 		b.WriteString("The best roles listed before and still open, by fit alone: age is left out, so a strong role does not sink because it is a few weeks old.\n\n")
@@ -606,7 +626,11 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 				fmt.Fprintf(&b, "- …and %d more in Jobs\n", len(saved)-maxSaved)
 				break
 			}
-			fmt.Fprintf(&b, "- %s at %s: %s\n", Escape(r.Posting.Title, maxFieldRunes), Escape(r.Posting.Company, maxFieldRunes), linkLine(r.Posting.URL))
+			held := ""
+			if r.Status == posting.Held {
+				held = " [held]"
+			}
+			fmt.Fprintf(&b, "- %s at %s%s: %s\n", Escape(r.Posting.Title, maxFieldRunes), Escape(r.Posting.Company, maxFieldRunes), held, linkLine(r.Posting.URL))
 			show(r, SectionSaved)
 		}
 		b.WriteString("\n")

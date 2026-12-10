@@ -12,7 +12,7 @@ import (
 const LabelsVersion = 1
 
 // StatusOrder is the posting lifecycle in pipeline order, for menus and charts.
-var StatusOrder = [...]string{"discovered", "live", "triaged", "unsure", "scored", "explained", "digested", "dead", "duplicate", "dropped"}
+var StatusOrder = [...]string{"discovered", "live", "triaged", "unsure", "scored", "explained", "digested", "held", "dead", "duplicate", "dropped"}
 
 // triageLabels is the display string of every non-role_fit jdtriage option
 // (role_fit is fitLabels), keyed by slot then value. TestVocabularyCoversItsSources

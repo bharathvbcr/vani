@@ -163,6 +163,7 @@ const (
 	Scored     Status = "scored"
 	Explained  Status = "explained"
 	Digested   Status = "digested"
+	Held       Status = "held" // temporarily unverified (absent, mass/short/unreadable hold, or stale board)
 	Dead       Status = "dead"
 	Duplicate  Status = "duplicate"
 	Dropped    Status = "dropped" // removed by an engine rule keyed on a triage annotation
@@ -180,7 +181,7 @@ func (s Status) Terminal() bool {
 // Valid reports whether s is one of the declared statuses.
 func (s Status) Valid() bool {
 	switch s {
-	case Discovered, Live, Triaged, Unsure, Scored, Explained, Digested, Dead, Duplicate, Dropped:
+	case Discovered, Live, Triaged, Unsure, Scored, Explained, Digested, Held, Dead, Duplicate, Dropped:
 		return true
 	}
 	return false

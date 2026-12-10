@@ -540,6 +540,32 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	for _, s := range boards.Stale {
 		w.warnf("stale board: %s", staleBoardLine(s, at))
 	}
+	// Post-crawl staleness sweep: transition open postings on stale boards
+	// (past boardStaleAfter with >= staleHoldMinFails consecutive failures) to
+	// posting.Held so downstream consumers exclude them until the board reads
+	// cleanly again.
+	if err == nil && health != nil {
+		if prefixes := health.stalePrefixesForHold(w.watchedBoards(), at); len(prefixes) > 0 {
+			sh, shErr := pipeline.HoldStaleBoards(ctx, w.led, prefixes, at)
+			if shErr != nil {
+				w.warnf("stale board hold sweep: %v", shErr)
+			} else if sh.Held > 0 {
+				w.warnf("stale board hold sweep: held %d posting(s) across %d stale board(s)", sh.Held, sh.Boards)
+			}
+		}
+	}
+	// Partial-ingest TTL sweep: expire unrefreshed ReconcilePartial postings
+	// (unwatched posting.Page records) whose last sighting exceeds PartialTTL.
+	if err == nil {
+		pe, peErr := pipeline.ExpirePartialIngests(ctx, w.led, pipeline.WatchedBy(w.wholeWatchlist()), w.cfg.Liveness.PartialTTL(), at)
+		if peErr != nil {
+			w.warnf("partial ingest expiry sweep: %v", peErr)
+		} else if pe.ClockBehind {
+			w.warnf("partial ingest expiry sweep: skipped (ledger holds events ahead of clock, up to %s)", pe.ClockAhead.UTC().Format(time.RFC3339))
+		} else if pe.Expired > 0 {
+			w.warnf("partial ingest expiry sweep: expired %d unrefreshed posting(s) past %s TTL", pe.Expired, w.cfg.Liveness.PartialTTL())
+		}
+	}
 	// A board that listed nothing though the ledger holds postings of its that
 	// died or wait out a mass hold: named from the ledger, not from health.
 	recs := w.led.All()

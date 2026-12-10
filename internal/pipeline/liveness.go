@@ -266,8 +266,9 @@ func massAbsence(lv Liveness, open, absent int) bool {
 	return open >= lv.MassMinOpen && float64(absent) >= lv.MassShare*float64(open)-1e-9
 }
 
-// clearMissMarks adds to ann the forgetting of every miss mark: a listing that
-// shows the posting ends its absence episode. ann may be nil.
+// clearMissMarks adds to ann the forgetting of every miss and hold mark: a
+// listing that shows the posting ends its absence or stale-hold episode. ann
+// may be nil.
 func clearMissMarks(ann map[string]string) map[string]string {
 	if ann == nil {
 		ann = map[string]string{}
@@ -275,6 +276,8 @@ func clearMissMarks(ann map[string]string) map[string]string {
 	ann[MissedSinceKey] = ""
 	ann[MassMissedSinceKey] = ""
 	ann[MassShortKey] = ""
+	ann[HeldFromKey] = ""
+	ann[HeldReasonKey] = ""
 	return ann
 }
 
@@ -521,13 +524,14 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 	if massSince != "" {
 		hold = lv.MassHold
 	}
+	orig := originalStatus(cur)
 	ann := map[string]string{
 		ledger.MissedRunsKey: strconv.Itoa(misses),
 		MissedSinceKey:       stampOf(first),
 		MassMissedSinceKey:   massSince, // "" forgets a stale mark of an earlier episode
 		MassShortKey:         short,
 	}
-	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: cur.Key, Status: cur.Status, Annotations: ann,
+	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: cur.Key, Status: posting.Held, Annotations: ann,
 		Reason: fmt.Sprintf("absent from board (%d)", misses)}
 	if massSince != "" {
 		e.Reason = fmt.Sprintf("absent from board (%d), mass absence", misses)
@@ -549,7 +553,9 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 	switch {
 	case due:
 		e.Status = posting.Dead
-		ann[DiedFromKey] = string(cur.Status)
+		ann[DiedFromKey] = string(orig)
+		ann[HeldFromKey] = ""
+		ann[HeldReasonKey] = ""
 		if massSince != "" {
 			e.Reason = fmt.Sprintf("absent from board %d times over %s, mass absence", misses, hold)
 		} else {
@@ -557,16 +563,20 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 		}
 		res.outcome = absentDead
 	case unreadableHeld:
+		ann[HeldFromKey] = string(orig)
 		e.Reason += ", held: this listing skipped rows it could not read, and the posting may be one of them"
 		res.outcome = absentHeld
 	case res.deferred:
+		ann[HeldFromKey] = string(orig)
 		e.Reason += fmt.Sprintf(", held one more read: %s since its last event is more than the %s the rule takes on trust (a clock that jumped looks the same)",
 			gap.Round(time.Hour), ClockWindow)
 		res.outcome = absentHeld
 	case misses >= MissesToDead:
+		ann[HeldFromKey] = string(orig)
 		e.Reason += fmt.Sprintf(", held until %s", first.Add(hold).UTC().Format(time.RFC3339))
 		res.outcome = absentHeld
 	default:
+		ann[HeldFromKey] = string(orig)
 		res.outcome = absentMissed
 	}
 	return e, res

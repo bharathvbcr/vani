@@ -40,7 +40,7 @@ func TestUnreadableListingHoldsForeverAndItsDeathFails(t *testing.T) {
 			t.Fatalf("day %d: a listing that skipped rows killed %d: %+v", d, s.Dead, s)
 		}
 	}
-	if r := rec(t, l, probeKey(t, b, 0)); r.Status != posting.Live || r.Annotations[MassShortKey] != "unreadable" {
+	if r := rec(t, l, probeKey(t, b, 0)); r.Status != posting.Held || r.Annotations[HeldFromKey] != string(posting.Live) || r.Annotations[MassShortKey] != "unreadable" {
 		t.Fatalf("held posting: %s %v", r.Status, r.Annotations)
 	}
 	// An ordinary short listing in between keeps the cause.

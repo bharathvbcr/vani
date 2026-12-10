@@ -117,7 +117,7 @@ func TestWindowedMissRecordsTheShortCause(t *testing.T) {
 	reviewRead(t, l, b, t0, idRange(0, 4))
 	windowRead(t, l, b, day(1), nil)
 	r := rec(t, l, probeKey(t, b, 0))
-	if r.Status != posting.Live || r.MissedRuns != 1 || r.Annotations[MassShortKey] != "short" || r.Annotations[MassMissedSinceKey] == "" {
+	if r.Status != posting.Held || r.Annotations[HeldFromKey] != string(posting.Live) || r.MissedRuns != 1 || r.Annotations[MassShortKey] != "short" || r.Annotations[MassMissedSinceKey] == "" {
 		t.Fatalf("after an empty window: %s, %d missed, %v", r.Status, r.MissedRuns, r.Annotations)
 	}
 }
@@ -217,7 +217,7 @@ func TestWindowThenOtherListings(t *testing.T) {
 		if s.Dead != 0 || s.Held != 1 {
 			t.Fatalf("a window killed by the ordinary rule: %+v", s)
 		}
-		if r := rec(t, l, probeKey(t, b, 0)); r.Status != posting.Live || r.Annotations[MassShortKey] != "short" {
+		if r := rec(t, l, probeKey(t, b, 0)); r.Status != posting.Held || r.Annotations[HeldFromKey] != string(posting.Live) || r.Annotations[MassShortKey] != "short" {
 			t.Fatalf("%s %v", r.Status, r.Annotations)
 		}
 		// The hold runs from the episode's first miss (day 1).

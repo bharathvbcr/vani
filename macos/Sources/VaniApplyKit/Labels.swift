@@ -76,7 +76,7 @@ public struct LabelVocabulary: Decodable, Equatable, Sendable {
               Entry("mismatch_seniority", "Seniority mismatch"), Entry("mismatch_domain", "Different field")],
         status: [Entry("discovered", "Discovered"), Entry("live", "Live"), Entry("triaged", "Triaged"), Entry("unsure", "Unsure"),
                  Entry("scored", "Scored"), Entry("explained", "Explained"), Entry("digested", "Digested"),
-                 Entry("dead", "Closed"), Entry("duplicate", "Duplicate"), Entry("dropped", "Dropped")],
+                 Entry("held", "Held"), Entry("dead", "Closed"), Entry("duplicate", "Duplicate"), Entry("dropped", "Dropped")],
         category: [Entry("ai-engineer", "AI Engineer"), Entry("agent-systems", "Agent Systems"),
                    Entry("ml-inference-systems", "ML Inference Systems"), Entry("ml-research", "ML Research"),
                    Entry("biomedical-ai", "Biomedical AI"), Entry("biomedical-research", "Biomedical Research"),

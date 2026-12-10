@@ -38,8 +38,8 @@ func TestShortListingMassHoldsWhatItLeavesOut(t *testing.T) {
 			t.Fatalf("short listing %d did not hold the posting past its miss count: %+v", day, s)
 		}
 	}
-	if st, missed := ledgerStatusOf(t, w, missing); st != posting.Live || missed != 3 {
-		t.Fatalf("after 3 short listings: %s with %d missed runs, want live with 3", st, missed)
+	if st, missed := ledgerStatusOf(t, w, missing); st != posting.Held || missed != 3 {
+		t.Fatalf("after 3 short listings: %s with %d missed runs, want held with 3", st, missed)
 	}
 	if massSinceOf(t, w, missing) == "" {
 		t.Fatal("the posting a short listing left out carries no mass mark")
@@ -55,8 +55,8 @@ func TestShortListingMassHoldEndsAtFourteenDays(t *testing.T) {
 	first := t0.Add(24 * time.Hour)
 	for at := first; at.Before(first.Add(pipeline.DefaultMassHold)); at = at.Add(24 * time.Hour) {
 		runListing(t, w, b, listed, 2, at)
-		if st, _ := ledgerStatusOf(t, w, missing); st != posting.Live {
-			t.Fatalf("dead at %s, before the 14-day mass hold (first miss %s)", at, first)
+		if st, _ := ledgerStatusOf(t, w, missing); st != posting.Held {
+			t.Fatalf("not held at %s, before the 14-day mass hold (first miss %s): %s", at, first, st)
 		}
 	}
 	s := runListing(t, w, b, listed, 2, first.Add(pipeline.DefaultMassHold))
@@ -98,7 +98,7 @@ func TestCompleteListingStillKillsAnOrdinaryAbsenceOnTheSecondMiss(t *testing.T)
 	w, b, all, t0 := shortBoardSetup(t)
 	missing := all[9].Key
 	s := runListing(t, w, b, all[:9], 0, t0.Add(24*time.Hour))
-	if st, missed := ledgerStatusOf(t, w, missing); st != posting.Live || missed != 1 || s.Mass {
+	if st, missed := ledgerStatusOf(t, w, missing); st != posting.Held || missed != 1 || s.Mass {
 		t.Fatalf("first complete miss: %s, %d missed, %+v", st, missed, s)
 	}
 	s = runListing(t, w, b, all[:9], 0, t0.Add(48*time.Hour))

@@ -93,11 +93,16 @@ func keepAcrossEdit(rec ledger.Record, cur posting.Posting) (string, bool) {
 }
 
 // keptEvent stores the edited posting and its new description hash and keeps
-// the record's status and annotations, noting the overlap that justified it.
+// the record's status (restoring held_from when Held) and annotations, noting
+// the overlap that justified it.
 func keptEvent(rec ledger.Record, p posting.Posting, hash string, now time.Time, score string) ledger.Event {
 	ann := keptAnnotations(rec, score)
 	ann[DescHashKey] = hash
-	return ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &p,
+	st := originalStatus(rec)
+	if rec.Status == posting.Held || rec.MissedRuns > 0 {
+		ann = clearMissMarks(ann)
+	}
+	return ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: st, Posting: &p,
 		Annotations: ann, Reason: "changed (kept)"}
 }
 

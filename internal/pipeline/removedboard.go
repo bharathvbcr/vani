@@ -285,7 +285,7 @@ func CloseRemovedBoards(ctx context.Context, l ledger.Ledger, tombs []RemovedBoa
 			case r.FirstSeen.After(t.RemovedAt):
 				rc.KeptIngested++
 			default:
-				ann := clearMissMarks(map[string]string{DiedFromKey: string(r.Status), ledger.MissedRunsKey: "0"})
+				ann := clearMissMarks(map[string]string{DiedFromKey: string(originalStatus(r)), ledger.MissedRunsKey: "0"})
 				evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: r.Key, Status: posting.Dead,
 					Annotations: ann, Reason: RemovedBoardReason})
 			}

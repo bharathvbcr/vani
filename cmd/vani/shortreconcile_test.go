@@ -93,7 +93,7 @@ func TestShortEmptyListingMassHoldsEveryPosting(t *testing.T) {
 	if !s.Mass || s.MassMarked != 10 || s.Dead != 0 {
 		t.Fatalf("short empty listing: %+v", s)
 	}
-	if st, missed := ledgerStatusOf(t, w, all[0].Key); st != posting.Live || missed != 1 {
+	if st, missed := ledgerStatusOf(t, w, all[0].Key); st != posting.Held || missed != 1 {
 		t.Fatalf("after a short empty listing: %s, %d missed runs", st, missed)
 	}
 	s = runListing(t, w, b, nil, 0, t0.Add(48*time.Hour))

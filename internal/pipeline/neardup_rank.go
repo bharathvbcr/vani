@@ -47,6 +47,8 @@ const (
 // subjectOf is the subject kind of an open posting with status st and tier.
 func subjectOf(st posting.Status, tier int8) subjKind {
 	switch {
+	case st == posting.Held:
+		return notSubject
 	case !st.Terminal():
 		return subjOpen
 	case st == posting.Digested && tier == tierJobBoard:

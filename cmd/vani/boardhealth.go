@@ -64,6 +64,11 @@ const (
 	// most ~24h old; one that missed two is past 36h whatever time of day its
 	// last good read was.
 	boardStaleAfter = 36 * time.Hour
+	// staleHoldMinFails is how many consecutive non-good attempts a stale board
+	// must have before its open postings are transitioned to posting.Held. This
+	// debounces transient single failures (e.g. a single Workday 429 after a
+	// long sleep) so flapping boards do not amplify ledger writes.
+	staleHoldMinFails = 2
 	// maxStaleListed bounds the boards a run record, the digest and status name
 	// one by one; the count stays exact.
 	maxStaleListed = 20
@@ -397,6 +402,35 @@ func staleOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) ([]sta
 		out = out[:maxStaleListed]
 	}
 	return out, n
+}
+
+// stalePrefixesForHold returns the key prefixes of watched boards that are
+// stale at at (past boardStaleAfter) and have failed at least staleHoldMinFails
+// consecutive attempts without a good read. Requiring staleHoldMinFails
+// debounces transient failures (such as a single Workday 429) from flipping
+// hundreds of postings to Held.
+func (h *boardHealth) stalePrefixesForHold(watchlist []sources.Board, at time.Time) []string {
+	if h == nil {
+		return nil
+	}
+	var prefixes []string
+	for k, b := range watchedHealthKeys(watchlist) {
+		r, ok := h.doc.Boards[k]
+		if !ok {
+			continue
+		}
+		if _, stale := r.isStale(at); !stale {
+			continue
+		}
+		if r.Outcome == boardRead || r.Fails < staleHoldMinFails {
+			continue
+		}
+		if p := b.KeyPrefix(); p != "" {
+			prefixes = append(prefixes, p)
+		}
+	}
+	sort.Strings(prefixes)
+	return prefixes
 }
 
 // encodeBoardHealth is the file's bytes. HTML characters are written as they

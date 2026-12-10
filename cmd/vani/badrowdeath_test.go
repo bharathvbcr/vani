@@ -56,7 +56,7 @@ func TestAPostingWhoseRowIsUnreadableEveryRunIsNeverKilledQuietly(t *testing.T) 
 
 	for d := 1; d <= 20; d++ {
 		s := runWithBadRows(t, w, b, listed, 1, at(d))
-		if st, _ := ledgerStatusOf(t, w, missing); st != posting.Live {
+		if st, _ := ledgerStatusOf(t, w, missing); st != posting.Held {
 			t.Fatalf("day %d: the posting behind an unreadable row is %s after %d days of unreadable rows (summary %+v), with failure=%v",
 				d, st, d, s, runHasFailures(badRowRun(b, s), at(d)))
 		}

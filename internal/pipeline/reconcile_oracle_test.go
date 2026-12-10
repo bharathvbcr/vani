@@ -186,8 +186,15 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 				return s, err
 			}
 			s.Reappeared++
-		case rec.MissedRuns > 0:
-			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &relist,
+		case rec.Status == posting.Held || rec.MissedRuns > 0:
+			st := rec.Status
+			if st == posting.Held {
+				st = posting.Live
+				if from := posting.Status(rec.Annotations["held_from"]); from.Valid() && from != posting.Held && !closed(from) {
+					st = from
+				}
+			}
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: st, Posting: &relist,
 				Annotations: oracleForgetMisses(nil), Reason: "reappeared"}
 			if rendered {
 				e.Annotations[DescHashKey] = hash
@@ -236,7 +243,7 @@ func oracleForgetMisses(ann map[string]string) map[string]string {
 	if ann == nil {
 		ann = map[string]string{}
 	}
-	ann["missed_since"], ann["mass_missed_since"], ann["mass_short"] = "", "", ""
+	ann["missed_since"], ann["mass_missed_since"], ann["mass_short"], ann["held_from"], ann["held_reason"] = "", "", "", "", ""
 	return ann
 }
 
@@ -379,7 +386,14 @@ func oracleAbsence(ctx context.Context, l ledger.Ledger, existing []ledger.Recor
 		if massed != "" {
 			hold = 14 * 24 * time.Hour
 		}
-		e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: cur.Status, Reason: "absent from board",
+		orig := cur.Status
+		if orig == posting.Held {
+			orig = posting.Live
+			if from := posting.Status(cur.Annotations["held_from"]); from.Valid() && from != posting.Held && !isClosed(from) {
+				orig = from
+			}
+		}
+		e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Held, Reason: "absent from board",
 			Annotations: map[string]string{ledger.MissedRunsKey: strconv.Itoa(misses),
 				"missed_since": first.UTC().Format(time.RFC3339Nano), "mass_missed_since": massed, "mass_short": cause}}
 		due := misses >= 2 && !now.Before(first.Add(hold))
@@ -393,7 +407,9 @@ func oracleAbsence(ctx context.Context, l ledger.Ledger, existing []ledger.Recor
 		switch {
 		case due:
 			e.Status = posting.Dead
-			e.Annotations["died_from"] = string(cur.Status)
+			e.Annotations["died_from"] = string(orig)
+			e.Annotations["held_from"] = ""
+			e.Annotations["held_reason"] = ""
 			s.Dead++
 			if massed != "" && cause == "short" {
 				s.ShortDead++
@@ -404,11 +420,13 @@ func oracleAbsence(ctx context.Context, l ledger.Ledger, existing []ledger.Recor
 				}
 			}
 		case misses >= 2:
+			e.Annotations["held_from"] = string(orig)
 			s.Held++
 			if waits {
 				s.Deferred++
 			}
 		default:
+			e.Annotations["held_from"] = string(orig)
 			s.Missed++
 		}
 		if err := l.Append(ctx, e); err != nil {

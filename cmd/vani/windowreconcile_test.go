@@ -69,7 +69,7 @@ func TestReconcileBoardPicksTheWindowedPath(t *testing.T) {
 			w, b, all, t0 := shortBoardSetup(t)
 			s, log := foldNotes(t, w, b, all[:9], t0.Add(24*time.Hour), tc.notes...)
 			r, _ := w.led.Get(all[9].Key)
-			if r.Status != posting.Live || r.MissedRuns != 1 || r.Annotations[pipeline.MassShortKey] != tc.cause {
+			if r.Status != posting.Held || r.MissedRuns != 1 || r.Annotations[pipeline.MassShortKey] != tc.cause {
 				t.Fatalf("absent posting: %s, %d missed, cause %q; want %q", r.Status, r.MissedRuns, r.Annotations[pipeline.MassShortKey], tc.cause)
 			}
 			if s.Mass != tc.mass || s.Missed != 1 || s.Dead != 0 {
@@ -117,7 +117,7 @@ func TestRemoteOKWindowIsNoMassAbsence(t *testing.T) {
 		t.Fatalf("windowed: %+v, log %q", s, log)
 	}
 	r, _ := w.led.Get(all[9].Key)
-	if r.Status != posting.Live || r.MissedRuns != 1 || r.Annotations[pipeline.MassShortKey] != "short" {
+	if r.Status != posting.Held || r.MissedRuns != 1 || r.Annotations[pipeline.MassShortKey] != "short" {
 		t.Fatalf("absent posting: %s, %d missed, annotations %v", r.Status, r.MissedRuns, r.Annotations)
 	}
 

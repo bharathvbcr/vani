@@ -26,6 +26,20 @@ const (
 	// DiedFromKey holds the status a posting had when absence killed it, so
 	// relisting the same content restores it instead of running it again.
 	DiedFromKey = "died_from"
+	// HeldFromKey holds the status a posting had before entering posting.Held
+	// (absence miss, mass/short/unreadable hold, or stale-board sweep), so
+	// relisting the same content restores it without losing prior triage or
+	// scoring annotations.
+	HeldFromKey = "held_from"
+	// HeldReasonKey records why a posting entered posting.Held when not an
+	// ordinary absence miss (for example, "stale_board").
+	HeldReasonKey = "held_reason"
+	// LastSightedKey stamps when a partial listing (ReconcilePartial) last
+	// sighted a posting (RFC 3339, UTC), so re-ingesting refreshes its TTL.
+	LastSightedKey = "last_sighted"
+	// partialSightingDebounce bounds how often an unchanged ReconcilePartial
+	// re-sighting writes a LastSightedKey refresh event.
+	partialSightingDebounce = time.Hour
 	// MissesToDead is how many consecutive absent listings kill a posting.
 	MissesToDead = 2
 )
@@ -275,8 +289,12 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 
 		switch {
 		case !known:
+			ann := map[string]string{DescHashKey: hash}
+			if !full && p.Key.ATS() == posting.Page {
+				ann[LastSightedKey] = stampOf(now)
+			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
-				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
+				Annotations: ann, Reason: "new"}
 			if orig, why, ok := twinOf(p, now, idx); ok {
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
@@ -368,17 +386,25 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			// back to the status it died in (a digested posting is not triaged or
 			// digested twice). A record with no usable died_from is live again.
 			st := posting.Live
-			if from := posting.Status(rec.Annotations[DiedFromKey]); from.Valid() && !closed(from) {
+			if from := posting.Status(rec.Annotations[DiedFromKey]); from.Valid() && from != posting.Held && !closed(from) {
 				st = from
 			}
+			ann := clearMissMarks(map[string]string{DescHashKey: hash, DiedFromKey: ""})
+			if !full && p.Key.ATS() == posting.Page {
+				ann[LastSightedKey] = stampOf(now)
+			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: st, Posting: &relist,
-				Annotations: clearMissMarks(map[string]string{DescHashKey: hash, DiedFromKey: ""}), Reason: "reappeared"}
+				Annotations: ann, Reason: "reappeared"}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
 			s.Reappeared++
-		case rec.MissedRuns > 0:
-			if err := l.Append(ctx, reappearedEvent(rec, relist, hash, rendered, now)); err != nil {
+		case rec.Status == posting.Held || rec.MissedRuns > 0:
+			ev := reappearedEvent(rec, relist, hash, rendered, now)
+			if !full && p.Key.ATS() == posting.Page {
+				ev.Annotations[LastSightedKey] = stampOf(now)
+			}
+			if err := l.Append(ctx, ev); err != nil {
 				return s, err
 			}
 			s.Reappeared++
@@ -434,6 +460,13 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			}
 			s.Refreshed++
 		default:
+			if !full && p.Key.ATS() == posting.Page && !closed(rec.Status) && needsPartialSightingRefresh(rec, now) {
+				e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status,
+					Annotations: map[string]string{LastSightedKey: stampOf(now)}, Reason: "re-sighted"}
+				if err := l.Append(ctx, e); err != nil {
+					return s, err
+				}
+			}
 			s.Unchanged++
 		}
 	}
@@ -460,11 +493,36 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	return s, err
 }
 
-// reappearedEvent is what a listing writes for rec, which had missed runs:
-// the listed posting, the same status, and every miss mark forgotten (its
-// absence episode is over).
+// originalStatus returns the active pre-hold status of rec: when rec is Held,
+// it reads HeldFromKey if valid and open (not Held, not closed), falling back
+// to Live; otherwise it returns rec.Status as-is.
+func originalStatus(rec ledger.Record) posting.Status {
+	if rec.Status != posting.Held {
+		return rec.Status
+	}
+	if from := posting.Status(rec.Annotations[HeldFromKey]); from.Valid() && from != posting.Held && !closed(from) {
+		return from
+	}
+	return posting.Live
+}
+
+// needsPartialSightingRefresh reports whether an unchanged ReconcilePartial
+// sighting should refresh LastSightedKey (debounced by partialSightingDebounce).
+func needsPartialSightingRefresh(rec ledger.Record, now time.Time) bool {
+	last, ok := readStamp(rec, LastSightedKey, now)
+	if !ok {
+		return true
+	}
+	return now.Sub(last) >= partialSightingDebounce
+}
+
+// reappearedEvent is what a listing writes for rec, which was Held or had
+// missed runs: the listed posting, the restored pre-hold status (or rec.Status
+// if not Held), and every miss and hold mark forgotten (its absence episode is
+// over).
 func reappearedEvent(rec ledger.Record, relist posting.Posting, hash string, rendered bool, now time.Time) ledger.Event {
-	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: rec.Key, Status: rec.Status, Posting: &relist,
+	st := originalStatus(rec)
+	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: rec.Key, Status: st, Posting: &relist,
 		Annotations: clearMissMarks(nil), Reason: "reappeared"}
 	if rendered {
 		e.Annotations[DescHashKey] = hash

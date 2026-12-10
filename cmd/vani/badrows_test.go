@@ -77,7 +77,7 @@ func TestBadRowReachesTheShortReconcile(t *testing.T) {
 		if sum.Dead != 0 || !sum.Mass {
 			t.Fatalf("day %d: the posting behind the bad row must be held, not aged: %+v", day, sum)
 		}
-		if st, _ := ledgerStatusOf(t, w, posting.Key(b.KeyPrefix()+"10")); st != posting.Live {
+		if st, _ := ledgerStatusOf(t, w, posting.Key(b.KeyPrefix()+"10")); st != posting.Held {
 			t.Fatalf("day %d: posting behind the bad row is %s", day, st)
 		}
 	}

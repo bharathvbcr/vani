@@ -64,8 +64,8 @@ func TestSnapCaseEmptyReadThenTimeoutThenMostReturn(t *testing.T) {
 						t.Fatalf("day %d: %s is %s with %d missed runs after returning", day, p.Key, r.Status, r.MissedRuns)
 					}
 				}
-				if st, missed := ledgerStatusOf(t, w, never); st != posting.Live || missed < 2 {
-					t.Fatalf("day %d: the one that never returns is %s with %d missed runs, want live, held past its second miss", day, st, missed)
+				if st, missed := ledgerStatusOf(t, w, never); st != posting.Held || missed < 2 {
+					t.Fatalf("day %d: the one that never returns is %s with %d missed runs, want held past its second miss", day, st, missed)
 				}
 				if massSinceOf(t, w, never) == "" {
 					t.Fatalf("day %d: the one that never returns lost its mass mark", day)
@@ -75,7 +75,7 @@ func TestSnapCaseEmptyReadThenTimeoutThenMostReturn(t *testing.T) {
 			// on the second miss.
 			end := first.Add(pipeline.DefaultMassHold)
 			s = runListing(t, w, b, returned, 0, end.Add(-time.Hour))
-			if st, _ := ledgerStatusOf(t, w, never); st != posting.Live || s.Dead != 0 {
+			if st, _ := ledgerStatusOf(t, w, never); st != posting.Held || s.Dead != 0 {
 				t.Fatalf("an hour before the mass hold ends: %s, %+v", st, s)
 			}
 			s = runListing(t, w, b, returned, 0, end)

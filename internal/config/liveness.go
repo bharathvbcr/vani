@@ -21,6 +21,11 @@ const (
 	MaxMassHoldHours = 365 * 24
 	// MaxMassMinOpen bounds the floor: past it no real board is ever mass.
 	MaxMassMinOpen = 100_000
+	// DefaultPartialTTLDays is how long an unrefreshed partial-ingest posting
+	// (drainInbox / ReconcilePartial) stays open before expiring to Dead.
+	DefaultPartialTTLDays = 21
+	MinPartialTTLDays     = 1
+	MaxPartialTTLDays     = 365
 )
 
 // Liveness tunes when a posting a board stops listing is declared dead. Every
@@ -40,6 +45,10 @@ type Liveness struct {
 	// from its own first miss, before it can die. 0 means DefaultMassHoldHours;
 	// at least MinMassHoldHours, at most MaxMassHoldHours.
 	MassHoldHours int `json:"mass_hold_hours,omitempty"`
+	// PartialTTLDays is how many days an unrefreshed partial-ingest posting
+	// (ReconcilePartial) stays open before expiring to Dead. 0 means
+	// DefaultPartialTTLDays; at least MinPartialTTLDays, at most MaxPartialTTLDays.
+	PartialTTLDays int `json:"partial_ttl_days,omitempty"`
 }
 
 // Share is MassShare with unset read as the default.
@@ -66,6 +75,14 @@ func (l Liveness) Hold() time.Duration {
 	return time.Duration(l.MassHoldHours) * time.Hour
 }
 
+// PartialTTL is PartialTTLDays with zero read as the default.
+func (l Liveness) PartialTTL() time.Duration {
+	if l.PartialTTLDays == 0 {
+		return DefaultPartialTTLDays * 24 * time.Hour
+	}
+	return time.Duration(l.PartialTTLDays) * 24 * time.Hour
+}
+
 func (l Liveness) validate(add func(string, ...any)) {
 	if l.MassShare != nil {
 		if s := *l.MassShare; math.IsNaN(s) || s <= 0 || s > 1 {
@@ -78,5 +95,9 @@ func (l Liveness) validate(add func(string, ...any)) {
 	if l.MassHoldHours != 0 && (l.MassHoldHours < MinMassHoldHours || l.MassHoldHours > MaxMassHoldHours) {
 		add("liveness.mass_hold_hours %d must be within %d..%d (0 is the default %d)",
 			l.MassHoldHours, MinMassHoldHours, MaxMassHoldHours, DefaultMassHoldHours)
+	}
+	if l.PartialTTLDays != 0 && (l.PartialTTLDays < MinPartialTTLDays || l.PartialTTLDays > MaxPartialTTLDays) {
+		add("liveness.partial_ttl_days %d must be within %d..%d (0 is the default %d)",
+			l.PartialTTLDays, MinPartialTTLDays, MaxPartialTTLDays, DefaultPartialTTLDays)
 	}
 }
