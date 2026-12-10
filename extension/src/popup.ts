@@ -25,12 +25,18 @@ import { resumeRow } from "./resumerow";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
-import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { type MutationResult, runMutation } from "./mutation";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
 function bg<T>(msg: ExtensionToBackground): Promise<T> {
   return chrome.runtime.sendMessage<T>(msg);
+}
+
+/** Send a mutating message to the background worker and normalize any error reply or rejection. */
+function bgMutate<T = { ok?: boolean }>(msg: ExtensionToBackground, fallback?: string): Promise<MutationResult<T>> {
+  return runMutation<T>(() => bg<unknown>(msg), fallback);
 }
 
 /** The frames of a tab whose content script registered with the background (frames.ts). */
@@ -173,6 +179,57 @@ function status(t: string, tone: Tone = "info", detail = ""): void {
 function statusError(e: unknown, prefix = ""): void {
   const f = friendlyError(e);
   status(prefix ? `${prefix}: ${f.line}` : f.line, "error", f.detail);
+}
+
+/** Show an inline error banner inside a modal (plain copy + raw detail tooltip). */
+function showModalError(id: string, err: FriendlyError): void {
+  const banner = $(id);
+  if (!banner) return;
+  banner.textContent = err.line;
+  banner.title = err.detail;
+  banner.hidden = false;
+}
+
+function clearModalError(id: string): void {
+  const banner = $(id);
+  if (!banner) return;
+  banner.hidden = true;
+  banner.textContent = "";
+  banner.title = "";
+}
+
+/** Show a contextual dismissible inline error banner with an optional Retry action. */
+function showBannerError(id: string, err: FriendlyError, onRetry?: () => void): void {
+  const banner = $(id);
+  if (!banner) return;
+  const textEl = $(`${id}-text`);
+  if (textEl) textEl.textContent = err.line;
+  banner.title = err.detail;
+  const retryBtn = $(`${id}-retry`) as HTMLButtonElement | null;
+  if (retryBtn) {
+    retryBtn.hidden = !onRetry;
+    retryBtn.disabled = false;
+    retryBtn.onclick = onRetry ?? null;
+  }
+  const dismissBtn = $(`${id}-dismiss`) as HTMLButtonElement | null;
+  if (dismissBtn) {
+    dismissBtn.onclick = () => clearBannerError(id);
+  }
+  banner.hidden = false;
+}
+
+function clearBannerError(id: string): void {
+  const banner = $(id);
+  if (!banner) return;
+  banner.hidden = true;
+  banner.title = "";
+  const textEl = $(`${id}-text`);
+  if (textEl) textEl.textContent = "";
+  const retryBtn = $(`${id}-retry`) as HTMLButtonElement | null;
+  if (retryBtn) {
+    retryBtn.onclick = null;
+    retryBtn.disabled = false;
+  }
 }
 
 /** Swap a button's label while it works; returns the restore. The icon stays. */
@@ -358,11 +415,11 @@ function render(): void {
     del.className = "sm danger";
     del.textContent = "Del";
     del.title = `Forget "${a.key}"`;
+    del.disabled = deletingKeys.has(a.key);
     del.onclick = async () => {
+      if (!bankReady || del.disabled || deletingKeys.has(a.key)) return;
       if (confirm(`Forget "${a.key}"?`)) {
-        await bg({ type: "deleteAnswer", key: a.key });
-        toast("Answer deleted.");
-        await refresh();
+        await runDeleteAnswer(a.key, del);
       }
     };
 
@@ -385,11 +442,43 @@ function render(): void {
   ($("#disabled") as HTMLInputElement).checked = hostDisabled(current, host);
 }
 
+// --- answer delete mutation -----------------------------------------------------------
+
+const deletingKeys = new Set<string>();
+
+async function runDeleteAnswer(key: string, triggerBtn?: HTMLButtonElement | null): Promise<void> {
+  if (!bankReady || deletingKeys.has(key)) return;
+  deletingKeys.add(key);
+  const retryBtn = $("#answers-error-retry") as HTMLButtonElement | null;
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (retryBtn) retryBtn.disabled = true;
+  try {
+    const res = await bgMutate(
+      { type: "deleteAnswer", key },
+      `Could not delete "${key}". Try again.`,
+    );
+    if (!res.ok) {
+      showBannerError("#answers-error", res.error, () => {
+        void runDeleteAnswer(key, $("#answers-error-retry") as HTMLButtonElement | null);
+      });
+      return;
+    }
+    clearBannerError("#answers-error");
+    toast("Answer deleted.");
+    await refresh();
+  } finally {
+    deletingKeys.delete(key);
+    if (triggerBtn) triggerBtn.disabled = false;
+    if (retryBtn) retryBtn.disabled = false;
+  }
+}
+
 // --- interactive edit modal -----------------------------------------------------------
 
 let editingKey: string | null = null;
 function openEditModal(a: Answer): void {
   editingKey = a.key;
+  clearModalError("#modal-edit-error");
   ($("#edit-key") as HTMLInputElement).value = a.key;
   ($("#edit-value") as HTMLTextAreaElement).value = a.value.join(", ");
   ($("#edit-review") as HTMLInputElement).checked = !!a.review;
@@ -399,6 +488,7 @@ function openEditModal(a: Answer): void {
 
 function closeEditModal(): void {
   $("#modal-edit").hidden = true;
+  clearModalError("#modal-edit-error");
   editingKey = null;
 }
 
@@ -406,23 +496,40 @@ $("#modal-edit-close").onclick = closeEditModal;
 $("#modal-edit-cancel").onclick = closeEditModal;
 $("#modal-edit-save").onclick = async () => {
   if (!bankReady || !editingKey) return;
+  const saveBtn = $("#modal-edit-save") as HTMLButtonElement;
+  if (saveBtn.disabled || working.has(saveBtn)) return;
+  const key = editingKey;
+  clearModalError("#modal-edit-error");
   const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#edit-review") as HTMLInputElement).checked;
-  const a = current ? ownAnswer(current.answers, editingKey) : undefined;
+  const a = current ? ownAnswer(current.answers, key) : undefined;
   const kind = a?.kind ?? "text";
   const val = kind === "checkbox" || kind === "select" || kind === "radio"
     ? next.split(",").map(s => s.trim()).filter(Boolean)
     : [next];
-  await bg({ type: "editAnswer", key: editingKey, value: val, review });
-  closeEditModal();
-  toast("Answer updated.");
-  await refresh();
+  const done = busy(saveBtn, "Saving…");
+  try {
+    const res = await bgMutate(
+      { type: "editAnswer", key, value: val, review },
+      "Could not save your changes. Try again.",
+    );
+    if (!res.ok) {
+      if (editingKey === key) showModalError("#modal-edit-error", res.error);
+      return;
+    }
+    if (editingKey === key) closeEditModal();
+    toast("Answer updated.");
+    await refresh();
+  } finally {
+    done();
+  }
 };
 
 // --- interactive add modal -------------------------------------------------------------
 
 function openAddModal(label?: string): void {
   if (!bankReady) return;
+  clearModalError("#modal-add-error");
   ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
   ($("#add-value") as HTMLTextAreaElement).value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
@@ -436,6 +543,7 @@ function openAddModal(label?: string): void {
 
 function closeAddModal(): void {
   $("#modal-add").hidden = true;
+  clearModalError("#modal-add-error");
 }
 
 $("#add-btn").onclick = () => openAddModal();
@@ -443,6 +551,9 @@ $("#modal-add-close").onclick = closeAddModal;
 $("#modal-add-cancel").onclick = closeAddModal;
 $("#modal-add-save").onclick = async () => {
   if (!bankReady) return;
+  const saveBtn = $("#modal-add-save") as HTMLButtonElement;
+  if (saveBtn.disabled || working.has(saveBtn)) return;
+  clearModalError("#modal-add-error");
   const label = ($("#add-label") as HTMLInputElement).value.trim();
   const val = ($("#add-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#add-review") as HTMLInputElement).checked;
@@ -460,21 +571,38 @@ $("#modal-add-save").onclick = async () => {
     required: false,
     value: [val],
   };
-  const r = await bg<CaptureReply | { error?: string } | undefined>({
-    type: "capture",
-    host: BASICS_HOST,
-    fields: [f],
-  });
-  if (r && "added" in r) {
+  const done = busy(saveBtn, "Adding…");
+  try {
+    const cap = await bgMutate<CaptureReply>(
+      {
+        type: "capture",
+        host: BASICS_HOST,
+        fields: [f],
+      },
+      "Could not save answer. Try again.",
+    );
+    if (!cap.ok || !("added" in cap.data)) {
+      const err = cap.ok ? friendlyError("", "Could not save answer. Try again.") : cap.error;
+      showModalError("#modal-add-error", err);
+      return;
+    }
     if (review) {
       const key = answerKey(f);
-      await bg({ type: "editAnswer", key, value: [val], review: true });
+      const ed = await bgMutate(
+        { type: "editAnswer", key, value: [val], review: true },
+        "Answer was saved, but the review flag could not be set. Try again.",
+      );
+      if (!ed.ok) {
+        showModalError("#modal-add-error", ed.error);
+        await refresh();
+        return;
+      }
     }
     closeAddModal();
     toast("Answer added to bank.");
     await refresh();
-  } else {
-    toast("Could not save answer.");
+  } finally {
+    done();
   }
 };
 
@@ -2024,10 +2152,39 @@ if (clearMarksBtn) {
 
 $("#basic-save").onclick = () => { void saveBasics(); };
 $("#filter").oninput = render;
+async function saveSelfIdSetting(targetChecked: boolean): Promise<void> {
+  if (!bankReady) return;
+  const box = $("#selfid") as HTMLInputElement;
+  if (box.disabled) return;
+  const prev = !targetChecked;
+  const retryBtn = $("#settings-error-retry") as HTMLButtonElement | null;
+  box.checked = targetChecked;
+  box.disabled = true;
+  if (retryBtn) retryBtn.disabled = true;
+  clearBannerError("#settings-error");
+  try {
+    const res = await bgMutate(
+      { type: "setSettings", settings: { captureSelfId: targetChecked } },
+      "Could not save Voluntary Self-ID setting. Try again.",
+    );
+    if (!res.ok) {
+      box.checked = prev;
+      showBannerError("#settings-error", res.error, () => {
+        void saveSelfIdSetting(targetChecked);
+      });
+      return;
+    }
+    toast(targetChecked ? "Voluntary Self-ID answers enabled." : "Voluntary Self-ID answers disabled.");
+    await refresh();
+  } finally {
+    box.disabled = !bankReady;
+    if (retryBtn) retryBtn.disabled = false;
+  }
+}
+
 $("#selfid").onchange = async () => {
   if (!bankReady) return;
-  await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
-  await refresh();
+  await saveSelfIdSetting(($("#selfid") as HTMLInputElement).checked);
 };
 // "Type into search-as-you-type fields" is kept (chrome.storage.local), so the panel's Fill and the shortcut use it too.
 const typeaheadBox = $("#typeahead") as HTMLInputElement | null;
@@ -2085,12 +2242,40 @@ if (providerSelect) {
     }
   };
 }
+async function saveDisabledSetting(targetChecked: boolean): Promise<void> {
+  if (!bankReady || !current || !host) return;
+  const box = $("#disabled") as HTMLInputElement;
+  if (box.disabled) return;
+  const prev = !targetChecked;
+  const retryBtn = $("#settings-error-retry") as HTMLButtonElement | null;
+  box.checked = targetChecked;
+  box.disabled = true;
+  if (retryBtn) retryBtn.disabled = true;
+  clearBannerError("#settings-error");
+  const hosts = withHostDisabled(current.settings.disabledHosts, host, targetChecked);
+  try {
+    const res = await bgMutate(
+      { type: "setSettings", settings: { disabledHosts: hosts } },
+      "Could not save site setting. Try again.",
+    );
+    if (!res.ok) {
+      box.checked = prev;
+      showBannerError("#settings-error", res.error, () => {
+        void saveDisabledSetting(targetChecked);
+      });
+      return;
+    }
+    toast(targetChecked ? `Disabled on ${host}.` : `Enabled on ${host}.`);
+    await refresh();
+  } finally {
+    box.disabled = !bankReady;
+    if (retryBtn) retryBtn.disabled = false;
+  }
+}
+
 $("#disabled").onchange = async () => {
   if (!bankReady || !current || !host) return;
-  const on = ($("#disabled") as HTMLInputElement).checked;
-  const hosts = withHostDisabled(current.settings.disabledHosts, host, on);
-  await bg({ type: "setSettings", settings: { disabledHosts: hosts } });
-  await refresh();
+  await saveDisabledSetting(($("#disabled") as HTMLInputElement).checked);
 };
 $("#export").onclick = async () => {
   if (!bankReady || !current) return;
