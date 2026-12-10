@@ -244,7 +244,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 				}
 				return nil, err
 			}
-			p, keep, err := d.posting(b, j, company, seen)
+			p, keep, err := d.posting(b, j, alsoAt[i], company, seen)
 			if err != nil || !keep {
 				return nil, err
 			}
@@ -320,7 +320,7 @@ func listedPosting(company string, j listJob) posting.Posting {
 	}
 }
 
-func (d detail) posting(b sources.Board, list listJob, company string, seen time.Time) (posting.Posting, bool, error) {
+func (d detail) posting(b sources.Board, list listJob, also []listJob, company string, seen time.Time) (posting.Posting, bool, error) {
 	state := strings.TrimSpace(d.State)
 	if d.IsInternal || (state != "" && !strings.EqualFold(state, "published")) {
 		return posting.Posting{}, false, nil
@@ -370,7 +370,7 @@ func (d detail) posting(b sources.Board, list listJob, company string, seen time
 		ATS:         posting.Workable,
 		Company:     company,
 		Title:       srcutil.Title(title),
-		Location:    d.where(list),
+		Location:    d.where(list, also),
 		Remote:      d.remote(list),
 		Department:  dept,
 		URL:         rawURL,
@@ -391,19 +391,32 @@ func (d detail) remote(list listJob) bool {
 	return false
 }
 
-func (d detail) where(list listJob) string {
+func (d detail) where(list listJob, also []listJob) string {
+	var parts []string
 	for _, loc := range d.Locations {
 		if loc.Hidden {
 			continue
 		}
 		if p := loc.place.join(); p != "" {
-			return p
+			parts = append(parts, p)
 		}
 	}
-	if p := d.Location.join(); p != "" {
-		return p
+	if len(parts) == 0 {
+		if p := d.Location.join(); p != "" {
+			parts = append(parts, p)
+		}
 	}
-	return joinComma(list.City, list.State, list.Country)
+	if len(parts) == 0 {
+		if p := joinComma(list.City, list.State, list.Country); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	for _, other := range also {
+		if p := joinComma(other.City, other.State, other.Country); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return srcutil.JoinDistinct("; ", parts...)
 }
 
 func (p place) join() string { return joinComma(p.City, p.Region, p.Country) }
