@@ -719,6 +719,15 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 		for _, s := range boards.Stale {
 			counts.StaleBoards = append(counts.StaleBoards, staleBoardLine(s, at))
 		}
+		if boards.stalePrefixes != nil {
+			opts.StaleBoardPrefixes = boards.stalePrefixes
+		} else if len(boards.Stale) > 0 {
+			stale := make(map[string]bool, len(boards.Stale))
+			for _, s := range boards.Stale {
+				stale[sources.Board{ATS: posting.ATS(s.ATS), Token: s.Token}.KeyPrefix()] = true
+			}
+			opts.StaleBoardPrefixes = stale
+		}
 		counts.ClockBehind = boards.ClockBehind
 		counts.MassDead = boards.MassDead
 		counts.ShortDead = boards.ShortDead

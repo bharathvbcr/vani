@@ -537,6 +537,7 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		health.fetches = w.fetchSnapshot()
 	}
 	boards.Stale, boards.StaleCount, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
+	boards.stalePrefixes = health.stalePrefixes(w.watchedBoards(), at)
 	for _, s := range boards.Stale {
 		w.warnf("stale board: %s", staleBoardLine(s, at))
 	}

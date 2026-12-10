@@ -510,6 +510,9 @@ type boardsReport struct {
 	// all is every tried board, uncut, for this process (board health and the
 	// empty list). Never written.
 	all []boardReport
+	// stalePrefixes is the complete set of stale board key prefixes from
+	// board health (without maxStaleListed), for digest filtering. Never written.
+	stalePrefixes map[string]bool
 }
 
 // boardReport is one board in one run.
