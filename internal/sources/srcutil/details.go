@@ -168,6 +168,20 @@ func (m *DetailMisses) Refusal(ctx context.Context, n int, err error) error {
 // unusableAt is whether Fetch[n] is an unusable stored row.
 func (p DetailPlan) unusableAt(n int) bool { return n >= p.New && n < p.New+p.Unusable }
 
+// ListedVerdict is the three-state prefilter verdict on a listed row before
+// any detail request.
+type ListedVerdict uint8
+
+const (
+	// ListedKeep keeps the row as a regular fresh row.
+	ListedKeep ListedVerdict = iota
+	// ListedDeferForDescription schedules the row in the lower-priority Verify
+	// tier so its description can be fetched and checked post-fetch.
+	ListedDeferForDescription
+	// ListedDrop drops the row at listing time without spending a detail request.
+	ListedDrop
+)
+
 // DetailRow is what the bounded detail step knows about one listed row before
 // any detail request.
 type DetailRow struct {
@@ -179,8 +193,14 @@ type DetailRow struct {
 	// was stored. It is re-read ahead of the stored rows whose turn it is.
 	Changed bool
 	// Drop is whether a new row is dropped before any request (a source's
-	// DropListed). It is ignored on a stored row.
+	// DropListed / ClassifyListed). It is ignored on a stored row.
 	Drop bool
+	// Verify is whether a new row needs its description fetched before deciding
+	// whether to drop it (ListedDeferForDescription). Verify rows are allocated
+	// detail budget after unusable stored rows and regular fresh rows, ahead of
+	// changed and scheduled refreshes; unallocated Verify rows are counted in
+	// DetailPlan.Deferred. It is ignored on a stored or dropped row.
+	Verify bool
 	// Unusable is whether the stored row's text must not be reused: the ledger
 	// could not read it back, so the stored posting has no description
 	// (Marked: an explicit mark beside the stored postings, never inferred from
@@ -191,6 +211,16 @@ type DetailRow struct {
 	// read (past the limit, or its read missed) is held, not listed and not aged
 	// (DetailPlan.Held). It is ignored on a row that is not Stored.
 	Unusable bool
+}
+
+// ApplyListed sets r.Drop or r.Verify from a three-state ListedVerdict.
+func (r *DetailRow) ApplyListed(v ListedVerdict) {
+	switch v {
+	case ListedDrop:
+		r.Drop = true
+	case ListedDeferForDescription:
+		r.Verify = true
+	}
 }
 
 // Marked is whether the adapter's Options.Unusable (nil marks none) marks the
@@ -204,11 +234,16 @@ func Marked(unusable func(posting.Key) bool, k posting.Key) bool {
 // DetailPlan is which listed rows get a detail request. Each slice holds row
 // indexes.
 type DetailPlan struct {
-	// Fetch is the rows that get a detail request, in order: the new rows,
-	// then the changed stored rows, then the stored rows whose turn it is.
+	// Fetch is the rows that get a detail request, in order: regular fresh new
+	// rows, then Verify new rows, then unusable stored rows, then changed stored
+	// rows, then stored rows whose turn it is.
 	Fetch []int
-	// New is how many of Fetch, from its start, are new rows.
+	// New is how many of Fetch, from its start, are new rows (regular fresh
+	// plus Verify).
 	New int
+	// Verify is how many of Fetch[:New], at its end, are Verify rows
+	// (DetailRow.Verify).
+	Verify int
 	// Unusable is how many of Fetch, right after the New rows, are stored rows
 	// whose text is unusable (DetailRow.Unusable). They come ahead of the other
 	// stored rows and take their room from the new rows, but only up to the limit.
@@ -222,26 +257,25 @@ type DetailPlan struct {
 	// Reuse is the stored rows returned as stored, with no request: those not
 	// due a re-read, and those whose re-read did not fit.
 	Reuse []int
-	// Deferred is how many new rows were past the cap.
+	// Deferred is how many new rows (regular fresh and Verify) were past the cap.
 	Deferred int
 	// Prefiltered is how many new rows were dropped.
 	Prefiltered int
 }
 
 // PlanDetails plans the detail requests for rows on day, at most limit of
-// them. New rows come first and those past limit are deferred; stored rows with
-// unusable text follow, read ahead of every other stored row and taking their
-// room from the new rows, but only up to limit (the rest are Held);
-// changed stored rows, then stored rows whose RefreshTurn it is, fill what room is left, and a
-// stored row whose re-read does not fit is reused. Every row lands in exactly
-// one of Fetch, Reuse, Held, Deferred or Prefiltered.
+// them. Budget is allocated in order: unusable stored rows (overflow Held),
+// regular fresh rows (overflow Deferred), Verify rows (overflow Deferred),
+// changed stored rows (overflow Reuse), and scheduled refreshes (overflow
+// Reuse). Every row lands in exactly one of Fetch, Reuse, Held, Deferred or
+// Prefiltered.
 //
 // A caller without stored postings must refuse a plan with Deferred > 0: it
 // cannot tell a deferred row from a stored one, and leaving out a stored one
 // would age it as absent.
 func PlanDetails(rows []DetailRow, day, limit int) DetailPlan {
 	var p DetailPlan
-	var fresh, unusable, changed, scheduled []int
+	var fresh, verify, unusable, changed, scheduled []int
 	for i, r := range rows {
 		switch {
 		case r.Stored && r.Unusable:
@@ -254,6 +288,8 @@ func PlanDetails(rows []DetailRow, day, limit int) DetailPlan {
 			p.Reuse = append(p.Reuse, i)
 		case r.Drop:
 			p.Prefiltered++
+		case r.Verify:
+			verify = append(verify, i)
 		default:
 			fresh = append(fresh, i)
 		}
@@ -264,11 +300,18 @@ func PlanDetails(rows []DetailRow, day, limit int) DetailPlan {
 		unusable = unusable[:limit]
 	}
 	if room := max(limit-len(unusable), 0); len(fresh) > room {
-		p.Deferred = len(fresh) - room
+		p.Deferred += len(fresh) - room
 		fresh = fresh[:room]
 	}
-	p.New, p.Unusable = len(fresh), len(unusable)
-	p.Fetch = append(fresh, unusable...)
+	if room := max(limit-len(unusable)-len(fresh), 0); len(verify) > room {
+		p.Deferred += len(verify) - room
+		verify = verify[:room]
+	}
+	p.New, p.Verify, p.Unusable = len(fresh)+len(verify), len(verify), len(unusable)
+	p.Fetch = make([]int, 0, len(fresh)+len(verify)+len(unusable))
+	p.Fetch = append(p.Fetch, fresh...)
+	p.Fetch = append(p.Fetch, verify...)
+	p.Fetch = append(p.Fetch, unusable...)
 	for _, group := range [][]int{changed, scheduled} {
 		room := max(limit-len(p.Fetch), 0)
 		if len(group) > room {

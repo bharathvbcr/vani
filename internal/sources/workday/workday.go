@@ -93,6 +93,14 @@ type Options struct {
 	// no stored posting that DropListed drops is neither fetched nor returned
 	// (it would be dropped before triage anyway). Nil drops nothing.
 	DropListed func(p posting.Posting) bool
+	// ClassifyListed, when set, classifies a new listed row into ListedKeep,
+	// ListedDeferForDescription (Verify tier), or ListedDrop. Takes precedence
+	// over DropListed when set.
+	ClassifyListed func(p posting.Posting) srcutil.ListedVerdict
+	// DropFetched, when set, is evaluated on each fetched Verify row (that is
+	// not already stored) before emitting it; true drops the posting and counts
+	// it in Stats.Prefiltered.
+	DropFetched func(p posting.Posting) bool
 	// Report, when set, receives each listed board's counts, once, whether the
 	// board then succeeded or failed on a detail.
 	Report func(sources.Board, Stats)
@@ -311,8 +319,12 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 	for i, row := range rows {
 		sp, ok := stored[row.ExternalPath]
 		plan[i] = srcutil.DetailRow{ID: row.ExternalPath, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, sp.Key)}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(listedPosting(b, tenant, row))
+		if !ok && s.opt != nil {
+			if s.opt.ClassifyListed != nil {
+				plan[i].ApplyListed(s.opt.ClassifyListed(listedPosting(b, tenant, row)))
+			} else if s.opt.DropListed != nil {
+				plan[i].Drop = s.opt.DropListed(listedPosting(b, tenant, row))
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
@@ -357,6 +369,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 	}
 	keptStored := map[int]posting.Key{} // missed rows listed as the stored posting their path names
 	storedNew := ""                     // a "new" row whose posting turned out stored under a path that does not name it
+	verifiedDrops := 0
 	res, err := srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl,
 		// A missed new row is left out the way a deferred one is, so it needs the
@@ -365,7 +378,14 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 		CanDefer: s.opt != nil && unmatched == 0,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, base, host, tenant, site, rows[i], b, seen)
-			return &p, err
+			if err != nil {
+				return nil, err
+			}
+			if plan[i].Verify && !storedKeys[p.Key] && s.opt != nil && s.opt.DropFetched != nil && s.opt.DropFetched(p) {
+				verifiedDrops++
+				return nil, nil
+			}
+			return &p, nil
 		},
 		Reuse: func(i int) posting.Posting {
 			p := stored[rows[i].ExternalPath]
@@ -426,6 +446,7 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 		},
 	}.Run(ctx)
 	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Prefiltered += verifiedDrops
 	if err != nil {
 		return nil, err
 	}

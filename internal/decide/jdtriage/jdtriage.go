@@ -239,6 +239,32 @@ func Render(title, location, description, summary string) ([]byte, bool) {
 	return []byte(full[:cut]), true
 }
 
+// Description extracts the posting description from a context rendered by
+// Render (skipping any optional "Target roles:" header and the "Title:" /
+// "Location:" header lines). Returns "" when ctx does not match the layout.
+func Description(ctx []byte) string {
+	s := string(ctx)
+	if strings.HasPrefix(s, "Target roles: ") {
+		_, rest, ok := strings.Cut(s, "\n\n")
+		if !ok {
+			return ""
+		}
+		s = rest
+	}
+	if !strings.HasPrefix(s, "Title: ") {
+		return ""
+	}
+	_, afterLoc, ok := strings.Cut(s, "\nLocation: ")
+	if !ok {
+		return ""
+	}
+	_, desc, ok := strings.Cut(afterLoc, "\n\n")
+	if !ok {
+		return ""
+	}
+	return desc
+}
+
 // NormalizeSummary collapses whitespace runs to one space and trims, and
 // refuses a summary over MaxTargetSummaryBytes.
 func NormalizeSummary(s string) (string, error) {

@@ -47,7 +47,7 @@ func TestEvaluateTitle(t *testing.T) {
 		"Remote Engineer":         "", // read, but no rule drops it
 		"":                        "",
 	} {
-		a, reason, dropped := p.EvaluateTitle(title, "")
+		a, reason, dropped := p.EvaluateTitle(title, "Build distributed systems.")
 		if dropped != (want != "") || reason != want {
 			t.Errorf("%q: dropped %v reason %q, want %q", title, dropped, reason, want)
 		}
@@ -58,8 +58,14 @@ func TestEvaluateTitle(t *testing.T) {
 			t.Errorf("%q: backend %q", title, a.Backend)
 		}
 	}
+	// Staff title abstains on an empty or whitespace description.
+	for _, blank := range []string{"", "   \n\t "} {
+		if a, reason, dropped := p.EvaluateTitle("Staff Software Engineer", blank); dropped || reason != "" || a.Slots != nil {
+			t.Errorf("blank desc %q: got (%+v, %q, %v), want abstain", blank, a, reason, dropped)
+		}
+	}
 	// A dropped title records every slot it read, not only the dropping one.
-	a, _, _ := p.EvaluateTitle("Staff Sales Remote", "")
+	a, _, _ := p.EvaluateTitle("Staff Sales Remote", "Build distributed systems.")
 	if len(a.Slots) != 3 || a.Slots["work_mode"].Value != "remote" || a.Slots["role_fit"].Reading != decide.Answered {
 		t.Fatalf("answer %+v", a)
 	}

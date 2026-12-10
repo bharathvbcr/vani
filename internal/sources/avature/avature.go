@@ -221,6 +221,14 @@ type Options struct {
 	// (no description). A new row it drops is neither fetched nor returned. It
 	// applies only with Stored. Nil drops nothing.
 	DropListed func(p posting.Posting) bool
+	// ClassifyListed, when set, classifies a new listing card into ListedKeep,
+	// ListedDeferForDescription (Verify tier), or ListedDrop. Applies only with
+	// Stored and takes precedence over DropListed when set.
+	ClassifyListed func(p posting.Posting) srcutil.ListedVerdict
+	// DropFetched, when set, is evaluated on each fetched Verify row before
+	// emitting it; true drops the posting and counts it in Stats.Prefiltered.
+	// Applies only with Stored.
+	DropFetched func(p posting.Posting) bool
 	// Report, when set, receives each listed board's counts.
 	Report func(sources.Board, Stats)
 	// Wait spaces a board's requests (srcutil.Pacer.Sleep); nil is
@@ -328,17 +336,30 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		keys[i] = key
 		_, ok := stored[key]
 		plan[i] = srcutil.DetailRow{ID: r.id, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
-		if !ok && bounded && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(posting.Posting{ATS: posting.Avature, Company: b.Company, Title: r.title, Location: r.location})
+		if !ok && bounded {
+			listed := posting.Posting{ATS: posting.Avature, Company: b.Company, Title: r.title, Location: r.location}
+			if s.opt.ClassifyListed != nil {
+				plan[i].ApplyListed(s.opt.ClassifyListed(listed))
+			} else if s.opt.DropListed != nil {
+				plan[i].Drop = s.opt.DropListed(listed)
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), limit)
 	stats.Deferred, stats.Prefiltered = pl.Deferred, pl.Prefiltered
+	verifiedDrops := 0
 	res, err := srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl, CanDefer: bounded,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, st, b, token, rows[i], seen)
-			return &p, err
+			if err != nil {
+				return nil, err
+			}
+			if plan[i].Verify && bounded && s.opt.DropFetched != nil && s.opt.DropFetched(p) {
+				verifiedDrops++
+				return nil, nil
+			}
+			return &p, nil
 		},
 		Reuse: func(i int) posting.Posting {
 			p := stored[keys[i]]
@@ -362,6 +383,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		DoneErr: func(err error) error { return fmt.Errorf("avature %q: %w", b.Token, err) },
 	}.Run(ctx)
 	stats.Gone, stats.Reused, stats.Fetched, stats.Refreshed, stats.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	stats.Prefiltered += verifiedDrops
 	if err != nil {
 		return nil, err
 	}

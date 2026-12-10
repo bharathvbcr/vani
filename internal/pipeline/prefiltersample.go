@@ -169,6 +169,24 @@ func (p DropPolicy) ListedDropsRecorded(rec func(post posting.Posting, rule stri
 	}
 }
 
+// ListedVerdictRecorded is ListedVerdict that also tells rec each row it drops
+// (ListedDrop), with the rule that dropped it, before it answers. Rows deferred
+// for description verification (ListedDeferForDescription) are not recorded
+// here; they are recorded post-fetch if dropped. rec runs on the adapters'
+// goroutines and must be safe for concurrent use; nil records nothing.
+func (p DropPolicy) ListedVerdictRecorded(rec func(post posting.Posting, rule string)) func(posting.Posting) ListedVerdict {
+	if !p.Prefilters() {
+		return nil
+	}
+	return func(post posting.Posting) ListedVerdict {
+		v, reason := p.ClassifyListed(post)
+		if v == ListedDrop && rec != nil {
+			rec(post, PrefilterRule(reason))
+		}
+		return v
+	}
+}
+
 type prefilterWeek struct {
 	// Seen counts the drops this week's runs reported, a row listed on several
 	// days once for each: the sample is drawn from rows, so Seen is a bound on

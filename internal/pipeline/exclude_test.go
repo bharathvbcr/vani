@@ -76,7 +76,7 @@ func TestEvaluatePostingExclusionFirst(t *testing.T) {
 	if a, why, ok := p.EvaluatePosting(posting.Posting{Title: "Staff Intern"}); !ok || a.Backend != ExcludeBackend || !strings.HasPrefix(why, "excluded: ") {
 		t.Errorf("(%v, %q, %v)", a, why, ok)
 	}
-	if a, _, ok := p.EvaluatePosting(posting.Posting{Title: "Staff Engineer"}); !ok || a.Backend != TitleBackend {
+	if a, _, ok := p.EvaluatePosting(posting.Posting{Title: "Staff Engineer", Description: "Build distributed systems."}); !ok || a.Backend != TitleBackend {
 		t.Errorf("title reading: (%v, %v)", a, ok)
 	}
 	if _, _, ok := p.EvaluatePosting(posting.Posting{Title: "Engineer"}); ok {

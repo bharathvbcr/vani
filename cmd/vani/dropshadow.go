@@ -96,7 +96,7 @@ func (d *dropShadower) Decide(ctx context.Context, q decide.Question) (decide.An
 // shadow reading yet, in q's slot order.
 func (d *dropShadower) candidates(q decide.Question, a decide.Answer) []decide.Slot {
 	drop := map[string]bool{}
-	for _, name := range d.policy.DropCandidates(a) {
+	for _, name := range d.policy.DropCandidatesForDescription(a, jdtriage.Description(q.Context)) {
 		drop[name] = true
 	}
 	var out []decide.Slot

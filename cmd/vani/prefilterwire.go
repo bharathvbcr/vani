@@ -51,9 +51,17 @@ func (w *wired) openPrefilterSample() {
 
 // listedDrops is the policy's listing-time drop rule (ListedDrops) that also
 // notes each row it drops, with the rule that dropped it, in the run's sample
-// and counts. It is the DropListed the adapters take.
+// and counts. It is also used as DropFetched for post-fetch Verify rows (the
+// sample never stores descriptions).
 func (w *wired) listedDrops(policy pipeline.DropPolicy) func(posting.Posting) bool {
 	return policy.ListedDropsRecorded(w.notePrefilter)
+}
+
+// listedVerdict is the policy's three-state listing classifier
+// (ListedVerdictRecorded) that notes each ListedDrop row in the run's sample
+// and counts while deferring staff_plus-only rows for description verification.
+func (w *wired) listedVerdict(policy pipeline.DropPolicy) func(posting.Posting) pipeline.ListedVerdict {
+	return policy.ListedVerdictRecorded(w.notePrefilter)
 }
 
 func (w *wired) notePrefilter(p posting.Posting, rule string) {

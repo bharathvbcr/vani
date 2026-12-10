@@ -163,6 +163,13 @@ type Options struct {
 	// search row says of it: its title and the board's company. A new position
 	// it drops is neither fetched nor returned. Nil drops nothing.
 	DropListed func(p posting.Posting) bool
+	// ClassifyListed, when set, classifies a new listed position into
+	// ListedKeep, ListedDeferForDescription (Verify tier), or ListedDrop. Takes
+	// precedence over DropListed when set.
+	ClassifyListed func(p posting.Posting) srcutil.ListedVerdict
+	// DropFetched, when set, is evaluated on each fetched Verify position before
+	// emitting it; true drops the posting and counts it in Stats.Prefiltered.
+	DropFetched func(p posting.Posting) bool
 	// Wait spaces a board's requests (srcutil.Pacer.Sleep); nil is
 	// srcutil.Sleep. A field only so tests need not wait in real time.
 	Wait func(ctx context.Context, d time.Duration) error
@@ -340,7 +347,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 	}
 	seen := s.now()
-	pl, keys, stored, err := s.planDetails(b, domain, ids, seen)
+	pl, keys, stored, rows, err := s.planDetails(b, domain, ids, seen)
 	if err != nil {
 		return nil, err
 	}
@@ -348,11 +355,19 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
+	verifiedDrops := 0
 	res, err := srcutil.DetailStep{
 		Board: b, Rows: len(ids), Plan: pl, CanDefer: s.opt != nil && s.opt.Stored != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, a, host, domain, ids[i], b, seen)
-			return &p, err
+			if err != nil {
+				return nil, err
+			}
+			if rows[i].Verify && s.opt != nil && s.opt.DropFetched != nil && s.opt.DropFetched(p) {
+				verifiedDrops++
+				return nil, nil
+			}
+			return &p, nil
 		},
 		Reuse: func(i int) posting.Posting {
 			p := stored[keys[i]]
@@ -370,6 +385,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		DoneErr: func(err error) error { return fmt.Errorf("eightfold %q: %w", b.Token, err) },
 	}.Run(ctx)
 	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Prefiltered += verifiedDrops
 	if err != nil {
 		return nil, err
 	}
@@ -383,9 +399,10 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 // are past MaxDetails and wait for a later run (deferred: not returned, and
 // not stored, so their absence ages nothing). Deferral needs the stored
 // postings; without them the board fails.
-func (s *source) planDetails(b sources.Board, domain string, ids []listing, seen time.Time) (srcutil.DetailPlan, []posting.Key, map[posting.Key]posting.Posting, error) {
+func (s *source) planDetails(b sources.Board, domain string, ids []listing, seen time.Time) (srcutil.DetailPlan, []posting.Key, map[posting.Key]posting.Posting, []srcutil.DetailRow, error) {
 	stored := map[posting.Key]posting.Posting{}
 	var drop func(posting.Posting) bool
+	var classify func(posting.Posting) srcutil.ListedVerdict
 	if s.opt != nil {
 		if s.opt.Stored != nil {
 			for _, p := range s.opt.Stored(b) {
@@ -393,6 +410,7 @@ func (s *source) planDetails(b sources.Board, domain string, ids []listing, seen
 			}
 		}
 		drop = s.opt.DropListed
+		classify = s.opt.ClassifyListed
 	}
 	company := b.Company
 	if company == "" {
@@ -403,22 +421,27 @@ func (s *source) planDetails(b sources.Board, domain string, ids []listing, seen
 	for i, l := range ids {
 		key, err := posting.EightfoldKey(domain, l.id)
 		if err != nil {
-			return srcutil.DetailPlan{}, nil, nil, fmt.Errorf("eightfold %q: position %s: %w", b.Token, l.id, err)
+			return srcutil.DetailPlan{}, nil, nil, nil, fmt.Errorf("eightfold %q: position %s: %w", b.Token, l.id, err)
 		}
 		keys[i] = key
 		_, ok := stored[key]
 		rows[i] = srcutil.DetailRow{ID: l.id, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
-		if !ok && drop != nil {
-			rows[i].Drop = drop(posting.Posting{ATS: posting.Eightfold, Company: company, Title: srcutil.Title(l.name)})
+		if !ok {
+			listed := posting.Posting{ATS: posting.Eightfold, Company: company, Title: srcutil.Title(l.name)}
+			if classify != nil {
+				rows[i].ApplyListed(classify(listed))
+			} else if drop != nil {
+				rows[i].Drop = drop(listed)
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(rows, srcutil.Day(seen), MaxDetails)
 	if pl.Deferred > 0 && (s.opt == nil || s.opt.Stored == nil) {
 		// Without the stored postings a deferred position could not be told
 		// from a stored one left out, which would age it as absent.
-		return srcutil.DetailPlan{}, nil, nil, fmt.Errorf("eightfold %q: %w: %d positions deferred", b.Token, srcutil.ErrTooManyPostings, pl.Deferred)
+		return srcutil.DetailPlan{}, nil, nil, nil, fmt.Errorf("eightfold %q: %w: %d positions deferred", b.Token, srcutil.ErrTooManyPostings, pl.Deferred)
 	}
-	return pl, keys, stored, nil
+	return pl, keys, stored, rows, nil
 }
 
 // get fetches one PCSX endpoint and returns its data, checking the envelope.

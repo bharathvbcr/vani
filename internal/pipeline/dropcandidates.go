@@ -10,11 +10,22 @@ import "github.com/bharathvbcr/decide"
 // It reads the answer only and decides nothing: callers use it to know which
 // readings are worth a second opinion before the drop is applied.
 func (p DropPolicy) DropCandidates(a decide.Answer) []string {
+	return p.DropCandidatesForDescription(a, "")
+}
+
+// DropCandidatesForDescription is DropCandidates with description used to guard
+// seniority = staff_plus readings via expyears.BelowStaff before matching
+// p.Rules (matching EvaluateForDescription).
+func (p DropPolicy) DropCandidatesForDescription(a decide.Answer, description string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, rule := range p.Rules {
 		sr, ok := a.Slots[rule.Slot]
-		if !ok || seen[rule.Slot] || sr.Reading != decide.Answered || !contains(rule.Values, sr.Value) {
+		if !ok || seen[rule.Slot] || sr.Reading != decide.Answered {
+			continue
+		}
+		val := p.effectiveValue(rule.Slot, sr, description)
+		if !contains(rule.Values, val) {
 			continue
 		}
 		if _, ok := p.calibrated(slotBackend(a, sr), sr, rule); ok {

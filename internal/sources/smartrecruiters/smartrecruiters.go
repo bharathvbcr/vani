@@ -178,6 +178,13 @@ type Options struct {
 	// text (no description). A new row it drops is neither fetched nor returned.
 	// Nil drops nothing.
 	DropListed func(p posting.Posting) bool
+	// ClassifyListed, when set, classifies a new listed row into ListedKeep,
+	// ListedDeferForDescription (Verify tier), or ListedDrop. Takes precedence
+	// over DropListed when set.
+	ClassifyListed func(p posting.Posting) srcutil.ListedVerdict
+	// DropFetched, when set, is evaluated on each fetched Verify row before
+	// emitting it; true drops the posting and counts it in Stats.Prefiltered.
+	DropFetched func(p posting.Posting) bool
 	// Report, when set, receives each listed board's counts, once, whether the
 	// board then succeeded or failed on a detail.
 	Report func(sources.Board, Stats)
@@ -542,8 +549,12 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		if ok {
 			stamp, _ := parseStamp(r.ReleasedDate) // read by list
 			plan[i].Changed = !p.PostedAt.Equal(stamp)
-		} else if s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(listedPosting(b, r))
+		} else if s.opt != nil {
+			if s.opt.ClassifyListed != nil {
+				plan[i].ApplyListed(s.opt.ClassifyListed(listedPosting(b, r)))
+			} else if s.opt.DropListed != nil {
+				plan[i].Drop = s.opt.DropListed(listedPosting(b, r))
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
@@ -554,11 +565,19 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 			srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
 	}
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
+	verifiedDrops := 0
 	res, err := srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, pace, company, b, rows[i], seen)
-			return &p, err
+			if err != nil {
+				return nil, err
+			}
+			if plan[i].Verify && s.opt != nil && s.opt.DropFetched != nil && s.opt.DropFetched(p) {
+				verifiedDrops++
+				return nil, nil
+			}
+			return &p, nil
 		},
 		Reuse: func(i int) posting.Posting {
 			p := stored[keys[i]]
@@ -579,6 +598,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
 	}.Run(ctx)
 	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Prefiltered += verifiedDrops
 	if err != nil {
 		return nil, err
 	}

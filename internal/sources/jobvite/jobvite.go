@@ -105,6 +105,13 @@ type Options struct {
 	// DropListed reports whether the engine drops a posting before triage from
 	// what its list row says (title, place, company). Nil drops nothing.
 	DropListed func(p posting.Posting) bool
+	// ClassifyListed, when set, classifies a new listed row into ListedKeep,
+	// ListedDeferForDescription (Verify tier), or ListedDrop. Takes precedence
+	// over DropListed when set.
+	ClassifyListed func(p posting.Posting) srcutil.ListedVerdict
+	// DropFetched, when set, is evaluated on each fetched Verify row before
+	// emitting it; true drops the posting and counts it in Stats.Prefiltered.
+	DropFetched func(p posting.Posting) bool
 	// Report receives each listed board's counts, once.
 	Report func(sources.Board, Stats)
 	// Wait spaces the board's requests; nil is srcutil.Sleep.
@@ -285,8 +292,13 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		keys[i] = key
 		_, ok := stored[key]
 		plan[i] = srcutil.DetailRow{ID: r.id, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key)}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(posting.Posting{ATS: posting.Jobvite, Company: company(b), Title: r.title, Location: r.place})
+		if !ok && s.opt != nil {
+			listed := posting.Posting{ATS: posting.Jobvite, Company: company(b), Title: r.title, Location: r.place}
+			if s.opt.ClassifyListed != nil {
+				plan[i].ApplyListed(s.opt.ClassifyListed(listed))
+			} else if s.opt.DropListed != nil {
+				plan[i].Drop = s.opt.DropListed(listed)
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
@@ -295,11 +307,19 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 			srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
 	}
 	st.Deferred, st.Prefiltered = pl.Deferred, pl.Prefiltered
+	verifiedDrops := 0
 	res, err := srcutil.DetailStep{
 		Board: b, Rows: len(rows), Plan: pl, CanDefer: s.opt != nil,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			p, err := s.detail(ctx, pace, b, rows[i], keys[i], seen)
-			return &p, err
+			if err != nil {
+				return nil, err
+			}
+			if plan[i].Verify && s.opt != nil && s.opt.DropFetched != nil && s.opt.DropFetched(p) {
+				verifiedDrops++
+				return nil, nil
+			}
+			return &p, nil
 		},
 		Reuse: func(i int) posting.Posting {
 			p := stored[keys[i]]
@@ -313,6 +333,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
 	}.Run(ctx)
 	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Prefiltered += verifiedDrops
 	if err != nil {
 		return nil, err
 	}

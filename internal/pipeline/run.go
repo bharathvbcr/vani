@@ -4,9 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/expyears"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
+)
+
+// ListedVerdict is the three-state prefilter verdict on a listed row before
+// its detail page is fetched.
+type ListedVerdict = srcutil.ListedVerdict
+
+const (
+	// ListedKeep keeps the row as a regular fresh row.
+	ListedKeep = srcutil.ListedKeep
+	// ListedDeferForDescription schedules the row in the lower-priority Verify
+	// tier so its description can be fetched and checked post-fetch.
+	ListedDeferForDescription = srcutil.ListedDeferForDescription
+	// ListedDrop drops the row at listing time without spending a detail request.
+	ListedDrop = srcutil.ListedDrop
 )
 
 // TitleDrops reports whether the policy drops a posting by its title alone (a
@@ -19,6 +36,62 @@ func (p DropPolicy) TitleDrops() func(string) bool {
 	return func(title string) bool {
 		_, _, dropped := p.EvaluatePosting(posting.Posting{Title: title})
 		return dropped
+	}
+}
+
+// ClassifyListed returns the three-state listing verdict for post. It returns
+// ListedDrop when an exclusion or non-staff title rule drops post,
+// ListedDeferForDescription when EvaluateTitle would drop only on a staff_plus
+// reading and post has no description yet, and ListedKeep otherwise.
+func (p DropPolicy) ClassifyListed(post posting.Posting) (ListedVerdict, string) {
+	if why, ok := p.excluded(post); ok {
+		return ListedDrop, why
+	}
+	if p.ReadTitle == nil {
+		return ListedKeep, ""
+	}
+	reads := p.ReadTitle(post.Title)
+	if len(reads) == 0 {
+		return ListedKeep, ""
+	}
+	var staffReason string
+	for _, rule := range p.Rules {
+		for _, r := range reads {
+			if r.Slot != rule.Slot || !contains(rule.Values, r.Value) {
+				continue
+			}
+			reason := fmt.Sprintf("slot %q = %q: title matched %q", r.Slot, r.Value, r.Matched)
+			if isStaffReading(r) {
+				if staffReason == "" {
+					staffReason = reason
+				}
+				continue
+			}
+			return ListedDrop, reason
+		}
+	}
+	if staffReason == "" {
+		return ListedKeep, ""
+	}
+	if strings.TrimSpace(post.Description) == "" {
+		return ListedDeferForDescription, ""
+	}
+	if _, below := expyears.BelowStaff(post.Description); below {
+		return ListedKeep, ""
+	}
+	return ListedDrop, staffReason
+}
+
+// ListedVerdict returns a three-state listing classifier for boards whose
+// listing carries no description, or is nil when the policy has neither
+// exclusions nor title readings.
+func (p DropPolicy) ListedVerdict() func(posting.Posting) ListedVerdict {
+	if !p.Prefilters() {
+		return nil
+	}
+	return func(post posting.Posting) ListedVerdict {
+		v, _ := p.ClassifyListed(post)
+		return v
 	}
 }
 

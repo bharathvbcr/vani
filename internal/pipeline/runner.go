@@ -548,15 +548,18 @@ type TitleReading struct {
 // backends must read the posting, and the answer is to be discarded.
 //
 // description is the posting's own text, read only for its year figures: a
-// title read as staff_plus abstains when they ask for fewer than staff-level
-// years (expyears.BelowStaff), since some companies title every role "Staff".
+// title read as staff_plus abstains when description is blank or asks for fewer
+// than staff-level years (expyears.BelowStaff), since some companies title
+// every role "Staff".
 func (p DropPolicy) EvaluateTitle(title, description string) (a decide.Answer, reason string, dropped bool) {
 	if p.ReadTitle == nil {
 		return decide.Answer{}, "", false
 	}
 	reads := p.ReadTitle(title)
 	if slices.ContainsFunc(reads, isStaffReading) {
-		if _, below := expyears.BelowStaff(description); below {
+		if strings.TrimSpace(description) == "" {
+			reads = slices.DeleteFunc(slices.Clone(reads), isStaffReading)
+		} else if _, below := expyears.BelowStaff(description); below {
 			reads = slices.DeleteFunc(slices.Clone(reads), isStaffReading)
 		}
 	}
@@ -588,9 +591,35 @@ func isStaffReading(r TitleReading) bool {
 	return r.Slot == "seniority" && r.Value == expyears.ValueStaff
 }
 
+// modelReadsStaff reports whether a model answer answered seniority as staff_plus.
+func modelReadsStaff(a decide.Answer) bool {
+	sr, ok := a.Slots["seniority"]
+	return ok && sr.Reading == decide.Answered && sr.Value == expyears.ValueStaff
+}
+
+// effectiveValue returns the slot value used when matching p.Rules against a
+// model answer, applying expyears.BelowStaff(description) to seniority =
+// staff_plus without mutating the stored decide.Answer (Rule 7).
+func (p DropPolicy) effectiveValue(slot string, sr decide.SlotReading, description string) string {
+	if slot == "seniority" && sr.Value == expyears.ValueStaff {
+		if level, below := expyears.BelowStaff(description); below {
+			return level
+		}
+	}
+	return sr.Value
+}
+
 // Evaluate maps an answer to Dropped, Unsure or Triaged with a reason that
 // names the slot and value. A confident drop wins over an uncertain slot.
 func (p DropPolicy) Evaluate(a decide.Answer) (posting.Status, string) {
+	return p.EvaluateForDescription(a, "")
+}
+
+// EvaluateForDescription maps an answer to Dropped, Unsure or Triaged using
+// description to guard seniority = staff_plus readings via expyears.BelowStaff
+// before matching p.Rules. Stored decide.Answer annotations remain unchanged
+// (Rule 7).
+func (p DropPolicy) EvaluateForDescription(a decide.Answer, description string) (posting.Status, string) {
 	var unsure []string
 	for _, rule := range p.Rules {
 		sr, ok := a.Slots[rule.Slot]
@@ -602,11 +631,12 @@ func (p DropPolicy) Evaluate(a decide.Answer) (posting.Status, string) {
 			unsure = append(unsure, fmt.Sprintf("slot %q %s", rule.Slot, sr.Reading))
 			continue
 		}
-		if !contains(rule.Values, sr.Value) {
+		val := p.effectiveValue(rule.Slot, sr, description)
+		if !contains(rule.Values, val) {
 			continue
 		}
 		if why, ok := p.calibrated(slotBackend(a, sr), sr, rule); ok {
-			return posting.Dropped, fmt.Sprintf("slot %q = %q: %s", rule.Slot, sr.Value, why)
+			return posting.Dropped, fmt.Sprintf("slot %q = %q: %s", rule.Slot, val, why)
 		}
 	}
 	if len(unsure) > 0 {

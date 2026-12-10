@@ -272,9 +272,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// and new ones the title rule drops are never fetched, so a large board
 	// spends at most workday.MaxDetails requests a run.
 	wd, err := workday.NewWith(d, workday.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st workday.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, workdayFetch(st))
@@ -288,9 +289,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// same bounds (stored postings reused, listed rows prefiltered, at most
 	// smartrecruiters.MaxDetails requests a board a run).
 	sr, err := smartrecruiters.NewWith(d, smartrecruiters.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st smartrecruiters.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, smartRecruitersFetch(st))
@@ -323,9 +325,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// prefiltered, at most dice.MaxDetails calls a board a run), and a window
 	// when the board limits it by age (dice.Stats.Windowed).
 	dc, err := dice.NewWith(d, dice.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st dice.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			if line := diceShortLine(b, st); line != "" {
@@ -372,9 +375,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
 	// rippling.MaxDetails requests a board a run).
 	rp, err := rippling.NewWith(d, rippling.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st rippling.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, ripplingFetch(st))
@@ -388,9 +392,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// postings reused, listed rows prefiltered, at most workable.MaxDetails
 	// requests a board a run).
 	wk, err := workable.NewWith(d, workable.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st workable.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, workableFetch(st))
@@ -404,9 +409,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// so every posting costs one: bounded as Rippling's is, at
 	// talentbrew.MaxDetails pages a board a run.
 	tb, err := talentbrew.NewWith(d, talentbrew.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st talentbrew.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, talentBrewFetch(st))
@@ -434,9 +440,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// A Jobvite list names title and place but no text: a page per new job,
 	// the title rule first, at most jobvite.MaxDetails a run.
 	jv, err := jobvite.NewWith(d, jobvite.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st jobvite.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, jobviteFetch(st))
@@ -450,9 +457,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// reused (re-read on their turn) and new ones the title rule drops are
 	// never fetched, so a run asks for its search pages and the new details.
 	srcs[posting.Eightfold] = eightfold.NewWith(d, eightfold.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st eightfold.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, eightfoldFetch(st))
@@ -462,9 +470,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// postings reused, listed rows prefiltered, at most avature.MaxDetails
 	// requests a board a run).
 	srcs[posting.Avature] = avature.NewWith(d, avature.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:         storedFor,
+		Unusable:       unusable.has,
+		ClassifyListed: w.listedVerdict(policy),
+		DropFetched:    w.listedDrops(policy),
 		Report: func(b sources.Board, st avature.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, avatureFetch(st))
