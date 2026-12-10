@@ -40,6 +40,13 @@ func (p DropPolicy) ListedDrops() func(posting.Posting) bool {
 // reading drops), or is nil when the policy has neither. It is
 // AdvancePlan.TitleDrop.
 func (p DropPolicy) PrefilterDropper() func(ledger.Record) bool {
+	return p.PrefilterDropperProtected(nil)
+}
+
+// PrefilterDropperProtected is PrefilterDropper with mark protection:
+// exclusions are skipped for live records where protect(r.Key) is true,
+// matching Runner.Advance.
+func (p DropPolicy) PrefilterDropperProtected(protect func(posting.Key) bool) func(ledger.Record) bool {
 	if !p.Prefilters() {
 		return nil
 	}
@@ -47,7 +54,7 @@ func (p DropPolicy) PrefilterDropper() func(ledger.Record) bool {
 		if r.Status != posting.Live {
 			return false
 		}
-		_, _, dropped := p.EvaluatePosting(r.Posting)
+		_, _, dropped := p.EvaluatePostingProtected(r.Key, r.Posting, protect)
 		return dropped
 	}
 }

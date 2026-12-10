@@ -166,7 +166,62 @@ func TestRunStartFailure(t *testing.T) {
 }
 
 func TestPrefilterDropperOnlyDropsLivePostings(t *testing.T) {
-	if (DropPolicy{}).TitleDrops() != nil || (DropPolicy{}).PrefilterDropper() != nil {
+	if (DropPolicy{}).TitleDrops() != nil || (DropPolicy{}).PrefilterDropper() != nil || (DropPolicy{}).PrefilterDropperProtected(func(posting.Key) bool { return true }) != nil {
 		t.Fatal("a policy that reads no titles must give nil")
+	}
+}
+
+func TestPrefilterDropperProtectedMatchesRunnerAndOutageAccounting(t *testing.T) {
+	p := DropPolicy{
+		Rules:     titleRules,
+		ReadTitle: readsOn(map[string]TitleReading{"Staff": {Slot: "seniority", Value: "staff_plus"}}),
+		Exclude:   excludeTitle("Intern"),
+	}
+	markedKey := posting.Key("gh:acme:1")
+	unmarkedKey := posting.Key("gh:acme:2")
+	bothKey := posting.Key("gh:acme:3")
+	protect := func(k posting.Key) bool { return k == markedKey || k == bothKey }
+
+	drop := p.PrefilterDropperProtected(protect)
+	if drop == nil {
+		t.Fatal("expected non-nil dropper")
+	}
+	markedRec := ledger.Record{Key: markedKey, Status: posting.Live, Posting: posting.Posting{Key: markedKey, Title: "Engineer Intern"}}
+	unmarkedRec := ledger.Record{Key: unmarkedKey, Status: posting.Live, Posting: posting.Posting{Key: unmarkedKey, Title: "Engineer Intern"}}
+	bothRec := ledger.Record{Key: bothKey, Status: posting.Live, Posting: posting.Posting{Key: bothKey, Title: "Staff Intern"}}
+	scoredRec := unmarkedRec
+	scoredRec.Status = posting.Scored
+
+	if drop(markedRec) {
+		t.Error("protected Live posting matching only an exclusion must not be dropped")
+	}
+	if !drop(unmarkedRec) {
+		t.Error("unprotected Live posting matching an exclusion must be dropped")
+	}
+	if !drop(bothRec) {
+		t.Error("protected Live posting matching a title rule must still be dropped")
+	}
+	if drop(scoredRec) {
+		t.Error("non-Live record must not be dropped")
+	}
+
+	// Listing-time droppers stay unprotected.
+	if !p.TitleDrops()("Engineer Intern") || !p.ListedDrops()(posting.Posting{Title: "Engineer Intern"}) {
+		t.Error("TitleDrops and ListedDrops must stay unprotected")
+	}
+
+	// Advance outage accounting: a protected Live posting is not counted as a
+	// free drop, so when the backend returns ErrTriageUnavailable on it, Advance
+	// reports an unread outage rather than silently succeeding.
+	rep, err := Advance(context.Background(), AdvancePlan{
+		Limit:     5,
+		Workers:   1,
+		TitleDrop: drop,
+	}, AdvanceDeps{
+		Records: []ledger.Record{markedRec},
+		Advance: func(context.Context, posting.Key) error { return ErrTriageUnavailable },
+	})
+	if err == nil || rep.Unread != 1 {
+		t.Fatalf("expected backend outage error with Unread=1 for protected posting, got err=%v rep=%+v", err, rep)
 	}
 }

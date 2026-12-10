@@ -84,6 +84,10 @@ type Runner struct {
 	PreferEmployers []string
 	// Funnel holds the spend and fail-open hooks (see triagestep.go).
 	Funnel
+	// Protect reports postings that exclusions must never drop (marked by the
+	// owner, or every posting when the marks directory is unreadable). Nil
+	// protects nothing.
+	Protect func(posting.Key) bool
 }
 
 // Badger returns a short sponsorship-history badge for a company.
@@ -530,8 +534,17 @@ func (p DropPolicy) Prefilters() bool { return p.Exclude != nil || p.ReadTitle !
 // exclusion drops first, then EvaluateTitle. dropped false means the backends
 // must read the posting, and the answer is to be discarded.
 func (p DropPolicy) EvaluatePosting(post posting.Posting) (a decide.Answer, reason string, dropped bool) {
-	if why, ok := p.excluded(post); ok {
-		return decide.Answer{Backend: ExcludeBackend}, why, true
+	return p.EvaluatePostingProtected("", post, nil)
+}
+
+// EvaluatePostingProtected is EvaluatePosting for an existing ledger record:
+// when protect reports key as protected (marked by the owner, or unreadable
+// marks failing open), exclusions are skipped and EvaluateTitle still runs.
+func (p DropPolicy) EvaluatePostingProtected(key posting.Key, post posting.Posting, protect func(posting.Key) bool) (a decide.Answer, reason string, dropped bool) {
+	if protect == nil || !protect(key) {
+		if why, ok := p.excluded(post); ok {
+			return decide.Answer{Backend: ExcludeBackend}, why, true
+		}
 	}
 	return p.EvaluateTitle(post.Title, post.Description)
 }
