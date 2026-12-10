@@ -35,10 +35,11 @@ type Funnel struct {
 
 // readResult is the outcome of the triage step for one live posting.
 type readResult struct {
-	ans    decide.Answer
-	status posting.Status
-	reason string
-	ann    map[string]string
+	ans            decide.Answer
+	status         posting.Status
+	reason         string
+	semanticUnsure bool
+	ann            map[string]string
 	// pre are the scoring annotations made before triage; kept unless dropped.
 	pre map[string]string
 }
@@ -70,7 +71,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	if r.descriptionTooShort(p) {
 		r.FailOpen.Note(CauseEmptyDescription)
 		reason := "description empty or too short to read; triage skipped, kept unread"
-		return readResult{status: posting.Unsure, reason: reason,
+		return readResult{status: posting.Unsure, reason: reason, semanticUnsure: true,
 			ann: map[string]string{AnnTriageSkipped: CauseEmptyDescription}}, nil
 	}
 	pre := r.preScore(ctx, rec)
@@ -89,8 +90,8 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		}
 		if hit {
 			// The drop rule runs again on the copied reading under today's
-			// policy; an answer it would now call unsure is asked afresh.
-			if st, reason := r.Policy.Evaluate(cached); st != posting.Unsure {
+			// policy; an answer it would now call unsure or partial-outage is asked afresh.
+			if st, reason, _ := r.Policy.evaluate(cached); st != posting.Unsure && len(partialOutageSlots(cached)) == 0 {
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
@@ -111,8 +112,8 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	if noReading(ans) {
 		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
 	}
-	st, reason := r.Policy.Evaluate(ans)
-	ok = st != posting.Unsure
+	st, reason, semantic := r.Policy.evaluate(ans)
+	ok = st != posting.Unsure && len(partialOutageSlots(ans)) == 0
 	ann := triageAnnotations(ans)
 	if r.ModelID != "" {
 		ann[AnnTriageModel] = r.ModelID
@@ -121,7 +122,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	// reading to that exact text. A copied reading above is not bound here, and
 	// Advance forgets an earlier binding it does not set.
 	bindText(ann, p, ledger.AnnTriageDescSHA256, ledger.AnnTriageTitleSHA256, ledger.AnnTriageLocationSHA256)
-	return readResult{ans: ans, status: st, reason: reason, ann: ann, pre: pre}, nil
+	return readResult{ans: ans, status: st, reason: reason, semanticUnsure: semantic, ann: ann, pre: pre}, nil
 }
 
 // preScore runs DevPrism ahead of triage when ScoreFirst is set. It returns

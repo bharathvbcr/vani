@@ -14,12 +14,13 @@ import (
 // Why an advance phase ended before it had worked through every eligible
 // posting (AdvanceReport.Stopped).
 const (
-	StopCap          = "cap"           // advance_per_run reached
-	StopUnreadStreak = "unread_streak" // MaxConsecutiveUnread unread in a row
-	StopNoneRead     = "none_read"     // no backend read any posting
-	StopFailStreak   = "fail_streak"   // MaxConsecutiveFailed stage failures in a row
-	StopNoneAdvanced = "none_advanced" // every attempted posting failed or went unread
-	StopCancelled    = "cancelled"
+	StopCap                 = "cap"                   // advance_per_run reached
+	StopUnreadStreak        = "unread_streak"         // MaxConsecutiveUnread unread in a row
+	StopPartialOutageStreak = "partial_outage_streak" // MaxConsecutivePartialOutage partial outages in a row
+	StopNoneRead            = "none_read"             // no backend read any posting
+	StopFailStreak          = "fail_streak"           // MaxConsecutiveFailed stage failures in a row
+	StopNoneAdvanced        = "none_advanced"         // every attempted posting failed or went unread
+	StopCancelled           = "cancelled"
 )
 
 // MaxConsecutiveUnread stops a run's advance phase once this many postings in
@@ -32,6 +33,13 @@ const MaxConsecutiveUnread = 20
 // down, the explainer refused): that many in a row is an outage, not a bad
 // posting, and the run fails rather than publish a digest that hides it.
 const MaxConsecutiveFailed = 20
+
+// MaxConsecutivePartialOutage stops a run's advance phase once this many
+// postings in a row advance with a partial triage outage (for example, local
+// Lappi answered promoted slots while the remote backend was down or out of
+// budget), so the full daily cap is not silently consumed while still keeping
+// a bounded batch visible.
+const MaxConsecutivePartialOutage = 20
 
 // MaxUnreadExamples bounds the per-posting lines for unread postings; the rest
 // are counted in one summary line.
@@ -56,6 +64,9 @@ type AdvanceReport struct {
 	Attempted int `json:"attempted"`
 	// Unread postings no decision backend could read; they stay live.
 	Unread int `json:"unread"`
+	// PartialOutage postings advanced with at least one unavailable or not_asked
+	// triage slot alongside a non-outage reading.
+	PartialOutage int `json:"partial_outage,omitempty"`
 	// Failed postings hit another stage error; they wait for the next run.
 	Failed   int    `json:"failed"`
 	Deferred int    `json:"deferred"`
@@ -102,6 +113,11 @@ type AdvancePlan struct {
 	// is no backend reading: it neither ends an unread streak nor keeps the
 	// phase from failing when no backend read anything. Nil: none.
 	TitleDrop func(ledger.Record) bool
+	// PartialOutage reports whether a posting that finished advancing without
+	// error recorded a partial triage outage. When nil and deps.Runner has a
+	// Ledger, Advance checks whether a Live posting acquired
+	// ledger.AnnTriagePartialOutage.
+	PartialOutage func(posting.Key) bool
 	// QuietCap leaves out the "advance cap reached" line, for a caller whose
 	// cap is not advance_per_run (rescore's --limit).
 	QuietCap bool
@@ -246,6 +262,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	const (
 		pending byte = iota
 		wasRead
+		wasPartialOutage
 		wasUnread
 		wasFailed
 		neutral // dropped by title or cut short by cancellation: ends nothing
@@ -255,7 +272,9 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		kind         byte
 		since, count int
 	}
-	unreadRun, failRun := streakOf{kind: wasUnread, since: -1}, streakOf{kind: wasFailed, since: -1}
+	unreadRun := streakOf{kind: wasUnread, since: -1}
+	failRun := streakOf{kind: wasFailed, since: -1}
+	partialRun := streakOf{kind: wasPartialOutage, since: -1}
 	next := 0 // postings dispatched so far
 	fold := func(s *streakOf, i int) {
 		switch c := outcomes[i]; {
@@ -263,7 +282,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			if i > s.since {
 				s.count++
 			}
-		case c == wasRead || c == wasUnread || c == wasFailed:
+		case c == wasRead || c == wasPartialOutage || c == wasUnread || c == wasFailed:
 			if i > s.since {
 				s.since, s.count = i, 0
 				for j := i + 1; j < next; j++ {
@@ -296,8 +315,8 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	var cancelErr error
 	// classify counts one finished posting into the report and says what it
 	// was for the stop rules. free: the posting was dropped by its title, so
-	// no backend was asked.
-	classify := func(key posting.Key, free bool, err error) byte {
+	// no backend was asked. wasLive: the posting started Live and ran triage.
+	classify := func(key posting.Key, free, wasLive bool, err error) byte {
 		if err != nil && ctx.Err() != nil {
 			// Cut short by cancellation: neither unread nor failed.
 			if stopped == "" {
@@ -317,6 +336,18 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			return wasUnread
 		}
 		if err == nil {
+			partial := false
+			if plan.PartialOutage != nil {
+				partial = plan.PartialOutage(key)
+			} else if wasLive && deps.Runner != nil && deps.Runner.Ledger != nil {
+				if rec, ok := deps.Runner.Ledger.Get(key); ok {
+					partial = strings.TrimSpace(rec.Annotations[ledger.AnnTriagePartialOutage]) != ""
+				}
+			}
+			if partial {
+				rep.PartialOutage++
+				return wasPartialOutage
+			}
 			return wasRead
 		}
 		rep.Failed++
@@ -334,10 +365,11 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		return wasFailed
 	}
 	// count folds the posting dispatched i-th into the report and the stop rules.
-	count := func(i int, key posting.Key, free bool, err error) {
-		outcomes[i] = classify(key, free, err)
+	count := func(i int, key posting.Key, free, wasLive bool, err error) {
+		outcomes[i] = classify(key, free, wasLive, err)
 		fold(&unreadRun, i)
 		fold(&failRun, i)
+		fold(&partialRun, i)
 		if stopped != "" {
 			return
 		}
@@ -346,6 +378,8 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			stopped = StopUnreadStreak
 		case failRun.count >= MaxConsecutiveFailed:
 			stopped = StopFailStreak
+		case partialRun.count >= MaxConsecutivePartialOutage:
+			stopped = StopPartialOutageStreak
 		}
 	}
 
@@ -353,6 +387,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		idx      int
 		key      posting.Key
 		free     bool
+		wasLive  bool
 		err      error
 		panicked bool
 		value    any
@@ -370,6 +405,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			idx, key := next, todo[next].Key
 			// Decided here, before the posting advances and its status moves.
 			free := plan.TitleDrop != nil && plan.TitleDrop(todo[next])
+			wasLive := todo[next].Status == posting.Live
 			next++
 			inflight++
 			rep.Attempted++
@@ -386,7 +422,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 					}
 				}()
 				err := deps.Advance(ctx, key)
-				results <- result{idx: idx, key: key, free: free, err: err}
+				results <- result{idx: idx, key: key, free: free, wasLive: wasLive, err: err}
 			}()
 		}
 		if inflight == 0 {
@@ -400,7 +436,7 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 			}
 			continue
 		}
-		count(r.idx, r.key, r.free, r.err)
+		count(r.idx, r.key, r.free, r.wasLive, r.err)
 		if plan.OnCounted != nil {
 			plan.OnCounted(r.key, stopped != "")
 		}
@@ -418,11 +454,19 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		reportCauses()
 		return done(StopFailStreak), fmt.Errorf("%d postings in a row failed a stage; stopped advancing after %d (they wait for the next run; see the errors above): %w",
 			MaxConsecutiveFailed, rep.Attempted, ErrAdvanceFailing)
+	case StopPartialOutageStreak:
+		reportCauses()
+		warnf("%d postings in a row had partial triage outages; stopped advancing after %d (run `vani retriage --partial` once the backend recovers)",
+			MaxConsecutivePartialOutage, rep.Attempted)
+		return done(StopPartialOutageStreak), nil
 	}
 	if len(todo) > limit && !plan.QuietCap {
 		warnf("advance cap %d reached; %d posting(s) wait for the next run (advance_per_run)", limit, len(todo)-rep.Attempted)
 	}
 	reportCauses()
+	if rep.PartialOutage > 0 {
+		warnf("%d posting(s) had partial triage outages (run `vani retriage --partial` once the backend recovers)", rep.PartialOutage)
+	}
 	if byTitle > 0 {
 		warnf("%d posting(s) dropped by title before triage (title_signals.read); no backend was asked", byTitle)
 	}

@@ -422,10 +422,14 @@ func sortDigest(out []ledger.Record, sc *scorer) {
 	})
 }
 
-// IsUnsure reports whether triage could not decide this posting. The pipeline
-// keeps scoring unsure postings, so after scoring their status is Scored or
-// Explained and the flag lives on as the "triage.unsure" annotation.
+// IsUnsure reports whether triage could not semantically decide this posting.
+// The pipeline keeps scoring unsure postings, so after scoring their status is
+// Scored or Explained and the flag lives on as the "triage.unsure" annotation.
 func IsUnsure(r ledger.Record) bool { return jobinsight.IsUnsure(r) }
+
+// IsPartialOutage reports whether triage recorded a partial outage
+// ("triage.partial_outage").
+func IsPartialOutage(r ledger.Record) bool { return jobinsight.IsPartialOutage(r) }
 
 // Rank is the digest's sort key from the "rank" annotation; false when the
 // posting is not scored.
@@ -797,6 +801,10 @@ func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
 	}
 	if IsUnsure(r) {
 		fmt.Fprintf(b, "- Why unsure: %s\n", WhyUnsure(r.Annotations))
+	}
+	if v := strings.TrimSpace(r.Annotations[ledger.AnnTriagePartialOutage]); v != "" {
+		slots := strings.ReplaceAll(v, ",", ", ")
+		fmt.Fprintf(b, "- Partial triage: %s unavailable (`vani retriage --partial` to retry)\n", Escape(slots, 120))
 	}
 	writeSimilar(b, similar)
 	if ex := strings.TrimSpace(r.Annotations[ledger.AnnExplanation]); ex != "" {

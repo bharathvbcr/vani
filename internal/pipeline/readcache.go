@@ -74,7 +74,8 @@ func inheritable(rec ledger.Record, modelID string) bool {
 	}
 	backend := a[ledger.AnnTriagePrefix+"backend"]
 	return a[AnnTriageModel] == modelID && backend != "" && backend != TitleBackend &&
-		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" && !Unread(rec)
+		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" &&
+		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec)
 }
 
 // answerFromAnnotations rebuilds the answer a record's triage annotations

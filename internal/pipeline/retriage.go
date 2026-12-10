@@ -63,6 +63,41 @@ func RetriageUnread(ctx context.Context, l ledger.Ledger, now time.Time, dryRun 
 	})
 }
 
+// PartialOutage reports whether r carries a triage.partial_outage annotation or
+// any primary slot reading ("triage.<slot>.reading") that was an outage
+// ("unavailable" or "not_asked"). Shadow readings are ignored.
+func PartialOutage(r ledger.Record) bool {
+	if strings.TrimSpace(r.Annotations[ledger.AnnTriagePartialOutage]) != "" {
+		return true
+	}
+	for k, v := range r.Annotations {
+		if !strings.HasPrefix(k, ledger.AnnTriagePrefix) || !strings.HasSuffix(k, ledger.AnnTriageSuffixReading) {
+			continue
+		}
+		if outageReading(decide.Reading(v)) {
+			return true
+		}
+	}
+	return false
+}
+
+// RetriagePartial returns every record with a partial triage outage
+// (triage.partial_outage or any unavailable/not_asked primary slot reading) to
+// Live, so the next run triages it again once the remote backend recovers. By
+// default only undigested pipeline records (Unsure, Triaged, Scored, Explained)
+// are reopened; with includeDigested, Digested records are included too. It
+// forgets the triage (including triage.partial_outage), scoring and explanation
+// annotations while keeping badges and description hash. With dryRun it only
+// reports. Keys are in ledger order.
+func RetriagePartial(ctx context.Context, l ledger.Ledger, now time.Time, includeDigested, dryRun bool) ([]posting.Key, error) {
+	return reopen(ctx, l, now, dryRun, "retriage: partial triage outage", func(r ledger.Record) bool {
+		if !retriageable[r.Status] && !(includeDigested && r.Status == posting.Digested) {
+			return false
+		}
+		return PartialOutage(r)
+	})
+}
+
 // TitleDropped reports whether r was dropped on its title alone, with no
 // decision backend asked (DropPolicy.EvaluateTitle).
 func TitleDropped(r ledger.Record) bool {
@@ -520,10 +555,16 @@ func (sc ReopenScope) judged(p DropPolicy, ann map[string]string) bool {
 // reading is still the backend's word on this text (a changed description
 // would have reopened it already), so it is not asked again.
 func keepReadingEvent(r ledger.Record, p DropPolicy, now time.Time) ledger.Event {
-	st, why := p.Evaluate(answerFromAnnotations(r.Annotations))
+	ans := answerFromAnnotations(r.Annotations)
+	st, why, semantic := p.evaluate(ans)
 	ann := map[string]string{}
-	if st == posting.Unsure {
+	if st == posting.Unsure && semantic {
 		ann[ledger.AnnTriageUnsure] = why
+	}
+	if st != posting.Dropped {
+		if slots := partialOutageSlots(ans); len(slots) > 0 {
+			ann[ledger.AnnTriagePartialOutage] = strings.Join(slots, ",")
+		}
 	}
 	return ledger.Event{V: ledger.SchemaVersion, At: now, Key: r.Key, Status: st, Annotations: ann,
 		Reason: reasonModelDrop + " (" + why + ")"}
