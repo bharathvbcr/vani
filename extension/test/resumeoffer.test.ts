@@ -79,6 +79,28 @@ describe("the offer", () => {
     expect(JSON.stringify(h.requests)).not.toMatch(/Test|Applicant|contact/);
   });
 
+  test("Build on an untracked page passes loaded bank to scrub applicant identifiers", async () => {
+    const h = harness({
+      job: () => ({
+        company: "Acme AI",
+        title: "Engineer",
+        description: "Build research tools.\nWelcome Ada Lovelace\nEmail jobs@acme.example",
+      }),
+      bank: () => ({
+        version: 1 as const,
+        settings: { captureSelfId: false, disabledHosts: [] },
+        answers: {
+          "full name": { key: "full name", labels: ["Full Name"], kind: "text" as const, value: ["Ada Lovelace"], sensitivity: "normal" as const, updatedAt: "2026-01-01T00:00:00Z" },
+        },
+      }),
+    });
+    await h.offer.build();
+    expect(h.requests).toEqual([{
+      kind: "resume",
+      request: { job: { company: "Acme AI", title: "Engineer", description: "Build research tools." } },
+    }]);
+  });
+
   test("Build on a tracked page: the key alone goes to the keyed job (no page text), the version is named, the PDF is bound and attached", async () => {
     const keyed = { pdf: toBase64(PDF), name: "Resume_Acme_AI.pdf", bytes: PDF.length, pages: 1, key: "greenhouse:acme:4012", version: 3 };
     const h = harness({ find: async () => ({ key: "greenhouse:acme:4012" }), build: async (j, tick) => { h.requests.push(j); tick(3000); return keyed; } });

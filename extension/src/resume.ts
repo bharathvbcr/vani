@@ -9,7 +9,8 @@
 // file name (which carries the owner's name) is shown on the page and in the
 // popup, and never logged.
 import { isRecord } from "./guards";
-import type { FieldInfo } from "./types";
+import { identifyingWordsFromBank, scrubPosting } from "./pii";
+import type { Bank, FieldInfo } from "./types";
 import type { JobInfo } from "./draft";
 import { pageKey, postingKey } from "./applied";
 import { JOB_HELP } from "./suggestjob";
@@ -259,11 +260,15 @@ const MAX_JOB_DESCRIPTION = 100_000;
 const MAX_JOB_LINE = 300;
 
 /** The stateless `vani resume` request; throws when the page has no job description to build from. */
-export function buildResumeRequest(job: JobInfo): object {
-  const description = job.description.trim().slice(0, MAX_JOB_DESCRIPTION);
-  if (!description) throw new Error("this page has no job description to build a resume from");
-  const one = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, MAX_JOB_LINE);
-  return { job: { company: one(job.company), title: one(job.title), description } };
+export function buildResumeRequest(job: JobInfo, bank?: Bank | null): object {
+  const idents = identifyingWordsFromBank(bank);
+  const scrubbed = scrubPosting(job, idents, {
+    company: MAX_JOB_LINE,
+    title: MAX_JOB_LINE,
+    description: MAX_JOB_DESCRIPTION,
+  });
+  if (!scrubbed.description.trim()) throw new Error("this page has no job description to build a resume from");
+  return { job: scrubbed };
 }
 
 /** The keyed request for a tracked posting: its key and nothing else (the agent refuses any other field). */

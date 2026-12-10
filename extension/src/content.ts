@@ -1328,7 +1328,7 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
 async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
   let request: object;
   try {
-    request = buildDraftRequest(question, job, maxWords, attempt).request;
+    request = buildDraftRequest(question, job, maxWords, attempt, lastBank).request;
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
@@ -1379,7 +1379,7 @@ async function suggestAll(): Promise<void> {
   ];
   let request: SuggestRequest;
   try {
-    request = buildSuggestRequest(fields, job);
+    request = buildSuggestRequest(fields, job, lastBank);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     // Counts only, never labels or values: enough to tell which filter emptied the list.
@@ -2385,6 +2385,7 @@ function pickPdf(): Promise<PickedFile | null> {
 const resumeOffer = createResumeOffer({
   ui: resumeUi,
   job: () => jobInfo(),
+  bank: () => lastBank,
   find: async () => {
     try {
       const r = await send<{ key: string | null; ambiguous?: boolean } | { error: string } | undefined>({ type: "jobKey", url: location.href });

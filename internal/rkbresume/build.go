@@ -414,7 +414,7 @@ func (b *builder) tailor(ctx context.Context, req Request, baseCh choice, keepBu
 	if b.rd.keeps() {
 		p = b.restrictPool(p)
 	}
-	kw := keywordText(req)
+	kw := b.keywordText(req)
 	msgs := []llm.Message{userMsg(b.prompt(p, req, baseCh.count()))}
 	// soft is the last tailored build whose only flaw was a soft layout one. It
 	// is returned instead of the base when no better tailored build lands.
@@ -546,7 +546,13 @@ func kinds(ps []problem) string {
 // keywordText is what the model's keywords must occur in: the posting as it was
 // shown, without the labels this package adds.
 func keywordText(r Request) string {
-	return strings.Join([]string{oneLine(r.Company, 300), oneLine(r.Title, 300), runesPrefix(strings.TrimSpace(r.Description), MaxPostingRunes)}, "\n")
+	company, title, desc := scrubPostingRequest(scrubber{}, r)
+	return strings.Join([]string{company, title, desc}, "\n")
+}
+
+func (b *builder) keywordText(r Request) string {
+	company, title, desc := scrubPostingRequest(b.scrub, r)
+	return strings.Join([]string{company, title, desc}, "\n")
 }
 
 // exportedClaim is one claim's verification status from `rkb claims export`.

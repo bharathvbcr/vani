@@ -137,11 +137,11 @@ export function contactNumberShape(s: unknown): boolean {
  * MAX_PERSONAL_RUNES, which is right for a label and wrong for an essay). Each pass is linear in its window, so the cost
  * is a bounded number of windows, not a scan per character. Longer text is unreadable.
  */
-function windowed(s: unknown, shape: (t: string) => boolean): boolean {
+function windowed(s: unknown, shape: (t: string) => boolean, maxRunes = MAX_LINE_READ_RUNES): boolean {
   if (typeof s !== "string") return true;
   const r = [...s];
   if (r.length <= MAX_PERSONAL_RUNES) return shape(s);
-  if (r.length > MAX_LINE_READ_RUNES) return true;
+  if (r.length > maxRunes) return true;
   for (let start = 0; ; start += READ_STEP) {
     const end = Math.min(start + MAX_PERSONAL_RUNES, r.length);
     if (shape(r.slice(start, end).join(""))) return true;
@@ -154,9 +154,9 @@ export function contactShaped(s: unknown): boolean {
   return windowed(s, personalShape);
 }
 
-/** contactNumberShape over text of any length (vani's contactToken). */
-export function contactToken(s: unknown): boolean {
-  return windowed(s, contactNumberShape);
+/** contactNumberShape over text of any length up to maxRunes (vani's contactToken). */
+export function contactToken(s: unknown, maxRunes = MAX_LINE_READ_RUNES): boolean {
+  return windowed(s, contactNumberShape, maxRunes);
 }
 
 /** fieldtriage.PersonalValue: a saved or typed value with a contact shape, or one that names a guarded subject. Reads up to MAX_PERSONAL_RUNES. */

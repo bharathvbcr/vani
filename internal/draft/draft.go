@@ -35,6 +35,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
+	"github.com/bharathvbcr/Vani/internal/piiscrub"
 )
 
 // Bounds. All are ceilings.
@@ -585,12 +586,12 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 		}
 	}
 	var in strings.Builder
-	fmt.Fprintf(&in, "Question: %s\n", r.Question)
-	if r.Job.Company != "" {
-		fmt.Fprintf(&in, "Company: %s\n", r.Job.Company)
+	fmt.Fprintf(&in, "Question: %s\n", piiscrub.Lines(r.Question))
+	if c := piiscrub.Line(r.Job.Company); c != "" {
+		fmt.Fprintf(&in, "Company: %s\n", c)
 	}
-	if r.Job.Title != "" {
-		fmt.Fprintf(&in, "Job title: %s\n", r.Job.Title)
+	if t := piiscrub.Line(r.Job.Title); t != "" {
+		fmt.Fprintf(&in, "Job title: %s\n", t)
 	}
 	writePosting(&in, post)
 	// Unmarked as one piece, so a marker split across fields or lines is caught too.
@@ -604,7 +605,7 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 func writePosting(in *strings.Builder, post postingText) {
 	switch {
 	case !post.sectioned:
-		if t := post.text(); t != "" {
+		if t := piiscrub.LinesBounded(post.text(), MaxPostingRunes); strings.TrimSpace(t) != "" {
 			in.WriteString("Posting:\n" + t)
 		}
 	default:
@@ -613,7 +614,7 @@ func writePosting(in *strings.Builder, post postingText) {
 			{"Posting, about the role:", kindRole},
 			{"Posting, other text:", kindOther},
 		} {
-			if t := post.text(blk.kind); t != "" {
+			if t := piiscrub.LinesBounded(post.text(blk.kind), MaxPostingRunes); strings.TrimSpace(t) != "" {
 				in.WriteString(blk.label + "\n" + t)
 			}
 		}

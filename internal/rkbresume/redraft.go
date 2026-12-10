@@ -397,7 +397,7 @@ func (b *builder) resolveTailor(req Request) *Error {
 	}
 	// The previous page's own keywords were checked against the posting when it was
 	// built; they are not asked to occur in it again (the posting may have changed).
-	jd := keywordText(req) + "\n" + strings.Join(r.Keywords, "\n")
+	jd := b.keywordText(req) + "\n" + strings.Join(r.Keywords, "\n")
 	prev, perr := b.ownerChoice(t.Previous, rd.full, jd)
 	if perr != nil {
 		return fail(CodeEdit, "the previous choice cannot be kept: %v", perr)

@@ -43,6 +43,50 @@ describe("buildDraftRequest", () => {
     expect(() => buildDraftRequest("  ", job)).toThrow(/no readable question/);
     expect(() => buildDraftRequest("Why us?", { ...job, description: "short" })).toThrow(/no job description/);
   });
+
+  test("scrubs applicant identifiers and contact tokens with and without a bank while preserving company URLs", () => {
+    const bank = {
+      version: 1 as const,
+      settings: { captureSelfId: false, disabledHosts: [] },
+      answers: {
+        "full name": { key: "full name", labels: ["Full Name"], kind: "text" as const, value: ["Ada Lovelace"], sensitivity: "normal" as const, updatedAt: "2026-01-01T00:00:00Z" },
+        email: { key: "email", labels: ["Email"], kind: "email" as const, value: ["ada@example.com"], sensitivity: "normal" as const, updatedAt: "2026-01-01T00:00:00Z" },
+        phone: { key: "phone", labels: ["Phone"], kind: "tel" as const, value: ["415-555-0199"], sensitivity: "normal" as const, updatedAt: "2026-01-01T00:00:00Z" },
+      },
+    };
+    const leakyJob = {
+      company: "Acme ada@example.com",
+      title: "Engineer for Ada Lovelace",
+      description: [
+        "We build distributed inference systems in Go and Rust for enterprise teams.",
+        "Welcome back, Ada Lovelace!",
+        "Contact email: someone@example.org",
+        "Call 415-555-0199 for support.",
+        "Read our engineering blog at https://acme.example/engineering.",
+      ].join("\n"),
+    };
+
+    const withBank = req(buildDraftRequest("Why do you want to work here?", leakyJob, undefined, 0, bank));
+    expect(withBank.job.company).toBe("");
+    expect(withBank.job.title).toBe("");
+    expect(withBank.job.description).toContain("distributed inference systems");
+    expect(withBank.job.description).toContain("https://acme.example/engineering");
+    expect(withBank.job.description).not.toContain("Ada");
+    expect(withBank.job.description).not.toContain("someone@example.org");
+    expect(withBank.job.description).not.toContain("415-555-0199");
+
+    // Question containing applicant identifier or contact token is refused.
+    expect(() => buildDraftRequest("Why does Ada want this role?", leakyJob, undefined, 0, bank)).toThrow(/no readable question/);
+    expect(() => buildDraftRequest("Confirm ada@example.com", leakyJob, undefined, 0, null)).toThrow(/no readable question/);
+
+    // Without a bank, contact-shaped tokens (emails and phones) are still scrubbed while company URLs survive.
+    const withoutBank = req(buildDraftRequest("Why do you want to work here?", leakyJob, undefined, 0, null));
+    expect(withoutBank.job.company).toBe("");
+    expect(withoutBank.job.description).toContain("distributed inference systems");
+    expect(withoutBank.job.description).toContain("https://acme.example/engineering");
+    expect(withoutBank.job.description).not.toContain("someone@example.org");
+    expect(withoutBank.job.description).not.toContain("415-555-0199");
+  });
 });
 
 describe("parseDraftReply", () => {

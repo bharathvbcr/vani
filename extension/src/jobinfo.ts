@@ -162,6 +162,61 @@ function ends(s: string): string {
   return `${w.slice(0, 400)}\u0000${w.slice(-400)}`;
 }
 
+const FORM_ELEMENTS = "form, input, textarea, select";
+const FORM_TAGS: ReadonlySet<string> = new Set(["form", "input", "textarea", "select"]);
+
+function nodeTag(el: Element): string {
+  const anyEl = el as unknown as { localName?: string; tagName?: string; tag?: string };
+  return String(anyEl.localName ?? anyEl.tagName ?? anyEl.tag ?? "").toLowerCase();
+}
+
+/** Strips <form>, <textarea>, <select> blocks and <input> tags from raw HTML for fake-DOM fallback. */
+function stripFormHtml(html: string): string {
+  const open = /<(form|textarea|select)\b/gi;
+  const lower = html.toLowerCase();
+  let out = "", from = 0;
+  for (let m = open.exec(html); m; m = open.exec(html)) {
+    out += html.slice(from, m.index) + " ";
+    const close = lower.indexOf(`</${m[1]!.toLowerCase()}`, open.lastIndex);
+    if (close < 0) return out.replace(/<input\b[^>]*>/gi, " ");
+    const end = lower.indexOf(">", close);
+    from = end < 0 ? html.length : end + 1;
+    open.lastIndex = from;
+  }
+  return (out + html.slice(from)).replace(/<input\b[^>]*>/gi, " ");
+}
+
+/** Collects text from a fake-DOM element tree without cloneNode, skipping form controls. */
+function fakeDomText(el: Element): string {
+  if (FORM_TAGS.has(nodeTag(el))) return "";
+  const kids = Array.from((el as unknown as { children?: ArrayLike<Element> }).children ?? []);
+  if (kids.length === 0) return clean(el.textContent);
+  return clean(kids.map(fakeDomText).filter(Boolean).join(" "));
+}
+
+/**
+ * Reads fallback job description text from a container (such as #content or .job__description),
+ * removing form elements (form, input, textarea, select) first so prefilled applicant fields
+ * never enter job.description.
+ */
+function descriptionBodyText(el: Element | null, doc: Document): string {
+  if (!el || FORM_TAGS.has(nodeTag(el))) return "";
+  if (typeof el.cloneNode === "function") {
+    const clone = el.cloneNode(true) as Element;
+    for (const node of Array.from(clone.querySelectorAll(FORM_ELEMENTS))) {
+      if (typeof node.remove === "function") node.remove();
+      else node.parentNode?.removeChild(node);
+    }
+    const rendered = renderedText(clone, doc);
+    return (rendered || clean(clone.textContent)).slice(0, MAX_RENDERED_CHARS);
+  }
+  const html = (el as unknown as { innerHTML?: string }).innerHTML;
+  if (typeof html === "string" && html !== "") {
+    return htmlToText(stripFormHtml(html).slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+  }
+  return fakeDomText(el).slice(0, MAX_RENDERED_CHARS);
+}
+
 function renderedText(el: Element | null, doc: Document): string {
   if (!el) return "";
   // Bounded before parsing; block boundaries become line breaks and script/style text is dropped (htmlToText).
@@ -277,7 +332,7 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   // The rendered posting (Workday) replaces a shorter description. A generic description
   // body only stands in for og/meta text (modern Greenhouse's og:description is only the
   // location), never for a JSON-LD posting: a wrapper such as #content can hold a whole form.
-  const bodies = jp ? [renderedBody] : [renderedBody, clean(doc.querySelector(DESCRIPTION_BODY)?.textContent).slice(0, MAX_RENDERED_CHARS)];
+  const bodies = jp ? [renderedBody] : [renderedBody, descriptionBodyText(doc.querySelector(DESCRIPTION_BODY), doc)];
   for (const body of bodies) {
     if (body.length > description.length) description = body;
   }

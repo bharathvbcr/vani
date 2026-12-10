@@ -9,6 +9,7 @@
 import type { JobInfo } from "./draft";
 import type { FillOutcome } from "./fill";
 import { MAX_RESUME_BYTES, type RecentResume, type ResumeFetch, buildResumeJobRequest, buildResumeRequest, checkResumeName, isPdf, parseBuiltResume, toBase64 } from "./resume";
+import type { Bank } from "./types";
 
 export type OfferAction = "recent" | "build" | "choose" | "view" | "dismiss";
 
@@ -34,6 +35,8 @@ export type TrackedJob = { key: string | null; ambiguous?: boolean } | { error: 
 export interface OfferDeps {
   ui: OfferUi;
   job(): JobInfo;
+  /** The loaded answer bank, when available, for scrubbing applicant identifiers before stateless builds. */
+  bank?: () => Bank | null | undefined;
   /** Ask Vani which tracked posting this page is. Never throws. */
   find(): Promise<TrackedJob>;
   /** Run the agent job; resolves with vani's reply or a failure object. Never throws. */
@@ -156,7 +159,7 @@ export function createResumeOffer(d: OfferDeps) {
         if (key) {
           job = { kind: "resumeJob", request: buildResumeJobRequest(key) };
         } else {
-          try { job = { kind: "resume", request: buildResumeRequest(d.job()) }; } catch (e) {
+          try { job = { kind: "resume", request: buildResumeRequest(d.job(), d.bank?.()) }; } catch (e) {
             ask(`Cannot build one here: ${e instanceof Error ? e.message : String(e)}.${notSaved}`, ["choose", "dismiss"]);
             return;
           }

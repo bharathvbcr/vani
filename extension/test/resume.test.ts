@@ -354,6 +354,40 @@ describe("building one", () => {
   test("buildResumeRequest: a page with no description is refused", () => {
     expect(() => buildResumeRequest({ company: "A", title: "T", description: " " })).toThrow(/no job description/);
   });
+  test("buildResumeRequest: scrubs applicant identifiers and contact tokens with and without a bank", () => {
+    const bank = {
+      version: 1 as const,
+      settings: { captureSelfId: false, disabledHosts: [] },
+      answers: {
+        "full name": { key: "full name", labels: ["Full Name"], kind: "text" as const, value: ["Ada Lovelace"], sensitivity: "normal" as const, updatedAt: "2026-01-01T00:00:00Z" },
+        email: { key: "email", labels: ["Email"], kind: "email" as const, value: ["ada@example.com"], sensitivity: "normal" as const, updatedAt: "2026-01-01T00:00:00Z" },
+      },
+    };
+    const leakyJob = {
+      company: "Acme ada@example.com",
+      title: "Systems Engineer for Ada Lovelace",
+      description: [
+        "Build high-throughput Go backends.",
+        "Logged in as Ada Lovelace.",
+        "Questions? Email jobs@acme.example or call 415-555-0199.",
+        "Details at https://acme.example/careers.",
+      ].join("\n"),
+    };
+    const withBank = buildResumeRequest(leakyJob, bank) as { job: { company: string; title: string; description: string } };
+    expect(withBank.job.company).toBe("");
+    expect(withBank.job.title).toBe("");
+    expect(withBank.job.description).toContain("Build high-throughput Go backends.");
+    expect(withBank.job.description).toContain("https://acme.example/careers");
+    expect(withBank.job.description).not.toContain("Ada Lovelace");
+    expect(withBank.job.description).not.toContain("jobs@acme.example");
+    expect(withBank.job.description).not.toContain("415-555-0199");
+
+    const withoutBank = buildResumeRequest(leakyJob, null) as { job: { company: string; title: string; description: string } };
+    expect(withoutBank.job.company).toBe("");
+    expect(withoutBank.job.description).toContain("https://acme.example/careers");
+    expect(withoutBank.job.description).not.toContain("jobs@acme.example");
+    expect(withoutBank.job.description).not.toContain("415-555-0199");
+  });
   test("buildResumeJobRequest: the posting's key and nothing else", () => {
     expect(buildResumeJobRequest("greenhouse:acme:4012")).toEqual({ key: "greenhouse:acme:4012" });
   });

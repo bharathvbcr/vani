@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/piiscrub"
 )
 
 // Answer answers a page's fact and choice questions ("Are you willing to
@@ -244,20 +245,21 @@ func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, targ
 	}
 	var in strings.Builder
 	for k, q := range qs {
-		fmt.Fprintf(&in, "q%d: %s\n", k+1, q.Label)
+		fmt.Fprintf(&in, "q%d: %s\n", k+1, piiscrub.Lines(q.Label))
 		if len(q.Options) > 0 {
+			safeOpts := piiscrub.Options(q.Options)
 			var opts bytes.Buffer
 			enc := json.NewEncoder(&opts)
 			enc.SetEscapeHTML(false)
-			_ = enc.Encode(q.Options) // []string always marshals
+			_ = enc.Encode(safeOpts) // []string always marshals
 			fmt.Fprintf(&in, "  options: %s", opts.String())
 		}
 	}
-	if job.Company != "" {
-		fmt.Fprintf(&in, "Company: %s\n", job.Company)
+	if c := piiscrub.Line(job.Company); c != "" {
+		fmt.Fprintf(&in, "Company: %s\n", c)
 	}
-	if job.Title != "" {
-		fmt.Fprintf(&in, "Job title: %s\n", job.Title)
+	if t := piiscrub.Line(job.Title); t != "" {
+		fmt.Fprintf(&in, "Job title: %s\n", t)
 	}
 	writePosting(&in, post)
 	b.WriteString("\n" + llmbackend.BeginMarker + "\n")

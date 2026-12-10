@@ -755,9 +755,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // Messages cross a trust boundary (a compromised page can't send these,
       // but a buggy content script can): re-check the shape here.
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
+      let bank: Bank | null = null;
+      try { bank = await loadBank(); } catch { bank = null; }
       const r = await draft(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) },
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
-        typeof msg.attempt === "number" ? msg.attempt : 0);
+        typeof msg.attempt === "number" ? msg.attempt : 0,
+        bank);
       // The user sees our explanation; the host's own text is kept only where it adds detail.
       if (!r.ok && r.code !== "provider" && r.code !== "bad_request") return { ...r, error: draftHelp(r) };
       return r;

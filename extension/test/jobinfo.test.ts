@@ -154,6 +154,106 @@ describe("readJobInfo", () => {
     expect(info.company).toBe("Perplexity");
     expect(info.description).toContain("Perplexity Computer is one of the defining products");
   });
+
+  test("fallback #content extraction strips form, input, textarea, and select nodes", () => {
+    // Support #id matching in the test fake DOM via a cloneNode-capable element as well as fake-DOM children.
+    const form = el("form", {}, "", [
+      el("label", {}, "Full Name"),
+      el("input", { type: "text", value: "Ada Lovelace" }, "Ada Lovelace"),
+      el("textarea", {}, "ada.lovelace@example.com 415-555-0199"),
+      el("select", {}, "", [el("option", {}, "San Francisco, CA")]),
+    ]);
+    const standaloneInput = el("input", { type: "email" }, "prefilled@example.com");
+    const standaloneTextarea = el("textarea", {}, "Prefilled personal essay with 415-555-0123");
+    const standaloneSelect = el("select", {}, "", [el("option", {}, "Secret Option")]);
+    const content = el("div", { id: "content" }, "", [
+      el("p", {}, "Build distributed Go systems for our core infrastructure team."),
+      form,
+      standaloneInput,
+      standaloneTextarea,
+      standaloneSelect,
+      el("p", {}, "Learn more at https://acme.example/careers."),
+    ]);
+    // Wire cloneNode + remove on content to exercise the real-DOM branch as well.
+    const cloneTree = (node: MEl): MEl & { cloneNode: (deep?: boolean) => MEl; remove: () => void; parentNode?: MEl | null } => {
+      const clonedChildren: Array<MEl & { parentNode?: MEl | null; remove: () => void }> = [];
+      const self: MEl & { cloneNode: (deep?: boolean) => MEl; remove: () => void; parentNode?: MEl | null } = {
+        tag: node.tag,
+        attrs: { ...node.attrs },
+        classes: [...node.classes],
+        children: clonedChildren,
+        parentNode: null,
+        get textContent() {
+          return this.children.length > 0
+            ? this.children.map(c => c.textContent).join(" ").trim()
+            : node.textContent;
+        },
+        getAttribute(n: string) { return this.attrs[n.toLowerCase()] ?? null; },
+        querySelector(sel: string) {
+          for (const c of this.querySelectorAll(sel)) return c;
+          return null;
+        },
+        querySelectorAll(sel: string) {
+          const res: MEl[] = [];
+          const walk = (n: MEl) => {
+            for (const child of n.children) {
+              if (matches(child, sel)) res.push(child);
+              walk(child);
+            }
+          };
+          walk(this);
+          return res;
+        },
+        cloneNode() { return cloneTree(this); },
+        remove() {
+          if (!this.parentNode) return;
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        },
+      };
+      for (const c of node.children) {
+        const cc = cloneTree(c);
+        cc.parentNode = self;
+        clonedChildren.push(cc);
+      }
+      return self;
+    };
+    const rootWithId = cloneTree(content);
+    const baseDoc = makeDoc([], "Staff Engineer at Acme");
+    const doc = {
+      ...baseDoc,
+      querySelector(sel: string) {
+        if (sel.includes("#content")) return rootWithId;
+        return baseDoc.querySelector(sel);
+      },
+    } as unknown as Document;
+
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("Build distributed Go systems");
+    expect(info.description).toContain("https://acme.example/careers");
+    expect(info.description).not.toContain("Ada Lovelace");
+    expect(info.description).not.toContain("ada.lovelace@example.com");
+    expect(info.description).not.toContain("415-555-0199");
+    expect(info.description).not.toContain("prefilled@example.com");
+    expect(info.description).not.toContain("415-555-0123");
+    expect(info.description).not.toContain("Secret Option");
+    // Original live DOM must not be mutated.
+    expect(rootWithId.querySelectorAll("form, input, textarea, select").length).toBeGreaterThan(0);
+
+    // Also verify fake-DOM path without cloneNode.
+    const docNoClone = {
+      ...baseDoc,
+      querySelector(sel: string) {
+        if (sel.includes("#content")) return content;
+        return baseDoc.querySelector(sel);
+      },
+    } as unknown as Document;
+    const infoNoClone = readJobInfo(docNoClone);
+    expect(infoNoClone.description).toContain("Build distributed Go systems");
+    expect(infoNoClone.description).not.toContain("Ada Lovelace");
+    expect(infoNoClone.description).not.toContain("prefilled@example.com");
+    expect(infoNoClone.description).not.toContain("Secret Option");
+  });
 });
 
 describe("formatJobDetails", () => {

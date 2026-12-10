@@ -63,6 +63,56 @@ describe("buildSuggestRequest", () => {
     expect(r.job.company.length).toBe(200);
     expect(r.job.description.length).toBe(60_000); // draft.MAX_DESCRIPTION_CHARS, the cap vani suggest takes
   });
+
+  test("scrubs applicant identifiers and contact tokens in job, field labels, and choice options", () => {
+    const bank = {
+      version: 1 as const,
+      settings: { captureSelfId: false, disabledHosts: [] },
+      answers: {
+        "full name": { key: "full name", labels: ["Full Name"], kind: "text" as const, value: ["Ada Lovelace"], sensitivity: "normal" as const, updatedAt: "2026-01-01T00:00:00Z" },
+        email: { key: "email", labels: ["Email"], kind: "email" as const, value: ["ada@example.com"], sensitivity: "normal" as const, updatedAt: "2026-01-01T00:00:00Z" },
+      },
+    };
+    const leakyJob = {
+      company: "Acme 415-555-0199",
+      title: "Staff Engineer - Ada Lovelace",
+      description: [
+        "Build reliable Go systems for production workloads.",
+        "Signed in as Ada Lovelace.",
+        "Email recruiter@acme.example or call 415-555-0199.",
+        "More info at https://acme.example/jobs.",
+      ].join("\n"),
+    };
+    const r = buildSuggestRequest([
+      { id: "safe", label: "Why this team?", kind: "textarea" },
+      { id: "name_label", label: "Confirm for Ada Lovelace", kind: "text" },
+      { id: "email_label", label: "Send copy to ada@example.com?", kind: "text" },
+      { id: "ident_opt", label: "Pick applicant", kind: "choice", options: ["Ada Lovelace", "Other"] },
+      { id: "contact_opt", label: "How did you hear about us?", kind: "choice", options: ["Referral", "Careers Page", "recruiter@acme.example", "415-555-0199"] },
+    ], leakyJob, bank);
+
+    expect(r.fields.map(f => f.id)).toEqual(["safe", "contact_opt"]);
+    const choiceField = r.fields.find(f => f.id === "contact_opt");
+    expect(choiceField && choiceField.kind === "choice" ? choiceField.options : []).toEqual(["Referral", "Careers Page"]);
+    expect(r.job.company).toBe("");
+    expect(r.job.title).toBe("");
+    expect(r.job.description).toContain("Build reliable Go systems");
+    expect(r.job.description).toContain("https://acme.example/jobs");
+    expect(r.job.description).not.toContain("Ada Lovelace");
+    expect(r.job.description).not.toContain("recruiter@acme.example");
+    expect(r.job.description).not.toContain("415-555-0199");
+
+    // Without bank, contact-shaped labels, options, and posting lines are still dropped.
+    const noBank = buildSuggestRequest([
+      { id: "safe", label: "Why this team?", kind: "textarea" },
+      { id: "phone_label", label: "Call 415-555-0199?", kind: "text" },
+      { id: "contact_opt", label: "Source", kind: "choice", options: ["Referral", "recruiter@acme.example"] },
+    ], leakyJob, null);
+    expect(noBank.fields.map(f => f.id)).toEqual(["safe"]);
+    expect(noBank.job.description).not.toContain("recruiter@acme.example");
+    expect(noBank.job.description).not.toContain("415-555-0199");
+    expect(noBank.job.description).toContain("https://acme.example/jobs");
+  });
 });
 
 describe("parseSuggestReply", () => {
