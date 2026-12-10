@@ -89,6 +89,64 @@ export function legacyEntryKey(normalized: string): string {
   return m && Number(m[1]) >= 2 ? `${normalized.slice(0, m.index)} section ${m[1]}`.trim() : "";
 }
 
+/**
+ * Known normalized repeating-section names used to identify section-scoped labels even when a caller
+ * passes a plain FieldInfo without runtime `sectionName` metadata (longest prefixes first).
+ */
+const KNOWN_SECTION_PREFIXES: readonly string[] = [
+  "licenses and certifications",
+  "professional experience",
+  "volunteer experience",
+  "employment history",
+  "work experience",
+  "academic history",
+  "job experience",
+  "work history",
+  "certifications",
+  "volunteering",
+  "publications",
+  "experience",
+  "employment",
+  "references",
+  "education",
+  "languages",
+  "licenses",
+  "projects",
+  "websites",
+  "awards",
+  "skills",
+];
+
+/**
+ * If `normalized` is a section-scoped label (either via explicit `sectionName` or a known repeating-section
+ * prefix), return `{ section, unprefixed }` where `unprefixed` preserves any `vani section N` entry marker.
+ * Returns null if the label is not section-scoped.
+ */
+export function unprefixSectionLabel(
+  normalized: string,
+  sectionName?: string,
+): { section: string; unprefixed: string } | null {
+  if (!normalized) return null;
+  const [reading] = entryReadings(normalized, false);
+  if (!reading || !reading.base) return null;
+  const { base, n } = reading;
+  const strip = (prefix: string): { section: string; unprefixed: string } | null => {
+    if (!prefix || !base.startsWith(prefix + " ")) return null;
+    const rest = base.slice(prefix.length + 1).trim();
+    if (rest.length < 2) return null;
+    return { section: prefix, unprefixed: n >= 2 ? normalizeLabel(sectionLabel(rest, n)) : rest };
+  };
+  if (sectionName) {
+    const explicit = strip(normalizeLabel(sectionName));
+    if (explicit) return explicit;
+  }
+  for (const prefix of KNOWN_SECTION_PREFIXES) {
+    const hit = strip(prefix);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 /** Where a field sits in a page that says so itself (Workday's entry panels): its entry's 1-based position in its section. */
 export interface PanelCtx { n: number }
 

@@ -3,7 +3,7 @@ import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normal
 import { classify, untouchable } from "./classify";
 import { intentOf } from "./intents";
 import { personalValueText, personalWording } from "./legal";
-import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
+import { sectionLabel, sectionOf, stripEntryMark, unprefixSectionLabel } from "./sections";
 
 /** Kinds a page-filled value is learned from (FieldInfo.pageFilled): a contact kind or free prose never is. */
 const PAGE_LEARNED_KINDS: ReadonlySet<FieldKind> = new Set(["text", "date", "select"]);
@@ -187,7 +187,7 @@ function kindsCompatible(a: FieldKind, b: FieldKind): boolean {
 
 export interface OwnerIndex {
   /** The answer that already holds this question, under its own key or a sibling wording's. */
-  find(f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity): Answer | undefined;
+  find(f: Pick<FieldInfo, "kind" | "label" | "autocomplete" | "sectionName">, sens: Sensitivity): Answer | undefined;
   /** Record an answer stored or changed since the index was built. */
   add(a: Answer): void;
   /** Forget what was built: answers were deleted. */
@@ -216,7 +216,7 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
     }
   };
   /** The answer saved as entry `n` under a wording of the question entry 1's owner holds, or undefined. */
-  const entryOwner = (f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity, n: number): Answer | undefined => {
+  const entryOwner = (f: Pick<FieldInfo, "kind" | "label" | "autocomplete" | "sectionName">, sens: Sensitivity, n: number): Answer | undefined => {
     const first = index.find({ ...f, label: stripEntryMark(f.label) }, sens);
     if (!first) return undefined;
     let best: Answer | undefined;
@@ -233,7 +233,8 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
       if (direct) return direct;
       // Entry n of a repeated section is the entry-1 question's other wordings at n: "Degree (vani section 2)" is held by
       // "degree type vani section 2" when entry 1's "Degree" is held by "degree type". Never entry 1's own answer.
-      const n = sectionOf(normalizeLabel(f.label));
+      const normLabel = normalizeLabel(f.label);
+      const n = sectionOf(normLabel);
       if (n >= 2) {
         const at = entryOwner(f, sens, n);
         if (at) return at;
@@ -245,10 +246,18 @@ export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
         byConcept = new Map();
         for (const a of Object.values(answers)) addAnswer(byConcept, a);
       }
+      const scoped = unprefixSectionLabel(normLabel, f.sectionName);
       let best: Answer | undefined;
       for (const k of byConcept.get(want) ?? []) {
         const a = ownAnswer(answers, k);
         if (!a || a.sensitivity !== sens || !kindsCompatible(a.kind, f.kind)) continue;
+        // Keep section-scoped answers isolated from other sections and from legacy unprefixed answers.
+        const aScoped = unprefixSectionLabel(a.key);
+        if (scoped) {
+          if (!aScoped || aScoped.section !== scoped.section) continue;
+        } else if (aScoped) {
+          continue;
+        }
         // The stored row is re-classified from its key and every wording joined (parseBank): a
         // wording that would change that reading (to secret, which drops the row, or to self_id)
         // makes no owner.

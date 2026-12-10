@@ -4,7 +4,7 @@ import { CONFIDENT, MIN_FUZZY, ageOf, matchField, valueFor, whyNoMatch } from ".
 import { bankIndexBuilds, bankIndexFor, fuzzyCandidates } from "../src/bankindex";
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens } from "../src/normalize";
 import { classify, untouchable } from "../src/classify";
-import { entryReadings, legacyEntryKey, sectionLabel, sectionOf } from "../src/sections";
+import { entryReadings, legacyEntryKey, sectionLabel, sectionOf, unprefixSectionLabel } from "../src/sections";
 import { intentByKey, intentOf, motivationEssay } from "../src/intents";
 import { emptyBank } from "../src/types";
 
@@ -52,6 +52,7 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
   if (ak && bank.answers[ak] && usable(bank.answers[ak]!)) candidates.push({ a: bank.answers[ak]!, via: "autocomplete", score: 0.95 });
   if (label && page) {
     const ft = tokens(page.base);
+    const scoped = unprefixSectionLabel(label, field.sectionName);
     for (const a of answers) {
       if (!usable(a)) continue;
       if (a.key === label || a.labels.includes(label)) {
@@ -61,6 +62,10 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
       if (legacy && (a.key === legacy || a.labels.includes(legacy))) {
         candidates.push({ a, via: "label", score: 0.89 });
         continue;
+      }
+      if (scoped) {
+        const aScoped = unprefixSectionLabel(a.key);
+        if (aScoped && aScoped.section !== scoped.section) continue;
       }
       let best = 0;
       for (const l of [a.key, ...a.labels]) {
@@ -81,6 +86,17 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
         if (!usable(a) || a.key === label || a.labels.includes(label)) continue;
         if (legacy && (a.key === legacy || a.labels.includes(legacy))) continue;
         if (names.has(a.key) || a.labels.some(l => names.has(l))) candidates.push({ a, via: "label", score: 0.84 }); // the borrowed-entry score (match.ts BORROWED_ENTRY), under CONFIDENT
+      }
+    }
+    if (scoped) {
+      const unprefixedLegacy = legacyEntryKey(scoped.unprefixed);
+      for (const a of answers) {
+        if (!usable(a) || a.key === label || a.labels.includes(label)) continue;
+        if (legacy && (a.key === legacy || a.labels.includes(legacy))) continue;
+        const words = [a.key, ...a.labels];
+        if (words.includes(scoped.unprefixed) || (unprefixedLegacy && words.includes(unprefixedLegacy))) {
+          candidates.push({ a, via: "label", score: 0.82 }); // LEGACY_UNPREFIXED, under CONFIDENT
+        }
       }
     }
   }

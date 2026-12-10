@@ -1,7 +1,7 @@
 import { type Answer, type Bank, type FieldInfo, type Match, CHOICE_KINDS, ownAnswer } from "./types";
 import { autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
 import { classify, untouchable } from "./classify";
-import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf } from "./sections";
+import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf, unprefixSectionLabel } from "./sections";
 import { type BankIndex, bankIndexFor, fuzzyCandidates } from "./bankindex";
 import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./intents";
 import { authorizationWording } from "./legal";
@@ -14,6 +14,8 @@ export const MIN_FUZZY = 0.6;
 export const CONFIDENT = 0.85;
 /** An entry of a repeated section read through another wording of its question: just under CONFIDENT, so it is looked at. */
 const BORROWED_ENTRY = 0.84;
+/** A section-scoped field falling back to a legacy unprefixed key in a v1 bank: below CONFIDENT, so always yellow review. */
+const LEGACY_UNPREFIXED = 0.82;
 
 const YES = new Set(["yes", "y", "true", "i do", "i am", "i agree", "agree", "checked"]);
 const NO = new Set(["no", "n", "false", "i do not", "i am not", "unchecked"]);
@@ -343,6 +345,7 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
   if (akAnswer && usable(akAnswer)) candidates.push({ a: akAnswer, via: "autocomplete", score: 0.95 });
   if (label && page) {
     const ft = tokens(page.base);
+    const scoped = unprefixSectionLabel(label, field.sectionName);
     const exact = new Set(idx.byKeyOrLabel.get(label) ?? []);
     const old = new Set(legacy ? idx.byKeyOrLabel.get(legacy) ?? [] : []);
     // Exact and legacy hits are looked up; the rest are fuzzy, but only answers sharing a token with
@@ -362,6 +365,11 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
         candidates.push({ a, via: "label", score: 0.89 });
         continue;
       }
+      // Never fuzzy-match across two different repeating sections.
+      if (scoped) {
+        const aScoped = unprefixSectionLabel(a.key);
+        if (aScoped && aScoped.section !== scoped.section) continue;
+      }
       let best = 0;
       // Entry 2 of a repeated section never borrows entry 1's answer (or the reverse).
       for (const r of idx.readings[i]!) if (r.n === page.n) best = Math.max(best, jaccard(ft, r.tokens));
@@ -373,6 +381,21 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     for (const i of otherWordingEntries(idx, page.base, page.n)) {
       const a = answers[i]!;
       if (usable(a) && !exact.has(i) && !old.has(i)) candidates.push({ a, via: "label", score: BORROWED_ENTRY });
+    }
+    // Backward compatibility: a section-scoped field ("Work Experience Location") falls back to a legacy unprefixed
+    // key ("location" / "location vani section 2") only at yellow review confidence (< CONFIDENT).
+    if (scoped) {
+      const unprefixedLegacy = legacyEntryKey(scoped.unprefixed);
+      const fallbackHits = new Set([
+        ...(idx.byKeyOrLabel.get(scoped.unprefixed) ?? []),
+        ...(unprefixedLegacy ? idx.byKeyOrLabel.get(unprefixedLegacy) ?? [] : []),
+      ]);
+      for (const i of [...fallbackHits].sort((x, y) => x - y)) {
+        const a = answers[i]!;
+        if (!usable(a) || exact.has(i) || old.has(i)) continue;
+        if (direction && opposesDirection(a, direction)) continue;
+        candidates.push({ a, via: "label", score: LEGACY_UNPREFIXED });
+      }
     }
   }
 

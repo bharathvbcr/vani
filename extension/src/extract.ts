@@ -12,7 +12,7 @@ import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } f
 import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
-import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
+import { type SectionEntry, detectPanel, workdayAdapter } from "./sectionadapters";
 import { readsAsApplicationDoc, uploadRoot, uploadSeen } from "./wdupload";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
@@ -34,12 +34,14 @@ export interface FieldRef {
 }
 
 export interface EntryOf {
-  /** The section's heading id ("Work-Experience-section"). */
+  /** The section's stable identifier ("Work-Experience-section", "education_section", etc.). */
   section: string;
   /** The entry's 1-based position among its section's entries. */
   n: number;
   /** The label occurs more than once in this entry (two "Year" controls): it cannot say which entry a saved answer is for. */
   repeated?: true;
+  /** The field's unprefixed label before section-scoping, so entries.ts can detect labels shared across sections. */
+  rawLabel?: string;
 }
 
 export interface FormScan {
@@ -801,7 +803,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   const claimed = new Set<Element>();
   const scopeIds: Scopes = { ids: new WeakMap<object, number>(), next: 1 };
   const nativeGroups = new Map<string, FieldRef>();
-  const panels = new Map<Element, WdEntry[]>(); // the entries of each Workday section met so far (wdsections.panelOf)
+  const panels = new Map<Element, SectionEntry[]>(); // the entries of each repeating section met so far (sectionadapters.detectPanel)
   const ariaGroups = new Map<Element, FieldRef>();
   const finalize: Array<() => void> = [];
   let unread = 0;
@@ -836,8 +838,8 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         const kind = kindOf(el);
         if (requiredProxy(el, kind)) continue;
         if (kind === "radio" || (kind === "checkbox" && t === "input" && i.name)) {
-          // Workday gives every entry's box the same name ("currentlyWorkHere"): the entry is part of the group's identity.
-          const panel = panelOf(el, panels);
+          // Repeating sections give every entry's box the same name ("currentlyWorkHere"): the entry is part of the group's identity.
+          const panel = detectPanel(el, panels);
           const key = `${kind}|${scopeId(i.form ?? el.getRootNode(), scopeIds)}|${panel ? scopeId(panel.entry, scopeIds) : 0}|${i.name}`;
           const g = nativeGroups.get(key);
           if (g) { g.els.push(el); continue; }
@@ -966,35 +968,94 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   return { refs, roots: w.roots, capped: w.capped || unread > 0, unread, nodesCapped: w.capped };
 }
 
-/**
- * The name of the section a Workday entry is in, from its heading (the element whose id is the section's aria-labelledby),
- * else from that id ("Work-Experience-section" is "Work Experience").
- */
 /** Longest section name put in a label: a long heading would push the legend past normalizeLabel's cut and make From and To one key. */
 const MAX_SECTION_NAME = 40;
 
-function sectionName(section: Element): string {
-  const id = sectionIdOf(section);
-  return clean(byId(section, id)?.textContent).slice(0, MAX_SECTION_NAME).trim() || id.replace(/-section$/, "").replace(/-+/g, " ").slice(0, MAX_SECTION_NAME).trim();
-}
+/**
+ * Generic non-date field labels that collide across repeating sections (e.g. Work Experience vs Education)
+ * and therefore always take the normalized section name prefix when inside a repeating section.
+ */
+const GENERIC_SECTION_LABELS: ReadonlySet<string> = new Set([
+  "location",
+  "description",
+  "role description",
+  "summary",
+  "details",
+  "notes",
+  "comments",
+  "city",
+  "state",
+  "country",
+  "address",
+  "name",
+  "title",
+  "url",
+  "website",
+  "link",
+  "organization",
+  "institution",
+  "type",
+  "category",
+  "status",
+  "level",
+  "skills",
+  "achievements",
+  "responsibilities",
+  "start date",
+  "end date",
+  "date",
+  "dates",
+]);
 
 /**
  * Number the fields of a scan by entry (sections.assignSections), given the fields in document order.
  *
- * A field inside one of Workday's repeatable-section entries is entry n of that section, n being the entry's position among
- * its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of the page
- * does). Its date is named for the section ("Work Experience From": a bare "From" or "Year" is asked by Work Experience and
- * by Education alike), and a label that appears more than once in one entry takes its occurrence ("Description 2") and is
- * marked `repeated`. Every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
+ * A field inside a repeating-section entry (via sectionadapters.detectPanel) is entry n of that section, n being
+ * the entry's 1-based position among its section's entries. Split dates always take the section name prefix, and
+ * non-date fields take the section name prefix when their label is generic (e.g. Location, Description) or shared
+ * across multiple repeating sections on the page. A label that appears more than once in one entry takes its
+ * occurrence ("Description 2") and is marked `repeated`. Every other field is counted over the page, as before.
  */
-export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = new Map()): void {
+export function numberRefs(refs: FieldRef[], cache: Map<Element, SectionEntry[]> = new Map()): void {
+  const resolved = refs.map(r => (r.els[0] ? detectPanel(r.els[0], cache) : null));
+
+  // Identify labels shared across multiple distinct repeating sections on the page.
+  const sectionsByLabel = new Map<string, Set<string>>();
+  for (let i = 0; i < refs.length; i++) {
+    const p = resolved[i];
+    if (!p) continue;
+    const baseNorm = normalizeLabel(stripEntryMark(refs[i]!.info.label));
+    if (baseNorm.length < 2) continue;
+    let secs = sectionsByLabel.get(baseNorm);
+    if (!secs) {
+      secs = new Set<string>();
+      sectionsByLabel.set(baseNorm, secs);
+    }
+    secs.add(p.sectionId || p.sectionName);
+  }
+
   const ctx: Array<PanelCtx | undefined> = [];
   const inEntry = new Map<Element, Map<string, FieldRef[]>>();
-  for (const r of refs) {
-    const p = r.els[0] ? panelOf(r.els[0], cache) : null;
+  for (let i = 0; i < refs.length; i++) {
+    const r = refs[i]!;
+    const p = resolved[i];
     if (!p) { ctx.push(undefined); continue; }
-    if (r.widget === "split-date") r.info.label = `${sectionName(p.section)} ${r.info.label}`;
-    r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
+    const rawLabel = stripEntryMark(r.info.label);
+    const baseNorm = normalizeLabel(rawLabel);
+    const secName = clean(p.sectionName).slice(0, MAX_SECTION_NAME).trim();
+    const secNorm = normalizeLabel(secName);
+    const alreadyPrefixed = secNorm !== "" && (baseNorm === secNorm || baseNorm.startsWith(secNorm + " "));
+    const isShared = (sectionsByLabel.get(baseNorm)?.size ?? 0) >= 2;
+    const shouldPrefix =
+      secName !== "" &&
+      !alreadyPrefixed &&
+      (r.widget === "split-date" || GENERIC_SECTION_LABELS.has(baseNorm) || isShared);
+    if (shouldPrefix) {
+      r.info.label = `${secName} ${r.info.label}`;
+      r.info.sectionName = secNorm;
+      if (r.widget !== "split-date") r.info.autocomplete = "";
+    }
+    r.entry = { section: p.sectionId, n: p.ordinal, rawLabel };
     ctx.push({ n: p.ordinal });
     const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
     const group = inEntry.get(p.entry) ?? new Map<string, FieldRef[]>();
@@ -1064,7 +1125,7 @@ function partValue(el: HTMLElement): string {
 function yearAlone(r: FieldRef): boolean {
   const el = r.els[0]!;
   // Workday's own shape only: its year part, or any control inside one of its entry panels. Another site's lone "year" box is a question.
-  if (!workdayDatePart(el) && panelOf(el) === null) return false;
+  if (!workdayDatePart(el) && workdayAdapter.panelOf(el) === null) return false;
   // Structural: a Workday year part that is the only date part of its date's wrapper is a year-only date, fieldset or not (a
   // tenant may give the date no fieldset or legend). A wrapper that also holds a month or day part is not year-only.
   // Only when no month or day part shares its form field (or, with none, its fieldset, else its wrapper's parent): a date laid out one wrapper per

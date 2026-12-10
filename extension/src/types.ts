@@ -67,6 +67,11 @@ export interface FieldInfo {
    * (bank.mergeCapture): one edited or deleted meanwhile (in the Mac app) is left as it is. It can only narrow a capture.
    */
   confirms?: { key: string; value: string[] };
+  /**
+   * Transient normalized section name prefix applied when a repeating-section field's label is generic or shared across
+   * sections (e.g. "work experience" for "Work Experience Location"). Never persisted in Bank v1.
+   */
+  sectionName?: string;
 }
 
 /** One remembered answer. */
