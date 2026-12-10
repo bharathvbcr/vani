@@ -161,16 +161,27 @@ type Digest struct {
 	// most MaxDigestExplore each.
 	ExploreBelowFold *int `json:"explore_below_fold,omitempty"`
 	ExploreDropped   *int `json:"explore_dropped,omitempty"`
+	// TopOpenMaxAgeDays caps how old (in days from PostedAt or FirstSeen) a
+	// role shown in "Top open" may be. Nil means DefaultDigestTopOpenMaxAgeDays.
+	TopOpenMaxAgeDays *int `json:"top_open_max_age_days,omitempty"`
+	// PartialFreshnessDays is how many days a partial-ingest posting
+	// (ReconcilePartial / extension or Indeed scrape) stays active without a
+	// new sighting. Nil means DefaultPartialFreshnessDays.
+	PartialFreshnessDays *int `json:"partial_freshness_days,omitempty"`
 }
 
 // Digest section defaults and bounds (the bounds match digest.MaxTopOpen and
 // digest.MaxExplore; a test in cmd/vani holds them equal).
 const (
-	DefaultDigestTopOpen          = 20
-	DefaultDigestExploreBelowFold = 2
-	DefaultDigestExploreDropped   = 1
-	MaxDigestTopOpen              = 50
-	MaxDigestExplore              = 10
+	DefaultDigestTopOpen           = 20
+	DefaultDigestExploreBelowFold  = 2
+	DefaultDigestExploreDropped    = 1
+	MaxDigestTopOpen               = 50
+	MaxDigestExplore               = 10
+	DefaultDigestTopOpenMaxAgeDays = 30
+	MaxDigestTopOpenMaxAgeDays     = 365
+	DefaultPartialFreshnessDays    = 14
+	MaxPartialFreshnessDays        = 365
 )
 
 func orDefault(p *int, d int) int {
@@ -191,6 +202,18 @@ func (c Config) DigestExploreBelowFold() int {
 // DigestExploreDropped is Digest.ExploreDropped with absent read as the default.
 func (c Config) DigestExploreDropped() int {
 	return orDefault(c.Digest.ExploreDropped, DefaultDigestExploreDropped)
+}
+
+// DigestTopOpenMaxAge is Digest.TopOpenMaxAgeDays as a duration, with absent
+// read as DefaultDigestTopOpenMaxAgeDays.
+func (c Config) DigestTopOpenMaxAge() time.Duration {
+	return time.Duration(orDefault(c.Digest.TopOpenMaxAgeDays, DefaultDigestTopOpenMaxAgeDays)) * 24 * time.Hour
+}
+
+// PartialFreshnessTTL is Digest.PartialFreshnessDays as a duration, with absent
+// read as DefaultPartialFreshnessDays.
+func (c Config) PartialFreshnessTTL() time.Duration {
+	return time.Duration(orDefault(c.Digest.PartialFreshnessDays, DefaultPartialFreshnessDays)) * 24 * time.Hour
 }
 
 // Semantic configures embedding-based matching against the knowledge base.
@@ -1578,6 +1601,16 @@ func (c Config) Validate() error {
 	}
 	if n := c.DigestExploreDropped(); n < 0 || n > MaxDigestExplore {
 		add("digest.explore_dropped %d must be within 0..%d (absent means %d)", n, MaxDigestExplore, DefaultDigestExploreDropped)
+	}
+	if c.Digest.TopOpenMaxAgeDays != nil {
+		if n := *c.Digest.TopOpenMaxAgeDays; n < 1 || n > MaxDigestTopOpenMaxAgeDays {
+			add("digest.top_open_max_age_days %d must be within 1..%d (absent means %d)", n, MaxDigestTopOpenMaxAgeDays, DefaultDigestTopOpenMaxAgeDays)
+		}
+	}
+	if c.Digest.PartialFreshnessDays != nil {
+		if n := *c.Digest.PartialFreshnessDays; n < 1 || n > MaxPartialFreshnessDays {
+			add("digest.partial_freshness_days %d must be within 1..%d (absent means %d)", n, MaxPartialFreshnessDays, DefaultPartialFreshnessDays)
+		}
 	}
 	if c.AdvancePerRun < 0 || c.AdvancePerRun > MaxAdvancePerRun {
 		add("advance_per_run %d must be within 0..%d (0 means %d)", c.AdvancePerRun, MaxAdvancePerRun, DefaultAdvancePerRun)

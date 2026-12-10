@@ -29,6 +29,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/location"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -168,13 +169,40 @@ type Options struct {
 	// text cannot be read. nil reads nothing back. At most 2*MaxExplore records
 	// are asked for.
 	Hydrate func(ledger.Record) (ledger.Record, bool)
+
+	// StaleBoards is the complete set of stale board key prefixes
+	// (sources.Board.KeyPrefix, no display truncation). Postings on stale
+	// boards are paused from New, Top open, and Explore and annotated in Saved.
+	StaleBoards map[string]bool
+	// WatchedBoards is the set of watched board key prefixes so watched pg:
+	// boards are not expired by PartialFreshnessTTL.
+	WatchedBoards map[string]bool
+	// PartialFreshnessTTL bounds how long a partial-ingest record
+	// (ReconcilePartial / posting.Page not on a watched board) stays active
+	// without a new sighting. Zero uses pipeline.DefaultPartialFreshnessTTL;
+	// negative disables.
+	PartialFreshnessTTL time.Duration
+	// TopOpenMaxAge caps how old (from PostedAt or FirstSeen) a role in
+	// "Top open" may be. Zero uses DefaultTopOpenMaxAge (30 days); negative
+	// disables.
+	TopOpenMaxAge time.Duration
 }
 
 // Bounds on Options' extra sections.
 const (
-	MaxTopOpen = 50
-	MaxExplore = 10
+	MaxTopOpen           = 50
+	MaxExplore           = 10
+	DefaultTopOpenMaxAge = 30 * 24 * time.Hour
 )
+
+func (o Options) visibility(now time.Time) pipeline.VisibilityOptions {
+	return pipeline.VisibilityOptions{
+		Now:                 now,
+		StaleBoards:         o.StaleBoards,
+		WatchedBoards:       o.WatchedBoards,
+		PartialFreshnessTTL: o.PartialFreshnessTTL,
+	}
+}
 
 // Shown is one role a rendered digest lists, in reading order: the record
 // impressions are made of. Position counts from 1 over the whole digest.
@@ -235,7 +263,7 @@ func (s *scorer) score(r ledger.Record) jobinsight.Result {
 }
 
 func selectAt(recs []ledger.Record, m map[posting.Key]marks.Mark, now time.Time, o Options) []ledger.Record {
-	return selectWith(recs, m, newScorer(recs, m, now, o))
+	return selectWith(recs, m, newScorer(recs, m, now, o), o.visibility(now))
 }
 
 // Listable reports whether a role carrying mark can be listed in the digest:
@@ -243,10 +271,10 @@ func selectAt(recs []ledger.Record, m map[posting.Key]marks.Mark, now time.Time,
 // footer's held-back count both ask this one question.
 func Listable(mark marks.Mark) bool { return mark != marks.Hidden }
 
-func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer) []ledger.Record {
+func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, vis pipeline.VisibilityOptions) []ledger.Record {
 	var out []ledger.Record
 	for _, r := range recs {
-		if (r.Status == posting.Explained || r.Status == posting.Unsure) && Listable(m[r.Key]) {
+		if (r.Status == posting.Explained || r.Status == posting.Unsure) && Listable(m[r.Key]) && pipeline.IsActiveForSurface(r, vis) {
 			out = append(out, r)
 		}
 	}
@@ -254,18 +282,41 @@ func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer) 
 	return out
 }
 
-// topOpen is up to n roles already digested, still listed and not marked
-// (saved roles have their own section; hidden and applied ones are done), by
-// Relevance, then Score, then key (jobinsight.CompareRelevance), diversified
-// (jobinsight.Diversify). similar counts, per listed role, the roles collapsed
-// into it.
-func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, n int) (top []ledger.Record, similar map[posting.Key]int) {
+// topOpenTooOld reports whether r is older than maxAge at now (measured from
+// PostedAt when valid and not in the future, else FirstSeen). Zero or future
+// timestamps fail safe and return false.
+func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
+	if maxAge < 0 || now.IsZero() {
+		return false
+	}
+	if maxAge == 0 {
+		maxAge = DefaultTopOpenMaxAge
+	}
+	var ref time.Time
+	if p := r.Posting.PostedAt; !p.IsZero() && !p.After(now) {
+		ref = p
+	}
+	if ref.IsZero() && !r.FirstSeen.IsZero() && !r.FirstSeen.After(now) {
+		ref = r.FirstSeen
+	}
+	if ref.IsZero() {
+		return false
+	}
+	return now.Sub(ref) > maxAge
+}
+
+// topOpen is up to n roles already digested, still listed, verified active,
+// within maxAge, and not marked (saved roles have their own section; hidden
+// and applied ones are done), by Relevance, then Score, then key
+// (jobinsight.CompareRelevance), diversified (jobinsight.Diversify). similar
+// counts, per listed role, the roles collapsed into it.
+func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, n int, vis pipeline.VisibilityOptions, maxAge time.Duration) (top []ledger.Record, similar map[posting.Key]int) {
 	if n <= 0 {
 		return nil, nil
 	}
 	var out []ledger.Record
 	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge) {
 			out = append(out, r)
 		}
 	}
@@ -303,13 +354,13 @@ func writeSimilar(b *strings.Builder, n int) {
 // all unmarked (a marked role is already judged, and a saved one is listed
 // under Saved) and none in skip, each pool ordered by a hash of the date and
 // the key: random to the ranking, the same for a given day.
-func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int) []explored {
+func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions) []explored {
 	var fold, drop []ledger.Record
 	for _, r := range recs {
 		switch {
-		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key]:
+		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis):
 			fold = append(fold, r)
-		case r.Status == posting.Dropped && m[r.Key] == marks.None:
+		case r.Status == posting.Dropped && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis):
 			drop = append(drop, r)
 		}
 	}
@@ -475,7 +526,8 @@ func RenderWith(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Ti
 // roles are listed without changing their status.
 func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, c Counts, o Options) (string, []posting.Key, []Shown) {
 	sc := newScorer(recs, m, date, o)
-	sel := selectWith(recs, m, sc)
+	vis := o.visibility(date)
+	sel := selectWith(recs, m, sc, vis)
 	var shown []Shown
 	show := func(r ledger.Record, section string) {
 		// A record still without its text (a saved closed role whose body could
@@ -558,7 +610,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 			show(r, SectionUnsure)
 		}
 	}
-	top, similar := topOpen(recs, m, sc, min(o.TopOpen, MaxTopOpen))
+	top, similar := topOpen(recs, m, sc, min(o.TopOpen, MaxTopOpen), vis, o.TopOpenMaxAge)
 	if len(top) > 0 {
 		fmt.Fprintf(&b, "## Top open (%d)\n\n", len(top))
 		b.WriteString("The best roles listed before and still open, by fit alone: age is left out, so a strong role does not sink because it is a few weeks old.\n\n")
@@ -575,7 +627,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	for _, r := range top {
 		skip[r.Key] = true
 	}
-	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore)); len(ex) > 0 {
+	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis); len(ex) > 0 {
 		fmt.Fprintf(&b, "## Explore (%d)\n\n", len(ex))
 		b.WriteString("Picked at random from roles ranked lower and roles that were dropped, so Vani can learn what it misses. Judge one with `vani audit answer --key KEY --verdict yes|maybe|no --source STRATUM --p-select P`, using the stratum and p_select on its row.\n\n")
 		for _, x := range ex {
@@ -606,7 +658,11 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 				fmt.Fprintf(&b, "- …and %d more in Jobs\n", len(saved)-maxSaved)
 				break
 			}
-			fmt.Fprintf(&b, "- %s at %s: %s\n", Escape(r.Posting.Title, maxFieldRunes), Escape(r.Posting.Company, maxFieldRunes), linkLine(r.Posting.URL))
+			note := ""
+			if label := unverifiedLabel(pipeline.SurfaceVisibility(r, vis)); label != "" {
+				note = " (unverified: " + Escape(label, 80) + ")"
+			}
+			fmt.Fprintf(&b, "- %s at %s: %s%s\n", Escape(r.Posting.Title, maxFieldRunes), Escape(r.Posting.Company, maxFieldRunes), linkLine(r.Posting.URL), note)
 			show(r, SectionSaved)
 		}
 		b.WriteString("\n")
@@ -654,6 +710,9 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	if c.MassHeld != "" {
 		fmt.Fprintf(&b, "\n%s\n", Escape(c.MassHeld, 4*maxFieldRunes))
 	}
+	if line := pausedFooterLine(recs, vis); line != "" {
+		fmt.Fprintf(&b, "\n%s\n", line)
+	}
 	if c.BoardAttention != "" {
 		fmt.Fprintf(&b, "\n%s\n", Escape(c.BoardAttention, 4*maxFieldRunes))
 	}
@@ -676,6 +735,67 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	boardSection("Boards not being read: their roles here are not refreshed and new ones are not found", c.StaleBoards, c.StaleCount)
 	boardSection("Boards that list nothing now though they listed before", c.EmptyBoards, c.EmptyCount)
 	return b.String(), keys, shown
+}
+
+// unverifiedLabel returns the inline status reason shown beside a saved role
+// that failed active visibility, or "" when verified active.
+func unverifiedLabel(reason pipeline.VisibilityReason) string {
+	switch reason {
+	case pipeline.VisibilityHeld:
+		return "held"
+	case pipeline.VisibilityAbsent:
+		return "absent"
+	case pipeline.VisibilityBoardStale:
+		return "board stale"
+	case pipeline.VisibilityPartialStale:
+		return "unrefreshed"
+	default:
+		return ""
+	}
+}
+
+// pausedFooterLine summarizes open roles currently paused from New, Top open,
+// and Explore due to absence, holds, stale boards, or unrefreshed partial
+// ingests. Returns "" when no open role is paused.
+func pausedFooterLine(recs []ledger.Record, vis pipeline.VisibilityOptions) string {
+	var total, absent, held, stale, partial int
+	for _, r := range recs {
+		switch r.Status {
+		case posting.Dead, posting.Dropped, posting.Duplicate:
+			continue
+		}
+		switch pipeline.SurfaceVisibility(r, vis) {
+		case pipeline.VisibilityAbsent:
+			total++
+			absent++
+		case pipeline.VisibilityHeld:
+			total++
+			held++
+		case pipeline.VisibilityBoardStale:
+			total++
+			stale++
+		case pipeline.VisibilityPartialStale:
+			total++
+			partial++
+		}
+	}
+	if total == 0 {
+		return ""
+	}
+	var parts []string
+	if absent > 0 {
+		parts = append(parts, fmt.Sprintf("%d absent", absent))
+	}
+	if held > 0 {
+		parts = append(parts, fmt.Sprintf("%d held", held))
+	}
+	if stale > 0 {
+		parts = append(parts, fmt.Sprintf("%d on stale boards", stale))
+	}
+	if partial > 0 {
+		parts = append(parts, fmt.Sprintf("%d unrefreshed", partial))
+	}
+	return fmt.Sprintf("Paused (unverified): %d open role(s) (%s)", total, strings.Join(parts, ", "))
 }
 
 // writeBrief lists a role that is not new today: title, company, where, link,
