@@ -726,8 +726,9 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      // A host that has no Jarvis behind it answers every get and choose the same way: once it has, they are answered here.
-      if (noJarvis && (msg.op === "get" || msg.op === "choose")) return noJarvis;
+      // A host that has no Jarvis behind it answers every list, get, put and choose the same way: once it has, they are answered here.
+      const cacheNoJarvis = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
+      if (noJarvis && cacheNoJarvis) return noJarvis;
       const ms = msg.op === "choose" ? 45_000 : 8_000;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
@@ -737,7 +738,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
       const reply = await call({ op: "contacts", request }, ms);
-      if ((msg.op === "get" || msg.op === "choose") && hasNoJarvis(reply)) noJarvis = reply;
+      if (cacheNoJarvis && hasNoJarvis(reply)) noJarvis = reply;
       return reply;
     }
     case "contactsCopied": {
