@@ -327,9 +327,35 @@ function labelledControl(el: HTMLElement): HTMLLabelElement | undefined {
   return i.localName === "input" && (i.type === "checkbox" || i.type === "radio") ? i.labels?.[0] : undefined;
 }
 
-/** A file input in a Workday upload widget whose section asks for the resume or a cover letter: the only hidden uploads the scan reads. */
+/** A file input in a Workday upload widget whose section asks for the resume or a cover letter: the only hidden Workday uploads the scan reads. */
 function appDocUpload(el: HTMLElement): boolean {
   return uploadRoot(el) !== null && readsAsApplicationDoc(groupLabel([el]));
+}
+
+function isFileInput(el: HTMLElement): el is HTMLInputElement {
+  return el.localName === "input" && (el as HTMLInputElement).type === "file";
+}
+
+const FILE_ANCESTOR_DEPTH = 3;
+
+/**
+ * A hidden file input counts as visible when a nearby wrapper ancestor (up to 3 levels up,
+ * stopping before body/html and rejecting disabled inputs or display:none wrappers) has
+ * client rects and is not visibility:hidden. Workday upload widgets keep their own rules.
+ */
+function fileAncestorVisible(el: HTMLInputElement): boolean {
+  if (el.disabled || el.getAttribute("aria-disabled") === "true") return false;
+  if (uploadRoot(el)) return uploadSeen(el) && appDocUpload(el);
+  const doc = el.ownerDocument;
+  const view = doc.defaultView;
+  let p = parentOf(el);
+  for (let depth = 0; p && depth < FILE_ANCESTOR_DEPTH; depth++, p = parentOf(p)) {
+    if (p === doc.body || p === doc.documentElement || p.localName === "body" || p.localName === "html") break;
+    const cs = view?.getComputedStyle(p);
+    if (cs?.display === "none") return false;
+    if (p.getClientRects().length > 0 && (!cs || cs.visibility !== "hidden")) return true;
+  }
+  return false;
 }
 
 function visibleEl(el: HTMLElement, strict: boolean): boolean {
@@ -348,15 +374,19 @@ function visibleEl(el: HTMLElement, strict: boolean): boolean {
     return !!lab && trulyVisible(lab);
   }
   if (el.getClientRects().length === 0) {
-    // Workday's resume input has no rects of its own: its upload widget is what the person sees and clicks.
-    if (uploadSeen(el) && appDocUpload(el)) return true;
+    // Hidden file inputs (Workday upload widgets and visually hidden ATS upload controls) count when their wrapper is visible.
+    if (isFileInput(el)) return fileAncestorVisible(el);
     // Custom-styled radios and checkboxes often hide the native input; their
     // visible <label> is what the user clicks, so count it.
     const lab = (el as HTMLInputElement).labels?.[0];
     return !!lab && lab.getClientRects().length > 0;
   }
   const cs = el.ownerDocument.defaultView?.getComputedStyle(el);
-  return cs ? cs.visibility !== "hidden" : true;
+  if (cs && cs.visibility === "hidden") {
+    if (isFileInput(el)) return fileAncestorVisible(el);
+    return false;
+  }
+  return true;
 }
 
 /** Whether capture would read this control (see trulyVisible). Exported for the tests. */
@@ -391,8 +421,7 @@ function searchBox(el: HTMLElement): boolean {
  * often the real value holder of a custom widget, so those are still read.
  */
 function requiredProxy(el: HTMLElement, kind: FieldKind): boolean {
-  if (el.localName === "select" || kind === "checkbox" || kind === "radio") return false;
-  if (appDocUpload(el)) return false; // a Workday resume or cover letter input is the widget's own, not a mirror of another control
+  if (el.localName === "select" || kind === "checkbox" || kind === "radio" || kind === "file") return false;
   return el.getAttribute("aria-hidden") === "true" && el.tabIndex < 0;
 }
 

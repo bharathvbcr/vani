@@ -1591,6 +1591,23 @@ async function resumeAttach(): Promise<void> {
   dRefs[0]!.els[0]!.remove();
   const det = await fillAll(dRefs, emptyBank(), "x", { resume: source(bound) });
   check("a resume input removed after the scan: detached", det[0]?.reason === "detached", JSON.stringify(det[0]));
+
+  // Generalized hidden file-input ancestor visibility passthrough and requiredProxy exemption.
+  box.innerHTML = `
+    <div class="field-wrapper"><div role="group" aria-labelledby="hv-dnone"><div id="hv-dnone">Resume/CV</div>
+      <div><button type="button">Upload</button><input id="file-dnone" type="file" style="display:none"></div></div></div>
+    <div class="field-wrapper"><div role="group" aria-labelledby="hv-vhidden"><div id="hv-vhidden">Cover Letter</div>
+      <div><button type="button">Upload</button><input id="file-vhidden" type="file" style="visibility:hidden"></div></div></div>
+    <div class="field-wrapper"><div role="group" aria-labelledby="hv-aria"><div id="hv-aria">Resume</div>
+      <div><button type="button">Upload</button><input id="file-aria" type="file" aria-hidden="true" tabindex="-1" style="display:none"></div></div></div>
+    <section style="display:none"><div class="field-wrapper"><label for="file-sec-hidden">Resume</label><input id="file-sec-hidden" type="file" style="display:none"></div></section>
+    <div class="field-wrapper"><label for="file-disabled">Resume</label><input id="file-disabled" type="file" disabled style="display:none"></div>`;
+  const hRefs = scanForm(box).refs;
+  const hIds = hRefs.filter(r => r.info.kind === "file").map(r => r.els[0]!.id);
+  check("hidden file inputs inside visible wrappers (display:none, visibility:hidden, aria-hidden+tabindex=-1) are scanned",
+    hIds.includes("file-dnone") && hIds.includes("file-vhidden") && hIds.includes("file-aria"), JSON.stringify(hIds));
+  check("hidden file input in display:none section or disabled stays excluded",
+    !hIds.includes("file-sec-hidden") && !hIds.includes("file-disabled"), JSON.stringify(hIds));
   box.textContent = "";
   clearMarks();
 }
