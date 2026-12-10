@@ -1,6 +1,6 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
-import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
+import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, parseBank, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
@@ -131,15 +131,62 @@ let mode: "mac-app" | "browser" = "browser";
 let note: string | null = null;
 let activeFilter = "all";
 let activeSort = "recent";
+let pendingDeleteKey: string | null = null;
+let pendingImport: { fileName: string; json: string; incomingCount: number; droppedSecret: number } | null = null;
+
+interface ToastAction {
+  actionLabel: string;
+  onAction: () => void | Promise<void>;
+  durationMs?: number;
+}
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-function toast(msg: string): void {
+function hideToast(target?: HTMLElement | null): void {
+  clearTimeout(toastTimer);
+  if (closed) return;
+  const el = target ?? $("#toast");
+  if (!el) return;
+  el.classList.remove("show", "toast-interactive");
+}
+function toast(msg: string, action?: ToastAction): void {
   const el = $("#toast");
   if (!el) return;
-  el.textContent = msg;
-  el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+  el.textContent = "";
+  const label = document.createElement("span");
+  label.className = "toast-msg";
+  label.textContent = msg;
+  el.append(label);
+  if (action) {
+    el.classList.add("toast-interactive");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-action";
+    btn.textContent = action.actionLabel;
+    btn.onclick = () => {
+      hideToast(el);
+      void action.onAction();
+    };
+    el.append(btn);
+  } else {
+    el.classList.remove("toast-interactive");
+  }
+  el.classList.add("show");
+  toastTimer = setTimeout(() => hideToast(el), action?.durationMs ?? (action ? 5000 : 2400));
+}
+
+function clearPendingImport(): void {
+  pendingImport = null;
+  const card = $("#import-confirm");
+  if (card) card.hidden = true;
+}
+
+function clearPendingConfirmations(): void {
+  clearPendingImport();
+  if (pendingDeleteKey !== null) {
+    pendingDeleteKey = null;
+    render();
+  }
 }
 
 function flashCopied(btn: HTMLButtonElement | null, text = "✓ Copied"): void {
@@ -282,6 +329,9 @@ function updateMeter(c: Coverage): void {
 
 function render(): void {
   if (!current) return;
+  if (pendingDeleteKey !== null && !ownAnswer(current.answers, pendingDeleteKey)) {
+    pendingDeleteKey = null;
+  }
   const q = ($("#filter") as HTMLInputElement).value.toLowerCase();
   let rows = Object.values(current.answers).filter(a => {
     if (q && !a.key.includes(q) && !a.value.join(" ").toLowerCase().includes(q)) return false;
@@ -335,38 +385,77 @@ function render(): void {
     n.title = `${a.uses} times used on page, ${a.fills} times submitted`;
 
     const act = document.createElement("td");
-    const copy = document.createElement("button");
-    copy.className = "sm";
-    copy.textContent = "Copy";
-    copy.title = "Copy answer value to clipboard";
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(a.value.join(", "));
-        flashCopied(copy, "✓ Copied");
-        toast("Copied to clipboard!");
-      } catch {
-        toast("Could not copy to clipboard.");
-      }
-    };
-
-    const edit = document.createElement("button");
-    edit.className = "sm";
-    edit.textContent = "Edit";
-    edit.onclick = () => openEditModal(a);
-
-    const del = document.createElement("button");
-    del.className = "sm danger";
-    del.textContent = "Del";
-    del.title = `Forget "${a.key}"`;
-    del.onclick = async () => {
-      if (confirm(`Forget "${a.key}"?`)) {
+    if (pendingDeleteKey === a.key) {
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "sm danger row-confirm";
+      confirmBtn.textContent = "Confirm";
+      confirmBtn.title = `Confirm forgetting "${a.key}"`;
+      confirmBtn.onclick = async () => {
+        const snapshot: Answer = {
+          ...a,
+          labels: [...a.labels],
+          value: [...a.value],
+          signatures: [...a.signatures],
+        };
+        pendingDeleteKey = null;
         await bg({ type: "deleteAnswer", key: a.key });
-        toast("Answer deleted.");
         await refresh();
-      }
-    };
+        toast("Answer forgotten", {
+          actionLabel: "Undo",
+          onAction: async () => {
+            const r = await bg<{ ok?: boolean; error?: string }>({ type: "restoreAnswer", answer: snapshot });
+            if (r?.error) {
+              toast("Could not restore answer.");
+              return;
+            }
+            await refresh();
+            toast("Answer restored.");
+          },
+        });
+      };
 
-    act.append(copy, edit, del);
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "sm row-confirm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.onclick = () => {
+        pendingDeleteKey = null;
+        render();
+      };
+
+      act.append(confirmBtn, cancelBtn);
+    } else {
+      const copy = document.createElement("button");
+      copy.className = "sm";
+      copy.textContent = "Copy";
+      copy.title = "Copy answer value to clipboard";
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(a.value.join(", "));
+          flashCopied(copy, "✓ Copied");
+          toast("Copied to clipboard!");
+        } catch {
+          toast("Could not copy to clipboard.");
+        }
+      };
+
+      const edit = document.createElement("button");
+      edit.className = "sm";
+      edit.textContent = "Edit";
+      edit.onclick = () => openEditModal(a);
+
+      const del = document.createElement("button");
+      del.className = "sm danger";
+      del.textContent = "Del";
+      del.title = `Forget "${a.key}"`;
+      del.onclick = () => {
+        pendingDeleteKey = a.key;
+        render();
+      };
+
+      act.append(copy, edit, del);
+    }
     tr.append(k, v, n, act);
     tbody.append(tr);
   }
@@ -963,6 +1052,7 @@ function initTabs(): void {
     btn.onclick = () => {
       const target = btn.dataset.tab;
       if (!target) return;
+      clearPendingConfirmations();
       if (basicsTyped && target !== "basics") {
         void saveBasics();
       }
@@ -1781,8 +1871,13 @@ async function init(): Promise<void> {
     btnEmptyRescan.onclick = () => void rescanTab(true);
   }
 
-  // Keyboard shortcut for re-scan: ⌥⇧R
+  // Keyboard shortcuts: Escape cancels pending inline confirmations; ⌥⇧R re-scans.
   window.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Escape" && (pendingDeleteKey !== null || pendingImport !== null)) {
+      e.preventDefault();
+      clearPendingConfirmations();
+      return;
+    }
     // By the physical key: on a Mac, Option+Shift+R types "‰", so e.key never reads "R" there.
     if (e.altKey && e.shiftKey && (e.code === "KeyR" || e.key === "R" || e.key === "r")) {
       e.preventDefault();
@@ -2110,18 +2205,61 @@ $("#export").onclick = async () => {
 $("#import-btn").onclick = () => { $("#import").click(); };
 $("#import").onchange = async ev => {
   if (!bankReady) return;
+  clearPendingConfirmations();
   const input = ev.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
   if (!file) return;
-  if (!confirm("Replace all saved answers with this file?")) return;
   try {
-    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json: await file.text() });
-    status(r.error ? `Import refused: ${r.error}` : `Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."));
-    toast(r.error ? "Import refused" : `Imported ${r.answers} answers!`);
-    await refresh();
-  } catch (e) { status(`Import failed: ${e instanceof Error ? e.message : String(e)}`); }
+    const json = await file.text();
+    const parsed = parseBank(json);
+    const currentCount = current ? Object.keys(current.answers).length : 0;
+    const incomingCount = Object.keys(parsed.bank.answers).length;
+    pendingImport = {
+      fileName: file.name,
+      json,
+      incomingCount,
+      droppedSecret: parsed.droppedSecret,
+    };
+    const fileEl = $("#import-confirm-file");
+    const summaryEl = $("#import-confirm-summary");
+    const card = $("#import-confirm");
+    if (fileEl) fileEl.textContent = `Import "${file.name}"?`;
+    if (summaryEl) {
+      let summary = `Replace ${currentCount} current answer${currentCount === 1 ? "" : "s"} with ${incomingCount} incoming answer${incomingCount === 1 ? "" : "s"}.`;
+      if (parsed.droppedSecret > 0) {
+        summary += ` ${parsed.droppedSecret} secret-looking entr${parsed.droppedSecret === 1 ? "y" : "ies"} will be dropped.`;
+      }
+      summaryEl.textContent = summary;
+    }
+    if (card) {
+      card.hidden = false;
+      if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "nearest" });
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    status(`Import refused: ${msg}`, "error");
+    toast("Import refused");
+  }
 };
+const importCancelBtn = $("#import-confirm-cancel");
+if (importCancelBtn) {
+  importCancelBtn.onclick = () => { clearPendingImport(); };
+}
+const importApplyBtn = $("#import-confirm-apply");
+if (importApplyBtn) {
+  importApplyBtn.onclick = async () => {
+    if (!bankReady || !pendingImport) return;
+    const { json } = pendingImport;
+    clearPendingImport();
+    try {
+      const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json });
+      status(r.error ? `Import refused: ${r.error}` : `Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."));
+      toast(r.error ? "Import refused" : `Imported ${r.answers} answers!`);
+      await refresh();
+    } catch (e) { status(`Import failed: ${e instanceof Error ? e.message : String(e)}`); }
+  };
+}
 
 buildBasics();
 syncBankControls();

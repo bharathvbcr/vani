@@ -713,6 +713,16 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       await patchAnswers([], [msg.key]);
       void logActivity({ event: "delete" });
       return { ok: true };
+    case "restoreAnswer": {
+      const parsed = parseBank(JSON.stringify({ version: 1, answers: { [msg.answer.key]: msg.answer } }));
+      const restored = ownAnswer(parsed.bank.answers, msg.answer.key);
+      if (parsed.droppedSecret > 0 || !restored) {
+        return { error: "secret or malformed answer cannot be restored", code: "bad_request" };
+      }
+      await patchAnswers([restored], []);
+      void logActivity({ event: "edit" });
+      return { ok: true };
+    }
     case "editAnswer":
       await update(b => {
         const a = ownAnswer(b.answers, msg.key);

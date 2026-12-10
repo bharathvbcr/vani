@@ -1,7 +1,7 @@
 // Messages between the content script, the popup and the background worker.
 // The background worker is the only writer to storage.
 import { isRecord } from "./guards";
-import type { Bank, FieldInfo, Settings } from "./types";
+import type { Answer, Bank, FieldInfo, Settings } from "./types";
 import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
 import type { Coverage } from "./coverage";
@@ -99,6 +99,7 @@ export type ExtensionToBackground =
   | { type: "capture"; host: string; fields: FieldInfo[]; postingKey?: string; submitted?: boolean }
   | { type: "setSettings"; settings: Partial<Settings> }
   | { type: "deleteAnswer"; key: string }
+  | { type: "restoreAnswer"; answer: Answer }
   | { type: "editAnswer"; key: string; value: string[]; review?: boolean }
   | { type: "replaceBank"; json: string }
   | ContactsMessage
@@ -204,6 +205,15 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   fillReport: m => validateFillReport(m.report) !== null,
   setSettings: m => isRecord(m.settings),
   deleteAnswer: m => typeof m.key === "string",
+  restoreAnswer: m => isRecord(m.answer)
+    && typeof m.answer.key === "string"
+    && m.answer.key.length >= 2
+    && m.answer.key.length <= 200
+    && m.answer.key !== "__proto__"
+    && typeof m.answer.kind === "string"
+    && Array.isArray(m.answer.value)
+    && Array.isArray(m.answer.labels)
+    && Array.isArray(m.answer.signatures),
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
   replaceBank: m => typeof m.json === "string" && utf8Within(m.json, MAX_BANK_BYTES),
   draft: m => typeof m.question === "string" && optAttempt(m.attempt),
@@ -348,6 +358,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   fillReport: PAGE,
   setSettings: POPUP,
   deleteAnswer: POPUP,
+  restoreAnswer: POPUP,
   editAnswer: POPUP,
   replaceBank: POPUP,
   draft: PAGE,

@@ -79,8 +79,9 @@ describe("import picker binding", () => {
     const clearAt = handler.indexOf('input.value = ""');
     expect(clearAt).toBeGreaterThan(handler.indexOf("input.files"));
     expect(clearAt).toBeLessThan(handler.indexOf("if (!file)"));
-    expect(clearAt).toBeLessThan(handler.indexOf("confirm("));
+    expect(handler).toContain("parseBank(");
     expect(handler).toContain("replaceBank");
+    expect(ts).not.toMatch(/\bconfirm\s*\(/);
   });
 
   test("a label around the button is not the only opener, and #export onclick stays assigned", () => {

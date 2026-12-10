@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(JobsModel.self) private var jobs
     @State private var newHost = ""
     @State private var importing = false
+    @State private var pendingImport: AppModel.PendingImport?
     @State private var draftConfig = ""
     @State private var draftState = ""
     @State private var draftAccount = ""
@@ -183,23 +184,53 @@ struct SettingsView: View {
             Section("Bank") {
                 LabeledContent("Answers", value: "\(model.answers.count) · \(model.bankBytes / 1000) KB")
                 LabeledContent("Revision", value: "\(model.snapshot.rev)")
+                if let prior = model.undoImportSnapshot {
+                    HStack(spacing: 10) {
+                        Label(
+                            "Bank replaced. Restore the \(prior.bank.answers.count) answer\(prior.bank.answers.count == 1 ? "" : "s") from before the import?",
+                            systemImage: "arrow.uturn.backward.circle"
+                        )
+                        .font(.callout)
+                        Spacer()
+                        Button("Undo Import") {
+                            Task { await model.undoImport() }
+                        }
+                        .disabled(model.storeError != nil)
+                        Button("Dismiss") {
+                            model.dismissUndoImport()
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 8))
+                }
                 HStack {
-                    Button("Export…", action: export)
+                    Button("Export…") { _ = exportCurrentBank() }
                     Button("Import…") { importing = true }.disabled(model.storeError != nil)
                     if let dir = model.store?.directory {
                         Button("Show Store in Finder") { NSWorkspace.shared.activateFileViewerSelecting([dir]) }
                     }
                 }
-                Text("Import replaces every answer with the file's, after the same checks capture applies (secret-looking answers are dropped). The bank is a private file in Vani Apply's App Group folder on this Mac; nothing is sent anywhere.")
+                Text("Import previews added, updated, and removed answer counts before replacing saved answers (secret-looking answers are dropped). The bank is a private file in Vani Apply's App Group folder on this Mac; nothing is sent anywhere.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
             switch result {
-            case let .success(url): Task { await model.importBank(from: url) }
-            case let .failure(err): model.actionError = err.localizedDescription
+            case let .success(url):
+                Task { pendingImport = await model.prepareImport(from: url) }
+            case let .failure(err):
+                model.actionError = err.localizedDescription
             }
+        }
+        .sheet(item: $pendingImport) { pending in
+            ImportPreviewSheet(
+                pending: pending,
+                onExportCurrent: exportCurrentBank,
+                onConfirm: { _ = await model.commitImport(pending) }
+            )
         }
         .navigationTitle("Settings")
         .onAppear {
@@ -354,12 +385,19 @@ struct SettingsView: View {
         Task { if await model.disable(host: host) { newHost = "" } }
     }
 
-    private func export() {
-        guard let data = model.exportData() else { return }
+    @discardableResult
+    private func exportCurrentBank() -> Bool {
+        guard let data = model.exportData() else { return false }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "vani-answers.json"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try data.write(to: url, options: .atomic) } catch { model.actionError = "Export failed: \(error)" }
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            model.actionError = "Export failed: \(error)"
+            return false
+        }
     }
 }

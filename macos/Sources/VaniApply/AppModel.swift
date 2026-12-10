@@ -23,6 +23,8 @@ final class AppModel {
     /// The last failed action, shown as an alert.
     var actionError: String?
     var notice: String?
+    /// Snapshot captured right before the last bank import so Settings can offer Undo Import for the session.
+    private(set) var undoImportSnapshot: Snapshot?
     /// The sidebar's selection: Home at launch; a notification click sets it to
     /// Jobs.
     var pane: Pane? = .home
@@ -649,7 +651,15 @@ final class AppModel {
         }
     }
 
-    func importBank(from url: URL) async {
+    struct PendingImport: Identifiable, Sendable {
+        let id = UUID()
+        let fileName: String
+        let bank: Bank
+        let droppedSecret: Int
+        let diff: BankDiff
+    }
+
+    func prepareImport(from url: URL) async -> PendingImport? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -663,14 +673,51 @@ final class AppModel {
             }
             let data = try Data(contentsOf: url)
             let checked = try BankValidator.validate(json: data)
-            let imported = checked.bank
-            let droppedSecret = checked.droppedSecret
-            if await change(.import, counts: ["answers": imported.answers.count, "droppedSecret": droppedSecret], { $0 = imported }) {
-                notice = "Imported \(imported.answers.count) answers" + (droppedSecret > 0 ? "; dropped \(droppedSecret) secret-looking answers." : ".")
-            }
+            let diff = BankDiff.compare(current: snapshot.bank, incoming: checked.bank)
+            return PendingImport(
+                fileName: url.lastPathComponent,
+                bank: checked.bank,
+                droppedSecret: checked.droppedSecret,
+                diff: diff
+            )
         } catch {
             actionError = "Import refused: \(error)"
+            return nil
         }
+    }
+
+    @discardableResult
+    func commitImport(_ pending: PendingImport) async -> Bool {
+        let previous = snapshot
+        let imported = pending.bank
+        let droppedSecret = pending.droppedSecret
+        if await change(.import, counts: ["answers": imported.answers.count, "droppedSecret": droppedSecret], { $0 = imported }) {
+            undoImportSnapshot = previous
+            notice = "Imported \(imported.answers.count) answers" + (droppedSecret > 0 ? "; dropped \(droppedSecret) secret-looking answers." : ".")
+            return true
+        }
+        return false
+    }
+
+    func importBank(from url: URL) async {
+        guard let pending = await prepareImport(from: url) else { return }
+        _ = await commitImport(pending)
+    }
+
+    @discardableResult
+    func undoImport() async -> Bool {
+        guard let previous = undoImportSnapshot else { return false }
+        let restored = previous.bank
+        if await change(.import, counts: ["answers": restored.answers.count, "restored": 1], { $0 = restored }) {
+            undoImportSnapshot = nil
+            notice = "Restored \(restored.answers.count) answers from before the import."
+            return true
+        }
+        return false
+    }
+
+    func dismissUndoImport() {
+        undoImportSnapshot = nil
     }
 
     func exportData() -> Data? {
