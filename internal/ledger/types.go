@@ -45,6 +45,13 @@ type Record struct {
 	// because Status is Dead, Dropped or Duplicate (see evict.go). It is not
 	// part of the stored or printed record.
 	BodyEvicted bool `json:"-"`
+	// DescriptionHash is the whitespace-normalized SHA-256 hex digest
+	// (Posting.DescriptionHash) of the evicted description when BodyEvicted is
+	// true, retained in memory so callers that only need the description hash
+	// do not need to hydrate the body from disk. Empty when BodyEvicted is
+	// false or when the record was evicted without hashing. Not part of the
+	// stored or printed record.
+	DescriptionHash string `json:"-"`
 }
 
 // Ledger appends events and answers from the folded state.

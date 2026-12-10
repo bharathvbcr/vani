@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -63,7 +64,7 @@ func TestAshbySourceIsWiredToTheLedgerAndThePolicy(t *testing.T) {
 
 	var warn bytes.Buffer
 	w := &wired{led: l, warn: &warn}
-	policy := pipeline.DropPolicy{Exclude: func(p posting.Posting) (string, bool) { return "excluded", p.Title == "T c" }}
+	policy := pipeline.DropPolicy{Exclude: config.Exclude{Titles: []string{"T c"}}}
 	src, err := w.ashbySource(d, policy)
 	if err != nil {
 		t.Fatal(err)

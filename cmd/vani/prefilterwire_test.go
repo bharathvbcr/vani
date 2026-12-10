@@ -17,7 +17,7 @@ import (
 
 func prefilterPolicy() pipeline.DropPolicy {
 	x := config.Exclude{Titles: []string{"intern"}, Locations: []string{"France"}}
-	return pipeline.DropPolicy{Exclude: x.Match}
+	return pipeline.DropPolicy{Exclude: x}
 }
 
 // The DropListed the adapters take notes each row it drops, with the rule, in

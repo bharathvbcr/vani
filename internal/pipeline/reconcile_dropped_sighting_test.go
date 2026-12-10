@@ -18,29 +18,29 @@ import (
 )
 
 // excludeLocation excludes a posting whose location names word.
-func excludeLocation(word string) func(posting.Posting) (string, bool) {
-	return func(p posting.Posting) (string, bool) {
+func excludeLocation(word string) Exclusion {
+	return testExclusion{match: func(p posting.Posting) (string, bool) {
 		if strings.Contains(p.Location, word) {
 			return "location matches " + word, true
 		}
 		return "", false
-	}
+	}}
 }
 
 // onlyLocation excludes a posting whose location does not name word (the shape
 // of exclude.only_locations).
-func onlyLocation(word string) func(posting.Posting) (string, bool) {
-	return func(p posting.Posting) (string, bool) {
+func onlyLocation(word string) Exclusion {
+	return testExclusion{match: func(p posting.Posting) (string, bool) {
 		if !strings.Contains(p.Location, word) {
 			return "location is not " + word, true
 		}
 		return "", false
-	}
+	}}
 }
 
 // excludedDrop stores a posting of the test board at loc and drops it on ex at
 // triage, with no backend asked.
-func excludedDrop(t *testing.T, l ledger.Ledger, id, loc string, ex func(posting.Posting) (string, bool)) posting.Key {
+func excludedDrop(t *testing.T, l ledger.Ledger, id, loc string, ex Exclusion) posting.Key {
 	t.Helper()
 	p := ghPost(t, id, "jd text "+id)
 	p.Location = loc
@@ -67,7 +67,7 @@ func moved(t *testing.T, l ledger.Ledger, k posting.Key, loc string) posting.Pos
 	return p
 }
 
-func exPolicy(ex func(posting.Posting) (string, bool)) DropPolicy {
+func exPolicy(ex Exclusion) DropPolicy {
 	return DropPolicy{OpenRouter: "d1-ultra", Exclude: ex}
 }
 
@@ -194,7 +194,7 @@ func TestSightingWithoutAPolicyLeavesAMovedExclusionDropDropped(t *testing.T) {
 // ends its absence episode, whether it comes back or stays dropped.
 func TestSightingOfAMovedExclusionDropEndsItsAbsenceEpisode(t *testing.T) {
 	for name, tc := range map[string]struct {
-		ex       func(posting.Posting) (string, bool)
+		ex       Exclusion
 		reopened int
 	}{
 		"reopened":      {onlyLocation("Austin"), 1},

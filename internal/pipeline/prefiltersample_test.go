@@ -269,7 +269,7 @@ func TestPrefilterRuleNamesTheRuleNeverItsValue(t *testing.T) {
 }
 
 func TestListedDropsRecordedTellsRecWhatItDropsAndJudgesAsListedDropsDoes(t *testing.T) {
-	pol := DropPolicy{Exclude: func(p posting.Posting) (string, bool) {
+	pol := DropPolicy{Exclude: testExclusion{match: func(p posting.Posting) (string, bool) {
 		if strings.Contains(strings.ToLower(p.Title), "intern") {
 			return `title matches "intern"`, true
 		}
@@ -277,7 +277,7 @@ func TestListedDropsRecordedTellsRecWhatItDropsAndJudgesAsListedDropsDoes(t *tes
 			return "location is outside only_locations", true
 		}
 		return "", false
-	}}
+	}}}
 	var mu sync.Mutex
 	got := map[string]string{}
 	drop := pol.ListedDropsRecorded(func(p posting.Posting, rule string) {

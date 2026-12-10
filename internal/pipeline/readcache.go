@@ -33,12 +33,32 @@ func normText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
+// readKeyWithHash builds a cache key from a precomputed description hash,
+// title, location, and model id.
+func readKeyWithHash(descHash, title, location, modelID string) string {
+	return strings.Join([]string{descHash, normText(title), normText(location), modelID}, "\x1f")
+}
+
 // readKey identifies what a triage reading depends on: the description (by the
 // posting package's own hash, the owner of "same description"), the title, the
 // location and the model id. Location is part of the key, so a reading, and a
 // drop made on it, is never carried to a posting in another location.
 func readKey(p posting.Posting, modelID string) string {
-	return strings.Join([]string{p.DescriptionHash(), normText(p.Title), normText(p.Location), modelID}, "\x1f")
+	return readKeyWithHash(p.DescriptionHash(), p.Title, p.Location, modelID)
+}
+
+// recordDescHash returns rec's normalized description hash without disk I/O.
+// An evicted record uses the ledger-owned DescriptionHash retained on eviction;
+// if an evicted record has no hash, ok is false so callers skip it instead of
+// keying it under the hash of empty text.
+func recordDescHash(rec ledger.Record) (string, bool) {
+	if rec.BodyEvicted {
+		if rec.DescriptionHash == "" {
+			return "", false
+		}
+		return rec.DescriptionHash, true
+	}
+	return rec.Posting.DescriptionHash(), true
 }
 
 type readEntry struct {
@@ -107,25 +127,35 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 	return ans
 }
 
-// seed loads earlier readings from the ledger once; the first record in
-// ledger order wins a key. Caller holds c.mu.
-func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
+// Seed loads earlier readings from recs once before triage workers start; the
+// first record in recs order wins a key. Subsequent calls to Seed or lazy
+// seeding in lookup are no-ops. It performs no disk I/O: evicted records use
+// their ledger-owned DescriptionHash, and an evicted record without one is
+// skipped.
+func (c *ReadCache) Seed(recs []ledger.Record, modelID string) {
+	if modelID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.seeded {
 		return
 	}
+	c.seedLocked(recs, modelID)
+}
+
+// seedLocked populates c.entries from recs. Caller holds c.mu.
+func (c *ReadCache) seedLocked(recs []ledger.Record, modelID string) {
 	c.seeded = true
-	for _, rec := range l.All() {
+	for _, rec := range recs {
 		if !inheritable(rec, modelID) {
 			continue
 		}
-		// readKey hashes the description, which a Dropped record keeps out of memory.
-		// A body that cannot be read back would key the reading under the hash
-		// of empty text, so a posting with no text would inherit it: skip it.
-		rec = ledger.Full(l, rec)
-		if rec.BodyEvicted {
+		descHash, ok := recordDescHash(rec)
+		if !ok {
 			continue
 		}
-		k := readKey(rec.Posting, modelID)
+		k := readKeyWithHash(descHash, rec.Posting.Title, rec.Posting.Location, modelID)
 		if _, dup := c.entries[k]; dup {
 			continue
 		}
@@ -135,6 +165,15 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 	}
 }
 
+// seed loads earlier readings from the ledger once; the first record in
+// ledger order wins a key. Caller holds c.mu.
+func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
+	if c.seeded {
+		return
+	}
+	c.seedLocked(l.All(), modelID)
+}
+
 // lookup returns the cached reading for key, or leader true when the caller
 // must ask a backend and then report back with finish. A waiter whose leader
 // failed becomes the next leader. hit false and leader false means the only
@@ -142,7 +181,9 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Key, key, modelID string) (ans decide.Answer, from posting.Key, hit, leader bool, err error) {
 	for {
 		c.mu.Lock()
-		c.seed(l, modelID)
+		if !c.seeded {
+			c.seed(l, modelID)
+		}
 		e, ok := c.entries[key]
 		if !ok {
 			c.entries[key] = &readEntry{done: make(chan struct{})}

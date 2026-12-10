@@ -78,7 +78,7 @@ func TestRetriageTitleDropsRespectsExclusions(t *testing.T) {
 	}
 	kept := r.Policy
 	kept.Rules = keptStaff
-	kept.Exclude = func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }
+	kept.Exclude = testExclusion{match: func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }}
 	got, err := RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), kept, reviewScope(), false)
 	if err != nil || got.Returned() != 0 {
 		t.Fatalf("returned %+v (%v), want nothing: an exclusion holds it", got, err)
@@ -95,7 +95,7 @@ func TestRetriageStaleCountsOnlyDropsTheRulesWouldLetBack(t *testing.T) {
 	l := openLedger(t)
 	_, _, k := modelDrop(t, l, "1", staffAns(0.95), staffRules)
 	p := pol(keptStaff)
-	p.Exclude = func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }
+	p.Exclude = testExclusion{match: func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }}
 	got, err := RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), p, watchNothing(), false)
 	if err != nil || got.Stale != 0 || got.Returned() != 0 {
 		t.Fatalf("got %+v (%v), want nothing stale: the exclusion still drops %s", got, err, k)

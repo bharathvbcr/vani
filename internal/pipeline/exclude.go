@@ -49,7 +49,7 @@ type ExclusionChange struct {
 	// their board lists them (PendingReopens.Gone).
 	Reopened, Deferred, AlreadyPending, OverCap, Stale, Unqueued, Gone int
 	// Unread are the Live, unprotected postings kept because a location rule
-	// could not read their location (DropPolicy.ExcludeUnreadable): the check
+	// could not read their location (Exclusion.LocationUnreadable): the check
 	// could not run, which is not the same as passing it.
 	Unread []ledger.Record
 	// BodyUnavailable counts the records ApplyExclusions left untouched because
@@ -72,7 +72,7 @@ func ExclusionChanges(recs []ledger.Record, p DropPolicy, protect func(posting.K
 		case ok && excludable[r.Status] && (protect == nil || !protect(r.Key)):
 			ch.Drop = append(ch.Drop, r)
 			ch.Reasons = append(ch.Reasons, why)
-		case !ok && r.Status == posting.Live && p.ExcludeUnreadable != nil && p.ExcludeUnreadable(r.Posting) &&
+		case !ok && r.Status == posting.Live && p.excludeUnreadable(r.Posting) &&
 			(protect == nil || !protect(r.Key)):
 			ch.Unread = append(ch.Unread, r)
 		}
@@ -105,23 +105,39 @@ func ApplyExclusions(ctx context.Context, l ledger.Ledger, now time.Time, p Drop
 		return ExclusionChange{}, errors.New("pipeline: letting back excluded postings needs somewhere to keep their pending reopens")
 	}
 	all := l.All()
-	recs := all[:0:0]
+	recs := all
 	unavailable := 0
-	for _, r := range all {
+	if p.excludeReadsDescriptions() {
 		// An exclusion on descriptions is judged against the text, which a
 		// Dropped record keeps out of memory; without it the exclusion would
-		// look lifted and the record would be reopened.
-		if r.BodyEvicted && (Excluded(r) || excludable[r.Status]) {
-			if r = ledger.Full(l, r); r.BodyEvicted {
-				// The body cannot be read back, so the exclusions cannot be
-				// judged: leave the record as it is (a check that could not
-				// run is not a pass, and a refused reopen would fail the whole
-				// batch and starve every other drop), and count it.
-				unavailable++
-				continue
+		// look lifted and the record would be reopened. Hydrate all needed
+		// records in one offset-ordered batch pass.
+		var need []posting.Key
+		for _, r := range all {
+			if r.BodyEvicted && (Excluded(r) || excludable[r.Status]) {
+				need = append(need, r.Key)
 			}
 		}
-		recs = append(recs, r)
+		if len(need) > 0 {
+			hydrated := ledger.FullBatch(l, need)
+			recs = make([]ledger.Record, 0, len(all))
+			for _, r := range all {
+				if r.BodyEvicted && (Excluded(r) || excludable[r.Status]) {
+					if h, ok := hydrated[r.Key]; ok {
+						r = h
+					}
+					if r.BodyEvicted {
+						// The body cannot be read back, so the exclusions cannot be
+						// judged: leave the record as it is (a check that could not
+						// run is not a pass, and a refused reopen would fail the whole
+						// batch and starve every other drop), and count it.
+						unavailable++
+						continue
+					}
+				}
+				recs = append(recs, r)
+			}
+		}
 	}
 	ch := ExclusionChanges(recs, p, protect)
 	ch.BodyUnavailable = unavailable

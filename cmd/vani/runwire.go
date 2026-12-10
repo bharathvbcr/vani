@@ -205,7 +205,11 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropper())
 		},
 		Deps: func() pipeline.AdvanceDeps {
-			return pipeline.AdvanceDeps{Records: w.led.All(), Advance: runner.Advance, Runner: runner}
+			recs := w.led.All()
+			if runner.Cache != nil && runner.ModelID != "" {
+				runner.Cache.Seed(recs, runner.ModelID)
+			}
+			return pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner}
 		},
 		Advanced: func(rep pipeline.AdvanceReport) {
 			w.mu.Lock()

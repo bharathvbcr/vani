@@ -21,7 +21,7 @@ func TestAttackBareUSCountsOncePerPosting(t *testing.T) {
 		mk("gh:a:3", "Austin, TX"),
 		mk("gh:a:4", "Austin; Denver, CO"),
 	}
-	ch := ExclusionChanges(recs, DropPolicy{Exclude: x.Match, ExcludeUnreadable: x.LocationUnreadable}, nil)
+	ch := ExclusionChanges(recs, DropPolicy{Exclude: x}, nil)
 	if len(ch.Unread) != 2 || ch.Unread[0].Key != "gh:a:1" || ch.Unread[1].Key != "gh:a:4" {
 		t.Fatalf("Unread = %v, want gh:a:1 and gh:a:4 once each", ch.Unread)
 	}

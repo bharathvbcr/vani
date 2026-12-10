@@ -448,6 +448,7 @@ func TestEvictReplayEqualsReferenceFold(t *testing.T) {
 						if !r.BodyEvicted || r.Posting.Description != "" {
 							t.Fatalf("stream %d %s %s: closed body resident: %+v", s, name, r.Key, r)
 						}
+						w.DescriptionHash = w.Posting.DescriptionHash()
 						w.Posting.Description, w.BodyEvicted = "", true
 					}
 					if !reflect.DeepEqual(r, w) {

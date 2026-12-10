@@ -53,12 +53,15 @@ func TestInheritFromDroppedAfterRestart(t *testing.T) {
 }
 
 // descExclude excludes postings whose description mentions the word.
-func descExclude(word string) func(posting.Posting) (string, bool) {
-	return func(p posting.Posting) (string, bool) {
-		if strings.Contains(p.Description, word) {
-			return "description mentions " + word, true
-		}
-		return "", false
+func descExclude(word string) Exclusion {
+	return testExclusion{
+		match: func(p posting.Posting) (string, bool) {
+			if strings.Contains(p.Description, word) {
+				return "description mentions " + word, true
+			}
+			return "", false
+		},
+		readsDesc: true,
 	}
 }
 

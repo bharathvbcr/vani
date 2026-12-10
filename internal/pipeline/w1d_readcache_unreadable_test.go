@@ -10,9 +10,10 @@ import (
 	"github.com/bharathvbcr/decide"
 )
 
-// A dropped record whose body cannot be read back is not a source of readings:
-// keyed under the hash of empty text it would hand its reading to any posting
-// with no text. Records whose body reads back still seed the cache.
+// An evicted dropped record retains its ledger-owned DescriptionHash in memory,
+// so ReadCache seeds it accurately without touching disk even if its on-disk
+// body becomes unreadable. An evicted record with no DescriptionHash is skipped
+// so it is never keyed under the hash of empty text.
 func TestW1dReadCacheSeedSkipsUnreadableBody(t *testing.T) {
 	dir := t.TempDir()
 	l := reopenLedger(t, dir, nil)
@@ -41,17 +42,42 @@ func TestW1dReadCacheSeedSkipsUnreadableBody(t *testing.T) {
 		t.Fatalf("setup: a's body reads back (%q)", r.Posting.Description)
 	}
 
+	// Both a and b seed accurately from in-memory DescriptionHash without disk I/O,
+	// and neither is keyed under the hash of empty text.
 	c := NewReadCache()
 	c.seed(l, "m1")
-	if len(c.entries) != 1 {
-		t.Fatalf("seeded %d readings, want 1 (b only)", len(c.entries))
+	if len(c.entries) != 2 {
+		t.Fatalf("seeded %d readings, want 2 (a and b from ledger-owned DescriptionHash)", len(c.entries))
 	}
-	for _, e := range c.entries {
+	if e, ok := c.entries[readKey(a, "m1")]; !ok || e.from != a.Key {
+		t.Fatalf("a was not seeded under its real description hash: %+v", e)
+	}
+	if e, ok := c.entries[readKey(b, "m1")]; !ok || e.from != b.Key {
+		t.Fatalf("b was not seeded under its real description hash: %+v", e)
+	}
+	if _, ok := c.entries[readKey(posting.Posting{Title: a.Title, Location: a.Location}, "m1")]; ok {
+		t.Fatal("a reading is keyed under the hash of empty text")
+	}
+
+	// An evicted record whose DescriptionHash is absent (e.g. an unhashed lean
+	// record) must be skipped and never keyed under the hash of empty text.
+	recs := l.All()
+	for i := range recs {
+		if recs[i].Key == a.Key {
+			recs[i].DescriptionHash = ""
+		}
+	}
+	c2 := NewReadCache()
+	c2.Seed(recs, "m1")
+	if len(c2.entries) != 1 {
+		t.Fatalf("seeded %d readings, want 1 (b only when a has no DescriptionHash)", len(c2.entries))
+	}
+	for _, e := range c2.entries {
 		if e.from != b.Key {
 			t.Fatalf("seeded a reading from %s, want %s", e.from, b.Key)
 		}
 	}
-	if _, ok := c.entries[readKey(posting.Posting{Title: a.Title, Location: a.Location}, "m1")]; ok {
-		t.Fatal("a reading is keyed under the hash of empty text")
+	if _, ok := c2.entries[readKey(posting.Posting{Title: a.Title, Location: a.Location}, "m1")]; ok {
+		t.Fatal("unhashed evicted record was keyed under the hash of empty text")
 	}
 }

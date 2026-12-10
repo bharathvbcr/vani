@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ATS names the system a posting came from. The value is part of the
@@ -147,7 +148,60 @@ type Posting struct {
 // DescriptionHash identifies the content of a posting's description after
 // whitespace normalisation, so cosmetic re-renders do not count as a change.
 func (p Posting) DescriptionHash() string {
-	return hashOf(strings.Join(strings.Fields(p.Description), " "))
+	h := sha256.New()
+	var buf [256]byte
+	s := p.Description
+	written := false
+	i := 0
+	for i < len(s) {
+		for i < len(s) {
+			b := s[i]
+			if b < utf8.RuneSelf {
+				if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+					i++
+					continue
+				}
+				break
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			i += sz
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		for i < len(s) {
+			b := s[i]
+			if b < utf8.RuneSelf {
+				if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+					break
+				}
+				i++
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				break
+			}
+			i += sz
+		}
+		if written {
+			buf[0] = ' '
+			h.Write(buf[:1])
+		}
+		for tok := s[start:i]; len(tok) > 0; {
+			n := copy(buf[:], tok)
+			h.Write(buf[:n])
+			tok = tok[n:]
+		}
+		written = true
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return hex.EncodeToString(sum[:])
 }
 
 // Status is a posting's position in the pipeline. The order of the constants

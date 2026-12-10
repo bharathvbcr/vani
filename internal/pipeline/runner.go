@@ -476,6 +476,14 @@ type DropRule struct {
 	MinLappiScore     float64
 }
 
+// Exclusion is the owner's hard filter on a posting's own fields (never a
+// model's reading). config.Exclude satisfies it directly.
+type Exclusion interface {
+	Match(p posting.Posting) (why string, ok bool)
+	LocationUnreadable(p posting.Posting) bool
+	ReadsDescriptions() bool
+}
+
 // DropPolicy is Rule 7: decisions annotate, this engine rule decides.
 type DropPolicy struct {
 	Rules []DropRule
@@ -488,15 +496,10 @@ type DropPolicy struct {
 	// ReadTitle reads triage slot values from a posting's title alone
 	// (config.TitleSignals.Reads); nil reads nothing.
 	ReadTitle func(title string) []TitleReading
-	// Exclude reports why the owner's exclusions (config.Exclude.Match) drop a
-	// posting; nil excludes nothing. It reads the posting's own fields, never
-	// a model's reading, so it drops with no threshold.
-	Exclude func(p posting.Posting) (why string, ok bool)
-	// ExcludeUnreadable reports that a location rule of Exclude could not read
-	// the posting's location, so Exclude kept it without having judged it
-	// (config.Exclude.LocationUnreadable); nil reports nothing. The exclusion
-	// stage counts such a posting as kept unchecked (CauseLocationUnreadable).
-	ExcludeUnreadable func(p posting.Posting) bool
+	// Exclude is the owner's hard filter (config.Exclude); nil excludes
+	// nothing. It reads the posting's own fields, never a model's reading, so
+	// it drops with no threshold.
+	Exclude Exclusion
 }
 
 // TitleBackend is the backend name a title reading is recorded under.
@@ -515,11 +518,22 @@ func (p DropPolicy) excluded(post posting.Posting) (string, bool) {
 	if p.Exclude == nil {
 		return "", false
 	}
-	why, ok := p.Exclude(post)
+	why, ok := p.Exclude.Match(post)
 	if !ok {
 		return "", false
 	}
 	return "excluded: " + why, true
+}
+
+// excludeUnreadable reports whether a location rule of p.Exclude could not
+// read post's location.
+func (p DropPolicy) excludeUnreadable(post posting.Posting) bool {
+	return p.Exclude != nil && p.Exclude.LocationUnreadable(post)
+}
+
+// excludeReadsDescriptions reports whether p.Exclude inspects Posting.Description.
+func (p DropPolicy) excludeReadsDescriptions() bool {
+	return p.Exclude != nil && p.Exclude.ReadsDescriptions()
 }
 
 // Prefilters reports whether the policy can drop a posting before any

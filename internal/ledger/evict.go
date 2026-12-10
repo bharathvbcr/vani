@@ -1,11 +1,13 @@
 package ledger
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/maphash"
 	"io"
+	"slices"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -98,6 +100,7 @@ func (s *slot) apply(e Event, off int64, n int, stash, pre map[posting.Key]strin
 		if stash != nil {
 			stash[s.Key] = d
 		}
+		s.DescriptionHash = s.Posting.DescriptionHash()
 		s.Posting.Description, s.BodyEvicted = "", true
 	case s.BodyEvicted:
 		d, ok := stash[s.Key]
@@ -110,7 +113,7 @@ func (s *slot) apply(e Event, off int64, n int, stash, pre map[posting.Key]strin
 				return err
 			}
 		}
-		s.Posting.Description, s.BodyEvicted = d, false
+		s.Posting.Description, s.BodyEvicted, s.DescriptionHash = d, false, ""
 	}
 	return nil
 }
@@ -118,19 +121,31 @@ func (s *slot) apply(e Event, off int64, n int, stash, pre map[posting.Key]strin
 // read returns the evicted description, read from rd below limit (the end of
 // the intact events). It verifies the line before trusting it.
 func (s *slot) read(rd io.ReaderAt, limit int64) (string, error) {
+	var buf []byte
+	return s.readInto(rd, limit, &buf)
+}
+
+// readInto is read reusing *buf across calls in a batch.
+func (s *slot) readInto(rd io.ReaderAt, limit int64, buf *[]byte) (string, error) {
 	k, ref := s.Key, s.ref
 	if ref.n <= 0 || ref.n > MaxLineBytes || ref.off < 0 || ref.off+int64(ref.n) > limit {
 		return "", fmt.Errorf("%w: %s: no intact line for it", ErrBodyUnavailable, k)
 	}
-	buf := make([]byte, ref.n)
-	if _, err := rd.ReadAt(buf, ref.off); err != nil {
+	n := int(ref.n)
+	if cap(*buf) < n {
+		*buf = make([]byte, n)
+	} else {
+		*buf = (*buf)[:n]
+	}
+	b := *buf
+	if _, err := rd.ReadAt(b, ref.off); err != nil {
 		return "", fmt.Errorf("%w: %s: %v", ErrBodyUnavailable, k, err)
 	}
-	if buf[len(buf)-1] != '\n' {
+	if b[len(b)-1] != '\n' {
 		return "", fmt.Errorf("%w: %s: the line moved", ErrBodyUnavailable, k)
 	}
 	var e Event
-	if err := json.Unmarshal(buf[:len(buf)-1], &e); err != nil {
+	if err := json.Unmarshal(b[:len(b)-1], &e); err != nil {
 		return "", fmt.Errorf("%w: %s: %v", ErrBodyUnavailable, k, err)
 	}
 	if e.Key != k || e.Posting == nil || e.Posting.Key != k {
@@ -164,8 +179,49 @@ func (f *File) Hydrate(k posting.Key) (Record, error) {
 	if err != nil {
 		return out, err
 	}
-	out.Posting.Description, out.BodyEvicted = d, false
+	out.Posting.Description, out.BodyEvicted, out.DescriptionHash = d, false, ""
 	return out, nil
+}
+
+// HydrateBatch returns copies of the records for keys, reading any evicted
+// bodies back from the events file in ascending file-offset order under a
+// single lock acquisition. Keys not present in the ledger are omitted from the
+// returned map. If an evicted body cannot be read back (ErrBodyUnavailable) or
+// the file is closed, that record is still returned with an empty Description
+// and BodyEvicted true (matching Get), never with another body.
+func (f *File) HydrateBatch(keys []posting.Key) map[posting.Key]Record {
+	if len(keys) == 0 {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[posting.Key]Record, len(keys))
+	var toRead []*slot
+	for _, k := range keys {
+		if _, dup := out[k]; dup {
+			continue
+		}
+		s, ok := f.recs[k]
+		if !ok {
+			continue
+		}
+		out[k] = cloneRecord(&s.Record)
+		if s.BodyEvicted && !f.closed {
+			toRead = append(toRead, s)
+		}
+	}
+	slices.SortFunc(toRead, func(a, b *slot) int {
+		return cmp.Compare(a.ref.off, b.ref.off)
+	})
+	var buf []byte
+	for _, s := range toRead {
+		if d, err := s.readInto(f.events, f.goodSize, &buf); err == nil {
+			rec := out[s.Key]
+			rec.Posting.Description, rec.BodyEvicted, rec.DescriptionHash = d, false, ""
+			out[s.Key] = rec
+		}
+	}
+	return out
 }
 
 // Full returns r with its description: r itself unless its body is evicted,
@@ -179,6 +235,30 @@ func Full(l Ledger, r Record) Record {
 		return g
 	}
 	return r
+}
+
+// FullBatch returns hydrated records for the given keys. When l supports batch
+// hydration (*File), evicted bodies are read in ascending file-offset order
+// under one lock; any other Ledger falls back to Get.
+func FullBatch(l Ledger, keys []posting.Key) map[posting.Key]Record {
+	if len(keys) == 0 {
+		return nil
+	}
+	if bh, ok := l.(interface {
+		HydrateBatch([]posting.Key) map[posting.Key]Record
+	}); ok {
+		return bh.HydrateBatch(keys)
+	}
+	out := make(map[posting.Key]Record, len(keys))
+	for _, k := range keys {
+		if _, dup := out[k]; dup {
+			continue
+		}
+		if g, ok := l.Get(k); ok {
+			out[k] = g
+		}
+	}
+	return out
 }
 
 // prepare reads, before anything is written, the body of every evicted record

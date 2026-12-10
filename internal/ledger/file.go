@@ -399,6 +399,7 @@ func fold(r *Record, e Event, in interner) {
 		r.Posting = *e.Posting
 		r.Posting.Company, r.Posting.Location, r.Posting.Department = in.of(r.Posting.Company), in.of(r.Posting.Location), in.of(r.Posting.Department)
 		r.BodyEvicted = false
+		r.DescriptionHash = ""
 		r.MissedRuns = 0
 	}
 	for k, v := range e.Annotations {
@@ -659,7 +660,7 @@ func (f *File) Get(k posting.Key) (Record, bool) {
 	out := cloneRecord(&s.Record)
 	if s.BodyEvicted && !f.closed {
 		if d, err := s.read(f.events, f.goodSize); err == nil {
-			out.Posting.Description, out.BodyEvicted = d, false
+			out.Posting.Description, out.BodyEvicted, out.DescriptionHash = d, false, ""
 		}
 	}
 	return out, true

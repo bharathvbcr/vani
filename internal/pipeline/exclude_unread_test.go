@@ -24,7 +24,7 @@ func TestExclusionChangesReportsUnreadableLivePostings(t *testing.T) {
 		mk("gh:a:4", posting.Digested, "Engineer", ""),    // already past triage
 		mk("gh:a:5", posting.Live, "Engineer Intern", ""), // dropped by the title rule, not kept
 	}
-	p := DropPolicy{Exclude: excludeTitle("Intern"), ExcludeUnreadable: unreadableWhenBlank}
+	p := DropPolicy{Exclude: testExclusion{match: excludeTitle("Intern").Match, unreadable: unreadableWhenBlank}}
 	ch := ExclusionChanges(recs, p, func(k posting.Key) bool { return k == "gh:a:3" })
 	if len(ch.Unread) != 1 || ch.Unread[0].Key != "gh:a:1" {
 		t.Fatalf("Unread = %v, want only gh:a:1", ch.Unread)
@@ -41,14 +41,14 @@ func TestExclusionChangesReportsUnreadableLivePostings(t *testing.T) {
 // per posting per pass, and a nil counter counts nothing.
 func TestApplyExclusionsCountsUnreadableFailOpen(t *testing.T) {
 	r, _, l, _ := excludeRunner(t, "Engineer", "Engineer II")
-	p := DropPolicy{Exclude: excludeTitle("Intern"), ExcludeUnreadable: unreadableWhenBlank}
+	p := DropPolicy{Exclude: testExclusion{match: excludeTitle("Intern").Match, unreadable: unreadableWhenBlank}}
 	fo := &FailOpen{}
 	if _, err := ApplyExclusions(context.Background(), l, t0, p, nil, fo, nil); err != nil {
 		t.Fatal(err)
 	}
 	// ghPost gives postings a location; blank it through a policy that calls
 	// every posting unreadable.
-	all := DropPolicy{Exclude: excludeTitle("Intern"), ExcludeUnreadable: func(posting.Posting) bool { return true }}
+	all := DropPolicy{Exclude: testExclusion{match: excludeTitle("Intern").Match, unreadable: func(posting.Posting) bool { return true }}}
 	if _, err := ApplyExclusions(context.Background(), l, t0, all, nil, fo, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -13,15 +13,35 @@ import (
 	"github.com/bharathvbcr/decide"
 )
 
+// testExclusion adapts test callbacks to Exclusion.
+type testExclusion struct {
+	match      func(posting.Posting) (string, bool)
+	unreadable func(posting.Posting) bool
+	readsDesc  bool
+}
+
+func (e testExclusion) Match(p posting.Posting) (string, bool) {
+	if e.match == nil {
+		return "", false
+	}
+	return e.match(p)
+}
+
+func (e testExclusion) LocationUnreadable(p posting.Posting) bool {
+	return e.unreadable != nil && e.unreadable(p)
+}
+
+func (e testExclusion) ReadsDescriptions() bool { return e.readsDesc }
+
 // excludeTitle is a stand-in for config.Exclude.Match: titles containing
 // "Intern" are excluded.
-func excludeTitle(word string) func(posting.Posting) (string, bool) {
-	return func(p posting.Posting) (string, bool) {
+func excludeTitle(word string) Exclusion {
+	return testExclusion{match: func(p posting.Posting) (string, bool) {
 		if strings.Contains(p.Title, word) {
 			return fmt.Sprintf("title matches %q", word), true
 		}
 		return "", false
-	}
+	}}
 }
 
 func excludeRunner(t *testing.T, titles ...string) (*Runner, *fakeTriager, *ledger.File, []posting.Key) {

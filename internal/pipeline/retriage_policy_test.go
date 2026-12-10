@@ -305,7 +305,7 @@ func TestRetriagePolicyDropsRespectsPrefilters(t *testing.T) {
 	l := openLedger(t)
 	_, _, k := modelDrop(t, l, "1", staffAns(0.95), staffRules)
 	p := pol(keptStaff)
-	p.Exclude = func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }
+	p.Exclude = testExclusion{match: func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }}
 	if got, err := RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), p, reviewScope(), false); err != nil || got.Returned() != 0 || rec(t, l, k).Status != posting.Dropped {
 		t.Fatalf("excluded now: %+v (%v)", got, err)
 	}
@@ -322,7 +322,7 @@ func TestRetriagePolicyDropsRespectsPrefilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	ex := pol(staffRules)
-	ex.Exclude = func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }
+	ex.Exclude = testExclusion{match: func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }}
 	rx := &Runner{Ledger: l2, Triager: &fakeTriager{}, Scorer: fakeScorer{}, Explainer: fakeExplainer{text: "n"}, Policy: ex,
 		Now: func() time.Time { return t0.Add(time.Minute) }}
 	if err := rx.Advance(ctx, q.Key); err != nil || rec(t, l2, q.Key).Status != posting.Dropped {

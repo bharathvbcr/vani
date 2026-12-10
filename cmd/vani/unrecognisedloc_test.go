@@ -125,7 +125,7 @@ func TestPrefilterListsUnrecognisedLocations(t *testing.T) {
 // the run record, apart from the rest.
 func TestExclusionSummaryCountsUnrecognisedLocations(t *testing.T) {
 	x := config.Exclude{OnlyLocations: []string{"United States"}}
-	pol := pipeline.DropPolicy{Exclude: x.Match}
+	pol := pipeline.DropPolicy{Exclude: x}
 	mk := func(k, loc string) ledger.Record {
 		return ledger.Record{Key: posting.Key(k), Status: posting.Live, Posting: posting.Posting{Key: posting.Key(k), Title: "T", Location: loc}}
 	}
