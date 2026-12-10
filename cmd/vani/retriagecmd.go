@@ -57,6 +57,7 @@ func (s snapshotLedger) Get(k posting.Key) (ledger.Record, bool) {
 func (e *env) cmdRetriage(args []string) error {
 	flags := e.newFlags("retriage")
 	dry := flags.Bool("dry-run", false, "list what would be returned to live; read the ledger only, change nothing")
+	includeDigested := flags.Bool("include-digested", false, "also return digested postings that had a partial or full triage outage")
 	titles := flags.Bool("title-drops", false, "let back postings dropped on their title that title_signals.read and the drop rules no longer drop")
 	policy := flags.Bool("policy-drops", false, "let back postings dropped on their title or on a decision model's reading that the current drop rules no longer drop")
 	refresh := flags.Bool("refresh-unjudged", false, fmt.Sprintf("with --policy-drops: also send model drops whose reading cannot be judged, and whose values no drop rule names, for a fresh read (at most %d)", pipeline.MaxRefreshUnjudged))
@@ -78,6 +79,8 @@ func (e *env) cmdRetriage(args []string) error {
 		return usagef("retriage: --silver-drops is separate from --title-drops and --policy-drops")
 	case *rescue && !*silver:
 		return usagef("retriage: --rescue needs --silver-drops (a drop the rules no longer make comes back through --policy-drops)")
+	case *includeDigested && (*titles || *policy || *silver):
+		return usagef("retriage: --include-digested applies only to unread retriage (not --title-drops, --policy-drops, or --silver-drops)")
 	}
 	cfg, err := e.loadConfig()
 	if err != nil {
@@ -96,15 +99,22 @@ func (e *env) cmdRetriage(args []string) error {
 	if *titles || *policy {
 		return e.retriageDrops(ctx, l, cfg, *dry, *titles, *refresh, *asJSON)
 	}
-	keys, err := pipeline.RetriageUnread(ctx, l, now(), *dry)
+	keys, err := pipeline.RetriageUnreadWithOptions(ctx, l, now(), pipeline.RetriageUnreadOptions{
+		IncludeDigested: *includeDigested,
+		DryRun:          *dry,
+	})
 	if *asJSON {
-		return e.reply(true, &retriageRunReply{DryRun: *dry, Returned: len(keys), Keys: nonNil(keys)}, err, nil)
+		return e.reply(true, &retriageRunReply{DryRun: *dry, IncludeDigested: *includeDigested, Returned: len(keys), Keys: nonNil(keys)}, err, nil)
 	}
 	verb := "returned to live"
 	if *dry {
 		verb = "would return to live"
 	}
-	fmt.Fprintf(e.stdout, "%d posting(s) %s (triaged with no backend reading)\n", len(keys), verb)
+	if *includeDigested {
+		fmt.Fprintf(e.stdout, "%d posting(s) %s (triaged with missing or partial backend reading, including digested)\n", len(keys), verb)
+	} else {
+		fmt.Fprintf(e.stdout, "%d posting(s) %s (triaged with no backend reading)\n", len(keys), verb)
+	}
 	return err
 }
 
@@ -261,6 +271,7 @@ func reopenScope(cfg config.Config) pipeline.ReopenScope {
 // is told apart from a binary that does not count it.
 type retriageRunReply struct {
 	DryRun            bool          `json:"dry_run"`
+	IncludeDigested   bool          `json:"include_digested,omitempty"`
 	TitleDrops        bool          `json:"title_drops"`
 	PolicyDrops       bool          `json:"policy_drops"`
 	Returned          int           `json:"returned"`

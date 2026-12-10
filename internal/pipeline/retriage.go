@@ -27,39 +27,56 @@ func outageReading(rd decide.Reading) bool {
 	return rd == decide.Unavailable || rd == decide.NotAsked
 }
 
-// Unread reports whether r was triaged without any backend reading it: it has
-// at least one "triage.<slot>.reading" annotation and every one of them is an
-// outage reading ("unavailable" or "not_asked"). Such a record carries no
-// decision, only an outage. One real reading, a refusal, a failed (unusable)
-// reading or a value that is not a known reading makes it not unread.
+// Unread reports whether r has any outage triage reading: at least one
+// "triage.<slot>.reading" annotation is an outage reading ("unavailable" or
+// "not_asked"). Such a record did not receive a complete triage read (either
+// every backend was down, or one backend in a split chain was down). Failed
+// (unusable output), Abstained, Refused, Answered, and unknown values are not
+// outage readings.
 func Unread(r ledger.Record) bool {
-	n := 0
 	for k, v := range r.Annotations {
 		if !strings.HasPrefix(k, ledger.AnnTriagePrefix) || !strings.HasSuffix(k, ledger.AnnTriageSuffixReading) {
 			continue
 		}
-		n++
-		if !outageReading(decide.Reading(v)) {
-			return false
+		if outageReading(decide.Reading(v)) {
+			return true
 		}
 	}
-	return n > 0
+	return false
 }
 
 // retriageable are the statuses a record can reach after an unread triage
-// without anyone having seen it: unsure, then scored and explained. A digested,
-// dropped, dead or duplicate record is left alone.
+// without anyone having seen it: unsure, triaged, scored and explained. A
+// digested, dropped, dead or duplicate record is left alone unless
+// RetriageUnreadOptions.IncludeDigested is set for digested records.
 var retriageable = map[posting.Status]bool{posting.Unsure: true, posting.Triaged: true, posting.Scored: true, posting.Explained: true}
 
-// RetriageUnread returns every record that was triaged while no backend could
-// read it (before ErrTriageUnavailable kept such postings Live) to Live, so the
-// next run triages it. It forgets the triage, scoring and explanation
-// annotations built on that non-answer and keeps everything else (badges,
-// description hash). The ledger is append-only, so the old events remain as
-// history. With dryRun it only reports. Keys are in ledger order.
+// RetriageUnreadOptions controls which unread records RetriageUnreadWithOptions
+// returns to Live.
+type RetriageUnreadOptions struct {
+	// IncludeDigested also reopens unread records that already reached Digested.
+	IncludeDigested bool
+	// DryRun reports matching keys without writing to the ledger.
+	DryRun bool
+}
+
+// RetriageUnread returns every non-digested record that was triaged with any
+// outage slot reading ("unavailable" or "not_asked") to Live, so the next run
+// triages it cleanly. It forgets the triage, scoring and explanation
+// annotations built on that incomplete answer and keeps everything else
+// (badges, description hash). The ledger is append-only, so the old events
+// remain as history. With dryRun it only reports. Keys are in ledger order.
 func RetriageUnread(ctx context.Context, l ledger.Ledger, now time.Time, dryRun bool) ([]posting.Key, error) {
-	return reopen(ctx, l, now, dryRun, "retriage: no decision backend could read it", func(r ledger.Record) bool {
-		return retriageable[r.Status] && Unread(r)
+	return RetriageUnreadWithOptions(ctx, l, now, RetriageUnreadOptions{DryRun: dryRun})
+}
+
+// RetriageUnreadWithOptions is RetriageUnread with optional Digested inclusion.
+func RetriageUnreadWithOptions(ctx context.Context, l ledger.Ledger, now time.Time, opts RetriageUnreadOptions) ([]posting.Key, error) {
+	return reopen(ctx, l, now, opts.DryRun, "retriage: no decision backend could read it", func(r ledger.Record) bool {
+		if !Unread(r) {
+			return false
+		}
+		return retriageable[r.Status] || (opts.IncludeDigested && r.Status == posting.Digested)
 	})
 }
 

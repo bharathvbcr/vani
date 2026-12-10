@@ -25,26 +25,24 @@ const maxExplanationRunes = 1000
 // ErrStageMissing means Advance needed a stage the Runner was built without.
 var ErrStageMissing = errors.New("pipeline: stage not configured")
 
-// ErrTriageUnavailable means no backend could read the posting at all (budget
-// spent, provider down, every call timed out). The posting stays Live and the
-// next run asks again; only a real reading can make it Unsure.
+// ErrTriageUnavailable means a backend could not read one or more triage slots
+// (budget spent, provider down, call timed out). The posting stays Live and
+// the next run asks again; only a complete non-outage reading can advance it.
 var ErrTriageUnavailable = errors.New("pipeline: no decision backend could read the posting")
 
-// noReading is true when every slot of a non-empty answer is an outage reading
-// (Unavailable or NotAsked): no backend read the posting, so it stays Live and
-// the next run asks again. A Failed slot is a backend's unusable reading, not
-// an outage (see outageReading); an answer with one goes to the DropPolicy and
-// becomes Unsure.
+// noReading is true when any slot of a non-empty answer is an outage reading
+// (Unavailable or NotAsked): at least one backend did not read its slot, so
+// the posting stays Live and the next run asks again rather than advancing to
+// Unsure with a partial answer. A Failed slot is a backend's unusable reading,
+// not an outage (see outageReading); an answer with Failed, Abstained, or
+// Refused and no outage slots goes to the DropPolicy and becomes Unsure.
 func noReading(a decide.Answer) bool {
-	if len(a.Slots) == 0 {
-		return false
-	}
 	for _, sr := range a.Slots {
-		if !outageReading(sr.Reading) {
-			return false
+		if outageReading(sr.Reading) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // Triager asks the decision backends about a posting. Its answer only

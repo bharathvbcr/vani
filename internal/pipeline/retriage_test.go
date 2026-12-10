@@ -18,7 +18,9 @@ func TestUnread(t *testing.T) {
 		want bool
 	}{
 		{map[string]string{"triage.a.reading": "unavailable", "triage.b.reading": "unavailable", "triage.backend": "llm"}, true},
-		{map[string]string{"triage.a.reading": "unavailable", "triage.b.reading": "answered"}, false},
+		{map[string]string{"triage.a.reading": "unavailable", "triage.b.reading": "answered"}, true},
+		{map[string]string{"triage.a.reading": "not_asked", "triage.b.reading": "answered"}, true},
+		{map[string]string{"triage.a.reading": "answered", "triage.b.reading": "answered"}, false},
 		{map[string]string{"triage.a.reading": "refused"}, false},
 		{map[string]string{"triage.backend": "llm"}, false},
 		{map[string]string{}, false},
@@ -142,5 +144,118 @@ func TestRetriageUnreadReportsOnlyWrittenKeys(t *testing.T) {
 	}
 	if r := rec(t, l, keys[0]); r.Status != posting.Live {
 		t.Fatalf("returned key %s is %s, not live", keys[0], r.Status)
+	}
+}
+
+// RetriageUnread reopens partial-outage records across Unsure, Triaged, Scored,
+// and Explained, preserves badges (LCA, Employer), leaves fully answered records
+// untouched, and reopens Digested partial-outage records only when IncludeDigested is set.
+func TestRetriageUnreadPartialOutageAndIncludeDigested(t *testing.T) {
+	l := openLedger(t)
+	partialUnavail := map[string]string{
+		"triage.role_fit.reading": "answered",
+		"triage.role_fit":         "strong_fit",
+		"triage.remote.reading":   "unavailable",
+		"triage.unsure":           `slot "remote" unavailable`,
+		ledger.AnnRank:            "0.72",
+		ledger.AnnExplanation:     "stale note",
+		ledger.AnnLCA:             "certified H-1B history",
+		ledger.AnnEmployer:        "public tech",
+	}
+	partialNotAsked := map[string]string{
+		"triage.role_fit.reading": "answered",
+		"triage.role_fit":         "strong_fit",
+		"triage.remote.reading":   "not_asked",
+		ledger.AnnLCA:             "certified H-1B history",
+	}
+	fullAnswered := map[string]string{
+		"triage.role_fit.reading": "answered",
+		"triage.role_fit":         "strong_fit",
+		"triage.remote.reading":   "answered",
+		"triage.remote":           "remote",
+	}
+
+	add := func(id string, st posting.Status, ann map[string]string) posting.Key {
+		p := ghPost(t, id, "desc "+id)
+		if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: st, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		return p.Key
+	}
+
+	kUnsure := add("1-unsure", posting.Unsure, partialUnavail)
+	kTriaged := add("2-triaged", posting.Triaged, partialNotAsked)
+	kScored := add("3-scored", posting.Scored, partialUnavail)
+	kExplained := add("4-explained", posting.Explained, partialNotAsked)
+	kDigested := add("5-digested", posting.Digested, partialUnavail)
+	kAnswered := add("6-answered", posting.Explained, fullAnswered)
+	kAnsweredDigested := add("7-answered-digested", posting.Digested, fullAnswered)
+
+	// Default RetriageUnread dry-run reports the 4 non-digested partial-outage records.
+	wantNonDigested := []posting.Key{kUnsure, kTriaged, kScored, kExplained}
+	keys, err := RetriageUnread(ctx, l, t0.Add(time.Hour), true)
+	if err != nil {
+		t.Fatalf("dry run err = %v", err)
+	}
+	if len(keys) != len(wantNonDigested) {
+		t.Fatalf("dry run keys = %v, want %v", keys, wantNonDigested)
+	}
+	for i, k := range wantNonDigested {
+		if keys[i] != k {
+			t.Fatalf("dry run keys[%d] = %s, want %s", i, keys[i], k)
+		}
+	}
+
+	// Default RetriageUnread reopens those 4, leaving Digested and fully answered untouched.
+	keys, err = RetriageUnread(ctx, l, t0.Add(time.Hour), false)
+	if err != nil || len(keys) != len(wantNonDigested) {
+		t.Fatalf("RetriageUnread = %v, %v; want %v", keys, err, wantNonDigested)
+	}
+	for _, k := range wantNonDigested {
+		got := rec(t, l, k)
+		if got.Status != posting.Live {
+			t.Errorf("%s status = %s, want live", k, got.Status)
+		}
+		if got.Annotations[ledger.AnnLCA] == "" {
+			t.Errorf("%s lost AnnLCA badge", k)
+		}
+		if k == kUnsure || k == kScored {
+			if got.Annotations[ledger.AnnEmployer] == "" {
+				t.Errorf("%s lost AnnEmployer badge", k)
+			}
+		}
+		for ak := range got.Annotations {
+			if strings.HasPrefix(ak, ledger.AnnTriagePrefix) || ak == ledger.AnnRank || ak == ledger.AnnExplanation {
+				t.Errorf("%s kept stale annotation %s=%q", k, ak, got.Annotations[ak])
+			}
+		}
+	}
+	if rec(t, l, kDigested).Status != posting.Digested {
+		t.Fatalf("digested record was reopened without IncludeDigested")
+	}
+	if rec(t, l, kAnswered).Status != posting.Explained {
+		t.Fatalf("fully answered record was reopened")
+	}
+
+	// With IncludeDigested: true, dry-run reports kDigested without mutating it.
+	keys, err = RetriageUnreadWithOptions(ctx, l, t0.Add(2*time.Hour), RetriageUnreadOptions{IncludeDigested: true, DryRun: true})
+	if err != nil || len(keys) != 1 || keys[0] != kDigested {
+		t.Fatalf("include-digested dry run = %v, %v; want [%s]", keys, err, kDigested)
+	}
+	if rec(t, l, kDigested).Status != posting.Digested {
+		t.Fatalf("include-digested dry run mutated ledger")
+	}
+
+	// Real run with IncludeDigested: true reopens kDigested and leaves kAnsweredDigested alone.
+	keys, err = RetriageUnreadWithOptions(ctx, l, t0.Add(2*time.Hour), RetriageUnreadOptions{IncludeDigested: true, DryRun: false})
+	if err != nil || len(keys) != 1 || keys[0] != kDigested {
+		t.Fatalf("include-digested run = %v, %v; want [%s]", keys, err, kDigested)
+	}
+	gotDig := rec(t, l, kDigested)
+	if gotDig.Status != posting.Live || gotDig.Annotations[ledger.AnnLCA] == "" || gotDig.Annotations[ledger.AnnEmployer] == "" {
+		t.Fatalf("reopened digested record = %+v", gotDig)
+	}
+	if rec(t, l, kAnsweredDigested).Status != posting.Digested {
+		t.Fatalf("fully answered digested record was reopened")
 	}
 }
