@@ -35,14 +35,14 @@ func TestTriageAnnotationsCalibrationAndShadow(t *testing.T) {
 		"triage.shabst.shadow_reading":    "abstained",
 		"triage.shabst.shadow_backend":    "lappi",
 		"triage.seniority.shadow_reading": "answered",
-		"triage.remote.p":                 "0.9346",
+		"triage.remote.p":                 "0.93456",
 		"triage.remote.shadow":            "remote",
 		"triage.remote.disagree":          "true",
-		"triage.seniority.lappi_score":    "0.5000",
+		"triage.seniority.lappi_score":    "0.5",
 		"triage.seniority.shadow":         "senior",
-		"triage.agree.p":                  "0.5000",
+		"triage.agree.p":                  "0.5",
 		"triage.agree.shadow":             "x",
-		"triage.shabst.p":                 "0.7000",
+		"triage.shabst.p":                 "0.7",
 		"triage.primabst.shadow":          "z",
 	}
 	for k, v := range want {

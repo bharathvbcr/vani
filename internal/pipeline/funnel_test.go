@@ -374,6 +374,189 @@ func TestTriageFailureReleasesWaiters(t *testing.T) {
 	}
 }
 
+func TestReadCachePreservesEscalationShadowsOnly(t *testing.T) {
+	ans := decide.Answer{
+		Backend: "d1-ultra",
+		Slots: map[string]decide.SlotReading{
+			"remote":      jev("remote", 0.95),
+			"role_fit":    jev("strong_fit", 0.35),
+			"seniority":   jev("mid", 0.4),
+			"sponsorship": jev("sponsors", 0.3),
+			"work_mode":   jev("remote", 0.9),
+		},
+		Shadow: map[string]decide.SlotReading{
+			// Answered escalate shadow that disagrees with primary: must inherit.
+			"role_fit": {
+				Reading: decide.Answered,
+				Value:   "mismatch_domain",
+				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+			},
+			// Abstained escalate shadow: must inherit (no .shadow or .disagree).
+			"seniority": {
+				Reading: decide.Abstained,
+				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+			},
+			// Outage escalate shadow: must NOT inherit so backfill retries it.
+			"sponsorship": {
+				Reading: decide.Unavailable,
+				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+			},
+			// Non-escalation evaluation shadow: must NOT inherit.
+			"work_mode": {
+				Reading: decide.Answered,
+				Value:   "onsite",
+				Detail:  "backend=lappi",
+			},
+		},
+	}
+
+	checkInherited := func(t *testing.T, label string, got ledger.Record, from posting.Key) {
+		t.Helper()
+		ann := got.Annotations
+		if ann[AnnTriageInheritedFrom] != string(from) {
+			t.Fatalf("%s: inherited_from = %q, want %q", label, ann[AnnTriageInheritedFrom], from)
+		}
+		want := map[string]string{
+			"triage.role_fit.shadow":          "mismatch_domain",
+			"triage.role_fit.shadow_reading":  "answered",
+			"triage.role_fit.shadow_backend":  "escalate",
+			"triage.role_fit.shadow_model":    "claude-haiku-5-5",
+			"triage.role_fit.disagree":        "true",
+			"triage.seniority.shadow_reading": "abstained",
+			"triage.seniority.shadow_backend": "escalate",
+			"triage.seniority.shadow_model":   "claude-haiku-5-5",
+		}
+		for k, v := range want {
+			if ann[k] != v {
+				t.Errorf("%s: %s = %q, want %q", label, k, ann[k], v)
+			}
+		}
+		for _, k := range []string{
+			"triage.seniority.shadow",
+			"triage.seniority.disagree",
+			"triage.sponsorship.shadow",
+			"triage.sponsorship.shadow_reading",
+			"triage.sponsorship.shadow_backend",
+			"triage.sponsorship.shadow_model",
+			"triage.sponsorship.disagree",
+			"triage.work_mode.shadow",
+			"triage.work_mode.shadow_reading",
+			"triage.work_mode.shadow_backend",
+			"triage.work_mode.disagree",
+		} {
+			if v, ok := ann[k]; ok {
+				t.Errorf("%s: unexpected %s = %q", label, k, v)
+			}
+		}
+	}
+
+	l := openLedger(t)
+	a, b, c := dupPost(t, "1", "Remote", longDesc), dupPost(t, "2", "Remote", longDesc), dupPost(t, "3", "Remote", longDesc)
+	reconcileFunnel(t, l, a, b, c)
+	tr := &seqTriager{answers: []decide.Answer{ans}}
+
+	// In-run cache hit (b inherits from a via ReadCache.finish).
+	r1 := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"})
+	for _, k := range []posting.Key{a.Key, b.Key} {
+		if err := r1.Advance(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tr.calls != 1 {
+		t.Fatalf("in-run: %d triage calls, want 1", tr.calls)
+	}
+	checkInherited(t, "in-run", rec(t, l, b.Key), a.Key)
+
+	// Cross-run cache hit (c inherits from a via ReadCache.seed -> answerFromAnnotations).
+	r2 := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"})
+	if err := r2.Advance(ctx, c.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 1 {
+		t.Fatalf("cross-run: %d triage calls, want 1", tr.calls)
+	}
+	checkInherited(t, "cross-run", rec(t, l, c.Key), a.Key)
+}
+
+func TestReadCachePreservesNearThresholdScorePrecision(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy DropPolicy
+		ans    decide.Answer
+		key    string
+		wantV  string
+	}{
+		{
+			name: "openrouter_0.89996_vs_0.90",
+			policy: DropPolicy{
+				OpenRouter: "d1-ultra",
+				Rules:      []DropRule{{Slot: "remote", Values: []string{"onsite"}, MinOpenRouterProb: 0.90}},
+			},
+			ans: decide.Answer{
+				Backend: "d1-ultra",
+				Slots:   map[string]decide.SlotReading{"remote": jev("onsite", 0.89996)},
+			},
+			key:   "triage.remote.p",
+			wantV: "0.89996",
+		},
+		{
+			name: "lappi_0.79996_vs_0.80",
+			policy: DropPolicy{
+				Rules: []DropRule{{Slot: "remote", Values: []string{"onsite"}, MinLappiScore: 0.80}},
+			},
+			ans: decide.Answer{
+				Backend: "lappi",
+				Slots: map[string]decide.SlotReading{
+					"remote": {Reading: decide.Answered, Value: "onsite", Lappi: &decide.LappiCalib{Score: 0.79996}},
+				},
+			},
+			key:   "triage.remote.lappi_score",
+			wantV: "0.79996",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			a, b, c := dupPost(t, "1", "Remote", longDesc), dupPost(t, "2", "Remote", longDesc), dupPost(t, "3", "Remote", longDesc)
+			reconcileFunnel(t, l, a, b, c)
+			tr := &seqTriager{answers: []decide.Answer{tc.ans}}
+
+			// Run 1: a asks backend, b hits in-memory ReadCache.
+			r1 := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"})
+			r1.Policy = tc.policy
+			for _, k := range []posting.Key{a.Key, b.Key} {
+				if err := r1.Advance(ctx, k); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Run 2: c hits ReadCache seeded from persisted ledger annotations.
+			r2 := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"})
+			r2.Policy = tc.policy
+			if err := r2.Advance(ctx, c.Key); err != nil {
+				t.Fatal(err)
+			}
+			if tr.calls != 1 {
+				t.Fatalf("triage calls = %d, want 1", tr.calls)
+			}
+			for _, k := range []posting.Key{a.Key, b.Key, c.Key} {
+				got := rec(t, l, k)
+				if got.Status == posting.Dropped {
+					t.Fatalf("%s was dropped across threshold; annotations=%v", k, got.Annotations)
+				}
+				if got.Annotations[tc.key] != tc.wantV {
+					t.Errorf("%s: %s = %q, want %q", k, tc.key, got.Annotations[tc.key], tc.wantV)
+				}
+			}
+			for _, k := range []posting.Key{b.Key, c.Key} {
+				if got := rec(t, l, k).Annotations[AnnTriageInheritedFrom]; got != string(a.Key) {
+					t.Errorf("%s: inherited_from = %q, want %q", k, got, a.Key)
+				}
+			}
+		})
+	}
+}
+
 // ---- 4: notes gate and budget ----
 
 func scoredRunner(t *testing.T, cov float64, g *NotesGate) (*Runner, *countExplainer, *ledger.File, posting.Key) {
