@@ -43,7 +43,7 @@ func (f *Filter) Keep(j *Job) bool {
 	if cat == "" && j.Triage != nil {
 		cat = j.Triage["category"]
 	}
-	return f.keep(j.Triage["seniority"], cat, j.Company, j.Title, j.Relevance, j.Pay)
+	return f.keep(SlotOf(*j, "seniority"), cat, j.Company, j.Title, j.Relevance, j.Pay)
 }
 
 // keep is Keep over the fields it reads.
@@ -169,6 +169,39 @@ func rankedFit(rk Ranker, i int, r ledger.Record, triageFit string) string {
 		}
 	}
 	return triageFit
+}
+
+// SlotRanker is a Ranker whose ranking may read any triage slot from somewhere
+// other than triage's annotation (the owner's manual reading, or the escalation
+// tier's reading of an unsure primary) and knows whether a posting is still
+// unsure under those effective readings. RankedSlot returns that reading and
+// true, or false when the ranking reads triage's primary annotation; i is r's
+// index in the snapshot being selected from (-1 outside a selection).
+type SlotRanker interface {
+	RankedSlot(i int, r ledger.Record, slot string) (string, bool)
+	IsUnsure(r ledger.Record) bool
+}
+
+// rankedSlot is the reading of slot rk ranks r (record i) on: its SlotRanker
+// reading, else (for role_fit) its FitRanker reading, else triage's (triageVal).
+func rankedSlot(rk Ranker, i int, r ledger.Record, slot, triageVal string) string {
+	if sr, ok := rk.(SlotRanker); ok {
+		if v, ok := sr.RankedSlot(i, r, slot); ok {
+			return v
+		}
+	}
+	if slot == "role_fit" {
+		return rankedFit(rk, i, r, triageVal)
+	}
+	return triageVal
+}
+
+// rankedUnsure reports whether r is still unsure under rk.
+func rankedUnsure(rk Ranker, r ledger.Record) bool {
+	if sr, ok := rk.(SlotRanker); ok {
+		return sr.IsUnsure(r)
+	}
+	return jobinsight.IsUnsure(r)
 }
 
 // needsPay says whether o's selection or order reads a job's pay.

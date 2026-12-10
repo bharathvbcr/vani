@@ -676,6 +676,29 @@ func (in *insight) RankedFit(i int, r ledger.Record) (string, bool) {
 	return s.Value, true
 }
 
+// RankedSlot is jobview.SlotRanker: the effective reading of slot the ranking
+// reads for r when it is not triage's primary annotation (the owner's current
+// manual reading, else the escalation tier's reading of an unsure primary).
+func (in *insight) RankedSlot(i int, r ledger.Record, slot string) (string, bool) {
+	if slot == "role_fit" {
+		return in.RankedFit(i, r)
+	}
+	if jobview.Untriaged(r) {
+		return "", false
+	}
+	s := in.rc.SlotFor(r, slot)
+	if s.Backend != jobinsight.BackendManual && s.Backend != jobinsight.ShadowEscalate {
+		return "", false
+	}
+	return s.Value, true
+}
+
+// IsUnsure is jobview.SlotRanker: whether r is still unsure under the ranking's
+// effective triage readings.
+func (in *insight) IsUnsure(r ledger.Record) bool {
+	return in.rc.IsUnsure(r)
+}
+
 // Hits is the keyword hits Finish returns for r, without finishing a job.
 func (in *insight) Hits(r ledger.Record) []jobinsight.Hit {
 	if jobview.Untriaged(r) {
@@ -707,7 +730,13 @@ func (in *insight) Finish(j *jobview.Job, r ledger.Record, kwLimit int, paid boo
 	j.Reasons = jobview.ParseReasons(j.Explanation)
 	in.semanticInto(j, r)
 	j.ManualTriage = in.manual.view(r)
-	j.RankedFit, _ = in.RankedFit(-1, r)
+	j.RankedFit, _ = in.RankedSlot(-1, r, "role_fit")
+	j.RankedWorkMode, _ = in.RankedSlot(-1, r, "work_mode")
+	j.RankedSponsorship, _ = in.RankedSlot(-1, r, "sponsorship")
+	j.RankedSeniority, _ = in.RankedSlot(-1, r, "seniority")
+	if !in.IsUnsure(r) {
+		j.Unsure = ""
+	}
 	if !paid {
 		j.Pay = in.payOf(r)
 	}

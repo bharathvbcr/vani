@@ -298,6 +298,12 @@ type Job struct {
 	// reading of an unsure primary); "" when the ranking reads Triage's. It is
 	// not in the JSON: the row's Fit carries it (FitOf).
 	RankedFit string `json:"-"`
+	// RankedWorkMode, RankedSponsorship and RankedSeniority hold the effective
+	// non-primary readings for the other triage slots (SlotRanker), keeping
+	// Triage as the primary reading while filters and stats read SlotOf.
+	RankedWorkMode    string `json:"-"`
+	RankedSponsorship string `json:"-"`
+	RankedSeniority   string `json:"-"`
 	// ManualTriage is the reading the owner had a Claude model make by hand
 	// (`vani jobs retriage`), shown whether or not ranking still uses it. Display
 	// only: it orders the list when Current and never drops or undrops a posting.
@@ -568,6 +574,28 @@ func FitOf(j Job) string {
 		return j.RankedFit
 	}
 	return j.Triage["role_fit"]
+}
+
+// SlotOf is the effective reading of a triage slot for j: its ranked override
+// (manual or escalated), else triage's primary annotation.
+func SlotOf(j Job, slot string) string {
+	switch slot {
+	case "role_fit":
+		return FitOf(j)
+	case "work_mode":
+		if j.RankedWorkMode != "" {
+			return j.RankedWorkMode
+		}
+	case "sponsorship":
+		if j.RankedSponsorship != "" {
+			return j.RankedSponsorship
+		}
+	case "seniority":
+		if j.RankedSeniority != "" {
+			return j.RankedSeniority
+		}
+	}
+	return j.Triage[slot]
 }
 
 // RowOf is the one place a Job becomes the versioned row contract

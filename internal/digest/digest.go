@@ -410,8 +410,9 @@ func savedWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer) [
 func sortDigest(out []ledger.Record, sc *scorer) {
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if IsUnsure(a) != IsUnsure(b) {
-			return !IsUnsure(a)
+		ua, ub := sc.c.IsUnsure(a), sc.c.IsUnsure(b)
+		if ua != ub {
+			return !ua
 		}
 		_, oka := Rank(a)
 		_, okb := Rank(b)
@@ -496,7 +497,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	for _, r := range sel {
 		_, ok := Rank(r)
 		switch {
-		case IsUnsure(r):
+		case sc.c.IsUnsure(r):
 			unsure = append(unsure, r)
 		case ok:
 			ranked = append(ranked, r)
@@ -507,24 +508,27 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 		}
 	}
 	keys := make([]posting.Key, 0, len(sel))
+	// Shaped for reading (jobinsight.Diversify): a duplicate listing folds into
+	// its first row, yet every role is still returned as new so it is marked
+	// Digested and does not come back tomorrow.
+	writeSection := func(recs []ledger.Record, section string) {
+		for _, row := range diverse(recs) {
+			r := recs[row.Index]
+			writeRoleSimilar(&b, r, sc, len(row.Similar))
+			keys = append(keys, r.Key)
+			show(r, section)
+			for _, i := range row.Similar {
+				keys = append(keys, recs[i].Key)
+			}
+		}
+	}
 
 	if len(sel) == 0 {
 		b.WriteString("No new roles today.\n\n")
 	}
 	if len(ranked) > 0 {
 		fmt.Fprintf(&b, "## Ranked roles (%d)\n\n", len(ranked))
-		// Shaped for reading (jobinsight.Diversify): a duplicate listing folds into
-		// its first row, yet every role is still returned as new so it is marked
-		// Digested and does not come back tomorrow.
-		for _, row := range diverse(ranked) {
-			r := ranked[row.Index]
-			writeRoleSimilar(&b, r, len(row.Similar))
-			keys = append(keys, r.Key)
-			show(r, SectionRanked)
-			for _, i := range row.Similar {
-				keys = append(keys, ranked[i].Key)
-			}
-		}
+		writeSection(ranked, SectionRanked)
 	}
 	// A posting explained without a rank was never scored (scoring off, or
 	// a record from before it was on). Heading it as ranked would let a
@@ -532,31 +536,19 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	if len(unranked) > 0 {
 		fmt.Fprintf(&b, "## Not ranked (%d)\n\n", len(unranked))
 		b.WriteString("DevPrism did not score these, so they have no must-have coverage; they are listed by priority alone.\n\n")
-		for _, r := range unranked {
-			writeRole(&b, r)
-			keys = append(keys, r.Key)
-			show(r, SectionUnranked)
-		}
+		writeSection(unranked, SectionUnranked)
 	}
 	// Scored, but the posting names no must-have to measure: coverage is
 	// unknown, which is not the same as never scored.
 	if len(covUnknown) > 0 {
 		fmt.Fprintf(&b, "## Coverage unknown (%d)\n\n", len(covUnknown))
 		b.WriteString("DevPrism scored these but found no must-haves in the posting, so there is no coverage to rank by; they are listed by priority alone.\n\n")
-		for _, r := range covUnknown {
-			writeRole(&b, r)
-			keys = append(keys, r.Key)
-			show(r, SectionCoverageUnknown)
-		}
+		writeSection(covUnknown, SectionCoverageUnknown)
 	}
 	if len(unsure) > 0 {
 		fmt.Fprintf(&b, "## Unsure (%d)\n\n", len(unsure))
 		b.WriteString("Triage could not decide these; they are kept for you to judge.\n\n")
-		for _, r := range unsure {
-			writeRole(&b, r)
-			keys = append(keys, r.Key)
-			show(r, SectionUnsure)
-		}
+		writeSection(unsure, SectionUnsure)
 	}
 	top, similar := topOpen(recs, m, sc, min(o.TopOpen, MaxTopOpen))
 	if len(top) > 0 {
@@ -755,10 +747,9 @@ func Where(p posting.Posting) string {
 	return "location not listed"
 }
 
-func writeRole(b *strings.Builder, r ledger.Record) { writeRoleSimilar(b, r, 0) }
-
-// writeRoleSimilar is writeRole for a row that stands for similar more roles.
-func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
+// writeRoleSimilar renders a role row that may stand for similar more roles,
+// reading effective triage slot values and unsure status from sc.
+func writeRoleSimilar(b *strings.Builder, r ledger.Record, sc *scorer, similar int) {
 	p := r.Posting
 	fmt.Fprintf(b, "### %s at %s\n\n", Escape(p.Title, maxFieldRunes), Escape(p.Company, maxFieldRunes))
 
@@ -779,7 +770,7 @@ func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
 		b.WriteString("- Must-have coverage: not scored\n")
 	}
 	for _, slot := range TriageSlots {
-		if v := strings.TrimSpace(r.Annotations["triage."+slot]); v != "" {
+		if v := strings.TrimSpace(sc.c.SlotFor(r, slot).Value); v != "" {
 			fmt.Fprintf(b, "- %s: %s\n", slot, Escape(v, 80))
 		}
 	}
@@ -795,7 +786,7 @@ func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
 		}
 		fmt.Fprintf(b, "- Employer: %s\n", line)
 	}
-	if IsUnsure(r) {
+	if sc.c.IsUnsure(r) {
 		fmt.Fprintf(b, "- Why unsure: %s\n", WhyUnsure(r.Annotations))
 	}
 	writeSimilar(b, similar)

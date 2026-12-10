@@ -153,9 +153,9 @@ func statsOfCands(sel []cand, info InsightInfo, target map[string]bool) Stats {
 		st, rk := &c.st, &c.rk
 		basis, relevance, priority := rk.Basis, rk.Relevance, rk.Priority
 		out.Fit[or(c.fit)]++
-		out.WorkMode[or(st.workMode)]++
-		out.Sponsorship[or(st.sponsorship)]++
-		out.Seniority[or(st.seniority)]++
+		out.WorkMode[or(c.workMode)]++
+		out.Sponsorship[or(c.sponsorship)]++
+		out.Seniority[or(c.seniority)]++
 		out.Category[or(st.category)]++
 		out.Basis[string(basis)]++
 		out.Relevance[bucket10(relevance)]++

@@ -73,11 +73,16 @@ type cand struct {
 	rec int // index of its record in the snapshot
 	key posting.Key
 	st  rowStatic
-	// fit is the role_fit the ranking reads (FitOf): what --fit and the stats
-	// read. st.fit stays triage's, as the Job's Triage map shows it.
-	fit      string
-	closed   bool
-	markedAt time.Time
+	// fit, workMode, sponsorship, seniority and unsure are the effective triage
+	// readings the ranking uses (SlotRanker / FitRanker): what filters and stats
+	// read. st keeps triage's primary readings, as the Job's Triage map shows them.
+	fit         string
+	workMode    string
+	sponsorship string
+	seniority   string
+	unsure      bool
+	closed      bool
+	markedAt    time.Time
 	rk       Ranked
 	pay      float64 // payKey in --currency
 	hits     []jobinsight.Hit
@@ -92,7 +97,9 @@ func candOfJob(j *Job, hits []jobinsight.Hit, pay float64) cand {
 	if cat == "" && j.Triage != nil {
 		cat = j.Triage["category"]
 	}
-	return cand{key: j.Key, fit: FitOf(*j), closed: j.Closed, markedAt: j.MarkedAt, rk: rankedOf(j), pay: pay, hits: hits, similar: j.Similar,
+	return cand{key: j.Key, fit: FitOf(*j), workMode: SlotOf(*j, "work_mode"), sponsorship: SlotOf(*j, "sponsorship"),
+		seniority: SlotOf(*j, "seniority"), unsure: j.Unsure != "",
+		closed: j.Closed, markedAt: j.MarkedAt, rk: rankedOf(j), pay: pay, hits: hits, similar: j.Similar,
 		st: rowStatic{company: j.Company, title: j.Title, fit: j.Triage["role_fit"], sponsorship: j.Triage["sponsorship"],
 			workMode: j.Triage["work_mode"], seniority: j.Triage["seniority"], category: cat}}
 }
@@ -161,8 +168,12 @@ func selectCands(snap ledger.Snapshot, m map[posting.Key]marks.Entry, o *Opts, r
 			c = candOfJob(job, nil, 0)
 			c.rec, c.job = i, job
 		}
-		c.fit = rankedFit(rk, i, r, c.st.fit)
-		if !InSet(o.Fits, c.fit) || !InSet(o.WorkModes, c.st.workMode) || !InSet(o.Sponsors, c.st.sponsorship) {
+		c.fit = rankedSlot(rk, i, r, "role_fit", c.st.fit)
+		c.workMode = rankedSlot(rk, i, r, "work_mode", c.st.workMode)
+		c.sponsorship = rankedSlot(rk, i, r, "sponsorship", c.st.sponsorship)
+		c.seniority = rankedSlot(rk, i, r, "seniority", c.st.seniority)
+		c.unsure = rankedUnsure(rk, r)
+		if !InSet(o.Fits, c.fit) || !InSet(o.WorkModes, c.workMode) || !InSet(o.Sponsors, c.sponsorship) {
 			continue
 		}
 		if o.Open && c.closed {
@@ -190,6 +201,11 @@ func selectCands(snap ledger.Snapshot, m map[posting.Key]marks.Entry, o *Opts, r
 			job := c.job
 			c = candOfJob(job, hits, 0)
 			c.rec, c.job = i, job
+			c.fit = rankedSlot(rk, i, r, "role_fit", c.st.fit)
+			c.workMode = rankedSlot(rk, i, r, "work_mode", c.st.workMode)
+			c.sponsorship = rankedSlot(rk, i, r, "sponsorship", c.st.sponsorship)
+			c.seniority = rankedSlot(rk, i, r, "seniority", c.st.seniority)
+			c.unsure = rankedUnsure(rk, r)
 		}
 		if o.MaxAge > 0 && (!c.rk.AgeKnown || c.rk.AgeDays > o.MaxAge) {
 			continue
@@ -198,7 +214,7 @@ func selectCands(snap ledger.Snapshot, m map[posting.Key]marks.Entry, o *Opts, r
 		if c.rk.PayRead {
 			pay = c.rk.Pay
 		}
-		if !o.More.keep(c.st.seniority, c.st.category, c.st.company, c.st.title, c.rk.Relevance, pay) {
+		if !o.More.keep(c.seniority, c.st.category, c.st.company, c.st.title, c.rk.Relevance, pay) {
 			continue
 		}
 		if o.where != nil {

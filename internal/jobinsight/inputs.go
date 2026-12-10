@@ -214,6 +214,23 @@ func IsUnsure(r ledger.Record) bool {
 	return r.Status == posting.Unsure || strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"unsure"]) != ""
 }
 
+// IsUnsure reports whether r is still unsure under c. A posting marked unsure
+// in the ledger is resolved once every slot in jdtriage.Slots has an answered,
+// listed effective reading from c.SlotFor (e.g. a current manual reading or
+// valid escalation).
+func (c RankContext) IsUnsure(r ledger.Record) bool {
+	if !IsUnsure(r) {
+		return false
+	}
+	for _, slot := range jdtriage.Slots {
+		s := c.SlotFor(r, slot.Name)
+		if !s.Answered || !slices.Contains(listedValues[slot.Name], s.Value) {
+			return true
+		}
+	}
+	return false
+}
+
 // parseFloat reads a float annotation strictly: surrounding space is allowed,
 // NaN, infinities and anything else are absent.
 func parseFloat(s string) (float64, bool) {
@@ -326,7 +343,7 @@ func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 	in := Inputs{
 		RoleFit:   c.SlotFor(r, "role_fit"),
 		Seniority: c.SlotFor(r, seniorityName),
-		Unsure:    IsUnsure(r),
+		Unsure:    c.IsUnsure(r),
 		AgeDays:   -1,
 	}
 
