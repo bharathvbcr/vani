@@ -24,16 +24,25 @@ const minIDDigits = 3
 
 // identityURL reduces a posting link to the form identity is compared on: the
 // joburl form (tracking parameters, fragment and default port gone, Greenhouse
-// hosts folded) with http read as https. ok is false for a link that does not
-// parse, and for one that names no posting: a careers homepage is shared by
-// every job a company lists, so only a link whose path holds an id segment (at
-// least minIDDigits digits) or that keeps a job-naming parameter counts.
+// hosts folded) with http read as https, application sub-page tails stripped
+// (joburl.ApplyBase), and Workday routes folded to one canonical posting URL
+// (joburl.WorkdayPosting). ok is false for a link that does not parse, and for
+// one that names no posting: a careers homepage is shared by every job a
+// company lists, so only a Workday posting, a link whose path holds an id
+// segment (at least minIDDigits digits or a structured short alphanumeric id),
+// or one that keeps a job-naming parameter counts.
 func identityURL(raw string) (string, bool) {
 	n, err := joburl.Normalize(raw)
 	if err != nil {
 		return "", false
 	}
 	n = "https://" + strings.TrimPrefix(strings.TrimPrefix(n, "https://"), "http://")
+	if base, ok := joburl.ApplyBase(n); ok {
+		n = base
+	}
+	if wd, ok := joburl.WorkdayPosting(n); ok {
+		return wd, true
+	}
 	if !carriesID(n) {
 		return "", false
 	}
@@ -49,17 +58,63 @@ func carriesID(n string) bool {
 	_, afterScheme, _ := strings.Cut(rest, "://")
 	_, path, _ := strings.Cut(afterScheme, "/")
 	for seg := range strings.SplitSeq(path, "/") {
-		digits := 0
-		for _, r := range seg {
-			if r >= '0' && r <= '9' {
-				digits++
-			}
-		}
-		if digits >= minIDDigits {
+		if isPostingIDSegment(seg) {
 			return true
 		}
 	}
 	return false
+}
+
+// isPostingIDSegment reports whether a single path segment looks like a
+// posting identifier: either at least minIDDigits ASCII digits, or a
+// structured short alphanumeric id (ASCII letters/digits/hyphens/underscores
+// with both letters and digits, either >=2 digits and length >=4 such as
+// "ab12", "JR-12", "ab12cd", or mixed-case base62 with >=1 digit, length >=6,
+// and >=3 character-class transitions such as "aB3cDe"). Generic section
+// segments like "v2", "web3", "v12", "12", "en-us", "Phase2", or "OAuth2"
+// return false.
+func isPostingIDSegment(seg string) bool {
+	if seg == "" {
+		return false
+	}
+	digits, upper, lower, transitions := 0, 0, 0, 0
+	alnumOnly := true
+	prevClass := byte(0) // 1=digit, 2=upper, 3=lower, 4=sep
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		var cls byte
+		switch {
+		case c >= '0' && c <= '9':
+			digits++
+			cls = 1
+		case c >= 'A' && c <= 'Z':
+			upper++
+			cls = 2
+		case c >= 'a' && c <= 'z':
+			lower++
+			cls = 3
+		case c == '-' || c == '_':
+			cls = 4
+		default:
+			alnumOnly = false
+		}
+		if cls != 0 && prevClass != 0 && cls != prevClass && cls != 4 && prevClass != 4 {
+			transitions++
+		}
+		if cls != 0 {
+			prevClass = cls
+		}
+	}
+	if digits >= minIDDigits {
+		return true
+	}
+	if !alnumOnly || digits == 0 || upper+lower == 0 {
+		return false
+	}
+	if digits >= 2 && len(seg) >= 4 {
+		return true
+	}
+	return upper > 0 && lower > 0 && transitions >= 3 && len(seg) >= 6
 }
 
 // urlKeys are the identity links of a posting (its URL and its ApplyURL), each

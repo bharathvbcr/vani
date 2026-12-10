@@ -174,9 +174,20 @@ type relIndex struct {
 // prefix-related once squashed share the squashPrefix. Each key holds at most
 // NearDupRelatedMaxNames groups; its group lookup is bounded by that.
 func buildRelIndex(recs []*dupRec) relIndex {
+	return buildRelIndexForTier(recs, tierEmployer)
+}
+
+// buildBoardRelIndex indexes the job-board postings of recs (in rank order) by
+// role and company part, separate from the employer-tier relIndex so noisy
+// job-board company names never widen or evict employer keys.
+func buildBoardRelIndex(recs []*dupRec) relIndex {
+	return buildRelIndexForTier(recs, tierJobBoard)
+}
+
+func buildRelIndexForTier(recs []*dupRec, tier int8) relIndex {
 	ix := relIndex{groups: map[relKey][]relGroup{}, wide: map[relKey]bool{}}
 	for i, r := range recs {
-		if r.tier != tierEmployer || r.company == "" || r.role == "" {
+		if r.tier != tier || r.company == "" || r.role == "" {
 			continue
 		}
 		for _, k := range relKeys(r.role, r.company) {
@@ -212,6 +223,18 @@ func buildRelIndex(recs []*dupRec) relIndex {
 // with at most NearDupRelatedMaxNames names of one role, a capped list is one
 // employer posting the role more than NearDupMaxCandidates times.
 func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
+	return relatedMatchesIn(a, i, recs, ix, false)
+}
+
+// relatedBoardMatches are the job-board postings from a different ATS ranked
+// before job-board posting a with a's role under a related company name, using
+// the separate board-tier index (buildBoardRelIndex). Postings from the same
+// job board (same ATS) are never returned.
+func relatedBoardMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
+	return relatedMatchesIn(a, i, recs, ix, true)
+}
+
+func relatedMatchesIn(a *dupRec, i int, recs []*dupRec, ix relIndex, diffATS bool) (out []dupMatch, capped, skipped bool) {
 	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
 		return nil, false, false
 	}
@@ -233,14 +256,19 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 			if related++; related > NearDupRelatedMaxNames {
 				return nil, false, true
 			}
-			for n, j := range g.idx {
-				if j >= i || n > NearDupMaxCandidates {
+			added := 0
+			for _, j := range g.idx {
+				if j >= i || added > NearDupMaxCandidates {
 					break
 				}
 				if recs[j].rec.Key == a.rec.Key {
 					continue // never its own survivor (a key listed twice)
 				}
+				if diffATS && recs[j].rec.Key.ATS() == a.rec.Key.ATS() {
+					continue // never cross-board widen within the same job board
+				}
 				out = append(out, dupMatch{j: j})
+				added++
 			}
 		}
 	}
@@ -299,12 +327,13 @@ func isCutTitle(k posting.Key, title string) bool {
 
 // markCutTitles sets cutOK on the job-board postings of recs whose title has
 // the length their source cuts at (isCutTitle) and whose company has no
-// employer posting, open (recs) or closed (closedRecs), with that title's
-// role title. Such a posting is a real full title, or the twin it would fold
-// onto by its own title was closed: either way the cut-title rule does not
-// read it as a cut. Its cost is one pass over recs, and, only when some
-// posting has a cut title, one looseCompany for each closed employer posting
-// and a roleTitle for those of a company with a cut title.
+// posting — employer or another job board, open (recs) or closed (closedRecs)
+// — holding that title's role as a full (non-cut) role. Such a posting is a
+// real full title, or the twin it would fold onto by its own title was closed:
+// either way the cut-title rule does not read it as a cut. Its cost is one pass
+// over recs, and, only when some posting has a cut title, one looseCompany for
+// each closed non-cut posting and a roleTitle for those of a company with a cut
+// title.
 func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 	need := map[string]map[string]bool{} // company: role titles of its cut titles, true once taken
 	for _, r := range recs {
@@ -326,12 +355,12 @@ func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 		}
 	}
 	for _, r := range recs {
-		if r.tier == tierEmployer {
+		if !isCutTitle(r.rec.Key, r.rec.Posting.Title) {
 			take(r.company, r.role)
 		}
 	}
 	for _, r := range closedRecs {
-		if tierOf(r.Key) != tierEmployer {
+		if isCutTitle(r.Key, r.Posting.Title) {
 			continue
 		}
 		if co := looseCompany(r.Posting.Company); need[co] != nil {
@@ -422,6 +451,30 @@ func containment(board, emp *dupRec) float64 {
 		board.fullText() // sets board.fullWords
 		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
 			c = max(c, shareIn(board.shingle, fe))
+		}
+	}
+	return c
+}
+
+// crossBoardContainment is containment for a pair of job-board postings from
+// different ATS sources. Because neither side is an employer's own posting,
+// both NearDupContainMinWords and NearDupContainMinRatio are enforced
+// symmetrically in both directions so a short excerpt on either board never
+// folds onto a longer posting on the other.
+func crossBoardContainment(a, b *dupRec) float64 {
+	c := 0.0
+	if b.words >= NearDupContainMinWords {
+		fa := a.fullText()
+		b.fullText() // sets b.fullWords
+		if a.fullWords > 0 && float64(b.fullWords) >= NearDupContainMinRatio*float64(a.fullWords) {
+			c = shareIn(b.shingle, fa)
+		}
+	}
+	if a.words >= NearDupContainMinWords {
+		fb := b.fullText()
+		a.fullText() // sets a.fullWords
+		if b.fullWords > 0 && float64(a.fullWords) >= NearDupContainMinRatio*float64(b.fullWords) {
+			c = max(c, shareIn(a.shingle, fb))
 		}
 	}
 	return c

@@ -95,8 +95,9 @@ func TestNearDupRelatedCompanyNeedsEveryOtherGate(t *testing.T) {
 	}
 }
 
-// Every widening is for a job board's copy of an employer's posting only:
-// two employer postings, or two job-board copies, keep today's rule.
+// Widenings apply to board-onto-employer and cross-board (different ATS) pairs
+// only: two employer postings, or two postings from the same job board, keep
+// the strict rule.
 func TestNearDupWideningsAreOnlyBoardOntoEmployer(t *testing.T) {
 	jd := words("duty", 100)
 	wrapped := words("wrapper", 80) + jd
@@ -109,9 +110,9 @@ func TestNearDupWideningsAreOnlyBoardOntoEmployer(t *testing.T) {
 		{"employer onto employer, related company", "gh", "gh", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
 		{"employer onto employer, place written another way", "gh", "gh", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
 		{"employer onto employer, wrapped text", "gh", "gh", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
-		{"job board onto job board, related company", "hm", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
-		{"job board onto job board, place written another way", "hm", "dc", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
-		{"job board onto job board, wrapped text", "hm", "dc", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
+		{"same job board (dc onto dc), related company", "dc", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
+		{"same job board (dc onto dc), place written another way", "dc", "dc", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
+		{"same job board (dc onto dc), wrapped text", "dc", "dc", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
@@ -750,5 +751,143 @@ func TestNearDupCutTitleLookupIsForEmployerPostings(t *testing.T) {
 				t.Fatalf("%s: %s=%q", k, a, v)
 			}
 		}
+	}
+}
+
+// Cross-board pairs (different job boards) fold across all four widenings
+// (company, place, text, title) and populate AnnDupMethod, AnnDupWidened, and
+// AnnDupContainment.
+func TestNearDupCrossBoardWideningsFold(t *testing.T) {
+	jd := words("duty", 100)
+	full := "Widget System Software Engineer, Rendering and Pipeline Tuning - Campus Graduate 2027"
+	bracket := "Gadget Modeling Engineer, Synthetic Inference Fabric and Layout (Senior / Principal)"
+	for _, tc := range []struct {
+		name               string
+		kindA, kindB       string
+		coA, coB           string
+		titleA, titleB     string
+		locA, locB         string
+		descA, descB       string
+		wantWidened        string
+		wantContainmentSet bool
+	}{
+		{"company", "hm", "dc", "Acme", "Acme Systems", "Engineer", "Engineer", "Austin, TX", "Austin, TX", jd, jd, "company", false},
+		{"place", "hm", "dc", "Acme", "Acme", "Engineer", "Engineer", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd, "place", false},
+		{"text wrapped on later board", "hm", "dc", "Acme", "Acme", "Engineer", "Engineer", "Austin, TX", "Austin, TX", jd, words("wrapper", 60) + jd, "text", true},
+		{"text wrapped on earlier board", "hm", "dc", "Acme", "Acme", "Engineer", "Engineer", "Austin, TX", "Austin, TX", words("wrapper", 60) + jd, jd, "text", true},
+		{"cut title", "dc", "hm", "Acme", "Acme", full, cutTitle(t, full, 80), "Santa Clara, CA", "Santa Clara, CA", jd, jd, "title", false},
+		{"cut title inside bracket", "dc", "hm", "Acme", "Acme", bracket, cutTitle(t, bracket, 80), "Santa Clara, CA", "Santa Clara, CA", jd, jd, "title", false},
+		{"company, place, text combined", "hm", "dc", "Snap", "Snapchat", "Engineer", "Engineer", "Bellevue, Washington; Sunnyvale, California", "Washington, USA", jd, words("wrapper", 60) + jd, "company,place,text", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			first := ndPut(t, l, boardKey(t, tc.kindA, "1"), tc.coA, tc.titleA, tc.locA, tc.descA, t0, posting.Digested)
+			second := ndPut(t, l, boardKey(t, tc.kindB, "1"), tc.coB, tc.titleB, tc.locB, tc.descB, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			r := wantWidened(t, l, second, first, tc.wantWidened)
+			if tc.wantContainmentSet && r.Annotations[AnnDupContainment] != "1.00" {
+				t.Fatalf("containment %q, want 1.00", r.Annotations[AnnDupContainment])
+			}
+			if !tc.wantContainmentSet && r.Annotations[AnnDupContainment] != "" {
+				t.Fatalf("unexpected containment %q", r.Annotations[AnnDupContainment])
+			}
+			if rep.Duplicates != 1 {
+				t.Fatalf("report %+v", rep)
+			}
+			rerunWritesNothing(t, l, NearDupOptions{})
+		})
+	}
+}
+
+// Adversarial cross-board cases: conflicting cities/states/countries,
+// unrelated staffing agencies, short excerpts in either direction (symmetric
+// NearDupContainMinRatio and NearDupContainMinWords), cut titles where another
+// job board holds the cut title as a full role, and Protected/WorkedOn guards.
+func TestNearDupCrossBoardAdversarialGuards(t *testing.T) {
+	jd := words("duty", 100)
+	t.Run("conflicting places and unrelated agencies stay separate", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, coA, coB, locA, locB, descA, descB string
+		}{
+			{"different cities with related company", "Acme", "Acme Systems", "Austin, TX", "Seattle, WA", jd, jd},
+			{"different states same city", "Acme", "Acme Systems", "Springfield, MO (HQ)", "Springfield, IL", jd, jd},
+			{"different countries", "Acme", "Acme Systems", "Austin, TX", "Germany", jd, jd},
+			{"unrelated staffing agency", "Apex Staffing", "Acme", "Austin, TX", "Austin, TX", jd, jd},
+			// Symmetric containment ratio: 130 words < 0.4 * 900 words in EITHER direction.
+			{"short excerpt on later board", "Acme", "Acme", "Austin, TX", "Austin, TX", words("duty", 900), words("duty", 130)},
+			{"short excerpt on earlier board", "Acme", "Acme", "Austin, TX", "Austin, TX", words("duty", 130), words("duty", 900)},
+			{"short boilerplate under NearDupContainMinWords on earlier board", "Acme", "Acme", "Austin, TX", "Austin, TX", words("boiler", 40), words("boiler", 40) + words("other", 300)},
+			{"short boilerplate under NearDupContainMinWords on later board", "Acme", "Acme", "Austin, TX", "Austin, TX", words("boiler", 40) + words("other", 300), words("boiler", 40)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				ndPut(t, l, boardKey(t, "hm", "1"), tc.coA, "Engineer", tc.locA, tc.descA, t0, posting.Digested)
+				second := ndPut(t, l, boardKey(t, "dc", "1"), tc.coB, "Engineer", tc.locB, tc.descB, t1, posting.Digested)
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 0 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, second, posting.Digested)
+			})
+		}
+	})
+	t.Run("cut title blocked when another board holds cut title as full role (open or closed)", func(t *testing.T) {
+		engI := "Widget Platform Team, Rendering and Pipeline Tuning Groups - Software Engineer I"
+		for _, st := range []posting.Status{posting.Digested, posting.Dead} {
+			t.Run(string(st), func(t *testing.T) {
+				l := openLedger(t)
+				ndPut(t, l, boardKey(t, "dc", "1"), "Acme", engI+"I", "Santa Clara, CA", jd, t0, posting.Digested)
+				ndPut(t, l, boardKey(t, "dc", "2"), "Acme", engI, "Denver, CO", jd, t0.Add(time.Minute), st)
+				copyK := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", engI, "Santa Clara, CA", jd, t1, posting.Digested)
+				rep := annotate(t, l, t1, NearDupOptions{})
+				if rep.Duplicates != 0 || rep.TitleWidened != 0 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, copyK, posting.Digested)
+			})
+		}
+	})
+	t.Run("Protected and WorkedOn keep digested board posting from cross-board fold", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			opt  NearDupOptions
+		}{
+			{"Protected", NearDupOptions{Protected: func(k posting.Key) bool { return true }}},
+			{"WorkedOn", NearDupOptions{WorkedOn: func(posting.Key, posting.Key) bool { return true }}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				ndPut(t, l, boardKey(t, "hm", "1"), "Acme", "Engineer", "Austin, TX", jd, t0, posting.Digested)
+				second := ndPut(t, l, boardKey(t, "dc", "1"), "Acme Systems", "Engineer", "Austin, TX", jd, t1, posting.Digested)
+				rep := annotate(t, l, t1, tc.opt)
+				if rep.Duplicates != 0 || rep.DigestedBoardKept != 1 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantStatus(t, l, second, posting.Digested)
+			})
+		}
+	})
+}
+
+// Regression test: noisy job-board company names must never widen or evict
+// employer keys in relIndex or increase RelatedSkipped for employer-board pairs.
+func TestNearDupNoisyBoardNamesDoNotAffectEmployerRelatedSkipped(t *testing.T) {
+	jd := words("duty", 100)
+	l := openLedger(t)
+	// One employer posting for "Acme" and its Dice copy "Acme Systems".
+	own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX", jd, t0, posting.Digested)
+	copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme Systems", "Engineer", "Austin, TX", jd, t1, posting.Digested)
+	// Many noisy job-board postings sharing "Acme" and "Systems" words.
+	for i := range NearDupRelatedMaxNames + 5 {
+		ndPut(t, l, boardKey(t, "hm", fmt.Sprintf("n%d", i)), fmt.Sprintf("Acme Staffing%d Systems", i), "Engineer", "Boston, MA",
+			words(fmt.Sprintf("noise%dw", i), 100), t0.Add(time.Duration(i+1)*time.Second), posting.Digested)
+	}
+	rep := annotate(t, l, t1, NearDupOptions{})
+	if rep.RelatedSkipped != 0 {
+		t.Fatalf("noisy job-board names increased RelatedSkipped: %+v", rep)
+	}
+	wantWidened(t, l, copyK, own, "company")
+	if rep.Duplicates != 1 || rep.CompanyWidened != 1 {
+		t.Fatalf("report %+v", rep)
 	}
 }

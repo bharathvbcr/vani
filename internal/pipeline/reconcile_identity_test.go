@@ -313,15 +313,93 @@ func TestURLThatIsAmbiguousOrNotAPostingIsNotIdentity(t *testing.T) {
 
 func TestIdentityURL(t *testing.T) {
 	for raw, want := range map[string]string{
-		"http://job-boards.greenhouse.io/acme/jobs/4012345?utm_source=x": "https://boards.greenhouse.io/acme/jobs/4012345",
-		"https://acme.example/careers?gh_jid=77&utm_source=x":            "https://acme.example/careers?gh_jid=77",
-		"https://acme.example/careers":                                   "",
-		"https://acme.example/jobs/12":                                   "", // two digits name no posting
-		"":                                                               "",
+		"http://job-boards.greenhouse.io/acme/jobs/4012345?utm_source=x":                                           "https://boards.greenhouse.io/acme/jobs/4012345",
+		"https://acme.example/careers?gh_jid=77&utm_source=x":                                                      "https://acme.example/careers?gh_jid=77",
+		"https://acme.example/careers":                                                                             "",
+		"https://acme.example/jobs/12":                                                                             "", // two digits name no posting
+		"":                                                                                                         "",
+		// Workday routes: locale, details, location segments, apply tail, and shared host fold to one posting URL.
+		"https://acme.wd1.myworkdayjobs.com/en-US/External/job/Austin-TX/Staff-Engineer_JR-12/apply/applyManually": "https://acme.wd1.myworkdayjobs.com/External/job/Staff-Engineer_JR-12",
+		"http://acme.wd1.myworkdayjobs.com/External/details/Staff-Engineer_JR-12?utm_source=dice":                  "https://acme.wd1.myworkdayjobs.com/External/job/Staff-Engineer_JR-12",
+		"https://acme.wd1.myworkdayjobs.com/en-US/External/job/Remote/Senior-Platform-Engineer":                    "https://acme.wd1.myworkdayjobs.com/External/job/Senior-Platform-Engineer",
+		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/details/Staff-Engineer/apply":                 "https://wd5.myworkdaysite.com/recruiting/acme/careers/job/Staff-Engineer",
+		// Workday non-posting pages are rejected.
+		"https://acme.wd1.myworkdayjobs.com/en-US/External":           "",
+		"https://acme.wd1.myworkdayjobs.com/en-US/External/login":     "",
+		"https://acme.wd1.myworkdayjobs.com/en-US/External/job/apply": "",
+		// Lever and Ashby apply-tail stripping.
+		"https://jobs.lever.co/acme/ab12cd/apply?utm_source=hm":                 "https://jobs.lever.co/acme/ab12cd",
+		"https://jobs.ashbyhq.com/acme/a1b2c3d4-e5f6-7890-abcd-ef1234567890/application": "https://jobs.ashbyhq.com/acme/a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+		"https://acme.example/careers/apply":                                    "",
+		// Structured short alphanumeric posting IDs are accepted.
+		"https://acme.example/jobs/ab12":                                  "https://acme.example/jobs/ab12",
+		"https://acme.example/jobs/4a9f":                                  "https://acme.example/jobs/4a9f",
+		"https://acme.example/jobs/JR-12":                                 "https://acme.example/jobs/JR-12",
+		"https://acme.example/jobs/aB3cDe":                                "https://acme.example/jobs/aB3cDe",
+		"https://acme.example/jobs/abcdef12-abcd-efab-cdef-abcdefabcdef":  "https://acme.example/jobs/abcdef12-abcd-efab-cdef-abcdefabcdef",
+		// Generic paths and section segments are rejected.
+		"https://acme.example/jobs/v2":      "",
+		"https://acme.example/jobs/web3":    "",
+		"https://acme.example/jobs/v12":     "",
+		"https://acme.example/jobs/k8s":     "",
+		"https://acme.example/jobs/tier1":   "",
+		"https://acme.example/jobs/Phase2":  "",
+		"https://acme.example/jobs/OAuth2":  "",
+		"https://acme.example/careers/en-us": "",
 	} {
 		got, ok := identityURL(raw)
 		if got != want || ok != (want != "") {
 			t.Errorf("identityURL(%q) = %q, %v; want %q", raw, got, ok, want)
 		}
+	}
+}
+
+func TestCrossBoardURLFoldingReconcilesAsDuplicate(t *testing.T) {
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	hmBoard := sources.Board{ATS: posting.Himalayas, Token: "hm", Company: "Himalayas"}
+	for _, tc := range []struct {
+		name, urlA, urlB string
+	}{
+		{
+			"Workday locale details vs apply route",
+			"https://acme.wd1.myworkdayjobs.com/en-US/External/job/Austin/Staff-Engineer",
+			"https://acme.wd1.myworkdayjobs.com/External/details/Staff-Engineer/apply/applyManually?utm_source=hm",
+		},
+		{
+			"Lever posting vs apply sub-page with short alnum id",
+			"https://jobs.lever.co/acme/ab12cd",
+			"https://jobs.lever.co/acme/ab12cd/apply",
+		},
+		{
+			"Ashby posting vs application sub-page",
+			"https://jobs.ashbyhq.com/acme/abcdef12-abcd-efab-cdef-abcdefabcdef",
+			"https://jobs.ashbyhq.com/acme/abcdef12-abcd-efab-cdef-abcdefabcdef/application",
+		},
+		{
+			"short mixed-case base62 id",
+			"https://acme.example/jobs/aB3cDe",
+			"http://acme.example/jobs/aB3cDe?utm_medium=board",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			kA, err := posting.DiceKey("dice", "guid-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			kB, err := posting.HimalayasKey("hm", "acme", "slug-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pA := posting.Posting{Key: kA, ATS: posting.Dice, Company: "Acme", Title: "Staff Engineer", Location: "Austin, TX", URL: tc.urlA, Description: "d"}
+			pB := posting.Posting{Key: kB, ATS: posting.Himalayas, Company: "Acme Systems", Title: "Staff Eng", Location: "Remote", ApplyURL: tc.urlB, Description: "d"}
+			reconcileOne(t, l, dcBoard, t0, pA)
+			s := reconcileOne(t, l, hmBoard, t0.Add(time.Hour), pB)
+			if s.Duplicate != 1 {
+				t.Fatalf("summary %+v", s)
+			}
+			wantDuplicate(t, l, kB, kA)
+			wantLive(t, l, kA)
+		})
 	}
 }
