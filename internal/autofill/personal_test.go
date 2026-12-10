@@ -477,3 +477,126 @@ func TestContainmentVector(t *testing.T) {
 		t.Errorf("Check of an empty reply: %+v, %v", res, err)
 	}
 }
+
+// TestJarvisContactsContainment: contacts loaded from Jarvis (absent from Bank)
+// expand w.idents and w.heldValues so UserPrompt omits leaking fields, withholds
+// matching values, and scrubs posting lines without adding Jarvis entries to
+// saved_answers or changing the Request JSON wire schema.
+func TestJarvisContactsContainment(t *testing.T) {
+	req := Request{
+		V: 1,
+		Job: Job{
+			Company:     "Acme",
+			Title:       "Engineer",
+			Description: "Build distributed systems.\nPrepared for Zqjarvisgiven Zqjarvisfamily.\nContact zqjarvishandle or zq7jarvis@example.invalid.\nCall +1 555 010 9988 or visit https://zqjarvis.example.invalid/work.\nJoin our team.",
+		},
+		Fields: []Field{
+			{ID: "j0", Label: "Welcome Zqjarvisgiven, years of Go?", Kind: "text", Fill: Fill{State: StateNone}},
+			{ID: "j1", Label: "Who referred you?", Kind: "select", Options: []string{"zqjarvishandle", "Nobody"}, Fill: Fill{State: StateNone}},
+			{ID: "j2", Label: "Notes", Kind: "textarea", Value: []string{"Ask Zqjarvisfamily for details"}, Fill: Fill{State: StateTyped}},
+			{ID: "j3", Label: "Custom field", Kind: "text", Value: []string{"Zqtownjarvis"}, Fill: Fill{State: StateNone}},
+			{ID: "j4", Label: "Portfolio note", Kind: "text", Value: []string{"See https://zqjarvis.example.invalid/work"}, Fill: Fill{State: StateTyped}},
+			{ID: "j5", Label: "Years of Go", Kind: "text", Value: []string{"7"}, Fill: Fill{State: StateConfident, Key: "years of go"}},
+		},
+		Bank: []Answer{
+			{Key: "years of go", Labels: []string{"Years of Go"}, Value: []string{"7"}},
+			{Key: "intro", Labels: []string{"Short intro"}, Value: []string{"Hi, I am Zqjarvisgiven"}},
+		},
+		Contacts: []Answer{
+			{Key: "first name", Labels: []string{"first name"}, Kind: "text", Value: []string{"Zqjarvisgiven"}},
+			{Key: "last name", Labels: []string{"last name"}, Kind: "text", Value: []string{"Zqjarvisfamily"}},
+			{Key: "email", Labels: []string{"email"}, Kind: "email", Value: []string{"zq7jarvis@example.invalid"}},
+			{Key: "phone", Labels: []string{"phone"}, Kind: "tel", Value: []string{"+1 555 010 9988"}},
+			{Key: "github", Labels: []string{"github"}, Kind: "url", Value: []string{"zqjarvishandle"}},
+			{Key: "website", Labels: []string{"website"}, Kind: "url", Value: []string{"https://zqjarvis.example.invalid/work"}},
+			{Key: "city", Labels: []string{"city"}, Kind: "text", Value: []string{"Zqtownjarvis"}},
+		},
+	}
+	if err := req.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := UserPrompt(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{
+		"Zqjarvisgiven", "Zqjarvisfamily", "zq7jarvis@example.invalid",
+		"555 010 9988", "zqjarvishandle", "zqjarvis.example.invalid", "Zqtownjarvis",
+	} {
+		if strings.Contains(p, secret) {
+			t.Errorf("prompt leaked Jarvis-only value %q", secret)
+		}
+	}
+	for _, keep := range []string{"Build distributed systems.", "Join our team.", "Years of Go"} {
+		if !strings.Contains(p, keep) {
+			t.Errorf("prompt lost non-personal text %q", keep)
+		}
+	}
+
+	// Jarvis contacts must never be added to saved_answers.
+	var page struct {
+		Fields []struct {
+			ID       string   `json:"id"`
+			Value    []string `json:"current_value"`
+			Withheld bool     `json:"value_withheld"`
+		} `json:"fields"`
+		Bank []struct {
+			Key      string   `json:"key"`
+			Value    []string `json:"value"`
+			Withheld bool     `json:"value_withheld"`
+		} `json:"saved_answers"`
+	}
+	body := p[strings.Index(p, "<page>\n")+len("<page>\n") : strings.LastIndex(p, "</page>")]
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		t.Fatalf("decode page: %v", err)
+	}
+	if len(page.Bank) != 2 {
+		t.Fatalf("saved_answers has %d entries, want 2 (bank only, no Jarvis contacts): %+v", len(page.Bank), page.Bank)
+	}
+	for _, a := range page.Bank {
+		if a.Key == "intro" && (!a.Withheld || len(a.Value) != 0) {
+			t.Errorf("bank answer holding Jarvis name was not withheld: %+v", a)
+		}
+	}
+	byID := map[string]struct {
+		Value    []string
+		Withheld bool
+	}{}
+	for _, f := range page.Fields {
+		byID[f.ID] = struct {
+			Value    []string
+			Withheld bool
+		}{f.Value, f.Withheld}
+	}
+	for _, omitted := range []string{"j0", "j1"} {
+		if _, ok := byID[omitted]; ok {
+			t.Errorf("field %s matching Jarvis contact was not omitted", omitted)
+		}
+	}
+	for _, heldID := range []string{"j2", "j3", "j4"} {
+		f, ok := byID[heldID]
+		if !ok || !f.Withheld || len(f.Value) != 0 {
+			t.Errorf("field %s value matching Jarvis contact was not withheld: present=%v %+v", heldID, ok, f)
+		}
+	}
+	if f, ok := byID["j5"]; !ok || f.Withheld || len(f.Value) != 1 || f.Value[0] != "7" {
+		t.Errorf("non-personal field j5 altered: present=%v %+v", ok, f)
+	}
+
+	// Check must reject proposals targeting fields omitted due to Jarvis contacts.
+	res, err := Check(req, `{"fields":[{"id":"j0","action":"set","text":"7","from":["years of go"],"basis":"bank","reason":"r"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Fields) != 0 || rejectedWhy(res, "j0") != "no such field" {
+		t.Errorf("proposal for Jarvis-omitted field was not rejected: %+v", res)
+	}
+
+	// Wire schema must remain unchanged: "contacts" in JSON is still rejected.
+	var wire Request
+	dec := json.NewDecoder(strings.NewReader(`{"v":1,"fields":[{"id":"a","label":"Q","kind":"text","fill":{"state":"none"}}],"bank":[],"contacts":[]}`))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wire); err == nil {
+		t.Error("wire schema unexpectedly accepted unknown \"contacts\" field")
+	}
+}

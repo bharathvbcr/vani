@@ -9,14 +9,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/agentcli"
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 )
 
 // autofillInput is where `vani autofill` reads its request. Tests replace it.
@@ -33,6 +37,20 @@ var autofillManviProvider = func(ctx context.Context, w *wired) (llm.Provider, e
 
 // autofillHome is the user's home folder, for "~/" paths and the CLIs. Tests replace it.
 var autofillHome = os.UserHomeDir
+
+// autofillJarvisTimeout bounds the total Jarvis contact lookup (List and Get
+// calls) inside one autofill run. Tests may shorten it.
+var autofillJarvisTimeout = 10 * time.Second
+
+// autofillJarvisStore returns the Jarvis contact store when Jarvis is
+// configured in the environment, or nil when it is not. Tests replace it.
+var autofillJarvisStore = func() contacts.Store {
+	c := jarvisFromEnv()
+	if c.Binary == "" && c.Root == "" && c.Bank == "" {
+		return nil
+	}
+	return c
+}
 
 // autofillReply is the one JSON object `vani autofill` writes.
 type autofillReply struct {
@@ -107,6 +125,13 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 	// The CLI bounds itself at the configured timeout; this bounds the whole run.
 	ctx, stop := context.WithTimeout(ctx, time.Duration(cfg.Autofill.EffectiveTimeoutSeconds()+30)*time.Second)
 	defer stop()
+	if store := autofillJarvisStore(); store != nil {
+		jarvisContacts, err := loadJarvisContacts(ctx, store)
+		if err != nil {
+			return autofillReply{Provider: name}, jarvisio.CodeUnavailable, err
+		}
+		req.Contacts = jarvisContacts
+	}
 	ask, model, code, err := e.autofillAsker(ctx, cfg, name, req.Model)
 	out := autofillReply{Provider: name, Model: model}
 	if err != nil {
@@ -121,6 +146,75 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 	}
 	out.Fields, out.Kept, out.Rejected, out.Withheld = &res.Fields, res.Kept, res.Rejected, res.Withheld
 	return out, "", nil
+}
+
+// loadJarvisContacts reads all stored Vani catalog contact values from Jarvis
+// within autofillJarvisTimeout so they can be merged into prompt withholding.
+// Missing keys (jarvisio.NotStored) are skipped; any other error or timeout
+// fails closed without including contact values in the error.
+func loadJarvisContacts(ctx context.Context, store contacts.Store) ([]autofill.Answer, error) {
+	jctx, cancel := context.WithTimeout(ctx, autofillJarvisTimeout)
+	defer cancel()
+	keys, err := store.List(jctx)
+	if err != nil {
+		return nil, jarvisContactError(err)
+	}
+	var out []autofill.Answer
+	for _, key := range contacts.Keys {
+		if !slices.Contains(keys, key) {
+			continue
+		}
+		val, err := store.Get(jctx, key)
+		if err != nil {
+			if jarvisio.NotStored(err) {
+				continue
+			}
+			return nil, jarvisContactError(err)
+		}
+		if strings.TrimSpace(val) == "" {
+			continue
+		}
+		out = append(out, jarvisContactAnswer(key, val))
+	}
+	return out, nil
+}
+
+func jarvisContactAnswer(key, val string) autofill.Answer {
+	answerKey := contacts.AnswerKeys[key]
+	if answerKey == "" {
+		answerKey = key
+	}
+	kind := "text"
+	switch key {
+	case "email":
+		kind = "email"
+	case "phone":
+		kind = "tel"
+	case "linkedin", "github", "website":
+		kind = "url"
+	}
+	return autofill.Answer{
+		Key:    answerKey,
+		Labels: []string{answerKey},
+		Kind:   kind,
+		Value:  []string{val},
+	}
+}
+
+func jarvisContactError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("autofill: jarvis contacts timed out")
+	case errors.Is(err, context.Canceled):
+		return errors.New("autofill: jarvis contacts cancelled")
+	case jarvisio.BankMissing(err):
+		return errors.New("autofill: jarvis contacts unavailable: bank executable is missing")
+	}
+	var je *jarvisio.Error
+	if errors.As(err, &je) && je.Message != "" {
+		return fmt.Errorf("autofill: jarvis contacts unavailable: %s", je.Message)
+	}
+	return errors.New("autofill: jarvis contacts unavailable")
 }
 
 // autofillCode is the reply code for a failed run.

@@ -189,21 +189,23 @@ public struct DraftSettings: Codable, Equatable, Sendable {
     public func runner(vaniBinary: URL,
                        keys: DraftRunner.KeySource = .anthropicAccount(AnthropicAccount.locate()),
                        keychainTimeout: TimeInterval = DraftRunner.keychainTimeout,
-                       decisionKey: KeyLookup? = nil) -> DraftRunner {
+                       decisionKey: KeyLookup? = nil,
+                       jarvis: JarvisLocation? = nil) -> DraftRunner {
         DraftRunner(vaniBinary: vaniBinary,
                     configPath: vaniConfig.isEmpty ? nil : vaniConfig,
                     stateDir: vaniStateDir.isEmpty ? nil : vaniStateDir,
                     keys: keys,
                     account: anthropicAccount.isEmpty ? nil : anthropicAccount,
                     keychainTimeout: keychainTimeout,
-                    decisionKey: decisionKey)
+                    decisionKey: decisionKey,
+                    jarvis: jarvis)
     }
 
     /// The runner for the settings saved in `directory`. When the file is present but unreadable
     /// the runner refuses every launch with code "settings" and the reason.
     public static func runner(loadingFrom directory: URL, vaniBinary: URL,
                               keys: DraftRunner.KeySource = .anthropicAccount(AnthropicAccount.locate())) -> DraftRunner {
-        do { return try load(from: directory).runner(vaniBinary: vaniBinary, keys: keys) } catch let e as LoadError {
+        do { return try load(from: directory).runner(vaniBinary: vaniBinary, keys: keys, jarvis: JarvisLocation.configured(in: directory)) } catch let e as LoadError {
             return DraftRunner(vaniBinary: vaniBinary, keys: keys, refusal: e.reply)
         } catch {
             return DraftRunner(vaniBinary: vaniBinary, keys: keys, refusal: .failure(LoadError.code, String(describing: error)))

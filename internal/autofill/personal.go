@@ -366,7 +366,23 @@ func (w withholding) holds(text string) bool {
 
 func withheldIn(req Request) withholding {
 	w := withholding{answers: map[string]bool{}, fields: map[string]bool{}, omitted: map[string]bool{}, heldValues: map[string]bool{}, leftOut: map[string]bool{}}
-	w.idents = identWords(slices.DeleteFunc(slices.Clone(req.Bank), func(a Answer) bool { return !PersonalAnswer(a) }))
+	personal := slices.DeleteFunc(slices.Clone(req.Bank), func(a Answer) bool { return !PersonalAnswer(a) })
+	for _, c := range req.Contacts {
+		if PersonalAnswer(c) {
+			personal = append(personal, c)
+		}
+	}
+	w.idents = identWords(personal)
+	for _, c := range req.Contacts {
+		if !PersonalAnswer(c) && !slices.ContainsFunc(c.Value, w.holds) {
+			continue
+		}
+		for _, v := range c.Value {
+			if n := norm(v); len([]rune(n)) >= minHeldRunes {
+				w.heldValues[n] = true
+			}
+		}
+	}
 	for _, a := range req.Bank {
 		if fieldtriage.PersonalShape(a.Key) || w.holds(a.Key) {
 			w.leftOut[a.Key] = true

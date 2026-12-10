@@ -448,4 +448,45 @@ final class DraftingTests: XCTestCase {
         }
         XCTAssertEqual(try DraftSettings.load(from: dir).anthropicAccount, "org500", "a refused save leaves the file alone")
     }
+
+    func testAutofillJobForwardsConfiguredJarvisEnvironment() throws {
+        let vani = try fakeVani(self, body: """
+        #!/bin/sh
+        cat >/dev/null
+        printf '{"cmd":"%s","bin":"%s","root":"%s","bank":"%s"}\\n' "$1" "${VANI_JARVIS_BINARY:-unset}" "${VANI_JARVIS_ROOT:-unset}" "${VANI_JARVIS_BANK:-unset}"
+        """)
+        let input = Data(#"{"v":1,"provider":"claude-code","fields":[],"bank":[]}"#.utf8)
+        let loc = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis/root", bank: "/opt/jarvis/bank")
+
+        // Configured Jarvis is forwarded to `vani autofill`.
+        let withJarvis = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: loc)
+        let afReply = try XCTUnwrap(JSONSerialization.jsonObject(with: withJarvis.runJob(.autofill, input: input)) as? [String: Any])
+        XCTAssertEqual(afReply["cmd"] as? String, "autofill")
+        XCTAssertEqual(afReply["bin"] as? String, loc.binary)
+        XCTAssertEqual(afReply["root"] as? String, loc.root)
+        XCTAssertEqual(afReply["bank"] as? String, loc.bank)
+
+        // Non-autofill jobs do not receive Jarvis env vars.
+        let draftReply = try XCTUnwrap(JSONSerialization.jsonObject(with: withJarvis.runJob(.draft, input: Data(#"{"question":"q"}"#.utf8))) as? [String: Any])
+        XCTAssertEqual(draftReply["bin"] as? String, "unset")
+        XCTAssertEqual(draftReply["root"] as? String, "unset")
+        XCTAssertEqual(draftReply["bank"] as? String, "unset")
+
+        // When Jarvis is not configured, no VANI_JARVIS_* env vars are forwarded.
+        let withoutJarvis = DraftRunner(vaniBinary: vani, keys: .noKey)
+        let plainReply = try XCTUnwrap(JSONSerialization.jsonObject(with: withoutJarvis.runJob(.autofill, input: input)) as? [String: Any])
+        XCTAssertEqual(plainReply["bin"] as? String, "unset")
+        XCTAssertEqual(plainReply["root"] as? String, "unset")
+        XCTAssertEqual(plainReply["bank"] as? String, "unset")
+
+        // DraftSettings.runner(loadingFrom:) loads jarvis.json even when the binary is missing on disk so vani fails closed.
+        let dir = try tempDir(self)
+        try Data(#"{"binary":"/missing/jarvis","root":"/missing/root","bank":"/missing/bank"}"#.utf8)
+            .write(to: dir.appendingPathComponent(JarvisLocation.fileName))
+        let loaded = DraftSettings.runner(loadingFrom: dir, vaniBinary: vani, keys: .noKey)
+        let loadedReply = try XCTUnwrap(JSONSerialization.jsonObject(with: loaded.runJob(.autofill, input: input)) as? [String: Any])
+        XCTAssertEqual(loadedReply["bin"] as? String, "/missing/jarvis")
+        XCTAssertEqual(loadedReply["root"] as? String, "/missing/root")
+        XCTAssertEqual(loadedReply["bank"] as? String, "/missing/bank")
+    }
 }

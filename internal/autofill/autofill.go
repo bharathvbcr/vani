@@ -142,6 +142,10 @@ type Request struct {
 	Job      Job      `json:"job"`
 	Fields   []Field  `json:"fields"`
 	Bank     []Answer `json:"bank"`
+	// Contacts are host-loaded personal contact entries (such as Jarvis
+	// catalog values) merged into prompt withholding and scrubbing without
+	// changing the wire schema or appearing in saved_answers.
+	Contacts []Answer `json:"-"`
 }
 
 var kinds = []string{"text", "email", "tel", "url", "number", "date", "textarea", "select", "radio", "checkbox", "file", "password", "hidden", "other"}

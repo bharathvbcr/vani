@@ -386,6 +386,9 @@ public struct DraftRunner: Sendable {
     /// this reply instead of starting vani: the settings that say which config and account to
     /// use could not be read, and defaults would run against the wrong ones.
     public let refusal: DraftReply?
+    /// Configured Jarvis contact store paths, forwarded to `vani autofill` so
+    /// the Go host enforces contact containment before calling any remote model.
+    public let jarvis: JarvisLocation?
 
     /// How vani gets an Anthropic key.
     public enum KeySource: Sendable, Equatable {
@@ -406,8 +409,10 @@ public struct DraftRunner: Sendable {
                 decisionKey: KeyLookup? = nil,
                 aiStudioKey: @escaping KeyLookup = { try Keychain.genericPassword(service: Keychain.geminiService) },
                 adzunaKey: @escaping KeyLookup = { try Keychain.genericPassword(service: Keychain.adzunaService) },
-                refusal: DraftReply? = nil) {
+                refusal: DraftReply? = nil,
+                jarvis: JarvisLocation? = nil) {
         self.refusal = refusal
+        self.jarvis = jarvis
         self.vaniBinary = vaniBinary
         self.configPath = configPath
         self.stateDir = stateDir
@@ -473,9 +478,15 @@ public struct DraftRunner: Sendable {
     public func runJob(_ kind: JobKind, input: Data) -> Data {
         // The keyed resume is not one `vani <kind>`: it is a build and a use (ResumeJob.swift).
         if kind == .resumeJob { return runResumeJob(input: input) }
+        var extra: [String: String] = [:]
+        if kind == .autofill, let jarvis {
+            if !jarvis.binary.isEmpty { extra["VANI_JARVIS_BINARY"] = jarvis.binary }
+            if !jarvis.root.isEmpty { extra["VANI_JARVIS_ROOT"] = jarvis.root }
+            if !jarvis.bank.isEmpty { extra["VANI_JARVIS_BANK"] = jarvis.bank }
+        }
         let failure: DraftReply
-        switch invoke(kind.rawValue, input: input, timeout: kind == .draft ? timeout : kind.timeout, withDecisionKey: kind == .suggest,
-                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes) {
+        switch invoke(arguments: [kind.rawValue], input: input, timeout: kind == .draft ? timeout : kind.timeout, withDecisionKey: kind == .suggest,
+                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes, extraEnvironment: extra) {
         case let .failure(f):
             failure = f
         case let .output(out):

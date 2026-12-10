@@ -32,6 +32,26 @@ public struct JarvisLocation: Equatable, Sendable {
         return JarvisLocation(binary: binary, root: root, bank: bank).checked
     }
 
+    /// The configured Jarvis paths from the environment or `jarvis.json`, without
+    /// requiring the binary to exist on disk, so `vani autofill` can fail closed
+    /// when Jarvis is configured but unreadable.
+    public static func configured(in directory: URL) -> JarvisLocation? {
+        let env = ProcessInfo.processInfo.environment
+        let envBinary = env["VANI_JARVIS_BINARY"] ?? ""
+        let envRoot = env["VANI_JARVIS_ROOT"] ?? ""
+        let envBank = env["VANI_JARVIS_BANK"] ?? ""
+        if !envBinary.isEmpty || !envRoot.isEmpty || !envBank.isEmpty {
+            return JarvisLocation(binary: envBinary, root: envRoot, bank: envBank)
+        }
+        let file = directory.appendingPathComponent(fileName)
+        guard let data = try? Data(contentsOf: file), data.count <= 8192,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let binary = obj["binary"] as? String, !binary.isEmpty,
+              let root = obj["root"] as? String, !root.isEmpty else { return nil }
+        let bank = obj["bank"] as? String ?? ""
+        return JarvisLocation(binary: binary, root: root, bank: bank)
+    }
+
     var checked: JarvisLocation? {
         guard binary.hasPrefix("/"), root.hasPrefix("/"), bank.isEmpty || bank.hasPrefix("/") else { return nil }
         var isDir: ObjCBool = false

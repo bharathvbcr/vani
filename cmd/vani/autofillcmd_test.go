@@ -10,11 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/agentcli"
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/contacts"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 )
 
@@ -64,6 +67,9 @@ const afRequest = `{"v":1,"provider":"%s","job":{"company":"Acme","title":"Engin
 
 func afSetup(t *testing.T, provider string, p *afProvider, mut func(*config.Config)) {
 	t.Helper()
+	t.Setenv("VANI_JARVIS_BINARY", "")
+	t.Setenv("VANI_JARVIS_ROOT", "")
+	t.Setenv("VANI_JARVIS_BANK", "")
 	setup(t)
 	mustCode(t, 0, "init")
 	path := os.Getenv("VANI_CONFIG")
@@ -268,5 +274,183 @@ func TestAutofillCleanReviewWritesEmptyFields(t *testing.T) {
 	stdout, _ := mustCode(t, 0, "autofill")
 	if !strings.Contains(stdout, `"fields":[]`) {
 		t.Fatalf("a clean review left fields out: %s", stdout)
+	}
+}
+
+type slowJarvisStore struct {
+	delay time.Duration
+}
+
+func (s slowJarvisStore) List(ctx context.Context) ([]string, error) {
+	select {
+	case <-time.After(s.delay):
+		return []string{"given_name"}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s slowJarvisStore) Get(ctx context.Context, _ string) (string, error) {
+	select {
+	case <-time.After(s.delay):
+		return "Zqjarvisgiven", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+type perKeyJarvisStore struct {
+	keys   []string
+	values map[string]string
+	errs   map[string]error
+}
+
+func (s perKeyJarvisStore) List(context.Context) ([]string, error) {
+	return append([]string(nil), s.keys...), nil
+}
+
+func (s perKeyJarvisStore) Get(_ context.Context, key string) (string, error) {
+	if err, ok := s.errs[key]; ok {
+		return "", err
+	}
+	v, ok := s.values[key]
+	if !ok {
+		return "", &jarvisio.Error{Code: jarvisio.CodeJarvis, Message: "inputs value is not stored"}
+	}
+	return v, nil
+}
+
+func TestAutofillJarvisScrubsContactsAndSkipsMissingKeys(t *testing.T) {
+	p := &afProvider{text: `{"fields":[]}`}
+	afSetup(t, "claude-code", p, nil)
+	autofillInput = strings.NewReader(`{"v":1,"provider":"claude-code",
+		"job":{"company":"Acme","title":"Engineer","description":"Build tools.\nHello Zqjarvisgiven Zqjarvisfamily.\nHandle zqjarvishandle.\nMail zq7jarvis@example.invalid.\nCall +1 555 010 9988.\nSite https://zqjarvis.example.invalid/bio.\nRemote friendly."},
+		"fields":[
+			{"id":"f0","label":"Welcome Zqjarvisgiven, notice period?","kind":"text","fill":{"state":"none"}},
+			{"id":"f1","label":"Notes","kind":"textarea","value":["Ping zqjarvishandle or zq7jarvis@example.invalid"],"fill":{"state":"typed"}},
+			{"id":"f2","label":"Years of Go","kind":"text","value":["7"],"fill":{"state":"confident","key":"years of go"}}
+		],
+		"bank":[{"key":"years of go","labels":["Years of Go"],"value":["7"]}]}`)
+	prev := autofillJarvisStore
+	autofillJarvisStore = func() contacts.Store {
+		return perKeyJarvisStore{
+			// Include a missing key (linkedin -> NotStored) and a non-catalog key ("ignored_key").
+			keys: []string{"given_name", "family_name", "email", "phone", "github", "website", "linkedin", "ignored_key"},
+			values: map[string]string{
+				"given_name":  "Zqjarvisgiven",
+				"family_name": "Zqjarvisfamily",
+				"email":       "zq7jarvis@example.invalid",
+				"phone":       "+1 555 010 9988",
+				"github":      "zqjarvishandle",
+				"website":     "https://zqjarvis.example.invalid/bio",
+			},
+		}
+	}
+	t.Cleanup(func() { autofillJarvisStore = prev })
+
+	stdout, stderr := mustCode(t, 0, "autofill")
+	r := afOut(t, stdout)
+	if r.Error != "" {
+		t.Fatalf("reply = %+v stderr = %s", r, stderr)
+	}
+	if len(p.got) != 1 {
+		t.Fatalf("asked %d times, want 1", len(p.got))
+	}
+	prompt := p.got[0].Messages[0].Text()
+	for _, secret := range []string{
+		"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle",
+		"zq7jarvis@example.invalid", "555 010 9988", "zqjarvis.example.invalid",
+	} {
+		if strings.Contains(prompt, secret) {
+			t.Errorf("prompt leaked Jarvis contact %q", secret)
+		}
+		if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+			t.Errorf("output leaked Jarvis contact %q", secret)
+		}
+	}
+	if !strings.Contains(prompt, "Build tools.") || !strings.Contains(prompt, "Remote friendly.") || !strings.Contains(prompt, "Years of Go") {
+		t.Errorf("prompt lost non-personal text: %s", prompt)
+	}
+	// Ensure Jarvis contacts were not added to saved_answers.
+	if strings.Contains(prompt, `"first name"`) || strings.Contains(prompt, `"given_name"`) {
+		t.Errorf("Jarvis contact key appeared in prompt saved_answers: %s", prompt)
+	}
+	rawOutcome, err := os.ReadFile(filepath.Join(os.Getenv("VANI_STATE_DIR"), "autofill", "outcomes.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"Zqjarvisgiven", "zqjarvishandle", "zq7jarvis@example.invalid"} {
+		if strings.Contains(string(rawOutcome), secret) {
+			t.Errorf("outcomes.jsonl leaked Jarvis contact %q: %s", secret, rawOutcome)
+		}
+	}
+}
+
+func TestAutofillJarvisFailuresAbortBeforeModel(t *testing.T) {
+	cases := []struct {
+		name      string
+		store     contacts.Store
+		timeout   time.Duration
+		wantSub   string
+		envBinary string
+		envRoot   string
+	}{
+		{
+			name:    "list bank missing",
+			store:   &fakeCatalog{err: &jarvisio.Error{Code: jarvisio.CodeJarvis, Message: "inputs read failed: bank executable is missing"}},
+			wantSub: "bank executable is missing",
+		},
+		{
+			name: "get non-missing error",
+			store: perKeyJarvisStore{
+				keys:   []string{"given_name", "email"},
+				values: map[string]string{"given_name": "Zqjarvisgiven"},
+				errs:   map[string]error{"email": &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis serve did not answer"}},
+			},
+			wantSub: "jarvis serve did not answer",
+		},
+		{
+			name:    "timeout",
+			store:   slowJarvisStore{delay: 500 * time.Millisecond},
+			timeout: 30 * time.Millisecond,
+			wantSub: "timed out",
+		},
+		{
+			name:      "env configured missing binary",
+			envBinary: fakepath.Abs("/nonexistent/jarvis"),
+			envRoot:   fakepath.Abs("/nonexistent/root"),
+			wantSub:   "jarvis executable is missing",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &afProvider{text: `{"fields":[]}`}
+			afSetup(t, "claude-code", p, nil)
+			if tc.store != nil {
+				prevStore := autofillJarvisStore
+				autofillJarvisStore = func() contacts.Store { return tc.store }
+				t.Cleanup(func() { autofillJarvisStore = prevStore })
+			}
+			if tc.timeout > 0 {
+				prevTimeout := autofillJarvisTimeout
+				autofillJarvisTimeout = tc.timeout
+				t.Cleanup(func() { autofillJarvisTimeout = prevTimeout })
+			}
+			if tc.envBinary != "" {
+				t.Setenv("VANI_JARVIS_BINARY", tc.envBinary)
+				t.Setenv("VANI_JARVIS_ROOT", tc.envRoot)
+			}
+			stdout, stderr := mustCode(t, 1, "autofill")
+			r := afOut(t, stdout)
+			if r.Code != jarvisio.CodeUnavailable || !strings.Contains(r.Error, tc.wantSub) {
+				t.Errorf("reply = %+v, want code %q and error containing %q (stderr: %s)", r, jarvisio.CodeUnavailable, tc.wantSub, stderr)
+			}
+			if len(p.got) != 0 {
+				t.Errorf("model was called %d times despite Jarvis failure", len(p.got))
+			}
+			if strings.Contains(stdout, "Zqjarvisgiven") || strings.Contains(stderr, "Zqjarvisgiven") {
+				t.Errorf("error output leaked Jarvis contact value")
+			}
+		})
 	}
 }
