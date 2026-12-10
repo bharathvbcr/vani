@@ -346,3 +346,122 @@ func TestNearDupCancelledContextIsAnErrorWithDigestedRecords(t *testing.T) {
 		t.Fatal("a cancelled run wrote")
 	}
 }
+
+func TestNearDupTierOfScrapeKeys(t *testing.T) {
+	cases := map[posting.Key]int8{
+		"gh:acme:1":                      tierEmployer,
+		"pg:acme:abc":                    tierEmployer,
+		"dc:dice:1":                      tierJobBoard,
+		"hm:himalayas:acme:eng":          tierJobBoard,
+		"ro:remoteok:1":                  tierJobBoard,
+		"pg:www-linkedin-com-scrape:abc": tierScrape,
+		"pg:www-indeed-com-scrape:abc":   tierScrape,
+		"pg:www-glassdoor-co-uk-scrape:1": tierScrape,
+		"pg:careers-acme-com-scrape:abc": tierScrape,
+	}
+	for k, want := range cases {
+		if got := tierOf(k); got != want {
+			t.Errorf("tierOf(%q) = %d, want %d", k, got, want)
+		}
+	}
+}
+
+func TestNearDupScrapesRankBelowEmployerAndWatchedJobBoards(t *testing.T) {
+	jd := words("duty", 100)
+	scrapeKeys := []struct {
+		name string
+		key  posting.Key
+	}{
+		{"linkedin_aggregator", "pg:www-linkedin-com-scrape:1"},
+		{"indeed_aggregator", "pg:www-indeed-com-scrape:1"},
+		{"glassdoor_aggregator", "pg:www-glassdoor-co-in-scrape:1"},
+		{"employer_page_scrape", "pg:careers-acme-com-scrape:1"},
+	}
+	for _, sc := range scrapeKeys {
+		t.Run(sc.name+"_vs_employer", func(t *testing.T) {
+			l := openLedger(t)
+			scrapeK := ndPut(t, l, sc.key, "Acme", "Engineer", "Remote", jd, t0, posting.Live)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 {
+				t.Fatalf("report %+v", rep)
+			}
+			wantDuplicate(t, l, scrapeK, own)
+			wantLive(t, l, own)
+			wantNoDupAnnotations(t, l, own)
+		})
+		t.Run(sc.name+"_vs_watched_job_board", func(t *testing.T) {
+			l := openLedger(t)
+			scrapeK := ndPut(t, l, sc.key, "Acme", "Engineer", "Remote", jd, t0, posting.Live)
+			boardK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 {
+				t.Fatalf("report %+v", rep)
+			}
+			wantDuplicate(t, l, scrapeK, boardK)
+			wantLive(t, l, boardK)
+			wantNoDupAnnotations(t, l, boardK)
+		})
+	}
+}
+
+func TestNearDupDigestedScrapeFoldsOntoEmployerWithWidening(t *testing.T) {
+	jd := words("duty", 100)
+	for _, tc := range []struct {
+		name      string
+		scrapeKey posting.Key
+		scrapeCo  string
+		scrapeLoc string
+	}{
+		{"aggregator_widened_place", "pg:www-linkedin-com-scrape:1", "Acme", "United States"},
+		{"non_aggregator_widened_place", "pg:careers-acme-com-scrape:1", "Acme", ""},
+		{"aggregator_related_company", "pg:www-glassdoor-com-scrape:1", "Acme Technologies", "United States"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			scrapeK := ndPut(t, l, tc.scrapeKey, tc.scrapeCo, "Engineer", tc.scrapeLoc, jd, t0, posting.Digested)
+			own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Austin, TX", jd, t1, posting.Digested)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 {
+				t.Fatalf("report %+v", rep)
+			}
+			wantDuplicate(t, l, scrapeK, own)
+			if got := rec(t, l, scrapeK).Annotations[DuplicateFromKey]; got != string(posting.Digested) {
+				t.Fatalf("duplicate_from = %q, want %q", got, posting.Digested)
+			}
+			wantStatus(t, l, own, posting.Digested)
+			wantNoDupAnnotations(t, l, own)
+		})
+	}
+}
+
+func TestNearDupDigestedScrapeRespectsProtectedAndWorkedOn(t *testing.T) {
+	jd := words("duty", 100)
+	t.Run("protected_mark", func(t *testing.T) {
+		l := openLedger(t)
+		scrapeK := ndPut(t, l, "pg:www-linkedin-com-scrape:1", "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{
+			Protected: func(k posting.Key) bool { return k == scrapeK },
+		})
+		if rep.Duplicates != 0 || rep.DigestedBoardKept != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantStatus(t, l, scrapeK, posting.Digested)
+		wantStatus(t, l, own, posting.Digested)
+	})
+	t.Run("worked_on", func(t *testing.T) {
+		l := openLedger(t)
+		scrapeK := ndPut(t, l, "pg:careers-acme-com-scrape:1", "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		rep := annotate(t, l, t1, NearDupOptions{
+			WorkedOn: func(copy, survivor posting.Key) bool { return copy == scrapeK && survivor == own },
+		})
+		if rep.Duplicates != 0 || rep.DigestedBoardKept != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantStatus(t, l, scrapeK, posting.Digested)
+		wantStatus(t, l, own, posting.Digested)
+	})
+}
+

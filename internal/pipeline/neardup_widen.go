@@ -212,7 +212,7 @@ func buildRelIndex(recs []*dupRec) relIndex {
 // with at most NearDupRelatedMaxNames names of one role, a capped list is one
 // employer posting the role more than NearDupMaxCandidates times.
 func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
-	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
+	if (a.tier != tierJobBoard && a.tier != tierScrape) || a.company == "" || a.role == "" {
 		return nil, false, false
 	}
 	var names []string

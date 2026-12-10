@@ -121,6 +121,7 @@ var jsonLeaves = []jsonLeaf{
 	{"jobs show", jsonFlag, ""},
 	{"jobs find", jsonFlag, ""},
 	{"jobs ingest", jsonFlag, ""},
+	{"jobs expire-scrapes", jsonFlag, ""},
 	{"jobs mark", jsonFlag, ""},
 	{"jobs note", jsonFlag, ""},
 	{"jobs retriage", jsonFlag, ""},

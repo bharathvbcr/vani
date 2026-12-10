@@ -32,6 +32,83 @@ func TestSourceOf(t *testing.T) {
 	}
 }
 
+func TestSourceOfAllAggregators(t *testing.T) {
+	wantByHost := map[string]string{
+		"linkedin.com":     "LinkedIn",
+		"indeed.com":       "Indeed",
+		"glassdoor.com":    "Glassdoor",
+		"ziprecruiter.com": "ZipRecruiter",
+		"wellfound.com":    "Wellfound",
+		"dice.com":         "Dice",
+		"monster.com":      "Monster",
+		"simplyhired.com":  "SimplyHired",
+		"naukri.com":       "Naukri",
+		"glassdoor.co.in":  "Glassdoor",
+		"glassdoor.co.uk":  "Glassdoor",
+		"glassdoor.ca":     "Glassdoor",
+		"glassdoor.com.au": "Glassdoor",
+		"glassdoor.sg":     "Glassdoor",
+		"glassdoor.de":     "Glassdoor",
+		"glassdoor.fr":     "Glassdoor",
+		"glassdoor.ie":     "Glassdoor",
+	}
+	if len(wantByHost) != 17 {
+		t.Fatalf("expected 17 aggregators, got %d", len(wantByHost))
+	}
+	for host, want := range wantByHost {
+		for _, h := range []string{host, "www." + host, "jobs." + host} {
+			if !IsAggregatorHost(h) {
+				t.Errorf("IsAggregatorHost(%q) = false, want true", h)
+			}
+			slug := hostToSlug(h)
+			if !IsAggregatorSlug(slug) {
+				t.Errorf("IsAggregatorSlug(%q) = false, want true", slug)
+			}
+			k := Key("pg:" + slug + "-scrape:abc")
+			src := SourceOf(k)
+			if src.Name != want {
+				t.Errorf("SourceOf(%q).Name = %q, want %q", k, src.Name, want)
+			}
+			if src.Note != "" {
+				t.Errorf("SourceOf(%q).Note = %q, want empty for browser scrape", k, src.Note)
+			}
+		}
+	}
+
+	nonAgg := []string{
+		"", "notindeed.com", "indeed.com.evil.io", "naukri.com.evil.io",
+		"naukrigulf.com", "myglassdoor.com", "careers.acme.com", "boards.greenhouse.io",
+	}
+	for _, h := range nonAgg {
+		if IsAggregatorHost(h) {
+			t.Errorf("IsAggregatorHost(%q) = true, want false", h)
+		}
+		if h == "" {
+			continue
+		}
+		slug := hostToSlug(h)
+		if IsAggregatorSlug(slug) {
+			t.Errorf("IsAggregatorSlug(%q) = true, want false", slug)
+		}
+		k := Key("pg:" + slug + "-scrape:abc")
+		if got := SourceOf(k).Name; got != "" {
+			t.Errorf("SourceOf(%q).Name = %q, want empty", k, got)
+		}
+	}
+}
+
+func hostToSlug(host string) string {
+	out := make([]byte, len(host))
+	for i := range len(host) {
+		if host[i] == '.' {
+			out[i] = '-'
+		} else {
+			out[i] = host[i]
+		}
+	}
+	return string(out)
+}
+
 func TestSourceNotesAreDistinctAndOrdered(t *testing.T) {
 	keys := []Key{"ad:us:1", "gh:acme:1", "dc:dice:a", "ad:gb:2", "dc:dice:b"}
 	got := SourceNotes(keys)

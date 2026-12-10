@@ -317,7 +317,7 @@ type dupRec struct {
 	relSkipped bool        // relatedMatches: the guard left some of the lookup out
 	cutOK      bool        // markCutTitles: a cut title the cut-title rule may read as one
 	pl         *placeParse // place: the location parsed once, for boardPlaceFit
-	tier       int8        // tierEmployer or tierJobBoard (tierOf)
+	tier       int8        // tierEmployer, tierJobBoard or tierScrape (tierOf)
 	subj       subjKind    // what the stage may do to it (subjectOf)
 }
 
@@ -734,10 +734,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// "(Summer 2027)" vs "(Winter 2027)" share a templated JD but are
 			// different jobs, so they stay candidates.
 			sameRole := a.role == b.role
-			// The place test is equality, except for a job board's copy of an
-			// employer's posting (onto), where places that do not conflict will
-			// do (boardPlaceFit, read once per pair and only when needed).
-			onto := a.tier == tierJobBoard && b.tier == tierEmployer
+			// The place test is equality, except for a job board's or browser
+			// scrape's copy of an employer's posting (onto), where places that
+			// do not conflict will do (boardPlaceFit, read once per pair and
+			// only when needed).
+			onto := (a.tier == tierJobBoard || a.tier == tierScrape) && b.tier == tierEmployer
 			samePlace := a.loc == b.loc
 			fit, fitRead := placeEqual, false
 			placeFits := func() bool {

@@ -3,26 +3,44 @@ package pipeline
 import (
 	"cmp"
 	"slices"
+	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 // The near-duplicate stage's rank. A job board that lists many employers
 // (posting.SourceOf names it: Dice, Himalayas, Remote OK, ZipRecruiter,
-// Adzuna, an Indeed batch) repeats postings the employers list on their own
-// boards. The employer's copy is the one to keep, whichever arrived first, so
-// every employer posting ranks before every job-board posting, and within a
-// tier the earlier first seen ranks first (the key breaks a tie). A posting is
-// only ever compared with postings ranked before it, so a job board's copy
-// never demotes or annotates an employer's posting.
+// Adzuna) repeats postings the employers list on their own boards, and an
+// ad-hoc browser scrape (pg:*-scrape:*) is lower still. The employer's copy is
+// the one to keep, whichever arrived first, so every employer posting ranks
+// before every watched job-board posting, which ranks before every browser
+// scrape, and within a tier the earlier first seen ranks first (the key breaks
+// a tie). A posting is only ever compared with postings ranked before it, so a
+// job board's copy or a browser scrape never demotes or annotates a higher-tier
+// posting.
 
 const (
 	tierEmployer int8 = 0 // an employer's own board (an ATS, a careers page, a feed)
-	tierJobBoard int8 = 1 // a job board that lists many employers
+	tierJobBoard int8 = 1 // a watched job board that lists many employers
+	tierScrape   int8 = 2 // an ad-hoc browser-scraped batch (pg:*-scrape:*)
 )
+
+// isScrapeKey reports whether k is a browser-scraped page posting whose board
+// token ends in config.ScrapeSuffix ("-scrape").
+func isScrapeKey(k posting.Key) bool {
+	if k.ATS() != posting.Page {
+		return false
+	}
+	parts := strings.SplitN(string(k), ":", 3)
+	return len(parts) == 3 && strings.HasSuffix(strings.ToLower(parts[1]), config.ScrapeSuffix)
+}
 
 // tierOf is k's tier.
 func tierOf(k posting.Key) int8 {
+	if isScrapeKey(k) {
+		return tierScrape
+	}
 	if posting.SourceOf(k).Name != "" {
 		return tierJobBoard
 	}
@@ -38,9 +56,10 @@ const (
 	notSubject subjKind = iota
 	// subjOpen is a posting not yet digested (not terminal).
 	subjOpen
-	// subjDigestedBoard is a digested job-board posting: shown already, but a
-	// copy of an employer's posting that arrived later (or was digested before
-	// its twin arrived) is folded so the stock already shown is cleaned.
+	// subjDigestedBoard is a digested job-board or scraped posting: shown
+	// already, but a copy of an employer's posting that arrived later (or was
+	// digested before its twin arrived) is folded so the stock already shown is
+	// cleaned.
 	subjDigestedBoard
 )
 
@@ -49,7 +68,7 @@ func subjectOf(st posting.Status, tier int8) subjKind {
 	switch {
 	case !st.Terminal():
 		return subjOpen
-	case st == posting.Digested && tier == tierJobBoard:
+	case st == posting.Digested && (tier == tierJobBoard || tier == tierScrape):
 		return subjDigestedBoard
 	}
 	return notSubject

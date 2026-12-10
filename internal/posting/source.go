@@ -23,13 +23,70 @@ const (
 	adzunaNote = "Jobs by Adzuna (the Adzuna API, adzuna.com)."
 )
 
-// indeedScrape ends the token of jobs ingested from Indeed's pages or through
-// skills/indeed-to-vani (cmd/vani scrapeToken of www.indeed.com, or of
-// another Indeed host such as uk.indeed.com).
-const indeedScrape = "indeed-com-scrape"
+// scrapeSuffix ends the board token of every browser-scraped batch
+// (config.ScrapeSuffix, "-scrape").
+const scrapeSuffix = "-scrape"
+
+type aggregatorEntry struct {
+	host string
+	slug string
+	name string
+}
+
+// aggregatorHosts are job sites that list many employers and need a signed-in
+// browser or forbid automated reading (Naukri, Glassdoor's country sites;
+// extension/src/jobsites.ts). Their subdomains match too.
+var aggregatorHosts = []aggregatorEntry{
+	{host: "linkedin.com", slug: "linkedin-com", name: "LinkedIn"},
+	{host: "indeed.com", slug: "indeed-com", name: "Indeed"},
+	{host: "glassdoor.com", slug: "glassdoor-com", name: "Glassdoor"},
+	{host: "ziprecruiter.com", slug: "ziprecruiter-com", name: "ZipRecruiter"},
+	{host: "wellfound.com", slug: "wellfound-com", name: "Wellfound"},
+	{host: "dice.com", slug: "dice-com", name: "Dice"},
+	{host: "monster.com", slug: "monster-com", name: "Monster"},
+	{host: "simplyhired.com", slug: "simplyhired-com", name: "SimplyHired"},
+	{host: "naukri.com", slug: "naukri-com", name: "Naukri"},
+	{host: "glassdoor.co.in", slug: "glassdoor-co-in", name: "Glassdoor"},
+	{host: "glassdoor.co.uk", slug: "glassdoor-co-uk", name: "Glassdoor"},
+	{host: "glassdoor.ca", slug: "glassdoor-ca", name: "Glassdoor"},
+	{host: "glassdoor.com.au", slug: "glassdoor-com-au", name: "Glassdoor"},
+	{host: "glassdoor.sg", slug: "glassdoor-sg", name: "Glassdoor"},
+	{host: "glassdoor.de", slug: "glassdoor-de", name: "Glassdoor"},
+	{host: "glassdoor.fr", slug: "glassdoor-fr", name: "Glassdoor"},
+	{host: "glassdoor.ie", slug: "glassdoor-ie", name: "Glassdoor"},
+}
+
+// IsAggregatorHost reports whether host is one of the known job-aggregator
+// domains or a subdomain of one.
+func IsAggregatorHost(host string) bool {
+	h := strings.ToLower(host)
+	for _, a := range aggregatorHosts {
+		if h == a.host || strings.HasSuffix(h, "."+a.host) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAggregatorSlug reports whether slug, a scrape board token without its
+// "-scrape" suffix (dots and punctuation folded to "-"), is an aggregator host
+// or a subdomain of one.
+func IsAggregatorSlug(slug string) bool {
+	return aggregatorSourceOfSlug(slug).Name != ""
+}
+
+func aggregatorSourceOfSlug(slug string) Source {
+	s := strings.ToLower(slug)
+	for _, a := range aggregatorHosts {
+		if s == a.slug || strings.HasSuffix(s, "-"+a.slug) {
+			return Source{Name: a.name}
+		}
+	}
+	return Source{}
+}
 
 // SourceOf is k's Source: the job board behind a job-board key (hm, ro, zr,
-// dc, ad) or an Indeed batch, else the zero Source.
+// dc, ad) or a scraped aggregator batch (pg:*-scrape:*), else the zero Source.
 func SourceOf(k Key) Source {
 	switch k.ATS() {
 	case Himalayas:
@@ -43,8 +100,11 @@ func SourceOf(k Key) Source {
 	case Adzuna:
 		return Source{Name: "Adzuna", Note: adzunaNote}
 	case Page:
-		if parts := strings.SplitN(string(k), ":", 3); len(parts) == 3 && (parts[1] == indeedScrape || strings.HasSuffix(parts[1], "-"+indeedScrape)) {
-			return Source{Name: "Indeed"}
+		if parts := strings.SplitN(string(k), ":", 3); len(parts) == 3 {
+			tok := strings.ToLower(parts[1])
+			if strings.HasSuffix(tok, scrapeSuffix) {
+				return aggregatorSourceOfSlug(strings.TrimSuffix(tok, scrapeSuffix))
+			}
 		}
 	}
 	return Source{}

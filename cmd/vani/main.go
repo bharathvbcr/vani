@@ -315,6 +315,10 @@ commands:
                              {queued,duplicates,rejected,search,analysis} on stdout. Queues them in
                              <state dir>/inbox (the ledger's owner folds them) and, with
                              save_search, adds the page to the watchlist (docs/EXTENSION_INGEST.md)
+  jobs expire-scrapes [--json] [--dry-run] [--older-than 30d]
+                             close open, unmarked, unworked-on browser scrapes (pg:*-scrape:*)
+                             not refreshed within --older-than (default 30d) as dead; --dry-run
+                             previews without writing the ledger
   jobs mark [--json] KEY saved|applied|hidden|clear|{{stages}}|unstage
                              record what you did with a role (state dir marks/, never the ledger).
                              A stage word records what became of an applied role, which stays
