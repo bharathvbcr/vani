@@ -54,13 +54,17 @@ describe("import picker binding", () => {
     expect(inlineHits(html)).toEqual([]);
   });
 
-  test("#import-btn is type=button and its onclick clicks #import", () => {
+  test("#import-btn is type=button and its onclick routes to workspace tab or clicks #import", () => {
     const btn = startTag(html, "import-btn");
     expect(btn).not.toBeNull();
     expect(btn).toMatch(/^<button\b/i);
     expect(btn).toMatch(/\btype="button"/);
     expect(ts.split('$("#import-btn").onclick').length - 1).toBe(1);
-    expect(ts).toContain('$("#import-btn").onclick = () => { $("#import").click(); };');
+    const start = ts.indexOf('$("#import-btn").onclick');
+    const end = ts.indexOf('$("#import").onchange', start);
+    const body = ts.slice(start, end);
+    expect(body).toContain('openWorkspaceTab("import")');
+    expect(body).toContain('$("#import").click()');
   });
 
   test("the hidden file input is still #import and its onchange clears input.value", () => {
@@ -83,19 +87,9 @@ describe("import picker binding", () => {
     expect(handler).toContain("replaceBank");
   });
 
-  test("a label around the button is not the only opener, and #export onclick stays assigned", () => {
-    const label = wrappingLabel(html, "import-btn");
-    expect(label).not.toBeNull();
-    expect(label).toContain('id="import"');
-    expect(label).toContain("<button");
-    // Interactive descendants do not activate the label, so this script line is the opener.
-    expect(ts).toContain('$("#import-btn").onclick = () => { $("#import").click(); };');
-
-    const onlyLabel = '<label class="button"><input type="file" id="import" style="display:none"><button type="button" id="import-btn">Import</button></label>';
-    const noBinding = '$("#export").onclick = () => { exportBank(current); };\n';
-    expect(wrappingLabel(onlyLabel, "import-btn")).not.toBeNull();
-    expect(noBinding).not.toContain('$("#import-btn").onclick');
-    expect(ts).toContain('$("#import-btn").onclick');
+  test("#import and #import-btn have no invalid wrapping label, and #export onclick stays assigned", () => {
+    expect(wrappingLabel(html, "import-btn")).toBeNull();
+    expect(wrappingLabel(html, "import")).toBeNull();
 
     const exportAt = ts.indexOf('$("#export").onclick = async () => {');
     expect(exportAt).toBeGreaterThan(-1);

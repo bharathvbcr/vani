@@ -259,6 +259,12 @@ beforeAll(async () => {
       sendMessage: async (tabId: number, msg: unknown, opts?: { frameId?: number }) => {
         const frameId = opts?.frameId;
         tabSent.push({ tabId, msg, frameId });
+        if ((msg as { type?: string }).type === "scan") {
+          return {
+            fields: 1, matched: 1, host: "a.example", disabled: false,
+            coverage: { found: 1, known: 1, fillable: 1, unknown: 0, manual: 0, skipped: 0, capped: false, unread: 0, unknownLabels: [], unknownListed: 0, questions: [], manualLabels: [], manualQuestions: [], held: [] },
+          };
+        }
         if ((msg as { type?: string }).type === "fill" && hangFills) {
           return new Promise(resolve => { hangers.push({ resolve }); });
         }
@@ -379,10 +385,12 @@ describe("shortcut, popup, and the per-tab gate", () => {
   });
 
   test("after the budget the popup button is enabled and a second click still does not send", async () => {
-    installFastBudget();
     activeTabs = [{ id: 4, url: "https://a.example/role" }];
     hangFills = true;
     await register(4, 0);
+    await makeEl("#btn-rescan").onclick!();
+    await ticks(12);
+    installFastBudget();
     tabSent.length = 0;
     const fillBtn = makeEl("#fill");
     makeEl("#overwrite").checked = false;

@@ -26,8 +26,70 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { BANK_CONTROL_IDS, PopupState } from "./popupstate";
+import { DialogController } from "./dialog";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
+
+interface WorkspaceParams {
+  isTabMode: boolean;
+  sourceTabId: number | null;
+  initialAction: "resume" | "import" | null;
+}
+
+function parseWorkspaceParams(): WorkspaceParams {
+  try {
+    const url = new URL(window.location.href);
+    const isTabMode = url.searchParams.get("mode") === "tab";
+    const rawTabId = url.searchParams.get("tabId");
+    const parsedTabId = rawTabId !== null && /^\d+$/.test(rawTabId) ? Number.parseInt(rawTabId, 10) : NaN;
+    const sourceTabId = Number.isInteger(parsedTabId) && parsedTabId >= 0 ? parsedTabId : null;
+    const rawAction = url.searchParams.get("action");
+    const initialAction = rawAction === "resume" || rawAction === "import" ? rawAction : null;
+    return { isTabMode, sourceTabId, initialAction };
+  } catch {
+    return { isTabMode: false, sourceTabId: null, initialAction: null };
+  }
+}
+
+const { isTabMode, sourceTabId, initialAction } = parseWorkspaceParams();
+if (isTabMode && document.body?.dataset) {
+  document.body.dataset.mode = "tab";
+}
+let lastActiveTabId: number | null = sourceTabId;
+
+function isExtensionPageUrl(url?: string): boolean {
+  return typeof url === "string" && /^(?:chrome|safari-web|moz)-extension:\/\//i.test(url);
+}
+
+/** Resolve the job tab this UI acts on. In full-tab mode, never treat the extension tab itself as the job page. */
+async function resolveTargetTab(): Promise<chrome.tabs.Tab | undefined> {
+  if (isTabMode) {
+    if (sourceTabId === null || typeof chrome.tabs.get !== "function") return undefined;
+    const tab = await chrome.tabs.get(sourceTabId).catch(() => undefined);
+    if (!tab || isExtensionPageUrl(tab.url)) return undefined;
+    return tab;
+  }
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id !== undefined && !isExtensionPageUrl(tab.url)) {
+    lastActiveTabId = tab.id;
+  }
+  return tab;
+}
+
+/** Promote the compact popup into a persistent full-tab workspace preserving source job tab context. */
+async function openWorkspaceTab(action?: "resume" | "import"): Promise<void> {
+  let tabId = sourceTabId ?? lastActiveTabId;
+  if (tabId === null) {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+    if (tab?.id !== undefined && !isExtensionPageUrl(tab.url)) tabId = tab.id;
+  }
+  const url = new URL(chrome.runtime.getURL("popup.html"));
+  url.searchParams.set("mode", "tab");
+  if (tabId !== null) url.searchParams.set("tabId", String(tabId));
+  if (action) url.searchParams.set("action", action);
+  await chrome.tabs.create({ url: url.toString() });
+}
 
 function bg<T>(msg: ExtensionToBackground): Promise<T> {
   return chrome.runtime.sendMessage<T>(msg);
@@ -50,8 +112,8 @@ export interface TabScanExtended {
 }
 
 /** Every frame's own coverage and features aggregated across all frames. */
-async function scanTabExtended(): Promise<TabScanExtended> {
-  const r = await toFrames<ScanReply>({ type: "scan" }, { registered });
+async function scanTabExtended(tabId?: number): Promise<TabScanExtended> {
+  const r = await toFrames<ScanReply>({ type: "scan" }, { registered, ...(tabId !== undefined ? { tabId } : {}) });
   const answers: FrameAnswer[] = [
     ...r.answered.map(a => ({ frameId: a.frameId, result: a.reply })),
     ...r.failed.map(f => ({ frameId: f.frameId, result: null })),
@@ -117,19 +179,20 @@ async function scanTabExtended(): Promise<TabScanExtended> {
   };
 }
 
+const state = new PopupState();
 let current: Bank | null = null;
-/** True once a refresh has read the bank and contacts and drawn them. Every control that writes waits for it. */
-let bankReady = false;
 /** The newest refresh; an older one that settles later draws nothing. */
 let refreshSeq = 0;
 /** The popup is going away: a read that settles after this draws nothing. */
 let closed = false;
-window.addEventListener("pagehide", () => { closed = true; });
+window.addEventListener("pagehide", () => {
+  closed = true;
+  state.abortScan();
+});
 let activeJob: JobInfo | undefined;
 let host = "";
 let mode: "mac-app" | "browser" = "browser";
 let note: string | null = null;
-let activeFilter = "all";
 let activeSort = "recent";
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -175,18 +238,39 @@ function statusError(e: unknown, prefix = ""): void {
   status(prefix ? `${prefix}: ${f.line}` : f.line, "error", f.detail);
 }
 
-/** Swap a button's label while it works; returns the restore. The icon stays. */
+const KNOWN_CONTROL_IDS: readonly string[] = [...BANK_CONTROL_IDS, "submit-page", "scrape-page-btn", "scraper-crawl"];
+const busyElements = new Map<string, HTMLButtonElement>();
+const syntheticControlKeys = new WeakMap<HTMLButtonElement, string>();
+let syntheticControlSeq = 0;
+
+function controlKeyFor(btn: HTMLButtonElement): string {
+  if (btn.id) return btn.id;
+  for (const id of KNOWN_CONTROL_IDS) {
+    if ($(`#${id}`) === btn) return id;
+  }
+  let key = syntheticControlKeys.get(btn);
+  if (!key) {
+    key = `__busy_${++syntheticControlSeq}`;
+    syntheticControlKeys.set(btn, key);
+  }
+  return key;
+}
+
+/** Swap a button's label while it works; returns the restore. Disabled state is always derived declaratively from PopupState. */
 function busy(btn: HTMLButtonElement | null, label: string): () => void {
   if (!btn) return () => undefined;
+  const key = controlKeyFor(btn);
   const lbl = btn.querySelector<HTMLElement>(".lbl");
   const before = lbl?.textContent ?? "";
-  btn.disabled = true;
-  working.add(btn);
+  busyElements.set(key, btn);
+  state.markBusy(key);
+  syncControlDisabled();
   if (lbl) lbl.textContent = label;
   return () => {
-    working.delete(btn);
-    btn.disabled = false;
+    state.clearBusy(key);
     if (lbl) lbl.textContent = before;
+    syncControlDisabled();
+    if (!state.isBusy(key)) busyElements.delete(key);
   };
 }
 
@@ -213,43 +297,43 @@ function categoryOf(a: Answer): "contact" | "work" | "self_id" | "other" {
   return "other";
 }
 
-/** Controls that save, delete, fill or teach: off until the first refresh has read the bank, so none acts on an empty or stale one. */
-const BANK_CONTROLS = ["#fill", "#save", "#basic-save", "#add-btn", "#modal-add-save", "#modal-edit-save", "#disabled", "#selfid", "#export", "#import-btn"];
 const BANK_LOADING_TITLE = "Waiting for your saved answers to load";
 const BANK_UNAVAILABLE_TITLE = "Your saved answers could not be read. Re-scan to try again";
-/** Whether the first read is still going or has failed; picks the reason the locked controls give. */
-let bankState: "loading" | "failed" = "loading";
-/** Set once the loading lock has been released. After that busy() and updateMeter own each control's disabled state. */
-let controlsOpened = false;
-/** Buttons whose action is running (busy()); a redraw never re-enables one of them. */
-const working = new Set<HTMLButtonElement>();
-/** Whether the page has a form to fill (the last meter); Fill needs that as well as the bank. */
-let formFound = false;
 
-function syncBankControls(): void {
-  if (controlsOpened) return;
-  for (const sel of BANK_CONTROLS) {
-    const control = $(sel) as HTMLButtonElement | HTMLInputElement | null;
+/** Derive every tracked control's disabled state and bank-readiness tooltip declaratively from PopupState. */
+function syncControlDisabled(): void {
+  const bankSet = new Set<string>(BANK_CONTROL_IDS);
+  for (const id of BANK_CONTROL_IDS) {
+    const control = $(`#${id}`) as HTMLButtonElement | HTMLInputElement | null;
     if (!control) continue;
-    if (bankReady) {
+    if (state.bankReady) {
       if (control.dataset.readyTitle !== undefined) {
         control.title = control.dataset.readyTitle;
         delete control.dataset.readyTitle;
       }
-      control.disabled = sel === "#fill" ? !formFound : false;
+      control.disabled = state.isControlDisabled(id);
     } else {
       if (control.dataset.readyTitle === undefined) control.dataset.readyTitle = control.title;
       control.disabled = true;
-      control.title = bankState === "failed" ? BANK_UNAVAILABLE_TITLE : BANK_LOADING_TITLE;
+      control.title = state.bankState === "failed" ? BANK_UNAVAILABLE_TITLE : BANK_LOADING_TITLE;
     }
   }
-  controlsOpened = bankReady;
+  const arm = document.querySelector<HTMLInputElement>("#submit-arm");
+  const submitBtn = document.querySelector<HTMLButtonElement>("#submit-page");
+  if (arm && submitBtn) {
+    submitBtn.disabled = state.isControlDisabled("submit-page", { submitArmed: arm.checked });
+  }
+  for (const [key, btn] of busyElements) {
+    if (!bankSet.has(key) && key !== "submit-page") {
+      btn.disabled = state.isControlDisabled(key);
+    }
+  }
 }
 
 /** What the parts that need the bank say until it is read: not an empty list that looks real. */
 function showBankLoading(): void {
-  bankState = "loading";
-  syncBankControls();
+  state.setBankLoading();
+  syncControlDisabled();
   status("Checking this page and loading your saved answers…");
   $("#count").textContent = "Loading saved answers…";
   $("#storage").textContent = "Reading your saved answers…";
@@ -257,8 +341,8 @@ function showBankLoading(): void {
 
 /** The first read failed: the parts that need the bank say it is unavailable, not that it is loading and not an empty list. */
 function showBankUnavailable(): void {
-  bankState = "failed";
-  syncBankControls();
+  state.setBankFailed();
+  syncControlDisabled();
   $("#count").textContent = "Saved answers unavailable";
   $("#storage").textContent = "Your saved answers could not be read.";
 }
@@ -275,14 +359,14 @@ function updateMeter(c: Coverage): void {
   $("#stat-ok").textContent = m.ok;
   $("#stat-rev").textContent = m.review;
   $("#stat-unk").textContent = m.fresh;
-  formFound = c.found > 0;
-  const fillBtn = $("#fill") as HTMLButtonElement;
-  fillBtn.disabled = !formFound || !bankReady || working.has(fillBtn);
+  state.setFormFound(c.found > 0);
+  syncControlDisabled();
 }
 
 function render(): void {
   if (!current) return;
   const q = ($("#filter") as HTMLInputElement).value.toLowerCase();
+  const activeFilter = state.answersFilter;
   let rows = Object.values(current.answers).filter(a => {
     if (q && !a.key.includes(q) && !a.value.join(" ").toLowerCase().includes(q)) return false;
     if (activeFilter === "all") return true;
@@ -352,7 +436,7 @@ function render(): void {
     const edit = document.createElement("button");
     edit.className = "sm";
     edit.textContent = "Edit";
-    edit.onclick = () => openEditModal(a);
+    edit.onclick = () => openEditModal(a, edit);
 
     const del = document.createElement("button");
     del.className = "sm danger";
@@ -388,24 +472,26 @@ function render(): void {
 // --- interactive edit modal -----------------------------------------------------------
 
 let editingKey: string | null = null;
-function openEditModal(a: Answer): void {
+const editDialog = $("#modal-edit")
+  ? new DialogController($("#modal-edit"), { onClose: () => { editingKey = null; } })
+  : null;
+
+function openEditModal(a: Answer, trigger?: HTMLElement | null): void {
   editingKey = a.key;
   ($("#edit-key") as HTMLInputElement).value = a.key;
   ($("#edit-value") as HTMLTextAreaElement).value = a.value.join(", ");
   ($("#edit-review") as HTMLInputElement).checked = !!a.review;
-  $("#modal-edit").hidden = false;
-  ($("#edit-value") as HTMLTextAreaElement).focus();
+  editDialog?.open($("#edit-value") as HTMLTextAreaElement, trigger);
 }
 
 function closeEditModal(): void {
-  $("#modal-edit").hidden = true;
-  editingKey = null;
+  editDialog?.close();
 }
 
 $("#modal-edit-close").onclick = closeEditModal;
 $("#modal-edit-cancel").onclick = closeEditModal;
 $("#modal-edit-save").onclick = async () => {
-  if (!bankReady || !editingKey) return;
+  if (!state.bankReady || !editingKey) return;
   const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#edit-review") as HTMLInputElement).checked;
   const a = current ? ownAnswer(current.answers, editingKey) : undefined;
@@ -421,28 +507,28 @@ $("#modal-edit-save").onclick = async () => {
 
 // --- interactive add modal -------------------------------------------------------------
 
-function openAddModal(label?: string): void {
-  if (!bankReady) return;
+const addDialog = $("#modal-add") ? new DialogController($("#modal-add")) : null;
+
+function openAddModal(label?: string, trigger?: HTMLElement | null): void {
+  if (!state.bankReady) return;
   ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
   ($("#add-value") as HTMLTextAreaElement).value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
-  $("#modal-add").hidden = false;
-  if (typeof label === "string" && label) {
-    ($("#add-value") as HTMLTextAreaElement).focus();
-  } else {
-    ($("#add-label") as HTMLInputElement).focus();
-  }
+  const focusTarget = typeof label === "string" && label
+    ? ($("#add-value") as HTMLTextAreaElement)
+    : ($("#add-label") as HTMLInputElement);
+  addDialog?.open(focusTarget, trigger);
 }
 
 function closeAddModal(): void {
-  $("#modal-add").hidden = true;
+  addDialog?.close();
 }
 
-$("#add-btn").onclick = () => openAddModal();
+$("#add-btn").onclick = () => openAddModal(undefined, $("#add-btn"));
 $("#modal-add-close").onclick = closeAddModal;
 $("#modal-add-cancel").onclick = closeAddModal;
 $("#modal-add-save").onclick = async () => {
-  if (!bankReady) return;
+  if (!state.bankReady) return;
   const label = ($("#add-label") as HTMLInputElement).value.trim();
   const val = ($("#add-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#add-review") as HTMLInputElement).checked;
@@ -538,7 +624,7 @@ function renderBasics(): void {
       const box = basicInput(b.id);
       if (!box) continue;
       const saved = v[b.id] ?? "";
-      if (box instanceof HTMLSelectElement && saved && !Array.from(box.options).some(o => o.value === saved)) {
+      if (typeof HTMLSelectElement !== "undefined" && box instanceof HTMLSelectElement && saved && !Array.from(box.options).some(o => o.value === saved)) {
         box.append(option(saved));
       }
       box.value = saved;
@@ -548,12 +634,9 @@ function renderBasics(): void {
   if (selfIdBox) selfIdBox.hidden = !current?.settings.captureSelfId;
 }
 
-let savingBasics = false;
-
 async function saveBasics(): Promise<void> {
-  if (savingBasics || !bankReady) return; // Enter and the button both save: one capture at a time; nothing saves before the bank is read
+  if (state.isBusy("basic-save") || !state.bankReady) return; // Enter and the button both save: one capture at a time; nothing saves before the bank is read
   const out = $("#basic-status");
-  const button = $<HTMLButtonElement>("#basic-save");
   const values: Record<string, string> = {};
   for (const b of BASICS) {
     const el = basicInput(b.id);
@@ -569,8 +652,8 @@ async function saveBasics(): Promise<void> {
     toast("No changes in basics.");
     return;
   }
-  savingBasics = true;
-  if (button) button.disabled = true;
+  state.markBusy("basic-save");
+  syncControlDisabled();
   if (out) out.textContent = "Saving basics...";
   const putNotes: string[] = [];
   let storedPuts = 0;
@@ -593,8 +676,8 @@ async function saveBasics(): Promise<void> {
   if (fallback.note) putNotes.push(fallback.note);
   if (edits.cleared.length > 0) putNotes.push("A stored contact cannot be cleared from here.");
   if (fields.length === 0 && storedPuts === 0) {
-    savingBasics = false;
-    if (button) button.disabled = false;
+    state.clearBusy("basic-save");
+    syncControlDisabled();
     const why = putNotes[0] ?? NOT_RUN_NOTE;
     if (out) out.textContent = why;
     toast(why);
@@ -606,8 +689,8 @@ async function saveBasics(): Promise<void> {
   } catch (e) {
     reply = { error: friendlyError(e, "the extension did not answer").detail || "the extension did not answer" };
   } finally {
-    savingBasics = false;
-    if (button) button.disabled = false;
+    state.clearBusy("basic-save");
+    syncControlDisabled();
   }
   const o = basicsSaveOutcome(reply);
   const extra = putNotes.length ? ` ${putNotes[0]}` : storedPuts ? ` Saved ${storedPuts} contact ${storedPuts === 1 ? "value" : "values"} in Jarvis.` : "";
@@ -637,7 +720,7 @@ async function refresh(): Promise<void> {
   if (stale()) return;
   if (r.error || !r.bank) {
     status("Could not read your saved answers.", "error", r.error ?? "no reply from the extension");
-    if (!bankReady) showBankUnavailable();
+    if (!state.bankReady) showBankUnavailable();
     return;
   }
   // The bank is held until its contacts are read too: nothing draws or acts on a bank whose contact overlay is still missing.
@@ -649,8 +732,8 @@ async function refresh(): Promise<void> {
   mode = r.mode ?? "browser";
   note = r.note ?? null;
   if (contactsRead) void copyContactsOnce();
-  bankReady = true;
-  syncBankControls();
+  state.setBankReady();
+  syncControlDisabled();
   render();
   renderDashboard();
 }
@@ -792,9 +875,14 @@ async function askDraftField(q: PageQuestion, button: HTMLButtonElement): Promis
   button.disabled = true;
   button.textContent = "Opening…";
   try {
+    const tab = await resolveTargetTab();
+    if (isTabMode && tab?.id === undefined) {
+      toast("The source job tab is no longer open.");
+      return;
+    }
     const r = await toFrames<{ ok?: boolean; error?: string }>(
       { type: "draftField", label: q.label, ordinal: q.ordinal },
-      { registered, frameId: q.frameId },
+      { registered, frameId: q.frameId, ...(tab?.id !== undefined ? { tabId: tab.id } : {}) },
     );
     const replies = r.answered.map(a => a.reply);
     const err = draftStartError(replies);
@@ -860,9 +948,9 @@ function questionItem(q: PageQuestion): HTMLElement {
     save.type = "button";
     save.className = "sm";
     save.textContent = "Answer";
-    save.title = bankReady ? `Save an answer for "${q.label}"` : bankState === "failed" ? BANK_UNAVAILABLE_TITLE : BANK_LOADING_TITLE;
-    save.disabled = !bankReady;
-    save.addEventListener("click", () => openAddModal(q.label));
+    save.title = state.bankReady ? `Save an answer for "${q.label}"` : state.bankState === "failed" ? BANK_UNAVAILABLE_TITLE : BANK_LOADING_TITLE;
+    save.disabled = !state.bankReady;
+    save.addEventListener("click", () => openAddModal(q.label, save));
     actions.append(save);
   }
   top.append(text, actions);
@@ -922,26 +1010,34 @@ function renderFrames(t: TabCoverage): void {
 /**
  * A page Vani tracks as a job: offer to mark it Applied.
  */
-async function appliedRow(tabId: number, url: string | undefined): Promise<void> {
+async function appliedRow(tabId: number, url: string | undefined, signal?: AbortSignal): Promise<void> {
   const row = $("#applied");
   const text = $("#applied-text");
   const yes = $("#applied-yes") as HTMLButtonElement;
   const no = $("#applied-no") as HTMLButtonElement;
+  if (signal?.aborted) return;
   let offer = (await bg<{ offer?: Offer | null }>({ type: "appliedPending", tabId }).catch(() => undefined))?.offer ?? null;
+  if (signal?.aborted) return;
   if (!offer && url) {
     const r = await bg<{ offer?: Offer | null }>({ type: "appliedSignal", url, tabId }).catch(() => undefined);
+    if (signal?.aborted) return;
     offer = r?.offer ?? null;
   }
-  if (!offer) return;
+  if (!offer) {
+    row.hidden = true;
+    return;
+  }
   const subject = offerSubject(offer);
   text.textContent = `Tracked job on this page: ${subject}.`;
   yes.hidden = no.hidden = false;
   yes.disabled = no.disabled = false;
   row.hidden = false;
   yes.onclick = async () => {
+    if (signal?.aborted) return;
     yes.disabled = no.disabled = true;
     const r: { ok?: boolean; error?: string } | undefined = await bg<{ ok?: boolean; error?: string }>({ type: "appliedMark", tabId })
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+    if (signal?.aborted) return;
     if (r?.ok) {
       text.textContent = `Marked ${subject} as Applied.`;
       yes.hidden = no.hidden = true;
@@ -952,7 +1048,9 @@ async function appliedRow(tabId: number, url: string | undefined): Promise<void>
     }
   };
   no.onclick = async () => {
+    if (signal?.aborted) return;
     await bg({ type: "appliedDismiss", tabId }).catch(() => undefined);
+    if (signal?.aborted) return;
     row.hidden = true;
   };
 }
@@ -976,12 +1074,17 @@ function initTabs(): void {
     };
   });
 
-  // Filter chips on Answers tab
-  const chips = document.querySelectorAll<HTMLButtonElement>(".chip-btn");
+  // Filter chips on Answers tab (scoped strictly to #tab-answers so Jobs chips are untouched)
+  const chips = document.querySelectorAll<HTMLButtonElement>("#tab-answers .chip-btn");
   chips.forEach(chip => {
     chip.onclick = () => {
-      chips.forEach(c => c.classList.toggle("active", c === chip));
-      activeFilter = chip.dataset.filter || "all";
+      const nextFilter = chip.dataset.filter || "all";
+      state.setAnswersFilter(nextFilter);
+      chips.forEach(c => {
+        const active = c === chip;
+        c.classList.toggle("active", active);
+        c.setAttribute("aria-pressed", String(active));
+      });
       render();
     };
   });
@@ -1010,9 +1113,9 @@ let scrapedSkipped = 0;
 /** Hostname reported by the most recent scrape. */
 let scrapedHost = "";
 
-/** Ask the active tab's top frame, falling back to toFrames (auto-injects on activeTab sites like LinkedIn). */
+/** Ask the target job tab's top frame, falling back to toFrames (auto-injects on activeTab sites like LinkedIn). */
 async function sendToTopFrame<T>(msg: ToContent, valid?: (x: T) => boolean): Promise<T | null> {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await resolveTargetTab();
   if (tab?.id === undefined) return null;
   let r = await chrome.tabs.sendMessage<T>(tab.id, msg, { frameId: 0 }).catch(() => null);
   if (r === null || r === undefined || (valid && !valid(r))) {
@@ -1256,17 +1359,12 @@ function renderRelevance(rel?: RelevanceResult): void {
   }
 }
 
-let submitReady = false;
-
 function syncSubmit(): void {
-  const arm = document.querySelector<HTMLInputElement>("#submit-arm");
-  const button = document.querySelector<HTMLButtonElement>("#submit-page");
-  if (!arm || !button) return;
-  button.disabled = !arm.checked || !submitReady;
+  syncControlDisabled();
 }
 
 function renderMissedChecklist(audit?: FormAuditReport): void {
-  submitReady = !!audit && audit.missedCount === 0;
+  state.setSubmitReady(!!audit && audit.missedCount === 0);
   syncSubmit();
   const card = $("#missed-card");
   if (!card) return;
@@ -1301,7 +1399,7 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     jump.textContent = "Jump";
     jump.title = `Scroll to "${m.label}" and highlight on page`;
     jump.onclick = async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = await resolveTargetTab();
       if (tab?.id !== undefined) {
         if (m.frameId !== undefined) {
           await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex }, { frameId: m.frameId });
@@ -1319,14 +1417,12 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
 }
 
 function readJobFilter(): JobFilter {
-  const query = ($("#scraper-filter") as HTMLInputElement | null)?.value ?? "";
-  const active = document.querySelector<HTMLButtonElement>("#tab-scraper [data-min].active");
-  const parsed = parseInt(active?.dataset.min ?? "0", 10);
-  const remoteOnly = $("#scraper-remote-only")?.getAttribute("aria-pressed") === "true";
-  return { query, minScore: Number.isFinite(parsed) ? parsed : 0, remoteOnly };
+  return state.readJobsFilter();
 }
 
 function setScoreChip(min: string): void {
+  const parsed = Number.parseInt(min, 10);
+  state.setJobsFilter({ minScore: Number.isFinite(parsed) ? parsed : 0 });
   document.querySelectorAll<HTMLButtonElement>("#tab-scraper [data-min]").forEach(b => {
     const on = b.dataset.min === min;
     b.classList.toggle("active", on);
@@ -1564,7 +1660,7 @@ function initScraper(): void {
       const b = scrapeBtn as HTMLButtonElement;
       const done = busy(b, "Scraping...");
       try {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tab = await resolveTargetTab();
         if (tab?.id === undefined) {
           toast("No page to scrape.");
           return;
@@ -1730,7 +1826,11 @@ function initScraper(): void {
     };
   }
 
-  $("#scraper-filter").oninput = renderScraper;
+  $("#scraper-filter").oninput = () => {
+    const input = $("#scraper-filter") as HTMLInputElement | null;
+    state.setJobsFilter({ query: input?.value ?? "" });
+    renderScraper();
+  };
 
   document.querySelectorAll<HTMLButtonElement>("#tab-scraper [data-min]").forEach(btn => {
     btn.onclick = () => {
@@ -1740,7 +1840,8 @@ function initScraper(): void {
   });
 
   $("#scraper-remote-only").onclick = () => {
-    const on = $("#scraper-remote-only").getAttribute("aria-pressed") !== "true";
+    const on = !state.jobsFilter.remoteOnly;
+    state.setJobsFilter({ remoteOnly: on });
     $("#scraper-remote-only").setAttribute("aria-pressed", on ? "true" : "false");
     $("#scraper-remote-only").classList.toggle("active", on);
     renderScraper();
@@ -1749,6 +1850,7 @@ function initScraper(): void {
   $("#scraper-clear-filters").onclick = () => {
     const input = $("#scraper-filter") as HTMLInputElement;
     input.value = "";
+    state.resetJobsFilter();
     setScoreChip("0");
     $("#scraper-remote-only").setAttribute("aria-pressed", "false");
     $("#scraper-remote-only").classList.remove("active");
@@ -1772,6 +1874,20 @@ async function init(): Promise<void> {
   $("#btn-goto-basics").onclick = () => openTab("basics");
   $("#btn-goto-answers").onclick = () => openTab("answers");
   $("#btn-profile-next").onclick = () => openTab($("#btn-profile-next").dataset.tab ?? "basics");
+  const btnOpenTab = $("#btn-open-tab") as HTMLButtonElement | null;
+  if (btnOpenTab) {
+    if (isTabMode) btnOpenTab.hidden = true;
+    btnOpenTab.onclick = () => { void openWorkspaceTab(); };
+  }
+  const resumePick = $("#resume-pick") as HTMLInputElement | null;
+  if (resumePick && !isTabMode && typeof resumePick.addEventListener === "function") {
+    // Native file pickers inside a browser-action popup close the popup on Safari and macOS Chrome.
+    // Promote to a persistent full-tab workspace with the source job tab preserved.
+    resumePick.addEventListener("click", (e) => {
+      e.preventDefault();
+      void openWorkspaceTab("resume");
+    });
+  }
   const btnRescan = $("#btn-rescan");
   if (btnRescan) {
     btnRescan.onclick = () => void rescanTab(true);
@@ -1791,10 +1907,18 @@ async function init(): Promise<void> {
   });
 
   await rescanTab(false);
+
+  if (isTabMode && initialAction === "import") {
+    openTab("settings");
+    ($("#import-btn") as HTMLButtonElement | null)?.focus?.();
+    toast("Click Import answers (JSON) to select your backup file.");
+  } else if (isTabMode && initialAction === "resume") {
+    openTab("page");
+    ($("#resume-pick") as HTMLInputElement | null)?.focus?.();
+    toast("Click Attach PDF to choose a resume for this job.");
+  }
 }
 
-/** The newest rescan; a follow-up row for an older one is dropped. */
-let rescanSeq = 0;
 /** The top frame's job lookup is bounded at 10 s by the background; this outlasts it so the host's own answer arrives. */
 const ROW_FOLLOW_MS = 12_000;
 
@@ -1803,15 +1927,16 @@ const ROW_FOLLOW_MS = 12_000;
  * which joins the lookup its scan started or reads the one held (never a second); the answer is drawn only while this popup
  * is still on the same rescan, tab and URL. A row that cannot come leaves the estimate on screen.
  */
-async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>[0], view: HomeView, tab: chrome.tabs.Tab | undefined, seq: number): Promise<void> {
-  if (!t.relevance || tab?.id === undefined) return; // no posting read from the page: nothing was rated
+async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>[0], view: HomeView, tab: chrome.tabs.Tab | undefined, seq: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || !t.relevance || tab?.id === undefined) return; // no posting read from the page: nothing was rated
   let rel: RelevanceResult | undefined;
   try {
     const r = await toFrames<{ relevance?: RelevanceResult }>({ type: "getRelevance" }, { registered, tabId: tab.id, frameId: 0, timeoutMs: ROW_FOLLOW_MS });
     rel = r.answered[0]?.reply.relevance;
   } catch { return; }
-  if (!rel || seq !== rescanSeq) return;
-  const [now] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  if (signal?.aborted || !rel || seq !== state.currentScanSeq) return;
+  const now = await resolveTargetTab().catch(() => undefined);
+  if (signal?.aborted || seq !== state.currentScanSeq) return;
   if (now?.id !== tab.id || now?.url !== tab.url) return;
   renderRelevance(rel);
   const next = homeState({ ...input, relevance: rel });
@@ -1819,15 +1944,52 @@ async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>
 }
 
 async function rescanTab(notify = false): Promise<void> {
-  const seq = ++rescanSeq;
+  const { seq, signal } = state.beginScan();
+  const appliedEl = $("#applied");
+  if (appliedEl) appliedEl.hidden = true;
   const rescanBtn = $("#btn-rescan");
   if (rescanBtn) rescanBtn.classList.add("spinning");
   const emptyRescan = $("#btn-empty-rescan") as HTMLButtonElement | null;
   if (emptyRescan) emptyRescan.disabled = true;
 
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (closed || seq !== rescanSeq) return; // a newer rescan, or a closed popup, owns the shared state and the screen
+    const tab = await resolveTargetTab();
+    if (closed || signal.aborted || seq !== state.currentScanSeq) return; // a newer rescan, or a closed popup, owns the shared state and the screen
+    if (isTabMode && !tab) {
+      host = "";
+      const hostEl = $("#host");
+      if (hostEl) hostEl.textContent = sourceTabId !== null ? "(source tab closed)" : "(workspace tab)";
+      const resumeEl = $("#resume");
+      if (resumeEl) resumeEl.hidden = true;
+      if (!state.bankReady) showBankLoading();
+      const bankRead = refresh().then(() => null, (e: unknown) => ({ e }));
+      const failed = await bankRead;
+      if (closed || signal.aborted || seq !== state.currentScanSeq) return;
+      if (failed) {
+        if (!state.bankReady) showBankUnavailable();
+        throw failed.e;
+      }
+      renderPortal(undefined);
+      renderJobDetails(undefined);
+      renderRelevance(undefined);
+      renderMissedChecklist(undefined);
+      updateMeter({
+        found: 0, known: 0, fillable: 0, unknown: 0, manual: 0, skipped: 0,
+        capped: false, unread: 0, unknownLabels: [], unknownListed: 0,
+        questions: [], manualLabels: [], manualQuestions: [], held: [],
+      });
+      setHomeView("idle");
+      if (current) {
+        status(
+          sourceTabId !== null
+            ? "The source job tab is no longer open. You can still manage your saved answers and settings here."
+            : "Workspace tab open. Manage your saved answers and settings here.",
+          "info",
+        );
+      }
+      if (notify) toast("Workspace refreshed!");
+      return;
+    }
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
     if (hostEl) hostEl.textContent = host || "(no page)";
@@ -1836,34 +1998,35 @@ async function rescanTab(notify = false): Promise<void> {
       if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
     }
     if (tab?.id !== undefined) {
-      void appliedRow(tab.id, tab.url);
+      void appliedRow(tab.id, tab.url, signal);
       void chrome.tabs
         .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
         .then(r => {
+          if (signal.aborted) return;
           syncCrawlButtons(r?.running === true);
           const out = $("#scraper-save-result");
           if (r?.running === true && out && r.text) out.textContent = r.text;
         })
-        .catch(() => syncCrawlButtons(false));
+        .catch(() => { if (!signal.aborted) syncCrawlButtons(false); });
     }
     void resumeRow(tab?.url, {
       row: $("#resume"), name: $("#resume-name"), status: $("#resume-status"),
       pick: $("#resume-pick"), view: $("#resume-view"), remove: $("#resume-remove"),
     }, bg, async () => {
-      const [t] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const t = await resolveTargetTab();
       return { url: t?.url, tabId: t?.id };
-    }, tab?.id);
+    }, tab?.id, signal);
     // The popup is already drawn: the bank read (up to the store's own 5 s per native call, store.ts CALL_TIMEOUT_MS) runs
     // beside the page scan, and what needs the bank says so until it lands. A rejected read is held and thrown below,
     // after the scan, so it reaches the same error state as before.
-    if (!bankReady) showBankLoading();
+    if (!state.bankReady) showBankLoading();
     const bankRead = refresh().then(() => null, (e: unknown) => ({ e }));
     let scan: TabScanExtended | { e: unknown };
-    try { scan = await scanTabExtended(); } catch (e) { scan = { e }; }
+    try { scan = await scanTabExtended(tab?.id); } catch (e) { scan = { e }; }
     const failed = await bankRead;
-    if (closed || seq !== rescanSeq) return; // a newer rescan, or a closed popup, owns the screen
+    if (closed || signal.aborted || seq !== state.currentScanSeq) return; // a newer rescan, or a closed popup, owns the screen
     if (failed) {
-      if (!bankReady) showBankUnavailable();
+      if (!state.bankReady) showBankUnavailable();
       throw failed.e;
     }
     if ("e" in scan) throw scan.e;
@@ -1895,10 +2058,10 @@ async function rescanTab(notify = false): Promise<void> {
     }
     renderJobActions(t.job, tab?.url);
     setHomeView(view);
-    void followRow(t, homeInput, view, tab, seq);
+    void followRow(t, homeInput, view, tab, seq, signal);
     if (notify) toast("Tab scan refreshed!");
   } catch (e) {
-    if (closed || seq !== rescanSeq) return;
+    if (closed || signal.aborted || seq !== state.currentScanSeq) return;
     statusError(e);
     renderPortal(undefined);
     setHomeView("error");
@@ -1920,7 +2083,7 @@ async function rescanTab(notify = false): Promise<void> {
     });
     if (notify) toast("Re-scan failed.");
   } finally {
-    if (seq === rescanSeq) {
+    if (seq === state.currentScanSeq) {
       if (rescanBtn) rescanBtn.classList.remove("spinning");
       if (emptyRescan) emptyRescan.disabled = false;
     }
@@ -1933,9 +2096,14 @@ $("#submit-page")?.addEventListener("click", async () => {
   if (!button || button.disabled) return;
   const done = busy(button, "Submitting…");
   try {
+    const tab = await resolveTargetTab();
+    if (isTabMode && tab?.id === undefined) {
+      status("The source job tab is no longer open.", "error");
+      return;
+    }
     const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
       { type: "submitPage", armed: true },
-      { registered },
+      { registered, ...(tab?.id !== undefined ? { tabId: tab.id } : {}) },
     );
     const reply = r.answered.map(a => a.reply).find(x => x && (x.sent === true || typeof x.code === "string" || typeof x.error === "string"));
     if (!reply) {
@@ -1952,11 +2120,15 @@ $("#submit-page")?.addEventListener("click", async () => {
 });
 
 $("#fill").onclick = async () => {
-  if (!bankReady) return;
+  if (!state.bankReady) return;
   const done = busy($("#fill") as HTMLButtonElement | null, "Filling…");
   try {
     // busy() only covers this click. The background gate is what stops a second fill, including after a frame timeout.
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = await resolveTargetTab();
+    if (isTabMode && tab?.id === undefined) {
+      status("The source job tab is no longer open.", "error");
+      return;
+    }
     const r = await bg<FanOut<FillReply> | { error?: string }>({
       type: "fillRun",
       overwrite: ($("#overwrite") as HTMLInputElement).checked,
@@ -1977,8 +2149,8 @@ $("#fill").onclick = async () => {
       (r.answered.length > 1 ? ` across ${r.answered.length} frames` : "") + ". Check the page, then submit yourself." + notAnswered(r), "ok");
     toast(`Filled ${f.length} fields!`);
     await refresh();
-    const t = await scanTabExtended().catch(() => null);
-    if (t) {
+    const t = await scanTabExtended(tab?.id).catch(() => null);
+    if (t && t.tabCoverage.answered > 0) {
       renderMissedChecklist(t.audit);
       renderCoverage(t.tabCoverage.total);
     }
@@ -1990,10 +2162,15 @@ $("#fill").onclick = async () => {
 };
 
 $("#save").onclick = async () => {
-  if (!bankReady) return;
+  if (!state.bankReady) return;
   const done = busy($("#save") as HTMLButtonElement | null, "Saving…");
   try {
-    const r = await toFrames<CaptureReply>({ type: "capture" }, { registered });
+    const tab = await resolveTargetTab();
+    if (isTabMode && tab?.id === undefined) {
+      status("The source job tab is no longer open.", "error");
+      return;
+    }
+    const r = await toFrames<CaptureReply>({ type: "capture" }, { registered, ...(tab?.id !== undefined ? { tabId: tab.id } : {}) });
     const c = sumCaptures(r);
     if (c.refused && c.added + c.updated === 0) {
       status(`Not saved: ${c.refused}` + notAnswered(r), "warn");
@@ -2014,7 +2191,12 @@ const clearMarksBtn = $("#clear-marks");
 if (clearMarksBtn) {
   clearMarksBtn.onclick = async () => {
     try {
-      await toFrames({ type: "clearMarks" }, { registered });
+      const tab = await resolveTargetTab();
+      if (isTabMode && tab?.id === undefined) {
+        status("The source job tab is no longer open.", "error");
+        return;
+      }
+      await toFrames({ type: "clearMarks" }, { registered, ...(tab?.id !== undefined ? { tabId: tab.id } : {}) });
       toast("Field highlights cleared from page.");
     } catch (e) {
       statusError(e, "Could not clear highlights");
@@ -2025,7 +2207,7 @@ if (clearMarksBtn) {
 $("#basic-save").onclick = () => { void saveBasics(); };
 $("#filter").oninput = render;
 $("#selfid").onchange = async () => {
-  if (!bankReady) return;
+  if (!state.bankReady) return;
   await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
   await refresh();
 };
@@ -2086,14 +2268,14 @@ if (providerSelect) {
   };
 }
 $("#disabled").onchange = async () => {
-  if (!bankReady || !current || !host) return;
+  if (!state.bankReady || !current || !host) return;
   const on = ($("#disabled") as HTMLInputElement).checked;
   const hosts = withHostDisabled(current.settings.disabledHosts, host, on);
   await bg({ type: "setSettings", settings: { disabledHosts: hosts } });
   await refresh();
 };
 $("#export").onclick = async () => {
-  if (!bankReady || !current) return;
+  if (!state.bankReady || !current) return;
   await copyContactsOnce();
   const flag = await bg<{ copied?: boolean }>({ type: "contactsCopied" }).catch(() => ({ copied: false }));
   const body = flag?.copied ? exportBank(omitContactAnswers(current)) : exportBank(current);
@@ -2107,9 +2289,16 @@ $("#export").onclick = async () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast("Answers exported to JSON.");
 };
-$("#import-btn").onclick = () => { $("#import").click(); };
+$("#import-btn").onclick = () => {
+  if (!state.bankReady) return;
+  if (!isTabMode) {
+    void openWorkspaceTab("import");
+    return;
+  }
+  $("#import").click();
+};
 $("#import").onchange = async ev => {
-  if (!bankReady) return;
+  if (!state.bankReady) return;
   const input = ev.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
@@ -2124,5 +2313,5 @@ $("#import").onchange = async ev => {
 };
 
 buildBasics();
-syncBankControls();
+syncControlDisabled();
 void init();

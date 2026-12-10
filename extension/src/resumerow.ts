@@ -31,7 +31,10 @@ export async function resumeRow(
   liveURL?: () => Promise<string | { url?: string; tabId?: number } | undefined>,
   /** The tab the row was drawn for. The background re-reads this tab; the message never carries its URL as the page to open. */
   tabId?: number,
+  /** Aborted when a superseding scan starts or the popup unloads; prevents stale DOM writes. */
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) return;
   if (!tabUrl || !resumeKey(tabUrl)) { els.row.hidden = true; return; }
   els.row.hidden = false;
   let pageURL = tabUrl;
@@ -41,9 +44,11 @@ export async function resumeRow(
 
   /** The live tab must still be the posting this row was drawn for. A move or a failed read does not open, choose, or remove. */
   async function stillThisPage(action: "opened" | "chosen" | "removed"): Promise<boolean> {
+    if (signal?.aborted) return false;
     if (!liveURL) return true;
     let now: { url?: string; tabId?: number };
     try { now = asLive(await liveURL()); } catch { now = {}; }
+    if (signal?.aborted) return false;
     if (now.url === undefined) {
       els.status.hidden = false;
       els.status.textContent = `Could not check which page is open, so the resume was not ${action}.`;
@@ -58,6 +63,7 @@ export async function resumeRow(
         els.view.hidden = true;
         els.remove.hidden = true;
       }
+      if (signal?.aborted) return false;
       els.status.hidden = false;
       els.status.textContent = `This page changed, so that resume was not ${action}.`;
       return false;
@@ -66,12 +72,14 @@ export async function resumeRow(
   }
 
   async function show(): Promise<void> {
+    if (signal?.aborted) return;
     let info;
     try {
       info = parseResumeInfo(await send<unknown>(
         boundTab === undefined ? { type: "resumeInfo", url: pageURL } : { type: "resumeInfo", url: pageURL, tabId: boundTab },
       ));
     } catch (e) { info = { error: String(e) }; }
+    if (signal?.aborted) return;
     els.remove.hidden = true;
     els.view.hidden = true;
     els.status.hidden = true;
@@ -94,12 +102,14 @@ export async function resumeRow(
   }
 
   els.view.onclick = async () => {
+    if (signal?.aborted) return;
     els.view.disabled = true;
     els.status.hidden = false;
     try {
       // View opens the posting this row is showing. A job board can change the posting
       // while the popup stays open; do not open, choose, or remove that other file.
       if (!await stillThisPage("opened")) return;
+      if (signal?.aborted) return;
       els.status.textContent = "Opening in Preview…";
       const key = shownKey ?? resumeKey(pageURL);
       const r = parseResumeOpen(await send<unknown>({
@@ -107,12 +117,14 @@ export async function resumeRow(
         ...(key ? { key } : {}),
         ...(boundTab !== undefined ? { tabId: boundTab } : {}),
       }));
+      if (signal?.aborted) return;
       if ("ok" in r) els.status.textContent = `Opened ${r.name} in Preview`;
       else if ("found" in r && r.changed) {
         // The background read the tab after we did. If that page is already a different posting, show it.
         if (liveURL) {
           try {
             const again = asLive(await liveURL());
+            if (signal?.aborted) return;
             if (again.tabId !== undefined) boundTab = again.tabId;
             if (again.url && resumeKey(again.url) && resumeKey(again.url) !== resumeKey(pageURL)) {
               pageURL = again.url;
@@ -120,6 +132,7 @@ export async function resumeRow(
             }
           } catch { /* the sentence below still says we did not open */ }
         }
+        if (signal?.aborted) return;
         els.status.hidden = false;
         els.status.textContent = "This page changed, so that resume was not opened.";
       } else if ("found" in r && r.several) {
@@ -134,23 +147,29 @@ export async function resumeRow(
         els.remove.hidden = true;
       } else els.status.textContent = `Could not open it: ${r.error}`;
     } catch (e) {
+      if (signal?.aborted) return;
       els.status.textContent = `Could not open it: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
-      els.view.disabled = false;
+      if (!signal?.aborted) els.view.disabled = false;
     }
   };
 
   els.pick.onchange = async () => {
+    if (signal?.aborted) return;
     const file = els.pick.files?.[0];
     els.pick.value = ""; // so the same file can be chosen again
     if (!file) return;
     if (!await stillThisPage("chosen")) return;
+    if (signal?.aborted) return;
     if (file.size > MAX_RESUME_BYTES) { els.name.textContent = `${file.name} is over ${MAX_RESUME_BYTES / 1024} KB; not chosen`; return; }
     try {
       const pdf = toBase64(new Uint8Array(await file.arrayBuffer()));
+      if (signal?.aborted) return;
       const r = await send<{ ok?: boolean; error?: string }>({ type: "resumePut", url: shownKey ?? pageURL, name: file.name, pdf });
+      if (signal?.aborted) return;
       if (r?.error) { els.name.textContent = `not chosen: ${r.error}`; return; }
     } catch (e) {
+      if (signal?.aborted) return;
       els.name.textContent = `not chosen: ${e instanceof Error ? e.message : String(e)}`;
       return;
     }
@@ -158,11 +177,15 @@ export async function resumeRow(
   };
 
   els.remove.onclick = async () => {
+    if (signal?.aborted) return;
     if (!await stillThisPage("removed")) return;
+    if (signal?.aborted) return;
     try {
       const r = await send<{ ok?: boolean; error?: string }>({ type: "resumeDelete", url: shownKey ?? pageURL });
+      if (signal?.aborted) return;
       if (r?.error) { els.name.textContent = `not removed: ${r.error}`; return; }
     } catch (e) {
+      if (signal?.aborted) return;
       els.name.textContent = `not removed: ${e instanceof Error ? e.message : String(e)}`;
       return;
     }
