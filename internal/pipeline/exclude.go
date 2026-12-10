@@ -58,22 +58,27 @@ type ExclusionChange struct {
 }
 
 // ExclusionChanges reads what p's exclusions would do to recs, in their
-// order. A record protect reports (one the owner marked) is never dropped; an
-// excluded record is reopened whether or not it is marked. It writes nothing.
+// order. A record protect or p.Protect reports (one the owner marked) is never
+// dropped; an excluded record is reopened whether or not it is marked. It
+// writes nothing.
 func ExclusionChanges(recs []ledger.Record, p DropPolicy, protect func(posting.Key) bool) ExclusionChange {
+	raw := p.WithProtect(nil)
+	protected := func(k posting.Key) bool {
+		return (protect != nil && protect(k)) || (k != "" && p.Protect != nil && p.Protect(k))
+	}
 	var ch ExclusionChange
 	for _, r := range recs {
-		why, ok := p.excluded(r.Posting)
+		why, ok := raw.excluded(r.Posting)
 		switch {
 		case Excluded(r):
 			if !ok {
 				ch.Reopen = append(ch.Reopen, r)
 			}
-		case ok && excludable[r.Status] && (protect == nil || !protect(r.Key)):
+		case ok && excludable[r.Status] && !protected(r.Key):
 			ch.Drop = append(ch.Drop, r)
 			ch.Reasons = append(ch.Reasons, why)
 		case !ok && r.Status == posting.Live && p.ExcludeUnreadable != nil && p.ExcludeUnreadable(r.Posting) &&
-			(protect == nil || !protect(r.Key)):
+			!protected(r.Key):
 			ch.Unread = append(ch.Unread, r)
 		}
 	}
@@ -158,9 +163,10 @@ func letBack(ch *ExclusionChange, recs []ledger.Record, p DropPolicy, now time.T
 	if sc == nil {
 		return ch.Reopen
 	}
+	raw := p.WithProtect(nil)
 	for _, r := range recs {
 		if e, ok := sc.Pending.Items[r.Key]; ok && e.Class == reopenClassExclusion && Excluded(r) {
-			if _, matched := p.excluded(r.Posting); matched {
+			if _, matched := raw.excluded(r.Posting); matched {
 				delete(sc.Pending.Items, r.Key)
 				ch.Unqueued++
 			}

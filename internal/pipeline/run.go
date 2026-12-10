@@ -16,6 +16,7 @@ func (p DropPolicy) TitleDrops() func(string) bool {
 	if !p.Prefilters() {
 		return nil
 	}
+	p = p.WithProtect(nil)
 	return func(title string) bool {
 		_, _, dropped := p.EvaluatePosting(posting.Posting{Title: title})
 		return dropped
@@ -29,6 +30,7 @@ func (p DropPolicy) ListedDrops() func(posting.Posting) bool {
 	if !p.Prefilters() {
 		return nil
 	}
+	p = p.WithProtect(nil)
 	return func(post posting.Posting) bool {
 		_, _, dropped := p.EvaluatePosting(post)
 		return dropped
@@ -47,7 +49,11 @@ func (p DropPolicy) PrefilterDropper() func(ledger.Record) bool {
 		if r.Status != posting.Live {
 			return false
 		}
-		_, _, dropped := p.EvaluatePosting(r.Posting)
+		post := r.Posting
+		if post.Key == "" {
+			post.Key = r.Key
+		}
+		_, _, dropped := p.EvaluatePosting(post)
 		return dropped
 	}
 }

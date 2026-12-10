@@ -430,7 +430,9 @@ func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenSco
 	}
 	// A fresh triage applies the exclusions and title rules before any
 	// backend: what they drop now stays dropped, title drops included.
-	if _, _, dropped := p.EvaluatePosting(full.Posting); dropped {
+	// Retriage operates on already-dropped postings and evaluates exclusions
+	// without mark protection (ApplyExclusions owns exclusion drops).
+	if _, _, dropped := p.WithProtect(nil).EvaluatePosting(full.Posting); dropped {
 		return dropStays
 	}
 	// Only now, with the rules agreed it may come back, does its board count:

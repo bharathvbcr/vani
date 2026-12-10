@@ -184,7 +184,9 @@ func (w *wired) runOnce(ctx context.Context) error {
 		},
 		Boards: func(ctx context.Context) (pipeline.BoardCounts, error) {
 			protect = w.markProtector()
-			return w.readBoards(ctx, d, runner.Policy, protect)
+			counts, err := w.readBoards(ctx, d, runner.Policy, protect)
+			runner.Policy = runner.Policy.WithProtect(protect)
+			return counts, err
 		},
 		NearDups: func(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressNearDup})
@@ -784,6 +786,7 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 		return nil
 	}
 	defer stop()
+	runner.Policy = runner.Policy.WithProtect(w.markProtector())
 	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	w.warnShadowNotes(runner)
 	if err != nil {

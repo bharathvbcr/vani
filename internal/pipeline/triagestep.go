@@ -58,6 +58,9 @@ func (r *Runner) descriptionTooShort(p posting.Posting) bool {
 // reading inherited from a matching posting, then the backends.
 func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (readResult, error) {
 	p := rec.Posting
+	if p.Key == "" {
+		p.Key = key
+	}
 	if r.Policy.ReadTitle != nil && strings.TrimSpace(p.Title) == "" {
 		r.FailOpen.Note(CauseTitleUnread)
 	}

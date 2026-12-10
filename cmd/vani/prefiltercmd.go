@@ -88,6 +88,13 @@ const usTownList = "internal/location/us.go (usCityNames)"
 // prefilterOf applies p's exclusions and title reading to every record;
 // protect says which postings are marked. It reads only.
 func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posting.Key) bool, sc pipeline.ReopenScope) prefilterReport {
+	if protect != nil {
+		if prev := p.Protect; prev != nil {
+			p = p.WithProtect(func(k posting.Key) bool { return prev(k) || protect(k) })
+		} else {
+			p = p.WithProtect(protect)
+		}
+	}
 	rep := prefilterReport{ByReason: map[string]int{}, RoleFit: map[string]int{}}
 	ch := pipeline.ExclusionChanges(recs, p, protect)
 	places := map[string]int{}
@@ -126,7 +133,11 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 		if r.Status == posting.Live {
 			rep.Live++
 		}
-		_, reason, drop := p.EvaluatePosting(r.Posting)
+		post := r.Posting
+		if post.Key == "" {
+			post.Key = r.Key
+		}
+		_, reason, drop := p.EvaluatePosting(post)
 		if !drop {
 			continue
 		}

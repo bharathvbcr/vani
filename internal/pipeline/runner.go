@@ -497,6 +497,17 @@ type DropPolicy struct {
 	// (config.Exclude.LocationUnreadable); nil reports nothing. The exclusion
 	// stage counts such a posting as kept unchecked (CauseLocationUnreadable).
 	ExcludeUnreadable func(p posting.Posting) bool
+	// Protect reports postings that exclusions must not drop (user-marked
+	// postings, or all postings when the marks directory is unreadable); nil
+	// protects nothing. Only non-empty posting keys are checked, so synthetic
+	// title-only checks never bypass exclusions.
+	Protect func(posting.Key) bool
+}
+
+// WithProtect returns a copy of p with Protect set to protect.
+func (p DropPolicy) WithProtect(protect func(posting.Key) bool) DropPolicy {
+	p.Protect = protect
+	return p
 }
 
 // TitleBackend is the backend name a title reading is recorded under.
@@ -513,6 +524,9 @@ const AnnExcluded = "exclude.matched"
 // excluded reports the drop reason p's exclusions give post, if any.
 func (p DropPolicy) excluded(post posting.Posting) (string, bool) {
 	if p.Exclude == nil {
+		return "", false
+	}
+	if post.Key != "" && p.Protect != nil && p.Protect(post.Key) {
 		return "", false
 	}
 	why, ok := p.Exclude(post)
