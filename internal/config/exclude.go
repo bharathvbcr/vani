@@ -280,10 +280,6 @@ func (x Exclude) onlyUnjudged(o locationOptions) bool {
 	return !o.remote || remoteMatch(x.OnlyLocations, o.scope, false) == ""
 }
 
-// usPlace is matched by an entry naming the country of a place in the US,
-// which the board need not have written.
-const usPlace = "united states usa us"
-
 // optionMatch returns the first entry that matches one option of a place, or
 // "". A state entry ("TX", "Washington") compares with a US option's state
 // code only, so "Washington" is not Washington, DC; on an option with no
@@ -296,11 +292,9 @@ const usPlace = "united states usa us"
 // US" is not the US).
 func optionMatch(entries []string, o location.Option) string {
 	text := location.NormArea(o.Text)
-	switch {
-	case o.Verdict == location.VerdictUS:
-		text += " " + usPlace
-	case o.Country != "":
-		text += " " + location.NormArea(o.Country)
+	country := location.NormArea(o.Country)
+	if o.Verdict != location.VerdictUS && country != "" {
+		text += " " + country
 	}
 	for _, e := range entries {
 		n := location.NormArea(e)
@@ -313,8 +307,14 @@ func optionMatch(entries []string, o location.Option) string {
 			}
 			continue
 		}
-		if namesUS(n) && o.Verdict != location.VerdictUS {
+		if namesUS(n) {
+			if o.Verdict == location.VerdictUS {
+				return e
+			}
 			continue
+		}
+		if namesUK(n) && country == "united kingdom" {
+			return e
 		}
 		if containsWord(text, n) {
 			return e
@@ -327,6 +327,16 @@ func optionMatch(entries []string, o location.Option) string {
 func namesUS(n string) bool {
 	switch n {
 	case "united states", "usa", "us", "u s", "u s a", "united states of america", "america":
+		return true
+	}
+	return false
+}
+
+// namesUK reports whether a folded entry names the United Kingdom.
+// "england" is intentionally omitted so it does not match Scotland or New England.
+func namesUK(n string) bool {
+	switch n {
+	case "uk", "u k", "united kingdom", "the uk", "the united kingdom", "great britain", "britain", "gb":
 		return true
 	}
 	return false
@@ -348,21 +358,35 @@ func remoteMatch(entries []string, scope string, all bool) string {
 	first := ""
 	for _, part := range strings.Split(scope, ",") {
 		s := location.NormArea(part)
-		switch {
-		case s == "us": // location.Parse's name for every US scope
-			s = usPlace
-		case !all && (s == "anywhere" || s == "north america" || s == "americas"):
-			// A remote role open anywhere, or across the Americas, can be
-			// done from the US: only_locations naming the US keeps it, as
-			// location.InUS reads it. exclude.locations (all) does not widen
-			// this way, so excluding the US never drops a worldwide role.
-			s += " " + usPlace
-		}
+		// location.Parse normalizes every US remote scope to "US". A remote
+		// role open anywhere, or across the Americas, can be done from the US:
+		// only_locations (!all) naming the US or a US state keeps it, as
+		// location.InUS reads it. exclude.locations (all) does not widen this
+		// way, so excluding the US or a state never drops a worldwide role.
+		usScope := s == "us" || (!all && (s == "anywhere" || s == "north america" || s == "americas"))
 		m := ""
-		for _, e := range entries {
-			if n := location.NormArea(e); s != "" && containsWord(s, n) {
-				m = e
-				break
+		if s != "" {
+			for _, e := range entries {
+				n := location.NormArea(e)
+				switch {
+				case namesUS(n):
+					if usScope {
+						m = e
+					}
+				case s == "uk" && namesUK(n):
+					m = e
+				case !all && usScope:
+					if _, ok := location.StateCode(e); ok {
+						m = e
+					} else if containsWord(s, n) {
+						m = e
+					}
+				case containsWord(s, n):
+					m = e
+				}
+				if m != "" {
+					break
+				}
 			}
 		}
 		switch {
