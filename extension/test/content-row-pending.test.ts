@@ -189,3 +189,132 @@ describe("the worker", () => {
     expect(asks("jobRow").length).toBe(n);
   });
 });
+
+describe("decoupled form-page row lookups", () => {
+  test("standalone /apply page with 3+ form fields and no job description calls jobRow once, keeps relevance undefined, and renders repeat-apply and form-note card", async () => {
+    const p = createFakePage("https://company.example/careers/4012/apply", ["Full name", "Email address", "Phone number"], null);
+    const localSent: Array<{ type?: string; url?: string }> = [];
+    const localWaiting: Array<{ url: string; reply: (v: unknown) => void }> = [];
+    let localListener: Listener | undefined;
+    const prevChrome = g.chrome;
+    p.install();
+    g.chrome = {
+      runtime: {
+        onMessage: { addListener(cb: Listener) { localListener = cb; } },
+        sendMessage(msg: { type?: string; url?: string }) {
+          localSent.push(msg);
+          if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
+          if (msg.type === "jobRow") return new Promise(resolve => { localWaiting.push({ url: msg.url!, reply: resolve }); });
+          if (msg.type === "similar") return Promise.resolve({ error: "down" });
+          return Promise.resolve({ ok: true });
+        },
+      },
+    };
+    try {
+      await import("../src/content.ts?standalone-apply");
+      await settle();
+      expect(localSent.filter(m => m.type === "jobRow").length).toBe(1);
+      expect(localWaiting.length).toBe(1);
+
+      localWaiting.shift()!.reply({
+        row: null,
+        repeatApply: { count: 1, windowDays: 30, latestTitle: "Staff Engineer", latestAt: "2026-01-01", text: "You applied to Company recently." },
+        formNote: "Application form: 3 required questions.",
+      });
+      await settle();
+
+      const reply = await new Promise<{ relevance?: unknown; repeatApply?: { text: string }; formNote?: string }>(resolve => {
+        localListener!({ type: "scan" }, {}, r => resolve(r as never));
+      });
+      expect(reply.relevance).toBeUndefined();
+      expect(reply.repeatApply?.text).toBe("You applied to Company recently.");
+      expect(reply.formNote).toBe("Application form: 3 required questions.");
+      expect(p.texts.some(t => t.includes("You applied to Company recently."))).toBe(true);
+      expect(p.texts.some(t => t.includes("Application form: 3 required questions."))).toBe(true);
+      expect(localSent.filter(m => m.type === "jobRow").length).toBe(1);
+    } finally {
+      p.restore();
+      g.chrome = prevChrome;
+    }
+  });
+
+  test("cross-origin Greenhouse embed iframe with no job description calls jobRow and displays its repeat-apply warning", async () => {
+    const embedUrl = "https://boards.greenhouse.io/embed/job_app?for=acme&token=4012";
+    const p = createFakePage(embedUrl, ["First Name", "Last Name", "Email"], null);
+    // Simulate a cross-origin iframe: window.top !== window and accessing window.parent.document throws.
+    p.view.top = {};
+    p.view.parent = {
+      get document() {
+        throw new DOMException("Blocked a frame with origin", "SecurityError");
+      },
+    };
+    const localSent: Array<{ type?: string; url?: string }> = [];
+    const localWaiting: Array<{ url: string; reply: (v: unknown) => void }> = [];
+    let localListener: Listener | undefined;
+    const prevChrome = g.chrome;
+    p.install();
+    g.chrome = {
+      runtime: {
+        onMessage: { addListener(cb: Listener) { localListener = cb; } },
+        sendMessage(msg: { type?: string; url?: string }) {
+          localSent.push(msg);
+          if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
+          if (msg.type === "jobRow") return new Promise(resolve => { localWaiting.push({ url: msg.url!, reply: resolve }); });
+          if (msg.type === "similar") return Promise.resolve({ error: "down" });
+          return Promise.resolve({ ok: true });
+        },
+      },
+    };
+    try {
+      await import("../src/content.ts?greenhouse-embed");
+      await settle();
+      expect(localSent.filter(m => m.type === "jobRow")).toEqual([{ type: "jobRow", url: embedUrl }]);
+      expect(localWaiting.length).toBe(1);
+
+      localWaiting.shift()!.reply({
+        row: null,
+        repeatApply: { count: 2, windowDays: 60, latestTitle: "ML Engineer", latestAt: "2026-01-10", text: "You applied to 2 other roles at Acme." },
+      });
+      await settle();
+
+      const reply = await new Promise<{ relevance?: unknown; repeatApply?: { text: string } }>(resolve => {
+        localListener!({ type: "scan" }, {}, r => resolve(r as never));
+      });
+      expect(reply.relevance).toBeUndefined();
+      expect(reply.repeatApply?.text).toBe("You applied to 2 other roles at Acme.");
+      expect(p.texts.some(t => t.includes("You applied to 2 other roles at Acme."))).toBe(true);
+    } finally {
+      p.restore();
+      g.chrome = prevChrome;
+    }
+  });
+
+  test("general non-ATS page with fewer than 3 fields and no readable job description triggers zero jobRow requests", async () => {
+    const p = createFakePage("https://blog.example/post/hello", ["Search"], null);
+    const localSent: Array<{ type?: string; url?: string }> = [];
+    let localListener: Listener | undefined;
+    const prevChrome = g.chrome;
+    p.install();
+    g.chrome = {
+      runtime: {
+        onMessage: { addListener(cb: Listener) { localListener = cb; } },
+        sendMessage(msg: { type?: string; url?: string }) {
+          localSent.push(msg);
+          if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
+          if (msg.type === "similar") return Promise.resolve({ error: "down" });
+          return Promise.resolve({ ok: true });
+        },
+      },
+    };
+    try {
+      await import("../src/content.ts?non-ats-page");
+      await settle();
+      await new Promise(resolve => { localListener!({ type: "scan" }, {}, resolve); });
+      await settle();
+      expect(localSent.filter(m => m.type === "jobRow").length).toBe(0);
+    } finally {
+      p.restore();
+      g.chrome = prevChrome;
+    }
+  });
+});
