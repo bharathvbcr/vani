@@ -18,7 +18,9 @@ func TestUnread(t *testing.T) {
 		want bool
 	}{
 		{map[string]string{"triage.a.reading": "unavailable", "triage.b.reading": "unavailable", "triage.backend": "llm"}, true},
-		{map[string]string{"triage.a.reading": "unavailable", "triage.b.reading": "answered"}, false},
+		{map[string]string{"triage.a.reading": "unavailable", "triage.b.reading": "answered"}, true},
+		{map[string]string{"triage.a.reading": "not_asked", "triage.b.reading": "answered"}, true},
+		{map[string]string{"triage.a.reading": "answered", "triage.b.reading": "answered"}, false},
 		{map[string]string{"triage.a.reading": "refused"}, false},
 		{map[string]string{"triage.backend": "llm"}, false},
 		{map[string]string{}, false},

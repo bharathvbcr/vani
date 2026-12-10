@@ -262,8 +262,9 @@ type Triager struct {
 	ExtraSlots []decide.Slot
 }
 
-// Triage asks D about p.
-func (t Triager) Triage(ctx context.Context, p posting.Posting) (decide.Answer, error) {
+// Triage asks D about p. When slots is non-empty, only those named slots
+// (from the fixture or ExtraSlots) are requested, in their original order.
+func (t Triager) Triage(ctx context.Context, p posting.Posting, slots ...string) (decide.Answer, error) {
 	if t.D == nil {
 		return decide.Answer{}, errors.New("jdtriage: no Decider")
 	}
@@ -274,6 +275,22 @@ func (t Triager) Triage(ctx context.Context, p posting.Posting) (decide.Answer, 
 	q := build(p, s)
 	if len(t.ExtraSlots) > 0 {
 		q.Slots = append(append([]decide.Slot(nil), q.Slots...), t.ExtraSlots...)
+	}
+	if len(slots) > 0 {
+		want := make(map[string]bool, len(slots))
+		for _, name := range slots {
+			want[name] = true
+		}
+		filtered := make([]decide.Slot, 0, len(want))
+		for _, sl := range q.Slots {
+			if want[sl.Name] {
+				filtered = append(filtered, sl)
+			}
+		}
+		if len(filtered) == 0 {
+			return decide.Answer{}, errors.New("jdtriage: no matching slots requested")
+		}
+		q.Slots = filtered
 	}
 	return t.D.Decide(ctx, q)
 }

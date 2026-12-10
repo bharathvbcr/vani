@@ -434,7 +434,7 @@ type fakeTriager struct {
 	calls int
 }
 
-func (f *fakeTriager) Triage(context.Context, posting.Posting) (decide.Answer, error) {
+func (f *fakeTriager) Triage(context.Context, posting.Posting, ...string) (decide.Answer, error) {
 	f.calls++
 	return f.ans, f.err
 }

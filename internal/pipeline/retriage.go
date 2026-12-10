@@ -27,23 +27,20 @@ func outageReading(rd decide.Reading) bool {
 	return rd == decide.Unavailable || rd == decide.NotAsked
 }
 
-// Unread reports whether r was triaged without any backend reading it: it has
-// at least one "triage.<slot>.reading" annotation and every one of them is an
-// outage reading ("unavailable" or "not_asked"). Such a record carries no
-// decision, only an outage. One real reading, a refusal, a failed (unusable)
-// reading or a value that is not a known reading makes it not unread.
+// Unread reports whether r has at least one "triage.<slot>.reading" annotation
+// that is an outage reading ("unavailable" or "not_asked"): either no backend
+// read the posting or a partial outage left some slots unread. A failed
+// (unusable) reading, abstention, refusal or unknown value is not an outage.
 func Unread(r ledger.Record) bool {
-	n := 0
 	for k, v := range r.Annotations {
 		if !strings.HasPrefix(k, ledger.AnnTriagePrefix) || !strings.HasSuffix(k, ledger.AnnTriageSuffixReading) {
 			continue
 		}
-		n++
-		if !outageReading(decide.Reading(v)) {
-			return false
+		if outageReading(decide.Reading(v)) {
+			return true
 		}
 	}
-	return n > 0
+	return false
 }
 
 // retriageable are the statuses a record can reach after an unread triage
@@ -51,12 +48,12 @@ func Unread(r ledger.Record) bool {
 // dropped, dead or duplicate record is left alone.
 var retriageable = map[posting.Status]bool{posting.Unsure: true, posting.Triaged: true, posting.Scored: true, posting.Explained: true}
 
-// RetriageUnread returns every record that was triaged while no backend could
-// read it (before ErrTriageUnavailable kept such postings Live) to Live, so the
-// next run triages it. It forgets the triage, scoring and explanation
-// annotations built on that non-answer and keeps everything else (badges,
-// description hash). The ledger is append-only, so the old events remain as
-// history. With dryRun it only reports. Keys are in ledger order.
+// RetriageUnread returns every record that was triaged with any outage slot
+// reading (before ErrTriageUnavailable kept total and partial outages Live) to
+// Live, so the next run triages it. It forgets the triage, scoring and
+// explanation annotations built on that incomplete answer and keeps everything
+// else (badges, description hash). The ledger is append-only, so the old events
+// remain as history. With dryRun it only reports. Keys are in ledger order.
 func RetriageUnread(ctx context.Context, l ledger.Ledger, now time.Time, dryRun bool) ([]posting.Key, error) {
 	return reopen(ctx, l, now, dryRun, "retriage: no decision backend could read it", func(r ledger.Record) bool {
 		return retriageable[r.Status] && Unread(r)

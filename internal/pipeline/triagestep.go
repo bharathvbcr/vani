@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -103,12 +104,34 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			defer func() { r.Cache.finish(k, key, ans, ok) }()
 		}
 	}
+	saved, missing, hasSaved := savedPartial(rec, r.ModelID)
 	var err error
-	ans, err = r.Triager.Triage(ctx, p)
+	fresh, err := r.Triager.Triage(ctx, p, missing...)
 	if err != nil {
 		return readResult{}, fmt.Errorf("pipeline: triage %s: %w", key, err)
 	}
+	if hasSaved {
+		ans = mergePartialAnswers(saved, fresh)
+	} else {
+		ans = fresh
+	}
 	if noReading(ans) {
+		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
+	}
+	if hasOutage(ans) {
+		if err := ctx.Err(); err != nil {
+			return readResult{}, err
+		}
+		// Bound ledger growth: when reusing a valid saved partial, only emit a
+		// new Live event if at least one previously missing slot now has a
+		// non-outage reading. When !hasSaved (first partial outage or stale
+		// text/ModelID invalidated), persist the new partial readings and
+		// text/model bindings.
+		if !hasSaved || gainedReading(saved, ans) {
+			if err := r.savePartial(ctx, key, rec, ans); err != nil {
+				return readResult{}, err
+			}
+		}
 		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
 	}
 	st, reason := r.Policy.Evaluate(ans)
@@ -122,6 +145,118 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	// Advance forgets an earlier binding it does not set.
 	bindText(ann, p, ledger.AnnTriageDescSHA256, ledger.AnnTriageTitleSHA256, ledger.AnnTriageLocationSHA256)
 	return readResult{ans: ans, status: st, reason: reason, ann: ann, pre: pre}, nil
+}
+
+// savedPartial extracts a reusable partial triage answer from a Live record.
+// It validates AnnTriageModel and all three raw text hashes; any mismatch or
+// missing binding discards the saved partial so the caller asks all slots fresh.
+func savedPartial(rec ledger.Record, modelID string) (saved decide.Answer, missing []string, ok bool) {
+	ann := rec.Annotations
+	if ann[AnnTriageModel] != modelID {
+		return decide.Answer{}, nil, false
+	}
+	if ann[ledger.AnnTriageDescSHA256] == "" || ann[ledger.AnnTriageTitleSHA256] == "" || ann[ledger.AnnTriageLocationSHA256] == "" {
+		return decide.Answer{}, nil, false
+	}
+	if textMoved(rec.Posting, ann) {
+		return decide.Answer{}, nil, false
+	}
+	a := answerFromAnnotations(ann)
+	hasNonOutage := false
+	for name, sr := range a.Slots {
+		if outageReading(sr.Reading) {
+			missing = append(missing, name)
+		} else {
+			hasNonOutage = true
+		}
+	}
+	if !hasNonOutage || len(missing) == 0 {
+		return decide.Answer{}, nil, false
+	}
+	sort.Strings(missing)
+	return a, missing, true
+}
+
+// mergePartialAnswers combines previously saved non-outage slot readings with
+// fresh retry readings for the missing slots. Shadow readings are cleared so
+// partial runs never mix shadow evidence with a different run's primary.
+func mergePartialAnswers(saved, fresh decide.Answer) decide.Answer {
+	merged := decide.Answer{
+		Slots: make(map[string]decide.SlotReading, len(saved.Slots)+len(fresh.Slots)),
+	}
+	for name, sr := range saved.Slots {
+		merged.Slots[name] = sr
+	}
+	for name, sr := range fresh.Slots {
+		if prev, exists := merged.Slots[name]; exists && !outageReading(prev.Reading) {
+			continue
+		}
+		if slotBackend(decide.Answer{}, sr) == "" && fresh.Backend != "" {
+			if sr.Detail != "" {
+				sr.Detail += ";"
+			}
+			sr.Detail += "backend=" + fresh.Backend
+		}
+		merged.Slots[name] = sr
+	}
+	merged.Backend = mergedBackend(merged)
+	return merged
+}
+
+func mergedBackend(a decide.Answer) string {
+	seen := map[string]bool{}
+	var names []string
+	for _, sr := range a.Slots {
+		if outageReading(sr.Reading) {
+			continue
+		}
+		if b := slotBackend(decide.Answer{}, sr); b != "" && !seen[b] {
+			seen[b] = true
+			names = append(names, b)
+		}
+	}
+	if len(names) == 0 {
+		for _, sr := range a.Slots {
+			if b := slotBackend(decide.Answer{}, sr); b != "" && !seen[b] {
+				seen[b] = true
+				names = append(names, b)
+			}
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, "+")
+}
+
+// gainedReading reports whether merged resolved at least one slot that was
+// missing or an outage reading in saved.
+func gainedReading(saved, merged decide.Answer) bool {
+	for name, sr := range merged.Slots {
+		if outageReading(sr.Reading) {
+			continue
+		}
+		if prev, ok := saved.Slots[name]; !ok || outageReading(prev.Reading) {
+			return true
+		}
+	}
+	return false
+}
+
+// savePartial emits a Live ledger event persisting the non-outage and outage
+// slot readings, ModelID, and text-hash bindings. Shadow readings are omitted
+// and any stale triage/category annotations are cleared.
+func (r *Runner) savePartial(ctx context.Context, key posting.Key, rec ledger.Record, ans decide.Answer) error {
+	ans.Shadow = nil
+	ann := triageAnnotations(ans)
+	if r.ModelID != "" {
+		ann[AnnTriageModel] = r.ModelID
+	}
+	bindText(ann, rec.Posting, ledger.AnnTriageDescSHA256, ledger.AnnTriageTitleSHA256, ledger.AnnTriageLocationSHA256)
+	for k := range rec.Annotations {
+		if _, set := ann[k]; !set && (strings.HasPrefix(k, ledger.AnnTriagePrefix) || k == ledger.AnnCategory) {
+			ann[k] = ""
+		}
+	}
+	return r.emit(ctx, key, posting.Live, "partial triage: waiting for unavailable slots", ann)
 }
 
 // preScore runs DevPrism ahead of triage when ScoreFirst is set. It returns

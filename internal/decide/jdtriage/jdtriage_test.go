@@ -238,3 +238,28 @@ func TestTriagerExtraSlotsSingleFlow(t *testing.T) {
 		t.Errorf("last slot = %+v", last)
 	}
 }
+
+func TestTriagerFiltersRequestedSlots(t *testing.T) {
+	c := &capture{}
+	extra := decide.Slot{Name: "category", Options: []string{"ai-engineer", "other"}}
+	tr := Triager{D: c, ExtraSlots: []decide.Slot{extra}}
+	p := posting.Posting{Key: "gh:acme:3", Title: "Engineer"}
+
+	// Request a subset including an ExtraSlot, with duplicates and out-of-order names.
+	if _, err := tr.Triage(context.Background(), p, "category", "work_mode", "work_mode"); err != nil {
+		t.Fatalf("Triage subset failed: %v", err)
+	}
+	if len(c.q.Slots) != 2 || c.q.Slots[0].Name != "work_mode" || c.q.Slots[1].Name != "category" {
+		t.Fatalf("slots = %+v, want [work_mode, category] in fixture+extra order", c.q.Slots)
+	}
+	if err := decide.ValidateQuestion(c.q); err != nil {
+		t.Fatalf("filtered question invalid: %v", err)
+	}
+
+	// Unknown slot names only must return an error without calling D.
+	c = &capture{}
+	tr.D = c
+	if _, err := tr.Triage(context.Background(), p, "nonexistent"); err == nil || c.q.Task != "" {
+		t.Fatalf("unknown slot: err=%v asked=%q", err, c.q.Task)
+	}
+}

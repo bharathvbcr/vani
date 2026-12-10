@@ -47,10 +47,23 @@ func noReading(a decide.Answer) bool {
 	return true
 }
 
+// hasOutage is true when at least one slot of a is an outage reading
+// (Unavailable or NotAsked). A partial outage keeps the posting Live so the
+// next run backfills only the missing slots instead of advancing to Unsure.
+func hasOutage(a decide.Answer) bool {
+	for _, sr := range a.Slots {
+		if outageReading(sr.Reading) {
+			return true
+		}
+	}
+	return false
+}
+
 // Triager asks the decision backends about a posting. Its answer only
-// annotates; the DropPolicy decides what happens.
+// annotates; the DropPolicy decides what happens. When slots is non-empty,
+// only those named slots are requested (used to backfill missing outage slots).
 type Triager interface {
-	Triage(ctx context.Context, p posting.Posting) (decide.Answer, error)
+	Triage(ctx context.Context, p posting.Posting, slots ...string) (decide.Answer, error)
 }
 
 // Explainer writes a short human-readable reason a posting ranked as it did.

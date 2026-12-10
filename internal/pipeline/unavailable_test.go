@@ -27,18 +27,30 @@ func TestTriageWithNoReadingStaysLive(t *testing.T) {
 	}
 }
 
-// One unavailable slot beside a real reading is still an unsure posting.
+// One unavailable slot beside an answered slot is a partial outage: the posting
+// stays live with the answered slot saved so the next run backfills only the
+// missing slot instead of demoting it to unsure.
 func TestPartlyUnavailableIsStillUnsure(t *testing.T) {
 	ans := decide.Answer{Backend: "llm", Slots: map[string]decide.SlotReading{
 		"remote": {Reading: decide.Unavailable, Detail: "error"},
 		"level":  {Reading: decide.Answered, Value: "senior"},
 	}}
 	r, l, k := runnerWith(t, ans, nil)
-	if err := r.Advance(ctx, k); err != nil {
-		t.Fatal(err)
+	err := r.Advance(ctx, k)
+	if !errors.Is(err, ErrTriageUnavailable) {
+		t.Fatalf("err = %v, want ErrTriageUnavailable", err)
 	}
 	got := rec(t, l, k)
-	if got.Annotations["triage.unsure"] == "" {
-		t.Fatalf("status %s, annotations %v: want an unsure triage", got.Status, got.Annotations)
+	if got.Status != posting.Live {
+		t.Fatalf("status %s, want live", got.Status)
+	}
+	if got.Annotations["triage.unsure"] != "" {
+		t.Fatalf("unexpected triage.unsure = %q on partial outage", got.Annotations["triage.unsure"])
+	}
+	if got.Annotations["triage.level"] != "senior" || got.Annotations["triage.level.reading"] != "answered" {
+		t.Fatalf("answered slot not saved on live record: %v", got.Annotations)
+	}
+	if got.Annotations["triage.remote.reading"] != "unavailable" {
+		t.Fatalf("unavailable slot not recorded on live record: %v", got.Annotations)
 	}
 }

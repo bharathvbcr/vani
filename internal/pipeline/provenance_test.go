@@ -27,7 +27,7 @@ type postingTriager struct {
 	got []posting.Posting
 }
 
-func (p *postingTriager) Triage(_ context.Context, q posting.Posting) (decide.Answer, error) {
+func (p *postingTriager) Triage(_ context.Context, q posting.Posting, _ ...string) (decide.Answer, error) {
 	p.got = append(p.got, q)
 	return p.ans, nil
 }

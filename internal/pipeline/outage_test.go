@@ -58,10 +58,9 @@ func TestOutageAnswerKeepsThePostingLive(t *testing.T) {
 
 // Failed is a backend's unusable reading of this posting (an unparseable reply,
 // a value outside the options), not an outage: asking again would repeat it
-// every run and leave the posting Live and invisible. An answer made only of
-// Failed, or of Failed beside outage readings, goes to the DropPolicy and
-// becomes Unsure, as it did before outages were retried, and one Advance asks
-// the backends once.
+// every run and leave the posting Live and invisible. An answer made of Failed
+// slots (without outage readings) goes to the DropPolicy and becomes Unsure,
+// and one Advance asks the backends once.
 func TestFailedReadingsAreUnsureNotOutages(t *testing.T) {
 	cases := []struct {
 		name string
@@ -69,9 +68,6 @@ func TestFailedReadingsAreUnsureNotOutages(t *testing.T) {
 	}{
 		{"every slot failed", slots(map[string]decide.Reading{"remote": decide.Failed, "level": decide.Failed})},
 		{"one failed slot", slots(map[string]decide.Reading{"remote": decide.Failed})},
-		{"failed beside unavailable", slots(map[string]decide.Reading{"remote": decide.Failed, "level": decide.Unavailable})},
-		{"failed beside not asked", slots(map[string]decide.Reading{"remote": decide.NotAsked, "level": decide.Failed})},
-		{"failed, unavailable and not asked", slots(map[string]decide.Reading{"remote": decide.Failed, "level": decide.Unavailable, "cat": decide.NotAsked})},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -104,7 +100,6 @@ func TestRealReadingsAreStillTriaged(t *testing.T) {
 	}{
 		{"answered beside failed", slots(map[string]decide.Reading{"remote": decide.Failed, "level": decide.Answered})},
 		{"answered remote beside failed level", slots(map[string]decide.Reading{"remote": decide.Answered, "level": decide.Failed})},
-		{"answered beside not asked", slots(map[string]decide.Reading{"remote": decide.NotAsked, "level": decide.Answered})},
 		{"every slot abstained", slots(map[string]decide.Reading{"remote": decide.Abstained, "level": decide.Abstained})},
 		{"abstained beside failed", slots(map[string]decide.Reading{"remote": decide.Abstained, "level": decide.Failed})},
 		{"refused", slots(map[string]decide.Reading{"remote": decide.Refused, "level": decide.Refused})},
@@ -249,7 +244,7 @@ type cancelTriager struct {
 	rd     decide.Reading
 }
 
-func (c cancelTriager) Triage(context.Context, posting.Posting) (decide.Answer, error) {
+func (c cancelTriager) Triage(context.Context, posting.Posting, ...string) (decide.Answer, error) {
 	c.cancel()
 	return slots(map[string]decide.Reading{"remote": c.rd}), nil
 }
@@ -322,10 +317,10 @@ func TestUnreadCoversEveryOutageReading(t *testing.T) {
 		{"one unavailable slot", map[string]string{"triage.a.reading": "unavailable", "triage.backend": "llm"}, true},
 		{"all failed", map[string]string{"triage.a.reading": "failed", "triage.b.reading": "failed"}, false},
 		{"one failed slot", map[string]string{"triage.a.reading": "failed", "triage.backend": "llm"}, false},
-		{"failed, unavailable, not asked", map[string]string{"triage.a.reading": "failed", "triage.b.reading": "unavailable", "triage.c.reading": "not_asked"}, false},
-		{"failed with not asked", map[string]string{"triage.a.reading": "failed", "triage.b.reading": "not_asked"}, false},
+		{"failed, unavailable, not asked", map[string]string{"triage.a.reading": "failed", "triage.b.reading": "unavailable", "triage.c.reading": "not_asked"}, true},
+		{"failed with not asked", map[string]string{"triage.a.reading": "failed", "triage.b.reading": "not_asked"}, true},
 		{"failed with answered", map[string]string{"triage.a.reading": "failed", "triage.b.reading": "answered"}, false},
-		{"not asked with answered", map[string]string{"triage.a.reading": "not_asked", "triage.b.reading": "answered"}, false},
+		{"not asked with answered", map[string]string{"triage.a.reading": "not_asked", "triage.b.reading": "answered"}, true},
 		{"failed with abstained", map[string]string{"triage.a.reading": "failed", "triage.b.reading": "abstained"}, false},
 		{"all abstained", map[string]string{"triage.a.reading": "abstained"}, false},
 		{"failed with refused", map[string]string{"triage.a.reading": "failed", "triage.b.reading": "refused"}, false},
@@ -365,6 +360,8 @@ func TestRetriageUnreadBackfillsUnavailableAndNotAskedOnly(t *testing.T) {
 	}
 	stuck := []posting.Key{
 		mk("1", slots(map[string]decide.Reading{"remote": decide.Unavailable, "level": decide.Unavailable}), false),
+		mk("10", slots(map[string]decide.Reading{"remote": decide.Failed, "level": decide.Unavailable, "cat": decide.NotAsked}), false),
+		mk("11", slots(map[string]decide.Reading{"remote": decide.Answered, "level": decide.Unavailable}), false),
 		mk("2", slots(map[string]decide.Reading{"remote": decide.NotAsked, "level": decide.NotAsked}), false),
 		mk("3", slots(map[string]decide.Reading{"remote": decide.NotAsked, "level": decide.Unavailable}), false),
 	}
@@ -374,9 +371,8 @@ func TestRetriageUnreadBackfillsUnavailableAndNotAskedOnly(t *testing.T) {
 		mk("6", slots(map[string]decide.Reading{"remote": decide.Refused}), false),
 		mk("7", slots(map[string]decide.Reading{"remote": decide.Unavailable}), true), // seen in a digest
 		// A backend's unusable reading is a verdict about this text, not an outage:
-		// it is not backfilled, alone or beside outage readings.
+		// without any outage slot it is not backfilled.
 		mk("9", slots(map[string]decide.Reading{"remote": decide.Failed, "level": decide.Failed}), false),
-		mk("10", slots(map[string]decide.Reading{"remote": decide.Failed, "level": decide.Unavailable, "cat": decide.NotAsked}), false),
 	}
 	// A malformed reading value is not guessed at.
 	bad := ghPost(t, "8", "jd 8")

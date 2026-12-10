@@ -26,7 +26,7 @@ type seqTriager struct {
 	err     error
 }
 
-func (s *seqTriager) Triage(context.Context, posting.Posting) (decide.Answer, error) {
+func (s *seqTriager) Triage(context.Context, posting.Posting, ...string) (decide.Answer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.log.add("triage")
