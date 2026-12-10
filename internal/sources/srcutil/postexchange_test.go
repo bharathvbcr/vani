@@ -1,10 +1,12 @@
 package srcutil
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
@@ -69,4 +71,93 @@ func TestPostExchangeFailures(t *testing.T) {
 	if _, err := PostExchange(context.Background(), nil, exURL, nil, nil, "", 0); err == nil {
 		t.Fatal("nil doer succeeded")
 	}
+}
+
+func TestPostBodyLimitCheckRetriesAndRecordsThrottle(t *testing.T) {
+	noWait(t)
+	is429 := func(b []byte) bool { return bytes.Contains(b, []byte("429")) }
+
+	t.Run("recovers on retry", func(t *testing.T) {
+		d := exchangeDoer(
+			srctest.Reply{Status: 200, Body: []byte(`{"error":"upstream 429"}`)},
+			srctest.Reply{Status: 200, Body: []byte(`{"ok":true}`)},
+		)
+		nowT := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		th := NewHostThrottle(nil, func() time.Time { return nowT })
+		ctx := WithHostThrottle(context.Background(), th)
+		body, err := PostBodyLimitCheck(ctx, d, exURL, []byte("req"), nil, "", 0, is429)
+		if err != nil || string(body) != `{"ok":true}` {
+			t.Fatalf("got %q, %v", body, err)
+		}
+		if len(d.Requests()) != 2 {
+			t.Fatalf("requests = %d, want 2", len(d.Requests()))
+		}
+		if cd := th.Cooldowns(); len(cd) != 0 {
+			t.Fatalf("recovered request left cooldown: %+v", cd)
+		}
+	})
+
+	t.Run("gives up and records HostThrottle without calling answered", func(t *testing.T) {
+		var rs []srctest.Reply
+		for range maxAttempts + 2 {
+			rs = append(rs, srctest.Reply{Status: 200, Body: []byte(`{"error":"upstream 429"}`)})
+		}
+		d := exchangeDoer(rs...)
+		nowT := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		th := NewHostThrottle(nil, func() time.Time { return nowT })
+		ctx := WithHostThrottle(context.Background(), th)
+		_, err := PostBodyLimitCheck(ctx, d, exURL, []byte("req"), nil, "", 0, is429)
+		var rl *RateLimitedError
+		if !errors.As(err, &rl) || !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("err = %v, want *RateLimitedError", err)
+		}
+		if rl.Attempts != maxAttempts || len(d.Requests()) != maxAttempts {
+			t.Fatalf("attempts = %d, requests = %d, want %d", rl.Attempts, len(d.Requests()), maxAttempts)
+		}
+		cd := th.Cooldowns()
+		if c, ok := cd["example.test"]; !ok || c.Runs != 1 {
+			t.Fatalf("cooldowns = %+v, want example.test with Runs=1", cd)
+		}
+	})
+
+	t.Run("respects retry budget and hostBlocked immediately", func(t *testing.T) {
+		d := exchangeDoer(
+			srctest.Reply{Status: 200, Body: []byte(`{"error":"upstream 429"}`)},
+			srctest.Reply{Status: 200, Body: []byte(`{"ok":true}`)},
+		)
+		nowT := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		th := NewHostThrottle(map[string]HostCooldown{
+			"example.test": {Runs: 2, Last: nowT.Add(-time.Minute)}, // inside 15m backoff window -> hostBlocked
+		}, func() time.Time { return nowT })
+		ctx := WithHostThrottle(context.Background(), th)
+		_, err := PostBodyLimitCheck(ctx, d, exURL, []byte("req"), nil, "", 0, is429)
+		if !errors.Is(err, ErrRateLimited) || len(d.Requests()) != 0 {
+			t.Fatalf("blocked host: err=%v, requests=%d", err, len(d.Requests()))
+		}
+
+		// Zero retry budget stops after 1 attempt without retrying.
+		d2 := exchangeDoer(
+			srctest.Reply{Status: 200, Body: []byte(`{"error":"upstream 429"}`)},
+			srctest.Reply{Status: 200, Body: []byte(`{"ok":true}`)},
+		)
+		ctxBudget := WithRetryBudget(context.Background(), 0)
+		_, err = PostBodyLimitCheck(ctxBudget, d2, exURL, []byte("req"), nil, "", 0, is429)
+		var rl *RateLimitedError
+		if !errors.As(err, &rl) || rl.Attempts != 1 || len(d2.Requests()) != 1 {
+			t.Fatalf("zero budget: err=%v, requests=%d", err, len(d2.Requests()))
+		}
+	})
+
+	t.Run("non-matching body or nil predicate skips retries", func(t *testing.T) {
+		d := exchangeDoer(srctest.Reply{Status: 200, Body: []byte(`{"error":"not found"}`)})
+		body, err := PostBodyLimitCheck(context.Background(), d, exURL, []byte("req"), nil, "", 0, is429)
+		if err != nil || string(body) != `{"error":"not found"}` || len(d.Requests()) != 1 {
+			t.Fatalf("non-matching: body=%q err=%v reqs=%d", body, err, len(d.Requests()))
+		}
+		d2 := exchangeDoer(srctest.Reply{Status: 200, Body: []byte(`{"error":"upstream 429"}`)})
+		body, err = PostBodyLimitCheck(context.Background(), d2, exURL, []byte("req"), nil, "", 0, nil)
+		if err != nil || len(d2.Requests()) != 1 {
+			t.Fatalf("nil predicate: body=%q err=%v reqs=%d", body, err, len(d2.Requests()))
+		}
+	})
 }

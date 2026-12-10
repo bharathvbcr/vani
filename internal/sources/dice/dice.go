@@ -37,9 +37,10 @@
 //   - Dice's upstream search rate-limits after a few fast 100-row calls, and
 //     says so as a tool error, not an HTTP status: "API request failed with
 //     status 502: The Job Search API request failed with status 429". Such an
-//     error is returned as a *srcutil.RateLimitedError for mcp.dice.com, so the
-//     run reads the board as rate limited (retry next run), not broken. Any
-//     other tool error fails the board as a plain error.
+//     error is classified as HTTP 429 inside srcutil via mcphttp's rate-limit
+//     predicate, so it retries with backoff, records on HostThrottle, and is
+//     returned as a *srcutil.RateLimitedError for mcp.dice.com if retries give
+//     up. Any other tool error fails the board as a plain error.
 //
 // Listing. The board token is "dice" and the board needs at least one search
 // term; each term is a keyword, read 100 rows a page from page 1 to the
@@ -186,13 +187,15 @@ type Stats struct {
 	// terms: a row served again on a later page of the same search is not read
 	// twice (it is Repeated), and a row in two terms' searches is read once per
 	// term. Compare it with Matched, which is what the terms counted.
-	// Read, Tolerated, Repeated, ShortSearches and Searches are diagnostics
-	// only: they say whether a listing came up short of what Dice counted, and
-	// change nothing about how it is returned or reconciled.
+	// Read, Repeated, ShortSearches and Searches are diagnostics only: they
+	// explain how a listing compared with what Dice counted without changing
+	// how it is returned or reconciled.
 	Read int `json:"read,omitempty"`
 	// Tolerated is the rows short of a search's total that the last page's
 	// hundredth allowance (shortfall) accepted, summed. 0 when every search was
-	// read to its total.
+	// read to its total. Carried into boardFetch.Short so a non-windowed Dice
+	// board reconciles via ReconcileShort and holds absent postings instead of
+	// aging them out; windowed boards still use ReconcileWindow.
 	Tolerated int `json:"tolerated,omitempty"`
 	// Repeated is the rows skipped because an earlier page of the same search
 	// had already served the guid: the sign of rows shifting mid-walk.
@@ -369,6 +372,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, fmt.Errorf("dice %q: %w", b.Token, err)
 	}
+	c.RateLimited = rateLimitRE.MatchString
 	if err := c.Open(ctx); err != nil {
 		return nil, fmt.Errorf("dice %q: %w", b.Token, err)
 	}
