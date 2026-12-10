@@ -714,7 +714,6 @@ func UserPrompt(req Request) (string, error) {
 	held.scrub(reflect.ValueOf(&page).Elem()) // the one choke point: no string reaches the prompt unchecked
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
 	enc.SetIndent("", " ")
 	if err := enc.Encode(page); err != nil {
 		return "", fmt.Errorf("autofill: encode page: %w", err)
