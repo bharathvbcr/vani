@@ -740,9 +740,27 @@ export function comboOptions(el: HTMLElement): string[] {
   return Array.from(lb.querySelectorAll("[role=option]")).map(o => ownText(o)).filter(Boolean).slice(0, 500);
 }
 
+const NON_EDITABLE_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset", "image", "checkbox", "radio", "file", "password", "range", "color"]);
+
+/** An editable <input> with aria-haspopup="dialog" or "grid": typed directly via writeKept, not blocked as manual. */
+export function isEditableDialogInput(el: HTMLElement): boolean {
+  const hp = el.getAttribute("aria-haspopup");
+  if (hp !== "dialog" && hp !== "grid") return false;
+  if (el.localName !== "input") return false;
+  const i = el as HTMLInputElement;
+  if (i.readOnly || el.getAttribute("aria-readonly") === "true") return false;
+  return !NON_EDITABLE_INPUT_TYPES.has((i.type || "").toLowerCase());
+}
+
+/** A combobox or listbox control inside a split field (never a native <select> or an editable dialog input). */
+export function isComboPart(el: HTMLElement): boolean {
+  if (el.localName === "select" || isEditableDialogInput(el)) return false;
+  return isCombo(el) || el.getAttribute("role") === "listbox";
+}
+
 function comboManual(el: HTMLElement): string {
   const hp = el.getAttribute("aria-haspopup");
-  return hp === "dialog" || hp === "grid" ? "date or dialog picker" : "";
+  return (hp === "dialog" || hp === "grid") && !isEditableDialogInput(el) ? "date or dialog picker" : "";
 }
 
 /** Does this widget take several values (it is filled by choosing each, not one)? */
@@ -873,7 +891,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         } else if (kind !== "file" && kind !== "password") {
           info.value = i.value ? [i.value] : [];
           const hp = el.getAttribute("aria-haspopup");
-          if (hp === "dialog" || hp === "grid") manual = "date or dialog picker";
+          if ((hp === "dialog" || hp === "grid") && !isEditableDialogInput(el)) manual = "date or dialog picker";
           else if (i.type === "week") manual = "week picker"; // no saved answer is a week
           else if (i.readOnly && kind !== "date") manual = "read-only field (picker)";
         }
@@ -1035,7 +1053,10 @@ function ids(r: FieldRef): string[] {
 }
 
 function datePart(r: FieldRef): DatePart | "" {
-  if (!nativeSingle(r)) return "";
+  const el = r.els[0];
+  if (!el || r.els.length !== 1 || isPromptInput(el)) return "";
+  const ok = nativeSingle(r) !== null || (r.widget === "combobox" && !r.info.multi && !r.manual);
+  if (!ok) return "";
   for (const h of ownHints(r)) {
     const p = datePartRole({ label: h, ids: [] });
     if (p) return p;
@@ -1052,6 +1073,7 @@ function together(a: HTMLElement, b: HTMLElement): boolean {
 
 function partValue(el: HTMLElement): string {
   if (el.localName === "select") { const s = el as HTMLSelectElement; return s.selectedIndex >= 0 && s.value !== "" ? clean(s.options[s.selectedIndex]!.text) : ""; }
+  if (isComboPart(el)) return readWidgetValue(el)[0] ?? "";
   return clean((el as HTMLInputElement).value);
 }
 
