@@ -2,7 +2,7 @@
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
-import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
+import { BankMutationError, type CaptureReply, type ExtensionToBackground, type FillReply, type MutationReply, type ScanReply, type ToContent, classifyBankError, unwrapMutationReply } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
 import { type Offer, offerSubject } from "./applied";
@@ -25,12 +25,93 @@ import { resumeRow } from "./resumerow";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
-import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { type HomeView, bankErrorMessage, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
 function bg<T>(msg: ExtensionToBackground): Promise<T> {
   return chrome.runtime.sendMessage<T>(msg);
+}
+
+/**
+ * Checked RPC client for bank mutations: throws `BankMutationError` whenever a reply has
+ * `ok === false`, an `error` field, a missing payload, or a transport rejection.
+ */
+export async function bgChecked<T>(msg: ExtensionToBackground): Promise<T> {
+  let reply: unknown;
+  try {
+    reply = await bg<unknown>(msg);
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e ?? "");
+    throw new BankMutationError(classifyBankError(e), detail || "extension messaging failed", { cause: e });
+  }
+  return unwrapMutationReply<T>(reply);
+}
+
+export { BankMutationError };
+
+let mutationRetryAction: (() => Promise<void>) | null = null;
+
+/** Show the persistent cross-tab error bar below .nav-tabs with plain copy and optional Retry callback. */
+function showMutationError(err: unknown, actionLabel: string, retry?: () => Promise<void>): void {
+  const bar = $("#mutation-error-bar");
+  const text = $("#mutation-error-text");
+  const retryBtn = $("#mutation-error-retry") as HTMLButtonElement | null;
+  const code = err instanceof BankMutationError ? err.code : classifyBankError(err);
+  const message = bankErrorMessage(code, actionLabel);
+  mutationRetryAction = retry ?? null;
+  if (text) text.textContent = message;
+  if (retryBtn) {
+    retryBtn.hidden = !retry;
+    retryBtn.disabled = false;
+  }
+  if (bar) bar.hidden = false;
+}
+
+/** Hide and clear the persistent mutation error bar. */
+function clearMutationError(): void {
+  mutationRetryAction = null;
+  const bar = $("#mutation-error-bar");
+  const text = $("#mutation-error-text");
+  const retryBtn = $("#mutation-error-retry") as HTMLButtonElement | null;
+  if (text) text.textContent = "";
+  if (retryBtn) retryBtn.disabled = false;
+  if (bar) bar.hidden = true;
+}
+
+const mutationRetryEl = $("#mutation-error-retry") as HTMLButtonElement | null;
+if (mutationRetryEl) {
+  mutationRetryEl.onclick = async () => {
+    const fn = mutationRetryAction;
+    if (!fn) return;
+    mutationRetryEl.disabled = true;
+    try {
+      await fn();
+    } finally {
+      mutationRetryEl.disabled = false;
+    }
+  };
+}
+const mutationDismissEl = $("#mutation-error-dismiss") as HTMLButtonElement | null;
+if (mutationDismissEl) {
+  mutationDismissEl.onclick = () => { clearMutationError(); };
+}
+
+function setModalError(modalSel: string, hasError: boolean): void {
+  const modal = $(modalSel);
+  const card = modal?.querySelector?.(".modal-card") as HTMLElement | null | undefined;
+  card?.classList?.toggle("has-error", hasError);
+}
+
+function highlightSettingError(control: HTMLElement | null): void {
+  const row = control?.closest?.(".setting-row") as HTMLElement | null | undefined;
+  if (!row?.classList) return;
+  row.classList.add("setting-error");
+}
+
+function clearSettingError(control: HTMLElement | null): void {
+  const row = control?.closest?.(".setting-row") as HTMLElement | null | undefined;
+  row?.classList?.remove("setting-error");
 }
 
 /** The frames of a tab whose content script registered with the background (frames.ts). */
@@ -359,11 +440,18 @@ function render(): void {
     del.textContent = "Del";
     del.title = `Forget "${a.key}"`;
     del.onclick = async () => {
-      if (confirm(`Forget "${a.key}"?`)) {
-        await bg({ type: "deleteAnswer", key: a.key });
-        toast("Answer deleted.");
-        await refresh();
-      }
+      if (!confirm(`Forget "${a.key}"?`)) return;
+      const runDelete = async (): Promise<void> => {
+        try {
+          await bgChecked<MutationReply>({ type: "deleteAnswer", key: a.key });
+          clearMutationError();
+          toast("Answer deleted.");
+          await refresh();
+        } catch (e) {
+          showMutationError(e, "delete this answer", runDelete);
+        }
+      };
+      await runDelete();
     };
 
     act.append(copy, edit, del);
@@ -393,11 +481,13 @@ function openEditModal(a: Answer): void {
   ($("#edit-key") as HTMLInputElement).value = a.key;
   ($("#edit-value") as HTMLTextAreaElement).value = a.value.join(", ");
   ($("#edit-review") as HTMLInputElement).checked = !!a.review;
+  setModalError("#modal-edit", false);
   $("#modal-edit").hidden = false;
   ($("#edit-value") as HTMLTextAreaElement).focus();
 }
 
 function closeEditModal(): void {
+  setModalError("#modal-edit", false);
   $("#modal-edit").hidden = true;
   editingKey = null;
 }
@@ -406,17 +496,28 @@ $("#modal-edit-close").onclick = closeEditModal;
 $("#modal-edit-cancel").onclick = closeEditModal;
 $("#modal-edit-save").onclick = async () => {
   if (!bankReady || !editingKey) return;
-  const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
-  const review = ($("#edit-review") as HTMLInputElement).checked;
-  const a = current ? ownAnswer(current.answers, editingKey) : undefined;
-  const kind = a?.kind ?? "text";
-  const val = kind === "checkbox" || kind === "select" || kind === "radio"
-    ? next.split(",").map(s => s.trim()).filter(Boolean)
-    : [next];
-  await bg({ type: "editAnswer", key: editingKey, value: val, review });
-  closeEditModal();
-  toast("Answer updated.");
-  await refresh();
+  const key = editingKey;
+  const runEdit = async (): Promise<void> => {
+    const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
+    const review = ($("#edit-review") as HTMLInputElement).checked;
+    const a = current ? ownAnswer(current.answers, key) : undefined;
+    const kind = a?.kind ?? "text";
+    const val = kind === "checkbox" || kind === "select" || kind === "radio"
+      ? next.split(",").map(s => s.trim()).filter(Boolean)
+      : [next];
+    try {
+      await bgChecked<MutationReply>({ type: "editAnswer", key, value: val, review });
+      setModalError("#modal-edit", false);
+      clearMutationError();
+      closeEditModal();
+      toast("Answer updated.");
+      await refresh();
+    } catch (e) {
+      setModalError("#modal-edit", true);
+      showMutationError(e, "save your edit", runEdit);
+    }
+  };
+  await runEdit();
 };
 
 // --- interactive add modal -------------------------------------------------------------
@@ -426,6 +527,7 @@ function openAddModal(label?: string): void {
   ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
   ($("#add-value") as HTMLTextAreaElement).value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
+  setModalError("#modal-add", false);
   $("#modal-add").hidden = false;
   if (typeof label === "string" && label) {
     ($("#add-value") as HTMLTextAreaElement).focus();
@@ -435,6 +537,7 @@ function openAddModal(label?: string): void {
 }
 
 function closeAddModal(): void {
+  setModalError("#modal-add", false);
   $("#modal-add").hidden = true;
 }
 
@@ -460,22 +563,31 @@ $("#modal-add-save").onclick = async () => {
     required: false,
     value: [val],
   };
-  const r = await bg<CaptureReply | { error?: string } | undefined>({
-    type: "capture",
-    host: BASICS_HOST,
-    fields: [f],
-  });
-  if (r && "added" in r) {
-    if (review) {
-      const key = answerKey(f);
-      await bg({ type: "editAnswer", key, value: [val], review: true });
+  const runAdd = async (): Promise<void> => {
+    try {
+      const r = await bgChecked<CaptureReply>({
+        type: "capture",
+        host: BASICS_HOST,
+        fields: [f],
+      });
+      if (!("added" in r)) {
+        throw new BankMutationError("unknown", "unexpected capture reply");
+      }
+      if (review) {
+        const key = answerKey(f);
+        await bgChecked<MutationReply>({ type: "editAnswer", key, value: [val], review: true });
+      }
+      setModalError("#modal-add", false);
+      clearMutationError();
+      closeAddModal();
+      toast("Answer added to bank.");
+      await refresh();
+    } catch (e) {
+      setModalError("#modal-add", true);
+      showMutationError(e, "add this answer", runAdd);
     }
-    closeAddModal();
-    toast("Answer added to bank.");
-    await refresh();
-  } else {
-    toast("Could not save answer.");
-  }
+  };
+  await runAdd();
 };
 
 // --- your basics ---------------------------------------------------------------------
@@ -601,13 +713,19 @@ async function saveBasics(): Promise<void> {
     return;
   }
   let reply: unknown;
+  let captureErr: unknown = null;
   try {
-    reply = fields.length > 0 ? await bg<CaptureReply | { error?: string } | undefined>({ type: "capture", host: BASICS_HOST, fields }) : { added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 };
+    reply = fields.length > 0 ? await bgChecked<CaptureReply>({ type: "capture", host: BASICS_HOST, fields }) : { added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0 };
+    clearMutationError();
   } catch (e) {
-    reply = { error: friendlyError(e, "the extension did not answer").detail || "the extension did not answer" };
+    captureErr = e;
+    reply = { error: e instanceof BankMutationError ? e.detail : (friendlyError(e, "the extension did not answer").detail || "the extension did not answer") };
   } finally {
     savingBasics = false;
     if (button) button.disabled = false;
+  }
+  if (captureErr) {
+    showMutationError(captureErr, "save your basics", () => saveBasics());
   }
   const o = basicsSaveOutcome(reply);
   const extra = putNotes.length ? ` ${putNotes[0]}` : storedPuts ? ` Saved ${storedPuts} contact ${storedPuts === 1 ? "value" : "values"} in Jarvis.` : "";
@@ -714,8 +832,12 @@ async function runCopy(): Promise<void> {
   for (const key of imported.stored) {
     const answer = ANSWER_KEY_BY_JARVIS[key];
     if (answer && current && ownAnswer(current.answers, answer)) {
-      await bg({ type: "deleteAnswer", key: answer });
-      delete current.answers[answer];
+      try {
+        await bgChecked<MutationReply>({ type: "deleteAnswer", key: answer });
+        delete current.answers[answer];
+      } catch {
+        // Keep the local copy if the delete did not land.
+      }
     }
   }
 }
@@ -2026,8 +2148,25 @@ $("#basic-save").onclick = () => { void saveBasics(); };
 $("#filter").oninput = render;
 $("#selfid").onchange = async () => {
   if (!bankReady) return;
-  await bg({ type: "setSettings", settings: { captureSelfId: ($("#selfid") as HTMLInputElement).checked } });
-  await refresh();
+  const box = $("#selfid") as HTMLInputElement;
+  const next = box.checked;
+  const prev = !next;
+  const runSelfId = async (): Promise<void> => {
+    try {
+      await bgChecked<MutationReply>({ type: "setSettings", settings: { captureSelfId: next } });
+      clearSettingError(box);
+      clearMutationError();
+      await refresh();
+    } catch (e) {
+      box.checked = prev;
+      highlightSettingError(box);
+      showMutationError(e, "save your privacy setting", async () => {
+        box.checked = next;
+        await runSelfId();
+      });
+    }
+  };
+  await runSelfId();
 };
 // "Type into search-as-you-type fields" is kept (chrome.storage.local), so the panel's Fill and the shortcut use it too.
 const typeaheadBox = $("#typeahead") as HTMLInputElement | null;
@@ -2087,10 +2226,28 @@ if (providerSelect) {
 }
 $("#disabled").onchange = async () => {
   if (!bankReady || !current || !host) return;
-  const on = ($("#disabled") as HTMLInputElement).checked;
-  const hosts = withHostDisabled(current.settings.disabledHosts, host, on);
-  await bg({ type: "setSettings", settings: { disabledHosts: hosts } });
-  await refresh();
+  const box = $("#disabled") as HTMLInputElement;
+  const on = box.checked;
+  const prev = !on;
+  const targetHost = host;
+  const runDisabled = async (): Promise<void> => {
+    if (!current) return;
+    const hosts = withHostDisabled(current.settings.disabledHosts, targetHost, on);
+    try {
+      await bgChecked<MutationReply>({ type: "setSettings", settings: { disabledHosts: hosts } });
+      clearSettingError(box);
+      clearMutationError();
+      await refresh();
+    } catch (e) {
+      box.checked = prev;
+      highlightSettingError(box);
+      showMutationError(e, "save your privacy setting", async () => {
+        box.checked = on;
+        await runDisabled();
+      });
+    }
+  };
+  await runDisabled();
 };
 $("#export").onclick = async () => {
   if (!bankReady || !current) return;
@@ -2115,12 +2272,20 @@ $("#import").onchange = async ev => {
   input.value = "";
   if (!file) return;
   if (!confirm("Replace all saved answers with this file?")) return;
-  try {
-    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json: await file.text() });
-    status(r.error ? `Import refused: ${r.error}` : `Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."));
-    toast(r.error ? "Import refused" : `Imported ${r.answers} answers!`);
-    await refresh();
-  } catch (e) { status(`Import failed: ${e instanceof Error ? e.message : String(e)}`); }
+  const json = await file.text();
+  const runImport = async (): Promise<void> => {
+    try {
+      const r = await bgChecked<{ ok: true; answers: number; droppedSecret: number }>({ type: "replaceBank", json });
+      clearMutationError();
+      status(`Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."), "ok");
+      toast(`Imported ${r.answers} answers!`);
+      await refresh();
+    } catch (e) {
+      showMutationError(e, "import answers", runImport);
+      status(`Import failed: ${e instanceof BankMutationError ? bankErrorMessage(e.code) : (e instanceof Error ? e.message : String(e))}`, "error");
+    }
+  };
+  await runImport();
 };
 
 buildBasics();

@@ -480,6 +480,93 @@ export type CaptureReply = Omit<CaptureResult, "bank"> & { unchanged?: number; r
 /** `rev` is the Mac app's revision of `bank`; absent when the bank is kept in the browser (which has none). */
 export type BankReply = { bank: Bank; mode: "mac-app" | "browser"; note: string | null; rev?: number } | { error: string };
 
+/** Machine-readable error codes for bank mutations returned by the background worker. */
+export const BANK_ERROR_CODES = [
+  "quota_exceeded",
+  "host_unreachable",
+  "not_found",
+  "storage_error",
+  "unknown",
+] as const;
+export type BankErrorCode = (typeof BANK_ERROR_CODES)[number];
+
+export function isBankErrorCode(x: unknown): x is BankErrorCode {
+  return typeof x === "string" && (BANK_ERROR_CODES as readonly string[]).includes(x);
+}
+
+/** Failed bank mutation reply; preserves `error` for callers checking `"error" in reply`. */
+export interface MutationFailure {
+  ok: false;
+  error: string;
+  code: BankErrorCode;
+}
+
+/** Shared RPC result envelope for bank mutation messages. */
+export type MutationReply<T extends object = Record<string, never>> =
+  | ({ ok: true } & T)
+  | MutationFailure;
+
+/** Classify a thrown error or error message from bank storage/transport into a BankErrorCode. */
+export function classifyBankError(e: unknown): BankErrorCode {
+  if (e && typeof e === "object" && "code" in e && isBankErrorCode((e as { code: unknown }).code)) {
+    return (e as { code: BankErrorCode }).code;
+  }
+  const name = e instanceof Error ? e.name : "";
+  const msg = e instanceof Error ? e.message : typeof e === "string" ? e : String(e ?? "");
+  const combined = `${name} ${msg}`;
+
+  if (
+    name === "BankUnreachableError" ||
+    /bankunreachable|mac app unreachable|host not found|native host|native messaging|could not establish connection|receiving end does not exist|extension context invalidated|message port closed|disconnected|timed? ?out|mac app is not reachable/i.test(combined)
+  ) {
+    return "host_unreachable";
+  }
+  if (
+    name === "QuotaExceededError" ||
+    /quota_?exceeded|quota_bytes|over the \d+ kb limit|storage.*full|disk full|out of space|too big/i.test(combined)
+  ) {
+    return "quota_exceeded";
+  }
+  if (
+    name === "NotFoundError" ||
+    /\bnot found\b|does not exist|no such answer/i.test(combined)
+  ) {
+    return "not_found";
+  }
+  if (
+    /storage|read-?only|locked|indexeddb|idb|browser did not save|mac app did not save|changed concurrently|chunk|write failed|i\/o error/i.test(combined)
+  ) {
+    return "storage_error";
+  }
+  return "unknown";
+}
+
+/** Error thrown by the popup's checked RPC client when a bank mutation fails. */
+export class BankMutationError extends Error {
+  override name = "BankMutationError";
+  readonly code: BankErrorCode;
+  readonly detail: string;
+
+  constructor(code: BankErrorCode, detail: string, options?: { cause?: unknown }) {
+    super(detail || code, options);
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+/** Validate a background mutation reply, throwing BankMutationError on `{ ok: false }`, `{ error }`, or missing payloads. */
+export function unwrapMutationReply<T>(reply: unknown): T {
+  if (!isRecord(reply)) {
+    throw new BankMutationError("unknown", "no reply from extension background");
+  }
+  if (reply.ok === false || (typeof reply.error === "string" && reply.error.length > 0) || ("error" in reply && reply.error !== undefined && reply.error !== null && reply.error !== "")) {
+    const detail = typeof reply.error === "string" ? reply.error : "mutation failed";
+    const code: BankErrorCode = isBankErrorCode(reply.code) ? reply.code : classifyBankError(detail);
+    throw new BankMutationError(code, detail);
+  }
+  return reply as T;
+}
+
 const COUNTS = ["added", "updated", "skippedSecret", "skippedSelfId", "skippedEmpty"] as const;
 const isCount = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
 

@@ -15,7 +15,7 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
+import { type FillReply, MAX_JOB_URL, type MutationFailure, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, classifyBankError, isPageKind, pageSentURL, senderContext } from "./messages";
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -628,6 +628,12 @@ function jobPageURL(ctx: SenderContext, msg: object): string | { error: string; 
   return url;
 }
 
+/** Convert a thrown bank write error into a typed failure envelope while preserving `error` for legacy callers. */
+function mutationFailure(e: unknown, errorText?: string): MutationFailure {
+  const error = errorText ?? (e instanceof Error ? e.message : String(e));
+  return { ok: false, error, code: classifyBankError(e) };
+}
+
 /**
  * Handle one message from a sender the browser described in `ctx` (messages.ts senderContext), already checked
  * by checkSender. Handlers read the sender only from `ctx`: its tab, frame, URL and origin never come from the message.
@@ -681,7 +687,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       } catch (e) {
         // Say which store refused: "Mac app" and "this browser" fail for different reasons and are fixed in different places.
         const where = mode === "mac-app" ? "the Mac app did not save it" : "this browser did not save it (the Mac app is not reachable)";
-        throw new Error(`${where}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+        return mutationFailure(e, `${where}: ${e instanceof Error ? e.message : String(e)}`);
       }
       if (result) { const { stored: _, ...counts } = result; void logActivity({ event: "capture", host: msg.host, counts }); }
       return result;
@@ -700,29 +706,49 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true };
     }
     case "setSettings":
-      await update(b => ({
-        ...b,
-        settings: {
-          captureSelfId: typeof msg.settings.captureSelfId === "boolean" ? msg.settings.captureSelfId : b.settings.captureSelfId,
-          disabledHosts: Array.isArray(msg.settings.disabledHosts) ? msg.settings.disabledHosts.slice(0, 500).map(String) : b.settings.disabledHosts,
-        },
-      }));
+      try {
+        await update(b => ({
+          ...b,
+          settings: {
+            captureSelfId: typeof msg.settings.captureSelfId === "boolean" ? msg.settings.captureSelfId : b.settings.captureSelfId,
+            disabledHosts: Array.isArray(msg.settings.disabledHosts) ? msg.settings.disabledHosts.slice(0, 500).map(String) : b.settings.disabledHosts,
+          },
+        }));
+      } catch (e) {
+        return mutationFailure(e);
+      }
       void logActivity({ event: "settings" });
       return { ok: true };
     case "deleteAnswer":
-      await patchAnswers([], [msg.key]);
+      try {
+        await patchAnswers([], [msg.key]);
+      } catch (e) {
+        return mutationFailure(e);
+      }
       void logActivity({ event: "delete" });
       return { ok: true };
-    case "editAnswer":
-      await update(b => {
-        const a = ownAnswer(b.answers, msg.key);
-        if (!a || !Array.isArray(msg.value)) return b;
-        const value = msg.value.slice(0, MAX_OPTIONS).map(v => String(v).slice(0, MAX_VALUE_CHARS)).filter(Boolean);
-        const review = typeof msg.review === "boolean" ? msg.review : a.review;
-        return { ...b, answers: { ...b.answers, [msg.key]: { ...a, value, review, updatedAt: new Date().toISOString() } } };
-      });
+    case "editAnswer": {
+      let found = false;
+      try {
+        await update(b => {
+          const a = ownAnswer(b.answers, msg.key);
+          if (!a || !Array.isArray(msg.value)) {
+            const err = new Error("answer not found");
+            err.name = "NotFoundError";
+            throw err;
+          }
+          found = true;
+          const value = msg.value.slice(0, MAX_OPTIONS).map(v => String(v).slice(0, MAX_VALUE_CHARS)).filter(Boolean);
+          const review = typeof msg.review === "boolean" ? msg.review : a.review;
+          return { ...b, answers: { ...b.answers, [msg.key]: { ...a, value, review, updatedAt: new Date().toISOString() } } };
+        });
+      } catch (e) {
+        return mutationFailure(e);
+      }
+      if (!found) return { ok: false, error: "answer not found", code: "not_found" };
       void logActivity({ event: "edit" });
       return { ok: true };
+    }
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
@@ -829,11 +855,15 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true };
     }
     case "replaceBank": {
-      const { bank, droppedSecret } = parseBank(msg.json); // throws on a malformed file
-      await locked(() => replaceBank(bank));
-      const answers = Object.keys(bank.answers).length;
-      void logActivity({ event: "import", counts: { answers, droppedSecret } });
-      return { ok: true, answers, droppedSecret };
+      try {
+        const { bank, droppedSecret } = parseBank(msg.json); // throws on a malformed file
+        await locked(() => replaceBank(bank));
+        const answers = Object.keys(bank.answers).length;
+        void logActivity({ event: "import", counts: { answers, droppedSecret } });
+        return { ok: true, answers, droppedSecret };
+      } catch (e) {
+        return mutationFailure(e);
+      }
     }
     case "frameReady": {
       // Only a content script is in a frame; the popup has no tab and no frameId.
@@ -1001,8 +1031,8 @@ chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {
     return false;
   }
   handle(c.msg, ctx).then(
-    r => sendResponse(r === undefined ? { error: "no result" } : r),
-    (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }),
+    r => sendResponse(r === undefined ? { ok: false, error: "no result", code: "unknown" } : r),
+    (e: unknown) => sendResponse(mutationFailure(e)),
   );
   return true; // reply asynchronously
 });

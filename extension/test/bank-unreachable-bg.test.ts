@@ -152,7 +152,8 @@ describe("a migrated install whose Mac app does not answer", () => {
     ];
     for (const r of replies) {
       expect(typeof r?.error).toBe("string");
-      expect(r.ok).toBeUndefined();
+      expect(r.ok).toBe(false);
+      expect(r.code).toBe("host_unreachable");
     }
     expect(local.vaniBank).toBeUndefined();
     expect(localSets.some(s => "vaniBank" in s)).toBe(false);

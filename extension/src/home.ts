@@ -4,6 +4,7 @@
 import type { Bank } from "./types";
 import { BASICS, basicsValues } from "./basics";
 import type { Coverage } from "./coverage";
+import type { BankErrorCode } from "./messages";
 
 /** idle: nothing Vani can act on here. disabled: the user switched Vani off for this host. error: the page could not be read. */
 export type HomeView = "form" | "job" | "idle" | "disabled" | "error";
@@ -203,4 +204,23 @@ export function friendlyError(e: unknown, fallback = "Something went wrong readi
   const detail = raw.trim().slice(0, MAX_DETAIL);
   const hit = ERROR_RULES.find(([re]) => re.test(detail));
   return { line: hit ? hit[1] : fallback, detail };
+}
+
+const BANK_ERROR_COPY: Record<BankErrorCode, string> = {
+  host_unreachable: "The Vani Apply Mac app is unreachable. Open the Mac app and retry.",
+  quota_exceeded: "Answer bank storage is full. Remove unused answers or free browser storage, then retry.",
+  not_found: "That saved answer could not be found. It may have already been removed.",
+  storage_error: "Browser or app storage could not save your change. Check storage permissions and retry.",
+  unknown: "Your change could not be saved. Try again.",
+};
+
+/**
+ * Plain-language message for a failed bank mutation, mapped strictly from `BankErrorCode`
+ * without exposing stack traces or internal exception names.
+ */
+export function bankErrorMessage(code: BankErrorCode, action?: string): string {
+  const base = BANK_ERROR_COPY[code] ?? BANK_ERROR_COPY.unknown;
+  const label = typeof action === "string" ? action.trim() : "";
+  if (!label) return base;
+  return `Could not ${label}. ${base}`;
 }
