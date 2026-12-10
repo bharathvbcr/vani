@@ -12,9 +12,9 @@ import (
 // RobotsAllows reports whether the robots.txt of host permits Vani to fetch
 // path (an absolute path without a query string). It reads
 // https://host/robots.txt through d under the same bounds as the Crawl-delay
-// read: a 4xx is no robots.txt, which allows; a 5xx, a failed or timed-out
-// request or an oversized file is an error, never "allowed", because a check
-// that could not run must not pass as one that did.
+// read: a 4xx (other than 429) is no robots.txt, which allows; a 429, a 5xx, a
+// failed or timed-out request or an oversized file is an error, never
+// "allowed", because a check that could not run must not pass as one that did.
 func RobotsAllows(ctx context.Context, d egress.Doer, host, path string) (bool, error) {
 	return robotsAllows(ctx, d, host, path, robotsTimeout)
 }

@@ -366,6 +366,47 @@ func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, 
 	return nil
 }
 
+// HostRateLimited records an HTTP 429 received outside DoJSON (a robots.txt
+// read) against ctx's RateFamily pace and HostThrottle, parses any Retry-After
+// header, and returns the resulting *RateLimitedError.
+func HostRateLimited(ctx context.Context, host, method, rawURL string, header http.Header) *RateLimitedError {
+	host = strings.ToLower(host)
+	path := rawURL
+	if u, err := url.Parse(rawURL); err == nil {
+		path = u.Path
+	}
+	familyLimited(ctx, host)
+	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
+	at := now()
+	if t != nil {
+		at = t.clock()
+	}
+	ra, hasRA := retryAfter(header, at)
+	why := "HTTP 429; not retried"
+	if hasRA && ra > 0 {
+		why = fmt.Sprintf("asked to retry after %s; not retried", ra.Round(time.Second))
+	}
+	rl := &RateLimitedError{
+		Host:     host,
+		Method:   method,
+		Path:     path,
+		Attempts: 1,
+		Why:      why,
+		Status:   &egress.StatusError{Code: http.StatusTooManyRequests, Method: method, Host: host},
+		ra:       ra,
+		hasRA:    hasRA,
+	}
+	if t != nil {
+		t.mu.Lock()
+		delete(t.silent, host)
+		e := t.hosts[host]
+		probe := e != nil && e.phase == hostProbe && e.probing == nil && !t.clock().Before(e.until)
+		t.limitedByLocked(host, probe, rl)
+		t.mu.Unlock()
+	}
+	return rl
+}
+
 // admit decides whether a request to host may go out. A non-empty probeWhy
 // says it is the host's probe; an error is a *RateLimitedError for a request
 // that must not be sent. It waits for a probe already out, ending with ctx.
@@ -494,6 +535,10 @@ func (t *HostThrottle) limited(host string, probe bool) { t.limitedBy(host, prob
 func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.limitedByLocked(host, probe, rl)
+}
+
+func (t *HostThrottle) limitedByLocked(host string, probe bool, rl *RateLimitedError) {
 	e := t.hosts[host]
 	if e == nil {
 		if len(t.hosts) >= maxThrottleHosts {

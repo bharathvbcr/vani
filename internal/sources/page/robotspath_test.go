@@ -3,6 +3,8 @@ package page
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +64,7 @@ func TestRobotsAllows(t *testing.T) {
 		{"disallowed", robotsReply(200, "User-agent: *\nDisallow: /\n"), false, false},
 		{"404 is no robots.txt", robotsReply(404, "not found"), true, false},
 		{"403 is no robots.txt too (RFC 9309 4xx)", robotsReply(403, "denied"), true, false},
+		{"429 is rate limited", robotsReply(429, "too many requests"), false, true},
 		{"500 is unknown", robotsReply(500, "oops"), false, true},
 		{"503 is unknown", robotsReply(503, ""), false, true},
 		{"oversized is unknown", robotsReply(200, strings.Repeat("#", maxRobotsBytes+1)), false, true},
@@ -136,6 +139,48 @@ func TestRobotsReadHonoursTheHostThrottle(t *testing.T) {
 	// Another host is read as usual.
 	if got, err := RobotsAllows(ctx, d, "y.example.com", "/p"); err != nil || !got {
 		t.Errorf("other host: %v, %v", got, err)
+	}
+}
+
+// HTTP 429 on /robots.txt fails RobotsAllows and RobotsAllowsPaths closed with
+// ErrRateLimited and records the limit in ctx's HostThrottle.
+func TestRobotsAllows429RecordsHostThrottle(t *testing.T) {
+	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+	ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+	d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {"300"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}, nil
+	}}
+
+	allowed, err := RobotsAllows(ctx, d, "x.example.com", "/p")
+	var rl *srcutil.RateLimitedError
+	if allowed || !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("RobotsAllows 429: got allowed=%v err=%v, want false and *srcutil.RateLimitedError", allowed, err)
+	}
+	// Subsequent RobotsAllowsPaths, HostBlocked, and GetJSON to the same host
+	// are refused by HostThrottle without sending another request.
+	paths, err := RobotsAllowsPaths(ctx, d, "x.example.com", "/p", "/q")
+	if paths != nil || !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Errorf("RobotsAllowsPaths after 429: got %v, %v; want nil and ErrRateLimited", paths, err)
+	}
+	if err := srcutil.HostBlocked(ctx, "x.example.com", http.MethodGet, "https://x.example.com/robots.txt"); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Errorf("HostBlocked after 429: got %v, want ErrRateLimited", err)
+	}
+	var out struct{}
+	if err := srcutil.GetJSON(ctx, d, "https://x.example.com/api/jobs", &out); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Errorf("GetJSON after 429: got %v, want ErrRateLimited", err)
+	}
+	if reqs := d.requests(); len(reqs) != 1 {
+		t.Errorf("requests sent = %v, want only 1", reqs)
+	}
+	if c := th.Cooldowns()["x.example.com"]; c.Runs != 1 || !c.Until.Equal(now.Add(5*time.Minute)) {
+		t.Errorf("cooldown = %+v, want Runs=1 Until=%v", c, now.Add(5*time.Minute))
 	}
 }
 

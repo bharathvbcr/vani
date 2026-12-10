@@ -52,11 +52,11 @@ var delayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
 // crawlDelay fetches https://host/robots.txt through d and returns the
 // Crawl-delay it sets for Vani, in seconds (0 when it sets none).
 //
-// Following RFC 9309 §2.3.1: a 4xx means there is no robots.txt, so no delay.
-// Anything else that does not yield a parsed file (a 5xx, a refused or failed
-// request, a timeout, an oversized body) is an error: the delay is unknown,
-// and fetching as if it were zero would be a check that could not run passing
-// as one that did.
+// Following RFC 9309 §2.3.1: a 4xx (other than 429) means there is no
+// robots.txt, so no delay. Anything else that does not yield a parsed file (a
+// 429, a 5xx, a refused or failed request, a timeout, an oversized body) is an
+// error: the delay is unknown, and fetching as if it were zero would be a check
+// that could not run passing as one that did.
 func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (float64, error) {
 	body, found, err := readRobots(ctx, d, host, timeout, "its Crawl-delay is unknown")
 	if err != nil || !found {
@@ -70,9 +70,10 @@ func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Du
 }
 
 // readRobots fetches https://host/robots.txt through d. found is false for a
-// 4xx (RFC 9309 §2.3.1: there is no robots.txt). A 5xx, a refused or failed
-// request, a timeout or a body over maxRobotsBytes is an error; unknown names
-// what the caller could not learn, for the 5xx message.
+// non-429 4xx (RFC 9309 §2.3.1: there is no robots.txt). A 429 records the
+// rate limit in ctx's HostThrottle and returns a *srcutil.RateLimitedError. A
+// 5xx, a refused or failed request, a timeout or a body over maxRobotsBytes is
+// an error; unknown names what the caller could not learn, for the 5xx message.
 func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -101,6 +102,8 @@ func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Du
 	defer resp.Body.Close()
 	switch c := resp.StatusCode; {
 	case c >= 200 && c < 300:
+	case c == http.StatusTooManyRequests:
+		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, srcutil.HostRateLimited(ctx, host, http.MethodGet, u, resp.Header))
 	case c >= 400 && c < 500:
 		return nil, false, nil
 	default:

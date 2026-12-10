@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
@@ -607,5 +609,88 @@ func TestHostBlocked(t *testing.T) {
 	// Other hosts are unaffected.
 	if err := HostBlocked(run, "other.test", "GET", "https://other.test/robots.txt"); err != nil {
 		t.Errorf("other host: %v", err)
+	}
+}
+
+func TestHostRateLimited(t *testing.T) {
+	waits := noWait(t)
+	noJitter(t)
+
+	// Without a HostThrottle, still returns a *RateLimitedError matching
+	// ErrRateLimited and *egress.StatusError, and widens FamilyPace for a
+	// RateFamily host.
+	fp := NewFamilyPace("Workday", FamilyPaceEvery)
+	ctx := fp.With(context.Background())
+	rl := HostRateLimited(ctx, "ACME.myworkdayjobs.com", http.MethodGet, "https://acme.myworkdayjobs.com/robots.txt", nil)
+	var se *egress.StatusError
+	if !errors.Is(rl, ErrRateLimited) || !errors.As(rl, &se) || se.Code != http.StatusTooManyRequests ||
+		rl.Host != "acme.myworkdayjobs.com" || rl.Path != "/robots.txt" || rl.Attempts != 1 || rl.noRequest {
+		t.Fatalf("no throttle: got %+v (status %+v)", rl, se)
+	}
+	if fp.Every() != 2*FamilyPaceEvery || fp.Slowed() != 1 {
+		t.Errorf("family pace: every=%s slowed=%d, want %s and 1", fp.Every(), fp.Slowed(), 2*FamilyPaceEvery)
+	}
+
+	// With a HostThrottle and a short Retry-After: records an in-run cooldown
+	// that subsequent HostBlocked and GetJSON observe.
+	clk := &fakeClock{t: t0}
+	th := NewHostThrottle(nil, clk.now)
+	run := WithHostThrottle(context.Background(), th)
+	hdr := http.Header{"Retry-After": {"45"}}
+	rl = HostRateLimited(run, "Short.test", http.MethodGet, "https://short.test/robots.txt", hdr)
+	if !errors.Is(rl, ErrRateLimited) || !rl.hasRA || rl.ra != 45*time.Second {
+		t.Fatalf("short Retry-After: got %+v", rl)
+	}
+	if c := th.Cooldowns()["short.test"]; c.Runs != 1 || !c.Last.Equal(t0) || !c.Until.IsZero() {
+		t.Errorf("short cooldown = %+v, want Runs=1 Last=%v Until=zero", c, t0)
+	}
+	// A caller whose retry budget cannot cover the 45s cooldown is refused.
+	if err := HostBlocked(WithRetryBudget(run, 10*time.Second), "short.test", http.MethodGet, "https://short.test/robots.txt"); !errors.Is(err, ErrRateLimited) {
+		t.Errorf("HostBlocked with tight budget: got %v, want ErrRateLimited", err)
+	}
+	// A GetJSON caller with budget waits out the 45s cooldown before probing.
+	before := len(*waits)
+	f := newFakeHosts(func(string, int) srctest.Reply { return ok200 })
+	if err := getFrom(WithRetryBudget(run, time.Minute), f, "short.test"); err != nil {
+		t.Fatalf("GetJSON after short cooldown: %v", err)
+	}
+	if len(*waits) != before+1 || (*waits)[len(*waits)-1] != 45*time.Second || f.count("short.test") != 1 {
+		t.Errorf("waits=%v requests=%d, want one 45s wait and 1 probe", (*waits)[before:], f.count("short.test"))
+	}
+
+	// With a Retry-After over maxInRunCool (delta-seconds or HTTP-date):
+	// blocks the host for the run immediately and records HostCooldown.Until.
+	th = NewHostThrottle(nil, clk.now)
+	run = WithHostThrottle(context.Background(), th)
+	hdr = http.Header{"Retry-After": {t0.Add(10 * time.Minute).Format(http.TimeFormat)}}
+	rl = HostRateLimited(run, "long.test", http.MethodGet, "https://long.test/robots.txt", hdr)
+	if !rl.hasRA || rl.ra != 10*time.Minute {
+		t.Fatalf("date Retry-After: ra=%s hasRA=%v", rl.ra, rl.hasRA)
+	}
+	if c := th.Cooldowns()["long.test"]; c.Runs != 1 || !c.Until.Equal(t0.Add(10*time.Minute)) {
+		t.Errorf("long cooldown = %+v, want Until=%v", c, t0.Add(10*time.Minute))
+	}
+	if err := HostBlocked(run, "long.test", http.MethodGet, "https://long.test/robots.txt"); !errors.Is(err, ErrRateLimited) {
+		t.Errorf("HostBlocked after long Retry-After: %v", err)
+	}
+	f = newFakeHosts(func(string, int) srctest.Reply { return ok200 })
+	if err := getFrom(run, f, "long.test"); !errors.Is(err, ErrRateLimited) || f.count("long.test") != 0 {
+		t.Errorf("GetJSON after long Retry-After: err=%v requests=%d, want ErrRateLimited and 0 requests", err, f.count("long.test"))
+	}
+
+	// A host loaded from a prior run's cooldown whose window has passed is
+	// blocked for the run when its robots.txt read answers 429.
+	prior := map[string]HostCooldown{"prior.test": {Runs: 2, Last: t0.Add(-time.Hour)}}
+	th = NewHostThrottle(prior, clk.now)
+	run = WithHostThrottle(context.Background(), th)
+	if err := HostBlocked(run, "prior.test", http.MethodGet, "https://prior.test/robots.txt"); err != nil {
+		t.Fatalf("prior host past window: %v", err)
+	}
+	HostRateLimited(run, "prior.test", http.MethodGet, "https://prior.test/robots.txt", nil)
+	if err := HostBlocked(run, "prior.test", http.MethodGet, "https://prior.test/robots.txt"); !errors.Is(err, ErrRateLimited) {
+		t.Errorf("HostBlocked after prior host 429: %v", err)
+	}
+	if c := th.Cooldowns()["prior.test"]; c.Runs != 3 {
+		t.Errorf("prior host cooldown runs = %d, want 3", c.Runs)
 	}
 }

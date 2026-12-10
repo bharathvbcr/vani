@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func TestParseCrawlDelay(t *testing.T) {
@@ -155,15 +156,26 @@ func TestNewRobotsPacedBounds(t *testing.T) {
 	}
 }
 
-// A 4xx is no robots.txt: the run goes ahead at the floor. Any other status
-// leaves the delay unknown, so the run is not made.
+// A non-429 4xx is no robots.txt: the run goes ahead at the floor. A 429 fails
+// closed as rate limited; any other status leaves the delay unknown, so the
+// run is not made.
 func TestRobotsStatus(t *testing.T) {
-	for _, status := range []int{400, 401, 403, 404, 410, 429, 451} {
+	for _, status := range []int{400, 401, 403, 404, 410, 451} {
 		inner := &timingBrowser{}
 		p := mustRobotsPaced(t, inner, robotsReply(status, "User-agent: *\nCrawl-delay: 60\n"), 0)
 		if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err != nil {
 			t.Errorf("status %d: %v", status, err)
 		}
+	}
+	{
+		inner := &timingBrowser{}
+		p := mustRobotsPaced(t, inner, robotsReply(http.StatusTooManyRequests, "User-agent: *\nCrawl-delay: 60\n"), 0)
+		var rl *srcutil.RateLimitedError
+		_, err := p.Load(context.Background(), "https://careers.example.com/a")
+		if !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+			t.Errorf("status 429: got %v, want *srcutil.RateLimitedError matching ErrRateLimited", err)
+		}
+		noRuns(t, inner)
 	}
 	for _, status := range []int{100, 301, 302, 304, 500, 502, 503, 599} {
 		inner := &timingBrowser{}
@@ -172,6 +184,75 @@ func TestRobotsStatus(t *testing.T) {
 			t.Errorf("status %d: %v", status, err)
 		}
 		noRuns(t, inner)
+	}
+}
+
+// HTTP 429 on /robots.txt fails Paced.Load closed without invoking the inner
+// browser or caching the floor interval, and records the limit (and its
+// Retry-After) in ctx's HostThrottle so subsequent requests respect it.
+func TestRobots429UpdatesHostThrottleAndDoesNotCacheInterval(t *testing.T) {
+	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+	ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+	d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {"600"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}, nil
+	}}
+	inner := &timingBrowser{}
+	p := mustRobotsPaced(t, inner, d, 0)
+	_, err := p.Load(ctx, "https://careers.example.com/a")
+	var rl *srcutil.RateLimitedError
+	if !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+		t.Fatalf("Paced.Load on 429: got %v, want *srcutil.RateLimitedError", err)
+	}
+	noRuns(t, inner)
+	p.mu.Lock()
+	_, cached := p.intervals["careers.example.com"]
+	p.mu.Unlock()
+	if cached {
+		t.Fatal("Paced.intervals cached an interval after HTTP 429")
+	}
+
+	// HostThrottle recorded the 429 and its Retry-After, blocking subsequent
+	// HostBlocked and GetJSON calls without sending any network request.
+	c, ok := th.Cooldowns()["careers.example.com"]
+	if !ok || c.Runs != 1 || !c.Until.Equal(now.Add(10*time.Minute)) {
+		t.Errorf("cooldown = %+v (ok=%v), want Runs=1 Until=%v", c, ok, now.Add(10*time.Minute))
+	}
+	if err := srcutil.HostBlocked(ctx, "careers.example.com", http.MethodGet, "https://careers.example.com/robots.txt"); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Errorf("HostBlocked after 429: got %v, want ErrRateLimited", err)
+	}
+	var out struct{}
+	if err := srcutil.GetJSON(ctx, d, "https://careers.example.com/api/jobs", &out); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Errorf("GetJSON after 429: got %v, want ErrRateLimited", err)
+	}
+	if n := len(d.requests()); n != 1 {
+		t.Errorf("%d requests sent, want only the initial /robots.txt read", n)
+	}
+
+	// Without a throttle, a subsequent Load retries /robots.txt because the
+	// 429 did not cache the floor interval.
+	status := http.StatusTooManyRequests
+	d2 := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	}}
+	inner2 := &timingBrowser{}
+	p2 := mustRobotsPaced(t, inner2, d2, 0)
+	if _, err := p2.Load(context.Background(), "https://retry.example.com/a"); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("first load: got %v, want ErrRateLimited", err)
+	}
+	noRuns(t, inner2)
+	status = http.StatusNotFound
+	if _, err := p2.Load(context.Background(), "https://retry.example.com/a"); err != nil {
+		t.Fatalf("second load after recovery: %v", err)
+	}
+	if n := len(d2.requests()); n != 2 {
+		t.Errorf("%d robots requests, want 2 (429 must not cache interval)", n)
 	}
 }
 
