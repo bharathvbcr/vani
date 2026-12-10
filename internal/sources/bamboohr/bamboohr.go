@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -44,13 +45,39 @@ import (
 var ErrBoardNotFound = srcutil.ErrBoardNotFound
 
 const (
-	// maxDetails is the most postings one board may have, each costing a
-	// detail request; a board over it fails before any is made.
-	maxDetails = srcutil.MaxPacedRequests
+	// MaxDetails is the most detail requests one board spends in one run.
+	MaxDetails = srcutil.MaxPacedRequests
+	maxDetails = MaxDetails
 	// paceEvery spaces a board's requests. The robots.txt sets no Crawl-delay;
 	// this is on top of the egress client's own per-host interval.
 	paceEvery = 500 * time.Millisecond
 )
+
+// errDetailGone is a job detail answering 404, 410, or null jobOpening under a
+// list that answered: the job closed after it was listed.
+var errDetailGone = errors.New("detail is gone")
+
+// badRowError marks a malformed detail row that DetailStep may skip via
+// Rows.Bad when a BadRowSink is installed.
+type badRowError struct{ err error }
+
+func (e badRowError) Error() string { return e.err.Error() }
+func (e badRowError) Unwrap() error { return e.err }
+
+func badRow(err error) error { return badRowError{err: err} }
+
+func isBadRow(err error) bool {
+	var br badRowError
+	return errors.As(err, &br)
+}
+
+func isGoneStatus(err error) bool {
+	if errors.Is(err, srcutil.ErrBoardNotFound) {
+		return true
+	}
+	var se *egress.StatusError
+	return errors.As(err, &se) && se.Code == http.StatusGone
+}
 
 // maxListBody and maxDetailBody cap the list and one detail. The list holds
 // no description (35 postings were 11 KB); a detail is one job's text.
@@ -64,12 +91,26 @@ type Options struct {
 	// Wait spaces a board's requests (srcutil.Pacer.Sleep); nil is
 	// srcutil.Sleep. A field only so tests need not wait in real time.
 	Wait func(ctx context.Context, d time.Duration) error
+	// Stored returns the postings an earlier run stored for b (every record
+	// under b.KeyPrefix()). With it, the bounded detail step reuses stored
+	// postings, re-reads each on its turn, and defers new jobs past MaxDetails.
+	// Nil fails boards needing more than MaxDetails detail requests.
+	Stored func(b sources.Board) []posting.Posting
+	// Unusable reports a stored posting whose text must not be reused (see
+	// srcutil.DetailRow.Unusable). Nil marks none.
+	Unusable func(k posting.Key) bool
+	// DropListed reports whether the engine drops a posting from what a list
+	// row says before any detail request. Nil drops nothing.
+	DropListed func(p posting.Posting) bool
+	// Report, when set, receives each listed board's detail counts.
+	Report func(sources.Board, srcutil.DetailStats)
 }
 
 type source struct {
 	d    egress.Doer
 	now  func() time.Time
 	wait func(ctx context.Context, d time.Duration) error
+	opt  *Options
 }
 
 // New returns the BambooHR source, sending requests through d.
@@ -83,7 +124,7 @@ func NewWith(d egress.Doer, opt Options) sources.Source {
 	if wait == nil {
 		wait = srcutil.Sleep
 	}
-	return &source{d: d, now: time.Now, wait: wait}
+	return &source{d: d, now: time.Now, wait: wait, opt: &opt}
 }
 
 func (*source) ATS() posting.ATS { return posting.BambooHR }
@@ -109,7 +150,7 @@ type listJob struct {
 }
 
 type detailResponse struct {
-	Result struct {
+	Result *struct {
 		JobOpening *jobOpening `json:"jobOpening"`
 	} `json:"result"`
 }
@@ -221,10 +262,8 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckCount(len(resp.Result)); err != nil {
 		return nil, fmt.Errorf("bamboohr %q: %w", b.Token, err)
 	}
-	if len(resp.Result) > maxDetails {
-		return nil, fmt.Errorf("bamboohr %q: %w: %d postings need a detail request each, over %d", b.Token, srcutil.ErrTooManyPostings, len(resp.Result), maxDetails)
-	}
 	keys := make(map[posting.Key]int, len(resp.Result))
+	rowKeys := make([]posting.Key, len(resp.Result))
 	for i, j := range resp.Result {
 		key, err := posting.BambooHRKey(b.Token, j.ID)
 		if err != nil {
@@ -234,45 +273,115 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			return nil, fmt.Errorf("bamboohr %q: jobs %d and %d share key %s", b.Token, k, i, key)
 		}
 		keys[key] = i
+		rowKeys[i] = key
 	}
 	seen := s.now()
-	out := make([]posting.Posting, 0, len(resp.Result))
-	for i, j := range resp.Result {
-		if err := pace.Wait(ctx); err != nil {
-			return nil, fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
-		}
-		id := strings.TrimSpace(j.ID)
-		var d detailResponse
-		if err := srcutil.GetJSONLimit(ctx, s.d, detailURL(b.Token, id), maxDetailBody, &d); err != nil {
-			if errors.Is(err, srcutil.ErrBoardNotFound) {
-				err = fmt.Errorf("job %s is not on the board", id)
-			}
-			return nil, fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
-		}
-		p, keep, err := d.Result.JobOpening.posting(b, j, seen)
-		if err != nil {
-			return nil, fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
-		}
-		if keep {
-			out = append(out, p)
+	hasStored := s.opt != nil && s.opt.Stored != nil
+	stored := map[posting.Key]posting.Posting{}
+	if hasStored {
+		for _, p := range s.opt.Stored(b) {
+			stored[p.Key] = p
 		}
 	}
-	return out, nil
+	plan := make([]srcutil.DetailRow, len(resp.Result))
+	for i, j := range resp.Result {
+		key := rowKeys[i]
+		_, ok := stored[key]
+		plan[i] = srcutil.DetailRow{
+			ID:       strings.TrimSpace(j.ID),
+			Stored:   ok,
+			Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key),
+		}
+		if !ok && s.opt != nil && s.opt.DropListed != nil {
+			plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
+		}
+	}
+	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
+	if !hasStored && pl.Deferred > 0 {
+		return nil, fmt.Errorf("bamboohr %q: %w: %d postings need a detail request each, over %d",
+			b.Token, srcutil.ErrTooManyPostings, pl.New+pl.Deferred, MaxDetails)
+	}
+	st := srcutil.DetailStats{Listed: len(resp.Result), Deferred: pl.Deferred, Prefiltered: pl.Prefiltered}
+	if s.opt != nil && s.opt.Report != nil {
+		defer func() { s.opt.Report(b, st) }()
+	}
+	res, err := srcutil.DetailStep{
+		Board: b, Rows: len(resp.Result), Plan: pl, CanDefer: hasStored,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			if err := pace.Wait(ctx); err != nil {
+				return nil, err
+			}
+			j := resp.Result[i]
+			id := strings.TrimSpace(j.ID)
+			var d detailResponse
+			if err := srcutil.GetJSONLimit(ctx, s.d, detailURL(b.Token, id), maxDetailBody, &d); err != nil {
+				if isGoneStatus(err) {
+					return nil, errDetailGone
+				}
+				return nil, err
+			}
+			if d.Result == nil {
+				return nil, errors.New("detail payload has no result object")
+			}
+			if d.Result.JobOpening == nil {
+				return nil, errDetailGone
+			}
+			p, keep, err := d.Result.JobOpening.posting(b, j, seen)
+			if err != nil || !keep {
+				return nil, err
+			}
+			return &p, nil
+		},
+		Reuse: func(i int) posting.Posting {
+			p := stored[rowKeys[i]]
+			p.SeenAt = seen
+			return p
+		},
+		Gone: errDetailGone,
+		GoneErr: func(gone, fetch int) error {
+			return fmt.Errorf("bamboohr %q: %d of %d job details are gone; the detail endpoint is not answering", b.Token, gone, fetch)
+		},
+		BadRow: isBadRow,
+		FetchErr: func(i int, err error) error {
+			return fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
+		},
+		DoneErr: func(err error) error { return fmt.Errorf("bamboohr %q: %w", b.Token, err) },
+	}.Run(ctx)
+	st = res.Stats(len(resp.Result), pl.Deferred, pl.Prefiltered)
+	if err != nil {
+		return nil, err
+	}
+	return srcutil.Postings(res.Slots), nil
 }
 
-// posting maps one detail. A detail that is null, or has no jobOpeningShareUrl
-// (every real one has), is an answer that is not the posting: a 200 that
-// decodes to nothing must not pass for a read posting.
+// listedPosting is what a careers/list row says of its job before any detail:
+// the fields DropListed may judge.
+func listedPosting(b sources.Board, j listJob) posting.Posting {
+	site := workSite(string(j.LocationType))
+	remote := site == "remote" || (site == "" && j.IsRemote != nil && *j.IsRemote)
+	return posting.Posting{
+		ATS:        posting.BambooHR,
+		Company:    b.Company,
+		Title:      srcutil.Title(j.Name),
+		Location:   srcutil.JoinDistinct(", ", j.Location.City, j.Location.State),
+		Remote:     remote,
+		Department: srcutil.Title(j.DepartmentLabel),
+	}
+}
+
+// posting maps one detail. Malformed detail fields (empty or invalid
+// jobOpeningShareUrl, empty title, invalid datePosted) are classified as bad
+// rows so DetailStep can skip them within MaxGone when a BadRowSink is set.
 func (jo *jobOpening) posting(b sources.Board, l listJob, seen time.Time) (posting.Posting, bool, error) {
 	if jo == nil || strings.TrimSpace(jo.ShareURL) == "" {
-		return posting.Posting{}, false, errors.New("detail has no jobOpening with a jobOpeningShareUrl")
+		return posting.Posting{}, false, badRow(errors.New("detail has no jobOpening with a jobOpeningShareUrl"))
 	}
 	if st := strings.TrimSpace(jo.Status); st != "" && !strings.EqualFold(st, "open") {
 		return posting.Posting{}, false, nil
 	}
 	key, err := posting.BambooHRKey(b.Token, l.ID)
 	if err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, badRow(err)
 	}
 	if !strings.HasPrefix(string(key), b.KeyPrefix()) {
 		return posting.Posting{}, false, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
@@ -282,15 +391,15 @@ func (jo *jobOpening) posting(b sources.Board, l listJob, seen time.Time) (posti
 		title = srcutil.Title(jo.Name)
 	}
 	if title == "" {
-		return posting.Posting{}, false, errors.New("empty title")
+		return posting.Posting{}, false, badRow(errors.New("empty title"))
 	}
 	rawURL := strings.TrimSpace(jo.ShareURL)
 	if err := srcutil.CheckURL("jobOpeningShareUrl", rawURL); err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, badRow(err)
 	}
 	posted, err := parseDate("datePosted", jo.DatePosted)
 	if err != nil {
-		return posting.Posting{}, false, err
+		return posting.Posting{}, false, badRow(err)
 	}
 	dept := srcutil.Title(jo.DepartmentLabel)
 	if dept == "" {
