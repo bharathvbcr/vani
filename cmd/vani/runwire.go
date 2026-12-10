@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/inbox"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/localserver"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -55,6 +58,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
+	"github.com/bharathvbcr/decide"
 )
 
 // advanceKind names who asks for the advance phase. The callers share one
@@ -150,6 +154,134 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 	return p
 }
 
+// notesDrainLimit explicitly bounds the pre-advance drain pass for
+// budget-deferred notes per run so a misconfigured or nil Spend never runs
+// unbounded.
+const notesDrainLimit = 1000
+
+// drainNotesPlan builds the AdvancePlan for the pre-advance notes drain pass:
+// only scored postings deferred by an earlier day's notes budget, ordered by
+// relevance and Score descending, stopping as soon as the notes gate sees
+// decide.ErrBudget.
+func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
+	w.mu.Lock()
+	workers := w.cfg.AdvanceWorkers()
+	workersOverride := w.tuned.Workers
+	tuned := w.tuned
+	w.mu.Unlock()
+	if workersOverride > 0 {
+		workers = workersOverride
+	}
+	sel := pipeline.NotesDeferredByBudget
+	if tuned.scoped() {
+		sc := tuned.scope()
+		sel = func(r ledger.Record) bool {
+			return pipeline.NotesDeferredByBudget(r) && sc.Keep(r.Posting)
+		}
+	}
+	var stopEarly func() bool
+	if runner != nil && runner.Notes != nil {
+		stopEarly = runner.Notes.Exhausted
+	}
+	p := pipeline.AdvancePlan{
+		Limit:     notesDrainLimit,
+		Workers:   workers,
+		Select:    sel,
+		Order:     w.orderNotesDrain,
+		QuietCap:  true,
+		Warn:      w.warnf,
+		StopEarly: stopEarly,
+	}
+	p.Progress = func(attempted, limit, eligible int) {
+		var activeWorkers int
+		if p.Workers > 1 {
+			activeWorkers = p.Workers
+		}
+		w.noteLive(runProgress{Stage: progressAdvance, Attempted: attempted, Limit: limit, Eligible: eligible, Workers: activeWorkers})
+	}
+	return p
+}
+
+// orderNotesDrain sorts budget-deferred scored postings by relevance
+// descending, then jobinsight.Score descending, preserving ledger order on ties.
+func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
+	if len(todo) <= 1 {
+		return
+	}
+	var rc jobinsight.RankContext
+	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, nil); err == nil && in != nil {
+		rc = in.rc
+	} else {
+		rc = jobinsight.NewRankContext(all, nil, now())
+		rc.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
+		rc.DropRules, rc.TitleRank = rankRules(w.cfg)
+		rc.EscalateBelowP = rankEscalateBelowP(w.cfg)
+	}
+	type rankKey struct {
+		known bool
+		rel   float64
+		score float64
+	}
+	keys := make(map[posting.Key]rankKey, len(todo))
+	for _, r := range todo {
+		res := jobinsight.Score(jobinsight.InputsFor(r, rc))
+		keys[r.Key] = rankKey{
+			known: res.RelevanceKnown > 0,
+			rel:   res.Relevance,
+			score: res.Score,
+		}
+	}
+	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
+		x, y := keys[a.Key], keys[b.Key]
+		if c := cmp.Compare(boolInt(!x.known), boolInt(!y.known)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(y.rel, x.rel); c != 0 {
+			return c
+		}
+		return cmp.Compare(y.score, x.score)
+	})
+}
+
+// drainDeferredNotes runs the bounded pre-advance drain pass over scored
+// postings deferred by an earlier day's notes budget. When the notes budget is
+// already exhausted or cannot be read, it fails closed and skips the pass with
+// zero postings attempted.
+func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner) (pipeline.AdvanceReport, error) {
+	if err := ctx.Err(); err != nil {
+		return pipeline.AdvanceReport{}, err
+	}
+	if runner == nil || runner.SkipExplain || runner.Notes == nil || runner.Notes.Spend == nil {
+		return pipeline.AdvanceReport{}, nil
+	}
+	if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
+		if !errors.Is(err, decide.ErrBudget) {
+			w.warnf("notes drain skipped: budget unreadable: %v", err)
+		}
+		return pipeline.AdvanceReport{}, nil
+	}
+	plan := w.drainNotesPlan(runner)
+	recs := w.led.All()
+	hasDeferred := false
+	for _, r := range recs {
+		if plan.Select(r) {
+			hasDeferred = true
+			break
+		}
+	}
+	if !hasDeferred {
+		return pipeline.AdvanceReport{}, nil
+	}
+	rep, err := pipeline.Advance(ctx, plan, pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
+	if err != nil {
+		if plan.Workers > 1 {
+			rep.Workers = plan.Workers
+		}
+		pipeline.FillFunnelReport(&rep, runner, w.warnf)
+	}
+	return rep, err
+}
+
 // skipsAdvance reports whether the run being started is a --list-only one (the
 // tuned override), which never asks a decision backend anything.
 func (w *wired) skipsAdvance() bool {
@@ -203,6 +335,9 @@ func (w *wired) runOnce(ctx context.Context) error {
 		Warm: func(ctx context.Context) {
 			w.noteLive(runProgress{Stage: progressWarm})
 			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropper())
+		},
+		DrainNotes: func(ctx context.Context) (pipeline.AdvanceReport, error) {
+			return w.drainDeferredNotes(ctx, runner)
 		},
 		Deps: func() pipeline.AdvanceDeps {
 			return pipeline.AdvanceDeps{Records: w.led.All(), Advance: runner.Advance, Runner: runner}
