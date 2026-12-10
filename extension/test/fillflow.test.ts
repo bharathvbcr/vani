@@ -272,11 +272,11 @@ describe("a control whose only label was a generated id has no label, and an emp
   const field = (over: Partial<FieldInfo>): FieldInfo => ({ kind: "text", label: "", name: "5be4429e4fb210015d5c0a29346c0001", autocomplete: "", automationId: "", options: [], required: false, value: [], ...over });
 
   test("it is not matched, not saved as a bank key and not sent to the meaning check, where the same field with a label is", () => {
-    const labelled = field({ label: "Nickname", value: ["synthetic answer"] });
+    const labelled = field({ label: "Department", value: ["synthetic answer"] });
     const bare = field({ value: ["synthetic answer"] });
     // Controls: the labelled field is saved, matched and may be read by meaning, so the bare one's absence below is the label's.
     const bank = mergeCapture(emptyBank(), [labelled], "jobs.example", new Date()).bank;
-    expect(Object.keys(bank.answers)).toEqual(["nickname"]);
+    expect(Object.keys(bank.answers)).toEqual(["department"]);
     expect(matchField({ ...labelled, value: [] }, bank, "jobs.example", Date.now(), null)).not.toBeNull();
     expect(similarAllowed(labelled)).toBe(true);
     // The same field with no label: nothing is saved, nothing is matched against a bank that holds the labelled answer, nothing is asked.

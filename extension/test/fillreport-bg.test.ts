@@ -19,6 +19,7 @@ let reportReply: () => unknown = () => ({ ok: true });
 let tabReply: (tabId: number, frameId: number) => unknown = () => undefined;
 const SIM_OK = { available: true, split: 1, private: false, pairs: [] };
 let similarReply: () => unknown = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
+let contactsReply: (req: unknown) => unknown = () => ({ found: false });
 // chrome.storage.session, so the background's similar cache writes somewhere a test can slow down.
 let session: Record<string, unknown> = {};
 let similarSaveMs = 0;
@@ -29,6 +30,7 @@ function host(m: Record<string, unknown>): unknown {
     case "get": return { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts } } };
     case "fillReport": return reportReply();
     case "similar": return similarReply();
+    case "contacts": return contactsReply(m.request);
     default: return { error: "unknown op" };
   }
 }
@@ -94,8 +96,11 @@ afterAll(async () => {
 beforeEach(async () => {
   nativeSent = []; tabsById = []; disabledHosts = []; reportReply = () => ({ ok: true }); tabReply = () => undefined;
   similarReply = () => ({ ...SIM_OK, timing: { ms: 420, via: "oneshot" } });
+  contactsReply = () => ({ found: false });
   similarSaveMs = 0;
-  await (await import("../src/background.ts?fillreport-bg")).similarCache.clear();
+  const bg = await import("../src/background.ts?fillreport-bg");
+  await bg.similarCache.clear();
+  await bg.sessionContacts.clear();
 });
 
 async function ask(msg: unknown, sender: object): Promise<unknown> {
@@ -331,6 +336,33 @@ describe("logFillReport", () => {
     const m = mac(() => { throw new Error("no host"); });
     await expect(wire(m.store)).resolves.toBeUndefined();
     expect(m.seen).toHaveLength(0);
+  });
+});
+
+describe("session Jarvis contacts scrub across pages", () => {
+  test("contacts fetched on an earlier page persist in session storage and scrub later fill reports", async () => {
+    const sender = { tab: { id: 7, url: "https://jobs.example.com/step1" }, frameId: 0, url: "https://jobs.example.com/step1" };
+    contactsReply = () => ({ found: true, text: "Ada Lovelace" });
+    await ask({ type: "contacts", op: "get", key: "given_name" }, sender);
+    expect(session["vani.sessionContacts"]).toEqual(["Ada Lovelace"]);
+
+    const step2Report: FillReport = {
+      v: 1, trigger: "fill", exit: "done", portal: "other",
+      scan: { fields: 2, capped: false, nodesCapped: false, unread: 0 }, filled: 1, rowsDropped: 0,
+      rows: [{
+        reason: "no_match", kind: "text", widget: "native", cls: "standard",
+        label: "Confirm availability for Ada Lovelace", name: "candidateAdaLovelace", automationId: "field_Ada",
+        autocomplete: "", required: false, options: 0,
+      }],
+    };
+    const sender2 = { tab: { id: 7, url: "https://jobs.example.com/step2" }, frameId: 0, url: "https://jobs.example.com/step2" };
+    await ask({ type: "fillReport", report: step2Report }, sender2);
+    await until(() => reports().length === 1);
+    const sent = reports()[0]!.report as FillReport;
+    expect(sent.rows[0]!.label).toBe("Confirm availability for [you]");
+    expect(sent.rows[0]!.name).toBe("");
+    expect(sent.rows[0]!.automationId).toBe("field_[you]");
+    expect(JSON.stringify(sent)).not.toMatch(/ada|lovelace/i);
   });
 });
 

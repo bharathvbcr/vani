@@ -120,8 +120,37 @@ describe("similar cache kept in session storage", () => {
 
   test("a stored list longer than the bound is cut to it when read", async () => {
     const s = fakeSession();
-    s.poke(Array.from({ length: 10 }, (_, i) => [JSON.stringify([["t" + i], 1, 0.95]), { reply: ran(i), at: 0 }]));
+    s.poke(Array.from({ length: 10 }, (_, i) => [i.toString(16).padStart(64, "0"), { reply: ran(i), at: 0 }]));
     expect(await createSimilarCache(() => 0, 4, 500, s.store).size()).toBe(4);
+  });
+
+  test("writes only 64-char SHA-256 hex keys to storage with zero raw labels or saved wordings", async () => {
+    const s = fakeSession();
+    const c = createSimilarCache(() => 0, 8, 500, s.store);
+    await c.set(req("Unique page question wording", "Saved bank question wording"), ran(1));
+    const stored = s.held() as Array<[string, unknown]>;
+    expect(stored).toHaveLength(1);
+    expect(stored[0]![0]).toMatch(/^[0-9a-f]{64}$/);
+    const serialized = JSON.stringify(stored);
+    expect(serialized).not.toContain("Unique page question wording");
+    expect(serialized).not.toContain("Saved bank question wording");
+    // Repeated Fill hits the cache across worker restarts with the hashed key
+    const restarted = createSimilarCache(() => 100, 8, 500, s.store);
+    expect(await restarted.get(req("Unique page question wording", "Saved bank question wording"))).toEqual(ran(1));
+  });
+
+  test("ignores and clears legacy plaintext JSON keys on load", async () => {
+    const s = fakeSession();
+    s.poke([
+      [JSON.stringify([["Raw page label", "Saved wording"], 1, 0.95]), { reply: ran(1), at: 0 }],
+      ["not-a-sha256-key", { reply: ran(2), at: 0 }],
+      ["A".repeat(64), { reply: ran(3), at: 0 }], // uppercase hex is not a valid lowercase SHA-256 digest
+    ]);
+    const c = createSimilarCache(() => 0, 8, 500, s.store);
+    expect(await c.size()).toBe(0);
+    expect(await c.get(req("Raw page label", "Saved wording"))).toBeUndefined();
+    // Legacy plaintext entries were purged from session storage on miss
+    expect(s.held()).toEqual([]);
   });
 
   test("a private request and a reply that did not run never reach storage", async () => {

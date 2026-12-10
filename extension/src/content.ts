@@ -16,7 +16,7 @@ import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
-import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
+import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, identWordsFrom, initialIfFresh, learnableSubmit, mergeContactTexts, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker, flushNotice } from "./tracker";
@@ -61,7 +61,7 @@ import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } fr
 import { TYPEAHEAD_KEY, TYPE_CITY_KEY, emptyBank, type Match, parseTypeCity, parseTypeahead } from "./types";
 import {
   AUTOFILL_TIMEOUT_MS, type BuiltRequest, PROVIDER_KEY, type Proposal, type Provider, type ReviewReply, type ReviewSource, buildAutofillRequest, canApply,
-  parseAutofillReply, parseProvider, providerName, reasonsByLabel, retell, reviewMatch, reviewTitle, summaryLine, trimmedNote, inApplyAll,
+  identifyingWords, parseAutofillReply, parseProvider, providerName, reasonsByLabel, retell, reviewMatch, reviewTitle, summaryLine, trimmedNote, inApplyAll,
   changeText, proposedValue, settleApply,
 } from "./autofilljob";
 import { createBankMemo } from "./bankcache";
@@ -69,7 +69,7 @@ import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
 import { crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
 import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
-import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
+import { OPTION_ASK_MS, type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
 const PANEL_LIST = 8;
 const MAX_APPLY_FAIL_REPORTS = 10;
@@ -384,15 +384,15 @@ type ScanStats = { fields: number; capped: boolean; nodesCapped: boolean; unread
 const statsOf = (s: { refs: readonly unknown[]; capped: boolean; nodesCapped: boolean; unread: number }): ScanStats =>
   ({ fields: s.refs.length, capped: s.capped, nodesCapped: s.nodesCapped, unread: s.unread });
 let lastStats: ScanStats = { fields: 0, capped: false, nodesCapped: false, unread: 0 };
-/** The contact texts the last fill fetched, for scrubbing the labels of later reports. */
-let lastContactTexts: string[] = [];
+/** Jarvis contact texts fetched across fills in this session, for scrubbing labels and attributes of later reports. */
+let sessionContactTexts: string[] = [];
 
 function portalId(): string {
   try { return detectPortal(document, location.href).id; } catch { return "other"; }
 }
 
 function personalNow(): string[] {
-  return personalValues({ bank: lastBank, contacts: lastContactTexts });
+  return personalValues({ bank: lastBank, contacts: sessionContactTexts });
 }
 
 /** Builds and sends one report. A host the owner turned off sends nothing; a builder that throws or a report that does not validate sends nothing. */
@@ -598,7 +598,10 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
           try {
             const got = readGet(await askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })));
             if (got.status === "not_run") down ??= got;
-            if (got.status === "value" && got.text) tel.contactText(got.text);
+            if (got.status === "value" && got.text) {
+              tel.contactText(got.text);
+              sessionContactTexts = mergeContactTexts(sessionContactTexts, [got.text]);
+            }
             return got;
           } finally { sendMs += Math.max(0, performance.now() - t0); }
         })();
@@ -615,12 +618,17 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // rest; the wait is off the rounds' clock, so it does not spend the budget that rounds 2 and 3 live on.
     const endMeaning = tel.span("meaning");
     let meaningOver = false;
-    const meaningRun = settleBySimilarity(first.refs, settled, similar, { overwrite, bank: bk, host: location.hostname, pageKey: page }, meaning)
+    const contactIdents = identWordsFrom(personalValues({ bank: null, contacts: sessionContactTexts }));
+    const bankIdents = identifyingWords(Object.values(bk.answers));
+    const meaningIdents = bankIdents.length === 1 && bankIdents[0]!.startsWith("\u0000")
+      ? bankIdents
+      : [...new Set([...bankIdents, ...contactIdents])];
+    const meaningRun = settleBySimilarity(first.refs, settled, similar, { overwrite, bank: bk, host: location.hostname, pageKey: page, idents: meaningIdents }, meaning)
       .then(r => r, () => meaning)
       .finally(() => { meaningOver = true; endMeaning(); });
     const clock = createPausableClock(Date.now);
     // A saved choice a list does not offer is read by meaning too: that waits for the phase, which shares the picker's report and its ask limit.
-    const picker = optionPicker(similar, meaning);
+    const picker = optionPicker(similar, meaning, OPTION_ASK_MS, meaningIdents);
     const pickOption = async (value: string, options: readonly string[], field: FieldInfo): Promise<string | null> => {
       await clock.excluding(meaningRun);
       return picker(value, options, field);
@@ -646,7 +654,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
         // The pre-fill pass matched every field of the page, so it is the one carried, with the model's answers in it (re-carried below once the phase is over).
         const carried = round === 1 ? carryMatches(refs, { refs: first.refs, matches: settled }) : undefined;
         // Fixed before the phase can change any match: the fields it cannot change are written first.
-        const early = carried ? new Set(refs.filter(r => !awaitsMeaning(r, carried, overwrite))) : undefined;
+        const early = carried ? new Set(refs.filter(r => !awaitsMeaning(r, carried, overwrite, meaningIdents))) : undefined;
         const late = early ? refs.length - early.size : 0;
         return fillAll(refs, bk, location.hostname, {
           overwrite: overwrite && round === 1,
@@ -659,7 +667,14 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
           pickOption,
           contacts: {
             get: getContact,
-            choose: async (label, kind) => readChoice(await askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "choose", label, kind, ...budgetField(budgetMs) }))),
+            choose: async (label, kind) => {
+              const choice = readChoice(await askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "choose", label, kind, ...budgetField(budgetMs) })));
+              if (choice.status === "filled" && choice.text) {
+                tel.contactText(choice.text);
+                sessionContactTexts = mergeContactTexts(sessionContactTexts, [choice.text]);
+              }
+              return choice;
+            },
           },
           chooseBudget,
           promptBudget,
@@ -717,13 +732,13 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       similarLine(meaning) + entriesLine(entryResult, swept) + (cut ? ". Fill ran out of time: press Fill again" : "") +
       (resumeNote?.detail && !offered ? `. Resume not attached: ${resumeNote.detail}` : "") +
       (coverNote?.detail ? `. Cover letter not attached: ${coverNote.detail}` : "") + ". Check, then submit yourself.");
-    lastContactTexts = tel.contactTexts();
+    sessionContactTexts = mergeContactTexts(sessionContactTexts, tel.contactTexts());
     fillRan = true;
     stepsLeft = STEPS_PER_FILL;
     // A frame with no field sends no report: the background tells the top frame when no frame had one, and that frame reports it once (noFields).
     if (reply.exit === "done") sendReport(() => tel.toReport({
       trigger: "fill", exit: "done", portal: portalId(), scan: statsOf(first),
-      meaning: { state: meaning.state, omitted: meaning.omitted }, personal: personalValues({ bank: bk, contacts: lastContactTexts }),
+      meaning: { state: meaning.state, omitted: meaning.omitted }, personal: personalValues({ bank: bk, contacts: sessionContactTexts }),
     }));
     syncUndo();
     return reply;
@@ -731,10 +746,12 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => undefined);
     toast("Fill failed.");
     const stats = scanned ? statsOf(scanned) : lastStats;
+    sessionContactTexts = mergeContactTexts(sessionContactTexts, tel.contactTexts());
+    const personal = personalValues({ bank: b, contacts: sessionContactTexts });
     sendReport(() => tel.toReport({
       trigger: "fill", exit: "threw", portal: portalId(), scan: stats, meaning: { state: meaning.state, omitted: meaning.omitted },
-      personal: personalValues({ bank: b, contacts: tel.contactTexts() }), values: bankAnswerValues(b),
-      error: errorOf(e, [...bankAnswerValues(b), ...personalValues({ bank: b, contacts: tel.contactTexts() })]),
+      personal, values: bankAnswerValues(b),
+      error: errorOf(e, [...bankAnswerValues(b), ...personal]),
     }));
     throw e;
   } finally {

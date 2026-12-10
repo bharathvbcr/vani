@@ -3,7 +3,7 @@ import type { Answer, Bank, FieldInfo, Match } from "../src/types";
 import { emptyBank } from "../src/types";
 import {
   FIELDTRIAGE_GUARD, LIKELY_COS, MAX_OPTION_ASKS, MAX_PAGE_LABELS, OPTION_MARGIN, OPTION_MIN_COS, type SimilarRequest, alternativeOf, emptyReport,
-  matchAll, optionPicker, parseSimilar, pickOption, settleBySimilarity, similarAllowed, similarLine,
+  matchAll, offerable, optionPicker, parseSimilar, pickOption, settleBySimilarity, similarAllowed, similarLine,
 } from "../src/similar";
 import { MAX_SIMILAR_TEXTS } from "../src/messages";
 import { mergeCapture } from "../src/bank";
@@ -126,6 +126,54 @@ describe("similarAllowed: what never reaches an embedding", () => {
   });
   test("an ordinary question is allowed", () => {
     for (const label of ["Degree", "How did you hear about this job?", "Discipline", "Years of experience with Rust", "Vetting process", "Velvet", "Vetted by"]) expect(similarAllowed(field("x", label).info)).toBe(true);
+  });
+  test("personal wording, residence questions, contact shapes, camelCase names, autocomplete, birthday, and personalized labels are refused", () => {
+    const idents = ["ada lovelace", "ada", "lovelace"];
+    for (const [desc, info] of [
+      ["residence question", field("x", "Where do you currently live?").info],
+      ["hometown", field("x", "Hometown").info],
+      ["street address", field("x", "Street address").info],
+      ["mailing zip", field("x", "Mailing ZIP").info],
+      ["birthday", field("x", "Birthday").info],
+      ["birth day", field("x", "Birth day").info],
+      ["email shape in label", field("x", "Confirm ada@example.com").info],
+      ["camelCase personal name attr", field("streetAddress", "Details").info],
+      ["residence name attr", field("cityOfResidence", "Details").info],
+      ["postal autocomplete", field("x", "Details", { autocomplete: "postal-code" }).info],
+      ["contact kind", field("x", "Details", { kind: "email" }).info],
+      ["personalized label with user name", field("x", "Welcome back, Ada, tell us about your availability").info],
+      ["personalized camelCase name attr", field("candidateAdaField", "Availability").info],
+    ] as Array<[string, FieldInfo]>) {
+      expect([desc, similarAllowed(info, idents)]).toEqual([desc, false]);
+    }
+  });
+  test("offerable refuses personal, residence, birthday, contact-shaped, and personalized saved answers", () => {
+    const idents = ["ada lovelace", "ada", "lovelace"];
+    expect(offerable(answer("degree type", ["Master's"]), idents)).toBe(true);
+    for (const [desc, a] of [
+      ["residence wording", answer("where do you currently live", ["Seattle"])],
+      ["street address", answer("street address", ["742 Evergreen Terrace"])],
+      ["mailing zip", answer("mailing zip", ["94107"])],
+      ["birthday", answer("birthday", ["1990-01-01"])],
+      ["contact shape in label", answer("confirm ada@example.com", ["Yes"])],
+      ["personalized wording", answer("welcome back ada availability", ["Immediate"])],
+      ["email kind", answer("primary handle", ["a@b.co"], { kind: "email" })],
+    ] as Array<[string, Answer]>) {
+      expect([desc, offerable(a, idents)]).toEqual([desc, false]);
+    }
+  });
+  test("settleBySimilarity skips personalized labels using bank identifying words", async () => {
+    const bank = bankOf(
+      answer("first name", ["Ada"], { labels: ["First Name"] }),
+      answer("availability", ["Immediate"], { labels: ["Availability"] }),
+    );
+    const rs = [
+      field("a", "Welcome back, Ada, tell us about your availability"),
+      field("b", "Where do you currently live?"),
+    ];
+    const seen: SimilarRequest[] = [];
+    await settleBySimilarity(rs, matchAll(rs, bank, HOST), host({}, seen), { bank, host: HOST });
+    expect(seen).toHaveLength(0);
   });
 });
 
@@ -488,9 +536,12 @@ describe("optionPicker: Fill's picks while a list is open", () => {
   });
   test("a field the gate refuses is never asked about", async () => {
     const seen: SimilarRequest[] = [];
-    const pick = optionPicker(host({}, seen), emptyReport());
+    const pick = optionPicker(host({}, seen), emptyReport(), undefined, ["ada"]);
     expect(await pick("No", ["Yes", "No, I am not"], field("g", "Are you Hispanic/Latino?").info)).toBeNull();
     expect(await pick("Yes", ["Yes, I am authorized", "No"], field("w", "Are you legally authorized to work?").info)).toBeNull();
+    expect(await pick("Seattle", ["Seattle", "Portland"], field("r", "Where do you currently live?").info)).toBeNull();
+    expect(await pick("94107", ["94107", "94108"], field("z", "Mailing ZIP").info)).toBeNull();
+    expect(await pick("Immediate", ["Immediate", "2 weeks"], field("p", "Welcome back, Ada, choose your start window").info)).toBeNull();
     expect(seen.length).toBe(0);
   });
   test("the budget is shared with the phase, and a host that is down is asked no more", async () => {

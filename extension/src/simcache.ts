@@ -37,12 +37,20 @@ export interface SimilarCache {
   size(): Promise<number>;
 }
 
-function keyOf(req: SimilarKey): string | null {
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const UTF8 = new TextEncoder();
+
+async function keyOf(req: SimilarKey): Promise<string | null> {
   if (req.private) return null;
   let chars = 0;
   for (const t of req.texts) chars += t.length;
   if (chars > SIMILAR_CACHE_MAX_CHARS) return null;
-  return JSON.stringify([req.texts, req.split, req.minCos]);
+  if (typeof crypto?.subtle?.digest !== "function") return null;
+  const digest = await crypto.subtle.digest("SHA-256", UTF8.encode(JSON.stringify([req.texts, req.split, req.minCos])));
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i++) hex += bytes[i]!.toString(16).padStart(2, "0");
+  return hex;
 }
 
 function ran(reply: unknown): boolean {
@@ -62,22 +70,23 @@ export function createSimilarCache(now: () => number, entries = SIMILAR_CACHE_EN
     return next;
   };
 
-  /** What the store holds, keeping only well-formed, live entries within the bound; the memory copy when the store throws. */
-  async function read(): Promise<Kept> {
-    if (!store || behind) return memory;
+  /** What the store holds, keeping only well-formed, live, SHA-256-keyed entries within the bound; the memory copy when the store throws. */
+  async function read(): Promise<{ map: Kept; pruned: boolean }> {
+    if (!store || behind) return { map: memory, pruned: false };
     let raw: unknown;
-    try { raw = await store.load(); } catch { return memory; }
+    try { raw = await store.load(); } catch { return { map: memory, pruned: false }; }
     const out: Kept = new Map();
-    if (!Array.isArray(raw)) return out;
+    if (!Array.isArray(raw)) return { map: out, pruned: raw !== undefined };
     const t = now();
+    let pruned = false;
     for (const e of raw) {
-      if (!Array.isArray(e) || e.length !== 2 || typeof e[0] !== "string") continue;
+      if (!Array.isArray(e) || e.length !== 2 || typeof e[0] !== "string" || !SHA256_HEX.test(e[0])) { pruned = true; continue; }
       const v = e[1] as Partial<Entry> | null;
-      if (typeof v !== "object" || v === null || typeof v.at !== "number" || !ran(v.reply) || t - v.at >= ttlMs) continue;
+      if (typeof v !== "object" || v === null || typeof v.at !== "number" || !ran(v.reply) || t - v.at >= ttlMs) { pruned = true; continue; }
       out.set(e[0], { reply: v.reply, at: v.at });
     }
-    while (out.size > entries) out.delete(out.keys().next().value as string);
-    return out;
+    while (out.size > entries) { out.delete(out.keys().next().value as string); pruned = true; }
+    return { map: out, pruned };
   }
 
   async function write(m: Kept): Promise<void> {
@@ -88,11 +97,15 @@ export function createSimilarCache(now: () => number, entries = SIMILAR_CACHE_EN
 
   return {
     get: req => locked(async () => {
-      const k = keyOf(req);
+      const k = await keyOf(req);
       if (k === null) return undefined;
-      const m = await read();
+      const { map: m, pruned } = await read();
       const hit = m.get(k);
-      if (!hit) { memory = m; return undefined; }
+      if (!hit) {
+        if (pruned) await write(m);
+        else memory = m;
+        return undefined;
+      }
       m.delete(k);
       if (now() - hit.at >= ttlMs) { await write(m); return undefined; }
       m.set(k, hit);
@@ -100,16 +113,16 @@ export function createSimilarCache(now: () => number, entries = SIMILAR_CACHE_EN
       return hit.reply;
     }),
     set: (req, reply) => locked(async () => {
-      const k = keyOf(req);
+      const k = await keyOf(req);
       if (k === null || !ran(reply)) return;
-      const m = await read();
+      const { map: m } = await read();
       m.delete(k);
       m.set(k, { reply, at: now() });
       while (m.size > entries) m.delete(m.keys().next().value as string);
       await write(m);
     }),
     clear: () => locked(() => write(new Map())),
-    size: () => locked(async () => (await read()).size),
+    size: () => locked(async () => (await read()).map.size),
   };
 }
 

@@ -133,7 +133,7 @@ describe("the Fill's toasts: said at once, and ended on every exit", () => {
 
   test("performFill starts the meaning phase without waiting for it: round 1 writes the early fields, holds, and the wait is off the rounds' clock", () => {
     expect(perform).not.toContain("meaning = await settleBySimilarity");
-    for (const wired of ["const meaningRun = settleBySimilarity(", "awaitsMeaning(r, carried, overwrite)", "early: (r: FieldRef) => early.has(r)", "await clock.excluding(meaningRun);", "now: clock.now,", "Filled ${filled}, reading ${late} questions by meaning…"]) expect(perform, wired).toContain(wired);
+    for (const wired of ["const meaningRun = settleBySimilarity(", "awaitsMeaning(r, carried, overwrite, meaningIdents)", "early: (r: FieldRef) => early.has(r)", "await clock.excluding(meaningRun);", "now: clock.now,", "Filled ${filled}, reading ${late} questions by meaning…"]) expect(perform, wired).toContain(wired);
     // The option picker waits for the phase too: it shares the phase's report and ask limit.
     expect(between("const pickOption = async", "};")).toContain("await clock.excluding(meaningRun)");
   });

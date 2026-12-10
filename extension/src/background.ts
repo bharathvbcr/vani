@@ -27,6 +27,7 @@ import { checkResumeFile, checkResumeName, resumeKey, runResume } from "./resume
 import { runCover } from "./cover";
 import { budgeted } from "./nativewait";
 import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
+import { mergeContactTexts, personalValues, scrubReport } from "./fillreport";
 
 const draft = createDrafter();
 
@@ -91,6 +92,48 @@ export const similarCache = createSimilarCache(Date.now, undefined, undefined, c
       save: entries => chrome.storage.session!.set({ [SIMILAR_KEY]: entries }),
     }
   : undefined);
+
+const SESSION_CONTACTS_KEY = "vani.sessionContacts";
+/**
+ * Jarvis contact texts fetched during this browser session (cleared automatically on session end), kept in
+ * chrome.storage.session with an in-memory copy so multi-page application flows scrub earlier-page contacts
+ * from later fill reports even after a full navigation or service worker restart. Exported for tests to clear.
+ */
+export const sessionContacts = (() => {
+  let memory: string[] = [];
+  let chain: Promise<unknown> = Promise.resolve();
+  const locked = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = chain.then(fn, fn);
+    chain = next.catch(() => undefined);
+    return next;
+  };
+  const load = async (): Promise<string[]> => {
+    if (!chrome.storage.session) return memory;
+    try {
+      const raw = (await chrome.storage.session.get(SESSION_CONTACTS_KEY))[SESSION_CONTACTS_KEY];
+      if (Array.isArray(raw)) memory = mergeContactTexts(raw.filter((x): x is string => typeof x === "string"), memory);
+    } catch { /* fall back to memory */ }
+    return memory;
+  };
+  const save = async (list: string[]): Promise<void> => {
+    memory = list;
+    if (!chrome.storage.session) return;
+    try { await chrome.storage.session.set({ [SESSION_CONTACTS_KEY]: list }); } catch { /* memory still serves */ }
+  };
+  return {
+    add: (text: string): Promise<void> => locked(async () => {
+      const cur = await load();
+      const next = mergeContactTexts(cur, [text]);
+      if (next.length !== cur.length) await save(next);
+    }),
+    all: (): Promise<string[]> => locked(load),
+    clear: (): Promise<void> => locked(async () => {
+      memory = [];
+      if (!chrome.storage.session) return;
+      try { await chrome.storage.session.remove(SESSION_CONTACTS_KEY); } catch { /* ignore */ }
+    }),
+  };
+})();
 
 /** The meaning check's calls by frame, with what answered each and the Mac app's own time for it, until that frame's fill
  *  report takes them (ms.similar). The page never supplies or sees these. */
@@ -738,6 +781,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
       const reply = await call({ op: "contacts", request }, ms);
       if ((msg.op === "get" || msg.op === "choose") && hasNoJarvis(reply)) noJarvis = reply;
+      if (msg.op === "get" || msg.op === "choose") {
+        const text = replyRecord(reply)?.text;
+        if (typeof text === "string" && text.trim() !== "") await sessionContacts.add(text);
+      }
       return reply;
     }
     case "contactsCopied": {
@@ -926,7 +973,9 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The meaning check's calls are this background's to report: a page-supplied ms.similar is dropped, and a fill
       // report with timing takes the calls its frame made during it (simcache.ts withSimilarCalls).
       const key = frameKey(ctx);
-      const report = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
+      const timed = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
+      const contacts = await sessionContacts.all();
+      const report = contacts.length > 0 ? scrubReport(timed, personalValues({ bank: null, contacts })) : timed;
       const hosts = ctx.hosts;
       if (hosts === null) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
       const [own, tabHost] = hosts;

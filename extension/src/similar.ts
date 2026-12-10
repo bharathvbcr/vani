@@ -19,10 +19,11 @@
 import { clean, clip, isRecord } from "./guards";
 import { heldReview, matchField, refusalOf } from "./match";
 import { MAX_SIMILAR_TEXT, MAX_SIMILAR_TEXTS } from "./messages";
-import { contactOf, normalizeLabel } from "./normalize";
+import { autocompleteKey, contactOf, normalizeLabel } from "./normalize";
 import { classify } from "./classify";
 import { genericFollowUp, motivationEssay } from "./intents";
-import { legalWording } from "./legal";
+import { legalWording, personalShape, personalWording } from "./legal";
+import { camelWords, holdsIdentifying, identifyingWords, residenceWording } from "./autofilljob";
 import { jarvisKeyOf } from "./contacts";
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 
@@ -85,21 +86,48 @@ export function simText(s: string): string {
   return clip(clean(s), MAX_SIMILAR_TEXT);
 }
 
-/**
- * Whether a field may be matched or settled by an embedding at all: a standard question that is not legal, not a contact
- * basic (Jarvis owns those), not an essay, not a file or a password.
- */
-export function similarAllowed(info: FieldInfo): boolean {
-  if (info.kind === "file" || info.kind === "password" || info.kind === "hidden") return false;
-  if (classify(info) !== "standard") return false;
-  if (normalizeLabel(info.label) === "" || legalWording(info.label) || motivationEssay(info.label) || genericFollowUp(info.label)) return false;
-  return jarvisKeyOf(info) === "" && contactOf(info.label) === "";
+const NEVER_EMBED_KINDS: ReadonlySet<string> = new Set(["file", "password", "hidden", "email", "tel", "url"]);
+
+/** Whether a wording, attribute or autocomplete token names personal/residence data, has a contact shape, or holds an identifying value. */
+function isPersonalOrResidence(text: string, idents: readonly string[], checkAutocomplete = false): boolean {
+  if (personalWording(text) || residenceWording(text) || personalShape(text)) return true;
+  if (idents.length > 0 && holdsIdentifying(text, idents)) return true;
+  const spaced = camelWords(text);
+  if (spaced !== text) {
+    if (personalWording(spaced) || (idents.length > 0 && holdsIdentifying(spaced, idents))) return true;
+  }
+  if (checkAutocomplete) {
+    const meaning = autocompleteKey(text);
+    if (meaning !== "" && (personalWording(meaning) || residenceWording(meaning))) return true;
+  }
+  return false;
 }
 
-/** Whether a saved answer may be offered to an unmatched field by its wording: a standard, confident answer to no legal question. */
-function offerable(a: Answer): boolean {
-  if (a.sensitivity !== "standard" || a.review === true || a.value.length === 0) return false;
-  return [a.key, ...a.labels].every(w => !legalWording(w) && contactOf(w) === "" && !motivationEssay(w) && !genericFollowUp(w));
+/**
+ * Whether a field may be matched or settled by an embedding at all: a standard question that is not legal, not a contact
+ * basic (Jarvis owns those), not personal or residence wording, not personalized with an identifying value, not an essay,
+ * not a file or a password.
+ */
+export function similarAllowed(info: FieldInfo, idents: readonly string[] = []): boolean {
+  if (NEVER_EMBED_KINDS.has(info.kind)) return false;
+  if (classify(info) !== "standard") return false;
+  if (normalizeLabel(info.label) === "" || legalWording(info.label) || motivationEssay(info.label) || genericFollowUp(info.label)) return false;
+  if (jarvisKeyOf(info) !== "" || contactOf(info.label) !== "") return false;
+  if (isPersonalOrResidence(info.label, idents)) return false;
+  if (info.name !== "" && isPersonalOrResidence(info.name, idents)) return false;
+  if (info.autocomplete !== "" && isPersonalOrResidence(info.autocomplete, idents, true)) return false;
+  return true;
+}
+
+/** Whether a saved answer may be offered to an unmatched field by its wording: a standard, confident answer to no legal, personal or residence question. */
+export function offerable(a: Answer, idents: readonly string[] = []): boolean {
+  if (a.sensitivity !== "standard" || a.review === true || a.value.length === 0 || NEVER_EMBED_KINDS.has(a.kind)) return false;
+  return [a.key, ...a.labels].every(w =>
+    typeof w === "string"
+    && classify({ kind: a.kind, label: w, name: "", autocomplete: w.toLowerCase() }) === "standard"
+    && !legalWording(w) && contactOf(w) === "" && !motivationEssay(w) && !genericFollowUp(w)
+    && !isPersonalOrResidence(w, idents, true),
+  );
 }
 
 /** The id's answer, as match.ts sets it on a Match: `wording` is the saved question wording it was captured under. */
@@ -214,6 +242,8 @@ export interface PhaseOptions {
   host?: string;
   pageKey?: string | null;
   phaseMs?: number;
+  /** Additional normalized identifying words (e.g. session Jarvis contacts) to block personalized labels. */
+  idents?: readonly string[];
 }
 
 /**
@@ -222,8 +252,8 @@ export interface PhaseOptions {
  * settleBySimilarity picks its fields with this, and Fill writes the fields it is false for before the phase ends, so the two
  * cannot drift: a field this says no to keeps its match as it is whatever the phase answers.
  */
-export function awaitsMeaning<R extends { info: FieldInfo; manual: string }>(ref: R, matches: ReadonlyMap<R, Match | null>, overwrite: boolean): boolean {
-  if (!matches.has(ref) || ref.manual || !(overwrite || !ref.info.value.some(v => v.trim() !== "")) || !similarAllowed(ref.info)) return false;
+export function awaitsMeaning<R extends { info: FieldInfo; manual: string }>(ref: R, matches: ReadonlyMap<R, Match | null>, overwrite: boolean, idents: readonly string[] = []): boolean {
+  if (!matches.has(ref) || ref.manual || !(overwrite || !ref.info.value.some(v => v.trim() !== "")) || !similarAllowed(ref.info, idents)) return false;
   const own = matches.get(ref) ?? null;
   return own === null || alternativeOf(own) !== null;
 }
@@ -245,15 +275,19 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
   refs: readonly R[], matches: Map<R, Match | null>, ask: AskSimilar, opts: PhaseOptions = {}, report: SimilarReport = emptyReport(),
 ): Promise<SimilarReport> {
   const bank = opts.bank, host = opts.host ?? "", pageKey = opts.pageKey ?? null;
+  const bankIdents = bank ? identifyingWords(Object.values(bank.answers)) : [];
+  const idents = opts.idents && opts.idents.length > 0
+    ? (bankIdents.length === 1 && bankIdents[0]!.startsWith("\u0000") ? bankIdents : [...new Set([...bankIdents, ...opts.idents])])
+    : bankIdents;
   const ambiguous: Array<{ ref: R; own: Match; alt: Alternative; label: string; wording: string }> = [];
   const unmatched: Array<{ ref: R; label: string }> = [];
   const choices: Array<{ ref: R; answer: Answer }> = [];
   for (const ref of refs) {
-    if (!awaitsMeaning(ref, matches, opts.overwrite === true)) continue;
+    if (!awaitsMeaning(ref, matches, opts.overwrite === true, idents)) continue;
     const own = matches.get(ref) ?? null;
     if (own) {
       const alt = alternativeOf(own);
-      if (!alt || legalWording(alt.wording)) continue;
+      if (!alt || legalWording(alt.wording) || isPersonalOrResidence(alt.wording, idents, true)) continue;
       const label = simText(ref.info.label), wording = simText(alt.wording);
       if (label && wording) ambiguous.push({ ref, own, alt, label, wording });
       continue;
@@ -261,7 +295,7 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
     if (!bank) continue;
     const refused = refusalOf(ref.info, bank, host);
     if (refused?.kind === "options") {
-      if (refused.answer.value.length === 1 && offerable(refused.answer) && ref.info.multi !== true && ref.info.kind !== "checkbox") choices.push({ ref, answer: refused.answer });
+      if (refused.answer.value.length === 1 && offerable(refused.answer, idents) && ref.info.multi !== true && ref.info.kind !== "checkbox") choices.push({ ref, answer: refused.answer });
       continue;
     }
     if (refused) continue; // a saved date that has passed is a new date to enter, not a new question
@@ -319,7 +353,7 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
     for (const a of ambiguous) own(a.wording, null);
     if (bank && unmatched.length > 0) {
       for (const [key, a] of Object.entries(bank.answers)) {
-        if (!offerable(a)) continue;
+        if (!offerable(a, idents)) continue;
         for (const w of [a.key, ...a.labels]) { const t = simText(w); if (t) own(t, key); }
       }
     }
@@ -376,9 +410,9 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
  * counted against the same MAX_OPTION_ASKS, each request bounded by OPTION_ASK_MS. A host that is down, or that the phase
  * before Fill ran out of time waiting for, is asked no more.
  */
-export function optionPicker(ask: AskSimilar, report: SimilarReport, ms = OPTION_ASK_MS): (value: string, options: readonly string[], field: FieldInfo) => Promise<string | null> {
+export function optionPicker(ask: AskSimilar, report: SimilarReport, ms = OPTION_ASK_MS, idents: readonly string[] = []): (value: string, options: readonly string[], field: FieldInfo) => Promise<string | null> {
   return async (value, options, field) => {
-    if (report.state === "down" || report.state === "timeout" || report.options >= MAX_OPTION_ASKS || !similarAllowed(field)) return null;
+    if (report.state === "down" || report.state === "timeout" || report.options >= MAX_OPTION_ASKS || !similarAllowed(field, idents)) return null;
     report.options++;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<{ option: null; down: string }>(resolve => { timer = setTimeout(() => resolve({ option: null, down: "the check ran out of time" }), ms); });

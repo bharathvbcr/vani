@@ -8,7 +8,7 @@ import { mergeCapture } from "../src/bank";
 import { type FieldInfo, emptyBank } from "../src/types";
 import { MAX_LABEL, MAX_ROWS, MAX_SLOW, MAX_REPORT_BYTES, validateFillReport, type FillReportRow } from "../src/fillreportwire";
 import {
-  bankAnswerValues, buildFillReport, detailOf, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit, rowsFromFill, scrubPersonal, slowest, type BuildInput, type FillPair,
+  bankAnswerValues, buildFillReport, detailOf, errorOf, initialIfFresh, learnableSubmit, mergeContactTexts, personalValues, rowOf, rowsFromAudit, rowsFromFill, scrubPersonal, scrubReport, slowest, type BuildInput, type FillPair,
 } from "../src/fillreport";
 
 // Synthetic owner values only.
@@ -144,6 +144,9 @@ describe("rowOf", () => {
   test("a secret field's label is withheld", () => {
     expect(rowOf(ref({ label: "Pick one", kind: "password" }), "untouchable", {}, [])).toMatchObject({ cls: "secret", label: "" });
     expect(rowOf(ref({ label: "Social security number" }), "manual", {}, [])).toMatchObject({ cls: "secret", label: "" });
+    expect(rowOf(ref({ label: "Birthday" }), "manual", {}, [])).toMatchObject({ cls: "secret", label: "" });
+    expect(rowOf(ref({ label: "Your birthday" }), "manual", {}, [])).toMatchObject({ cls: "secret", label: "" });
+    expect(rowOf(ref({ label: "Birth day" }), "manual", {}, [])).toMatchObject({ cls: "secret", label: "" });
   });
   test("a withheld label with no ref is withheld too", () => {
     expect(rowOf(undefined, "invalid", { label: "Veteran status" }, [])).toMatchObject({ cls: "self_id", label: "" });
@@ -171,6 +174,24 @@ describe("rowOf", () => {
     const r = rowOf(ref({ name: "a b<script>", automationId: "ok_id" }), "manual", {}, []);
     expect(r.name).toBe("");
     expect(r.automationId).toBe("ok_id");
+  });
+  test("name and automationId scrub personal values and clear remaining identifying values or contact shapes", () => {
+    const personal = ["Ada Lovelace", "Ada", "Lovelace", "742 Evergreen Terrace", "94107"];
+    // Word-bounded personal values in snake_case / hyphenated ids are scrubbed to [you]
+    const scrubbed = rowOf(ref({ label: "Notes", name: "candidate_Ada_notes", automationId: "zip-94107-input" }), "no_match", {}, personal);
+    expect(scrubbed.name).toBe("candidate_[you]_notes");
+    expect(scrubbed.automationId).toBe("zip-[you]-input");
+    // CamelCase identifying values that scrubPersonal cannot word-split are cleared via holdsIdentifying
+    const camel = rowOf(ref({ label: "Notes", name: "candidateAdaLovelace", automationId: "adaLovelaceField" }), "no_match", {}, personal);
+    expect(camel.name).toBe("");
+    expect(camel.automationId).toBe("");
+    // Contact shapes (email, URL, phone) in name or automationId are cleared even without personal list
+    const shaped = rowOf(ref({ label: "Notes", name: "user_ada@example.com", automationId: "www.example.com" }), "no_match", {}, []);
+    expect(shaped.name).toBe("");
+    expect(shaped.automationId).toBe("");
+    const phone = rowOf(ref({ label: "Notes", name: "cb_555-1234", automationId: "ok_id" }), "no_match", {}, []);
+    expect(phone.name).toBe("");
+    expect(phone.automationId).toBe("ok_id");
   });
 });
 
@@ -327,6 +348,39 @@ describe("personalValues", () => {
     expect(personalValues({ bank: null, contacts: many }).length).toBeLessThanOrEqual(200);
     const v = personalValues({ bank: null, contacts: ["x".repeat(201), "  ", "ab", "Ada", "ada"] });
     expect(v).toEqual(["Ada"]);
+  });
+  test("collects full name, street address, address line 2, state, postal code, and identifying answers without generic words", () => {
+    const b = emptyBank();
+    const put = (key: string, value: string[], kind: FieldInfo["kind"] = "text", labels = [key]) => {
+      b.answers[key] = { key, labels, kind, value, sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-19T12:00:00Z", review: false };
+    };
+    put("full name", ["Ada Lovelace"]);
+    put("street address", ["742 Evergreen Terrace"]);
+    put("address line 2", ["Apt 4B"]);
+    put("state", ["California"]);
+    put("postal code", ["94107"]);
+    put("preferred name", ["Addie"]);
+    put("current company", ["Acme Corp"]);
+    put("authorized to work", ["Yes"]);
+    put("phone device type", ["Mobile"]);
+    const v = personalValues({ bank: b, contacts: ["Grace Hopper"] });
+    for (const want of ["Ada Lovelace", "Ada", "Lovelace", "742 Evergreen Terrace", "Apt 4B", "California", "94107", "Addie", "Grace Hopper", "Grace", "Hopper"]) {
+      expect(v).toContain(want);
+    }
+    for (const generic of ["Yes", "No", "Mobile", "Acme Corp"]) {
+      expect(v).not.toContain(generic);
+    }
+  });
+  test("mergeContactTexts accumulates across pages without duplicates, and scrubReport scrubs earlier-page contacts", () => {
+    const merged = mergeContactTexts(["Ada Lovelace", "ada@example.com"], ["ada@example.com", "742 Evergreen Terrace", "  ", "ab"]);
+    expect(merged).toEqual(["Ada Lovelace", "ada@example.com", "742 Evergreen Terrace"]);
+    const raw = buildFillReport(input([
+      rowOf(ref({ label: "Welcome back Ada Lovelace at 742 Evergreen Terrace", name: "candidateAdaLovelace", automationId: "addr_Ada" }), "no_match", {}, []),
+    ]))!;
+    const scrubbed = scrubReport(raw, personalValues({ bank: null, contacts: merged }));
+    expect(scrubbed.rows[0]!.label).toBe("Welcome back [you] at [you]");
+    expect(scrubbed.rows[0]!.name).toBe("");
+    expect(scrubbed.rows[0]!.automationId).toBe("addr_[you]");
   });
 });
 

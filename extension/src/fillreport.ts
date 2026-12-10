@@ -4,6 +4,9 @@
 import { classify } from "./classify";
 import { basicsValues, BASICS } from "./basics";
 import { NOT_RUN_NOTE } from "./contacts";
+import { camelWords, holdsIdentifying, identifyingWording, identifyingWords, ownNameWording } from "./autofilljob";
+import { contactShaped, personalShape, personalWording } from "./legal";
+import { AUTOCOMPLETE_MEANINGS } from "./normalize";
 import type { FieldRef } from "./extract";
 import { KEPT_NOT, NO_COVER_CHOSEN, NO_PDF, NO_TEXT, PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillCalls, type FillOutcome } from "./fill";
 import type { FormAuditReport } from "./formaudit";
@@ -13,7 +16,7 @@ import {
   type Detail, type Exit, type FillReport, type FillReportRow, type RowReason, type Trigger, type WidgetName,
 } from "./fillreportwire";
 import type { RoundStats } from "./rounds";
-import type { Bank, FieldInfo, MatchVia } from "./types";
+import { ownAnswer, type Bank, type FieldInfo, type MatchVia } from "./types";
 
 /** Values scrubbed from one label, and the longest value taken as one. */
 const MAX_PERSONAL = 200;
@@ -83,10 +86,44 @@ export function bankAnswerValues(bank: Bank | null): string[] {
 }
 
 const NAME_PARTS = new Set(["first", "last"]);
+const CONTACT_KINDS: ReadonlySet<string> = new Set(["email", "tel", "url"]);
+const normWords = (s: string): string => s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Merge newly fetched Jarvis contact texts into a bounded, deduplicated session list. */
+export function mergeContactTexts(existing: readonly string[], added: readonly string[], max = MAX_PERSONAL): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (v: unknown): void => {
+    if (typeof v !== "string" || out.length >= max) return;
+    const t = v.trim();
+    if (t.length < MIN_PERSONAL_CHARS || t.length > MAX_PERSONAL_CHARS) return;
+    const k = t.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(t);
+  };
+  for (const v of existing) push(v);
+  for (const v of added) push(v);
+  return out;
+}
+
+/** Normalized whole-word tokens for holdsIdentifying from a list of personal strings. */
+export function identWordsFrom(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  for (const v of values.slice(0, MAX_PERSONAL)) {
+    if (typeof v !== "string") continue;
+    const w = normWords(v);
+    if (w.length < MIN_PERSONAL_CHARS || w.length > MAX_PERSONAL_CHARS) continue;
+    seen.add(w);
+  }
+  return [...seen].sort((a, b) => b.length - a.length);
+}
 
 /**
- * Values that must never stay in a kept label: the bank's contact answers (name, email, phone, city, links), each
- * contact text the page fetched during this fill, and the words of the names among them. At most 200.
+ * Values that must never stay in a kept label or attribute: the bank's contact answers (basics, all personal
+ * autocomplete meanings including full name, street address, address line 2, state, postal code, and identifying
+ * answers from autofilljob.identifyingWords), each contact text fetched during the session, and the words of the
+ * names among them. At most 200.
  */
 export function personalValues(input: { bank: Bank | null; contacts: readonly string[] }): string[] {
   const out: string[] = [];
@@ -110,10 +147,42 @@ export function personalValues(input: { bank: Bank | null; contacts: readonly st
     add(v);
     if (NAME_PARTS.has(b.id)) parts(v);
   }
+  if (input.bank) {
+    for (const meaning of AUTOCOMPLETE_MEANINGS) {
+      if (!personalWording(meaning)) continue;
+      const a = ownAnswer(input.bank.answers, meaning);
+      if (!a || !Array.isArray(a.value)) continue;
+      const isName = ownNameWording(meaning);
+      for (const v of a.value) {
+        if (typeof v !== "string" || v === "") continue;
+        add(v);
+        if (isName) parts(v);
+      }
+    }
+  }
   for (const c of input.contacts.slice(0, MAX_PERSONAL)) {
     if (typeof c !== "string") continue;
     add(c);
     parts(c);
+  }
+  if (input.bank) {
+    const answers = Object.values(input.bank.answers);
+    for (const a of answers) {
+      if (!Array.isArray(a?.value)) continue;
+      const ws = [a.key, ...(Array.isArray(a.labels) ? a.labels : [])].filter((w): w is string => typeof w === "string");
+      const ident = CONTACT_KINDS.has(a.kind) || a.value.some(v => contactShaped(v)) || ws.some(identifyingWording);
+      if (!ident) continue;
+      const named = ws.some(ownNameWording);
+      for (const v of a.value) {
+        if (typeof v !== "string" || v === "") continue;
+        add(v);
+        if (named) parts(v);
+      }
+    }
+    for (const w of identifyingWords(answers)) {
+      if (w.startsWith("\u0000")) continue;
+      add(w);
+    }
   }
   return out;
 }
@@ -127,15 +196,28 @@ const clampInt = (x: unknown, min: number, max: number): number => {
 };
 const KIND = /^[a-z-]{0,32}$/;
 
+/** Scrub a field attribute (name, automationId); replace with "" if it still holds an identifying value or contact shape. */
+function scrubIdent(raw: string, personal: readonly string[], idents: readonly string[]): string {
+  if (raw === "") return "";
+  const clipped = raw.slice(0, SCRUB_INPUT);
+  if (personalShape(clipped) || personalShape(clipped.replace(/_/g, " "))) return "";
+  const c = cleanIdent(scrubPersonal(clipped, personal));
+  if (c === "") return "";
+  if (personalShape(c) || personalShape(c.replace(/_/g, " ")) || holdsIdentifying(c, idents) || holdsIdentifying(camelWords(c), idents)) return "";
+  return c;
+}
+
 /** One row for a field Fill, the audit or a later step could not finish. Never a value; the label is withheld for a self-ID or secret field. */
 export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, reason: RowReason, extra: RowExtra, personal: readonly string[]): FillReportRow {
   const info = ref?.info;
   const kindRaw = typeof info?.kind === "string" ? info.kind : "";
   const labelRaw = typeof (info ? info.label : extra.label) === "string" ? (info ? info.label : extra.label) as string : "";
   const name = typeof info?.name === "string" ? info.name : "";
+  const automationIdRaw = typeof info?.automationId === "string" ? info.automationId : "";
   const autocomplete = typeof info?.autocomplete === "string" ? info.autocomplete : "";
   const cls = classify({ kind: (kindRaw || "other") as NonNullable<typeof info>["kind"], label: labelRaw, name, autocomplete });
   const widget: WidgetName = ref?.widget !== undefined && (WIDGETS as readonly string[]).includes(ref.widget) ? ref.widget as WidgetName : "";
+  const idents = identWordsFrom(personal);
   const label = cls === "standard"
     ? cleanText(scrubPersonal(cleanText(labelRaw, SCRUB_INPUT), personal), MAX_LABEL)
     : "";
@@ -145,8 +227,8 @@ export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, rea
     widget,
     cls,
     label,
-    name: cleanIdent(name),
-    automationId: cleanIdent(typeof info?.automationId === "string" ? info.automationId : ""),
+    name: scrubIdent(name, personal, idents),
+    automationId: scrubIdent(automationIdRaw, personal, idents),
     autocomplete: cleanIdent(autocomplete),
     required: info?.required === true,
     options: clampInt(Math.max(Array.isArray(info?.options) ? info.options.length : 0, extra.options ?? 0), 0, 10_000),
@@ -158,6 +240,22 @@ export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, rea
   if (extra.round !== undefined) out.round = clampInt(extra.round, 1, MAX_ROUNDS);
   if (extra.ms !== undefined) out.ms = clampInt(extra.ms, 0, MAX_MS);
   return out;
+}
+
+/** Re-scrub a validated fill report against additional personal values (e.g. session Jarvis contacts from earlier pages). */
+export function scrubReport(report: FillReport, personal: readonly string[]): FillReport {
+  if (personal.length === 0) return report;
+  const idents = identWordsFrom(personal);
+  const rows = report.rows.map(r => ({
+    ...r,
+    label: r.cls === "standard" ? cleanText(scrubPersonal(r.label, personal), MAX_LABEL) : "",
+    name: scrubIdent(r.name, personal, idents),
+    automationId: scrubIdent(r.automationId, personal, idents),
+  }));
+  const error = report.error
+    ? { ...report.error, message: cleanText(scrubValues(report.error.message, personal, "[value]", MAX_ANSWER_VALUES), MAX_MESSAGE) }
+    : undefined;
+  return { ...report, rows, ...(error ? { error } : {}) };
 }
 
 export interface FillPair { ref: FieldRef; outcome: FillOutcome; round: number; ms: number }
