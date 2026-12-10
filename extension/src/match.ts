@@ -22,6 +22,24 @@ const ACK = /\b(agree|accept|acknowledge|understand|consent|confirm|will read|ha
 const REFUSAL = /\b(not|disagree|decline|dont|refuse|reject)\b/;
 /** Declining to answer, in the wordings self-identification lists use (on normalized text). */
 const DECLINE = /\b(decline[ds]?|prefer not|rather not|choose not|do not wish|dont wish|not wish|(do not|dont) want to (answer|say|disclose|identify|self identify)|not to (answer|say|disclose|identify|self identify))\b/;
+/** Caveat or uncertainty cues in verbose yes/no text (on normalized text): never infer polarity across these. */
+const POLARITY_CAVEAT = /\b(but|however|although|though|unless|except|depends|depending|maybe|perhaps|possibly|probably|sometimes|partially|unsure|uncertain|not sure|dont know|do not know|unknown|undecided|n a|not applicable)\b/;
+
+/**
+ * Polarity of a normalized saved answer. Exact YES/NO membership is confident (`inferred: false`);
+ * a leading "yes "/"no " phrase is inferred (`inferred: true`) only when the remaining text carries
+ * no caveat, uncertainty, decline, or opposing polarity cue.
+ */
+function polarityOf(normalized: string): { polarity: "yes" | "no"; inferred: boolean } | null {
+  if (YES.has(normalized)) return { polarity: "yes", inferred: false };
+  if (NO.has(normalized)) return { polarity: "no", inferred: false };
+  const polarity: "yes" | "no" | null = normalized.startsWith("yes ") ? "yes" : normalized.startsWith("no ") ? "no" : null;
+  if (!polarity) return null;
+  const rest = normalized.slice(polarity.length + 1);
+  if (!rest || POLARITY_CAVEAT.test(rest) || DECLINE.test(rest)) return null;
+  if ((polarity === "yes" && /\bno\b/.test(rest)) || (polarity === "no" && /\byes\b/.test(rest))) return null;
+  return { polarity, inferred: true };
+}
 
 /** Options that differ only in case and spacing are one option shown twice. */
 const sameText = (a: string, b: string): boolean => a.trim().replace(/\s+/g, " ").toLowerCase() === b.trim().replace(/\s+/g, " ").toLowerCase();
@@ -93,18 +111,18 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     const set = polarity === "yes" ? YES : NO;
     return norm.findIndex(o => set.has(o) || o.startsWith(polarity + " "));
   };
-  const polarity = YES.has(v) ? "yes" : NO.has(v) ? "no" : "";
-  if (polarity) {
-    const i = yesNo(polarity);
-    if (i >= 0) return sure(options[i]!);
+  const pol = polarityOf(v);
+  if (pol) {
+    const i = yesNo(pol.polarity);
+    if (i >= 0) return { option: options[i]!, inferred: pol.inferred };
   }
-  if (polarity === "yes") {
+  if (pol?.polarity === "yes") {
     // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
     const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
-    if (acks.length === 1) return sure(options[acks[0]!]!);
+    if (acks.length === 1) return { option: options[acks[0]!]!, inferred: pol.inferred };
   }
   const q = normalizeLabel(question);
-  if (q && !polarity) {
+  if (q && !pol) {
     const concept = SELF_ID_CONCEPTS.find(re => re.test(q) && re.test(v));
     const yes = yesNo("yes"), no = yesNo("no");
     if (concept && yes >= 0 && no >= 0) return { option: options[negated(v) ? no : yes]!, inferred: true };
@@ -161,10 +179,8 @@ export function valueChoice(field: FieldInfo, a: Answer): { value: string[]; inf
   const many = field.kind === "checkbox" || field.multi === true;
   if (field.kind === "checkbox" && field.options.length <= 1 && field.multi !== true) {
     // A single checkbox: the answer's meaning decides checked or not.
-    const v = normalizeLabel(a.value[0] ?? "");
-    if (YES.has(v)) return { value: ["yes"], inferred: false };
-    if (NO.has(v)) return { value: ["no"], inferred: false };
-    return null;
+    const pol = polarityOf(normalizeLabel(a.value[0] ?? ""));
+    return pol ? { value: [pol.polarity], inferred: pol.inferred } : null;
   }
   if (CHOICE_KINDS.has(field.kind) && field.options.length === 0) {
     // A widget whose options are not on the page until it is opened (combobox,

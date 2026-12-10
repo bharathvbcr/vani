@@ -155,3 +155,57 @@ describe("mapChoiceFor: a place saved as its leading parts", () => {
     expect(mapChoiceFor(", ,", places)).toBe(null);
   });
 });
+
+describe("mapChoiceFor & valueChoice: verbose yes/no polarity", () => {
+  test("verbose saved answers starting with Yes or No map to plain Yes/No options as inferred", () => {
+    expect(mapChoiceFor("No, I will not require sponsorship", ["Yes", "No"], "Do you require visa sponsorship?"))
+      .toEqual({ option: "No", inferred: true });
+    expect(mapChoiceFor("Yes, I am authorized to work in the United States", ["Yes", "No"], "Are you legally authorized to work in the United States?"))
+      .toEqual({ option: "Yes", inferred: true });
+    expect(mapChoiceFor("No, I do not have a disability", ["Yes", "No"], "Do you have a disability?"))
+      .toEqual({ option: "No", inferred: true });
+    // Exact Yes/No remains confident (not inferred).
+    expect(mapChoiceFor("No", ["Yes", "No"], "Do you require visa sponsorship?")).toEqual({ option: "No", inferred: false });
+    expect(mapChoiceFor("Yes", ["Yes", "No"], "Are you legally authorized to work in the United States?")).toEqual({ option: "Yes", inferred: false });
+  });
+
+  test("single checkbox maps exact polarity confidently and verbose polarity as inferred", () => {
+    const box = field({ kind: "checkbox", label: "Do you require visa sponsorship?", options: [] });
+    expect(valueChoice(box, answer("visa sponsorship", ["No"]))).toEqual({ value: ["no"], inferred: false });
+    expect(valueChoice(box, answer("visa sponsorship", ["Yes"]))).toEqual({ value: ["yes"], inferred: false });
+    expect(valueChoice(box, answer("visa sponsorship", ["No, I will not require sponsorship"]))).toEqual({ value: ["no"], inferred: true });
+    expect(valueChoice(box, answer("policy", ["Yes, I agree to the policy"]))).toEqual({ value: ["yes"], inferred: true });
+    expect(valueChoice(box, answer("visa sponsorship", ["No, but I will require it after OPT"]))).toBe(null);
+    expect(valueChoice(box, answer("visa sponsorship", ["No, I prefer not to say"]))).toBe(null);
+    expect(valueChoice(box, answer("visa sponsorship", [""]))).toBe(null);
+    expect(valueChoice(box, answer("visa sponsorship", []))).toBe(null);
+  });
+
+  test("caveats, uncertainty, decline, and contradiction cues are rejected", () => {
+    const q = "Do you require visa sponsorship?";
+    for (const v of [
+      "No, but I will require it after OPT",
+      "Yes, unless I obtain a green card",
+      "Yes, it depends on the role",
+      "No, not sure yet",
+      "Yes, N/A",
+      "No, not applicable",
+      "No, don't know",
+      "Yes / No",
+      "No or Yes",
+      "Yes, I prefer not to say",
+      "I require sponsorship to work in the United States",
+    ]) {
+      expect(mapChoiceFor(v, ["Yes", "No"], q)).toBe(null);
+    }
+  });
+
+  test("matchField fills a plain Yes/No dropdown for review when a verbose answer is saved", () => {
+    const bank = emptyBank();
+    bank.answers["visa sponsorship"] = answer("visa sponsorship", ["No, I will not require sponsorship"]);
+    const f = field({ label: "Do you require visa sponsorship?", options: ["Yes", "No"] });
+    const m = matchField(f, bank, "job-boards.greenhouse.io");
+    expect(m?.value).toEqual(["No"]);
+    expect(m?.review).toBe(true);
+  });
+});
