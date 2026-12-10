@@ -43,12 +43,13 @@ const (
 	widenPlace
 	widenText
 	widenTitle
+	widenSemantic
 )
 
 var widenNames = []struct {
 	bit  uint8
 	name string
-}{{widenCompany, "company"}, {widenPlace, "place"}, {widenText, "text"}, {widenTitle, "title"}}
+}{{widenCompany, "company"}, {widenPlace, "place"}, {widenText, "text"}, {widenTitle, "title"}, {widenSemantic, "semantic"}}
 
 // widenString is the AnnDupWidened value for the gates in w: their names in the
 // fixed order, comma-separated; "" for none.
@@ -382,10 +383,20 @@ const NearDupContainMinWords = 100
 // rule already sets.
 const NearDupContainMinRatio = 0.4
 
+// NearDupExcerptOpeningWords is the length in words of the employer's opening
+// prefix treated as potentially reused boilerplate for short board excerpts.
+const NearDupExcerptOpeningWords = NearDupContainMinWords
+
+// NearDupExcerptMaxOpeningShare is the maximum share of a short board
+// excerpt's window shingles (under NearDupContainMinRatio of the employer's
+// words) that may fall inside the employer's opening prefix.
+const NearDupExcerptMaxOpeningShare = 0.25
+
 // fullText is the record's whole text shingled (sorted hashes), computed
-// once; nil under NearDupMinWords. fullWords is its length in words. It reads
-// desc, so text() runs first. It is only called from the decide phase, on one
-// goroutine.
+// once; nil under NearDupMinWords. fullWords is its length in words, and
+// opening holds the sorted shingles of its first NearDupExcerptOpeningWords
+// words. It reads desc, so text() runs first. It is only called from the
+// decide phase, on one goroutine.
 func (d *dupRec) fullText() []uint64 {
 	if !d.fullDone {
 		d.fullDone = true
@@ -398,6 +409,14 @@ func (d *dupRec) fullText() []uint64 {
 				d.full = append(d.full, h)
 			}
 			slices.Sort(d.full)
+
+			opWords := ws[:min(len(ws), NearDupExcerptOpeningWords)]
+			opSet := textsim.Shingles(opWords, NearDupShingleWords)
+			d.opening = make([]uint64, 0, len(opSet))
+			for h := range opSet {
+				d.opening = append(d.opening, h)
+			}
+			slices.Sort(d.opening)
 		}
 	}
 	return d.full
@@ -409,9 +428,11 @@ func (d *dupRec) fullText() []uint64 {
 // wrapper, or the board's inside the employer's after a prefix. Each direction
 // has its own guard: the employer's window counts with NearDupContainMinWords
 // words or more; the board's window counts with NearDupContainMinWords words
-// or more and a board text of at least NearDupContainMinRatio of the
-// employer's, in words. A direction that fails its guard reads 0. Both windows
-// must be shingled (text()).
+// or more when either the board text is at least NearDupContainMinRatio of the
+// employer's in words, or it is a non-opening excerpt (at most
+// NearDupExcerptMaxOpeningShare of its shingles in the employer's opening
+// prefix). A direction that fails its guard reads 0. Both windows must be
+// shingled (text()).
 func containment(board, emp *dupRec) float64 {
 	c := 0.0
 	if emp.words >= NearDupContainMinWords {
@@ -420,8 +441,12 @@ func containment(board, emp *dupRec) float64 {
 	if board.words >= NearDupContainMinWords {
 		fe := emp.fullText()
 		board.fullText() // sets board.fullWords
-		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
-			c = max(c, shareIn(board.shingle, fe))
+		if emp.fullWords > 0 {
+			if float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
+				c = max(c, shareIn(board.shingle, fe))
+			} else if s := shareIn(board.shingle, fe); s >= NearDupDuplicate && shareIn(board.shingle, emp.opening) <= NearDupExcerptMaxOpeningShare {
+				c = max(c, s)
+			}
 		}
 	}
 	return c
@@ -438,4 +463,222 @@ func shareIn(win textsim.Set, full []uint64) float64 {
 		}
 	}
 	return float64(n) / float64(len(win))
+}
+
+// Bounded text-first staffing lookup.
+//
+// Staffing agencies often re-post an employer's exact role and description
+// under an unrelated agency name. To recover verified agency copies without
+// opening the door to coincidental matches between unrelated companies or
+// quadratic scans, staffingIndex indexes employer postings lazily per exact
+// role by their text shingles, skipping any shingle shared by more than
+// NearDupStaffingMaxBucket distinct employer names (boilerplate guard).
+// A job-board posting qualifies only when its company name carries a staffing
+// agency indicator or its description explicitly names the employer.
+
+const (
+	// NearDupStaffingMaxBucket skips shingles shared by more than this many
+	// distinct employer companies under one role (boilerplate guard).
+	NearDupStaffingMaxBucket = 2
+	// NearDupStaffingMaxRoleEmployers bounds the employer postings indexed per
+	// role for text-first staffing lookup.
+	NearDupStaffingMaxRoleEmployers = 128
+	// NearDupStaffingStride samples shingles when indexing an employer posting
+	// so memory and setup time stay tiny while 90%+ overlap still hits many keys.
+	NearDupStaffingStride = 4
+)
+
+var staffingTokens = map[string]bool{
+	"staffing": true, "recruiting": true, "recruitment": true, "recruiters": true,
+	"talent": true, "agency": true, "personnel": true, "workforce": true,
+	"placement": true, "placements": true, "contracting": true, "headhunters": true,
+	"teksystems": true, "randstad": true, "kforce": true, "actalent": true,
+	"aerotek": true, "adecco": true, "manpower": true, "experis": true,
+	"cybercoders": true, "collabera": true, "diversant": true, "dexian": true,
+	"vaco": true, "eliassen": true, "disys": true, "modis": true,
+}
+
+var staffingPhrases = []string{
+	"robert half", "insight global", "apex systems", "beacon hill",
+	"judge group", "motion recruitment", "kelly services", "michael page",
+	"korn ferry", "russell reynolds", "spencer stuart",
+}
+
+// isStaffingCompany reports whether a looseCompany name identifies a staffing
+// or recruiting agency.
+func isStaffingCompany(company string) bool {
+	if company == "" {
+		return false
+	}
+	for _, w := range strings.Fields(company) {
+		if staffingTokens[w] {
+			return true
+		}
+	}
+	padded := " " + company + " "
+	for _, ph := range staffingPhrases {
+		if strings.Contains(padded, " "+ph+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionsEmployerCompany reports whether desc explicitly names employerCompany
+// (at least 3 runes) as whole words.
+func mentionsEmployerCompany(desc, employerCompany string) bool {
+	if utf8.RuneCountInString(employerCompany) < 3 || desc == "" {
+		return false
+	}
+	hay := " " + strings.Join(textsim.Words(desc, textsim.DefaultMaxBytes), " ") + " "
+	return strings.Contains(hay, " "+employerCompany+" ")
+}
+
+type staffingRoleBucket struct {
+	shingles map[uint64][]int
+	wide     map[uint64]bool
+}
+
+type staffingIndex struct {
+	byRole map[string][]int // role -> employer indices in rank order
+	built  map[string]*staffingRoleBucket
+}
+
+func buildStaffingIndex(recs []*dupRec) *staffingIndex {
+	byRole := map[string][]int{}
+	for i, r := range recs {
+		if r.tier != tierEmployer || r.company == "" || r.role == "" {
+			continue
+		}
+		byRole[r.role] = append(byRole[r.role], i)
+	}
+	return &staffingIndex{byRole: byRole, built: map[string]*staffingRoleBucket{}}
+}
+
+func (ix *staffingIndex) bucket(role string, recs []*dupRec) *staffingRoleBucket {
+	if b, ok := ix.built[role]; ok {
+		return b
+	}
+	emps := ix.byRole[role]
+	if len(emps) == 0 {
+		ix.built[role] = nil
+		return nil
+	}
+	limit := min(len(emps), NearDupStaffingMaxRoleEmployers)
+	b := &staffingRoleBucket{shingles: map[uint64][]int{}, wide: map[uint64]bool{}}
+	cos := map[uint64][]string{}
+	for _, j := range emps[:limit] {
+		r := recs[j]
+		r.text()
+		if len(r.shingle) == 0 {
+			continue
+		}
+		// Sample shingles deterministically by hash value modulo stride so both
+		// sides select the same subset of shingles regardless of map iteration order.
+		for h := range r.shingle {
+			if h%NearDupStaffingStride != 0 || b.wide[h] {
+				continue
+			}
+			cs := cos[h]
+			if !slices.Contains(cs, r.company) {
+				if len(cs) >= NearDupStaffingMaxBucket {
+					b.wide[h] = true
+					delete(b.shingles, h)
+					delete(cos, h)
+					continue
+				}
+				cos[h] = append(cs, r.company)
+			}
+			b.shingles[h] = append(b.shingles[h], j)
+		}
+	}
+	ix.built[role] = b
+	return b
+}
+
+// staffingMatches finds employer postings ranked before job-board posting a
+// with a's role under an unrelated company name via text-first shingle lookup,
+// bounded to NearDupMaxCandidates. Only verified agency copies qualify: either
+// a.company is a staffing agency or a's description explicitly mentions the
+// employer's company name.
+func staffingMatches(a *dupRec, i int, recs []*dupRec, ix *staffingIndex) []dupMatch {
+	if ix == nil || a.tier != tierJobBoard || a.company == "" || a.role == "" {
+		return nil
+	}
+	emps := ix.byRole[a.role]
+	if len(emps) == 0 {
+		return nil
+	}
+	agency := isStaffingCompany(a.company)
+	if !agency {
+		// Only scan for an explicit employer mention in a's description when
+		// the role is specific (few employers) or a's description signals a
+		// third-party listing ("client", "on behalf"), avoiding shingling
+		// thousands of unrelated job-board postings.
+		if len(emps) > 16 {
+			low := strings.ToLower(truncateBytes(a.rec.Posting.Description, textsim.DefaultMaxBytes))
+			if !strings.Contains(low, "client") && !strings.Contains(low, "on behalf") {
+				return nil
+			}
+		}
+		limit := min(len(emps), NearDupStaffingMaxRoleEmployers)
+		mentioned := false
+		seenCo := map[string]bool{}
+		a.text()
+		if a.shingle == nil {
+			return nil
+		}
+		for _, j := range emps[:limit] {
+			co := recs[j].company
+			if j >= i || co == a.company || relatedCompany(a.company, co) || seenCo[co] {
+				continue
+			}
+			seenCo[co] = true
+			if mentionsEmployerCompany(a.desc, co) {
+				mentioned = true
+				break
+			}
+		}
+		if !mentioned {
+			return nil
+		}
+	} else {
+		a.text()
+		if a.shingle == nil {
+			return nil
+		}
+	}
+	b := ix.bucket(a.role, recs)
+	if b == nil {
+		return nil
+	}
+	hits := map[int]int{}
+	for h := range a.shingle {
+		if h%NearDupStaffingStride != 0 {
+			continue
+		}
+		for _, j := range b.shingles[h] {
+			if j >= i || recs[j].rec.Key == a.rec.Key || recs[j].company == a.company || relatedCompany(a.company, recs[j].company) {
+				continue
+			}
+			hits[j]++
+		}
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	var out []dupMatch
+	for j, n := range hits {
+		if !agency && !mentionsEmployerCompany(a.desc, recs[j].company) {
+			continue
+		}
+		out = append(out, dupMatch{j: j, score: float64(n)})
+	}
+	slices.SortFunc(out, func(x, y dupMatch) int {
+		return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(x.j, y.j))
+	})
+	if len(out) > NearDupMaxCandidates {
+		out = out[:NearDupMaxCandidates]
+	}
+	return out
 }

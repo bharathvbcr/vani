@@ -102,3 +102,40 @@ func TestTitleIndexFullIsSafeConcurrently(t *testing.T) {
 		t.Errorf("full=%v held=%d", x.Full(), len(x.t))
 	}
 }
+
+func TestCachedTitledSimilarityReadsCacheOnly(t *testing.T) {
+	c, err := OpenVectorCache(t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := labelSpy()
+	x := NewTitleIndex()
+	a := "Build distributed PyTorch training pipelines on Kubernetes clusters."
+	b := "Design scalable PyTorch distributed training systems on Kubernetes."
+	x.Add("ML Platform Engineer", a)
+	x.Add("Machine Learning Infra Engineer", b)
+
+	cachedSim := NewCachedTitledSimilarity(e.Model(), c, x)
+	// Cold cache returns (0, false, nil) without calling any embedder.
+	if cos, ok, err := cachedSim(context.Background(), a, b); err != nil || ok || cos != 0 {
+		t.Fatalf("cold cache: cos=%v ok=%v err=%v", cos, ok, err)
+	}
+
+	// Warm the cache via NewTitledSimilarity, then verify cache-only read matches.
+	warmCos, ok, err := NewTitledSimilarity(e, c, x)(context.Background(), a, b)
+	if err != nil || !ok {
+		t.Fatalf("warm: ok=%v err=%v", ok, err)
+	}
+	hitCos, ok, err := cachedSim(context.Background(), a, b)
+	if err != nil || !ok || hitCos != warmCos {
+		t.Fatalf("cache hit: cos=%v ok=%v err=%v, want %v", hitCos, ok, err, warmCos)
+	}
+
+	// Canceled context returns ctx error.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok, err := cachedSim(cctx, a, b); err == nil || ok {
+		t.Fatalf("canceled ctx: ok=%v err=%v", ok, err)
+	}
+}
+

@@ -168,3 +168,48 @@ func NewTitledSimilarity(e Embedder, c *VectorCache, titles *TitleIndex) func(ct
 		return cos, true, nil
 	}
 }
+
+// NewCachedTitledSimilarity is a cache-only NearDupOptions.Similarity adapter
+// that reads pre-warmed unit vectors from c without calling an embedder. A
+// cache miss or blank/same-embedded input returns (0, false, nil), keeping
+// online comparisons bounded without blocking on cold embeddings.
+func NewCachedTitledSimilarity(model string, c *VectorCache, titles *TitleIndex) func(ctx context.Context, a, b string) (float64, bool, error) {
+	return func(ctx context.Context, a, b string) (float64, bool, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		if c == nil || model == "" {
+			return 0, false, nil
+		}
+		if isBlank(a) || isBlank(b) {
+			return 0, false, nil
+		}
+		ta, tb := DupText(titles.Title(a), a), DupText(titles.Title(b), b)
+		if ta == tb {
+			if a != b {
+				return 0, false, nil
+			}
+			if _, ok := c.Get(model, KindSimilarity, ta); !ok {
+				return 0, false, nil
+			}
+			return 1.0, true, nil
+		}
+		va, okA := c.Get(model, KindSimilarity, ta)
+		if !okA {
+			return 0, false, nil
+		}
+		vb, okB := c.Get(model, KindSimilarity, tb)
+		if !okB {
+			return 0, false, nil
+		}
+		if len(va) == 0 || len(va) != len(vb) {
+			return 0, false, nil
+		}
+		cos := math.Max(-1, math.Min(1, dot(va, vb)))
+		if math.IsNaN(cos) {
+			return 0, false, errors.New("semantic: similarity is not a number")
+		}
+		return cos, true, nil
+	}
+}
+

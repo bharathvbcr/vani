@@ -1,0 +1,249 @@
+[
+  {
+    "id": "pos-dev-1",
+    "split": "dev",
+    "same": true,
+    "category": "paraphrase_ml_infra",
+    "ref_cos": 0.954,
+    "employer": {
+      "company": "Northstar Compute",
+      "title": "Senior ML Infrastructure Engineer",
+      "location": "Seattle, WA, USA",
+      "description": "Design and operate distributed PyTorch training pipelines on Kubernetes and CUDA GPU clusters. Optimize NCCL collective communication kernels, tune model serving latency SLOs, maintain checkpoint storage pipelines, and partner closely with research engineers to scale transformer pretraining across multi-node clusters with automated fault recovery and observability."
+    },
+    "board": {
+      "company": "Northstar Compute",
+      "title": "Sr. Machine Learning Infrastructure Engineer",
+      "location": "United States",
+      "description": "Build and scale distributed PyTorch training pipelines across Kubernetes and CUDA GPU clusters. Tune NCCL collective communication performance, uphold model serving latency SLOs, operate checkpoint storage systems, and collaborate with research teams on transformer pretraining reliability, automated fault recovery, and cluster observability."
+    }
+  },
+  {
+    "id": "pos-dev-2",
+    "split": "dev",
+    "same": true,
+    "category": "paraphrase_storage_platform",
+    "ref_cos": 0.946,
+    "employer": {
+      "company": "Redwood Data",
+      "title": "Staff Distributed Storage Engineer",
+      "location": "Austin, TX; San Francisco, CA",
+      "description": "Architect low-latency Raft consensus protocols and LSM storage engines in Go and Rust for multi-tenant cloud databases. Lead replication durability audits, diagnose tail-latency bottlenecks in NVMe I/O paths, design zero-downtime compaction upgrades, and mentor engineers on distributed consensus verification and chaos testing."
+    },
+    "board": {
+      "company": "Redwood Data Systems",
+      "title": "Staff Distributed Storage Engineer",
+      "location": "Austin, Texas, USA",
+      "description": "Develop low-latency Raft consensus protocols and LSM storage engines using Go and Rust for multi-tenant cloud database clusters. Drive replication durability reviews, investigate NVMe I/O tail-latency bottlenecks, deliver zero-downtime compaction upgrades, and guide engineers on distributed consensus verification and chaos testing."
+    }
+  },
+  {
+    "id": "pos-dev-3",
+    "split": "dev",
+    "same": true,
+    "category": "paraphrase_compiler_gpu",
+    "ref_cos": 0.938,
+    "employer": {
+      "company": "Helios Silicon",
+      "title": "Principal Compiler Engineer",
+      "location": "Santa Clara, CA",
+      "description": "Lead MLIR and LLVM lowering passes for custom tensor accelerators. Implement graph fusion optimizations, register allocation heuristics, and autotuning schedules for FP8 matrix multiplication kernels. Collaborate with silicon architects on ISA extensions and benchmark end-to-end inference throughput across quantized transformer workloads."
+    },
+    "board": {
+      "company": "Helios Silicon",
+      "title": "Principal Compiler Engineer (Remote)",
+      "location": "California, USA",
+      "description": "Architect MLIR and LLVM lowering passes targeting custom tensor accelerators. Build graph fusion optimizations, register allocation passes, and autotuning schedules for FP8 matrix multiplication kernels. Partner with hardware architects on ISA extensions and measure end-to-end inference throughput for quantized transformer models."
+    }
+  },
+  {
+    "id": "pos-holdout-1",
+    "split": "holdout",
+    "same": true,
+    "category": "paraphrase_payments_ledger",
+    "ref_cos": 0.949,
+    "employer": {
+      "company": "Harbor Ledger",
+      "title": "Senior Backend Engineer, Payments",
+      "location": "New York, NY",
+      "description": "Own high-throughput double-entry settlement ledgers and idempotent payment orchestration APIs written in Go and PostgreSQL. Implement automated reconciliation pipelines, enforce PCI-DSS audit controls, reduce webhook delivery jitter, and partner with treasury and risk teams on real-time fraud detection and settlement finality."
+    },
+    "board": {
+      "company": "Harbor Ledger",
+      "title": "Sr. Backend Engineer - Payments",
+      "location": "New York, New York, USA",
+      "description": "Maintain high-throughput double-entry settlement ledgers and idempotent payment orchestration services built in Go and PostgreSQL. Build automated reconciliation workflows, uphold PCI-DSS audit compliance, improve webhook delivery reliability, and collaborate with treasury and risk stakeholders on real-time fraud controls and settlement finality."
+    }
+  },
+  {
+    "id": "pos-holdout-2",
+    "split": "holdout",
+    "same": true,
+    "category": "paraphrase_sre_observability",
+    "ref_cos": 0.931,
+    "employer": {
+      "company": "Cascade Cloud",
+      "title": "Site Reliability Engineer, Observability",
+      "location": "Denver, CO",
+      "description": "Operate high-cardinality Prometheus metrics ingestion, OpenTelemetry tracing collectors, and ClickHouse log pipelines serving thousands of microservices. Define error-budget policies, automate Kubernetes multi-region failover drills, reduce ingestion cardinality costs, and participate in on-call incident response and blameless postmortems."
+    },
+    "board": {
+      "company": "Cascade Cloud",
+      "title": "SRE - Observability",
+      "location": "Colorado, USA",
+      "description": "Run high-cardinality Prometheus metrics ingestion, OpenTelemetry tracing collectors, and ClickHouse logging clusters supporting thousands of microservices. Establish error-budget alerts, automate multi-region Kubernetes failover exercises, optimize telemetry cardinality spend, and join on-call incident response and postmortem reviews."
+    }
+  },
+  {
+    "id": "neg-dev-seniority-1",
+    "split": "dev",
+    "same": false,
+    "category": "seniority_contrast",
+    "ref_cos": 0.985,
+    "employer": {
+      "company": "Northstar Compute",
+      "title": "Senior Software Engineer",
+      "location": "Seattle, WA, USA",
+      "description": "Design and operate distributed PyTorch training pipelines on Kubernetes and CUDA GPU clusters. Optimize NCCL collective communication kernels, tune model serving latency SLOs, maintain checkpoint storage pipelines, and partner closely with research engineers to scale transformer pretraining across multi-node clusters."
+    },
+    "board": {
+      "company": "Northstar Compute",
+      "title": "Staff Software Engineer",
+      "location": "Seattle, WA, USA",
+      "description": "Design and operate distributed PyTorch training pipelines on Kubernetes and CUDA GPU clusters. Optimize NCCL collective communication kernels, tune model serving latency SLOs, maintain checkpoint storage pipelines, and partner closely with research engineers to scale transformer pretraining across multi-node clusters."
+    }
+  },
+  {
+    "id": "neg-dev-season-1",
+    "split": "dev",
+    "same": false,
+    "category": "season_contrast",
+    "ref_cos": 0.990,
+    "employer": {
+      "company": "Northstar Compute",
+      "title": "ML Infrastructure Intern (Summer 2027)",
+      "location": "Seattle, WA, USA",
+      "description": "Join our GPU cluster team to profile distributed PyTorch training jobs on Kubernetes and CUDA hardware, automate NCCL benchmark harnesses, and visualize checkpoint recovery latency metrics alongside senior infrastructure mentors."
+    },
+    "board": {
+      "company": "Northstar Compute",
+      "title": "ML Infrastructure Intern (Winter 2027)",
+      "location": "Seattle, WA, USA",
+      "description": "Join our GPU cluster team to profile distributed PyTorch training jobs on Kubernetes and CUDA hardware, automate NCCL benchmark harnesses, and visualize checkpoint recovery latency metrics alongside senior infrastructure mentors."
+    }
+  },
+  {
+    "id": "neg-dev-track-1",
+    "split": "dev",
+    "same": false,
+    "category": "track_contrast",
+    "ref_cos": 0.962,
+    "employer": {
+      "company": "Harbor Ledger",
+      "title": "Senior Frontend Engineer",
+      "location": "New York, NY",
+      "description": "Build accessible payment checkout flows, reconciliation dashboards, and real-time ledger views using TypeScript, React, GraphQL, and automated browser performance monitoring for enterprise treasury teams."
+    },
+    "board": {
+      "company": "Harbor Ledger",
+      "title": "Senior Backend Engineer",
+      "location": "New York, NY",
+      "description": "Build reliable payment checkout APIs, reconciliation pipelines, and real-time ledger services using TypeScript, Go, GraphQL, and automated performance monitoring for enterprise treasury teams."
+    }
+  },
+  {
+    "id": "neg-dev-clearance-1",
+    "split": "dev",
+    "same": false,
+    "category": "clearance_contrast",
+    "ref_cos": 0.978,
+    "employer": {
+      "company": "Cascade Cloud",
+      "title": "Senior Platform Engineer",
+      "location": "Reston, VA, USA",
+      "description": "Build and operate multi-tenant Kubernetes control planes, automated container image signing, and zero-trust service mesh telemetry in Go and Rust for high-availability cloud regions. Active TS/SCI clearance required."
+    },
+    "board": {
+      "company": "Cascade Cloud",
+      "title": "Senior Platform Engineer",
+      "location": "Reston, VA, USA",
+      "description": "Build and operate multi-tenant Kubernetes control planes, automated container image signing, and zero-trust service mesh telemetry in Go and Rust for high-availability cloud regions."
+    }
+  },
+  {
+    "id": "neg-holdout-country-1",
+    "split": "holdout",
+    "same": false,
+    "category": "cross_country",
+    "ref_cos": 0.992,
+    "employer": {
+      "company": "Northstar Compute",
+      "title": "Senior ML Infrastructure Engineer",
+      "location": "Seattle, WA, USA",
+      "description": "Design and operate distributed PyTorch training pipelines on Kubernetes and CUDA GPU clusters. Optimize NCCL collective communication kernels, tune model serving latency SLOs, and maintain checkpoint storage pipelines."
+    },
+    "board": {
+      "company": "Northstar Compute",
+      "title": "Sr. Machine Learning Infrastructure Engineer",
+      "location": "Vancouver, BC, Canada",
+      "description": "Build and scale distributed PyTorch training pipelines across Kubernetes and CUDA GPU clusters. Tune NCCL collective communication performance, uphold model serving latency SLOs, and operate checkpoint storage systems."
+    }
+  },
+  {
+    "id": "neg-holdout-segment-1",
+    "split": "holdout",
+    "same": false,
+    "category": "segment_contrast",
+    "ref_cos": 0.981,
+    "employer": {
+      "company": "Redwood Data",
+      "title": "Solutions Architect (Federal)",
+      "location": "Washington, DC, USA",
+      "description": "Partner with public-sector engineering leaders to architect distributed cloud database deployments, lead security compliance reviews, run proof-of-concept benchmarks, and guide multi-region migration plans."
+    },
+    "board": {
+      "company": "Redwood Data",
+      "title": "Solutions Architect (SLED)",
+      "location": "Washington, DC, USA",
+      "description": "Partner with public-sector engineering leaders to architect distributed cloud database deployments, lead security compliance reviews, run proof-of-concept benchmarks, and guide multi-region migration plans."
+    }
+  },
+  {
+    "id": "neg-holdout-lowlex-1",
+    "split": "holdout",
+    "same": false,
+    "category": "low_lexical_overlap",
+    "ref_cos": 0.935,
+    "employer": {
+      "company": "Harbor Ledger",
+      "title": "Software Engineer",
+      "location": "New York, NY",
+      "description": "Own double-entry settlement ledgers, idempotent ACH wire transfers, PCI-DSS tokenization vaults, and PostgreSQL reconciliation workers for global treasury clearing and card issuing rails."
+    },
+    "board": {
+      "company": "Harbor Ledger",
+      "title": "Software Engineer",
+      "location": "New York, NY",
+      "description": "Develop interactive WebGL charting canvases, shader compositors, keyboard accessibility trees, and browser bundle optimizers for internal portfolio analytics notebooks."
+    }
+  },
+  {
+    "id": "neg-holdout-belowcos-1",
+    "split": "holdout",
+    "same": false,
+    "category": "below_cosine_cutoff",
+    "ref_cos": 0.870,
+    "employer": {
+      "company": "Cascade Cloud",
+      "title": "Platform Engineer",
+      "location": "Denver, CO",
+      "description": "Operate Kubernetes ingress controllers, Envoy load balancers, TLS certificate rotation pipelines, and DNS traffic steering for regional cloud edges with automated canary rollouts."
+    },
+    "board": {
+      "company": "Cascade Cloud",
+      "title": "Platform Engineer",
+      "location": "Denver, CO",
+      "description": "Build Kubernetes developer portals, Terraform module registries, CI runner autoscalers, and internal service catalog APIs for engineering productivity with automated canary rollouts."
+    }
+  }
+]
