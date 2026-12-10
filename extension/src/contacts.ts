@@ -297,3 +297,40 @@ export function readImport(reply: unknown): { ok: boolean; stored: string[]; not
   }
   return { ok: true, stored, note: "" };
 }
+
+export type ReviewContactsResult =
+  | { ok: true; contacts: Record<string, string> }
+  | { ok: false; note: string };
+
+/**
+ * Read all nine catalog contact keys for AI Review scrubbing.
+ * Fails closed when any lookup returns `not_run` without `absent: true` (Jarvis owns contacts or could not be reached).
+ * Proceeds with whatever values were returned (or `{}`) when keys are `missing` or `absent: true` (no Jarvis behind host).
+ */
+export async function loadReviewContacts(
+  get: (key: string) => Promise<ContactGet>,
+): Promise<ReviewContactsResult> {
+  const keys = Object.values(CONTACT_BY_ID);
+  const results = await Promise.all(
+    keys.map(async (key): Promise<readonly [string, ContactGet]> => {
+      try {
+        return [key, await get(key)];
+      } catch {
+        return [key, notRun()];
+      }
+    }),
+  );
+  const contacts: Record<string, string> = {};
+  for (const [key, got] of results) {
+    if (got.status === "not_run") {
+      if (got.absent === true) continue;
+      return { ok: false, note: got.note ?? NOT_RUN_NOTE };
+    }
+    if (got.status === "value" && typeof got.text === "string") {
+      const text = got.text.trim();
+      if (text !== "") contacts[key] = text;
+    }
+  }
+  return { ok: true, contacts };
+}
+

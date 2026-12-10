@@ -11,6 +11,7 @@
 // a field goes without its value, and a reply that names a withheld answer is filled here from the bank
 // (checkProposal). vani applies the same rule again before it builds the prompt. Pure: no DOM, no chrome APIs.
 import { classify } from "./classify";
+import { ANSWER_KEY_BY_JARVIS } from "./contacts";
 import { clean, clip, isRecord } from "./guards";
 import { genericFollowUp, motivationEssay } from "./intents";
 import { contactShaped, contactToken, personalShape, personalValueText, personalWording } from "./legal";
@@ -504,6 +505,41 @@ export interface BuildOptions {
   bank: Bank;
   /** The page's posting key, as Fill is given it (FillOptions.pageKey): a review answer saved for another posting is not sent. */
   pageKey?: string | null;
+  /** Jarvis-stored contact values keyed by Jarvis catalog key, used only for local scrubbing and withholding. */
+  contacts?: Readonly<Record<string, string>>;
+}
+
+function contactKind(jarvisKey: string): FieldKind {
+  if (jarvisKey === "email") return "email";
+  if (jarvisKey === "phone") return "tel";
+  if (jarvisKey === "linkedin" || jarvisKey === "github" || jarvisKey === "website") return "url";
+  return "text";
+}
+
+/** Convert fetched Jarvis contacts into local-only personal Answers for idents and heldValues; never sent in request.bank. */
+function contactAnswers(contacts: Readonly<Record<string, string>> | undefined): Answer[] {
+  if (!contacts) return [];
+  const out: Answer[] = [];
+  for (const [jarvisKey, raw] of Object.entries(contacts)) {
+    if (!Object.hasOwn(ANSWER_KEY_BY_JARVIS, jarvisKey)) continue;
+    if (typeof raw !== "string") continue;
+    const text = raw.trim();
+    if (text === "") continue;
+    const key = ANSWER_KEY_BY_JARVIS[jarvisKey]!;
+    out.push({
+      key,
+      labels: [key],
+      kind: contactKind(jarvisKey),
+      value: [text],
+      sensitivity: "standard",
+      signatures: [],
+      uses: 0,
+      fills: 0,
+      updatedAt: "",
+      review: false,
+    });
+  }
+  return out;
 }
 
 /** The largest n in [0, max] for which fits(n) holds, given fits is monotone (true then false). */
@@ -532,8 +568,18 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const leftOut = new Set<string>();
   const all = Object.values(o.bank.answers ?? {}).filter((a): a is Answer => typeof a === "object" && a !== null);
   trimmed.excludedAnswers += Object.values(o.bank.answers ?? {}).length - all.length;
+  const extraContacts = contactAnswers(o.contacts);
   // A name or contact detail is looked for inside every other value, question and option, wherever it is saved.
-  const idents = identifyingWords(all.filter(a => personalAnswer(a)));
+  const idents = identifyingWords([...all, ...extraContacts].filter(a => personalAnswer(a)));
+  for (const a of extraContacts) {
+    if (personalAnswer(a) || a.value.some(v => holdsIdentifying(v, idents))) {
+      personalKeys.add(a.key);
+      for (const v of a.value) {
+        const n = norm(v);
+        if (n.length >= MIN_HELD_CHARS) heldValues.add(n);
+      }
+    }
+  }
   for (const a of all) {
     const personal = personalAnswer(a) || (Array.isArray(a.value) && a.value.some(v => typeof v === "string" && holdsIdentifying(v, idents)));
     if (personal) {
