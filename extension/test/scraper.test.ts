@@ -719,6 +719,23 @@ describe("scraped links are http(s) or empty", () => {
     expect(r.jobs[0]!.title).toBe("Backend Engineer");
     expect(exportJobsAsJSON(r.jobs)).not.toContain("javascript");
   });
+
+  test("JSON-LD it.url pointing to sensitive or non-posting paths yields an empty url", () => {
+    for (const denied of [
+      "/account/settings",
+      "/api/profile",
+      "https://acme.com/api/v1/jobs/101",
+      "https://acme.com/admin/users",
+      "https://acme.com/auth/callback",
+      "https://acme.com/billing/1234",
+      "https://acme.com/login?job_id=101",
+      "https://acme.com/messages/42",
+      "https://acme.com/settings",
+      "https://acme.com/dashboard",
+    ]) {
+      expect([denied, urlOf(denied)]).toEqual([denied, ""]);
+    }
+  });
 });
 
 describe("adversarial: scraped link shapes", () => {
