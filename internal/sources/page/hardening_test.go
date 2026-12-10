@@ -768,3 +768,201 @@ func TestListNonJSONLDBodyFallbackPrunesBoilerplate(t *testing.T) {
 		}
 	}
 }
+
+func TestLooksLikeBotWallAndPlaceholderShell(t *testing.T) {
+	longSecurityJD := `<html><head><title>Senior Security Engineer — Bot &amp; DDoS Protection</title></head><body>` +
+		`<main><h1>Senior Security Engineer</h1><p>` +
+		`You will own our edge WAF, CAPTCHA pipeline, and DDoS protection architecture, ensuring legitimate users never hit a verify you are human interstitial while blocking automated abuse. ` +
+		strings.Repeat("Design resilient distributed security controls, telemetry pipelines, and rate-limiting rules across global edge PoPs. ", 12) +
+		`</p></main></body></html>`
+
+	cases := []struct {
+		name            string
+		doc             string
+		wantBotWall     bool
+		wantPlaceholder bool
+	}{
+		{
+			name:            "cloudflare title only interstitial",
+			doc:             `<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><div id="challenge"></div></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: true,
+		},
+		{
+			name:            "attention required waf title with chrome links",
+			doc:             `<html><head><title>Attention Required! | Cloudflare</title></head><body><header><a href="/home">Home</a></header><main><p>Sorry, you have been blocked.</p></main></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "verify you are human interstitial with links over 120 bytes",
+			doc:             `<html><head><title>Security Check</title></head><body><main><p>Verify you are human by completing the action below. This site needs to review the security of your connection before proceeding.</p><a href="https://www.cloudflare.com/">Cloudflare</a></main></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "checking your browser interstitial",
+			doc:             `<html><body><main><p>Checking your browser before accessing careers.example.com.</p></main></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: true,
+		},
+		{
+			name:            "unresolved loading jobs shell",
+			doc:             `<html><head><title>Careers</title></head><body><header><a href="/">Home</a></header><main><p>Loading jobs...</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: true,
+		},
+		{
+			name:            "loading title with empty body",
+			doc:             `<html><head><title>Loading...</title></head><body><div id="root"></div></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: true,
+		},
+		{
+			name:            "valid short job description",
+			doc:             `<html><head><title>Fallback Title</title></head><body><p>Body fallback description.</p></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "long security role mentioning captcha and ddos protection",
+			doc:             longSecurityJD,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "unterminated title hostile input",
+			doc:             `<html><head><title>Just a moment` + strings.Repeat("!", 2000),
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := looksLikeBotWall(tc.doc); got != tc.wantBotWall {
+				t.Errorf("looksLikeBotWall = %v, want %v", got, tc.wantBotWall)
+			}
+			if got := looksLikePlaceholderShell(tc.doc); got != tc.wantPlaceholder {
+				t.Errorf("looksLikePlaceholderShell = %v, want %v", got, tc.wantPlaceholder)
+			}
+		})
+	}
+}
+
+func TestMCPLoadPageBotWallTriggersHydrationWait(t *testing.T) {
+	// Bot wall has a link and >120 bytes of non-chrome text so looksLikeShell is
+	// false, while looksLikeBotWall is true and must trigger one waitForState.
+	botWall := `<html><head><title>Security Check</title></head><body><main><p>Verify you are human by completing the action below. This site needs to review the security of your connection before proceeding.</p><a href="https://www.cloudflare.com/">Cloudflare</a></main></body></html>`
+	if looksLikeShell(botWall) {
+		t.Fatalf("precondition failed: botWall should not trigger looksLikeShell")
+	}
+	if !looksLikeBotWall(botWall) {
+		t.Fatalf("precondition failed: botWall should trigger looksLikeBotWall")
+	}
+	hydrated := `<html><head><title>Staff Engineer</title></head><body><main><h1>Staff Engineer</h1><p>` + strings.Repeat("Build distributed systems in Go. ", 8) + `</p></main></body></html>`
+
+	b, log := fakeLP(t, map[string]fakePage{
+		pageA: {
+			HTML:        botWall,
+			HydrateHTML: hydrated,
+		},
+	}, 5*time.Second)
+
+	pd, err := b.LoadPage(context.Background(), pageA, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pd.HTML) != hydrated {
+		t.Fatalf("HTML = %q, want %q", pd.HTML, hydrated)
+	}
+	wantCalls := []string{"goto " + pageA, "html", "waitForState", "html"}
+	if got := toolCalls(t, log); !slices.Equal(got, wantCalls) {
+		t.Fatalf("calls = %q, want %q", got, wantCalls)
+	}
+}
+
+func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
+	const (
+		goodURL = "https://careers.example.com/jobs/good-1"
+		wallURL = "https://careers.example.com/jobs/wall-2"
+	)
+	goodPage := ldPage("Good Role", `{"@type":"JobPosting","title":"Good Role","description":"Real job"}`)
+
+	t.Run("http 200 bot wall posting fails whole board without retry", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: "h1", Description: "p"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/wall-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			wallURL: {
+				HTML:      []byte(`<html><head><title>Just a moment...</title></head><body><main><h1>Verify you are human</h1><p>Checking your browser before accessing careers.example.com.</p></main></body></html>`),
+				Extracted: map[string]string{"title": "Verify you are human", "description": "Checking your browser"},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if n := countRichCalls(r, wallURL); n != 1 {
+			t.Fatalf("bot wall posting fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+
+	t.Run("unresolved placeholder shell posting fails whole board without retry", func(t *testing.T) {
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/wall-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			wallURL: {HTML: []byte(`<html><head><title>Careers</title></head><body><header><a href="/">Home</a></header><main><p>Loading jobs...</p></main></body></html>`)},
+		}}
+		got, err := newSrc(r).List(context.Background(), board())
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if n := countRichCalls(r, wallURL); n != 1 {
+			t.Fatalf("placeholder shell posting fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+
+	t.Run("zero-link bot wall listing fails with ErrBotChallenge without retry", func(t *testing.T) {
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(`<html><head><title>Attention Required! | Cloudflare</title></head><body><main><p>Sorry, you have been blocked.</p></main></body></html>`)},
+		}}
+		got, err := newSrc(r).List(context.Background(), board())
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if n := countRichCalls(r, listURL); n != 1 {
+			t.Fatalf("bot wall listing fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+
+	t.Run("long security role description mentioning challenge terms succeeds", func(t *testing.T) {
+		secHTML := `<html><head><title>Staff Security Engineer</title></head><body><main>` +
+			`<h1>Staff Security Engineer</h1><p>` +
+			`Lead our CAPTCHA, DDoS protection, and bot protection teams. Investigate false-positive verify you are human challenges and harden edge defenses. ` +
+			strings.Repeat("Build scalable detection pipelines, review threat models, and collaborate with infrastructure engineers across regions. ", 12) +
+			`</p></main></body></html>`
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1"))},
+			goodURL: {HTML: []byte(secHTML)},
+		}}
+		got, err := newSrc(r).List(context.Background(), board())
+		if err != nil {
+			t.Fatalf("long security role failed: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "Staff Security Engineer" || !strings.Contains(got[0].Description, "DDoS protection") {
+			t.Fatalf("unexpected posting: %+v", got)
+		}
+	})
+}
+
+func countRichCalls(r *fakeRichBrowser, u string) int {
+	n := 0
+	for _, c := range r.calls {
+		if c == u {
+			n++
+		}
+	}
+	return n
+}

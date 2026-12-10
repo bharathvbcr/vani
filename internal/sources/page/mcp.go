@@ -341,16 +341,19 @@ func loadPage(ctx context.Context, p *mcpProc, rawURL string, opts LoadOptions) 
 	if err != nil {
 		return PageDoc{}, err
 	}
-	if strings.TrimSpace(opts.WaitSelector) == "" && looksLikeShell(string(htmlBytes)) {
-		if _, _, err := callOptionalTool(ctx, p, "waitForState", map[string]any{
-			"state":   "networkidle",
-			"timeout": waitTimeoutMs,
-		}); err != nil {
-			return PageDoc{}, err
-		}
-		htmlBytes, err = readHTML(ctx, p)
-		if err != nil {
-			return PageDoc{}, err
+	if strings.TrimSpace(opts.WaitSelector) == "" {
+		m := inspectShell(string(htmlBytes))
+		if m.isShell() || m.isBotWall() {
+			if _, _, err := callOptionalTool(ctx, p, "waitForState", map[string]any{
+				"state":   "networkidle",
+				"timeout": waitTimeoutMs,
+			}); err != nil {
+				return PageDoc{}, err
+			}
+			htmlBytes, err = readHTML(ctx, p)
+			if err != nil {
+				return PageDoc{}, err
+			}
 		}
 	}
 
