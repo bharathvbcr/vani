@@ -110,6 +110,15 @@ type NearDupOptions struct {
 	// by Protected alone. Nil protects nothing more; a caller that could not
 	// read what the owner worked on passes one that protects every posting.
 	WorkedOn func(copy, survivor posting.Key) bool
+	// BeforeFold, when set, runs after the in-memory comparison pass (outside
+	// NearDupDeadline, bounded by ctx) for each digested job-board posting that
+	// would fold onto a digested survivor, before its Duplicate event is
+	// appended to the ledger. Returning ok=true permits the Duplicate event;
+	// returning ok=false keeps the copy open under DigestedBoardKept (annotated
+	// as a candidate when same-company). When BeforeFold is set, digested
+	// job-board postings are evaluated by BeforeFold rather than blocked
+	// upfront by Protected or WorkedOn during the comparison loop.
+	BeforeFold func(ctx context.Context, copy, survivor ledger.Record) (ok bool, err error)
 	// Similarity is an optional second opinion on a candidate pair (an embedding
 	// cosine over the two descriptions). It only annotates (AnnDupCosine): no
 	// status depends on it. Nil means not configured, and the report says so. An
@@ -578,10 +587,79 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 
 	// Write phase: bounded by ctx alone. The ledger fsyncs every event, so
 	// counting writes against the deadline would cut the stage short on a
-	// ledger that is merely large. The events go in batches (one fsync each),
+	// ledger that is merely large. Any digested job-board owner-work transfers
+	// run here (BeforeFold) before events are appended, so disk I/O stays
+	// outside NearDupDeadline and no Duplicate event lands until its transfer
+	// has succeeded. The events go in batches (one fsync each),
 	// every key once; Written counts only batches that were acknowledged.
 	// A key the listing repeats (a damaged ledger) is decided once per copy;
 	// it is written once, as its highest-ranked copy decided.
+	if opt.BeforeFold != nil {
+		for _, i := range order {
+			o := d.out[i]
+			if o == nil || !o.demoted || !o.digestedBoard {
+				continue
+			}
+			ok, err := opt.BeforeFold(ctx, o.copyRec, o.survRec)
+			if err != nil {
+				return rep, err
+			}
+			if ok {
+				continue
+			}
+			o.demoted = false
+			o.event = nil
+			rep.Duplicates--
+			rep.DigestedBoardDuplicates--
+			if o.dup.widened {
+				rep.PlaceWidened--
+			}
+			if o.dup.widen&widenPlace != 0 {
+				rep.PlaceFitWidened--
+			}
+			if o.dup.widen&widenCompany != 0 {
+				rep.CompanyWidened--
+			}
+			if o.dup.widen&widenText != 0 {
+				rep.TextWidened--
+			}
+			if o.dup.widen&widenTitle != 0 {
+				rep.TitleWidened--
+			}
+			rep.DigestedBoardKept++
+			want := map[string]string{}
+			cand, haveCand := o.cand, o.haveCand
+			if o.dup.widen&widenCompany == 0 {
+				cand, haveCand = o.dup, true
+			}
+			switch {
+			case o.dup.widen&widenCompany == 0, !o.haveSib && haveCand:
+				want[AnnDupCandidateOf] = string(recs[cand.j].rec.Key)
+				want[AnnDupScore] = scoreText(cand.score)
+				if cand.widen&widenText != 0 {
+					want[AnnDupContainment] = scoreText(cand.contain)
+				}
+				if o.copyRec.Annotations[AnnDupCandidateOf] == want[AnnDupCandidateOf] {
+					want[AnnDupCosine] = o.copyRec.Annotations[AnnDupCosine]
+				}
+				rep.Candidates++
+			case o.haveSib:
+				want[AnnDupSiblingOf] = string(recs[o.sib.j].rec.Key)
+				want[AnnDupScore] = scoreText(o.sib.score)
+				rep.Siblings++
+			}
+			ann := map[string]string{}
+			for _, k := range []string{AnnDupCandidateOf, AnnDupSiblingOf, AnnDupScore, AnnDupCosine, AnnDupContainment} {
+				if o.copyRec.Annotations[k] != want[k] {
+					ann[k] = want[k]
+				}
+			}
+			if len(ann) > 0 {
+				o.event = &ledger.Event{V: ledger.SchemaVersion, At: now, Key: o.copyRec.Key, Status: o.copyRec.Status,
+					Annotations: ann, Reason: "near-duplicate annotation"}
+			}
+		}
+	}
 	var evs []ledger.Event
 	written := map[posting.Key]bool{}
 	for _, o := range d.out {
@@ -598,8 +676,16 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 // nearDupOutcome is what the decide phase concluded for one posting: the
 // event to write, or nil when its annotations already say it.
 type nearDupOutcome struct {
-	demoted bool
-	event   *ledger.Event
+	demoted       bool
+	event         *ledger.Event
+	digestedBoard bool
+	copyRec       ledger.Record
+	survRec       ledger.Record
+	dup           dupMatch
+	sib           dupMatch
+	haveSib       bool
+	cand          dupMatch
+	haveCand      bool
 }
 
 // nearDup is one run's decide phase.
@@ -852,8 +938,11 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 	}
 	// The owner's marks and work are read only for a would-be duplicate.
-	protected := haveDup && !waiting && (d.opt.Protected != nil && d.opt.Protected(a.rec.Key) ||
-		digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key))
+	// When BeforeFold is set, digested job-board folds are evaluated after the
+	// comparison pass so disk transfers stay outside NearDupDeadline.
+	protected := haveDup && !waiting && !(digested && d.opt.BeforeFold != nil) &&
+		(d.opt.Protected != nil && d.opt.Protected(a.rec.Key) ||
+			digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key))
 	want := map[string]string{}
 	rep := d.rep
 	// A would-be duplicate the owner marked or worked on, or one waiting for
@@ -894,6 +983,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 		if digested {
 			rep.DigestedBoardDuplicates++
+			if d.opt.BeforeFold != nil {
+				o.digestedBoard = true
+				o.copyRec = a.rec
+				o.survRec = d.recs[dup.j].rec
+				o.dup = dup
+				o.sib, o.haveSib = sib, haveSib
+				o.cand, o.haveCand = cand, haveCand
+			}
 		}
 	case noted && dup.widen&widenCompany == 0, !haveSib && haveCand:
 		want[AnnDupCandidateOf] = string(d.recs[cand.j].rec.Key)

@@ -519,3 +519,49 @@ func TestRevivedDigestedRecordDemotesTheTwinsItOutranks(t *testing.T) {
 		t.Fatalf("rerun %+v", s)
 	}
 }
+
+// BeforeFold runs in the write phase (outside NearDupDeadline) and gates the
+// Duplicate event for digested job-board postings: returning true folds the
+// copy; returning false keeps it open under DigestedBoardKept and annotates a
+// same-company match as a candidate.
+func TestNearDupBeforeFoldRunsOutsideDeadlineAndGatesDuplicate(t *testing.T) {
+	jd := words("duty", 100)
+	l := openLedger(t)
+	surv := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+	foldCopy := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+	keptCopy := ndPut(t, l, boardKey(t, "dc", "2"), "Acme", "Engineer", "Remote", jd, t1.Add(time.Minute), posting.Digested)
+
+	var seen [][2]posting.Key
+	rep, err := AnnotateNearDuplicates(context.Background(), l, t1.Add(2*time.Minute), NearDupOptions{
+		Deadline: 50 * time.Millisecond,
+		BeforeFold: func(ctx context.Context, copy, survivor ledger.Record) (bool, error) {
+			// Verify the Duplicate event has not been appended yet.
+			if r, ok := l.Get(copy.Key); !ok || r.Status != posting.Digested {
+				t.Errorf("copy %s status = %v before BeforeFold returned", copy.Key, r.Status)
+			}
+			// Sleep past NearDupDeadline: CompareTook must stay under it because
+			// BeforeFold executes after the comparison phase.
+			time.Sleep(60 * time.Millisecond)
+			seen = append(seen, [2]posting.Key{copy.Key, survivor.Key})
+			return copy.Key == foldCopy, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Partial {
+		t.Fatalf("BeforeFold sleep caused Partial=true (CompareTook=%v)", rep.CompareTook)
+	}
+	if rep.DigestedBoardDuplicates != 1 || rep.Duplicates != 1 || rep.DigestedBoardKept != 1 || rep.Candidates != 1 {
+		t.Fatalf("report = %+v", rep)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("BeforeFold called %d times (%v), want 2", len(seen), seen)
+	}
+	wantDuplicate(t, l, foldCopy, surv)
+	wantStatus(t, l, keptCopy, posting.Digested)
+	r, _ := l.Get(keptCopy)
+	if r.Annotations[AnnDupCandidateOf] != string(surv) {
+		t.Fatalf("keptCopy candidate = %q, want %q", r.Annotations[AnnDupCandidateOf], surv)
+	}
+}

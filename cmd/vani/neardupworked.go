@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,11 +13,13 @@ import (
 	"sync"
 
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
+	"github.com/bharathvbcr/Vani/internal/worktransfer"
 )
 
 // workedOn says which postings the owner has done something with, for the
@@ -58,20 +61,32 @@ import (
 // can quote a posting key or a line of the file, and a stage summary carries
 // no posting key.
 type workedOn struct {
-	keys   map[posting.Key]bool // marks and labels: protect the copy whatever the survivor
-	triage map[posting.Key]bool // re-triage readings: protect the copy unless the survivor has its own
-	// survMarks and survTriage are the marks and readings read whole, which
+	keys       map[posting.Key]bool     // marks and labels: protect the copy whatever the survivor
+	marksKeys  map[posting.Key]bool     // keys present in marks
+	labelsKeys map[posting.Key]bool     // keys present in default <stateDir>/eval/labels
+	extLabels  map[posting.Key][]string // keys present in configured external eval_labels_dirs
+	triage     map[posting.Key]bool     // current re-triage readings: protect the copy unless the survivor has its own
+	// survMarks and survTriage are the marks and current readings read whole, which
 	// release a copy whose only work is a reading.
 	survMarks, survTriage map[posting.Key]bool
+	marksKeyOnly          bool
+	triageKeyOnly         bool
 	resumes               *resumestore.Store
 	letters               string // the letters directory
 
 	unread []string    // stores that could not be read: every posting is protected
 	stores []storeRead // what each line store gave
 
-	mu         sync.Mutex
-	probed     map[posting.Key]bool
-	probeFails map[string]int // store -> postings it could not be asked about
+	mu            sync.Mutex
+	probed        map[posting.Key]probeResult
+	probeFails    map[string]int // store -> postings it could not be asked about
+	transferFails map[string]int // store -> postings whose transfer failed
+}
+
+type probeResult struct {
+	resume bool
+	letter bool
+	ok     bool
 }
 
 // storeRead is what reading one line store gave: Keys protected, Tolerated
@@ -103,14 +118,43 @@ const (
 // read.
 var errOverBound = errors.New("over its bound")
 
-// readWorkedOn reads the owner's work in stateDir. Labels are read from the
-// default label directory (eval/labels): labels kept elsewhere with
-// --labels are not seen.
+// readWorkedOn reads the owner's work in stateDir without ledger currency
+// filtering or external label directories.
 func readWorkedOn(stateDir string) *workedOn {
-	w := &workedOn{keys: map[posting.Key]bool{}, triage: map[posting.Key]bool{}, survMarks: map[posting.Key]bool{}, survTriage: map[posting.Key]bool{}, probed: map[posting.Key]bool{}, probeFails: map[string]int{}, letters: letterstore.Dir(stateDir)}
+	return readWorkedOnWith(stateDir, nil, nil)
+}
+
+// readWorkedOnWith reads the owner's work in stateDir plus any configured
+// evalLabelsDirs. When recs is non-nil, manual triage readings are checked for
+// currency against open ledger records via manualtriage.Reading.StateWith so
+// stale survivor readings never release copies and stale copy readings never
+// block folding.
+func readWorkedOnWith(stateDir string, recs []ledger.Record, evalLabelsDirs []string) *workedOn {
+	w := &workedOn{
+		keys:          map[posting.Key]bool{},
+		marksKeys:     map[posting.Key]bool{},
+		labelsKeys:    map[posting.Key]bool{},
+		extLabels:     map[posting.Key][]string{},
+		triage:        map[posting.Key]bool{},
+		survMarks:     map[posting.Key]bool{},
+		survTriage:    map[posting.Key]bool{},
+		probed:        map[posting.Key]probeResult{},
+		probeFails:    map[string]int{},
+		transferFails: map[string]int{},
+		letters:       letterstore.Dir(stateDir),
+	}
+	var openRecs map[posting.Key]ledger.Record
+	if recs != nil {
+		openRecs = make(map[posting.Key]ledger.Record, len(recs))
+		for _, r := range recs {
+			if r.Status != posting.Dead && r.Status != posting.Dropped && r.Status != posting.Duplicate {
+				openRecs[r.Key] = r
+			}
+		}
+	}
 	w.readMarks(stateDir, true)
-	w.readLabels(stateDir)
-	w.readManualTriage(stateDir)
+	w.readLabels(stateDir, evalLabelsDirs)
+	w.readManualTriage(stateDir, openRecs)
 	if s, err := resumestore.Open(stateDir); err != nil {
 		w.unread = append(w.unread, "resumes")
 	} else {
@@ -128,6 +172,7 @@ func (w *workedOn) readMarks(stateDir string, strict bool) {
 		if m, err := marks.Read(dir); err == nil {
 			for k, e := range m {
 				w.keys[k] = true // a note on the copy protects it too
+				w.marksKeys[k] = true
 				if e.Mark != marks.None {
 					// Only a mark is the owner's decision on the survivor; a
 					// note alone releases no copy.
@@ -140,34 +185,65 @@ func (w *workedOn) readMarks(stateDir string, strict bool) {
 		}
 	}
 	sr.KeyOnly = true
+	w.marksKeyOnly = true
 	w.readByKey(&sr, filepath.Join(dir, marksFile), marks.MaxFileBytes, w.keys)
 	if !sr.Unread {
 		w.readByKey(&sr, filepath.Join(dir, marksStagesFile), marks.MaxStageFileBytes, w.keys)
 	}
+	if !sr.Unread {
+		for k := range sr.seen {
+			w.marksKeys[k] = true
+		}
+	}
 	w.stores = append(w.stores, sr)
 }
 
-// readLabels reads the labels: lines eval reads give their keys, and lines it
-// does not are read again by key.
-func (w *workedOn) readLabels(stateDir string) {
-	sr := storeRead{Name: "labels"}
-	dir := filepath.Join(stateDir, "eval", "labels")
+// readLabels reads the default label store plus any configured external
+// eval_labels_dirs: lines eval reads give their keys, and lines it does not
+// are read again by key.
+func (w *workedOn) readLabels(stateDir string, evalLabelsDirs []string) {
+	defaultDir := filepath.Clean(filepath.Join(stateDir, "eval", "labels"))
+	w.readLabelsDir(defaultDir, "labels", false)
+	seen := map[string]bool{defaultDir: true}
+	for _, rawDir := range evalLabelsDirs {
+		if rawDir == "" {
+			continue
+		}
+		dir := filepath.Clean(rawDir)
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		w.readLabelsDir(dir, "external labels", true)
+	}
+}
+
+func (w *workedOn) readLabelsDir(dir, storeName string, external bool) {
+	sr := storeRead{Name: storeName}
 	path := filepath.Join(dir, eval.LabelsFile)
 	// A path that is not a regular file is not opened: a FIFO would block the
 	// stage, and a symlink is not the store. A missing file is no labels.
 	if st, err := os.Lstat(path); err == nil && (!st.Mode().IsRegular() || st.Size() > maxLabelsFileBytes) {
-		w.fail(&sr, "labels")
+		w.fail(&sr, storeName)
 		w.stores = append(w.stores, sr)
 		return
 	}
 	labels, bad, err := eval.LabelsAt(dir)
 	if err != nil {
-		w.fail(&sr, "labels")
+		w.fail(&sr, storeName)
 		w.stores = append(w.stores, sr)
 		return
 	}
-	for k := range labels {
+	recordKey := func(k posting.Key) {
 		w.keys[k] = true
+		if external {
+			w.extLabels[k] = append(w.extLabels[k], dir)
+		} else {
+			w.labelsKeys[k] = true
+		}
+	}
+	for k := range labels {
+		recordKey(k)
 	}
 	sr.Keys = len(labels)
 	if bad > 0 {
@@ -175,8 +251,14 @@ func (w *workedOn) readLabels(stateDir string) {
 		for k := range labels {
 			sr.seen[k] = true
 		}
-		w.readByKey(&sr, path, maxLabelsFileBytes, w.keys)
+		extra := map[posting.Key]bool{}
+		w.readByKey(&sr, path, maxLabelsFileBytes, extra)
 		if !sr.Unread {
+			for k := range extra {
+				if _, already := labels[k]; !already {
+					recordKey(k)
+				}
+			}
 			sr.Tolerated = bad
 		}
 	}
@@ -184,18 +266,28 @@ func (w *workedOn) readLabels(stateDir string) {
 }
 
 // readManualTriage reads the manual triage readings, by key when its reader
-// refuses the file.
-func (w *workedOn) readManualTriage(stateDir string) {
+// refuses the file. When openRecs is non-nil, readings are verified against
+// open ledger records with Reading.StateWith so stale readings neither block
+// copies nor release them via stale survivor readings.
+func (w *workedOn) readManualTriage(stateDir string, openRecs map[posting.Key]ledger.Record) {
 	sr := storeRead{Name: "manual triage"}
 	dir := manualtriage.Dir(stateDir)
 	if r, err := manualtriage.Read(dir); err == nil {
-		for k := range r {
+		var memo manualtriage.TextMemo
+		for k, rd := range r {
+			if openRecs != nil {
+				rec, ok := openRecs[k]
+				if !ok || rd.StateWith(rec.Posting, rec.BodyEvicted, &memo) != manualtriage.Current {
+					continue
+				}
+			}
 			w.triage[k] = true
 			w.survTriage[k] = true
 		}
-		sr.Keys = len(r)
+		sr.Keys = len(w.triage)
 	} else {
 		sr.KeyOnly = true
+		w.triageKeyOnly = true
 		w.readByKey(&sr, manualtriage.File(dir), manualtriage.MaxFileBytes, w.triage)
 	}
 	w.stores = append(w.stores, sr)
@@ -325,40 +417,57 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 // probedWork reports whether a resume or letter was built for k, or whether
 // that could not be told, probing once per key.
 func (w *workedOn) probedWork(k posting.Key) bool {
+	res, let, ok := w.probeStores(k)
+	return !ok || res || let
+}
+
+// probeStores probes resumes and letters for k once and caches the per-store
+// presence. ok is false if either store could not be probed.
+func (w *workedOn) probeStores(k posting.Key) (hasResume, hasLetter, ok bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if v, ok := w.probed[k]; ok {
-		return v
+	if v, found := w.probed[k]; found {
+		return v.resume, v.letter, v.ok
 	}
 	v := w.probe(k)
 	w.probed[k] = v
-	return v
+	return v.resume, v.letter, v.ok
 }
 
 // probe asks the resume and letter stores about k. The caller holds mu.
-func (w *workedOn) probe(k posting.Key) bool {
+func (w *workedOn) probe(k posting.Key) probeResult {
+	res := probeResult{ok: true}
+	if w.resumes == nil {
+		w.probeFailed("resumes")
+		return probeResult{ok: false}
+	}
 	sum, err := w.resumes.Summary(string(k))
 	if err != nil {
 		w.probeFailed("resumes")
-		return true
+		return probeResult{ok: false}
 	}
 	if sum.Versions > 0 {
-		return true
+		res.resume = true
+	} else if exists, err := w.resumes.Exists(string(k)); err != nil {
+		w.probeFailed("resumes")
+		return probeResult{ok: false}
+	} else if exists {
+		res.resume = true
 	}
 	folder, err := letterstore.Folder(string(k))
 	if err != nil {
 		w.probeFailed("letters")
-		return true
+		return probeResult{ok: false}
 	}
 	switch _, err := os.Lstat(filepath.Join(w.letters, folder)); {
 	case err == nil:
-		return true // a letter was built for it
+		res.letter = true // a letter was built for it
 	case errors.Is(err, os.ErrNotExist):
-		return false
 	default:
 		w.probeFailed("letters")
-		return true
+		return probeResult{ok: false}
 	}
+	return res
 }
 
 // probeFailed records that store could not be asked about a posting. The
@@ -367,10 +476,111 @@ func (w *workedOn) probeFailed(store string) {
 	w.probeFails[store]++
 }
 
+// failGlobal marks a global unreadable/corrupt condition (such as a corrupt
+// transfer journal), causing every digested job-board posting to stay open.
+func (w *workedOn) failGlobal(why string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unread = append(w.unread, why)
+}
+
+func (w *workedOn) recordTransferFail(store string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.transferFails[store]++
+}
+
+// beforeFold returns a pipeline.NearDupOptions.BeforeFold hook that migrates
+// non-conflicting owner work from copy to survivor via coord before the ledger
+// Duplicate event is appended. It fails closed on unreadable stores, journal
+// corruption, lock timeouts, collisions, and read-only external label dirs.
+func (w *workedOn) beforeFold(coord *worktransfer.Coordinator) func(ctx context.Context, copy, survivor ledger.Record) (bool, error) {
+	return func(ctx context.Context, copy, survivor ledger.Record) (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		w.mu.Lock()
+		unread := len(w.unread) > 0
+		w.mu.Unlock()
+		if unread {
+			return false, nil
+		}
+
+		cKey, sKey := copy.Key, survivor.Key
+		hasMarks := w.marksKeys[cKey]
+		hasLabels := w.labelsKeys[cKey]
+		extDirs := w.extLabels[cKey]
+		needTriage := w.triage[cKey] && !w.survTriage[sKey] && !w.survMarks[sKey]
+
+		hasResume, hasLetter, probeOK := w.probeStores(cKey)
+		if !probeOK {
+			return false, nil
+		}
+
+		if !hasMarks && !hasLabels && len(extDirs) == 0 && !needTriage && !hasResume && !hasLetter {
+			return true, nil
+		}
+
+		// Refuse to transfer entries from a store that had to be read key-only.
+		if (hasMarks && w.marksKeyOnly) || (needTriage && w.triageKeyOnly) {
+			return false, nil
+		}
+
+		req := worktransfer.Request{
+			Copy:         cKey,
+			Survivor:     sKey,
+			Marks:        hasMarks,
+			ManualTriage: needTriage,
+			Labels:       hasLabels,
+			ExternalDirs: extDirs,
+			Resumes:      hasResume,
+			Letters:      hasLetter,
+		}
+		if needTriage {
+			req.SurvivorTextHash = manualtriage.TextSHA256(survivor.Posting)
+		}
+
+		res, err := coord.Transfer(ctx, req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			if errors.Is(err, eval.ErrTolerated) {
+				return false, nil
+			}
+			store := worktransfer.StoreOf(err)
+			if store == "" {
+				store = "transfer"
+			}
+			w.recordTransferFail(store)
+			return false, nil
+		}
+		if res.Blocked || res.Collision {
+			return false, nil
+		}
+		if res.Transferred {
+			w.mu.Lock()
+			if hasMarks {
+				w.marksKeys[sKey] = true
+				delete(w.marksKeys, cKey)
+				if w.survMarks[cKey] {
+					w.survMarks[sKey] = true
+				}
+			}
+			if needTriage {
+				w.survTriage[sKey] = true
+				delete(w.triage, cKey)
+			}
+			w.mu.Unlock()
+		}
+		return true, nil
+	}
+}
+
 // note is one line naming the checks that could not run: a store not read
-// (every digested job-board posting was protected) or a posting whose stores
-// could not be asked (that posting was protected). Empty when every check
-// ran. Read it after the stage.
+// (every digested job-board posting was protected), a posting whose stores
+// could not be asked, or a transfer that failed (that posting was protected).
+// Empty when every check ran. Read it after the stage.
 func (w *workedOn) note() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -386,6 +596,24 @@ func (w *workedOn) note() string {
 			}
 		}
 		parts = append(parts, "owner's work unreadable for some postings, kept: "+strings.Join(fails, ", "))
+	}
+	if len(w.transferFails) > 0 {
+		var fails []string
+		for _, store := range []string{
+			"transfer journal",
+			worktransfer.StoreMarks,
+			worktransfer.StoreManualTriage,
+			worktransfer.StoreLabels,
+			worktransfer.StoreExternalLabels,
+			worktransfer.StoreResumes,
+			worktransfer.StoreLetters,
+			"transfer",
+		} {
+			if n := w.transferFails[store]; n > 0 {
+				fails = append(fails, fmt.Sprintf("%s (%d)", store, n))
+			}
+		}
+		parts = append(parts, "owner's work transfer failed for some postings, kept: "+strings.Join(fails, ", "))
 	}
 	return oneLine(strings.Join(parts, "; "), maxStageNote)
 }

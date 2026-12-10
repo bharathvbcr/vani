@@ -62,6 +62,69 @@ func (s *Store) Exists(key string) (bool, error) {
 // because Windows will not rename a folder holding an open file; the store lock
 // keeps every other job-lock taker out meanwhile. internal/rekey, the only
 // caller, still refuses on Windows.
+// ExclusiveLock holds the store-wide exclusive lock so a cross-store
+// coordinator can check for collisions and call Rekey in a fixed lock order
+// without releasing the store lock in between.
+type ExclusiveLock struct {
+	s    *Store
+	lock *filelock.Lock
+}
+
+// LockExclusive acquires the store-wide exclusive lock without creating s.root.
+// If s.root does not exist, it returns (nil, nil).
+func (s *Store) LockExclusive(ctx context.Context) (*ExclusiveLock, error) {
+	if _, err := os.Lstat(s.root); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("resumestore: %w", err)
+	}
+	lctx, cancel := context.WithTimeout(ctx, lockWait)
+	defer cancel()
+	lk, err := filelock.Acquire(lctx, filepath.Join(s.root, lockFile))
+	if err != nil {
+		return nil, busy(err)
+	}
+	return &ExclusiveLock{s: s, lock: lk}, nil
+}
+
+// Exists reports whether key's job folder exists while the store lock is held.
+func (l *ExclusiveLock) Exists(key string) (bool, error) {
+	if l == nil {
+		if err := CheckKey(key); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	return l.s.Exists(key)
+}
+
+// Rekey moves oldKey's job folder to newKey while the store lock is held.
+func (l *ExclusiveLock) Rekey(ctx context.Context, oldKey, newKey string) error {
+	if l == nil {
+		if err := CheckKey(oldKey); err != nil {
+			return err
+		}
+		if err := CheckKey(newKey); err != nil {
+			return err
+		}
+		if oldKey == newKey {
+			return fmt.Errorf("%w: the old and new keys are the same", ErrInvalid)
+		}
+		return ErrNotFound
+	}
+	return l.s.rekeyLocked(ctx, oldKey, newKey, nil)
+}
+
+// Close releases the store-wide exclusive lock.
+func (l *ExclusiveLock) Close() error {
+	if l == nil || l.lock == nil {
+		return nil
+	}
+	lk := l.lock
+	l.lock = nil
+	return lk.Release()
+}
+
 func (s *Store) Rekey(ctx context.Context, oldKey, newKey string) error {
 	if err := CheckKey(oldKey); err != nil {
 		return err
@@ -82,11 +145,28 @@ func (s *Store) Rekey(ctx context.Context, oldKey, newKey string) error {
 		return busy(err)
 	}
 	storeHeld := true
-	defer func() {
+	releaseStore := func() {
 		if storeHeld {
 			storeLock.Release()
+			storeHeld = false
 		}
-	}()
+	}
+	defer releaseStore()
+	return s.rekeyLocked(ctx, oldKey, newKey, releaseStore)
+}
+
+func (s *Store) rekeyLocked(ctx context.Context, oldKey, newKey string, releaseStore func()) error {
+	if err := CheckKey(oldKey); err != nil {
+		return err
+	}
+	if err := CheckKey(newKey); err != nil {
+		return err
+	}
+	if oldKey == newKey {
+		return fmt.Errorf("%w: the old and new keys are the same", ErrInvalid)
+	}
+	ctx, cancel := context.WithTimeout(ctx, lockWait)
+	defer cancel()
 
 	oldDir, newDir := s.dir(oldKey), s.dir(newKey)
 	oldThere, err := folderState(oldDir)
@@ -145,8 +225,9 @@ func (s *Store) Rekey(ctx context.Context, oldKey, newKey string) error {
 		}
 		jl = moved
 		dir = newDir
-		storeLock.Release()
-		storeHeld = false
+		if releaseStore != nil {
+			releaseStore()
+		}
 		if err := afterStage("rename"); err != nil {
 			return err
 		}
@@ -166,8 +247,9 @@ func (s *Store) Rekey(ctx context.Context, oldKey, newKey string) error {
 		}
 		defer func() { _ = jl.Release() }()
 		dir = newDir
-		storeLock.Release()
-		storeHeld = false
+		if releaseStore != nil {
+			releaseStore()
+		}
 	}
 	return s.rewriteKeys(dir, oldKey, newKey)
 }

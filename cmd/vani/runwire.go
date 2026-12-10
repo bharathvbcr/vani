@@ -55,6 +55,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
+	"github.com/bharathvbcr/Vani/internal/worktransfer"
 )
 
 // advanceKind names who asks for the advance phase. The callers share one
@@ -189,6 +190,10 @@ func (w *wired) runOnce(ctx context.Context) error {
 		NearDups: func(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressNearDup})
 			_, err := w.annotateNearDups(ctx, protect, time.Now())
+			// Refresh mark protection so any mark migrated onto a survivor
+			// during near-duplicate folding is immediately protected from
+			// exclusions in this run.
+			protect = w.markProtector()
 			return err
 		},
 		Exclusions: func(ctx context.Context) error {
@@ -573,8 +578,33 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
 	sim, finish := w.nearDupSimilarity(ctx)
-	worked := readWorkedOn(w.stateDir)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, Similarity: sim})
+	coord := &worktransfer.Coordinator{
+		StateDir:              w.stateDir,
+		RewriteExternalLabels: w.cfg.RewriteExternalEvalLabels,
+		Now:                   func() time.Time { return now },
+	}
+	var recoverFail string
+	if _, rerr := coord.Recover(ctx); rerr != nil {
+		if ctx.Err() != nil {
+			finish()
+			return pipeline.NearDupReport{}, fmt.Errorf("near-duplicates: %w", ctx.Err())
+		}
+		if store := worktransfer.StoreOf(rerr); store != "" {
+			recoverFail = store
+		} else {
+			recoverFail = "transfer journal"
+		}
+	}
+	worked := readWorkedOnWith(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+	if recoverFail != "" {
+		worked.failGlobal(recoverFail)
+	}
+	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{
+		Protected:  protect,
+		WorkedOn:   worked.protects,
+		BeforeFold: worked.beforeFold(coord),
+		Similarity: sim,
+	})
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)

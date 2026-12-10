@@ -146,7 +146,22 @@ type Config struct {
 	Semantic Semantic `json:"semantic,omitzero"`
 	// Digest sizes the digest's Top open and Explore sections.
 	Digest Digest `json:"digest,omitzero"`
+	// EvalLabelsDirs lists additional --labels directories (for example, a
+	// git-tracked eval/jd_triage directory) whose labels.jsonl the
+	// near-duplicate stage reads when protecting owner work. Each entry must be
+	// an absolute path; at most MaxEvalLabelsDirs entries. External label
+	// directories are treated as read-only for protection unless
+	// RewriteExternalEvalLabels is explicitly enabled.
+	EvalLabelsDirs []string `json:"eval_labels_dirs,omitempty"`
+	// RewriteExternalEvalLabels opts in to migrating labels inside
+	// EvalLabelsDirs when a digested job-board copy folds onto a survivor.
+	// Default false: external label directories are read-only so git-tracked
+	// label files are never silently mutated.
+	RewriteExternalEvalLabels bool `json:"rewrite_external_eval_labels,omitempty"`
 }
+
+// MaxEvalLabelsDirs bounds Config.EvalLabelsDirs.
+const MaxEvalLabelsDirs = 16
 
 // Digest sizes the digest's extra sections. A nil field reads as its default;
 // an explicit 0 switches the section off.
@@ -1569,6 +1584,19 @@ func (c Config) Validate() error {
 	}
 	if len(c.KB.Selections) > 0 && c.KB.Bank == "" {
 		add("kb.selections needs kb.bank")
+	}
+	if n := len(c.EvalLabelsDirs); n > MaxEvalLabelsDirs {
+		add("eval_labels_dirs lists %d directories, at most %d", n, MaxEvalLabelsDirs)
+	}
+	seenLabels := map[string]bool{}
+	for _, p := range c.EvalLabelsDirs {
+		switch {
+		case !filepath.IsAbs(p):
+			add("eval_labels_dirs entry %q must be an absolute path", p)
+		case seenLabels[filepath.Clean(p)]:
+			add("eval_labels_dirs lists %q twice", p)
+		}
+		seenLabels[filepath.Clean(p)] = true
 	}
 	if n := c.DigestTopOpen(); n < 0 || n > MaxDigestTopOpen {
 		add("digest.top_open %d must be within 0..%d (absent means %d)", n, MaxDigestTopOpen, DefaultDigestTopOpen)

@@ -48,6 +48,7 @@ const (
 	CodeNotFound   = "not_found"
 	CodeTimeout    = "timeout"
 	CodeFull       = "full"
+	CodeExists     = "exists"
 	CodeDamaged    = "damaged"
 	CodeIO         = "io"
 )
