@@ -21,7 +21,7 @@ import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, upl
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
-import { fillAlreadyRecording, noteFillRecording } from "./frames";
+import { fillAlreadyRecording, noteFillRecording } from "./contentframes";
 import { type SearchMemo, createSearchMemo } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
 

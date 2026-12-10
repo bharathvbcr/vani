@@ -20,7 +20,8 @@ export interface HomeInput {
 }
 
 /** A description shorter than this is a snippet or a menu, not a posting (content.ts uses the same bar). */
-export const MIN_JOB_DESCRIPTION = 40;
+import { MIN_JOB_DESCRIPTION } from "./jobinfo";
+export { MIN_JOB_DESCRIPTION };
 
 function text(x: unknown): string {
   return typeof x === "string" ? x.trim() : "";

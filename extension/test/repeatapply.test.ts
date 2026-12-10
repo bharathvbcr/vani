@@ -75,7 +75,7 @@ describe("old and new replies", () => {
 // The notice is a passive drawer in the panel. It must stay out of the way of filling a form: fill()
 // never reads it, awaits it or branches on it, and the one place it is drawn is the scan's panel update.
 describe("it never blocks Fill", () => {
-  const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+  const content = readFileSync(join(import.meta.dir, "../src/content-core.ts"), "utf8");
   function between(start: string, end: string): string {
     const a = content.indexOf(start);
     const b = content.indexOf(end, a + start.length);

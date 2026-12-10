@@ -5,7 +5,16 @@ import type { Bank, FieldInfo, Settings } from "./types";
 import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
 import type { Coverage } from "./coverage";
-import { MAX_ATTEMPT, type DraftReply, type JobInfo } from "./draft";
+import type { DraftReply, JobInfo } from "./draft";
+import { MAX_ATTEMPT } from "./draftconst";
+import {
+  FILL_EXITS, type FillExit, MAX_SIMILAR_TEXT, MAX_SIMILAR_TEXTS, TO_CONTENT, UNKNOWN_MESSAGE,
+  checkToContent, isCaptureReply, isFillReply, isScanReply,
+} from "./replyguards";
+export {
+  FILL_EXITS, type FillExit, MAX_SIMILAR_TEXT, MAX_SIMILAR_TEXTS, TO_CONTENT, UNKNOWN_MESSAGE,
+  checkToContent, isCaptureReply, isFillReply, isScanReply,
+};
 
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
@@ -88,7 +97,11 @@ export type PageToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean }
   /** The content fill() returned or threw. The sender's frame only. */
-  | { type: "fillSettled" };
+  | { type: "fillSettled" }
+  /** Lightweight frame gate (content-boot.ts) asking the background to inject content-core.js into the sender's frame only. */
+  | { type: "bootContent" }
+  /** On-demand feature bundle injection into the sender's frame only ("crawl" -> content-crawl.js, "ai" -> content-ai.js). */
+  | { type: "loadFeature"; feature: "crawl" | "ai" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -175,15 +188,12 @@ export type ToContent =
 // receiver checks the shape here before acting, and answers anything else with
 // `{ error }`, never with nothing.
 
-export const UNKNOWN_MESSAGE = "unknown message type";
 
 const optBool = (x: unknown) => x === undefined || typeof x === "boolean";
 /** A tab id the background will pass to chrome.tabs.get. A float or a negative is not one. */
 const optTabId = (m: Record<string, unknown>) => m.tabId === undefined || (typeof m.tabId === "number" && Number.isInteger(m.tabId) && m.tabId >= 0 && m.tabId <= Number.MAX_SAFE_INTEGER);
 const optOrdinal = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 10000);
 /** The longest text, and the most texts, one similar request carries (the host's own bounds). */
-export const MAX_SIMILAR_TEXT = 300;
-export const MAX_SIMILAR_TEXTS = 600;
 const simText = (x: unknown) => typeof x === "string" && x.length > 0 && x.length <= MAX_SIMILAR_TEXT && x.trim() !== "";
 /** A well-formed similar message: the host checks the same again. */
 export function similarMessage(m: Record<string, unknown>): boolean {
@@ -238,6 +248,8 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   fillSettled: () => true,
+  bootContent: () => true,
+  loadFeature: m => m.feature === "crawl" || m.feature === "ai",
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
 };
 
@@ -383,6 +395,8 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   resumeShow: PAGE,
   attachResume: PAGE,
   fillSettled: PAGE,
+  bootContent: PAGE,
+  loadFeature: PAGE,
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
 };
@@ -415,27 +429,6 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   return null;
 }
 
-export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>) => boolean } = {
-  scan: () => true,
-  fill: m => optBool(m.overwrite) && optBool(m.typeahead) && optBool(m.reopen),
-  noFields: () => true,
-  stillFilling: () => true,
-  submitPage: m => m.armed === true,
-  capture: () => true,
-  clearMarks: () => true,
-  appliedShow: () => true,
-  scrapeJobs: () => true,
-  crawlToVani: m => typeof m.saveSearch === "boolean" &&
-    (m.mode === "page" || m.mode === "all" || m.mode === "stop" || m.mode === "status") &&
-    (m.urls === undefined || (Array.isArray(m.urls) && m.urls.length <= 200 && m.urls.every(u => typeof u === "string" && u.length <= 2048))),
-  getRelevance: () => true,
-  jumpToMissed: m => typeof m.index === "number",
-  insertTailored: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.text === "string" && optOrdinal(m.ordinal) && optBool(m.overwrite),
-  draftField: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && optOrdinal(m.ordinal),
-  attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
-  resumeNoted: m => typeof m.name === "string" && m.name.length > 0 && m.name.length <= 200,
-};
-
 function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>, m: unknown): { msg: M } | { error: string } {
   if (!isRecord(m) || typeof m.type !== "string" || !Object.hasOwn(table, m.type)) return { error: UNKNOWN_MESSAGE };
   return table[m.type]!(m) ? { msg: m as M } : { error: `malformed ${m.type} message` };
@@ -443,10 +436,6 @@ function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>
 
 export function checkToBackground(m: unknown): { msg: ToBackground } | { error: string } {
   return check<ToBackground>(TO_BACKGROUND, m);
-}
-
-export function checkToContent(m: unknown): { msg: ToContent } | { error: string } {
-  return check<ToContent>(TO_CONTENT, m);
 }
 
 /** `fields`/`matched` are kept for older callers; `coverage` is the full breakdown. */
@@ -465,13 +454,6 @@ export interface ScanReply {
   portal?: PortalInfo;
   job?: JobInfo;
 }
-/**
- * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers, or
- * Vani is turned off on the site. Zero outcomes mean any of these, so a frame says which; a frame that does not (an older one, an
- * attachResume reply) says nothing, and nothing is assumed about it.
- */
-export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled"] as const;
-export type FillExit = (typeof FILL_EXITS)[number];
 /** `fields`: how many form fields the frame found (never less than its outcomes). */
 export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }
 /** `unchanged` counts answers the bank already held, which a repeat save skips. */
@@ -479,25 +461,3 @@ export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: 
 export type CaptureReply = Omit<CaptureResult, "bank"> & { unchanged?: number; refused?: string };
 /** `rev` is the Mac app's revision of `bank`; absent when the bank is kept in the browser (which has none). */
 export type BankReply = { bank: Bank; mode: "mac-app" | "browser"; note: string | null; rev?: number } | { error: string };
-
-const COUNTS = ["added", "updated", "skippedSecret", "skippedSelfId", "skippedEmpty"] as const;
-const isCount = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
-
-export function isFillReply(r: unknown): r is FillReply {
-  return isRecord(r) && Array.isArray(r.outcomes) && r.outcomes.every(o => isRecord(o) && typeof o.filled === "boolean") &&
-    (r.exit === undefined || (typeof r.exit === "string" && (FILL_EXITS as readonly string[]).includes(r.exit))) &&
-    (r.fields === undefined || (typeof r.fields === "number" && Number.isInteger(r.fields) && r.fields >= 0 && r.fields <= 1_000_000));
-}
-
-/** A capture reply's stored rows: indexes into the message's fields, which the background caps at 500. */
-const isStoredRows = (x: unknown): x is number[] =>
-  Array.isArray(x) && x.length <= 500 && x.every(i => Number.isInteger(i) && (i as number) >= 0 && (i as number) < 500);
-
-export function isCaptureReply(r: unknown): r is CaptureReply {
-  return isRecord(r) && COUNTS.every(k => isCount(r[k])) && (r.unchanged === undefined || isCount(r.unchanged)) && (r.skippedFull === undefined || isCount(r.skippedFull)) && (r.stored === undefined || isStoredRows(r.stored)) && (r.refused === undefined || (typeof r.refused === "string" && r.refused.length <= 500));
-}
-
-export function isScanReply(r: unknown): r is ScanReply {
-  return isRecord(r) && isCount(r.fields) && isCount(r.matched) && typeof r.host === "string" && typeof r.disabled === "boolean" &&
-    (r.coverage === undefined || isRecord(r.coverage));
-}

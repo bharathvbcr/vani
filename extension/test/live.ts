@@ -152,7 +152,8 @@ async function main(): Promise<void> {
     delete manifest.key;
     manifest.name = EXT_NAME;
     manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
-    manifest.host_permissions = ["http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"];
+    const existingHosts = Array.isArray(manifest.host_permissions) ? (manifest.host_permissions as string[]) : [];
+    manifest.host_permissions = [...new Set([...existingHosts, "http://127.0.0.1/*", "http://wd5.myworkdayjobs.com/*"])];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(manifest, null, 2));
 
     // --- pages: a company page on 127.0.0.1 embedding a "Greenhouse" form over https ---
@@ -267,7 +268,7 @@ async function main(): Promise<void> {
     // 3. A content script in the top frame as well (the popup injects one on a non-ATS page).
     await cdp.eval(sw, `(async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content-core.js"] });
       return true;
     })()`);
     await cdp.event(isVani(pg), STEP_MS, "content script injected into the top frame");
@@ -416,7 +417,7 @@ async function main(): Promise<void> {
     await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(orderUrl)} && document.readyState === "complete" && !!document.getElementById("lang")`), STEP_MS, "the fill-order page");
     await cdp.eval(sw, `(async () => {
       const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(orderUrl)});
-      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content-core.js"] });
       return true;
     })()`);
     const WANT = { color: "Teal", season: "Autumn", lang: "Rust", fruit: "Mango" };
@@ -499,7 +500,7 @@ async function main(): Promise<void> {
     await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(entriesUrl)} && document.readyState === "complete" && !!document.querySelector("[data-automation-id=add-button]")`), STEP_MS, "the repeatable-sections page");
     await cdp.eval(sw, `(async () => {
       const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(entriesUrl)});
-      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content-core.js"] });
       return true;
     })()`);
     const sectionState = () => cdp.eval<Record<string, string[]>>(pg, `Object.fromEntries(["Work-Experience", "Education", "Certifications", "Websites"].map(s => [s, [...document.querySelectorAll("[role=group][aria-labelledby]")].filter(g => new RegExp("^" + s + "-\\\\d+-panel$").test(g.getAttribute("aria-labelledby"))).map(g => [...g.querySelectorAll("input")].map(i => i.value).join("|"))]))`);
@@ -541,7 +542,7 @@ async function main(): Promise<void> {
     await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(plainUrl)} && document.readyState === "complete" && !!document.querySelector("[data-automation-id=add-button]")`), STEP_MS, "the repeatable-sections page on a host that is not Workday's");
     await cdp.eval(sw, `(async () => {
       const tab = (await chrome.tabs.query({})).find(t => t.url === ${JSON.stringify(plainUrl)});
-      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content-core.js"] });
       globalThis.__plain = { done: false, error: null };
       (async () => { await chrome.tabs.sendMessage(tab.id, { type: "fill" }); })().catch(e => { globalThis.__plain.error = String(e); }).finally(() => { globalThis.__plain.done = true; });
       return true;

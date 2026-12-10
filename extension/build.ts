@@ -29,8 +29,17 @@ const distTest = join(root, "dist-test");
 
 type Manifest = Record<string, unknown> & { permissions: string[] };
 
-async function bundle(entries: string[], outdir: string): Promise<void> {
-  const r = await Bun.build({ entrypoints: entries.map(e => join(root, e)), outdir, target: "browser", format: "iife", minify: false, define: { VANI_BUILD_ID: JSON.stringify(BUILD_ID) } });
+const MINIFY = process.env.VANI_UNMINIFIED !== "1";
+
+async function bundle(entries: string[], outdir: string, minify = MINIFY): Promise<void> {
+  const r = await Bun.build({
+    entrypoints: entries.map(e => join(root, e)),
+    outdir,
+    target: "browser",
+    format: "iife",
+    minify,
+    define: { VANI_BUILD_ID: JSON.stringify(BUILD_ID) },
+  });
   if (!r.success) {
     for (const log of r.logs) console.error(log);
     throw new Error(`build failed for ${entries.join(", ")}`);
@@ -59,7 +68,7 @@ async function readJson<T>(rel: string): Promise<T> {
 async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
-  await bundle(["src/content.ts", "src/background.ts", "src/popup.ts"], outdir);
+  await bundle(["src/content-boot.ts", "src/content-core.ts", "src/content-crawl.ts", "src/content-ai.ts", "src/background.ts", "src/popup.ts"], outdir);
   await cp(join(root, "static"), outdir, { recursive: true });
   await rm(join(outdir, "chrome-key.json"), { force: true });
   await Bun.write(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");

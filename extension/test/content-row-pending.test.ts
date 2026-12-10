@@ -48,7 +48,7 @@ beforeAll(async () => {
       },
     },
   };
-  await import("../src/content.ts?row-pending");
+  await import("../src/content-core.ts?row-pending");
   await settle();
 });
 

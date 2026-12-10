@@ -68,7 +68,7 @@ describe("the one drawer", () => {
 
 // The note is drawn in the scan's panel update only; fill() never reads it.
 describe("it never blocks Fill", () => {
-  const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+  const content = readFileSync(join(import.meta.dir, "../src/content-core.ts"), "utf8");
   test("nothing but the scan reads the form note", () => {
     const uses = content.split("\n").filter(l => /formNote|vaniFormNote|noticeOf/.test(l)).map(l => l.trim());
     expect(uses.every(l => !/fill|submit|click/i.test(l))).toBe(true);

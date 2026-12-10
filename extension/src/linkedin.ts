@@ -31,11 +31,9 @@ export interface LinkedInDetail {
   posted?: string;
 }
 
-/** True when `host` is linkedin.com or one of its subdomains (never lookalikes). */
-export function isLinkedInHost(host: string): boolean {
-  const h = host.trim().toLowerCase().replace(/\.$/, "");
-  return h !== "" && LINKEDIN_HOST.test(h);
-}
+import { cleanCompanyLogoAlt, isLinkedInHost, registerLinkedInReader } from "./linkedinhost";
+export { cleanCompanyLogoAlt, isLinkedInHost };
+export { mergeScrapedDescriptions } from "./scrapepopup";
 
 /** Generate a stable card ID matching scraper.ts. */
 function makeCardId(title: string, company: string, url: string): string {
@@ -73,22 +71,6 @@ export function canonicalLinkedInJobUrl(id: string): string {
 }
 
 const GENERIC_COMPANY = /^(?:company|logo|linkedin|careers?|jobs?|hiring|verified\s+job)$/i;
-
-/**
- * Clean a company logo's alt attribute (e.g. "Company logo for, Deloitte." -> "Deloitte",
- * "Anthropic Logo" -> "Anthropic"). Returns "" if empty or generic.
- */
-export function cleanCompanyLogoAlt(alt: string): string {
-  let t = clean(alt);
-  if (!t) return "";
-  t = t
-    .replace(/^(?:company\s+)?logo(?:\s+for|\s+of)?\s*[,:–—-]?\s*/i, "")
-    .replace(/\s+logo$/i, "")
-    .replace(/[.,:;!?]+$/g, "");
-  t = clean(t);
-  if (t.length < 2 || GENERIC_COMPANY.test(t)) return "";
-  return t;
-}
 
 function tagOf(el: Element): string {
   return String((el as { localName?: string }).localName ?? el.tagName ?? (el as { tag?: string }).tag ?? "").toLowerCase();
@@ -994,23 +976,4 @@ export function findLinkedInNextButton(doc: Document): HTMLElement | null {
   return null;
 }
 
-/** Merge full descriptions/metadata returned by a split-pane capture back into scraped UI cards. */
-export function mergeScrapedDescriptions(target: ScrapedJob[], sources: readonly IngestSource[]): void {
-  const byUrl = new Map<string, IngestSource>();
-  for (const s of sources) {
-    const key = s.url.replace(/\/$/, "").toLowerCase();
-    if (key) byUrl.set(key, s);
-  }
-  for (let i = 0; i < target.length; i++) {
-    const cur = target[i]!;
-    const hit = byUrl.get(cur.url.replace(/\/$/, "").toLowerCase());
-    if (!hit) continue;
-    target[i] = {
-      ...cur,
-      company: hit.company || cur.company,
-      location: hit.location || cur.location,
-      posted: hit.posted ?? cur.posted,
-      ...(hit.snippet ? { description: hit.snippet } : {}),
-    };
-  }
-}
+registerLinkedInReader({ linkedInPostingMarker, readLinkedInDetail });

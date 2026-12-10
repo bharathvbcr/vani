@@ -2,7 +2,7 @@
 // doing, and show the merged result. The page text this shows is counts and fixed words only; a frame's labels never leave its frame.
 // content.ts has no DOM harness, so this is the part of the panel's Fill that is run for real in tests.
 import type { FillOutcome } from "./fill";
-import { FILL_BUSY } from "./frames";
+import { FILL_BUSY } from "./contentframes";
 import type { FillExit, FillReply } from "./messages";
 
 /** How many fields Fill wrote and left, in one frame or across the tab. */

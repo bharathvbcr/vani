@@ -183,7 +183,7 @@ beforeAll(async () => {
   };
   (view as unknown as { parent: unknown; top: unknown }).parent = view;
   (view as unknown as { top: unknown }).top = view;
-  await import("../src/content.ts?livefill");
+  await import("../src/content-core.ts?livefill");
   await new Promise(r => setTimeout(r, 30));
   await new Promise(r => setTimeout(r, 20));
   expect(typeof listener).toBe("function");

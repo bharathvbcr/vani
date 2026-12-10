@@ -2,7 +2,7 @@
 // page state captured twice changes nothing (mergeCapture bumps `uses` on every
 // call). Secrets and unopted self-ID leave the page with their value removed.
 import type { Bank, FieldInfo } from "./types";
-import { MAX_OPTIONS, MAX_VALUE_CHARS, answerKey, bareCodeOutOfPlace, keepsSaved, ownerIndex, providerWrote, savedForReview } from "./bank";
+import { MAX_OPTIONS, MAX_VALUE_CHARS, answerKey, bareCodeOutOfPlace, keepsSaved, ownerIndex, providerWrote, savedForReview } from "./bankcapture";
 import { classify, untouchable } from "./classify";
 import { normalizeLabel, signature } from "./normalize";
 

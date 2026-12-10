@@ -7,7 +7,8 @@ import { PAGE_CSS } from "../src/pageui";
 // so a render cannot throw them away (they used to live inside #scraper-list).
 const html = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf-8");
 const popup = readFileSync(join(import.meta.dir, "../src/popup.ts"), "utf-8");
-const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf-8");
+const content = readFileSync(join(import.meta.dir, "../src/content-core.ts"), "utf-8") + "\n" +
+  readFileSync(join(import.meta.dir, "../src/content-crawl.ts"), "utf-8");
 const start = html.indexOf('<section id="tab-scraper"');
 const end = html.indexOf('<section id="tab-basics"');
 const pane = html.slice(start, end);

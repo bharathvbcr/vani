@@ -8,12 +8,14 @@ import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, c
 import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
 import { intentOf } from "./intents";
-import { boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, type ScrapedJob, type ScrapeResult, skippedText, unreadText } from "./scraper";
+import type { ScrapedJob, ScrapeResult } from "./scraper";
 import { type IngestSource, sendable } from "./ingest";
-import { sendScrape } from "./crawler";
+import {
+  boardTotalText, exportJobsAsCSV, exportJobsAsJSON, isLinkedInHost, mergeScrapedDescriptions,
+  scrubPageUrl, sendScrape, skippedText, unreadText,
+} from "./scrapepopup";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
-import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
 import { scoreWord } from "./jobrow";
 import type { PortalInfo } from "./portal";
 import type { FormAuditReport } from "./formaudit";
@@ -24,7 +26,7 @@ import { formatJobDetails } from "./jobinfo";
 import { resumeRow } from "./resumerow";
 import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
-import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
+import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./provider";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;

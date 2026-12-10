@@ -8,9 +8,8 @@ import { jaccard, tokens } from "./normalize";
 import { MIN_FUZZY, valueFor } from "./match";
 import { entryReadings } from "./sections";
 import { normalizeLabel } from "./normalize";
-import { MIN_DRAFT_CHARS } from "./draft";
+import { MIN_DRAFT_CHARS, choiceOptions } from "./draftconst";
 import type { FillOutcome } from "./fill";
-import { choiceOptions } from "./suggestjob";
 
 /** Below this two questions share too little to be worth showing. */
 export const MIN_SUGGEST = 0.25;

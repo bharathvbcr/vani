@@ -10,7 +10,8 @@ function between(src: string, start: string, end: string): string {
 }
 
 describe("the draft panel stays in step with the page", () => {
-  const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+  const content = readFileSync(join(import.meta.dir, "../src/content-core.ts"), "utf8") + "\n" +
+    readFileSync(join(import.meta.dir, "../src/content-ai.ts"), "utf8");
   const popup = readFileSync(join(import.meta.dir, "../src/popup.ts"), "utf8");
 
   test("opening a draft shows the full panel, and minimizing does not abort it", () => {

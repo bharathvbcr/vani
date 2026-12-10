@@ -17,66 +17,13 @@
 //
 // The content side answers every message it accepts, empty results included,
 // so no sender is left with an open port.
-import {
-  type CaptureReply, type FillReply, type ScanReply, type ToContent,
-  checkToContent, isCaptureReply, isFillReply, isScanReply,
-} from "./messages";
+import type { CaptureReply, FillReply, ScanReply, ToContent } from "./messages";
+import { isCaptureReply, isFillReply, isScanReply } from "./replyguards";
 import type { FillOutcome } from "./fill";
-import { checkResumeFile, checkResumeName } from "./resume";
-
-/** Reply when a fill is already writing. Not an empty outcome list: that would look like a successful fill of nothing. */
-export const FILL_BUSY = "a fill is already running";
-
-let fillClaimed = false;
-let fillRecording = false;
-
-/**
- * Per-realm fill lock. Taken synchronously, before any await on the fill path.
- * The frame reply budget does not release it; releaseFillClaim does, when the fill returns or throws.
- */
-export function tryClaimFill(): boolean {
-  if (fillClaimed) return false;
-  fillClaimed = true;
-  return true;
-}
-
-export function releaseFillClaim(): void {
-  fillClaimed = false;
-  fillRecording = false;
-}
-
-/** A claimed fill has already called beginFill and is still recording writes. */
-export function fillAlreadyRecording(): boolean {
-  return fillClaimed && fillRecording;
-}
-
-export function noteFillRecording(): void {
-  if (fillClaimed) fillRecording = true;
-}
-
-/** True while this realm's lock is held. A panel click uses it to refuse a second fill before any await. */
-export function fillClaimHeld(): boolean {
-  return fillClaimed;
-}
-
-/**
- * True only through the synchronous start of the fill the lock holder just called.
- * Cleared before that fill's first await resumes, so a later click is not treated as the holder.
- */
-let fillCaller = false;
-
-export function fillInvokedByHolder(): boolean {
-  return fillCaller;
-}
-
-function callHeldFill<T>(fn: () => T): T {
-  fillCaller = true;
-  try {
-    return fn();
-  } finally {
-    fillCaller = false;
-  }
-}
+export {
+  type ContentHandlers, FILL_BUSY, contentListener, fillAlreadyRecording, fillClaimHeld,
+  fillInvokedByHolder, noteFillRecording, releaseFillClaim, tryClaimFill,
+} from "./contentframes";
 
 declare global {
   interface Window {
@@ -239,7 +186,7 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   };
   const first = await ask();
   if (first.asked > 0) return first;
-  await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content.js"] }), timeoutMs, "starting Vani on the page");
+  await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content-core.js"] }), timeoutMs, "starting Vani on the page");
   const second = await ask();
   if (second.asked === 0) throw new Error("Vani could not start on this page");
   return second;
@@ -394,149 +341,4 @@ export function sumCaptures(r: FanOut<CaptureReply>): Required<Omit<CaptureReply
 export function notAnswered(r: FanOut<unknown>): string {
   if (r.failed.length === 0) return "";
   return ` ${r.failed.length} of ${r.asked} frames did not answer (${r.failed[0]!.error}${r.failed.length > 1 ? ", …" : ""}); their fields are not counted.`;
-}
-
-export interface ContentHandlers {
-  scan(): Promise<ScanReply>;
-  fill(overwrite?: boolean, typeahead?: boolean, reopen?: boolean): Promise<FillReply>;
-  /** Say in this frame's panel that the tab-wide fill found no form field anywhere, and report it once. Only the top frame is asked. */
-  noFields?(): void;
-  submitPage?(): Promise<unknown> | unknown;
-  capture(): Promise<CaptureReply>;
-  clearMarks?(): void | Promise<void>;
-  /** Show a pending Applied question; only the top frame has one (null in a sub-frame). */
-  appliedShow: (() => Promise<void>) | null;
-  scrapeJobs?(): Promise<unknown> | unknown;
-  crawlToVani?(saveSearch: boolean, mode: "page" | "all" | "stop" | "status", urls?: string[]): Promise<unknown> | unknown;
-  getRelevance?(): Promise<unknown> | unknown;
-  jumpToMissed?(index: number): void | Promise<void>;
-  insertTailored?(label: string, text: string, ordinal?: number, overwrite?: boolean): { ok: boolean; error?: string; reason?: string } | Promise<{ ok: boolean; error?: string; reason?: string }>;
-  /** Start a draft for one question. Returns immediately; the editor stays on the page. */
-  draftField?(label: string, ordinal?: number): { ok: boolean; error?: string } | Promise<{ ok: boolean; error?: string }>;
-  attachResume?(name: string, pdf: string, pickedAt: string): Promise<unknown> | unknown;
-  /** The Mac app opened this file in Preview. The name is already checked. */
-  resumeNoted?(name: string): void;
-  /** The fill that held the lock has returned or thrown. Not called when a second fill is rejected. */
-  fillSettled?(): void;
-  /** A fill message was refused because a fill is already writing in this realm (the page reports it as a busy fill). */
-  fillBusy?(): void;
-  /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
-  stillFilling?(): boolean;
-}
-
-type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
-
-/**
- * The content script's runtime.onMessage listener. It returns true (an answer
- * will follow) only when it will call sendResponse exactly once, with the
- * result, however empty, or with `{ error }`.
- */
-export function contentListener(h: ContentHandlers): Listener {
-  return (raw, _sender, sendResponse) => {
-    const c = checkToContent(raw);
-    if ("error" in c) {
-      sendResponse({ error: c.error });
-      return false;
-    }
-    const msg = c.msg;
-    if (msg.type === "appliedShow") {
-      const show = h.appliedShow;
-      // Only the top frame is asked; answering "shown" is what lets the frame stay quiet.
-      if (!show) { sendResponse({ shown: false }); return false; }
-      void Promise.resolve().then(show).then(() => sendResponse({ shown: true }), () => sendResponse({ shown: false }));
-      return true;
-    }
-    if (msg.type === "noFields") {
-      let shown = false;
-      try { if (h.noFields) { h.noFields(); shown = true; } } catch { /* a notice is never worth an error reply */ }
-      sendResponse({ shown });
-      return false;
-    }
-    if (msg.type === "stillFilling") {
-      let shown = false;
-      try { shown = h.stillFilling?.() === true; } catch { /* a notice is never worth an error reply */ }
-      sendResponse({ shown });
-      return false;
-    }
-    if (msg.type === "clearMarks") {
-      const clear = h.clearMarks;
-      void Promise.resolve().then(() => clear?.()).then(() => sendResponse({ ok: true }), (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
-      return true;
-    }
-    if (msg.type === "scrapeJobs") {
-      void Promise.resolve().then(() => h.scrapeJobs?.()).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
-      return true;
-    }
-    if (msg.type === "crawlToVani") {
-      void Promise.resolve()
-        .then(() => h.crawlToVani ? h.crawlToVani(msg.saveSearch, msg.mode, msg.urls) : { ok: false, error: "This frame cannot crawl." })
-        .then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
-      return true;
-    }
-    if (msg.type === "getRelevance") {
-      void Promise.resolve().then(() => h.getRelevance?.()).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
-      return true;
-    }
-    if (msg.type === "jumpToMissed") {
-      void Promise.resolve().then(() => h.jumpToMissed?.(msg.index)).then(() => sendResponse({ ok: true }), (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
-      return true;
-    }
-    if (msg.type === "insertTailored") {
-      void Promise.resolve()
-        .then(() => h.insertTailored ? h.insertTailored(msg.label, msg.text, msg.ordinal, msg.overwrite) : { ok: false, error: "This frame cannot insert." })
-        .then(result => sendResponse(result && typeof result === "object" ? result : { ok: false, error: "This frame cannot insert." }),
-          (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-      return true;
-    }
-    if (msg.type === "draftField") {
-      void Promise.resolve()
-        .then(() => h.draftField ? h.draftField(msg.label, msg.ordinal) : { ok: false, error: "This frame cannot draft." })
-        .then(sendResponse, (e: unknown) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));
-      return true;
-    }
-    if (msg.type === "attachResume") {
-      // The file is checked again here: whoever sent this, a page never gets a name or bytes the checks refuse.
-      const file = checkResumeFile(msg.name, msg.pdf);
-      if ("error" in file) { sendResponse({ error: file.error }); return false; }
-      void Promise.resolve().then(() => h.attachResume?.(msg.name, msg.pdf, msg.pickedAt)).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
-      return true;
-    }
-    if (msg.type === "resumeNoted") {
-      // A disguised name is not shown. A frame with no note handler does not claim it showed one.
-      const name = checkResumeName(msg.name);
-      if (!name || !h.resumeNoted) { sendResponse({ shown: false }); return false; }
-      h.resumeNoted(name);
-      sendResponse({ shown: true });
-      return false;
-    }
-    if (msg.type === "submitPage") {
-      void Promise.resolve().then(() => h.submitPage?.() ?? { error: "This frame cannot submit.", code: "off" })
-        .then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e), code: "off" }));
-      return true;
-    }
-    if (msg.type === "fill") {
-      // Synchronous: a second message in this realm is rejected before h.fill, including before its first await.
-      // Released when that fill returns or throws, not when the sender's frame budget expires.
-      if (!tryClaimFill()) {
-        try { h.fillBusy?.(); } catch { /* the refusal is still delivered */ }
-        sendResponse({ error: FILL_BUSY });
-        return false;
-      }
-      const finish = (send: () => void): void => {
-        releaseFillClaim();
-        try { h.fillSettled?.(); } catch { /* the fill result is still delivered */ }
-        send();
-      };
-      void Promise.resolve()
-        .then(() => callHeldFill(() => h.fill(msg.overwrite, msg.typeahead, msg.reopen)))
-        .then(
-          res => finish(() => sendResponse(res)),
-          (e: unknown) => finish(() => sendResponse({ error: e instanceof Error ? e.message : String(e) })),
-        );
-      return true;
-    }
-    const run = (): Promise<unknown> => msg.type === "scan" ? h.scan() : h.capture();
-    void Promise.resolve().then(run).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
-    return true;
-  };
 }

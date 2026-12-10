@@ -941,6 +941,33 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       settleFillFrame(tabId, frameId);
       return { ok: true };
     }
+    case "bootContent": {
+      const tabId = ctx.tabId;
+      const frameId = ctx.frameId;
+      if (tabId === undefined || frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      if (!Number.isSafeInteger(tabId) || tabId < 0 || !Number.isInteger(frameId) || frameId < 0) {
+        return { error: "bad frame", code: "bad_request" };
+      }
+      await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [frameId] },
+        files: ["content-core.js"],
+      });
+      return { ok: true };
+    }
+    case "loadFeature": {
+      const tabId = ctx.tabId;
+      const frameId = ctx.frameId;
+      if (tabId === undefined || frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      if (!Number.isSafeInteger(tabId) || tabId < 0 || !Number.isInteger(frameId) || frameId < 0) {
+        return { error: "bad frame", code: "bad_request" };
+      }
+      const file = msg.feature === "crawl" ? "content-crawl.js" : "content-ai.js";
+      await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [frameId] },
+        files: [file],
+      });
+      return { ok: true };
+    }
     case "fillRun": {
       // A page fills its own tab, as the browser names it (senderContext ignores any tabId a page sends): never the active one,
       // which may be another tab by now. The popup and an extension page name theirs, or mean the active one.

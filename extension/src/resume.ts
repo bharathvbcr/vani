@@ -12,7 +12,7 @@ import { isRecord } from "./guards";
 import type { FieldInfo } from "./types";
 import type { JobInfo } from "./draft";
 import { pageKey, postingKey } from "./applied";
-import { JOB_HELP } from "./suggestjob";
+import { JOB_HELP } from "./draftconst";
 
 /**
  * The largest resume accepted. Native messaging replies are capped at 1 MiB and

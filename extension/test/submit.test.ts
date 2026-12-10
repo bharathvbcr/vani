@@ -48,7 +48,8 @@ describe("submit this page", () => {
   });
 
   test("Fill, Draft and scan do not call submit", () => {
-    const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+    const content = readFileSync(join(import.meta.dir, "../src/content-core.ts"), "utf8") + "\n" +
+      readFileSync(join(import.meta.dir, "../src/content-ai.ts"), "utf8");
     const fill = content.slice(content.indexOf("async function performFill"), content.indexOf("function syncUndo"));
     const draft = content.slice(content.indexOf("async function startDraft"), content.indexOf("async function draftJob"));
     const scan = content.slice(content.indexOf("async function scan"), content.indexOf("function observeDom"));

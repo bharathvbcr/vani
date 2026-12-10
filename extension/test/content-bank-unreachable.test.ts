@@ -178,7 +178,7 @@ beforeAll(async () => {
   await toBackground({ type: "getBank", fresh: true });
   hostGone = false;
   local = {};
-  await import("../src/content.ts?content-bank-unreachable");
+  await import("../src/content-core.ts?content-bank-unreachable");
   await new Promise(r => setTimeout(r, 50));
   expect(listeners).toHaveLength(2);
 });

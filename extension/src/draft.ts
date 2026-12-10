@@ -5,19 +5,18 @@
 // confident answer; the page shows it yellow, for review.
 import { clean, clip } from "./guards";
 import type { Transport } from "./store";
-import { NATIVE_HOST } from "./store";
+import { NATIVE_HOST } from "./nativehost";
+import {
+  CHARS_PER_WORD, DEFAULT_WORDS, MAX_ATTEMPT, MAX_WORDS, MIN_DRAFT_CHARS, MIN_WORDS,
+  type UngroundedKind, ungroundedHelp, ungroundedKind,
+} from "./draftconst";
+
+export { CHARS_PER_WORD, DEFAULT_WORDS, MAX_ATTEMPT, MAX_WORDS, MIN_DRAFT_CHARS, MIN_WORDS, type UngroundedKind, ungroundedHelp, ungroundedKind };
 
 export const MAX_QUESTION_CHARS = 1000;
 export const MAX_DESCRIPTION_CHARS = 60_000; // vani draft and suggest take a posting up to 60,000 runes (draft.MaxPostingRunes)
 export const MAX_COMPANY_CHARS = 200;
 export const MAX_TITLE_CHARS = 300;
-export const MIN_WORDS = 40;
-export const MAX_WORDS = 400;
-export const DEFAULT_WORDS = 180;
-/** What one drafted word costs in characters, its space included (English prose runs near 5.5; this leaves room). */
-export const CHARS_PER_WORD = 6.5;
-/** A field allowing fewer characters than this cannot hold the shortest draft (MIN_WORDS words): it is a short-answer field. */
-export const MIN_DRAFT_CHARS = Math.ceil(MIN_WORDS * CHARS_PER_WORD);
 
 /**
  * The most words a draft may have to fit a field that allows `maxChars` characters, or undefined for
@@ -28,8 +27,6 @@ export function maxWordsFor(maxChars: number | undefined): number | undefined {
   if (maxChars === undefined || !Number.isFinite(maxChars)) return undefined;
   return Math.min(MAX_WORDS, Math.max(MIN_WORDS, Math.min(DEFAULT_WORDS, Math.floor(maxChars / CHARS_PER_WORD))));
 }
-/** How many distinct wordings one question can ask for. 0 is the first draft. */
-export const MAX_ATTEMPT = 8;
 /** The host allows a draft up to 150 s; leave room for process start and the reply. */
 export const DRAFT_TIMEOUT_MS = 160_000;
 /** A reply longer than this is not a draft we asked for. */
@@ -46,37 +43,9 @@ export type DraftCode =
   | "config" | "kb" | "account" | "unsupported" | "unreachable" | "bad_reply" | "busy"
   | "truncated" | "refused" | "not_drafted";
 
-/** What an `ungrounded` refusal found unbacked (draft.Kind* in vani's internal/draft). */
-export type UngroundedKind = "figure" | "years" | "credential" | "acronym";
-
 export type DraftReply =
   | { ok: true; draft: string; model: string; evidenceItems: number }
   | { ok: false; code: DraftCode; error: string; kind?: UngroundedKind };
-
-const UNGROUNDED_WHAT: Record<UngroundedKind, string> = {
-  figure: "a figure (a number or a count)",
-  years: "a number of years of experience",
-  credential: "a credential (a degree, a certification or a licence)",
-  acronym: "an acronym",
-};
-/** Years and credentials are checked against what you wrote; the rest also against the posting. */
-const UNGROUNDED_WHERE: Record<UngroundedKind, string> = {
-  figure: "your knowledge base or the posting",
-  years: "your own records (knowledge base, target summary or notes)",
-  credential: "your own records (knowledge base, target summary or notes)",
-  acronym: "your knowledge base or the posting",
-};
-
-export function ungroundedKind(x: unknown): UngroundedKind | undefined {
-  return typeof x === "string" && Object.hasOwn(UNGROUNDED_WHAT, x) ? (x as UngroundedKind) : undefined;
-}
-
-/** What to tell the user about a draft refused for something unbacked; the generic wording when vani did not say what. */
-export function ungroundedHelp(kind?: UngroundedKind): string {
-  const tail = "so Vani threw it away. Try again, or write this answer yourself.";
-  if (!kind) return `The draft said something your records don't back (a figure, years of experience, a credential or an acronym), ${tail}`;
-  return `The draft named ${UNGROUNDED_WHAT[kind]} that isn't in ${UNGROUNDED_WHERE[kind]}, ${tail}`;
-}
 
 const HOST_CODES: ReadonlySet<string> = new Set([
   "bad_request", "budget_exhausted", "timeout", "provider", "empty_reply", "ungrounded", "config", "kb", "account", "unsupported",

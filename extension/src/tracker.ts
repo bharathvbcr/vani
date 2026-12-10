@@ -10,7 +10,7 @@
 // messaging are injected so the DOM test page can drive it.
 import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
-import { BANK_FULL, answerKey, hostDisabled, mergeCapture, providerWrote } from "./bank";
+import { BANK_FULL, answerKey, hostDisabled, mergeCapture, providerWrote } from "./bankcapture";
 import { classify } from "./classify";
 import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, readRefValue, scanForm, withReviewTags, workdayDate, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";

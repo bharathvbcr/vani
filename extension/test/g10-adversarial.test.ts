@@ -93,7 +93,7 @@ describe("adversarial: sender shapes", () => {
     replaceBank: { json: bankJson }, resumeInfo: { url: own }, resumeDelete: { url: own },
     filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, draft: { question: "Why?" }, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
-    jobRow: { url: own }, jobKey: { url: own }, frameReady: {}, resumeGet: { url: own }, resumePreview: {},
+    jobRow: { url: own }, jobKey: { url: own }, frameReady: {}, bootContent: {}, loadFeature: { feature: "crawl" }, resumeGet: { url: own }, resumePreview: {},
     resumeShow: { name: "R.pdf", pdf: pdfOf(32) }, attachResume: { name: "R.pdf", pdf: pdfOf(32), pickedAt: "" },
   };
 
@@ -107,7 +107,7 @@ describe("adversarial: sender shapes", () => {
     // build.ts spreads the same base into dist-chrome and dist-safari and adds only nativeMessaging, key and background.
     const build = readFileSync(join(import.meta.dir, "../build.ts"), "utf8");
     expect(build).not.toMatch(/externally_connectable|web_accessible|options_ui|side_panel|offscreen/);
-    for (const f of ["background.ts", "content.ts", "popup.ts", "nativeport.ts", "store.ts"]) {
+    for (const f of ["background.ts", "content-boot.ts", "content-core.ts", "content-crawl.ts", "content-ai.ts", "content-bridge.ts", "popup.ts", "nativeport.ts", "store.ts"]) {
       expect(readFileSync(join(import.meta.dir, "../src", f), "utf8")).not.toMatch(/onMessageExternal|onConnectExternal|runtime\.onConnect\b/);
     }
   });

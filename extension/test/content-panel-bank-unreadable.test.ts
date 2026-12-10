@@ -34,7 +34,7 @@ beforeAll(async () => {
       },
     },
   };
-  await import("../src/content.ts?bank-unreadable-panel");
+  await import("../src/content-core.ts?bank-unreadable-panel");
   await settle(100);
 });
 

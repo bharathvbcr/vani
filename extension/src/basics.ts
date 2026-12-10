@@ -6,9 +6,9 @@
 // field resolves to (its autocomplete meaning, else its question), so Fill
 // needs nothing new to use them, and the answers table edits and deletes them.
 import { type Bank, type FieldInfo, type FieldKind, ownAnswer } from "./types";
-import { BANK_FULL, BASICS_HOST, MAX_VALUE_CHARS, answerKey } from "./bank";
+import { BANK_FULL, BASICS_HOST, MAX_VALUE_CHARS, answerKey } from "./bankcore";
 import { INTENTS, intentOf } from "./intents";
-import { isCaptureReply } from "./messages";
+import { isCaptureReply } from "./replyguards";
 
 export { BASICS_HOST };
 

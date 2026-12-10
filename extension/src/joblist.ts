@@ -4,7 +4,8 @@
 
 import { type RelevanceResult, extractWorkplaceType } from "./relevance";
 import type { ScrapedJob } from "./scraper";
-import { scoreWord } from "./jobrow";
+import { scorePillText, scoreTone, scoreWord } from "./jobrow";
+export { scorePillText, scoreTone };
 
 /** How many listings the in-page drawer previews; the popup lists the rest. */
 export const DRAWER_PREVIEW = 8;
@@ -18,18 +19,6 @@ export interface JobFilter {
 /** A non-finite score sorts after every finite one, so it never reads as a top match. */
 function scoreOf(j: ScrapedJob): number {
   return Number.isFinite(j.relevance.score) ? j.relevance.score : Number.NEGATIVE_INFINITY;
-}
-
-export function scoreTone(score: number): "ok" | "rev" | "muted" {
-  if (!Number.isFinite(score) || score < 60) return "muted";
-  if (score < 80) return "rev";
-  return "ok";
-}
-
-/** "82% estimate" or "82% relevance". The word is which number it is. */
-export function scorePillText(rel: Pick<RelevanceResult, "score" | "source">): string {
-  const n = Number.isFinite(rel.score) ? Math.max(0, Math.min(100, Math.round(rel.score))) : 0;
-  return `${n}% ${scoreWord(rel).toLowerCase()}`;
 }
 
 export function filtering(f: JobFilter): boolean {

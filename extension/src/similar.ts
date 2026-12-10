@@ -18,7 +18,7 @@
 // sent without values; a check that could not run says so and changes nothing.
 import { clean, clip, isRecord } from "./guards";
 import { heldReview, matchField, refusalOf } from "./match";
-import { MAX_SIMILAR_TEXT, MAX_SIMILAR_TEXTS } from "./messages";
+import { MAX_SIMILAR_TEXT, MAX_SIMILAR_TEXTS } from "./replyguards";
 import { contactOf, normalizeLabel } from "./normalize";
 import { classify } from "./classify";
 import { genericFollowUp, motivationEssay } from "./intents";

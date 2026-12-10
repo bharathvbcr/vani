@@ -6,7 +6,8 @@ import { FILL_BUSY, contentListener, releaseFillClaim } from "../src/frames";
 // content.ts has no DOM harness (it runs against a live page), so what it injects is pinned by reading its source, and the
 // one behaviour a unit can reach, the busy refusal of a message-driven Fill, is run for real. These pins show how the code
 // is built; they do not show a panel on a page.
-const content = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+const content = ["content-boot.ts", "content-core.ts", "content-crawl.ts", "content-ai.ts"]
+  .map(f => readFileSync(join(import.meta.dir, "../src", f), "utf8")).join("\n");
 function between(start: string, end: string): string {
   const a = content.indexOf(start);
   const b = content.indexOf(end, a + start.length);

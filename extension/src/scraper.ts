@@ -95,31 +95,8 @@ function talentBrewTotal(doc: Document): number | undefined {
   return undefined;
 }
 
-/** Words for navigation links left out of a scrape, or "" when none were. */
-export function skippedText(skipped: number | undefined): string {
-  if (skipped === undefined || !Number.isInteger(skipped) || skipped <= 0) return "";
-  return `${skipped} link${skipped === 1 ? "" : "s"} that name${skipped === 1 ? "s" : ""} no posting left out as site navigation`;
-}
-
-/** Words for a board that lists more jobs than this page shows, or "" when it does not say so. */
-export function boardTotalText(boardTotal: number | undefined, shown: number): string {
-  if (boardTotal === undefined || !Number.isInteger(boardTotal) || boardTotal <= shown) return "";
-  return `This board lists ${boardTotal} jobs and this page shows ${shown}; Crawl all pages reads the rest`;
-}
-
-/**
- * The most distinct job links the generic scraper reads on one page. Page content is untrusted, so the
- * work is bounded; the bound is the crawl's own job limit, and links past it are counted (`unread`),
- * never dropped in silence. One-page boards are large: Anthropic's careers page lists 669.
- */
-export const MAX_PAGE_JOB_LINKS = 2000;
-
-/** Words for links the scraper did not read, or "" when there are none. */
-export function unreadText(unread: number): string {
-  if (!Number.isFinite(unread) || unread <= 0) return "";
-  const n = Math.trunc(unread);
-  return `${n} more job link${n === 1 ? "" : "s"} on this page not read (at most ${MAX_PAGE_JOB_LINKS} are read)`;
-}
+import { MAX_PAGE_JOB_LINKS, boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, skippedText, unreadText } from "./scrapepopup";
+export { MAX_PAGE_JOB_LINKS, boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, skippedText, unreadText };
 
 /**
  * A scraped link as an absolute http(s) URL, or "" for anything else: a javascript:, data:, file: or
@@ -1257,25 +1234,7 @@ function dedupeKey(j: ScrapedJob): string {
   return (folded ?? (j.url ? j.url.replace(/\/$/, "") : `${j.title}|${j.company}`)).toLowerCase();
 }
 
-const TRACKING_PARAM =/^(utm_.*|gclid|fbclid|msclkid|ref|refid|trk|trackingid)$/i;
-
-/** A listing page's URL without credentials, fragment and tracking parameters (search parameters stay); "" unless http(s). */
-export function scrubPageUrl(href: string): string {
-  let u: URL;
-  try {
-    u = new URL(href);
-  } catch {
-    return "";
-  }
-  if (u.protocol !== "http:" && u.protocol !== "https:") return "";
-  u.username = "";
-  u.password = "";
-  u.hash = "";
-  for (const k of [...new Set(u.searchParams.keys())]) {
-    if (TRACKING_PARAM.test(k)) u.searchParams.delete(k);
-  }
-  return u.href;
-}
+// scrubPageUrl moved to scrapepopup.ts and re-exported above.
 
 /**
  * Run live scraper on the given document, returning ranked listings. `pageUrl` is the listing page's
@@ -1392,29 +1351,4 @@ export function scrapePageJobs(
   };
 }
 
-/** Escape and sanitize a CSV cell, preventing CSV Formula Injection (CWE-1236). */
-function escapeCsvCell(raw: string): string {
-  const s = raw.replace(/"/g, '""');
-  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
-  return `"${safe}"`;
-}
-
-/** Export scraped jobs to CSV format. */
-export function exportJobsAsCSV(jobs: ScrapedJob[]): string {
-  const header = ["Title", "Company", "Score", "Fit", "Location", "Salary", "URL"];
-  const rows = jobs.map(j => [
-    escapeCsvCell(j.title),
-    escapeCsvCell(j.company),
-    escapeCsvCell(scorePillText(j.relevance)),
-    escapeCsvCell(j.relevance.fitLabel),
-    escapeCsvCell(j.location),
-    escapeCsvCell(j.salary ?? ""),
-    escapeCsvCell(j.url),
-  ]);
-  return [header.join(","), ...rows.map(r => r.join(","))].join("\n");
-}
-
-/** Export scraped jobs to formatted JSON. */
-export function exportJobsAsJSON(jobs: ScrapedJob[]): string {
-  return JSON.stringify(jobs.map(({ description: _description, ...rest }) => rest), null, 2);
-}
+// exportJobsAsCSV and exportJobsAsJSON moved to scrapepopup.ts and re-exported above.

@@ -4,9 +4,9 @@
 // untrusted: it is only ever sent as data to the drafting model, clipped.
 import { clean } from "./guards";
 import type { JobInfo } from "./draft";
-import { MIN_JOB_DESCRIPTION } from "./home";
+export const MIN_JOB_DESCRIPTION = 40;
 import { pageKey } from "./applied";
-import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { cleanCompanyLogoAlt, getLinkedInReader, isLinkedInHost } from "./linkedinhost";
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -186,7 +186,7 @@ export function postingKey(doc: Document, href: string): string {
   // Length and opening together: two postings' bodies rarely agree on both.
   return [
     href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
-    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, linkedInPostingMarker(doc),
+    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, getLinkedInReader()?.linkedInPostingMarker(doc) ?? "",
   ].join("\n");
 }
 
@@ -225,7 +225,7 @@ function hostFromHref(raw?: string): string {
 export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
   if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
-    const li = readLinkedInDetail(doc, ctx.href ?? "");
+    const li = getLinkedInReader()?.readLinkedInDetail(doc, ctx.href ?? "") ?? null;
     if (li) return { company: li.company, title: li.title, description: li.description };
     if (onLinkedIn) return { company: "", title: "", description: "" };
   }

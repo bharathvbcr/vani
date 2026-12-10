@@ -25,22 +25,19 @@ import {
   suggestMessage, tallyChoice, tallyInsert,
 } from "./suggest";
 import { isReadableJob, navigationHref, postingKey, readJobInfo } from "./jobinfo";
-import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, MAX_ATTEMPT, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
+import { isLinkedInHost } from "./linkedinhost";
+import type { JobInfo } from "./draft";
 import { classify } from "./classify";
-import { BANK_FULL, hostDisabled } from "./bank";
+import { BANK_FULL, hostDisabled } from "./bankcore";
 import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, postingKey as applicationKey } from "./applied";
-import {
-  DRAFT_JOB_TIMEOUT_MS, type FieldSuggestion, OLDER_VANI, SUGGEST_TIMEOUT_MS, type SuggestField, type SuggestRequest,
-  buildSuggestRequest, runJob, runSuggest,
-} from "./suggestjob";
-import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
-import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
+import type { FieldSuggestion } from "./suggestjob";
+import type { CaptureReply, FillReply, ScanReply, PageToBackground } from "./messages";
+import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./contentframes";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
-import { isUnsupportedSaveHost, unreadSite } from "./jobsites";
-import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
+import { unreadSite } from "./jobsites";
 import { detectPortal, type PortalInfo } from "./portal";
 import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "./relevance";
-import { type FindRow, applyVaniRow, withRowError } from "./jobrow";
+import { type FindRow, applyVaniRow, scorePillText, scoreTone, withRowError } from "./jobrow";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import {
@@ -53,26 +50,55 @@ import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
 import { decideSubmit, looksConfirmed } from "./submit";
-import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
-import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
-import { isHttpUrl } from "./joblink";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
 import { TYPEAHEAD_KEY, TYPE_CITY_KEY, emptyBank, type Match, parseTypeCity, parseTypeahead } from "./types";
-import {
-  AUTOFILL_TIMEOUT_MS, type BuiltRequest, PROVIDER_KEY, type Proposal, type Provider, type ReviewReply, type ReviewSource, buildAutofillRequest, canApply,
-  parseAutofillReply, parseProvider, providerName, reasonsByLabel, retell, reviewMatch, reviewTitle, summaryLine, trimmedNote, inApplyAll,
-  changeText, proposedValue, settleApply,
-} from "./autofilljob";
 import { createBankMemo } from "./bankcache";
-import { sendable } from "./ingest";
-import { sendScrape } from "./crawler";
-import { crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
 import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
 import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
+import type { AiFeature, ContentBridge, CrawlFeature } from "./content-bridge";
 
 const PANEL_LIST = 8;
-const MAX_APPLY_FAIL_REPORTS = 10;
+const DRAFT_FIELD_ABSENT = "That question is no longer on the page.";
+const DRAFT_FIELD_AMBIGUOUS = "More than one field on this page has that label. Draft it from the Vani panel on the page.";
+
+/** Extension-local AI review provider preference key and tooltip (mirrors autofilljob.ts without eager import). */
+const PROVIDER_KEY = "vaniAutofillProvider";
+const PROVIDER_NAMES: Readonly<Record<string, string>> = { "claude-code": "Claude Code", antigravity: "Antigravity", manvi: "Manvi" };
+function reviewButtonTitle(provider: unknown): string {
+  const name = typeof provider === "string" && Object.hasOwn(PROVIDER_NAMES, provider) ? PROVIDER_NAMES[provider]! : "Vani's default provider";
+  return `Ask ${name} to check this form against your saved answers and fix what Fill got wrong`;
+}
+async function readReviewTitle(): Promise<string> {
+  try {
+    const store = chrome.storage?.local;
+    if (!store) return reviewButtonTitle("");
+    return reviewButtonTitle((await store.get(PROVIDER_KEY))[PROVIDER_KEY]);
+  } catch { return reviewButtonTitle(""); }
+}
+
+const loadingFeatures: { crawl?: Promise<CrawlFeature>; ai?: Promise<AiFeature> } = {};
+
+function ensureFeature(feature: "crawl"): Promise<CrawlFeature>;
+function ensureFeature(feature: "ai"): Promise<AiFeature>;
+function ensureFeature(feature: "crawl" | "ai"): Promise<CrawlFeature | AiFeature> {
+  const existing = window.__vaniBridge?.[feature];
+  if (existing) return Promise.resolve(existing);
+  const inflight = loadingFeatures[feature];
+  if (inflight) return inflight;
+  const p = (async () => {
+    const r = await send<{ ok?: boolean; error?: string }>({ type: "loadFeature", feature });
+    if (r?.error) throw new Error(r.error);
+    const loaded = window.__vaniBridge?.[feature];
+    if (!loaded) throw new Error(`Vani could not load the ${feature} module on this page.`);
+    return loaded;
+  })().finally(() => {
+    delete loadingFeatures[feature];
+  });
+  if (feature === "crawl") loadingFeatures.crawl = p as Promise<CrawlFeature>;
+  else loadingFeatures.ai = p as Promise<AiFeature>;
+  return p;
+}
 
 function send<T>(msg: PageToBackground): Promise<T> {
   return chrome.runtime.sendMessage<T>(msg);
@@ -701,7 +727,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     tel.calls.get = sends;
     tel.calls.getMs = sendMs;
     bankMemo.invalidate(); // the fill counts below change the bank's revision
-    lastFillReasons = reasonsByLabel(outcomes); // Review tells the provider why Fill left a field
+    lastFillOutcomes = outcomes; // Review reads these on demand to tell the provider why Fill left a field
     const keysFilled = outcomes.filter(o => o.filled && o.key).map(o => o.key!);
     if (keysFilled.length) void send({ type: "filled", keys: keysFilled }).catch(() => undefined);
     const totals = totalsOf(outcomes);
@@ -868,20 +894,20 @@ function ensurePanel(reopen = false): void {
     onFill: () => { void fill(); },
     onSave: () => { void capture("saved"); },
     onClear: () => { clearMarks(document); toast("Highlights cleared."); },
-    onSuggest: () => { void suggestAll(); },
-    onReview: () => { void reviewAll(); },
+    onSuggest: () => { void ensureFeature("ai").then(ai => ai.suggestAll()).catch(e => toast(e instanceof Error ? e.message : String(e))); },
+    onReview: () => { void ensureFeature("ai").then(ai => ai.reviewAll()).catch(e => toast(e instanceof Error ? e.message : String(e))); },
     onUndo: () => { void undoLastFill(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
     board: {
-      onScrape: () => { renderScrapedDrawer(scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref())); },
-      onStop: () => { stopCrawl(); toast("Stopping..."); },
+      onScrape: () => { void ensureFeature("crawl").then(c => c.renderScraped()).catch(e => toast(e instanceof Error ? e.message : String(e))); },
+      onStop: () => { window.__vaniBridge?.crawl?.stopCrawl(); toast("Stopping..."); },
     },
   });
   panelH = h;
-  h.review.title = reviewTitle("");
-  void readProvider().then(p => { if (panelH === h) h.review.title = reviewTitle(p); });
-  if (h.board) { setHidden(h.board.el, true); h.board.setRunning(isCrawlRunning()); }
+  h.review.title = reviewButtonTitle("");
+  void readReviewTitle().then(t => { if (panelH === h) h.review.title = t; });
+  if (h.board) { setHidden(h.board.el, true); h.board.setRunning(window.__vaniBridge?.crawl?.isCrawlRunning() ?? false); }
   h.setMinimized(savedMin);
   h.setPortal(portalBadge);
   if (statusMain) h.setStatus(statusMain);
@@ -934,137 +960,6 @@ function renderMissed(audit: FormAuditReport): void {
   const el = section(document, "Missed required fields", audit.missedCount, items, 10);
   if (wasOpen) el.setAttribute("open", "");
   missedBox.replaceChildren(el);
-}
-
-function renderScrapedDrawer(res: ScrapeResult): void {
-  if (!scrapeBox) return;
-  scrapeBox.replaceChildren();
-  const ranked = selectJobs(res.jobs, { query: "", minScore: 0, remoteOnly: false });
-  const shown = ranked.slice(0, DRAWER_PREVIEW);
-  // Save hands over every one of res.jobs, in batches. Job links the scraper did not read (past its bound) are res.unread, said below.
-  const can = sendable(res.jobs);
-  const unread = unreadText(res.unread);
-  const more = boardTotalText(res.boardTotal, res.jobs.length);
-  const skipped = skippedText(res.skipped);
-
-  const card = details();
-  card.open = true;
-  const note = document.createElement("p");
-  note.className = "card-note";
-  note.textContent = res.refused || [drawerSummary(res.jobs.length, shown.length, can.count, can.leftOut), unread && unread + ".", more && more + ".", skipped && skipped + "."].filter(Boolean).join(" ");
-  const close = btn("s", "Close");
-  close.addEventListener("click", () => { scrapeBox?.replaceChildren(); });
-  card.append(titleRow("Scraped jobs", res.jobs.length, "muted"), note);
-  scrapeBox.append(card);
-  if (res.refused) { card.append(close); return; }
-  if (ranked.length === 0) {
-    card.append(close);
-    toast("No jobs found on this page.");
-    return;
-  }
-
-  const list = document.createElement("ul");
-  list.className = "u";
-  for (const j of shown) {
-    const item = document.createElement("li");
-    item.className = "sjob";
-    const textCol = document.createElement("div");
-    textCol.className = "sjob-main";
-    const titleEl = document.createElement(isHttpUrl(j.url) ? "a" : "div");
-    titleEl.className = "stitle";
-    titleEl.textContent = j.title;
-    titleEl.title = j.title;
-    if (titleEl instanceof HTMLAnchorElement) {
-      titleEl.href = j.url;
-      titleEl.target = "_blank";
-      titleEl.rel = "noopener noreferrer";
-    }
-    const subEl = document.createElement("div");
-    subEl.className = "ssub";
-    const place = j.location.trim() || (j.relevance.workplaceType && j.relevance.workplaceType !== "Unknown" ? j.relevance.workplaceType : "");
-    subEl.textContent = [companyLine(j.company), place].filter(Boolean).join(" - ");
-    textCol.append(titleEl, subEl);
-    const score = badge(document, scorePillText(j.relevance), scoreTone(j.relevance.score));
-    score.title = j.relevance.fitLabel;
-    item.append(textCol, score);
-    list.append(item);
-  }
-
-  const saveRow = document.createElement("div");
-  saveRow.className = "ssave";
-  const canSaveSearch = !isUnsupportedSaveHost(res.host || location.hostname);
-  const again = document.createElement("label");
-  if (!canSaveSearch) again.title = "Vani does not poll this job site daily; jobs you scrape here are still saved.";
-  const againBox = document.createElement("input");
-  againBox.type = "checkbox";
-  againBox.checked = canSaveSearch;
-  again.append(againBox, document.createTextNode("Search this page again daily"));
-  const saveBtn = btn("f", "Save to Vani");
-  const result = document.createElement("p");
-  result.className = "muted";
-  result.setAttribute("role", "status");
-  const crawlDeps = () => ({
-    doc: document,
-    pageUrl: location.href,
-    pageTitle: document.title,
-    profile: targetProfileFromBank(lastBank),
-    send: (m: unknown) => send<unknown>(m as PageToBackground),
-  });
-  /** What Vani answered to a save: a card of its own, so it stays when the list is closed. */
-  const answered = (text: string): void => {
-    result.textContent = "";
-    putNotice("scrape", noticeCard(text, [{ label: "Dismiss", onClick: () => putNotice("scrape", null) }]));
-  };
-  saveBtn.addEventListener("click", () => {
-    saveBtn.disabled = true;
-    if (isLinkedInHost(res.host || location.hostname) && res.jobs.some(j => !j.description)) {
-      result.textContent = "Reading full JDs...";
-      void runLockedCrawl(crawlDeps(), againBox.checked, t => { result.textContent = t; toast(t); }, { maxPages: 1 })
-        .then(r => {
-          mergeScrapedDescriptions(res.jobs, r.report.jobs);
-          answered(r.text);
-          toast(r.text);
-        })
-        .finally(() => { saveBtn.disabled = false; });
-    } else {
-      result.textContent = "Sending...";
-      void saveScrapeToVani(res, againBox.checked, (from, to, total) => {
-        if (total > to - from + 1) result.textContent = "Sending " + from + "-" + to + " of " + total + "...";
-      }).then(answered).finally(() => { saveBtn.disabled = false; });
-    }
-  });
-  // The list shows one page; this walks every page of the listing (crawlrun.ts) and sends it the same way.
-  const crawlGo = btn("s", "Crawl all pages to Vani");
-  crawlGo.title = "Read every page of this listing and send its jobs to Vani. On Workday it reads the board's API and fetches descriptions; on LinkedIn it scrolls each page and clicks cards in the split pane to capture full descriptions; elsewhere it walks pagination and fetches same-origin posting pages";
-  crawlGo.disabled = isCrawlRunning();
-  const crawlNote = document.createElement("p");
-  crawlNote.className = "muted";
-  crawlNote.setAttribute("role", "status");
-  crawlSlot = { go: crawlGo, note: crawlNote };
-  crawlGo.addEventListener("click", () => {
-    if (isCrawlRunning()) { crawlNote.textContent = "A crawl is already running on this page."; return; }
-    void runLockedCrawl(crawlDeps(), againBox.checked, t => { crawlNote.textContent = t; })
-      .then(r => {
-        crawlNote.textContent = r.text;
-        toast(r.ok ? "Crawl finished; see the list for what Vani took." : "Crawl ended; see the list.");
-      });
-  });
-  const actions = document.createElement("div");
-  actions.className = "card-actions";
-  actions.append(saveBtn, crawlGo, close);
-  saveRow.append(again, actions, result, crawlNote);
-  // The list scrolls (pageui.css gives it a height) and the save row stays in view under it.
-  card.append(list, saveRow);
-  panelH?.board?.setText("Scraped " + ranked.length + (ranked.length === 1 ? " job." : " jobs."));
-  toast("Scraped " + ranked.length + " " + (ranked.length === 1 ? "job" : "jobs") + ".");
-}
-
-/** The save row's crawl button and status line, kept current by the crawl state (registered once, at the bottom). */
-let crawlSlot: { go: HTMLButtonElement; note: HTMLElement } | null = null;
-
-/** Send every scraped job to Vani, in bounded batches (crawler.ts sendScrape), and say what Vani answered; a failure is reported, never swallowed. */
-async function saveScrapeToVani(res: ScrapeResult, saveSearch: boolean, onBatch: (from: number, to: number, total: number) => void): Promise<string> {
-  return (await sendScrape(res, saveSearch, m => send<unknown>(m as PageToBackground), onBatch)).text;
 }
 
 /** How long a message stays up before a rescan may replace it with the coverage line. */
@@ -1178,265 +1073,8 @@ function jobInfo(): JobInfo {
   return jobCache.job;
 }
 
-/** One draft. The request is the question and the posting; the field's text never leaves the page. */
-async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
-  let r: DraftResponse;
-  try {
-    r = await send<DraftResponse>({ type: "draft", question, job, attempt, ...(maxWords !== undefined ? { maxWords } : {}) });
-  } catch (e) {
-    r = { ok: false, code: "unreachable", error: e instanceof Error ? e.message : String(e) };
-  }
-  if (!r || typeof r !== "object" || !("ok" in r)) r = { ok: false, code: "bad_reply", error: "No reply from the extension." };
-  // Safari's extension cannot start vani: the same draft runs as a job in the agent.
-  if (!r.ok && r.code === "unsupported") r = await draftJob(question, job, attempt, maxWords);
-  return r;
-}
-
-async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: DraftOffer): Promise<void> {
-  if (helpBusy) return;
-  // Review's reply replaces the list: a draft opened under it would lose its editor and leave the panel busy.
-  if (reviewing || reviewOpen) { toast("Close Review's list first, then Draft."); return; }
-  if (offer !== "draft" && offer !== "regenerate" && offer !== "replace") return;
-  // A placeholder that repeats the question is not an answer, and it is not something to draft over.
-  const own = currentText(ref);
-  if (offer === "draft" && own && ref.info.label.toLowerCase().includes(own.toLowerCase())) {
-    toast("Draft is only offered for an empty field with a readable question.");
-    return;
-  }
-  const epoch = draftEpoch;
-  helpBusy = true;
-  // The editor lives in the full view. Minimizing only hides it; opening a draft shows it again.
-  expandPanel();
-  syncBadge();
-  let closed = false;
-  const dead = (): boolean => closed || epoch !== draftEpoch;
-  const box = document.createElement("div");
-  box.className = "dr";
-  box.setAttribute("role", "region");
-  box.setAttribute("aria-label", offer === "regenerate" ? "Regenerate this answer" : "Draft an answer");
-  const meta = document.createElement("div");
-  meta.className = "m";
-  const ta = document.createElement("textarea");
-  ta.hidden = true;
-  ta.setAttribute("aria-label", "Draft answer. Edit it, then insert it into the field.");
-  const row = document.createElement("div");
-  row.className = "h";
-  const insert = btn("f", offer === "regenerate" ? "Replace field" : "Insert for review");
-  const regen = btn("regen", "Regenerate");
-  regen.title = "Ask for another answer. Sends the question and the posting only, not the text in the field.";
-  const copy = btn("s", "Copy");
-  const retry = btn("d", "Retry");
-  const discard = btn("s", "Discard");
-  insert.hidden = regen.hidden = copy.hidden = retry.hidden = true;
-  row.append(insert, regen, copy, retry, discard);
-  box.append(meta, ta, row);
-  li.append(box);
-
-  let overwrite = offer === "regenerate";
-  const close = (): void => {
-    if (epoch !== draftEpoch) return;
-    closed = true;
-    box.remove();
-    helpBusy = false;
-    void scheduleScan();
-  };
-  const showActions = (mode: "busy" | "text" | "failed"): void => {
-    insert.hidden = regen.hidden = copy.hidden = mode !== "text";
-    retry.hidden = mode !== "failed";
-  };
-  const setBusy = (on: boolean): void => {
-    box.setAttribute("aria-busy", on ? "true" : "false");
-    for (const b of [insert, regen, copy, retry]) b.disabled = on;
-    ta.disabled = on;
-  };
-  const writing = (again: boolean): string => again
-    ? "Writing another answer... The field keeps its current text until you insert this one."
-    : offer === "regenerate"
-      ? "Writing another answer... The field keeps the current draft until you replace it."
-      : "Drafting from the job description... this can take a minute or two.";
-
-  copy.addEventListener("click", () => {
-    const text = ta.value.trim();
-    if (!text) { toast("Nothing to copy yet."); return; }
-    void navigator.clipboard.writeText(text).then(() => {
-      copy.textContent = "Copied";
-      setTimeout(() => { copy.textContent = "Copy"; }, 2000);
-    }, () => {
-      copy.textContent = "Copy failed";
-      setTimeout(() => { copy.textContent = "Copy"; }, 2000);
-    });
-  });
-  insert.addEventListener("click", () => {
-    const text = ta.value.trim();
-    if (!text) { toast("The draft is empty. Regenerate, or discard it."); return; }
-    const o = insertDraft(ref, text, { overwrite });
-    if (!o.filled && o.reason === "has_value" && !overwrite) {
-      overwrite = true;
-      insert.textContent = "Replace the field's text";
-      toast(`"${preview(labelOf(ref))}" already has text. Click again to replace it.`);
-      return;
-    }
-    toast(o.filled ? `Draft inserted into "${preview(labelOf(ref))}" (yellow). Read it before you submit.` : `Couldn't insert: ${whyNot(o)}`);
-    if (o.filled) close();
-  });
-  discard.addEventListener("click", close);
-
-  let attempt = offer === "regenerate" ? 1 : 0;
-  const write = async (again: boolean): Promise<void> => {
-    if (dead()) return;
-    if (again) {
-      if (attempt >= MAX_ATTEMPT) {
-        toast("No further distinct wording is available for this question.");
-        showActions("text");
-        return;
-      }
-      attempt++;
-    }
-    const previous = ta.value;
-    meta.textContent = writing(again);
-    showActions("busy");
-    setBusy(true);
-    // A field with a limit gets a draft sized to it (draft.maxWordsFor); one without keeps the default length.
-    const r = await askDraft(ref.info.label, job, attempt, maxWordsFor(ref.info.maxChars));
-    if (dead()) return;
-    setBusy(false);
-    if (!r.ok) {
-      const kept = previous.trim() !== "";
-      if (kept) ta.value = previous;
-      ta.hidden = !kept;
-      meta.textContent = kept
-        ? `${r.error} The previous draft is still in the box, and the field is unchanged.`
-        : `${r.error} The field is unchanged.`;
-      showActions(kept ? "text" : "failed");
-      (kept ? regen : retry).focus();
-      return;
-    }
-    ta.hidden = false;
-    ta.value = r.draft;
-    meta.textContent = `Draft by ${r.model || "the model"}` + (r.evidenceItems ? `, using ${r.evidenceItems} knowledge-base items` : "") +
-      ". Edit it here, then insert. It stays yellow and is saved for review, never as a confident answer." +
-      (again ? " Regenerating replaced the text in this box only." : "");
-    showActions("text");
-    ta.focus();
-  };
-  regen.addEventListener("click", () => { void write(true); });
-  retry.addEventListener("click", () => { void write(false); });
-  await write(false);
-}
-
-/** One draft through the agent (Safari's path). Never throws. */
-async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
-  let request: object;
-  try {
-    request = buildDraftRequest(question, job, maxWords, attempt).request;
-  } catch (e) {
-    return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
-  }
-  const r = await runJob({
-    start: () => send({ type: "jobStart", kind: "draft", request }),
-    poll: id => send({ type: "jobPoll", job: id }),
-  }, DRAFT_JOB_TIMEOUT_MS);
-  if (!r.ok) return { ok: false, code: "unreachable", error: r.error };
-  const reply = parseDraftReply(r.reply);
-  // Word what was unbacked the way the direct path does, not with the host's message.
-  return !reply.ok && reply.code === "ungrounded" ? { ...reply, error: draftHelp(reply) } : reply;
-}
-
-// --- suggest ----------------------------------------------------------------------
-// One click for the whole page: the new free-text questions (labels only) go
-// to the decision model, Claude drafts the ones it reads as essays, and each
-// draft is inserted yellow, for review, into a field that is still empty. The
-// rest are listed with the reason they are left to you.
-
 /** Per question label: what Suggest said about it, shown in the panel list. */
 const suggestNotes = new Map<string, FieldSuggestion>();
-
-function suggestButton(): HTMLButtonElement | null {
-  return panelH?.suggest ?? null;
-}
-
-async function suggestAll(): Promise<void> {
-  if (suggesting) { toast("Suggest is already running on this page."); return; }
-  if (helpBusy) { toast("Finish or close the open draft in the list first, then Suggest."); return; }
-  if (reviewing || reviewOpen) { toast("Close Review's list first, then Suggest."); return; }
-  const job = jobInfo();
-  // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
-  // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
-  const split = splitUnknown(lastUnknown);
-  const refs = split.eligible;
-  const asks = split.choiceAsk;
-  // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
-  const tooShort = refs.length + asks.length > 0 ? postingTooShort(job.description.trim().length) : null;
-  if (tooShort) { toast(tooShort); return; }
-  // `max_chars` goes with a field only when the page gives it a limit, so an essay is written to fit. A choice question
-  // goes with its option labels and nothing else (never the field's current value, which is empty).
-  const fields: SuggestField[] = [
-    ...refs.map((r, i): SuggestField => ({
-      id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
-      ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
-    })),
-    ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r) ?? [] })),
-  ];
-  let request: SuggestRequest;
-  try {
-    request = buildSuggestRequest(fields, job);
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    // Counts only, never labels or values: enough to tell which filter emptied the list.
-    console.warn("Vani Suggest:", why, { unknown: lastUnknown.length, eligible: refs.length, posting: job.description.length });
-    toast(`Suggest: ${why} (${lastUnknown.length} new questions: ${split.choice} choice, ${split.prefilled} already have text, ${split.byHand} self-identification or by hand, ${split.other} other).`);
-    return;
-  }
-  const byId = new Map<string, FieldRef>([...refs.map((r, i): [string, FieldRef] => [`f${i}`, r]), ...asks.map((r, i): [string, FieldRef] => [`c${i}`, r])]);
-  suggesting = true;
-  helpBusy = true;
-  const b = suggestButton();
-  if (b) b.disabled = true;
-  const count = request.fields.length;
-  toast(`Asking Vani about ${count} questions...`);
-  try {
-    // An older vani refuses the newer request shape whole; runSuggest resends it once in the old one (suggestjob.ts).
-    const run = await runSuggest(request, req => ({
-      start: () => send({ type: "jobStart", kind: "suggest", request: req }),
-      poll: id => send({ type: "jobPoll", job: id }),
-      onTick: ms => toast(`Vani is reading ${count} questions and drafting the answers... ${Math.round(ms / 1000)} s`),
-    }), SUGGEST_TIMEOUT_MS);
-    const parsed = run.result;
-    if (!parsed.ok) {
-      toast(parsed.code === "older" || !run.older ? parsed.error : `${parsed.error} ${OLDER_VANI}`);
-      return;
-    }
-    const tally = newTally();
-    for (const s of parsed.fields) {
-      const ref = byId.get(s.id);
-      if (!ref) continue;
-      suggestNotes.set(labelOf(ref), s);
-      if (s.status === "drafted" && s.answerKind === "choice" && s.choice !== undefined) {
-        // The option goes through Fill's own machinery (mapped onto this field's options, checked after the write), yellow,
-        // never over an answer already there. It is saved for review like a draft, not as a confident answer.
-        const o = await fillChoice(ref, s.choice);
-        tallyChoice(tally, o, whyNot(o));
-      } else if (s.status === "drafted") {
-        // Never over text typed while Suggest ran. A draft that did not go in says why, each reason as itself.
-        const o = insertDraft(ref, s.draft, { overwrite: false });
-        tallyInsert(tally, o, whyNot(o));
-      } else if (s.status === "failed") {
-        tally.failed++;
-      } else {
-        tally.left++;
-      }
-    }
-    // A choice question that was not sent (an older vani, or a field the request left out) is still the person's.
-    const sent = new Set(run.sent.fields.map(f => f.id));
-    const unsent = asks.filter((_, i) => !sent.has(`c${i}`)).length;
-    toast(suggestMessage(tally, { ...split, choice: split.choice + unsent }) + (run.older ? ` ${OLDER_VANI}` : ""));
-  } finally {
-    suggesting = false;
-    helpBusy = false;
-    if (b) b.disabled = false;
-    void scheduleScan();
-  }
-}
 
 /**
  * Fill the option Suggest picked into a select or radio group, yellow. The match is a synthetic review answer ("fuzzy",
@@ -1453,14 +1091,8 @@ async function fillChoice(ref: FieldRef, choice: string): Promise<FillOutcome> {
   return o;
 }
 
-// --- Review -------------------------------------------------------------------------------------
-// One click asks the provider the person chose (popup: "AI review provider") to check the whole form against
-// the saved answers: autofilljob.ts builds the request (values and saved answers go; secrets and essays never)
-// and reads the reply. The proposals are shown in the panel list; nothing is written until the person applies
-// one, and then only into a field that is empty or still holds exactly what Fill wrote.
-
-/** The last Fill's reason per field label (autofilljob.reasonsByLabel), for Review's request. */
-let lastFillReasons = new Map<string, string>();
+/** The last Fill's outcomes, for Review to compute reasonsByLabel on demand. */
+let lastFillOutcomes: FillOutcome[] = [];
 /** Review is waiting for its reply. */
 let reviewing = false;
 /** Review's preview is in the list: rescans must not redraw it. */
@@ -1470,246 +1102,6 @@ let reviewOpen = false;
  * the undo of an overwriting Fill puts back a value the person typed, whose pending save must stay.
  */
 const reviewCommitted = new WeakSet<FieldRef>();
-
-function reviewButton(): HTMLButtonElement | null {
-  return panelH?.review ?? null;
-}
-
-/** The provider chosen in the popup (an extension-local preference); Vani's default when unset, unknown or unreadable. */
-async function readProvider(): Promise<Provider> {
-  try {
-    const store = chrome.storage?.local;
-    if (!store) return "";
-    return parseProvider((await store.get(PROVIDER_KEY))[PROVIDER_KEY]);
-  } catch { return ""; }
-}
-
-
-async function reviewAll(): Promise<void> {
-  if (reviewing) { toast("Review is already running on this page."); return; }
-  if (suggesting || helpBusy) { toast("Finish Suggest or the open draft first, then Review."); return; }
-  const provider = await readProvider();
-  const name = providerName(provider);
-  const button = reviewButton();
-  if (button) button.title = reviewTitle(provider);
-  const b = await bank();
-  if (!b) { toast("Review needs your saved answers, and they could not be read."); return; }
-  if (disabledHere(b)) { toast("Vani is turned off on this site."); return; }
-  const refs = scanForm(document).refs;
-  const page = applicationKey(location.href);
-  reviewing = true;
-  if (button) button.disabled = true;
-  try {
-    // A dropdown that loads its choices only when opened is read first, so the provider picks one of them
-    // instead of guessing words no option has (it is closed again with nothing chosen).
-    const peeked = await peekLazyOptions(refs);
-    const sources: ReviewSource[] = refs.map(ref => {
-      let value: string[] = [];
-      try { value = readRefValue(ref); } catch { value = [...ref.info.value]; }
-      const opts = peeked.get(ref);
-      const info: FieldInfo = opts ? { ...ref.info, options: opts } : ref.info;
-      return {
-        info, value, filledBy: filledBy(ref.els[0], value),
-        match: matchField(info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
-      };
-    });
-    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page });
-    if (!made.ok) { toast(`Review: ${made.error}.`); return; }
-    const built = made.built;
-    const count = built.request.fields.length;
-    const note = trimmedNote(built.trimmed);
-    toast(`Asking ${name} to review ${count} fields...` + (note ? ` (${note})` : ""));
-    const r = await runJob({
-      start: () => send({ type: "jobStart", kind: "autofill", request: built.request }),
-      poll: id => send({ type: "jobPoll", job: id }),
-      onTick: ms => toast(`${name} is reviewing ${count} fields... ${Math.round(ms / 1000)} s`),
-    }, AUTOFILL_TIMEOUT_MS);
-    if (!r.ok) { toast(retell(r, provider).error); return; }
-    const parsed = parseAutofillReply(r.reply, built, provider);
-    if (!parsed.ok) { toast(parsed.error); return; }
-    showReview(parsed, built, refs, note);
-  } finally {
-    reviewing = false;
-    if (button) button.disabled = false;
-  }
-}
-
-function closeReview(): void {
-  reviewOpen = false;
-  listForced = null;
-  void scheduleScan();
-}
-
-/** The preview: a header with Apply all and Close, then one row per proposal. Page and reply text go in as text, never markup. */
-function showReview(r: ReviewReply, built: BuiltRequest, refs: readonly FieldRef[], note: string): void {
-  ensurePanel(true); // the reply to a Review the owner asked for is shown even if the panel was closed meanwhile
-  if (!listEl) return;
-  reviewOpen = true;
-  listForced = true;
-  if (listWrap) listWrap.open = true;
-  listEl.textContent = "";
-  expandPanel();
-  const refOf = (id: string): FieldRef | undefined => { const i = built.index.get(id); return i === undefined ? undefined : refs[i]; };
-  const head = document.createElement("li");
-  const q = document.createElement("div");
-  q.className = "q";
-  q.textContent = summaryLine(r, built.request.fields);
-  head.append(q);
-  if (note) { const m = document.createElement("div"); m.className = "why"; m.textContent = note; head.append(m); }
-  const bar = document.createElement("div");
-  bar.className = "h";
-  const sets = r.proposals.filter(p => p.action === "set");
-  const all = btn("f", "Apply all changes");
-  all.hidden = !sets.some(inApplyAll);
-  const close = btn("s", "Close");
-  close.addEventListener("click", closeReview);
-  bar.append(all, close);
-  head.append(bar);
-  listEl.append(head);
-  const appliers: Array<() => Promise<boolean | null>> = [];
-  /** Failed applies reported for this preview: a bound, so Apply all on a page that takes none sends a few reports, not one per field. */
-  let applyFailsReported = 0;
-  /** An Apply or Apply all is writing: a second one would start a new undo under it. */
-  let applying = false;
-  for (const p of r.proposals) {
-    const ref = refOf(p.id);
-    const sent = built.fields.get(p.id);
-    if (!ref || !sent) continue;
-    const li = document.createElement("li");
-    const label = document.createElement("div");
-    label.className = "q";
-    label.textContent = sent.label;
-    li.append(label);
-    const why = document.createElement("div");
-    why.className = "why";
-    why.textContent = p.reason;
-    const status = document.createElement("div");
-    status.className = "m";
-    const row = document.createElement("div");
-    row.className = "h";
-    if (p.action === "set") {
-      const change = document.createElement("div");
-      change.className = "snip";
-      // The field as it is now: the person may have changed it while the provider worked.
-      let live: string[] | null = null;
-      try { if (ref.els.every(e => e.isConnected)) live = readRefValue(ref); } catch { live = null; }
-      change.textContent = changeText(p, sent, live);
-      const basis = document.createElement("span");
-      basis.className = "chip";
-      basis.textContent = p.basis === "bank" ? "from your answers" : "built from your answers";
-      const conf = document.createElement("span");
-      conf.className = p.confidence === "high" ? "chip on" : "chip warn";
-      conf.textContent = p.confidence === "high" ? "sure" : "check";
-      const apply = btn("f", "Apply");
-      const run = async (): Promise<boolean | null> => {
-        if (apply.disabled) return null;
-        const ok = await applyProposal(p, ref, r.provider, status);
-        if (ok) apply.disabled = true;
-        else if (applyFailsReported++ < MAX_APPLY_FAIL_REPORTS) sendReport(() => rowsReport("apply", [rowOf(ref, "apply_failed", {}, personalNow())]));
-        return ok;
-      };
-      apply.addEventListener("click", () => {
-        if (applying) { toast("Review is still applying changes. Wait for it to finish."); return; }
-        if (fillClaimHeld()) { toast(FILL_BUSY); return; }
-        applying = true;
-        beginFill();
-        void run().finally(() => { applying = false; syncUndo(); });
-      });
-      if (inApplyAll(p)) appliers.push(run);
-      else status.textContent = "Text the AI wrote: read it, then Apply it here. Apply all leaves it out.";
-      row.append(apply);
-      li.append(change, why, basis, document.createTextNode(" "), conf);
-    } else {
-      const show = btn("s", "Show field");
-      show.addEventListener("click", () => { if (ref.els[0]?.isConnected) jumpToField(ref); else status.textContent = "The field is gone from the page."; });
-      row.append(show);
-      li.append(why);
-    }
-    li.append(row, status);
-    listEl.append(li);
-  }
-  const unused = [...r.rejected, ...r.dropped];
-  if (unused.length) {
-    const li = document.createElement("li");
-    li.className = "more";
-    li.textContent = `Not used: ${unused.slice(0, 5).map(u => u.why).join("; ")}${unused.length > 5 ? `; and ${unused.length - 5} more` : ""}.`;
-    listEl.append(li);
-  }
-  // One report for the reply: the fields the provider flagged and the proposals that were not used. Labels only, never the provider's reasons.
-  sendReport(() => {
-    const personal = personalNow();
-    const rows: FillReportRow[] = [];
-    for (const p of r.proposals) if (p.action === "flag") { const f = refOf(p.id); if (f) rows.push(rowOf(f, "review_flag", {}, personal)); }
-    for (const u of unused) { const f = refOf(u.id); if (f) rows.push(rowOf(f, "review_unused", {}, personal)); }
-    return rowsReport("review", rows);
-  });
-  all.addEventListener("click", () => {
-    if (applying) { toast("Review is still applying changes. Wait for it to finish."); return; }
-    if (fillClaimHeld()) { toast(FILL_BUSY); return; }
-    applying = true;
-    all.disabled = true;
-    beginFill(); // one undo for the whole batch
-    void (async () => {
-      let done = 0, left = 0;
-      try {
-        for (const run of appliers) {
-          const ok = await run();
-          if (ok === true) done++; else if (ok === false) left++;
-        }
-      } finally {
-        applying = false;
-        syncUndo();
-      }
-      toast(`Applied ${done} change${done === 1 ? "" : "s"}` + (left ? `, ${left} left as they are (see the list)` : "") + ". Check, then submit yourself.");
-    })();
-  });
-}
-
-/**
- * Write one proposal, if the field is still empty or still holds exactly what Fill wrote. Outlined yellow with the
- * review note. A value copied from a saved answer the provider is sure of, and that the field then shows, is saved next
- * time like the person's own answer (its fill record is dropped); anything else is tagged a draft and the provider's
- * (FieldInfo.aiApplied), saved for review only. The tags go on the field's elements, so every later read carries them.
- */
-async function applyProposal(p: Proposal, ref: FieldRef, provider: string, status: HTMLElement): Promise<boolean> {
-  if (ref.els.some(e => !e.isConnected)) { status.textContent = "The field is gone from the page."; return false; }
-  let value: string[];
-  try { value = readRefValue(ref); } catch { status.textContent = "The field could not be read, so it was left alone."; return false; }
-  const check = canApply(ref.info, value, writeStatus(ref.els[0], value));
-  if (!check.ok) { status.textContent = check.why; return false; }
-  // The popup's "Type into search-as-you-type fields" applies to Apply too: a city search lists nothing until typed into.
-  const o = await fillRef(ref, reviewMatch(labelOf(ref), ref.info.kind, proposedValue(p), provider, p.reason), { overwrite: check.overwrite, typeahead: await readTypeahead(), typeCity: await readTypeCity() });
-  if (!o.filled) { status.textContent = `Not applied: ${whyNot(o)}.`; return false; }
-  forgetFill(ref);
-  // What the field shows now decides the save: a widget can settle on a near option, a page can rewrite the value.
-  let after: string[] | null = null;
-  try { after = readRefValue(ref); } catch { /* unreadable now: saved for review, and a later Save reads it again */ }
-  const { save, shows } = settleApply(p, after, o.check === true);
-  // A saved answer copied as it is: this wording joins that answer, so the next Fill needs no review for it.
-  const of = save === "answer" && p.from.length === 1 ? p.from[0]! : "";
-  for (const e of ref.els) {
-    if (of) e.setAttribute(ANSWER_OF_ATTR, of); else e.removeAttribute(ANSWER_OF_ATTR);
-    // The tag records the value written, so a later edit by the person is told from the provider's value (bank.mergeCapture).
-    if (save === "review") e.setAttribute(AI_ATTR, JSON.stringify(after ?? proposedValue(p))); else e.removeAttribute(AI_ATTR);
-  }
-  // The click on Apply is the owner's commit: the next Submit, Next or Save carries the value (tracker.commit).
-  if (after !== null) {
-    // Not a draft: an AI value is held for review by aiApplied, which an edit by the person ends (drafted would not).
-    const field: FieldInfo = { ...ref.info, value: after, drafted: false };
-    if (of) field.answerOf = of; else delete field.answerOf;
-    if (save === "review") { field.aiApplied = true; field.aiValue = after; } else { delete field.aiApplied; delete field.aiValue; }
-    delete field.filledBy;
-    delete field.draftText;
-    tracker.commit(field);
-    reviewCommitted.add(ref);
-  }
-  status.textContent = !shows
-    ? "Applied, but the field shows something else: check it. Saved for review only."
-    : save === "answer"
-      ? "Applied. Saved as your answer to this question when you submit or save."
-      : "Applied, yellow. Saved for review when you submit or save.";
-  return true;
-}
 
 function chipClass(offer: DraftOffer): string {
   if (offer === "regenerate") return "chip on";
@@ -1789,38 +1181,6 @@ async function saveOne(ref: FieldRef): Promise<void> {
   }
   const saved = reply.added + reply.updated;
   toast(saved > 0 ? `Saved the answer for "${preview(label)}".` : `Nothing new to save for "${preview(label)}".`);
-}
-
-/** Open the draft editor for one question already detected in this frame. The reply does not wait for the model. */
-function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false; error: string } {
-  if (suggesting || helpBusy || reviewing || reviewOpen) return { ok: false, error: DRAFT_FIELD_BUSY };
-  const picked = pickOrdinal(lastRefs.length, label, ordinal, i => labelOf(lastRefs[i]!));
-  if (picked === "ambiguous") return { ok: false, error: DRAFT_FIELD_AMBIGUOUS };
-  if (picked === "absent") return { ok: false, error: DRAFT_FIELD_ABSENT };
-  const ref = lastRefs[picked];
-  if (!ref) return { ok: false, error: DRAFT_FIELD_ABSENT };
-  const job = jobInfo();
-  const o = draftOffer(ref.info, ref.manual, job.description.trim().length);
-  if (!draftEnabled(o.offer)) return { ok: false, error: o.note };
-  ensurePanel(true); // the popup asked for this draft: it reopens a panel the owner closed
-  if (!listEl) return { ok: false, error: "This frame has no panel to show the draft in." };
-  listForced = true;
-  if (listWrap) listWrap.open = true;
-  let li = rowFor(labelOf(ref), picked);
-  if (!li) {
-    li = document.createElement("li");
-    li.dataset.q = labelOf(ref);
-    li.dataset.i = String(picked);
-    const q = document.createElement("div");
-    q.className = "q";
-    q.textContent = labelOf(ref);
-    li.append(q);
-    listEl.prepend(li);
-  }
-  syncList();
-  li.scrollIntoView({ block: "nearest" });
-  void startDraft(ref, job, li, o.offer);
-  return { ok: true };
 }
 
 /** The list's one line when the bank could not be read, in place of every field listed as a new question; Fill stays enabled and a press reads the bank again. */
@@ -1912,7 +1272,7 @@ function renderUnknown(c: Coverage): void {
       const d = btn(o.offer === "regenerate" ? "regen" : "d", o.button);
       d.title = o.note;
       d.disabled = !draftEnabled(o.offer);
-      if (draftEnabled(o.offer)) d.addEventListener("click", () => { void startDraft(ref, job, li, o.offer); });
+      if (draftEnabled(o.offer)) d.addEventListener("click", () => { void ensureFeature("ai").then(ai => ai.startDraft(ref, job, li, o.offer)).catch(e => toast(e instanceof Error ? e.message : String(e))); });
       row.append(d);
     }
     if (note?.status === "drafted" && note.answerKind === "choice" && note.choice !== undefined && !ref.info.value.some(v => v.trim() === note.choice)) {
@@ -2398,7 +1758,8 @@ const resumeOffer = createResumeOffer({
     }
   },
   build: async ({ kind, request }, onTick) => {
-    const r = await runJob({
+    const ai = await ensureFeature("ai");
+    const r = await ai.runJob({
       start: () => send({ type: "jobStart", kind, request }),
       poll: id => send({ type: "jobPoll", job: id }),
       onTick,
@@ -2533,6 +1894,86 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
 
 if (!window.__vaniApply && !coveredByParent()) {
   window.__vaniApply = true;
+  const bridge: ContentBridge = {
+    send,
+    bank,
+    disabledHere,
+    getLastBank: () => lastBank,
+    getLastRefs: () => lastRefs,
+    getLastUnknown: () => lastUnknown,
+    getLastFillOutcomes: () => lastFillOutcomes,
+    loadedHref,
+    jobInfo,
+    targetProfile: () => targetProfileFromBank(lastBank),
+    toast,
+    ensurePanel,
+    expandPanel,
+    scheduleScan,
+    getPanel: () => panelH,
+    getScrapeBox: () => scrapeBox,
+    getListEl: () => listEl,
+    getListWrap: () => listWrap,
+    setListForced: v => { listForced = v; },
+    syncList,
+    syncBadge,
+    syncUndo,
+    putNotice,
+    noticeCard,
+    btn,
+    details,
+    titleRow,
+    badge,
+    rowFor,
+    labelOf,
+    preview,
+    whyNot,
+    getDraftEpoch: () => draftEpoch,
+    isHelpBusy: () => helpBusy,
+    setHelpBusy: v => { helpBusy = v; },
+    isSuggesting: () => suggesting,
+    setSuggesting: v => { suggesting = v; },
+    isReviewing: () => reviewing,
+    setReviewing: v => { reviewing = v; },
+    isReviewOpen: () => reviewOpen,
+    setReviewOpen: v => { reviewOpen = v; },
+    setSuggestNote: (label, s) => { suggestNotes.set(label, s); },
+    commitReviewField: (ref, field) => { tracker.commit(field); reviewCommitted.add(ref); },
+    sendReport,
+    rowsReport,
+    personalNow,
+    readTypeahead,
+    readTypeCity,
+    fillBusyText: FILL_BUSY,
+    fillClaimHeld,
+    beginFill,
+    fillRef,
+    fillChoice,
+    insertDraft,
+    peekLazyOptions,
+    scanFormRefs: doc => scanForm(doc).refs,
+    readRefValue,
+    filledBy,
+    forgetFill,
+    writeStatus,
+    aiAttr: AI_ATTR,
+    answerOfAttr: ANSWER_OF_ATTR,
+    matchField,
+    applicationKey,
+    jumpToField,
+    rowOf,
+    splitUnknown,
+    postingTooShort,
+    askableChoice,
+    currentText,
+    draftOffer,
+    draftEnabled,
+    newTally,
+    pickOrdinal,
+    suggestMessage,
+    tallyChoice,
+    tallyInsert,
+  };
+  window.__vaniBridge = bridge;
   tracker = createTracker({
     doc: document,
     host: location.hostname,
@@ -2575,43 +2016,14 @@ if (!window.__vaniApply && !coveredByParent()) {
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
-    scrapeJobs: () => scrapePageJobs(document, location.hostname, targetProfileFromBank(lastBank), location.href, loadedHref()),
+    scrapeJobs: async () => (await ensureFeature("crawl")).scrapeJobs(),
     crawlToVani: async (saveSearch, mode, urls) => {
       if (window.top !== window) return { ok: false, error: "not top frame" };
-      if (mode === "status") {
-        const s = crawlStatus();
-        return { ok: true, running: s.running, text: s.status };
+      if (!window.__vaniBridge?.crawl) {
+        if (mode === "status") return { ok: true, running: false, text: "" };
+        if (mode === "stop") return { ok: true, stopped: false, text: "No crawl is running on this page." };
       }
-      if (mode === "stop") {
-        const stopped = stopCrawl();
-        if (stopped) toast("Stopping...");
-        return { ok: true, stopped, text: stopped ? "Stopping crawl..." : "No crawl is running on this page." };
-      }
-      const deps = () => ({
-        doc: document,
-        pageUrl: location.href,
-        pageTitle: document.title,
-        profile: targetProfileFromBank(lastBank),
-        send: (m: unknown) => send<unknown>(m as PageToBackground),
-      });
-      if (mode === "page") {
-        ensurePanel(true);
-        expandPanel();
-        const r = await runLockedCrawl(deps(), saveSearch, t => toast(t), { maxPages: 1, onlyUrls: urls });
-        toast(r.text);
-        return { ok: r.ok, text: r.text, jobs: r.report.jobs };
-      }
-      if (isCrawlRunning()) {
-        return { ok: false, started: false, text: "A crawl is already running on this page." };
-      }
-      ensurePanel(true);
-      expandPanel();
-      void runLockedCrawl(deps(), saveSearch, t => toast(t)).then(r => { toast(r.text); });
-      return {
-        ok: true,
-        started: true,
-        text: "Crawling all pages with full JDs - check the on-page Vani panel for live progress.",
-      };
+      return (await ensureFeature("crawl")).crawlToVani(saveSearch, mode, urls);
     },
     // The popup's follow-up to a scan that did not wait: waits for the row of this page (joining the lookup the scan started,
     // or reading the one held; never a second lookup) and answers with the relevance as it stands. A page that moved on while
@@ -2631,7 +2043,7 @@ if (!window.__vaniApply && !coveredByParent()) {
       const ref = lastRefs[idx];
       if (ref) jumpToField(ref);
     },
-    draftField: (label, ordinal) => beginDraft(label, ordinal),
+    draftField: async (label, ordinal) => (await ensureFeature("ai")).beginDraft(label, ordinal),
     insertTailored: (label, text, ordinal, overwrite) => {
       const picked = pickOrdinal(lastRefs.length, label, ordinal, i => labelOf(lastRefs[i]!));
       if (picked === "ambiguous") return { ok: false, error: DRAFT_FIELD_AMBIGUOUS };
@@ -2661,15 +2073,6 @@ if (!window.__vaniApply && !coveredByParent()) {
   // The popup cannot list a cross-origin frame it may not script; this frame tells the background it is here.
   void send({ type: "frameReady" }).catch(() => undefined);
   wireTooltips();
-  // The board card shows Stop while a crawl runs; the save row's crawl button and status line follow it.
-  onCrawlState((active, text) => {
-    panelH?.board?.setRunning(active);
-    if (text) panelH?.board?.setText(text);
-    if (crawlSlot?.go.isConnected) {
-      crawlSlot.go.disabled = active;
-      if (text) crawlSlot.note.textContent = text;
-    }
-  });
 
   // Real-time reactivity as user types or selects options in form controls
   let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2681,4 +2084,7 @@ if (!window.__vaniApply && !coveredByParent()) {
   document.addEventListener("change", onLiveInput, true);
 
   void scheduleScan();
+  if (isLinkedInHost(location.hostname)) {
+    void ensureFeature("crawl").then(() => scheduleScan()).catch(() => undefined);
+  }
 }

@@ -30,10 +30,8 @@ export const DRAFT_JOB_TIMEOUT_MS = 165_000;
  */
 export type JobKind = "suggest" | "draft" | "resume" | "resumeJob" | "autofill";
 
-/** A choice question carries 2 to 50 options of at most 200 characters each (vani suggest's own bounds). */
-export const MIN_CHOICE_OPTIONS = 2;
-export const MAX_CHOICE_OPTIONS = 50;
-export const MAX_OPTION_CHARS = 200;
+import { JOB_HELP, MAX_CHOICE_OPTIONS, MAX_OPTION_CHARS, MIN_CHOICE_OPTIONS, choiceOptions } from "./draftconst";
+export { JOB_HELP, MAX_CHOICE_OPTIONS, MAX_OPTION_CHARS, MIN_CHOICE_OPTIONS, choiceOptions };
 
 /**
  * `maxChars`: the field's live character limit, when it has one; sent as `max_chars` so a draft is written to fit.
@@ -65,48 +63,9 @@ export interface FieldSuggestion {
 export type JobFailure = { ok: false; code: string; error: string };
 export type SuggestResult = { ok: true; fields: FieldSuggestion[] } | JobFailure;
 
-/** What to tell the user for failures the agent path adds. */
-export const JOB_HELP: Record<string, string> = {
-  agent: "The Vani Apply agent isn't running. Open Vani Apply, then allow it in System Settings > General > Login Items.",
-  no_such_job: "The Vani Apply agent no longer has this request (it finished a few minutes ago, or the agent restarted). Run it again.",
-  unreachable: "The Vani Apply Mac app isn't reachable from this browser.",
-  busy: "Vani is still working on an earlier request. Wait for it to finish.",
-  timeout: "Vani took too long. Try again.",
-  config: "Vani has no model or no Anthropic key configured (Vani Apply > Settings).",
-  keychain: "Keychain access was denied, so Vani couldn't read its API key.",
-  budget_exhausted: "Today's Claude budget is spent. Try again tomorrow.",
-  ungrounded: ungroundedHelp(),
-  bad_reply: "Vani sent a reply that isn't a suggestion.",
-  unsupported: "This version of the Vani Apply app can't run suggestions. Rebuild and reopen it.",
-  // Resume Studio's codes. Where vani's own message says more (no_model names why, ineligible names the bullet),
-  // resume.ts lists the code in OWN_TEXT and the message is shown instead.
-  kb_changed: "Your knowledge base changed while the resume was being built, so Vani did not use that build. Build again.",
-  unchecked: "Vani could not check the resume against your knowledge base, so it did not use it. Try again.",
-  stale: "A bullet on that resume changed in your knowledge base after it was built, so Vani did not use it. Build again.",
-};
-
 /** One field as `vani suggest` reads it. */
 export type WireField = { id: string; label: string; kind: "text" | "textarea"; max_chars?: number } | { id: string; label: string; kind: "choice"; options: string[] };
 export interface SuggestRequest { job: { company: string; title: string; description: string }; fields: WireField[] }
-
-/**
- * A choice field's options as sent: whitespace folded, empty ones (a "select" placeholder with no label) left out. Null when
- * the field cannot be asked: fewer than two options, more than 50, one over 200 characters, or the same label twice (an answer
- * that names it could not be told apart on the page).
- */
-export function choiceOptions(options: readonly string[] | undefined): string[] | null {
-  if (!Array.isArray(options)) return null;
-  const out: string[] = [];
-  for (const o of options) {
-    if (typeof o !== "string") return null;
-    const t = clean(o);
-    if (t === "") continue;
-    if (t.length > MAX_OPTION_CHARS || out.includes(t)) return null;
-    out.push(t);
-    if (out.length > MAX_CHOICE_OPTIONS) return null;
-  }
-  return out.length >= MIN_CHOICE_OPTIONS ? out : null;
-}
 
 /** The `vani suggest` request, or an error when there is nothing to ask about. */
 export function buildSuggestRequest(fields: SuggestField[], job: JobInfo): SuggestRequest {

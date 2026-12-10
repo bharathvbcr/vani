@@ -91,7 +91,7 @@ describe("invented open answers are not the applicant's words", () => {
     expect(greenhouseControls.length).toBeGreaterThan(0);
     expect(greenhouseControls.some(c => /submit application/i.test(c))).toBe(true);
     expect(submitControls(revolut)).toEqual([]);
-    const content = readFileSync(join(dir, "../src/content.ts"), "utf8");
+    const content = readFileSync(join(dir, "../src/content-core.ts"), "utf8");
     const popup = readFileSync(join(dir, "../src/popup.ts"), "utf8");
     const fill = readFileSync(join(dir, "../src/fill.ts"), "utf8");
     const tailorAt = content.indexOf("openAnswerFill(");
