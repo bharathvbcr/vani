@@ -6,47 +6,293 @@ import Foundation
 
 /// Postings of one role. Boards repost a role (a new requisition, a second
 /// location), so the same company and title can appear under several keys.
-public struct PostingGroups: Sendable {
+public struct PostingGroups: Equatable, Sendable {
+    /// An empty grouping, with no postings.
+    public static let empty = PostingGroups([])
+
     /// Job keys by group, in the order each group first appears in the list.
     public let groups: [[String]]
-    private let siblingsByKey: [String: [Job]]
+    /// Multi-posting groups keyed by a stable group ID (O(N) total storage).
+    private let membersByGroupID: [Int: [Job]]
+    /// Maps a job key to its multi-posting group ID. Keys that stand alone are absent.
+    private let groupIDByKey: [String: Int]
+    /// True when the input contained the same job key more than once; incremental
+    /// patches fall back to a full rebuild in that rare case to keep exact parity.
+    private let hasDuplicateKeys: Bool
 
     /// Groups by the normalized (company, title). A job with a blank company or
     /// title is its own group: two unnamed postings are not known to be one role.
     public init(_ jobs: [Job]) {
-        var order: [String] = []
-        var members: [String: [Job]] = [:]
-        var slot: [String: Int] = [:]
         var out: [[String]] = []
+        out.reserveCapacity(jobs.count)
+        var slotByGroupKey: [String: (outIndex: Int, membersIndex: Int)] = [:]
+        var allMembers: [[Job]] = []
+        var seenKeys: Set<String> = []
+        seenKeys.reserveCapacity(jobs.count)
+        var duplicateKeys = false
+
         for job in jobs {
+            if !seenKeys.insert(job.key).inserted {
+                duplicateKeys = true
+            }
             guard let k = JobListPresentation.groupKey(company: job.company, title: job.title) else {
                 out.append([job.key])
                 continue
             }
-            if members[k] == nil {
-                order.append(k)
-                slot[k] = out.count
-                out.append([])
-            }
-            members[k, default: []].append(job)
-            out[slot[k]!].append(job.key)
-        }
-        var sib: [String: [Job]] = [:]
-        for k in order {
-            let all = members[k] ?? []
-            guard all.count > 1 else { continue }
-            for job in all {
-                // A repeated key is one posting listed twice, not a sibling.
-                sib[job.key] = all.filter { $0.key != job.key }
+            if let slot = slotByGroupKey[k] {
+                out[slot.outIndex].append(job.key)
+                allMembers[slot.membersIndex].append(job)
+            } else {
+                let outIdx = out.count
+                let memIdx = allMembers.count
+                slotByGroupKey[k] = (outIdx, memIdx)
+                out.append([job.key])
+                allMembers.append([job])
             }
         }
+
+        var members: [Int: [Job]] = [:]
+        var idByKey: [String: Int] = [:]
+        for (groupID, group) in allMembers.enumerated() where group.count > 1 {
+            members[groupID] = group
+            for job in group {
+                idByKey[job.key] = groupID
+            }
+        }
+
         groups = out
-        siblingsByKey = sib
+        membersByGroupID = members
+        groupIDByKey = idByKey
+        hasDuplicateKeys = duplicateKeys
+    }
+
+    private init(groups: [[String]], membersByGroupID: [Int: [Job]], groupIDByKey: [String: Int], hasDuplicateKeys: Bool) {
+        self.groups = groups
+        self.membersByGroupID = membersByGroupID
+        self.groupIDByKey = groupIDByKey
+        self.hasDuplicateKeys = hasDuplicateKeys
     }
 
     /// The other postings of the same role, in list order. Empty when this one
     /// stands alone or the key is unknown.
-    public func others(of key: String) -> [Job] { siblingsByKey[key] ?? [] }
+    public func others(of key: String) -> [Job] {
+        guard let groupID = groupIDByKey[key], let members = membersByGroupID[groupID] else { return [] }
+        // A repeated key is one posting listed twice, not a sibling.
+        return members.filter { $0.key != key }
+    }
+
+    /// Incrementally replaces a job whose company and title did not change (a mark, stage or
+    /// note write), avoiding Unicode folding and full re-grouping.
+    func replacing(key: String, with updated: Job, fallbackJobs: [Job]) -> PostingGroups {
+        guard !hasDuplicateKeys else { return PostingGroups(fallbackJobs) }
+        guard let groupID = groupIDByKey[key], var members = membersByGroupID[groupID],
+              let idx = members.firstIndex(where: { $0.key == key }) else {
+            return self
+        }
+        members[idx] = updated
+        var nextMembers = membersByGroupID
+        nextMembers[groupID] = members
+        return PostingGroups(groups: groups, membersByGroupID: nextMembers, groupIDByKey: groupIDByKey, hasDuplicateKeys: false)
+    }
+
+    /// Incrementally removes a job that left the page, avoiding Unicode folding and full re-grouping.
+    func removing(key: String, fallbackJobs: [Job]) -> PostingGroups {
+        guard !hasDuplicateKeys else { return PostingGroups(fallbackJobs) }
+        var nextGroups = groups
+        for i in nextGroups.indices {
+            if let pos = nextGroups[i].firstIndex(of: key) {
+                if nextGroups[i].count == 1 {
+                    nextGroups.remove(at: i)
+                } else {
+                    nextGroups[i].remove(at: pos)
+                    if pos == 0 {
+                        // Removing a group's first element changes its first-appearance position
+                        // to that of its new leader. Reposition it in O(N) without Unicode folding.
+                        let moved = nextGroups.remove(at: i)
+                        var indexByKey: [String: Int] = Dictionary(minimumCapacity: fallbackJobs.count)
+                        for (idx, job) in fallbackJobs.enumerated() {
+                            indexByKey[job.key] = idx
+                        }
+                        let leaderPos = indexByKey[moved[0]] ?? .max
+                        let insertAt = nextGroups.firstIndex { group in
+                            (indexByKey[group[0]] ?? .max) > leaderPos
+                        } ?? nextGroups.endIndex
+                        nextGroups.insert(moved, at: insertAt)
+                    }
+                }
+                break
+            }
+        }
+        var nextMembers = membersByGroupID
+        var nextIDByKey = groupIDByKey
+        if let groupID = nextIDByKey.removeValue(forKey: key), var members = nextMembers[groupID] {
+            members.removeAll { $0.key == key }
+            if members.count <= 1 {
+                nextMembers.removeValue(forKey: groupID)
+                for remaining in members {
+                    nextIDByKey.removeValue(forKey: remaining.key)
+                }
+            } else {
+                nextMembers[groupID] = members
+            }
+        }
+        return PostingGroups(groups: nextGroups, membersByGroupID: nextMembers, groupIDByKey: nextIDByKey, hasDuplicateKeys: false)
+    }
+
+    public static func == (lhs: PostingGroups, rhs: PostingGroups) -> Bool {
+        guard lhs.groups == rhs.groups,
+              lhs.groupIDByKey.count == rhs.groupIDByKey.count else { return false }
+        for (key, lhsID) in lhs.groupIDByKey {
+            guard let rhsID = rhs.groupIDByKey[key],
+                  lhs.membersByGroupID[lhsID] == rhs.membersByGroupID[rhsID] else { return false }
+        }
+        return true
+    }
+}
+
+/// Immutable, pre-indexed snapshot of a `JobsPage`, built off the main actor so
+/// list rows, toolbar menus, detail views, and Insights charts read derived
+/// collections in O(1) without scanning or folding on `@MainActor`.
+public struct IndexedJobsPage: Equatable, Sendable {
+    public let page: JobsPage
+    public let postingGroups: PostingGroups
+    public let byKey: [String: Job]
+    public let keys: [String]
+    public let withoutPossibleDuplicates: [Job]
+    public let withoutPossibleDuplicatesKeys: [String]
+    public let scatterPoints: [Job]
+
+    public var jobs: [Job] { page.jobs }
+
+    public init(_ page: JobsPage) {
+        self.page = page
+        self.postingGroups = PostingGroups(page.jobs)
+
+        var byKey: [String: Job] = Dictionary(minimumCapacity: page.jobs.count)
+        var keys: [String] = []
+        keys.reserveCapacity(page.jobs.count)
+        var withoutDups: [Job] = []
+        var withoutDupKeys: [String] = []
+        var scatter: [Job] = []
+
+        for job in page.jobs {
+            keys.append(job.key)
+            if byKey[job.key] == nil {
+                byKey[job.key] = job
+            }
+            if (job.dupCandidateOf ?? "").isEmpty {
+                withoutDups.append(job)
+                withoutDupKeys.append(job.key)
+            }
+            if job.ageDays != nil && job.relevance != nil {
+                scatter.append(job)
+            }
+        }
+
+        self.byKey = byKey
+        self.keys = keys
+        self.withoutPossibleDuplicates = withoutDups
+        self.withoutPossibleDuplicatesKeys = withoutDupKeys
+        self.scatterPoints = scatter
+    }
+
+    private init(page: JobsPage, postingGroups: PostingGroups, byKey: [String: Job], keys: [String],
+                 withoutPossibleDuplicates: [Job], withoutPossibleDuplicatesKeys: [String], scatterPoints: [Job]) {
+        self.page = page
+        self.postingGroups = postingGroups
+        self.byKey = byKey
+        self.keys = keys
+        self.withoutPossibleDuplicates = withoutPossibleDuplicates
+        self.withoutPossibleDuplicatesKeys = withoutPossibleDuplicatesKeys
+        self.scatterPoints = scatterPoints
+    }
+
+    /// Rows shown in the list, with possible duplicates hidden when requested.
+    public func visibleJobs(hidingDuplicates: Bool) -> [Job] {
+        hidingDuplicates ? withoutPossibleDuplicates : page.jobs
+    }
+
+    /// Keys of the rows shown in the list, in list order.
+    public func visibleKeys(hidingDuplicates: Bool) -> [String] {
+        hidingDuplicates ? withoutPossibleDuplicatesKeys : keys
+    }
+
+    /// Incrementally patches the snapshot after a mark, stage or note write, keeping
+    /// exact parity with `IndexedJobsPage(page.patched(with:minRelevance:)!)` without
+    /// re-indexing or Unicode-folding the whole page.
+    public func patched(with reply: Job, minRelevance: Int?) -> IndexedJobsPage? {
+        guard let nextPage = page.patched(with: reply, minRelevance: minRelevance),
+              let oldIndex = page.jobs.firstIndex(where: { $0.key == reply.key }) else { return nil }
+        let old = page.jobs[oldIndex]
+        let hasDuplicateKeys = byKey.count != page.jobs.count
+
+        if nextPage.jobs.count == page.jobs.count {
+            // In-place update: `Job.withWrite` only updates mark/stage/note fields,
+            // never key, company, title, dupCandidateOf, ageDays, or relevance.
+            let updated = nextPage.jobs[oldIndex]
+            var nextByKey = byKey
+            nextByKey[updated.key] = updated
+
+            var nextWithoutDups = withoutPossibleDuplicates
+            if (old.dupCandidateOf ?? "").isEmpty,
+               let idx = nextWithoutDups.firstIndex(where: { $0.key == updated.key }) {
+                nextWithoutDups[idx] = updated
+            }
+
+            var nextScatter = scatterPoints
+            if old.ageDays != nil && old.relevance != nil,
+               let idx = nextScatter.firstIndex(where: { $0.key == updated.key }) {
+                nextScatter[idx] = updated
+            }
+
+            let nextGroups = postingGroups.replacing(key: updated.key, with: updated, fallbackJobs: nextPage.jobs)
+            return IndexedJobsPage(
+                page: nextPage,
+                postingGroups: nextGroups,
+                byKey: nextByKey,
+                keys: keys,
+                withoutPossibleDuplicates: nextWithoutDups,
+                withoutPossibleDuplicatesKeys: withoutPossibleDuplicatesKeys,
+                scatterPoints: nextScatter
+            )
+        }
+
+        // Row removed from the page.
+        if hasDuplicateKeys {
+            return IndexedJobsPage(nextPage)
+        }
+
+        var nextByKey = byKey
+        nextByKey.removeValue(forKey: old.key)
+
+        var nextKeys = keys
+        nextKeys.remove(at: oldIndex)
+
+        var nextWithoutDups = withoutPossibleDuplicates
+        var nextWithoutDupKeys = withoutPossibleDuplicatesKeys
+        if (old.dupCandidateOf ?? "").isEmpty,
+           let idx = nextWithoutDups.firstIndex(where: { $0.key == old.key }) {
+            nextWithoutDups.remove(at: idx)
+            nextWithoutDupKeys.remove(at: idx)
+        }
+
+        var nextScatter = scatterPoints
+        if old.ageDays != nil && old.relevance != nil,
+           let idx = nextScatter.firstIndex(where: { $0.key == old.key }) {
+            nextScatter.remove(at: idx)
+        }
+
+        let nextGroups = postingGroups.removing(key: old.key, fallbackJobs: nextPage.jobs)
+        return IndexedJobsPage(
+            page: nextPage,
+            postingGroups: nextGroups,
+            byKey: nextByKey,
+            keys: nextKeys,
+            withoutPossibleDuplicates: nextWithoutDups,
+            withoutPossibleDuplicatesKeys: nextWithoutDupKeys,
+            scatterPoints: nextScatter
+        )
+    }
 }
 
 /// A company's identity mark: up to two initials and a stable hue.

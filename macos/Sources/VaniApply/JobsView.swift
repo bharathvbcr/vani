@@ -14,6 +14,8 @@ struct JobsView: View {
 
     var body: some View {
         @Bindable var jobs = jobs
+        @Bindable var search = jobs.searchState
+        let pageState = jobs.pageState
         VStack(spacing: 0) {
             HStack {
                 ViewSwitcher()
@@ -22,7 +24,7 @@ struct JobsView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
-            if let err = jobs.impressionsError {
+            if let err = pageState.impressionsError {
                 Text(verbatim: String(err.prefix(500)))
                     .font(.caption)
                     .foregroundStyle(.orange)
@@ -48,18 +50,18 @@ struct JobsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             jobs.reloadAfterActivation()
         }
-        .searchable(text: $jobs.query, placement: .toolbar, prompt: "Title, company, location or note")
-        .task(id: jobs.query) {
+        .searchable(text: $search.query, placement: .toolbar, prompt: "Title, company, location or note")
+        .task(id: search.query) {
             // Debounce typing; the first run is the initial load.
-            if !jobs.query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+            if !search.query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }
             await jobs.refresh()
         }
         .toolbar {
             ToolbarItemGroup {
                 Menu {
-                    Picker("Sort", selection: $jobs.sort) {
-                        ForEach(JobSort.options(for: jobs.view)) { Text($0.title).tag($0) }
+                    Picker("Sort", selection: $search.sort) {
+                        ForEach(JobSort.options(for: search.view)) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.inline)
                 } label: {
@@ -67,7 +69,7 @@ struct JobsView: View {
                     // words above the list, and in this tooltip.
                     Label("Sort", systemImage: "arrow.up.arrow.down")
                 }
-                .help("Sort: \(jobs.sort.title)")
+                .help("Sort: \(search.sort.title)")
                 .labelStyle(.titleAndIcon)
                 FilterMenu()
                     .labelStyle(.titleAndIcon)
@@ -95,13 +97,13 @@ struct JobsView: View {
         } message: {
             Text(verbatim: jobs.actionError ?? "")
         }
-        .alert("Exported to Excel", isPresented: Binding(get: { jobs.exported != nil }, set: { if !$0 { jobs.exported = nil } })) {
-            if let url = jobs.exported?.url {
+        .alert("Exported to Excel", isPresented: Binding(get: { pageState.exported != nil }, set: { if !$0 { pageState.exported = nil } })) {
+            if let url = pageState.exported?.url {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
             Button("OK", role: .cancel) {}
         } message: {
-            Text(verbatim: jobs.exported?.summary ?? "")
+            Text(verbatim: pageState.exported?.summary ?? "")
         }
         // The cost of a Sonnet re-triage, asked about before anything is spent. Closing it any
         // other way than Ask Sonnet cancels; a dismissal after Ask Sonnet must not stop the run.
@@ -138,7 +140,7 @@ struct JobsView: View {
 
     /// The rows ⌘A and the Triage menu act on: the list as it is drawn, duplicates hidden when that is on.
     private var jobsOnScreen: [Job] {
-        hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
+        jobs.pageState.visibleJobs(hidingDuplicates: hideDuplicates)
     }
 
     private var topTriagePrompt: RetriageBatchPresentation.TopPrompt {
@@ -233,11 +235,11 @@ private struct ViewSwitcher: View {
     }
 
     private func tab(_ v: JobView) -> some View {
-        let selected = jobs.view == v
-        let n = JobListPresentation.count(jobs.page, v)
+        let selected = jobs.searchState.view == v
+        let n = JobListPresentation.count(jobs.pageState.page, v)
         let empty = n == 0
         return Button {
-            jobs.view = v
+            jobs.searchState.view = v
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: JobBadge.symbol(for: v)).font(.caption)
@@ -343,11 +345,12 @@ private struct ExportMenu: View {
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
 
     var body: some View {
-        let onScreen = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
-        let pageTotal = jobs.page?.total ?? 0
-        let total = OnScreenExport.menuTotal(hideDuplicates: hideDuplicates, onScreenCount: onScreen.count, pageTotal: pageTotal)
-        let keys = onScreen.map(\.key)
-        let selected = jobs.selectedJobs.map(\.key)
+        let pageState = jobs.pageState
+        let snapshot = pageState.snapshot
+        let onScreenCount = hideDuplicates ? (snapshot?.withoutPossibleDuplicates.count ?? 0) : (snapshot?.jobs.count ?? 0)
+        let pageTotal = snapshot?.page.total ?? 0
+        let total = OnScreenExport.menuTotal(hideDuplicates: hideDuplicates, onScreenCount: onScreenCount, pageTotal: pageTotal)
+        let keys = snapshot?.visibleKeys(hidingDuplicates: hideDuplicates) ?? []
         Menu {
             ForEach(JobsClient.exportSizes.filter { $0 < total }, id: \.self) { n in
                 Button("Top \(n.formatted())") {
@@ -361,23 +364,42 @@ private struct ExportMenu: View {
                 .disabled(total == 0)
             }
             Divider()
-            Button("Selected Roles (\(selected.count.formatted()))") {
-                exportJobs(jobs, OnScreenExport.scope(hideDuplicates: hideDuplicates, onScreenKeys: keys, pageTotal: pageTotal, choice: .selected(selected)))
-            }
-            .disabled(selected.isEmpty)
+            ExportSelectedButton(jobs: jobs, pageState: pageState, selectionState: jobs.selectionState, hideDuplicates: hideDuplicates)
         } label: {
             Label("Export", systemImage: "tablecells")
         }
-        .disabled(jobs.exporting || jobs.page == nil)
+        .disabled(pageState.exporting || snapshot == nil)
         .help(exportHelp)
     }
 
     /// Names the countries this export will write, so the menu says what the file holds.
     private var exportHelp: String {
         let base = "Save roles from this list, in its order and with its filters, to an Excel workbook"
-        let names = jobs.filter.exportCountryNames
+        let names = jobs.searchState.filter.exportCountryNames
         guard !names.isEmpty else { return base }
         return base + ". Includes \(listedPlaces(names))."
+    }
+}
+
+/// Isolated so selection changes do not invalidate `ExportMenu` or recompute export sizes.
+private struct ExportSelectedButton: View {
+    let jobs: JobsModel
+    let pageState: JobsPageState
+    let selectionState: JobsSelectionState
+    let hideDuplicates: Bool
+
+    var body: some View {
+        let selectedKeys = selectionState.selectedKeys
+        let byKey = pageState.snapshot?.byKey
+        let count = byKey.map { dict in selectedKeys.reduce(0) { $0 + (dict[$1] != nil ? 1 : 0) } } ?? 0
+        Button("Selected Roles (\(count.formatted()))") {
+            let snapshot = pageState.snapshot
+            let keys = snapshot?.visibleKeys(hidingDuplicates: hideDuplicates) ?? []
+            let pageTotal = snapshot?.page.total ?? 0
+            let selected = jobs.selectedJobs.map(\.key)
+            exportJobs(jobs, OnScreenExport.scope(hideDuplicates: hideDuplicates, onScreenKeys: keys, pageTotal: pageTotal, choice: .selected(selected)))
+        }
+        .disabled(count == 0)
     }
 }
 
@@ -387,7 +409,7 @@ private struct TriageTopMenu: View {
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
 
     var body: some View {
-        let shown = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
+        let shown = jobs.pageState.visibleJobs(hidingDuplicates: hideDuplicates)
         let choices = RetriageBatchPresentation.topPrompt(shown: shown.count).choices
         Menu {
             ForEach(choices, id: \.count) { choice in
@@ -1163,19 +1185,23 @@ private struct JobList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        @Bindable var jobs = jobs
+        let pageState = jobs.pageState
+        let searchState = jobs.searchState
+        @Bindable var selectionState = jobs.selectionState
+        let snapshot = pageState.snapshot
+        let page = snapshot?.page
         VStack(spacing: 0) {
             RetriageBatchBanner()
-            if let at = jobs.lastGoodLoad, let err = jobs.error {
+            if let at = pageState.lastGoodLoad, let err = pageState.error {
                 StaleRowsBanner(readAt: at, error: err)
             }
-            if let page = jobs.page, !jobs.jobs.isEmpty {
+            if let page, !page.jobs.isEmpty {
                 listHeader(page)
             }
             // Each state fills the column, so an empty tab keeps the list's
             // height and the footer stays at the bottom.
             Group {
-                if let err = jobs.error, jobs.page == nil {
+                if let err = pageState.error, snapshot == nil {
                     ContentUnavailableView {
                         Label("Couldn't load jobs", systemImage: "exclamationmark.triangle")
                     } description: {
@@ -1184,82 +1210,88 @@ private struct JobList: View {
                     } actions: {
                         Button("Try Again") { jobs.reload() }
                     }
-                } else if jobs.page == nil {
-                    ProgressView("Loading jobs…").frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if jobs.page?.records == 0 {
-                    ContentUnavailableView {
-                        Label("No postings in this Vani state folder", systemImage: "folder.badge.questionmark")
-                    } description: {
-                        Text(verbatim: "The ledger at \(jobs.page?.ledger ?? "the default location") is empty.")
-                        Text("If Vani runs with another state folder (VANI_STATE_DIR), choose it under Settings › Vani, or run `vani run-once` to retrieve roles here.")
-                    }
-                } else if jobs.jobs.isEmpty {
-                    ContentUnavailableView {
-                        Label(emptyTitle, systemImage: emptySymbol)
-                    } description: {
-                        Text(emptyText)
-                    } actions: {
-                        if !jobs.filter.isEmpty {
-                            Button("Clear Filters") { jobs.clearFilter() }
+                } else if let snapshot {
+                    if snapshot.page.records == 0 {
+                        ContentUnavailableView {
+                            Label("No postings in this Vani state folder", systemImage: "folder.badge.questionmark")
+                        } description: {
+                            Text(verbatim: "The ledger at \(snapshot.page.ledger ?? "the default location") is empty.")
+                            Text("If Vani runs with another state folder (VANI_STATE_DIR), choose it under Settings › Vani, or run `vani run-once` to retrieve roles here.")
                         }
-                        if !jobs.query.isEmpty {
-                            Button("Clear Search") { jobs.query = "" }
+                    } else if snapshot.jobs.isEmpty {
+                        ContentUnavailableView {
+                            Label(emptyTitle, systemImage: emptySymbol)
+                        } description: {
+                            Text(emptyText)
+                        } actions: {
+                            if !searchState.filter.isEmpty {
+                                Button("Clear Filters") { searchState.clearFilter() }
+                            }
+                            if !searchState.query.isEmpty {
+                                Button("Clear Search") { searchState.query = "" }
+                            }
+                            if let waiting = snapshot.page.pending?.total, waiting > 0 {
+                                TriageNowButton(waiting: waiting)
+                            }
                         }
-                        if let waiting = jobs.page?.pending?.total, waiting > 0 {
-                            TriageNowButton(waiting: waiting)
+                    } else if hideDuplicates && snapshot.withoutPossibleDuplicates.isEmpty {
+                        ContentUnavailableView {
+                            Label("Only possible duplicates here", systemImage: "square.on.square")
+                        } description: {
+                            Text("Every role in this list may repeat another one, and “Hide possible duplicates” is on.")
+                        } actions: {
+                            Button("Show Them") { hideDuplicates = false }
                         }
-                    }
-                } else if hideDuplicates && Job.hidingPossibleDuplicates(jobs.jobs).isEmpty {
-                    ContentUnavailableView {
-                        Label("Only possible duplicates here", systemImage: "square.on.square")
-                    } description: {
-                        Text("Every role in this list may repeat another one, and “Hide possible duplicates” is on.")
-                    } actions: {
-                        Button("Show Them") { hideDuplicates = false }
+                    } else {
+                        // Rows stay one per posting, so the ⌘S / ⇧⌘A / ⌘⌫ shortcuts keep
+                        // acting on the one open job key; a repost is noted on its rows and
+                        // listed in the detail. Several selected rows (⌘-click, ⇧-click)
+                        // open the selection pane instead, whose action is the batch re-triage.
+                        let postings = snapshot.postingGroups
+                        let shown = snapshot.visibleJobs(hidingDuplicates: hideDuplicates)
+                        // Targets are named from the whole loaded list, hidden rows included.
+                        let loaded = snapshot.byKey
+                        ScrollViewReader { proxy in
+                            List(shown, selection: $selectionState.selectedKeys) { job in
+                                JobRow(job: job, others: postings.others(of: job.key), duplicates: job.duplicateBadges(loaded: loaded))
+                                    .tag(job.key)
+                                    .onAppear { visibleRows.rows.appeared(job.key) }
+                                    .onDisappear { visibleRows.rows.disappeared(job.key) }
+                            }
+                            .listStyle(.inset)
+                            // Right-click acts on the selection when the row is in it, else on the row.
+                            .contextMenu(forSelectionType: String.self) { keys in
+                                if keys.count == 1, let key = keys.first, let job = loaded[key] {
+                                    JobMenu(job: job)
+                                } else {
+                                    let picked = snapshot.jobs.filter { keys.contains($0.key) }
+                                    if picked.count == 1, let job = picked.first {
+                                        JobMenu(job: job)
+                                    } else if picked.count > 1 {
+                                        SelectionMenu(picked: picked)
+                                    }
+                                }
+                            }
+                            // A reload rebuilds the list; keep the selected role in view.
+                            .onChange(of: pageState.snapshot) {
+                                if let s = selectionState.selection { proxy.scrollTo(s) }
+                            }
+                            .background {
+                                ListTopScroller(request: topRequests, animated: !reduceMotion) {
+                                    if let first = shown.first { proxy.scrollTo(first.key, anchor: .top) }
+                                }
+                            }
+                            .overlay(alignment: .bottomTrailing) {
+                                BackToTopOverlay(tracker: visibleRows, first: shown.first?.key) { topRequests += 1 }
+                            }
+                        }
                     }
                 } else {
-                    // Rows stay one per posting, so the ⌘S / ⇧⌘A / ⌘⌫ shortcuts keep
-                    // acting on the one open job key; a repost is noted on its rows and
-                    // listed in the detail. Several selected rows (⌘-click, ⇧-click)
-                    // open the selection pane instead, whose action is the batch re-triage.
-                    let postings = PostingGroups(jobs.jobs)
-                    let shown = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
-                    // Targets are named from the whole loaded list, hidden rows included.
-                    let loaded = Dictionary(jobs.jobs.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-                    ScrollViewReader { proxy in
-                        List(shown, selection: $jobs.selectedKeys) { job in
-                            JobRow(job: job, others: postings.others(of: job.key), duplicates: job.duplicateBadges(loaded: loaded))
-                                .tag(job.key)
-                                .onAppear { visibleRows.rows.appeared(job.key) }
-                                .onDisappear { visibleRows.rows.disappeared(job.key) }
-                        }
-                        .listStyle(.inset)
-                        // Right-click acts on the selection when the row is in it, else on the row.
-                        .contextMenu(forSelectionType: String.self) { keys in
-                            let picked = jobs.jobs.filter { keys.contains($0.key) }
-                            if picked.count == 1, let job = picked.first {
-                                JobMenu(job: job)
-                            } else if picked.count > 1 {
-                                SelectionMenu(picked: picked)
-                            }
-                        }
-                        // A reload rebuilds the list; keep the selected role in view.
-                        .onChange(of: jobs.page) {
-                            if let s = jobs.selection { proxy.scrollTo(s) }
-                        }
-                        .background {
-                            ListTopScroller(request: topRequests, animated: !reduceMotion) {
-                                if let first = shown.first { proxy.scrollTo(first.key, anchor: .top) }
-                            }
-                        }
-                        .overlay(alignment: .bottomTrailing) {
-                            BackToTopOverlay(tracker: visibleRows, first: shown.first?.key) { topRequests += 1 }
-                        }
-                    }
+                    ProgressView("Loading jobs…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if let page = jobs.page {
+            if let page {
                 footer(page)
             }
         }
@@ -1269,13 +1301,14 @@ private struct JobList: View {
     /// postings waiting for triage, a capped list, a run still writing.
     @ViewBuilder
     private func listHeader(_ page: JobsPage) -> some View {
+        let search = jobs.searchState
         // In the Awaiting triage view the list itself is the backlog: no pill for it.
-        let triage = jobs.view == .pending ? nil : JobListPresentation.triageBanner(page.pending)
+        let triage = search.view == .pending ? nil : JobListPresentation.triageBanner(page.pending)
         let cap = JobListPresentation.capNotice(shown: page.shown, total: page.total)
         let waiting = page.pending?.total ?? 0
         let warning = JobListPresentation.insightWarning(page.insight)
         VStack(alignment: .leading, spacing: 6) {
-            Text(JobListPresentation.sortCaption(jobs.sort, view: jobs.view))
+            Text(JobListPresentation.sortCaption(search.sort, view: search.view))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let warning {
@@ -1297,7 +1330,7 @@ private struct JobList: View {
                     }
                     if let triage, let pending = page.pending {
                         // A button, so the backlog is one click from the ranked views.
-                        Button { jobs.view = .pending } label: {
+                        Button { search.view = .pending } label: {
                             StatePill(symbol: "hourglass", text: triage, tint: .orange)
                         }
                         .buttonStyle(.plain)
@@ -1321,15 +1354,16 @@ private struct JobList: View {
 
     @ViewBuilder
     private func footer(_ page: JobsPage) -> some View {
+        let pageState = jobs.pageState
         Divider()
         HStack(spacing: 6) {
-            if jobs.loading { ProgressView().controlSize(.small) }
+            if pageState.loading { ProgressView().controlSize(.small) }
             if page.shown < page.total {
                 Text("\(page.shown) of \(page.total) roles")
             } else {
                 Text("\(page.total) \(page.total == 1 ? "role" : "roles")")
             }
-            if let err = jobs.error {
+            if let err = pageState.error {
                 Label {
                     Text(verbatim: String(err.prefix(180)))
                         .lineLimit(2)
@@ -1338,7 +1372,7 @@ private struct JobList: View {
                 }
                 .help(err)
             }
-            if let note = jobs.labelsNote {
+            if let note = pageState.labelsNote {
                 Label("Built-in labels", systemImage: "textformat").foregroundStyle(.orange).help(note)
             }
             Spacer()
@@ -1355,8 +1389,9 @@ private struct JobList: View {
     }
 
     private var emptyTitle: String {
-        if !jobs.query.isEmpty || !jobs.filter.isEmpty { return "No matches" }
-        switch jobs.view {
+        let search = jobs.searchState
+        if !search.query.isEmpty || !search.filter.isEmpty { return "No matches" }
+        switch search.view {
         case .new: return "Nothing new"
         case .saved: return "No saved roles"
         case .applied: return "No applications yet"
@@ -1367,17 +1402,20 @@ private struct JobList: View {
     }
 
     private var emptySymbol: String {
-        jobs.query.isEmpty && jobs.filter.isEmpty ? JobBadge.symbol(for: jobs.view) : "magnifyingglass"
+        let search = jobs.searchState
+        return search.query.isEmpty && search.filter.isEmpty ? JobBadge.symbol(for: search.view) : "magnifyingglass"
     }
 
     private var emptyText: String {
-        let waiting = jobs.page?.pending?.emptySearchNote(query: jobs.query, in: jobs.view).map { " " + $0 } ?? ""
-        if !jobs.filter.isEmpty { return "No role in this view passes the filters. Clear them from the Filter menu." + waiting }
-        if !jobs.query.isEmpty { return "No role in this view matches “\(jobs.query)”." + waiting }
-        switch jobs.view {
+        let search = jobs.searchState
+        let page = jobs.pageState.page
+        let waiting = page?.pending?.emptySearchNote(query: search.query, in: search.view).map { " " + $0 } ?? ""
+        if !search.filter.isEmpty { return "No role in this view passes the filters. Clear them from the Filter menu." + waiting }
+        if !search.query.isEmpty { return "No role in this view matches “\(search.query)”." + waiting }
+        switch search.view {
         case .new:
             return "Every role Vani kept has been saved, applied to or hidden. New ones arrive with the daily run."
-                + (jobs.page?.pending?.emptyListNote(in: jobs.view).map { " " + $0 } ?? "")
+                + (page?.pending?.emptyListNote(in: search.view).map { " " + $0 } ?? "")
         case .saved: return "Save a role (⌘S) to keep it here."
         case .applied: return "Mark a role Applied (⇧⌘A) to track it here with the date."
         case .hidden: return "Hidden roles (⌘⌫) leave New and wait here."
@@ -1396,7 +1434,7 @@ private struct JobRow: View {
     var duplicates: [DuplicateBadge] = []
 
     var body: some View {
-        let score = JobScore.forRow(job, sort: jobs.sort)
+        let score = JobScore.forRow(job, sort: jobs.searchState.sort)
         HStack(alignment: .top, spacing: 10) {
             CompanyAvatar(company: job.company, logo: job.logoPath, size: 34)
             VStack(alignment: .leading, spacing: 3) {
@@ -1414,7 +1452,7 @@ private struct JobRow: View {
                         Text(verbatim: w).lineLimit(1)
                     }
                     // Plain text, never wrapped mid-range; the place truncates first.
-                    if let pay = job.payLabel(preferring: jobs.filter.currency) {
+                    if let pay = job.payLabel(preferring: jobs.searchState.filter.currency) {
                         Text("·").foregroundStyle(.tertiary)
                         Text(verbatim: pay)
                             .lineLimit(1)
@@ -1519,7 +1557,7 @@ private struct JobRow: View {
         var parts = [job.title, subtitle]
         if let fit = job.fitLabel { parts.append(fit) }
         if job.isUntriaged { parts.append("not triaged yet") }
-        if let pay = job.payLabel(preferring: jobs.filter.currency) { parts.append("pay " + pay) }
+        if let pay = job.payLabel(preferring: jobs.searchState.filter.currency) { parts.append("pay " + pay) }
         if let age = job.ageDays { parts.append(job.freshSource == .seen ? "first seen \(age) days ago" : "posted \(age) days ago") }
         if let p = JobScore.display(job.priority) { parts.append("priority \(p)") }
         if let also = JobListPresentation.alsoPosted(others) { parts.append(also) }
@@ -1638,7 +1676,7 @@ private struct JobDetail: View {
     @Environment(JobsModel.self) private var jobs
 
     var body: some View {
-        if jobs.isMultiSelection {
+        if jobs.selectionState.isMultiSelection {
             SelectionPane()
         } else if let job = jobs.selected {
             JobDetailContent(job: job)
@@ -1653,29 +1691,17 @@ private struct JobDetail: View {
 private struct JobDetailContent: View {
     @Environment(JobsModel.self) private var jobs
     let job: Job
-    @State private var noteDraft = ""
-    @State private var savingNote = false
-    @State private var saveStatusMessage: String?
-    @State private var showDescription = true
-    @State private var noteOpen = false
     @State private var copiedDetails = false
     @State private var copiedTitle = false
-    @State private var copiedDescription = false
     // While the note has focus, ⌘⌫ and ⌘S belong to the note, not to Hide and Save.
-    @FocusState private var noteFocused: Bool
+    @State private var noteFocused = false
     /// The header card has scrolled out of view: offer the way back.
     @State private var headerScrolledOff = false
     private static let topID = "jobDetailTop"
 
-    private var noteBytes: Int { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count }
-    private var noteChanged: Bool { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != (job.note ?? "") }
-
-    /// Other postings in the list of the same company and title.
+    /// Other postings in the list of the same company and title, from the precomputed index.
     private var otherPostings: [Job] {
-        guard let mine = JobListPresentation.groupKey(company: job.company, title: job.title) else { return [] }
-        return jobs.jobs.filter {
-            $0.key != job.key && JobListPresentation.groupKey(company: $0.company, title: $0.title) == mine
-        }
+        jobs.pageState.others(of: job.key)
     }
 
     private func otherPostingsCard(_ others: [Job]) -> some View {
@@ -1683,7 +1709,7 @@ private struct JobDetailContent: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(others) { o in
                     Button {
-                        jobs.selection = o.key
+                        jobs.selectionState.selection = o.key
                     } label: {
                         HStack(spacing: 8) {
                             Text(verbatim: o.ageLabel ?? "age unknown")
@@ -1705,7 +1731,7 @@ private struct JobDetailContent: View {
         }
     }
     private var currentDescription: String? {
-        jobs.detail?.key == job.key ? jobs.detail?.description : job.description
+        jobs.detailState.detail?.key == job.key ? jobs.detailState.detail?.description : job.description
     }
 
     var body: some View {
@@ -1723,8 +1749,8 @@ private struct JobDetailContent: View {
                     let others = otherPostings
                     if !others.isEmpty { otherPostingsCard(others) }
                     facts
-                    note
-                    description
+                    JobNoteSection(job: job, jobs: jobs, detailState: jobs.detailState, isFocused: $noteFocused)
+                    JobDescriptionSection(description: currentDescription, error: jobs.detailState.detailError)
                         .cardStyle()
                 }
                 .padding(20)
@@ -1732,29 +1758,6 @@ private struct JobDetailContent: View {
                 .id(Self.topID)
             }
             .backToTop(headerScrolledOff) { proxy.scrollTo(Self.topID, anchor: .top) }
-        }
-        // This view is rebuilt for each job (.id), so the typed note lives in the model, keyed by job,
-        // and the model saves it when the selection moves away (JobsModel.selection).
-        .onAppear { noteDraft = jobs.noteDrafts[job.key] ?? job.note ?? "" }
-        .onChange(of: noteDraft) { _, text in jobs.editNote(job.key, text) }
-        .onDisappear { Task { await jobs.commitNote(job.key) } }
-        .onChange(of: noteFocused) { _, isFocused in
-            if !isFocused && noteChanged && noteBytes <= JobsClient.maxNoteBytes && !savingNote {
-                saveNoteAction()
-            }
-        }
-    }
-
-    private func saveNoteAction() {
-        savingNote = true
-        Task {
-            let success = await jobs.saveNote(job.key, noteDraft)
-            savingNote = false
-            if success {
-                saveStatusMessage = "Saved"
-                try? await Task.sleep(for: .seconds(2))
-                saveStatusMessage = nil
-            }
         }
     }
 
@@ -1808,7 +1811,7 @@ private struct JobDetailContent: View {
             }
             Divider()
             actions
-            wouldApplyRow
+            WouldApplyRow(jobKey: job.key, detailState: jobs.detailState, jobs: jobs)
             if job.mark == .applied { JobStageRow(job: job) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1932,55 +1935,6 @@ private struct JobDetailContent: View {
             .help("More: Hide (⌘⌫), Copy Details (⇧⌘C), Copy Title, Description or Link, Share")
         }
         .controlSize(.large)
-    }
-
-    /// "Would you apply?" with Yes / Maybe / No. One answer per posting: after it the buttons are
-    /// disabled and the reply (or the "already answered" notice) shows in their place. A Maybe or
-    /// a No first asks what kept it from a yes, as the Audit tab does; "No reason" writes it bare.
-    @ViewBuilder
-    private var wouldApplyRow: some View {
-        let state = jobs.wouldApply[job.key]
-        let busy = jobs.wouldApplyInFlight.contains(job.key)
-        let pending = jobs.wouldApplyPending[job.key]
-        HStack(spacing: 8) {
-            Text("Would you apply?").font(.callout).foregroundStyle(.secondary)
-            ForEach([AuditVerdict.yes, .maybe, .no], id: \.self) { v in
-                Button(v.title) { Task { await jobs.chooseWouldApply(job.key, v) } }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(state != nil || busy || pending != nil)
-            }
-            switch state {
-            case let .answered(v):
-                Label("Answered: \(v.rawValue)", systemImage: "checkmark.circle.fill")
-                    .font(.callout).foregroundStyle(.green)
-            case .alreadyAnswered:
-                Label("Already answered", systemImage: "info.circle")
-                    .font(.callout).foregroundStyle(.secondary)
-            case nil:
-                EmptyView()
-            }
-            Spacer(minLength: 0)
-        }
-        .help("Record whether you would apply to this posting, for the weekly audit")
-        if let pending, state == nil {
-            // No keyboard shortcuts here: bare digits would fire while typing in the search field.
-            HStack(spacing: 6) {
-                Text("\(pending.title): what kept it from a yes?").font(.callout).foregroundStyle(.secondary)
-                ForEach(AuditReason.allCases, id: \.self) { r in
-                    Button(r.title) { Task { await jobs.giveWouldApplyReason(job.key, r) } }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-                Button("No reason") { Task { await jobs.giveWouldApplyReason(job.key, nil) } }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                Button("Cancel", role: .cancel) { jobs.cancelWouldApplyReason(job.key) }
-                    .controlSize(.small)
-                Spacer(minLength: 0)
-            }
-            .disabled(busy)
-        }
     }
 
     private func applyButton(_ apply: URL) -> some View {
@@ -2245,26 +2199,124 @@ private struct JobDetailContent: View {
         }
     }
 
-    /// A one-line prompt until there is a note or you start one; then the editor.
-    @ViewBuilder
-    private var note: some View {
-        if noteOpen || noteFocused || !noteDraft.isEmpty {
-            noteEditor
-        } else {
+    private func reasonTint(_ k: Job.Reason.Kind) -> Color {
+        switch k {
+        case .fits: .green
+        case .gap: .orange
+        case .check: .blue
+        case .other: .secondary
+        }
+    }
+}
+
+/// "Would you apply?" with Yes / Maybe / No. Isolated so verdict clicks only invalidate this row,
+/// never sibling detail cards.
+private struct WouldApplyRow: View {
+    let jobKey: String
+    let detailState: JobsDetailState
+    let jobs: JobsModel
+
+    var body: some View {
+        let state = detailState.wouldApply[jobKey]
+        let busy = detailState.wouldApplyInFlight.contains(jobKey)
+        let pending = detailState.wouldApplyPending[jobKey]
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Button {
-                    noteOpen = true
-                } label: {
-                    Label("Add a private note", systemImage: "square.and.pencil")
+                Text("Would you apply?").font(.callout).foregroundStyle(.secondary)
+                ForEach([AuditVerdict.yes, .maybe, .no], id: \.self) { v in
+                    Button(v.title) { Task { await jobs.chooseWouldApply(jobKey, v) } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(state != nil || busy || pending != nil)
                 }
-                .buttonStyle(.borderless)
-                .help("Write a note for this role. It stays on this Mac and is never sent to a model.")
-                Text("Kept on this Mac; never sent to a model.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                Spacer()
+                switch state {
+                case let .answered(v):
+                    Label("Answered: \(v.rawValue)", systemImage: "checkmark.circle.fill")
+                        .font(.callout).foregroundStyle(.green)
+                case .alreadyAnswered:
+                    Label("Already answered", systemImage: "info.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                case nil:
+                    EmptyView()
+                }
+                Spacer(minLength: 0)
             }
-            .padding(.vertical, 2)
+            .help("Record whether you would apply to this posting, for the weekly audit")
+            if let pending, state == nil {
+                // No keyboard shortcuts here: bare digits would fire while typing in the search field.
+                HStack(spacing: 6) {
+                    Text("\(pending.title): what kept it from a yes?").font(.callout).foregroundStyle(.secondary)
+                    ForEach(AuditReason.allCases, id: \.self) { r in
+                        Button(r.title) { Task { await jobs.giveWouldApplyReason(jobKey, r) } }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    Button("No reason") { Task { await jobs.giveWouldApplyReason(jobKey, nil) } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("Cancel", role: .cancel) { jobs.cancelWouldApplyReason(jobKey) }
+                        .controlSize(.small)
+                    Spacer(minLength: 0)
+                }
+                .disabled(busy)
+            }
+        }
+    }
+}
+
+/// Isolated private note editor: keystrokes mutate only local draft state and `detailState.noteDrafts`,
+/// leaving sibling detail cards untouched.
+private struct JobNoteSection: View {
+    let job: Job
+    let jobs: JobsModel
+    let detailState: JobsDetailState
+    @Binding var isFocused: Bool
+
+    @State private var noteDraft = ""
+    @State private var savingNote = false
+    @State private var saveStatusMessage: String?
+    @State private var noteOpen = false
+    @FocusState private var noteFocused: Bool
+
+    private var noteBytes: Int { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count }
+    private var noteChanged: Bool { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != (job.note ?? "") }
+
+    var body: some View {
+        Group {
+            if noteOpen || noteFocused || !noteDraft.isEmpty {
+                noteEditor
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        noteOpen = true
+                    } label: {
+                        Label("Add a private note", systemImage: "square.and.pencil")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Write a note for this role. It stays on this Mac and is never sent to a model.")
+                    Text("Kept on this Mac; never sent to a model.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        // Rebuilt per job via `JobDetailContent.id(job.key)`, so the typed note lives in
+        // `detailState.noteDrafts` and `JobsModel` saves it when selection moves away.
+        .onAppear { noteDraft = detailState.noteDrafts[job.key] ?? job.note ?? "" }
+        .onChange(of: noteDraft) { _, text in jobs.editNote(job.key, text) }
+        .onDisappear {
+            isFocused = false
+            Task { await jobs.commitNote(job.key) }
+        }
+        .onChange(of: noteFocused) { _, focused in
+            isFocused = focused
+            // An empty note that lost focus folds back to the prompt.
+            if !focused && noteDraft.isEmpty { noteOpen = false }
+            if !focused && noteChanged && noteBytes <= JobsClient.maxNoteBytes && !savingNote {
+                saveNoteAction()
+            }
         }
     }
 
@@ -2278,10 +2330,6 @@ private struct JobDetailContent: View {
                     .frame(minHeight: 56, maxHeight: 160)
                     .scrollContentBackground(.hidden)
                     .onAppear { if noteOpen { noteFocused = true } }
-                    .onChange(of: noteFocused) { _, isFocused in
-                        // An empty note that lost focus folds back to the prompt.
-                        if !isFocused && noteDraft.isEmpty { noteOpen = false }
-                    }
                 HStack {
                     if let msg = saveStatusMessage {
                         Label(msg, systemImage: "checkmark.circle.fill")
@@ -2309,39 +2357,75 @@ private struct JobDetailContent: View {
         .cardStyle(padding: 12)
     }
 
-    @ViewBuilder
-    private var description: some View {
+    private func saveNoteAction() {
+        savingNote = true
+        Task {
+            let success = await jobs.saveNote(job.key, noteDraft)
+            savingNote = false
+            if success {
+                saveStatusMessage = "Saved"
+                try? await Task.sleep(for: .seconds(2))
+                saveStatusMessage = nil
+            }
+        }
+    }
+}
+
+/// Isolated job description viewer: caches parsed paragraphs and word count per description
+/// string so disclosure toggles, copy confirmations, and sibling note edits never re-split text.
+private struct JobDescriptionSection: View {
+    let description: String?
+    let error: String?
+
+    @State private var showDescription = true
+    @State private var copiedDescription = false
+    @State private var cachedText: String?
+    @State private var cachedParagraphs: [String] = []
+    @State private var cachedWordCount = 0
+
+    private var paragraphs: [String] {
+        guard let description else { return [] }
+        if cachedText == description { return cachedParagraphs }
+        return JobListPresentation.paragraphs(description)
+    }
+
+    private var wordCount: Int {
+        guard let description, !description.isEmpty else { return 0 }
+        if cachedText == description { return cachedWordCount }
+        return description.split(whereSeparator: \.isWhitespace).count
+    }
+
+    var body: some View {
         DisclosureGroup(isExpanded: $showDescription) {
-            if let text = currentDescription {
+            if description != nil {
                 // Posting text is shown verbatim, a paragraph at a time.
-                let paragraphs = JobListPresentation.paragraphs(text)
+                let items = paragraphs
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if paragraphs.isEmpty {
+                    if items.isEmpty {
                         Text("The board gave no description.").foregroundStyle(.secondary)
                     }
-                    ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, p in
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, p in
                         Text(verbatim: p)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .padding(.top, 8)
-            } else if let err = jobs.detailError {
-                Text(verbatim: err).foregroundStyle(.red)
+            } else if let error {
+                Text(verbatim: error).foregroundStyle(.red)
             } else {
                 ProgressView().controlSize(.small)
             }
         } label: {
             HStack {
                 Text("Job description")
-                if let text = currentDescription, !text.isEmpty {
-                    let words = text.split(whereSeparator: \.isWhitespace).count
-                    Text("· \(words) words")
+                if let text = description, !text.isEmpty {
+                    Text("· \(wordCount) words")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let text = currentDescription, !text.isEmpty {
+                if let text = description, !text.isEmpty {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
@@ -2359,14 +2443,19 @@ private struct JobDetailContent: View {
                 }
             }
         }
+        .onAppear { syncCache(for: description) }
+        .onChange(of: description) { _, text in syncCache(for: text) }
     }
 
-    private func reasonTint(_ k: Job.Reason.Kind) -> Color {
-        switch k {
-        case .fits: .green
-        case .gap: .orange
-        case .check: .blue
-        case .other: .secondary
+    private func syncCache(for text: String?) {
+        guard text != cachedText else { return }
+        cachedText = text
+        if let text {
+            cachedParagraphs = JobListPresentation.paragraphs(text)
+            cachedWordCount = text.isEmpty ? 0 : text.split(whereSeparator: \.isWhitespace).count
+        } else {
+            cachedParagraphs = []
+            cachedWordCount = 0
         }
     }
 }

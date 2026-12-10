@@ -52,6 +52,50 @@ final class JobListPresentationTests: XCTestCase {
         }
     }
 
+    func testPostingGroupsEmptyAndEquatableAndDuplicateKeysAcrossGroups() {
+        XCTAssertEqual(PostingGroups.empty, PostingGroups([]))
+        XCTAssertEqual(PostingGroups.empty.groups, [])
+        XCTAssertEqual(PostingGroups.empty.others(of: "a"), [])
+
+        // Identical roles in the same order are equal; different order is not.
+        let a1 = PostingGroups([job("a", "Acme", "Dev"), job("b", "ACME", "dev"), job("c", "Beta", "PM")])
+        let a2 = PostingGroups([job("a", "Acme", "Dev"), job("b", "ACME", "dev"), job("c", "Beta", "PM")])
+        let b = PostingGroups([job("c", "Beta", "PM"), job("a", "Acme", "Dev"), job("b", "ACME", "dev")])
+        XCTAssertEqual(a1, a2)
+        XCTAssertNotEqual(a1, b)
+
+        // Duplicate keys in the input: last occurrence wins in byKey/others mapping without crashing
+        // and never lists a key as its own sibling.
+        let dup = PostingGroups([
+            job("a", "Acme", "Dev"),
+            job("b", "Acme", "Dev"),
+            job("a", "Beta", "PM"),
+            job("c", "Beta", "PM"),
+        ])
+        XCTAssertEqual(dup.others(of: "a").map(\.key), ["c"])
+        XCTAssertEqual(dup.others(of: "b").map(\.key), ["a"])
+        XCTAssertEqual(dup.others(of: "c").map(\.key), ["a"])
+    }
+
+    func testPostingGroupsLargeSingleGroupScalesLinearlyAt1000Rows() {
+        // Worst case for O(G^2) materialization: all rows share one company and title.
+        let jobs = (0..<1_000).map { job("k\($0)", "Acme", "Software Engineer", age: $0 % 30) }
+        measure {
+            let g = PostingGroups(jobs)
+            XCTAssertEqual(g.groups.count, 1)
+            XCTAssertEqual(g.others(of: "k0").count, 999)
+        }
+    }
+
+    func testPostingGroupsLargeSingleGroupScalesLinearlyAt5000Rows() {
+        let jobs = (0..<5_000).map { job("k\($0)", "Acme", "Software Engineer", age: $0 % 30) }
+        measure {
+            let g = PostingGroups(jobs)
+            XCTAssertEqual(g.groups.count, 1)
+            XCTAssertEqual(g.others(of: "k0").count, 4_999)
+        }
+    }
+
     func testAlsoPostedWording() {
         XCTAssertNil(JobListPresentation.alsoPosted([]))
         XCTAssertEqual(JobListPresentation.alsoPosted([job("a", "A", "T", age: 12)]), "Also posted 12d ago")

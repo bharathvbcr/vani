@@ -10,7 +10,7 @@ struct InsightsPanel: View {
     @Environment(JobsModel.self) private var jobs
 
     var body: some View {
-        if jobs.view.isRanked {
+        if jobs.searchState.view.isRanked {
             charts
         } else {
             // Vani refuses stats of postings no run has triaged (no fit or score to chart).
@@ -26,7 +26,7 @@ struct InsightsPanel: View {
     private var charts: some View {
         VStack(alignment: .leading, spacing: 8) {
             summary
-            if let stats = jobs.stats {
+            if let stats = jobs.pageState.stats {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         card("Relevance × age", help: "Each dot is a role in the list: up is more relevant, left is newer. Triangles are dated by when Vani first saw them; the board gave no date. Click a dot to open it.") {
@@ -59,7 +59,7 @@ struct InsightsPanel: View {
                     .padding(.bottom, 6)
                 }
                 .scrollIndicators(.visible)
-            } else if let err = jobs.statsError {
+            } else if let err = jobs.pageState.statsError {
                 Label {
                     Text(verbatim: err)
                 } icon: {
@@ -77,7 +77,7 @@ struct InsightsPanel: View {
     @ViewBuilder
     private var summary: some View {
         HStack(spacing: 8) {
-            if let s = jobs.stats {
+            if let s = jobs.pageState.stats {
                 Text("\(s.total) \(s.total == 1 ? "role" : "roles")").font(.headline)
                 Text(verbatim: basisText(s)).foregroundStyle(.secondary)
                 if let w = s.insight?.warning {
@@ -91,8 +91,8 @@ struct InsightsPanel: View {
                 }
             }
             Spacer()
-            if !jobs.filter.isEmpty {
-                Button("Clear Filters") { jobs.clearFilter() }
+            if !jobs.searchState.filter.isEmpty {
+                Button("Clear Filters") { jobs.searchState.clearFilter() }
                     .controlSize(.small)
             }
         }
@@ -131,52 +131,118 @@ private struct RelevanceScatter: View {
     /// scaled, so the recent weeks spread out while months-old roles bunch up.
     static let maxAge = 365
 
-    private var points: [Job] { jobs.jobs.filter { $0.ageDays != nil && $0.relevance != nil } }
-
     var body: some View {
-        let pts = points
+        let pts = jobs.pageState.scatterPoints
         if pts.isEmpty {
             ContentUnavailableView("No dated roles", systemImage: "circle.dotted")
         } else {
-            Chart(pts) { job in
-                PointMark(
-                    x: .value("Age (days)", min(job.ageDays ?? 0, Self.maxAge)),
-                    y: .value("Relevance", job.relevance ?? 0)
-                )
-                .foregroundStyle(by: .value("Fit", Job.label(for: job.triage?["role_fit"] ?? "none")))
-                .symbol(job.freshSource == .seen ? .triangle : .circle)
-                .symbolSize(job.key == jobs.selection ? 120 : 28)
-                .opacity(jobs.selection == nil || job.key == jobs.selection ? 0.9 : 0.45)
-            }
-            .chartForegroundStyleScale(domain: fitDomain, range: fitDomain.map { fitColor(label: $0) })
-            .chartLegend(.hidden)
-            .chartXScale(domain: 0 ... Self.maxAge, type: .squareRoot)
-            .chartXAxis { AxisMarks(values: [0, 7, 30, 90, 180, 365]) }
-            .chartYScale(domain: 0 ... 100)
-            .chartXAxisLabel("days old")
-            .chartYAxisLabel("relevance")
-            .chartOverlay { proxy in
-                GeometryReader { geo in
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .onTapGesture { loc in select(at: loc, proxy: proxy, geo: geo, among: pts) }
-                }
-            }
-            .accessibilityLabel("Relevance against age for \(pts.count) roles")
+            RelevanceScatterBasePlot(points: pts, pageState: jobs.pageState, selectionState: jobs.selectionState)
         }
+    }
+}
+
+/// Base scatter plot of all dated roles. Reads only `points` (never `selectionState.selection`),
+/// so keyboard triage and selection changes do not rebuild `PointMark` views.
+private struct RelevanceScatterBasePlot: View {
+    let points: [Job]
+    let pageState: JobsPageState
+    let selectionState: JobsSelectionState
+
+    var body: some View {
+        Chart(points) { job in
+            PointMark(
+                x: .value("Age (days)", min(job.ageDays ?? 0, RelevanceScatter.maxAge)),
+                y: .value("Relevance", job.relevance ?? 0)
+            )
+            .foregroundStyle(by: .value("Fit", Job.label(for: job.triage?["role_fit"] ?? "none")))
+            .symbol(job.freshSource == .seen ? .triangle : .circle)
+            .symbolSize(28)
+            .opacity(0.75)
+        }
+        .chartForegroundStyleScale(domain: fitDomain, range: fitDomain.map { fitColor(label: $0) })
+        .chartLegend(.hidden)
+        .chartXScale(domain: 0 ... RelevanceScatter.maxAge, type: .squareRoot)
+        .chartXAxis { AxisMarks(values: [0, 7, 30, 90, 180, 365]) }
+        .chartYScale(domain: 0 ... 100)
+        .chartXAxisLabel("days old")
+        .chartYAxisLabel("relevance")
+        .chartOverlay { proxy in
+            RelevanceScatterSelectionOverlay(proxy: proxy, points: points, pageState: pageState, selectionState: selectionState)
+        }
+        .accessibilityLabel("Relevance against age for \(points.count) roles")
     }
 
     private var fitDomain: [String] { (Job.roleFitOrder + ["none"]).map { Job.label(for: $0) } }
+}
+
+/// Selection highlight and tap-to-select layer over `RelevanceScatterBasePlot`. Observes
+/// `selectionState.selection` and looks up the selected role in O(1) via `pageState.job(for:)`.
+private struct RelevanceScatterSelectionOverlay: View {
+    let proxy: ChartProxy
+    let points: [Job]
+    let pageState: JobsPageState
+    let selectionState: JobsSelectionState
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onTapGesture { loc in select(at: loc, geo: geo) }
+                if let key = selectionState.selection,
+                   let job = pageState.job(for: key),
+                   let age = job.ageDays,
+                   let relevance = job.relevance,
+                   let plot = proxy.plotFrame,
+                   let x = proxy.position(forX: min(age, RelevanceScatter.maxAge)),
+                   let y = proxy.position(forY: relevance) {
+                    let origin = geo[plot].origin
+                    let tint = fitColor(code: job.triage?["role_fit"] ?? "none")
+                    highlightMarker(seen: job.freshSource == .seen, tint: tint)
+                        .position(x: x + origin.x, y: y + origin.y)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func highlightMarker(seen: Bool, tint: Color) -> some View {
+        if seen {
+            ScatterTriangle()
+                .fill(tint)
+                .overlay(ScatterTriangle().stroke(.background, lineWidth: 1.5))
+                .frame(width: 12, height: 12)
+                .shadow(color: .black.opacity(0.25), radius: 1.5)
+        } else {
+            Circle()
+                .fill(tint)
+                .overlay(Circle().stroke(.background, lineWidth: 1.5))
+                .frame(width: 11, height: 11)
+                .shadow(color: .black.opacity(0.25), radius: 1.5)
+        }
+    }
 
     /// Selects the role whose dot is nearest the click (ChartHit's rule).
-    private func select(at loc: CGPoint, proxy: ChartProxy, geo: GeometryProxy, among pts: [Job]) {
+    private func select(at loc: CGPoint, geo: GeometryProxy) {
         guard let plot = proxy.plotFrame else { return }
         let origin = geo[plot].origin
-        let placed: [CGPoint?] = pts.map { j in
-            guard let x = proxy.position(forX: min(j.ageDays ?? 0, Self.maxAge)),
+        let placed: [CGPoint?] = points.map { j in
+            guard let x = proxy.position(forX: min(j.ageDays ?? 0, RelevanceScatter.maxAge)),
                   let y = proxy.position(forY: j.relevance ?? 0) else { return nil }
             return CGPoint(x: x + origin.x, y: y + origin.y)
         }
-        if let i = ChartHit.nearest(to: loc, among: placed) { jobs.selection = pts[i].key }
+        if let i = ChartHit.nearest(to: loc, among: placed) { selectionState.selection = points[i].key }
+    }
+}
+
+private struct ScatterTriangle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
     }
 }
 
@@ -185,12 +251,13 @@ private struct FitBars: View {
     let stats: JobsStats
 
     var body: some View {
+        let filter = jobs.searchState.filter
         let codes = Job.roleFitOrder + ["none"]
         LabeledBars(rows: codes.map { code in
-            let on = jobs.filter.fits.isEmpty || jobs.filter.fits.contains(code)
+            let on = filter.fits.isEmpty || filter.fits.contains(code)
             return BarRow(id: code, label: Job.label(for: code), segments: [(stats.fit[code] ?? 0, fitColor(code: code).opacity(on ? 1 : 0.3))])
         }) { code in
-            jobs.filter.fits.formSymmetricDifference([code])
+            jobs.searchState.filter.fits.formSymmetricDifference([code])
         }
     }
 }
@@ -350,11 +417,11 @@ private struct WhereBars: View {
                                           (unstated, tint(remoteIn).opacity(0.45))]))
         }
         for s in stats.statesByCount.prefix(remote > 0 ? 5 : 6) {
-            rows.append(BarRow(id: s.code, label: s.code, segments: [(s.n, tint(jobs.filter.states.isEmpty || jobs.filter.states.contains(s.code)))]))
+            rows.append(BarRow(id: s.code, label: s.code, segments: [(s.n, tint(jobs.searchState.filter.states.isEmpty || jobs.searchState.filter.states.contains(s.code)))]))
         }
         if let none = stats.state?["none"], none > 0 {
             rows.append(BarRow(id: "none", label: "No state listed",
-                               segments: [(none, tint(jobs.filter.states.isEmpty || jobs.filter.states.contains("none")).opacity(0.6))]))
+                               segments: [(none, tint(jobs.searchState.filter.states.isEmpty || jobs.searchState.filter.states.contains("none")).opacity(0.6))]))
         }
         return Group {
             if rows.isEmpty {
@@ -362,18 +429,18 @@ private struct WhereBars: View {
             } else {
                 LabeledBars(rows: rows) { id in
                     if id == Self.remoteID {
-                        jobs.filter.setRemoteOnly(!jobs.filter.remoteOnly)
+                        jobs.searchState.filter.setRemoteOnly(!jobs.searchState.filter.remoteOnly)
                     } else {
-                        jobs.filter.states.formSymmetricDifference([id])
+                        jobs.searchState.filter.states.formSymmetricDifference([id])
                     }
                 }
             }
         }
     }
 
-    private var isClear: Bool { !jobs.filter.remoteOnly && jobs.filter.states.isEmpty }
+    private var isClear: Bool { !jobs.searchState.filter.remoteOnly && jobs.searchState.filter.states.isEmpty }
     /// Remote roles are in the selection: only remote, widened to remote, or no place filter.
-    private var remoteIn: Bool { jobs.filter.remoteOnly || jobs.filter.widensToRemote || isClear }
+    private var remoteIn: Bool { jobs.searchState.filter.remoteOnly || jobs.searchState.filter.widensToRemote || isClear }
 
     private func tint(_ on: Bool) -> Color { Color.accentColor.opacity(on ? 1 : 0.3) }
 }
