@@ -160,69 +160,75 @@ type relGroup struct {
 	idx  []int
 }
 
-// relIndex indexes employer postings by relKey for relatedMatches. A key that
-// more than NearDupRelatedMaxNames distinct names share is wide: it keeps no
-// postings and is skipped.
+// relIndex indexes open postings by relKey for relatedMatches, keeping
+// employer postings (groups/wide) and job-board postings (boardGroups/boardWide)
+// in separate tier buckets so each tier is independently bounded by
+// NearDupRelatedMaxNames. A key that more than NearDupRelatedMaxNames distinct
+// names share is wide: it keeps no postings and is skipped.
 type relIndex struct {
-	groups map[relKey][]relGroup
-	wide   map[relKey]bool
+	groups      map[relKey][]relGroup
+	wide        map[relKey]bool
+	boardGroups map[relKey][]relGroup
+	boardWide   map[relKey]bool
 }
 
-// buildRelIndex indexes the employer postings of recs (in rank order) by role
-// and company part, for relatedMatches. Every related pair shares a key: two
-// names with a word in common share that word, and two equal or
-// prefix-related once squashed share the squashPrefix. Each key holds at most
-// NearDupRelatedMaxNames groups; its group lookup is bounded by that.
+// buildRelIndex indexes the open postings of recs (in rank order) by role and
+// company part, for relatedMatches. Every related pair shares a key: two names
+// with a word in common share that word, and two equal or prefix-related once
+// squashed share the squashPrefix. Each key holds at most
+// NearDupRelatedMaxNames groups per tier; its group lookup is bounded by that.
 func buildRelIndex(recs []*dupRec) relIndex {
-	ix := relIndex{groups: map[relKey][]relGroup{}, wide: map[relKey]bool{}}
-	for i, r := range recs {
-		if r.tier != tierEmployer || r.company == "" || r.role == "" {
-			continue
-		}
+	ix := relIndex{
+		groups:      map[relKey][]relGroup{},
+		wide:        map[relKey]bool{},
+		boardGroups: map[relKey][]relGroup{},
+		boardWide:   map[relKey]bool{},
+	}
+	add := func(groups map[relKey][]relGroup, wide map[relKey]bool, i int, r *dupRec) {
 		for _, k := range relKeys(r.role, r.company) {
-			if ix.wide[k] {
+			if wide[k] {
 				continue
 			}
-			gs := ix.groups[k]
+			gs := groups[k]
 			switch n := slices.IndexFunc(gs, func(g relGroup) bool { return g.name == r.company }); {
 			case n >= 0:
 				if l := gs[n].idx; l[len(l)-1] != i {
 					gs[n].idx = append(l, i)
 				}
 			case len(gs) >= NearDupRelatedMaxNames:
-				ix.wide[k] = true
-				delete(ix.groups, k)
+				wide[k] = true
+				delete(groups, k)
 			default:
-				ix.groups[k] = append(gs, relGroup{name: r.company, idx: []int{i}})
+				groups[k] = append(gs, relGroup{name: r.company, idx: []int{i}})
 			}
+		}
+	}
+	for i, r := range recs {
+		if r.company == "" || r.role == "" {
+			continue
+		}
+		if r.tier == tierEmployer {
+			add(ix.groups, ix.wide, i, r)
+		} else {
+			add(ix.boardGroups, ix.boardWide, i, r)
 		}
 	}
 	return ix
 }
 
-// relatedMatches are the employer postings ranked before job-board posting a
-// with a's role under a related company name (relatedCompany), in rank order,
-// at most NearDupMaxCandidates of them; capped says some were left out. Any
-// other posting has none. skipped says the guard left some of the lookup out:
-// a wide index key, or a name related to more than NearDupRelatedMaxNames
-// employer names, which then returns no match at all. Every loop is bounded
-// before its per-entry work: a's keys, at most NearDupRelatedMaxNames names a
-// key, one relatedCompany per name, and at most NearDupMaxCandidates+1
-// postings a name. The cap keeps the highest ranked rather than the closest:
-// with at most NearDupRelatedMaxNames names of one role, a capped list is one
-// employer posting the role more than NearDupMaxCandidates times.
-func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
-	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
-		return nil, false, false
-	}
+// relatedFromBucket collects postings ranked before job-board posting a from
+// one tier bucket under a related company name, bounded by
+// NearDupRelatedMaxNames and NearDupMaxCandidates. tooMany is true when a's
+// company is related to more than NearDupRelatedMaxNames distinct names.
+func relatedFromBucket(a *dupRec, i int, recs []*dupRec, groups map[relKey][]relGroup, wide map[relKey]bool) (out []dupMatch, capped, skipped, tooMany bool) {
 	var names []string
 	related := 0
 	for _, k := range relKeys(a.role, a.company) {
-		if ix.wide[k] {
+		if wide[k] {
 			skipped = true
 			continue
 		}
-		for _, g := range ix.groups[k] {
+		for _, g := range groups[k] {
 			if slices.Contains(names, g.name) {
 				continue
 			}
@@ -231,7 +237,7 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 				continue
 			}
 			if related++; related > NearDupRelatedMaxNames {
-				return nil, false, true
+				return nil, false, true, true
 			}
 			for n, j := range g.idx {
 				if j >= i || n > NearDupMaxCandidates {
@@ -244,11 +250,42 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 			}
 		}
 	}
+	if len(out) > NearDupMaxCandidates {
+		slices.SortFunc(out, func(x, y dupMatch) int { return cmp.Compare(x.j, y.j) })
+		return out[:NearDupMaxCandidates], true, skipped, false
+	}
+	return out, false, skipped, false
+}
+
+// relatedMatches are the employer and higher-ranked job-board postings ranked
+// before job-board posting a with a's role under a related company name
+// (relatedCompany), in rank order, at most NearDupMaxCandidates of them; capped
+// says some were left out. Any other posting has none. skipped says the guard
+// left some of the lookup out: a wide index key, or a name related to more than
+// NearDupRelatedMaxNames names in a tier, which then returns no match at all.
+// Every loop is bounded before its per-entry work: a's keys, at most
+// NearDupRelatedMaxNames names a key, one relatedCompany per name, and at most
+// NearDupMaxCandidates+1 postings a name.
+func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
+	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
+		return nil, false, false
+	}
+	empOut, empCap, empSkip, empTooMany := relatedFromBucket(a, i, recs, ix.groups, ix.wide)
+	if empTooMany {
+		return nil, false, true
+	}
+	boardOut, boardCap, boardSkip, boardTooMany := relatedFromBucket(a, i, recs, ix.boardGroups, ix.boardWide)
+	if boardTooMany {
+		return nil, false, true
+	}
+	capped = empCap || boardCap
+	skipped = empSkip || boardSkip
+	out = append(empOut, boardOut...)
 	slices.SortFunc(out, func(x, y dupMatch) int { return cmp.Compare(x.j, y.j) })
 	if len(out) > NearDupMaxCandidates {
 		return out[:NearDupMaxCandidates], true, skipped
 	}
-	return out, false, skipped
+	return out, capped, skipped
 }
 
 // titleCutRunes is where a job board cuts the titles it serves, in runes,

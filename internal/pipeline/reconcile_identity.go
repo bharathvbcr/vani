@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/joburl"
@@ -18,48 +17,12 @@ import (
 // company|title|location tuple. Anything less than that stays two records:
 // the same company and title in two cities is two requisitions.
 
-// minIDDigits is how many digits a path segment needs to count as a job id. A
-// segment such as "v2" or "web3" names a section of a site, not a posting.
-const minIDDigits = 3
-
-// identityURL reduces a posting link to the form identity is compared on: the
-// joburl form (tracking parameters, fragment and default port gone, Greenhouse
-// hosts folded) with http read as https. ok is false for a link that does not
-// parse, and for one that names no posting: a careers homepage is shared by
-// every job a company lists, so only a link whose path holds an id segment (at
-// least minIDDigits digits) or that keeps a job-naming parameter counts.
+// identityURL reduces a posting link to the canonical posting key shared with
+// `vani jobs find` and cross-board clustering (joburl.CanonicalKey): normalised
+// URL, ApplyBase and WorkdayPosting folded, http read as https, and validated
+// to name a specific posting rather than a careers homepage.
 func identityURL(raw string) (string, bool) {
-	n, err := joburl.Normalize(raw)
-	if err != nil {
-		return "", false
-	}
-	n = "https://" + strings.TrimPrefix(strings.TrimPrefix(n, "https://"), "http://")
-	if !carriesID(n) {
-		return "", false
-	}
-	return n, true
-}
-
-// carriesID reports whether a normalised link names one posting.
-func carriesID(n string) bool {
-	rest, query, _ := strings.Cut(n, "?")
-	if query != "" {
-		return true // joburl keeps only job-naming parameters (gh_jid, req_id, ...)
-	}
-	_, afterScheme, _ := strings.Cut(rest, "://")
-	_, path, _ := strings.Cut(afterScheme, "/")
-	for seg := range strings.SplitSeq(path, "/") {
-		digits := 0
-		for _, r := range seg {
-			if r >= '0' && r <= '9' {
-				digits++
-			}
-		}
-		if digits >= minIDDigits {
-			return true
-		}
-	}
-	return false
+	return joburl.CanonicalKey(raw)
 }
 
 // urlKeys are the identity links of a posting (its URL and its ApplyURL), each

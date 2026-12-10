@@ -95,8 +95,9 @@ func TestNearDupRelatedCompanyNeedsEveryOtherGate(t *testing.T) {
 	}
 }
 
-// Every widening is for a job board's copy of an employer's posting only:
-// two employer postings, or two job-board copies, keep today's rule.
+// Employer-to-employer pairs keep strict equality; cross-board job-board
+// copies fold onto an earlier job-board posting under related company,
+// non-conflicting place, and symmetric text containment.
 func TestNearDupWideningsAreOnlyBoardOntoEmployer(t *testing.T) {
 	jd := words("duty", 100)
 	wrapped := words("wrapper", 80) + jd
@@ -105,23 +106,32 @@ func TestNearDupWideningsAreOnlyBoardOntoEmployer(t *testing.T) {
 		coA, coB           string
 		locA, locB         string
 		descA, descB       string
+		wantWidened        string // empty means must not fold
 	}{
-		{"employer onto employer, related company", "gh", "gh", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
-		{"employer onto employer, place written another way", "gh", "gh", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
-		{"employer onto employer, wrapped text", "gh", "gh", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
-		{"job board onto job board, related company", "hm", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd},
-		{"job board onto job board, place written another way", "hm", "dc", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd},
-		{"job board onto job board, wrapped text", "hm", "dc", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped},
+		{"employer onto employer, related company", "gh", "gh", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd, ""},
+		{"employer onto employer, place written another way", "gh", "gh", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd, ""},
+		{"employer onto employer, wrapped text", "gh", "gh", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped, ""},
+		{"job board onto job board, related company", "hm", "dc", "Acme", "Acme Systems", "Austin, TX", "Austin, TX", jd, jd, "company"},
+		{"job board onto job board, place written another way", "hm", "dc", "Acme", "Acme", "United States, Washington, Redmond", "Redmond, Washington, USA", jd, jd, "place"},
+		{"job board onto job board, wrapped text", "hm", "dc", "Acme", "Acme", "Austin, TX", "Austin, TX", jd, wrapped, "text"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)
 			first := ndPut(t, l, boardKey(t, tc.kindA, "1"), tc.coA, "Engineer", tc.locA, tc.descA, t0, posting.Live)
 			second := ndPut(t, l, boardKey(t, tc.kindB, "2"), tc.coB, "Engineer", tc.locB, tc.descB, t1, posting.Live)
 			rep := annotate(t, l, t1, NearDupOptions{})
-			if rep.Duplicates != 0 {
+			if tc.wantWidened == "" {
+				if rep.Duplicates != 0 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantLive(t, l, first, second)
+				return
+			}
+			if rep.Duplicates != 1 {
 				t.Fatalf("report %+v", rep)
 			}
-			wantLive(t, l, first, second)
+			wantWidened(t, l, second, first, tc.wantWidened)
+			wantLive(t, l, first)
 		})
 	}
 }
@@ -463,12 +473,12 @@ func TestRelatedMatchesIndex(t *testing.T) {
 		mk(boardKey(t, "gh", "2"), "Palo Alto Networks", "Engineer"),
 		mk(boardKey(t, "gh", "3"), "Globex", "Engineer"),
 		mk(boardKey(t, "gh", "4"), "Snap", "Manager"),
-		mk(boardKey(t, "dc", "1"), "Snap Inc", "Engineer"), // a job board is never a related survivor
+		mk(boardKey(t, "dc", "1"), "Snap Inc", "Engineer"), // higher-ranked job board is also a related survivor
 		mk(boardKey(t, "dc", "2"), "Snapchat", "Engineer"),
 		mk(boardKey(t, "dc", "3"), "PaloAlto Networks", "Engineer"),
 	}
 	idx := buildRelIndex(recs)
-	for i, want := range map[int][]int{5: {0}, 6: {1}} {
+	for i, want := range map[int][]int{5: {0, 4}, 6: {1}} {
 		got, capped, _ := relatedMatches(recs[i], i, recs, idx)
 		var js []int
 		for _, m := range got {

@@ -107,26 +107,35 @@ func TestNearDupJobBoardCopyFoldsWhenPlacesDoNotConflict(t *testing.T) {
 	}
 }
 
-// The widened test is only for a job board's copy of an employer's posting:
-// two employer postings, two job-board postings, and an employer posting
-// first seen after a job board's copy all keep equality.
+// Employer-to-employer pairs keep strict place equality; job-board postings
+// (onto an employer posting or onto an earlier job-board posting) fold when
+// places do not conflict.
 func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployer(t *testing.T) {
 	jd := words("duty", 100)
-	for _, tc := range []struct{ name, earlierKind, laterKind string }{
-		{"employer onto employer", "gh", "gh"},
-		{"job board onto job board", "hm", "dc"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			l := openLedger(t)
-			first := ndPut(t, l, boardKey(t, tc.earlierKind, "1"), "Acme", "Engineer", "Denver, CO", jd, t0, posting.Live)
-			second := ndPut(t, l, boardKey(t, tc.laterKind, "2"), "Acme", "Engineer", "United States", jd, t1, posting.Live)
-			rep := annotate(t, l, t1, NearDupOptions{})
-			if rep.Duplicates != 0 || rep.Siblings != 1 {
-				t.Fatalf("report %+v", rep)
-			}
-			wantLive(t, l, first, second)
-		})
-	}
+	t.Run("employer onto employer", func(t *testing.T) {
+		l := openLedger(t)
+		first := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Denver, CO", jd, t0, posting.Live)
+		second := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", "United States", jd, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.Siblings != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantLive(t, l, first, second)
+	})
+	t.Run("job board onto job board", func(t *testing.T) {
+		l := openLedger(t)
+		first := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", "Engineer", "Denver, CO", jd, t0, posting.Live)
+		second := ndPut(t, l, boardKey(t, "dc", "2"), "Acme", "Engineer", "United States", jd, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.PlaceWidened != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantDuplicate(t, l, second, first)
+		if got := rec(t, l, second).Annotations[AnnDupMethod]; got != DupMethodShingleBoard {
+			t.Fatalf("method %q, want %q", got, DupMethodShingleBoard)
+		}
+		wantLive(t, l, first)
+	})
 	t.Run("employer later than the copy", func(t *testing.T) {
 		l := openLedger(t)
 		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "United States", jd, t0, posting.Live)

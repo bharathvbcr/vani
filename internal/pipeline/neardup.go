@@ -354,6 +354,7 @@ type dupMatch struct {
 	widened bool    // a duplicate by boardPlaceFit, not equal places
 	widen   uint8   // the gates a job-board fold widened (widenCompany, ...)
 	contain float64 // the containment, when widen has widenText
+	byURL   bool    // a duplicate by shared canonical posting URL (DupMethodURL)
 }
 
 func better(a dupMatch, have dupMatch, haveOK bool) bool {
@@ -412,8 +413,11 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 
 	// Every open posting is indexed: it can be a survivor. Which of them the
 	// stage may demote or annotate is its subject kind (subjectOf).
-	var raw, closedRecs []ledger.Record
+	var raw, closedRecs, closedDups []ledger.Record
 	for _, r := range led.All() {
+		if r.Status == posting.Duplicate && r.Annotations[DuplicateOfKey] != "" {
+			closedDups = append(closedDups, r)
+		}
 		if r.Posting.Company == "" || r.Posting.Title == "" {
 			continue
 		}
@@ -483,6 +487,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 		}
 	}
 	relIndex := buildRelIndex(recs)
+	urlIndex, recURLs := buildURLIndex(recs)
 	rep.SetupTook = time.Since(setupStart)
 	if err := ctx.Err(); err != nil {
 		return rep, err
@@ -491,6 +496,15 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	deadlineAt := compareStart.Add(deadline)
 	sctx, cancel := context.WithDeadline(ctx, deadlineAt)
 	defer cancel()
+
+	d := &nearDup{recs: recs, index: index, relIndex: relIndex, opt: opt, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
+		out:       make([]*nearDupOutcome, len(recs)),
+		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare)}
+
+	// Cross-board canonical URL clusterer: resolves job-board copies sharing a
+	// non-ambiguous canonical posting URL directly onto their highest-ranked
+	// survivor before pre-warm and stage-7 shingling.
+	d.resolveURLClusters(order, urlIndex, recURLs)
 
 	// Pre-compute titleMatches and pre-warm shingles across CPU cores for the
 	// subjects in the order decide takes them (decideOrder), only for those that
@@ -513,6 +527,9 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 							return
 						}
 						i := order[step]
+						if d.out[i] != nil {
+							continue
+						}
 						a := recs[i]
 						if a.company == "" || len(a.title) == 0 {
 							a.candsReady = true
@@ -546,9 +563,6 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// job-board ones (decideOrder). A deadline then costs the oldest postings,
 	// whose pairs have had the most runs to be annotated. The outcomes are the
 	// ones a pass in rank order would reach.
-	d := &nearDup{recs: recs, index: index, relIndex: relIndex, opt: opt, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
-		out:       make([]*nearDupOutcome, len(recs)),
-		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare)}
 	for n, i := range order {
 		// Only the newest open posting has the deadline exemption.
 		if !d.decide(i, n == 0 && recs[i].subj == subjOpen) {
@@ -590,6 +604,12 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 			evs = append(evs, *o.event)
 		}
 	}
+	for _, fe := range flattenDuplicateChains(now, closedDups, recs, d.out, opt.Protected) {
+		if !written[fe.Key] {
+			written[fe.Key] = true
+			evs = append(evs, fe)
+		}
+	}
 	n, err := appendBatched(ctx, led, evs)
 	rep.Written += n
 	return rep, err
@@ -604,10 +624,12 @@ type nearDupOutcome struct {
 
 // nearDup is one run's decide phase.
 type nearDup struct {
-	recs     []*dupRec
-	index    map[titleToken][]int
-	relIndex relIndex
-	opt      NearDupOptions
+	recs           []*dupRec
+	index          map[titleToken][]int
+	relIndex       relIndex
+	root           map[int]int   // demoted rec index -> flat root survivor index
+	clusterMembers map[int][]int // root survivor index -> member indices in cluster
+	opt            NearDupOptions
 	now      time.Time
 	sctx     context.Context
 	pctx     context.Context // the caller's: a cancelled run stops even the newest posting
@@ -685,6 +707,28 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		return m.j < have.j
 	}
 	addDup := func(m dupMatch) {
+		if a.tier == tierJobBoard {
+			rootIdx := d.rootOf(m.j)
+			rootFit, ok := d.canJoinCluster(i, rootIdx, m.byURL)
+			if !ok {
+				return
+			}
+			if rootIdx != m.j {
+				// Retarget transitive match directly to the flat root survivor
+				// and reflect any company/place widening against that root.
+				m.j = rootIdx
+				root := d.recs[rootIdx]
+				if a.company != root.company {
+					m.widen |= widenCompany
+				}
+				if a.loc != root.loc {
+					m.widened = true
+					if placeFitWidens(rootFit) {
+						m.widen |= widenPlace
+					}
+				}
+			}
+		}
 		if prefer(m, dup, haveDup) {
 			dup, haveDup = m, true
 		}
@@ -693,7 +737,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		}
 	}
 	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
-	rolePass := false      // a pair onto an employer posting passed with a's own role
+	rolePass := false      // a pair onto an employer or board posting passed with a's own role
 	if a.company != "" && len(a.title) > 0 {
 		cands, c := d.candidates(i)
 		rels, rc, rs := d.related(i)
@@ -716,7 +760,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					return false
 				}
 			}
-			if d.out[tm.j].demoted {
+			// A demoted employer posting is skipped; a demoted job-board
+			// posting can still bridge a cross-board cluster onto its flat root
+			// survivor (checked by canJoinCluster in addDup), though it never
+			// produces a candidate or sibling annotation.
+			viaDemoted := d.out[tm.j].demoted
+			if viaDemoted && a.tier != tierJobBoard {
 				continue
 			}
 			b := d.recs[tm.j]
@@ -734,21 +783,27 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// "(Summer 2027)" vs "(Winter 2027)" share a templated JD but are
 			// different jobs, so they stay candidates.
 			sameRole := a.role == b.role
-			// The place test is equality, except for a job board's copy of an
-			// employer's posting (onto), where places that do not conflict will
-			// do (boardPlaceFit, read once per pair and only when needed).
-			onto := a.tier == tierJobBoard && b.tier == tierEmployer
+			// Cross-board postings (job-board copies against employer postings
+			// or higher-ranked job-board postings) use non-conflicting place,
+			// related-company, cut-title, and containment gates; employer-to-employer
+			// pairs keep strict equality.
+			crossBoard := a.tier == tierJobBoard
 			samePlace := a.loc == b.loc
 			fit, fitRead := placeEqual, false
 			placeFits := func() bool {
 				if samePlace {
 					return true
 				}
-				if !onto {
+				if !crossBoard {
 					return false
 				}
 				if !fitRead {
-					fit, fitRead = placeFitOf(a.place(), b.place()), true
+					if b.tier == tierEmployer {
+						fit = placeFitOf(a.place(), b.place())
+					} else {
+						fit = boardToBoardPlaceFit(a.place(), b.place())
+					}
+					fitRead = true
 				}
 				return fit != placeConflict
 			}
@@ -760,6 +815,18 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					}
 				}
 			}
+			textContain := func() float64 {
+				if b.tier == tierEmployer {
+					return containment(a, b)
+				}
+				return symmetricContainment(a, b)
+			}
+			cutMatch := func() bool {
+				if cutTitleOf(a, b) {
+					return true
+				}
+				return b.tier == tierJobBoard && cutTitleOf(b, a)
+			}
 			if related {
 				// A related company name only ever makes a Duplicate: the same
 				// role, a place that fits, and the text (window or containment).
@@ -769,7 +836,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				m.widen |= widenCompany
 				markPlace(&m)
 				if m.score < NearDupDuplicate {
-					if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+					if m.contain = textContain(); m.contain < NearDupDuplicate {
 						continue
 					}
 					m.widen |= widenText
@@ -777,30 +844,30 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				addDup(m)
 				// A same-role pass under a related name counts for the one-role
 				// check too: the copy's title is that posting's role, not a cut.
-				rolePass = rolePass || onto
+				rolePass = rolePass || crossBoard
 				continue
 			}
 			switch {
 			case m.score >= NearDupDuplicate && sameRole && placeFits():
 				markPlace(&m)
 				addDup(m)
-				rolePass = rolePass || onto
+				rolePass = rolePass || crossBoard
 			case m.score >= NearDupDuplicate && sameRole:
-				if better(m, sib, haveSib) {
+				if !viaDemoted && better(m, sib, haveSib) {
 					sib, haveSib = m, true
 				}
 			default:
 				// A job board's copy whose window overlap is under the bar (or
-				// whose title its source cut) may still be the employer's
-				// posting: its window contained in the other's whole text, or
-				// the cut title a prefix of the employer's. Either way its
-				// annotation below is judged on the window, as before.
-				if onto && (sameRole || cutTitleOf(a, b)) && placeFits() {
+				// whose title its source cut) may still be a cross-board copy:
+				// its window contained in the other's whole text, or the cut
+				// title a prefix of the full title. Either way its annotation
+				// below is judged on the window, as before.
+				if crossBoard && (sameRole || cutMatch()) && placeFits() {
 					w := m
 					markPlace(&w)
 					pass := w.score >= NearDupDuplicate
 					if !pass {
-						w.contain = containment(a, b)
+						w.contain = textContain()
 						if pass = w.contain >= NearDupDuplicate; pass {
 							w.widen |= widenText
 						}
@@ -814,7 +881,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						cutPass = append(cutPass, w)
 					}
 				}
-				if m.score >= NearDupCandidate && better(m, cand, haveCand) {
+				if !viaDemoted && m.score >= NearDupCandidate && better(m, cand, haveCand) {
 					cand, haveCand = m, true
 				}
 			}
@@ -851,6 +918,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			dup, haveDup = shown, haveShown
 		}
 	}
+	if haveDup && a.tier == tierJobBoard && len(d.clusterMembers[dup.j]) >= NearDupClusterMaxSize {
+		haveDup = false
+	}
 	// The owner's marks and work are read only for a would-be duplicate.
 	protected := haveDup && !waiting && (d.opt.Protected != nil && d.opt.Protected(a.rec.Key) ||
 		digested && d.opt.WorkedOn != nil && d.opt.WorkedOn(a.rec.Key, d.recs[dup.j].rec.Key))
@@ -876,6 +946,9 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	case haveDup && !protected && !waiting:
 		o.demoted = true
 		o.event = duplicateEvent(d.now, a, d.recs[dup.j], dup)
+		if a.tier == tierJobBoard {
+			d.addToCluster(dup.j, i)
+		}
 		rep.Duplicates++
 		if dup.widened {
 			rep.PlaceWidened++
@@ -1084,6 +1157,8 @@ func scoreText(f float64) string { return strconv.FormatFloat(f, 'f', 2, 64) }
 func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 	method, score := DupMethodShingle, m.score
 	switch {
+	case m.byURL:
+		method = DupMethodURL
 	case m.widen&(widenCompany|widenText|widenTitle) != 0:
 		method = DupMethodBoardFit
 	case m.widened || m.widen != 0:

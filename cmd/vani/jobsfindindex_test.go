@@ -227,3 +227,38 @@ func TestLinkIndexIgnoresTextMarksAndAnnotations(t *testing.T) {
 		}
 	}
 }
+
+// jobsfindindex (joburl.ParseCanonical) and reconcile_identity
+// (joburl.CanonicalKey) share one canonicalisation helper and produce identical
+// canonical keys for Workday, Lever, Ashby, Greenhouse, and short-ID posting URLs.
+func TestLinkIndexAndIdentityShareCanonicalKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"workday tenant", "http://acme.wd5.myworkdayjobs.com/en-US/careers/details/Engineer_JR1/apply/applyManually?utm_source=x", "https://acme.wd5.myworkdayjobs.com/careers/job/Engineer_JR1"},
+		{"workday shared", "https://wd5.myworkdaysite.com/fr-FR/recruiting/acme/careers/job/Austin/Engineer_JR1", "https://wd5.myworkdaysite.com/recruiting/acme/careers/job/Engineer_JR1"},
+		{"lever short id apply", "http://jobs.lever.co/acme/a1/apply?ref=dice", "https://jobs.lever.co/acme/a1"},
+		{"ashby application", "https://jobs.ashbyhq.com/acme/uuid-2/application", "https://jobs.ashbyhq.com/acme/uuid-2"},
+		{"greenhouse embed short id", "https://boards.greenhouse.io/embed/job_app?for=acme&token=42", "https://boards.greenhouse.io/acme/jobs/42"},
+		{"greenhouse job-boards host", "http://job-boards.greenhouse.io/acme/jobs/4012345/?utm_source=li", "https://boards.greenhouse.io/acme/jobs/4012345"},
+		{"query id param", "http://acme.example/careers/open/apply?gh_jid=77&utm_source=x", "https://acme.example/careers/open?gh_jid=77"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := joburl.ParseCanonical(tc.raw)
+			if err != nil {
+				t.Fatalf("ParseCanonical(%q): %v", tc.raw, err)
+			}
+			key, ok := joburl.CanonicalKey(tc.raw)
+			if !ok || key != tc.want || parsed.Key != key {
+				t.Fatalf("ParseCanonical.Key=%q CanonicalKey=(%q,%v), want %q", parsed.Key, key, ok, tc.want)
+			}
+			fromNorm := joburl.CanonicalFromNormalized(parsed.Norm)
+			if fromNorm.Key != key {
+				t.Fatalf("CanonicalFromNormalized.Key=%q, want %q", fromNorm.Key, key)
+			}
+		})
+	}
+}

@@ -47,28 +47,28 @@ func newLinkIndex(recs []ledger.Record) *linkIndex {
 		p := &recs[i].Posting
 		rec := int32(i)
 		ix.company[companyKey(p.Company)] = append(ix.company[companyKey(p.Company)], rec)
-		nu, uerr := joburl.Normalize(p.URL)
-		na, aerr := joburl.Normalize(p.ApplyURL)
+		cu, uerr := joburl.ParseCanonical(p.URL)
+		ca, aerr := joburl.ParseCanonical(p.ApplyURL)
 		if uerr == nil {
-			ix.exact[nu] = append(ix.exact[nu], exactRef{rec: rec})
+			ix.exact[cu.Norm] = append(ix.exact[cu.Norm], exactRef{rec: rec})
 		}
-		if aerr == nil && (uerr != nil || na != nu) {
-			ix.exact[na] = append(ix.exact[na], exactRef{rec: rec, apply: true})
+		if aerr == nil && (uerr != nil || ca.Norm != cu.Norm) {
+			ix.exact[ca.Norm] = append(ix.exact[ca.Norm], exactRef{rec: rec, apply: true})
 		}
 		for _, n := range [2]struct {
-			link string
-			ok   bool
-		}{{nu, uerr == nil}, {na, aerr == nil}} {
+			c  joburl.Canonical
+			ok bool
+		}{{cu, uerr == nil}, {ca, aerr == nil}} {
 			if !n.ok {
 				continue
 			}
-			if b, isSub := joburl.ApplyBase(n.link); isSub {
-				ix.sub[b] = appendOnce(ix.sub[b], rec)
+			if n.c.IsApply {
+				ix.sub[n.c.Base] = appendOnce(ix.sub[n.c.Base], rec)
 			} else {
-				ix.plain[n.link] = appendOnce(ix.plain[n.link], rec)
+				ix.plain[n.c.Norm] = appendOnce(ix.plain[n.c.Norm], rec)
 			}
-			if f, ok := joburl.WorkdayPosting(n.link); ok {
-				ix.fold[f] = appendOnce(ix.fold[f], rec)
+			if n.c.IsWorkday {
+				ix.fold[n.c.Workday] = appendOnce(ix.fold[n.c.Workday], rec)
 			}
 		}
 	}
@@ -90,7 +90,8 @@ func appendOnce(s []int32, rec int32) []int32 {
 // of the record's links is an application sub-page, the two cut back to the
 // same posting; else, for a Workday page, the same Workday posting.
 func (ix *linkIndex) hits(page string) []pageHit {
-	if ex := ix.exact[page]; len(ex) > 0 {
+	c := joburl.CanonicalFromNormalized(page)
+	if ex := ix.exact[c.Norm]; len(ex) > 0 {
 		out := make([]pageHit, len(ex))
 		for i, x := range ex {
 			out[i] = pageHit{rec: x.rec, on: matchedURL}
@@ -100,22 +101,18 @@ func (ix *linkIndex) hits(page string) []pageHit {
 		}
 		return out
 	}
-	pageBase, pageIsSub := joburl.ApplyBase(page)
-	if !pageIsSub {
-		pageBase = page
-	}
 	// A sub-page link whose base is the page's base matches either way; a
 	// plain link equal to the base matches only when the page is a sub-page
 	// (when it is not, that link is the page, an exact match).
-	base := ix.sub[pageBase]
-	if pageIsSub {
-		base = mergeRecs(base, ix.plain[pageBase])
+	base := ix.sub[c.Base]
+	if c.IsApply {
+		base = mergeRecs(base, ix.plain[c.Base])
 	}
 	if len(base) > 0 {
 		return hitsOn(base, matchedBase)
 	}
-	if f, ok := joburl.WorkdayPosting(page); ok {
-		return hitsOn(ix.fold[f], matchedPosting)
+	if c.IsWorkday {
+		return hitsOn(ix.fold[c.Workday], matchedPosting)
 	}
 	return nil
 }
