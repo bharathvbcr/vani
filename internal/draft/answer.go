@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/promptscrub"
 )
 
 // Answer answers a page's fact and choice questions ("Are you willing to
@@ -191,7 +192,7 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 	for k, i := range sent {
 		qs[k] = r.Questions[i]
 	}
-	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: answerMessage(r.Job, qs, post, ev, d.cfg.TargetSummary)}}}
+	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: answerMessage(r.Job, qs, post, ev, d.cfg.TargetSummary, d.scrub)}}}
 	req := llm.Request{Model: d.cfg.Model, System: answerSystemPrompt, Messages: []llm.Message{user}, MaxTokens: maxAnswerTokens(len(sent))}
 	shape(d.p, &req)
 	text, err := d.rawTurn(ctx, req)
@@ -227,7 +228,7 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 // are page text and sit inside the frame as one unmarked piece; everything
 // outside it is the seeker's own or ours (the question ids are generated here:
 // a field id from the page never reaches the prompt).
-func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, target string) string {
+func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, target string, sc ...promptscrub.Scrubber) string {
 	var b strings.Builder
 	if t := strings.TrimSpace(target); t != "" {
 		fmt.Fprintf(&b, "Target roles (written by the seeker): %s\n\n", t)
@@ -242,24 +243,32 @@ func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, targ
 			fmt.Fprintf(&b, "  - [e%d] %s\n", n, bl)
 		}
 	}
+	var scrub promptscrub.Scrubber
+	if len(sc) > 0 {
+		scrub = sc[0]
+	}
 	var in strings.Builder
 	for k, q := range qs {
-		fmt.Fprintf(&in, "q%d: %s\n", k+1, q.Label)
+		fmt.Fprintf(&in, "q%d: %s\n", k+1, scrub.Field(q.Label))
 		if len(q.Options) > 0 {
+			scrubbedOpts := make([]string, len(q.Options))
+			for i, o := range q.Options {
+				scrubbedOpts[i] = scrub.Field(o)
+			}
 			var opts bytes.Buffer
 			enc := json.NewEncoder(&opts)
 			enc.SetEscapeHTML(false)
-			_ = enc.Encode(q.Options) // []string always marshals
+			_ = enc.Encode(scrubbedOpts) // []string always marshals
 			fmt.Fprintf(&in, "  options: %s", opts.String())
 		}
 	}
-	if job.Company != "" {
-		fmt.Fprintf(&in, "Company: %s\n", job.Company)
+	if c := scrub.Field(job.Company); c != "" {
+		fmt.Fprintf(&in, "Company: %s\n", c)
 	}
-	if job.Title != "" {
-		fmt.Fprintf(&in, "Job title: %s\n", job.Title)
+	if t := scrub.Field(job.Title); t != "" {
+		fmt.Fprintf(&in, "Job title: %s\n", t)
 	}
-	writePosting(&in, post)
+	writePosting(&in, post, scrub)
 	b.WriteString("\n" + llmbackend.BeginMarker + "\n")
 	b.WriteString(llmbackend.Unmark(in.String()))
 	b.WriteString("\n" + llmbackend.EndMarker + "\n")

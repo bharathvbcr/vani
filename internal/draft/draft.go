@@ -35,6 +35,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
+	"github.com/bharathvbcr/Vani/internal/promptscrub"
 )
 
 // Bounds. All are ceilings.
@@ -208,7 +209,10 @@ type Config struct {
 	// MotivationNotes is the seeker's own non-identifying note on what they
 	// care about. Only motivation questions get it, as trusted text.
 	MotivationNotes string
-	Timeout         time.Duration
+	// HeaderStrings are the owner's header strings (e.g. from kb.bank) to
+	// redact from untrusted page text before it enters a prompt.
+	HeaderStrings []string
+	Timeout       time.Duration
 }
 
 // Drafter drafts answers from a fixed knowledge-base snapshot.
@@ -217,6 +221,7 @@ type Drafter struct {
 	cfg    Config
 	kb     []Evidence
 	rarity map[string]float64 // per term, over kb entries; see rarityOf
+	scrub  promptscrub.Scrubber
 }
 
 // New validates cfg against the provider. kb may be empty (the draft then
@@ -241,7 +246,7 @@ func New(p llm.Provider, cfg Config, kb []Evidence) (*Drafter, error) {
 	if _, ok := p.Capability(cfg.Model); !ok {
 		return nil, fmt.Errorf("draft: provider %q does not serve model %q", p.Name(), cfg.Model)
 	}
-	return &Drafter{p: p, cfg: cfg, kb: kb, rarity: rarityOf(kb)}, nil
+	return &Drafter{p: p, cfg: cfg, kb: kb, rarity: rarityOf(kb), scrub: promptscrub.New(cfg.HeaderStrings)}, nil
 }
 
 // EvidenceCount is how many knowledge-base entries this drafter may cite.
@@ -332,7 +337,7 @@ func (d *Drafter) Draft(ctx context.Context, r Request) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, d.cfg.Timeout)
 	defer cancel()
-	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userMessage(r, post, motive, ev, d.cfg.TargetSummary, d.cfg.MotivationNotes)}}}
+	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userMessage(r, post, motive, ev, d.cfg.TargetSummary, d.cfg.MotivationNotes, d.scrub)}}}
 	req := llm.Request{
 		Model:     d.cfg.Model,
 		System:    systemPrompt,
@@ -546,7 +551,7 @@ func shape(p llm.Provider, req *llm.Request) { llmbackend.ShapeHigh(p, req) }
 
 // userMessage renders the turn. notes (whitespace-collapsed by New) reach
 // motivation questions only.
-func userMessage(r Request, post postingText, motive bool, ev []Evidence, target, notes string) string {
+func userMessage(r Request, post postingText, motive bool, ev []Evidence, target, notes string, sc ...promptscrub.Scrubber) string {
 	var b strings.Builder
 	if t := strings.TrimSpace(target); t != "" {
 		fmt.Fprintf(&b, "Target roles (written by the seeker): %s\n\n", t)
@@ -584,15 +589,19 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 			fmt.Fprintf(&b, "  - %s\n", bl)
 		}
 	}
+	var scrub promptscrub.Scrubber
+	if len(sc) > 0 {
+		scrub = sc[0]
+	}
 	var in strings.Builder
-	fmt.Fprintf(&in, "Question: %s\n", r.Question)
-	if r.Job.Company != "" {
-		fmt.Fprintf(&in, "Company: %s\n", r.Job.Company)
+	fmt.Fprintf(&in, "Question: %s\n", scrub.Field(r.Question))
+	if c := scrub.Field(r.Job.Company); c != "" {
+		fmt.Fprintf(&in, "Company: %s\n", c)
 	}
-	if r.Job.Title != "" {
-		fmt.Fprintf(&in, "Job title: %s\n", r.Job.Title)
+	if t := scrub.Field(r.Job.Title); t != "" {
+		fmt.Fprintf(&in, "Job title: %s\n", t)
 	}
-	writePosting(&in, post)
+	writePosting(&in, post, scrub)
 	// Unmarked as one piece, so a marker split across fields or lines is caught too.
 	b.WriteString("\n" + llmbackend.BeginMarker + "\n")
 	b.WriteString(llmbackend.Unmark(in.String()))
@@ -601,10 +610,10 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 }
 
 // writePosting renders the posting excerpt by section, for inside the frame.
-func writePosting(in *strings.Builder, post postingText) {
+func writePosting(in *strings.Builder, post postingText, scrub promptscrub.Scrubber) {
 	switch {
 	case !post.sectioned:
-		if t := post.text(); t != "" {
+		if t := scrub.Posting(post.text()); t != "" {
 			in.WriteString("Posting:\n" + t)
 		}
 	default:
@@ -613,7 +622,7 @@ func writePosting(in *strings.Builder, post postingText) {
 			{"Posting, about the role:", kindRole},
 			{"Posting, other text:", kindOther},
 		} {
-			if t := post.text(blk.kind); t != "" {
+			if t := scrub.Posting(post.text(blk.kind)); t != "" {
 				in.WriteString(blk.label + "\n" + t)
 			}
 		}

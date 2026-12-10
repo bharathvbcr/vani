@@ -14,6 +14,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
+	"github.com/bharathvbcr/Vani/internal/promptscrub"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 )
 
@@ -162,7 +163,17 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout}, evidence)
+	var headerStrings []string
+	if cfg.KB.Bank != "" {
+		headerStrings = promptscrub.BankHeaderStrings(cfg.KB.Bank)
+	}
+	d, err := draft.New(p, draft.Config{
+		Model:           cfg.LLM.Model,
+		TargetSummary:   cfg.TargetSummary,
+		MotivationNotes: cfg.MotivationNotes,
+		HeaderStrings:   headerStrings,
+		Timeout:         timeout,
+	}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}
