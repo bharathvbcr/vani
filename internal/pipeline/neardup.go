@@ -316,17 +316,18 @@ type dupRec struct {
 	fullDone   bool
 	relSkipped bool        // relatedMatches: the guard left some of the lookup out
 	cutOK      bool        // markCutTitles: a cut title the cut-title rule may read as one
+	plOnce     sync.Once
 	pl         *placeParse // place: the location parsed once, for boardPlaceFit
 	tier       int8        // tierEmployer or tierJobBoard (tierOf)
 	subj       subjKind    // what the stage may do to it (subjectOf)
 }
 
-// place is the record's location parsed for boardPlaceFit, once. It is only
-// called from the decide phase, on one goroutine.
+// place is the record's location parsed for boardPlaceFit, once. It is safe
+// for concurrent calls from the pre-warm workers and the decide phase.
 func (d *dupRec) place() *placeParse {
-	if d.pl == nil {
+	d.plOnce.Do(func() {
 		d.pl = parsePlace(d.rec.Posting)
-	}
+	})
 	return d.pl
 }
 
@@ -1121,10 +1122,14 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 
 // titleMatches are the postings of a's company ranked before it whose titles overlap
 // a's by NearDupTitleMin, closest first, at most NearDupMaxCandidates of them.
-// capped says some were left out. A title its source cut inside a bracket
-// (a.cutTitle) finds employer postings by its words without that bracket, and
-// any other posting by its title as served, so a match between two job-board
-// postings is the same as without the cut-title rule.
+// When more than NearDupMaxCandidates match, location-compatible postings rank
+// ahead of other locations before truncation (exact looseLocation first, then
+// job-board-to-employer boardPlaceFit matches, then other locations), preserving
+// title overlap and rank order within each tier. capped says some were left out.
+// A title its source cut inside a bracket (a.cutTitle) finds employer postings
+// by its words without that bracket, and any other posting by its title as
+// served, so a match between two job-board postings is the same as without the
+// cut-title rule.
 func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) (out []dupMatch, capped bool) {
 	count := func(words textsim.Set) map[int]int {
 		shared := map[int]int{}
@@ -1162,11 +1167,33 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) 
 			out = append(out, dupMatch{j: j, score: sim})
 		}
 	}
+	if len(out) > NearDupMaxCandidates {
+		type rankedMatch struct {
+			m    dupMatch
+			tier uint8
+		}
+		ranked := make([]rankedMatch, len(out))
+		for k, m := range out {
+			b := recs[m.j]
+			tier := uint8(2)
+			switch {
+			case a.loc == b.loc:
+				tier = 0
+			case a.tier == tierJobBoard && b.tier == tierEmployer && placeFitOf(a.place(), b.place()) != placeConflict:
+				tier = 1
+			}
+			ranked[k] = rankedMatch{m: m, tier: tier}
+		}
+		slices.SortFunc(ranked, func(x, y rankedMatch) int {
+			return cmp.Or(cmp.Compare(x.tier, y.tier), cmp.Compare(y.m.score, x.m.score), cmp.Compare(x.m.j, y.m.j))
+		})
+		for k := range NearDupMaxCandidates {
+			out[k] = ranked[k].m
+		}
+		return out[:NearDupMaxCandidates], true
+	}
 	slices.SortFunc(out, func(x, y dupMatch) int {
 		return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(x.j, y.j))
 	})
-	if len(out) > NearDupMaxCandidates {
-		return out[:NearDupMaxCandidates], true
-	}
 	return out, false
 }

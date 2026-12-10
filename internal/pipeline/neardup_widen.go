@@ -200,21 +200,24 @@ func buildRelIndex(recs []*dupRec) relIndex {
 	return ix
 }
 
-// relatedMatches are the employer postings ranked before job-board posting a
-// with a's role under a related company name (relatedCompany), in rank order,
-// at most NearDupMaxCandidates of them; capped says some were left out. Any
-// other posting has none. skipped says the guard left some of the lookup out:
-// a wide index key, or a name related to more than NearDupRelatedMaxNames
-// employer names, which then returns no match at all. Every loop is bounded
-// before its per-entry work: a's keys, at most NearDupRelatedMaxNames names a
-// key, one relatedCompany per name, and at most NearDupMaxCandidates+1
-// postings a name. The cap keeps the highest ranked rather than the closest:
-// with at most NearDupRelatedMaxNames names of one role, a capped list is one
-// employer posting the role more than NearDupMaxCandidates times.
+// relatedMatches are the location-compatible employer postings ranked before
+// job-board posting a with a's role under a related company name
+// (relatedCompany), exact looseLocation matches ahead of boardPlaceFit matches
+// and then in rank order, at most NearDupMaxCandidates of them; capped says
+// some compatible postings were left out. Conflicting places are skipped here
+// because decide never folds or annotates related-company pairs whose places
+// conflict. Any other posting has none. skipped says the guard left some of
+// the lookup out: a wide index key, or a name related to more than
+// NearDupRelatedMaxNames employer names, which then returns no match at all.
 func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
 	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
 		return nil, false, false
 	}
+	type rankedMatch struct {
+		j    int
+		tier uint8
+	}
+	var matches []rankedMatch
 	var names []string
 	related := 0
 	for _, k := range relKeys(a.role, a.company) {
@@ -233,22 +236,40 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 			if related++; related > NearDupRelatedMaxNames {
 				return nil, false, true
 			}
-			for n, j := range g.idx {
-				if j >= i || n > NearDupMaxCandidates {
+			for _, j := range g.idx {
+				if j >= i {
 					break
 				}
-				if recs[j].rec.Key == a.rec.Key {
+				b := recs[j]
+				if b.rec.Key == a.rec.Key {
 					continue // never its own survivor (a key listed twice)
 				}
-				out = append(out, dupMatch{j: j})
+				tier := uint8(0)
+				if a.loc != b.loc {
+					if placeFitOf(a.place(), b.place()) == placeConflict {
+						continue
+					}
+					tier = 1
+				}
+				matches = append(matches, rankedMatch{j: j, tier: tier})
 			}
 		}
 	}
-	slices.SortFunc(out, func(x, y dupMatch) int { return cmp.Compare(x.j, y.j) })
-	if len(out) > NearDupMaxCandidates {
-		return out[:NearDupMaxCandidates], true, skipped
+	slices.SortFunc(matches, func(x, y rankedMatch) int {
+		return cmp.Or(cmp.Compare(x.tier, y.tier), cmp.Compare(x.j, y.j))
+	})
+	if len(matches) > NearDupMaxCandidates {
+		matches = matches[:NearDupMaxCandidates]
+		capped = true
 	}
-	return out, false, skipped
+	if len(matches) == 0 {
+		return nil, capped, skipped
+	}
+	out = make([]dupMatch, len(matches))
+	for k, m := range matches {
+		out[k] = dupMatch{j: m.j}
+	}
+	return out, capped, skipped
 }
 
 // titleCutRunes is where a job board cuts the titles it serves, in runes,
