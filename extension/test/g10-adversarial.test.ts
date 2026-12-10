@@ -95,6 +95,7 @@ describe("adversarial: sender shapes", () => {
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
     jobRow: { url: own }, jobKey: { url: own }, frameReady: {}, resumeGet: { url: own }, resumePreview: {},
     resumeShow: { name: "R.pdf", pdf: pdfOf(32) }, attachResume: { name: "R.pdf", pdf: pdfOf(32), pickedAt: "" },
+    submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
   };
 
   test("the manifest has one tabless context (the popup): no options page, offscreen document, side panel, devtools page or externally_connectable, in either build", () => {

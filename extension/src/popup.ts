@@ -1933,13 +1933,14 @@ $("#submit-page")?.addEventListener("click", async () => {
   if (!button || button.disabled) return;
   const done = busy(button, "Submitting…");
   try {
-    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
-      { type: "submitPage", armed: true },
-      { registered },
-    );
-    const reply = r.answered.map(a => a.reply).find(x => x && (x.sent === true || typeof x.code === "string" || typeof x.error === "string"));
-    if (!reply) {
-      status(r.failed[0]?.error ?? "Submit did not get an answer from the page", "error");
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const reply = await bg<{ sent?: boolean; code?: string; detail?: string; error?: string }>({
+      type: "submitPage",
+      armed: true,
+      ...(typeof tab?.id === "number" ? { tabId: tab.id } : {}),
+    });
+    if (!reply || typeof reply !== "object") {
+      status("Submit did not get an answer from the page", "error");
       return;
     }
     if (reply.sent === true) status("Submitted. A confirmation is on the page. This does not mark the job Applied.", "ok");
