@@ -103,3 +103,20 @@ func TestSortJobsNaNAndEmpty(t *testing.T) {
 }
 
 func nanF() float64 { var z float64; return z / z }
+
+func TestDiversifyLocationAndCompanyVariants(t *testing.T) {
+	sel := []Selected{
+		{Job: Job{Key: "gh:acme:1", Company: "Acme", Title: "Senior C++ Engineer", Location: "San Francisco, CA"}},
+		{Job: Job{Key: "gh:acme:2", Company: "Acme, Inc.", Title: "Senior C++ Engineer", Location: "San Francisco, California"}},
+		{Job: Job{Key: "gh:acme:3", Company: "Acme", Title: "Senior C# Engineer", Location: "San Francisco, CA"}},
+		{Job: Job{Key: "gh:acme:4", Company: "Acme", Title: "Senior C++ Engineer", Location: "New York, NY"}},
+		{Job: Job{Key: "gh:acme:5", Company: "Acme", Title: "Senior C++ Engineer", Location: "San Francisco, CA", Remote: true}},
+	}
+	got := Diversify(sel, "new", "default")
+	if len(got) != 4 {
+		t.Fatalf("got %d rows, want 4 (only exact location+title+company collapses): %+v", len(got), got)
+	}
+	if got[0].Job.Key != "gh:acme:1" || got[0].Job.Similar != 1 {
+		t.Errorf("first row %+v, want key gh:acme:1 with Similar=1", got[0].Job)
+	}
+}

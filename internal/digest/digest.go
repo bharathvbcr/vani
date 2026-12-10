@@ -257,9 +257,9 @@ func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer) 
 // topOpen is up to n roles already digested, still listed and not marked
 // (saved roles have their own section; hidden and applied ones are done), by
 // Relevance, then Score, then key (jobinsight.CompareRelevance), diversified
-// (jobinsight.Diversify). similar counts, per listed role, the roles collapsed
-// into it.
-func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, n int) (top []ledger.Record, similar map[posting.Key]int) {
+// (jobinsight.Diversify). similar lists, per representative role, the roles
+// collapsed into it.
+func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, n int) (top []ledger.Record, similar map[posting.Key][]ledger.Record) {
 	if n <= 0 {
 		return nil, nil
 	}
@@ -274,10 +274,17 @@ func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, n i
 	})
 	rows := diverse(out)
 	top = make([]ledger.Record, 0, min(n, len(rows)))
-	similar = map[posting.Key]int{}
+	similar = map[posting.Key][]ledger.Record{}
 	for _, row := range rows[:min(n, len(rows))] {
-		top = append(top, out[row.Index])
-		similar[out[row.Index].Key] = len(row.Similar)
+		rep := out[row.Index]
+		top = append(top, rep)
+		if len(row.Similar) > 0 {
+			sibs := make([]ledger.Record, len(row.Similar))
+			for idx, i := range row.Similar {
+				sibs[idx] = out[i]
+			}
+			similar[rep.Key] = sibs
+		}
 	}
 	return top, similar
 }
@@ -289,13 +296,20 @@ func diverse(recs []ledger.Record) []jobinsight.DiverseRow {
 	return jobinsight.Diversify(len(recs),
 		func(i int) string { return recs[i].Posting.Company },
 		func(i int) string { return recs[i].Posting.Title },
+		func(i int) string { return recs[i].Posting.Location },
+		func(i int) bool { return recs[i].Posting.Remote },
 		jobinsight.DiversityPerCompany, jobinsight.DiversityWindow)
 }
 
-// writeSimilar says how many roles a row stands for besides itself.
-func writeSimilar(b *strings.Builder, n int) {
-	if n > 0 {
-		fmt.Fprintf(b, "- Similar: %d more listing(s) of this title at this company\n", n)
+// writeSimilar lists the roles collapsed into a row, each with its escaped
+// location, source (when from a job board), and clickable URL.
+func writeSimilar(b *strings.Builder, siblings []ledger.Record, indent string) {
+	if len(siblings) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%s- Similar: %d more listing(s) of this title at this company:\n", indent, len(siblings))
+	for _, s := range siblings {
+		fmt.Fprintf(b, "%s  - %s%s: %s\n", indent, Where(s.Posting), viaSource(s.Key), linkLine(s.Posting.URL))
 	}
 }
 
@@ -518,11 +532,19 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 		// Digested and does not come back tomorrow.
 		for _, row := range diverse(ranked) {
 			r := ranked[row.Index]
-			writeRoleSimilar(&b, r, len(row.Similar))
+			var sibs []ledger.Record
+			if len(row.Similar) > 0 {
+				sibs = make([]ledger.Record, len(row.Similar))
+				for idx, i := range row.Similar {
+					sibs[idx] = ranked[i]
+				}
+			}
+			writeRoleSimilar(&b, r, sibs)
 			keys = append(keys, r.Key)
 			show(r, SectionRanked)
-			for _, i := range row.Similar {
-				keys = append(keys, ranked[i].Key)
+			for _, sib := range sibs {
+				keys = append(keys, sib.Key)
+				show(sib, SectionRanked)
 			}
 		}
 	}
@@ -564,16 +586,21 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 		b.WriteString("The best roles listed before and still open, by fit alone: age is left out, so a strong role does not sink because it is a few weeks old.\n\n")
 		for _, r := range top {
 			writeBrief(&b, r, sc.score(r), "")
-			if n := similar[r.Key]; n > 0 {
-				fmt.Fprintf(&b, "  - Similar: %d more listing(s) of this title at this company\n", n)
-			}
+			sibs := similar[r.Key]
+			writeSimilar(&b, sibs, "  ")
 			show(r, SectionTopOpen)
+			for _, sib := range sibs {
+				show(sib, SectionTopOpen)
+			}
 		}
 		b.WriteString("\n")
 	}
 	skip := make(map[posting.Key]bool, len(top))
 	for _, r := range top {
 		skip[r.Key] = true
+		for _, sib := range similar[r.Key] {
+			skip[sib.Key] = true
+		}
 	}
 	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore)); len(ex) > 0 {
 		fmt.Fprintf(&b, "## Explore (%d)\n\n", len(ex))
@@ -755,10 +782,10 @@ func Where(p posting.Posting) string {
 	return "location not listed"
 }
 
-func writeRole(b *strings.Builder, r ledger.Record) { writeRoleSimilar(b, r, 0) }
+func writeRole(b *strings.Builder, r ledger.Record) { writeRoleSimilar(b, r, nil) }
 
 // writeRoleSimilar is writeRole for a row that stands for similar more roles.
-func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
+func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar []ledger.Record) {
 	p := r.Posting
 	fmt.Fprintf(b, "### %s at %s\n\n", Escape(p.Title, maxFieldRunes), Escape(p.Company, maxFieldRunes))
 
@@ -798,7 +825,7 @@ func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
 	if IsUnsure(r) {
 		fmt.Fprintf(b, "- Why unsure: %s\n", WhyUnsure(r.Annotations))
 	}
-	writeSimilar(b, similar)
+	writeSimilar(b, similar, "")
 	if ex := strings.TrimSpace(r.Annotations[ledger.AnnExplanation]); ex != "" {
 		fmt.Fprintf(b, "\n%s\n", Escape(ex, maxExplainLen))
 	}

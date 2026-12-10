@@ -220,12 +220,6 @@ type NearDupReport struct {
 	SetupTook, CompareTook, SimilarityTook time.Duration
 }
 
-// legalSuffixes are dropped from the end of a company name.
-var legalSuffixes = map[string]bool{
-	"inc": true, "llc": true, "ltd": true, "corp": true, "co": true, "gmbh": true, "plc": true,
-	"corporation": true, "incorporated": true,
-}
-
 var (
 	bracketed   = regexp.MustCompile(`\([^)]*\)|\[[^\]]*\]|\{[^}]*\}`)
 	modeTail    = regexp.MustCompile(`\s[-–—|]\s*(remote|hybrid|on-?site)\s*$`)
@@ -236,13 +230,7 @@ var (
 )
 
 // looseCompany is a company name without punctuation and legal suffixes.
-func looseCompany(s string) string {
-	ws := textsim.Words(truncateBytes(s, maxLooseCompanyBytes), maxLooseCompanyBytes)
-	for len(ws) > 1 && legalSuffixes[ws[len(ws)-1]] {
-		ws = ws[:len(ws)-1]
-	}
-	return strings.Join(ws, " ")
-}
+func looseCompany(s string) string { return textsim.LooseCompany(s) }
 
 // looseTitleWords are the words of a title that name the role: without
 // bracketed segments, a trailing work-mode tag and requisition numbers.

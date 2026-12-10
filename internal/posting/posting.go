@@ -196,7 +196,7 @@ func hashOf(s string) string {
 // deliberately simple and stable: changing it re-keys every fallback posting.
 func norm(s string) string { return fold(s, false) }
 
-// normTitle is norm for job titles, which keeps the punctuation that names a
+// NormTitle is norm for job titles, which keeps the punctuation that names a
 // language: "++" right after a word (C++, G++), "#" right after a one-letter
 // word (C#, F#, J#) and a "." that begins a word before a letter (.NET).
 // Without it "Senior C++ Engineer" and "Senior C# Engineer" fold to one title
@@ -204,7 +204,9 @@ func norm(s string) string { return fold(s, false) }
 // is a seniority mark ("Staff+") or a joiner ("Data+AI"), and "Sr. Engineer"
 // still matches "Sr Engineer". Titles that hold none of these keep the key
 // they had before.
-func normTitle(s string) string { return fold(s, true) }
+func NormTitle(s string) string { return fold(s, true) }
+
+func normTitle(s string) string { return NormTitle(s) }
 
 func fold(s string, tech bool) string {
 	rs := []rune(strings.ToLower(s))

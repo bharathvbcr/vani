@@ -122,12 +122,17 @@ func TestDigestDiversity(t *testing.T) {
 		t.Errorf("heading must count every role:\n%s", md)
 	}
 
-	dup := []ledger.Record{
-		aged(rec("gh:a:1", posting.Explained, "ML  Engineer", fit("strong_fit")), 1),
-		aged(rec("gh:a:2", posting.Explained, "ml engineer!", fit("strong_fit")), 1),
-		aged(rec("gh:a:3", posting.Explained, "Data Engineer", fit("strong_fit")), 1),
-	}
-	md, keys = Render(dup, nil, day, Counts{})
+	r1 := aged(rec("gh:a:1", posting.Explained, "ML  Engineer", fit("strong_fit")), 0)
+	r1.Posting.Location = "San Francisco, CA"
+	r1.Posting.URL = "https://acme.example/jobs/1"
+	r2 := aged(rec("dc:dice:2", posting.Explained, "ml engineer!", fit("strong_fit")), 1)
+	r2.Posting.Location = "San Francisco, California"
+	r2.Posting.URL = "https://dice.example/jobs/2"
+	r3 := aged(rec("gh:a:3", posting.Explained, "Data Engineer", fit("strong_fit")), 1)
+	r3.Posting.Location = "Austin, TX"
+	r3.Posting.URL = "https://acme.example/jobs/3"
+	dup := []ledger.Record{r1, r2, r3}
+	md, keys, shown := RenderShown(dup, nil, day, Counts{}, Options{})
 	if len(keys) != 3 {
 		t.Fatalf("collapsed roles must still be returned as new: %v", keys)
 	}
@@ -136,6 +141,49 @@ func TestDigestDiversity(t *testing.T) {
 	}
 	if !strings.Contains(md, "Similar: 1 more") {
 		t.Errorf("the collapsed row must carry a similar count:\n%s", md)
+	}
+	if !strings.Contains(md, "San Francisco, CA · via Dice: <https://dice.example/jobs/2>") {
+		t.Errorf("collapsed sibling must include location, source, and clickable URL:\n%s", md)
+	}
+	shownRanked := sectionKeys(shown, SectionRanked)
+	wantKeys := make([]string, len(keys))
+	for i, k := range keys {
+		wantKeys[i] = string(k)
+	}
+	if !slices.Equal(shownRanked, wantKeys) {
+		t.Errorf("Shown impressions %v must match keys marked Digested %v", shownRanked, wantKeys)
+	}
+
+	// Unsafe sibling URLs and Markdown in sibling locations are escaped.
+	u1 := aged(rec("gh:u:1", posting.Explained, "Systems Engineer", fit("strong_fit")), 0)
+	u1.Posting.Location = "[click](https://evil.example)"
+	u1.Posting.URL = "https://acme.example/u/1"
+	u2 := aged(rec("gh:u:2", posting.Explained, "Systems Engineer", fit("strong_fit")), 1)
+	u2.Posting.Location = "[click](https://evil.example)"
+	u2.Posting.URL = "javascript:alert(1)"
+	md, _, _ = RenderShown([]ledger.Record{u1, u2}, nil, day, Counts{}, Options{})
+	if strings.Contains(md, "javascript:") || !strings.Contains(md, "(no valid link)") {
+		t.Errorf("unsafe sibling URL must be refused:\n%s", md)
+	}
+	if strings.Contains(md, "[click](https://evil.example)") {
+		t.Errorf("sibling location Markdown must be escaped:\n%s", md)
+	}
+
+	// Distinct language tokens and distinct locations/remote modes never collapse.
+	distinct := []ledger.Record{
+		aged(rec("gh:a:cpp", posting.Explained, "Senior C++ Engineer", fit("strong_fit")), 1),
+		aged(rec("gh:a:cs", posting.Explained, "Senior C# Engineer", fit("strong_fit")), 1),
+		aged(rec("gh:a:ny", posting.Explained, "Senior C++ Engineer", fit("strong_fit")), 1),
+	}
+	distinct[0].Posting.Location = "San Francisco, CA"
+	distinct[1].Posting.Location = "San Francisco, CA"
+	distinct[2].Posting.Location = "New York, NY"
+	md, keys, shown = RenderShown(distinct, nil, day, Counts{}, Options{})
+	if len(keys) != 3 || len(sectionKeys(shown, SectionRanked)) != 3 {
+		t.Fatalf("keys=%v shown=%v", keys, shown)
+	}
+	if n := strings.Count(md, "\n### "); n != 3 {
+		t.Errorf("%d role rows, want 3 (distinct languages/locations must not collapse):\n%s", n, md)
 	}
 }
 
@@ -162,5 +210,24 @@ func TestTopOpenDiversity(t *testing.T) {
 	}
 	if big > 3 {
 		t.Errorf("%d BigCo roles in top open %v", big, got)
+	}
+
+	// Top open also renders inline sibling links and records Shown entries for siblings.
+	t1Ann := fit("strong_fit")
+	t1Ann[ledger.AnnRank], t1Ann[ledger.AnnCoverage] = "80", "80"
+	t1 := aged(rec("gh:top:1", posting.Digested, "Staff Engineer", t1Ann), 3)
+	t1.Posting.Company = "Acme"
+	t1.Posting.Location = "Seattle, WA"
+	t1.Posting.URL = "https://acme.example/top/1"
+	t2 := aged(rec("ad:us:2", posting.Digested, "Staff Engineer", fit("strong_fit")), 3)
+	t2.Posting.Company = "Acme, Inc."
+	t2.Posting.Location = "Seattle, Washington"
+	t2.Posting.URL = "https://adzuna.example/top/2"
+	md, _, shown := RenderShown([]ledger.Record{t1, t2}, nil, day, Counts{}, Options{TopOpen: 5})
+	if !strings.Contains(md, "  - Similar: 1 more listing(s) of this title at this company:\n    - Seattle, WA · via Adzuna: <https://adzuna.example/top/2>") {
+		t.Errorf("top open collapsed sibling must include inline link:\n%s", md)
+	}
+	if got := sectionKeys(shown, SectionTopOpen); !slices.Equal(got, []string{"gh:top:1", "ad:us:2"}) {
+		t.Errorf("top open shown %v, want both representative and sibling", got)
 	}
 }
