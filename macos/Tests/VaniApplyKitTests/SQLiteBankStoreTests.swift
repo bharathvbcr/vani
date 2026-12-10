@@ -158,4 +158,21 @@ final class SQLiteBankStoreTests: XCTestCase {
         XCTAssertEqual(again.bank.answers["overflow row"]?.fills, 3)
         XCTAssertEqual(again.bank.answers["kept row"]?.uses, 1)
     }
+
+    func testPersistsBankV2SectionAndEntryIndex() throws {
+        let store = try SQLiteBankStore(directory: try tempDir(self).appendingPathComponent("bank-v2"))
+        let weLoc = Answer(key: "work_experience#1|location", labels: ["location"], kind: .text, value: ["Seattle, WA"],
+                           sensitivity: .standard, signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-01T00:00:00.000Z",
+                           review: false, section: "work_experience", entryIndex: 1)
+        let eduLoc = Answer(key: "education#2|location", labels: ["location"], kind: .text, value: ["Boston, MA"],
+                            sensitivity: .standard, signatures: [], uses: 2, fills: 1, updatedAt: "2026-10-02T00:00:00.000Z",
+                            review: false, section: "education", entryIndex: 2)
+        _ = try store.patch(upsert: [weLoc, eduLoc], deleteKeys: [])
+        let snap = try store.read()
+        XCTAssertEqual(snap.bank.version, 2)
+        XCTAssertEqual(snap.bank.answers["work_experience#1|location"]?.section, "work_experience")
+        XCTAssertEqual(snap.bank.answers["work_experience#1|location"]?.entryIndex, 1)
+        XCTAssertEqual(snap.bank.answers["education#2|location"]?.section, "education")
+        XCTAssertEqual(snap.bank.answers["education#2|location"]?.entryIndex, 2)
+    }
 }

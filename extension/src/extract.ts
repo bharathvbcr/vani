@@ -12,7 +12,7 @@ import { inPromptPopup, isPromptInput, promptBox, promptIsMulti, promptValue } f
 import {
   type DatePart, type PanelCtx, assignSections, composeDate, composePhone, datePartRole, isPhoneCode, isPhoneNumber, stripEntryMark,
 } from "./sections";
-import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
+import { type WdEntry, byId, panelOf, sectionHeadingOf, sectionIdOf } from "./wdsections";
 import { readsAsApplicationDoc, uploadRoot, uploadSeen } from "./wdupload";
 
 export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
@@ -975,17 +975,20 @@ const MAX_SECTION_NAME = 40;
 
 function sectionName(section: Element): string {
   const id = sectionIdOf(section);
-  return clean(byId(section, id)?.textContent).slice(0, MAX_SECTION_NAME).trim() || id.replace(/-section$/, "").replace(/-+/g, " ").slice(0, MAX_SECTION_NAME).trim();
+  if (id) {
+    return clean(byId(section, id)?.textContent).slice(0, MAX_SECTION_NAME).trim() || id.replace(/-section$/, "").replace(/-+/g, " ").slice(0, MAX_SECTION_NAME).trim();
+  }
+  return clean(sectionHeadingOf(section)).slice(0, MAX_SECTION_NAME).trim();
 }
 
 /**
  * Number the fields of a scan by entry (sections.assignSections), given the fields in document order.
  *
- * A field inside one of Workday's repeatable-section entries is entry n of that section, n being the entry's position among
- * its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of the page
- * does). Its date is named for the section ("Work Experience From": a bare "From" or "Year" is asked by Work Experience and
- * by Education alike), and a label that appears more than once in one entry takes its occurrence ("Description 2") and is
- * marked `repeated`. Every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
+ * A field inside a Workday or heuristic repeatable-section entry is entry n of that section, n being the entry's position
+ * among its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of
+ * the page does). Its canonical section and entryIndex are recorded on FieldInfo, its split date is named for the section,
+ * and a label that appears more than once in one entry takes its occurrence ("Description 2") and is marked `repeated`.
+ * Every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
  */
 export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = new Map()): void {
   const ctx: Array<PanelCtx | undefined> = [];
@@ -993,9 +996,13 @@ export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = ne
   for (const r of refs) {
     const p = r.els[0] ? panelOf(r.els[0], cache) : null;
     if (!p) { ctx.push(undefined); continue; }
-    if (r.widget === "split-date") r.info.label = `${sectionName(p.section)} ${r.info.label}`;
-    r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
-    ctx.push({ n: p.ordinal });
+    if (r.widget === "split-date") {
+      const sName = sectionName(p.section);
+      if (sName) r.info.label = `${sName} ${r.info.label}`;
+    }
+    const secKey = sectionIdOf(p.section) || p.canonicalSection || "";
+    r.entry = { section: secKey, n: p.ordinal };
+    ctx.push({ n: p.ordinal, ...(p.canonicalSection ? { section: p.canonicalSection } : {}) });
     const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
     const group = inEntry.get(p.entry) ?? new Map<string, FieldRef[]>();
     inEntry.set(p.entry, group);

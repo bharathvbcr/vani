@@ -25,11 +25,13 @@ public enum BankValidator {
     }
 
     /// Validate a bank given as Foundation JSON objects (as JSONSerialization or Safari deliver it).
+    /// Dual-reads Bank v1 (deterministically migrating to v2) and Bank v2.
     public static func validate(_ raw: Any) throws -> Result {
         guard let r = raw as? [String: Any] else { throw BankError("bank is not an object") }
-        guard let version = r["version"], isNumber(version), (version as? NSNumber)?.doubleValue == 1 else {
-            throw BankError("bank version \(String(describing: r["version"] ?? "undefined")), want 1")
+        guard let versionRaw = r["version"], let version = strictInt(versionRaw), version == 1 || version == 2 else {
+            throw BankError("bank version \(String(describing: r["version"] ?? "undefined")), want 1 or 2")
         }
+        let isV1 = version == 1
         guard let answers = r["answers"] as? [String: Any] else { throw BankError("bank.answers is not an object") }
         if answers.count > Limits.maxAnswers {
             throw BankError("bank has \(answers.count) answers, max \(Limits.maxAnswers)")
@@ -44,7 +46,7 @@ public enum BankValidator {
         }
 
         var dropped = 0
-        // Sorted so a refusal names the same answer every time.
+        // Sorted so a refusal and v1 -> v2 migration are deterministic every time.
         for key in answers.keys.sorted() {
             let quoted = String(String(reflecting: key).prefix(60))
             guard let a = answers[key] as? [String: Any], let k = a["key"] as? String, k == key,
@@ -64,7 +66,30 @@ public enum BankValidator {
                 dropped += 1
                 continue
             }
-            bank.answers[key] = Answer(
+
+            var section: String? = nil
+            var entryIndex: Int? = nil
+            if !isV1 {
+                if let rawSection = a["section"] {
+                    guard let s = rawSection as? String, s.utf16.count <= 64 else {
+                        throw BankError("answer \(key): section malformed")
+                    }
+                    let normSec = canonicalSection(s)
+                    if !normSec.isEmpty { section = normSec }
+                }
+                if let rawEntry = a["entryIndex"] {
+                    guard let n = strictInt(rawEntry), n >= 1, n <= 99 else {
+                        throw BankError("answer \(key): entryIndex malformed")
+                    }
+                    entryIndex = n
+                }
+                if let parsed = parseStructuredKey(key) {
+                    if section == nil && !parsed.section.isEmpty { section = canonicalSection(parsed.section) }
+                    if entryIndex == nil { entryIndex = parsed.entryIndex }
+                }
+            }
+
+            var answer = Answer(
                 key: key,
                 labels: labels,
                 kind: kind,
@@ -78,8 +103,18 @@ public enum BankValidator {
                 postingKey: (a["postingKey"] as? String).flatMap { key in
                     let trimmed = String(key.prefix(2048))
                     return trimmed.isEmpty ? nil : trimmed
-                }
+                },
+                section: section,
+                entryIndex: entryIndex
             )
+            if isV1 {
+                answer = migrateV1Answer(answer)
+            }
+            if let existing = bank.answers[answer.key] {
+                bank.answers[answer.key] = mergeMigratedAnswer(existing, answer)
+            } else {
+                bank.answers[answer.key] = answer
+            }
         }
 
         let size = try bank.encoded().count
@@ -87,6 +122,131 @@ public enum BankValidator {
             throw BankError("answer bank is \(size) bytes, over the \(Limits.maxBankBytes)-byte limit; delete some answers")
         }
         return Result(bank: bank, droppedSecret: dropped)
+    }
+
+    // MARK: - Bank v2 Structured Keys & v1 Migration (parity with extension/src/sections.ts & bank.ts)
+
+    private static let structuredKeyRE = try! NSRegularExpression(pattern: #"^([a-z0-9_]*)#(\d{1,2})\|(.*)$"#)
+    private static let v1MarkRE = try! NSRegularExpression(pattern: #"(?:^| )vani section (\d{1,2})$"#)
+    private static let v1LegacyMarkRE = try! NSRegularExpression(pattern: #"(?:^| )section (\d{1,2})$"#)
+    private static let stripMarkRE = try! NSRegularExpression(pattern: #"\s*\(?\s*vani\s+section\s+\d{1,2}\s*\)?\s*$"#, options: [.caseInsensitive])
+
+    private static let sectionAliases: [(String, NSRegularExpression)] = [
+        ("work_experience", try! NSRegularExpression(pattern: #"\b(work\s+experience|employment\s+history|employment|professional\s+experience|career\s+history|job\s+history|work\s+history|experience|positions?|jobs?|employers?)\b"#)),
+        ("education", try! NSRegularExpression(pattern: #"\b(education|academic\s+(background|history)|schooling|schools?|degrees?|universit(y|ies)|colleges?)\b"#)),
+        ("languages", try! NSRegularExpression(pattern: #"\b(languages?|language\s+(skills|proficiency))\b"#)),
+        ("certifications", try! NSRegularExpression(pattern: #"\b(certifications?|certificates?|licenses?|credentials?)\b"#)),
+        ("websites", try! NSRegularExpression(pattern: #"\b(websites?|social\s+links?|online\s+profiles?|portfolio\s+links?|links?|urls?)\b"#)),
+        ("projects", try! NSRegularExpression(pattern: #"\b(projects?|publications?|research|portfolio)\b"#)),
+        ("references", try! NSRegularExpression(pattern: #"\b(references?|professional\s+references?)\b"#)),
+        ("skills", try! NSRegularExpression(pattern: #"\b(skills?|competencies)\b"#)),
+        ("awards", try! NSRegularExpression(pattern: #"\b(awards?|honors?|honours?|achievements?)\b"#)),
+        ("volunteer", try! NSRegularExpression(pattern: #"\b(volunteer(ing)?|community\s+service)\b"#)),
+    ]
+
+    public static func canonicalSection(_ raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.lowercased().hasSuffix("-section") {
+            cleaned = String(cleaned.dropLast(8))
+        }
+        cleaned = cleaned.replacingOccurrences(of: #"[-_]+"#, with: " ", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(of: #"\s+\d+$"#, with: "", options: .regularExpression)
+        let norm = Classifier.normalizeLabel(cleaned)
+        if norm.isEmpty { return "" }
+        let ns = norm as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        for (canon, re) in sectionAliases {
+            if re.firstMatch(in: norm, range: range) != nil { return canon }
+        }
+        let slug = norm.replacingOccurrences(of: #"\s+"#, with: "_", options: .regularExpression)
+        return String(slug.prefix(40)).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+    }
+
+    public static func stripEntryMark(_ label: String) -> String {
+        var s = label
+        for _ in 0..<4 {
+            let ns = s as NSString
+            let next = stripMarkRE.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+            if next == s { break }
+            s = next
+        }
+        return s
+    }
+
+    public static func structuredKey(section: String, entryIndex: Int, baseLabel: String) -> String {
+        let sec = canonicalSection(section)
+        let n = min(max(entryIndex, 1), 99)
+        let base = Classifier.normalizeLabel(stripEntryMark(baseLabel))
+        if base.isEmpty { return "" }
+        if sec.isEmpty && n <= 1 { return prefixUTF16(base, Limits.maxKeyChars) }
+        let prefix = sec.isEmpty ? "#\(n)|" : "\(sec)#\(n)|"
+        let maxBase = max(1, Limits.maxKeyChars - prefix.utf16.count)
+        let clipped = prefixUTF16(base, maxBase).trimmingCharacters(in: .whitespaces)
+        return "\(prefix)\(clipped)"
+    }
+
+    public static func parseStructuredKey(_ key: String) -> (section: String, entryIndex: Int, baseLabel: String)? {
+        let ns = key as NSString
+        guard let m = structuredKeyRE.firstMatch(in: key, range: NSRange(location: 0, length: ns.length)),
+              let n = Int(ns.substring(with: m.range(at: 2))), n >= 1 else { return nil }
+        return (ns.substring(with: m.range(at: 1)), n, ns.substring(with: m.range(at: 3)))
+    }
+
+    static func parseV1EntryMarker(_ normalized: String) -> (base: String, n: Int)? {
+        let ns = normalized as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        if let m = v1MarkRE.firstMatch(in: normalized, range: full),
+           let n = Int(ns.substring(with: m.range(at: 1))), n >= 2 {
+            return (ns.substring(to: m.range.location).trimmingCharacters(in: .whitespaces), n)
+        }
+        if let lm = v1LegacyMarkRE.firstMatch(in: normalized, range: full),
+           let n = Int(ns.substring(with: lm.range(at: 1))), n >= 2 {
+            return (ns.substring(to: lm.range.location).trimmingCharacters(in: .whitespaces), n)
+        }
+        return nil
+    }
+
+    public static func migrateV1Answer(_ ans: Answer) -> Answer {
+        guard let marker = parseV1EntryMarker(ans.key), marker.base.utf16.count >= 2 else { return ans }
+        let newKey = structuredKey(section: "", entryIndex: marker.n, baseLabel: marker.base)
+        var cleanLabels: [String] = []
+        for l in ans.labels {
+            let norm = Classifier.normalizeLabel(l)
+            let clean: String
+            if let lm = parseV1EntryMarker(norm), lm.base.utf16.count >= 2 {
+                clean = lm.base
+            } else {
+                clean = Classifier.normalizeLabel(stripEntryMark(l))
+            }
+            if !clean.isEmpty && !cleanLabels.contains(clean) {
+                cleanLabels.append(clean)
+                if cleanLabels.count > Limits.maxLabels { cleanLabels.removeFirst() }
+            }
+        }
+        if cleanLabels.isEmpty { cleanLabels = [marker.base] }
+        var out = ans
+        out.key = newKey
+        out.labels = cleanLabels
+        out.entryIndex = marker.n
+        return out
+    }
+
+    private static func mergeMigratedAnswer(_ existing: Answer, _ incoming: Answer) -> Answer {
+        let incomingWins = incoming.updatedAt > existing.updatedAt
+            || (incoming.updatedAt == existing.updatedAt && incoming.uses > existing.uses)
+        var win = incomingWins ? incoming : existing
+        let lose = incomingWins ? existing : incoming
+        for l in lose.labels where !l.isEmpty && !win.labels.contains(l) {
+            win.labels.append(l)
+            if win.labels.count > Limits.maxLabels { win.labels.removeFirst() }
+        }
+        for s in lose.signatures where !s.isEmpty && !win.signatures.contains(s) {
+            win.signatures.append(s)
+            if win.signatures.count > Limits.maxSignatures { win.signatures.removeFirst() }
+        }
+        win.uses = max(win.uses, lose.uses)
+        win.fills = max(win.fills, lose.fills)
+        return win
     }
 
     /// Validate a bank given as JSON text (an import file).

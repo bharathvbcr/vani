@@ -330,9 +330,29 @@ public enum NativeProtocol {
             let updatedAt = try optional(row, "updatedAt", String.self, row: i) ?? isoNow()
             let review = try optional(row, "review", Bool.self, row: i) ?? false
             let postingKey = (try optional(row, "postingKey", String.self, row: i)).flatMap { $0.isEmpty ? nil : String($0.prefix(2048)) }
+            var section: String? = nil
+            if let rawSection = row["section"] {
+                guard let s = rawSection as? String, s.utf16.count <= 64 else {
+                    throw BankError("upsert row \(i): section has the wrong type")
+                }
+                let normSec = BankValidator.canonicalSection(s)
+                if !normSec.isEmpty { section = normSec }
+            }
+            var entryIndex: Int? = nil
+            if let rawEntry = row["entryIndex"] {
+                guard let n = BankValidator.strictInt(rawEntry), n >= 1, n <= 99 else {
+                    throw BankError("upsert row \(i): entryIndex is not a valid integer")
+                }
+                entryIndex = n
+            }
+            if let parsed = BankValidator.parseStructuredKey(key) {
+                if section == nil && !parsed.section.isEmpty { section = BankValidator.canonicalSection(parsed.section) }
+                if entryIndex == nil { entryIndex = parsed.entryIndex }
+            }
             let sens = Classifier.classify(kind: kind, label: ([key] + labels).joined(separator: " "), name: "", autocomplete: "")
             out.append(Answer(key: key, labels: labels, kind: kind, value: value, sensitivity: sens, signatures: signatures,
-                              uses: uses, fills: fills, updatedAt: updatedAt, review: review, postingKey: postingKey))
+                              uses: uses, fills: fills, updatedAt: updatedAt, review: review, postingKey: postingKey,
+                              section: section, entryIndex: entryIndex))
         }
         return out
     }

@@ -20,7 +20,7 @@ final class BankValidatorTests: XCTestCase {
 
     func testRefusesMalformedShapes() {
         refused([1, 2], "not an object")
-        refused(bankJSON([], version: 2), "version")
+        refused(bankJSON([], version: 3), "version")
         refused(bankJSON([], version: "1"), "version")
         refused(bankJSON([], version: true), "version") // JSON true is not 1
         refused(["version": 1, "answers": []], "answers is not an object")
@@ -120,5 +120,43 @@ final class BankValidatorTests: XCTestCase {
         let again = try BankValidator.validate(r.bank)
         XCTAssertEqual(again.bank, r.bank)
         XCTAssertFalse(String(decoding: try r.bank.encoded(), as: UTF8.self).contains(#"\/"#))
+    }
+
+    func testAcceptsBankV2WithSectionAndEntryIndex() throws {
+        let raw = bankJSON([
+            answerJSON("work_experience#1|location", labels: ["location"], value: ["Seattle, WA"], extra: ["section": "work_experience", "entryIndex": 1]),
+            answerJSON("education#2|location", labels: ["location"], value: ["Boston, MA"], extra: ["section": "education", "entryIndex": 2]),
+        ], version: 2)
+        let r = try BankValidator.validate(raw)
+        XCTAssertEqual(r.bank.version, 2)
+        XCTAssertEqual(r.bank.answers["work_experience#1|location"]?.section, "work_experience")
+        XCTAssertEqual(r.bank.answers["work_experience#1|location"]?.entryIndex, 1)
+        XCTAssertEqual(r.bank.answers["education#2|location"]?.section, "education")
+        XCTAssertEqual(r.bank.answers["education#2|location"]?.entryIndex, 2)
+    }
+
+    func testMigratesV1RepeatingSectionKeysToBankV2() throws {
+        let raw = bankJSON([
+            answerJSON("email", labels: ["email"], kind: "email", value: ["ada@example.invalid"]),
+            answerJSON("job title vani section 2", labels: ["job title vani section 2", "role title vani section 2"], value: ["Senior Engineer"], extra: ["uses": 2, "fills": 1, "updatedAt": "2026-10-10T00:00:00.000Z"]),
+            answerJSON("job title section 2", labels: ["job title section 2"], value: ["Old Title"], extra: ["uses": 1, "fills": 1, "updatedAt": "2026-09-01T00:00:00.000Z"]),
+            answerJSON("school section 3", labels: ["school section 3"], value: ["State University"]),
+        ], version: 1)
+        let r = try BankValidator.validate(raw)
+        XCTAssertEqual(r.bank.version, 2)
+        XCTAssertEqual(r.bank.answers["email"]?.value, ["ada@example.invalid"])
+        XCTAssertNil(r.bank.answers["email"]?.entryIndex)
+
+        let jt2 = try XCTUnwrap(r.bank.answers["#2|job title"])
+        XCTAssertEqual(jt2.entryIndex, 2)
+        XCTAssertEqual(jt2.value, ["Senior Engineer"])
+        XCTAssertEqual(jt2.uses, 2)
+        XCTAssertEqual(jt2.fills, 1)
+        XCTAssertEqual(jt2.labels, ["job title", "role title"])
+
+        let sch3 = try XCTUnwrap(r.bank.answers["#3|school"])
+        XCTAssertEqual(sch3.entryIndex, 3)
+        XCTAssertEqual(sch3.value, ["State University"])
+        XCTAssertEqual(sch3.labels, ["school"])
     }
 }

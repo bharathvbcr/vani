@@ -67,6 +67,10 @@ export interface FieldInfo {
    * (bank.mergeCapture): one edited or deleted meanwhile (in the Mac app) is left as it is. It can only narrow a capture.
    */
   confirms?: { key: string; value: string[] };
+  /** Canonical repeating-section category (e.g. "work_experience", "education"), when inside a repeating section. */
+  section?: string;
+  /** 1-based entry index within its repeating section (1, 2, ...), when inside a repeating section or repeated on the page. */
+  entryIndex?: number;
 }
 
 /** One remembered answer. */
@@ -83,6 +87,10 @@ export interface Answer {
   review: boolean;      // long free text: filled only as a draft to review
   /** The posting this review answer was saved for. Absent when the page had no posting key. */
   postingKey?: string;
+  /** Canonical repeating-section category (e.g. "work_experience", "education"), when scoped to a section. */
+  section?: string;
+  /** 1-based entry index within its repeating section (1, 2, ...), when scoped to a repeated entry. */
+  entryIndex?: number;
 }
 
 export interface Settings {
@@ -91,7 +99,7 @@ export interface Settings {
 }
 
 export interface Bank {
-  version: 1;
+  version: 2;
   answers: Record<string, Answer>;
   settings: Settings;
 }
@@ -120,7 +128,7 @@ export interface Match {
 }
 
 export function emptyBank(): Bank {
-  return { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } };
+  return { version: 2, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } };
 }
 
 /**

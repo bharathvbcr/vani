@@ -4,7 +4,7 @@ import { CONFIDENT, MIN_FUZZY, ageOf, matchField, valueFor, whyNoMatch } from ".
 import { bankIndexBuilds, bankIndexFor, fuzzyCandidates } from "../src/bankindex";
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens } from "../src/normalize";
 import { classify, untouchable } from "../src/classify";
-import { entryReadings, legacyEntryKey, sectionLabel, sectionOf } from "../src/sections";
+import { effectiveEntryIndex, effectiveSection, entryReadings, legacyEntryKey, sectionLabel, sectionOf, stripEntryMark } from "../src/sections";
 import { intentByKey, intentOf, motivationEssay } from "../src/intents";
 import { emptyBank } from "../src/types";
 
@@ -21,13 +21,21 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
   if (sens === "self_id" && !bank.settings.captureSelfId) return null;
   if (motivationEssay(field.label)) return null;
 
+  const fSec = effectiveSection(field);
+  const fEntry = effectiveEntryIndex(field);
+  const sectionAllowed = (a: Answer) => {
+    const aSec = effectiveSection(a);
+    return fSec === "" || aSec === "" || fSec === aSec;
+  };
+  const capScore = (a: Answer, score: number) => (fSec === "" && effectiveSection(a) !== "" ? Math.min(score, 0.84) : score);
   const answers = Object.values(bank.answers);
-  const usable = (a: Answer) => a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId);
+  const usable = (a: Answer) => a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId) && sectionAllowed(a);
   const candidates: Array<{ a: Answer; via: Match["via"]; score: number }> = [];
 
   const label = normalizeLabel(field.label);
-  const legacy = legacyEntryKey(label);
-  const [page] = entryReadings(label, false);
+  const baseLabel = normalizeLabel(stripEntryMark(field.label));
+  const legacy = legacyEntryKey(label) || (fEntry >= 2 && baseLabel ? `${baseLabel} section ${fEntry}` : "");
+  const page = baseLabel ? { base: baseLabel, n: fEntry } : entryReadings(label, false)[0];
 
   const stamp = (a: Answer) => Date.parse(a.updatedAt) || 0;
   let ambiguous = false;
@@ -48,25 +56,39 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
       candidates.push({ a, via: "signature", score: 1 });
     }
   }
-  const ak = autocompleteKey(field.autocomplete);
-  if (ak && bank.answers[ak] && usable(bank.answers[ak]!)) candidates.push({ a: bank.answers[ak]!, via: "autocomplete", score: 0.95 });
-  if (label && page) {
+  const ak = fEntry >= 2 ? "" : autocompleteKey(field.autocomplete);
+  if (ak && bank.answers[ak] && usable(bank.answers[ak]!) && effectiveEntryIndex(bank.answers[ak]!) === fEntry) {
+    candidates.push({ a: bank.answers[ak]!, via: "autocomplete", score: capScore(bank.answers[ak]!, 0.95) });
+  }
+  if (baseLabel && page) {
     const ft = tokens(page.base);
+    const hasExactTuple = (a: Answer, sec: string) => {
+      if (effectiveSection(a) !== sec || effectiveEntryIndex(a) !== fEntry) return false;
+      for (const l of [a.key, ...a.labels]) {
+        const [m] = entryReadings(l, false);
+        if (m && m.base === baseLabel && sectionOf(m.base) === 1 && m.n === fEntry) return true;
+      }
+      return false;
+    };
     for (const a of answers) {
       if (!usable(a)) continue;
-      if (a.key === label || a.labels.includes(label)) {
-        candidates.push({ a, via: "label", score: 0.9 });
+      if (fSec && hasExactTuple(a, fSec)) {
+        candidates.push({ a, via: "label", score: 0.92 });
+        continue;
+      }
+      if (hasExactTuple(a, "") || (effectiveEntryIndex(a) === fEntry && (a.key === label || a.labels.includes(label)))) {
+        candidates.push({ a, via: "label", score: capScore(a, 0.9) });
         continue;
       }
       if (legacy && (a.key === legacy || a.labels.includes(legacy))) {
-        candidates.push({ a, via: "label", score: 0.89 });
+        candidates.push({ a, via: "label", score: capScore(a, 0.89) });
         continue;
       }
       let best = 0;
       for (const l of [a.key, ...a.labels]) {
         for (const e of entryReadings(l, true)) if (e.n === page.n) best = Math.max(best, jaccard(ft, tokens(e.base)));
       }
-      if (best >= MIN_FUZZY) candidates.push({ a, via: "fuzzy", score: 0.5 + 0.35 * best });
+      if (best >= MIN_FUZZY) candidates.push({ a, via: "fuzzy", score: capScore(a, 0.5 + 0.35 * best) });
     }
     // Entry n>=2 under another wording of its question: the keys entry n would have, for every wording of the answers entry 1 matches.
     if (page.n >= 2 && page.base !== "" && sectionOf(page.base) === 1) {
@@ -85,21 +107,27 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
     }
   }
 
-  const want = intentOf(field.label);
+  const want = fEntry >= 2 ? "" : intentOf(stripEntryMark(field.label));
   const intent = want ? intentByKey(want) : undefined;
   if (intent) {
     for (const a of answers) {
-      if (usable(a) && [a.key, ...a.labels].some(l => intentOf(l) === want)) candidates.push({ a, via: "intent", score: 0.88 });
+      if (usable(a) && effectiveEntryIndex(a) === fEntry && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
+        candidates.push({ a, via: "intent", score: capScore(a, 0.88) });
+      }
     }
   }
 
-  const contact = want ? "" : ak || contactOf(field.label);
+  const contact = want || fEntry >= 2 ? "" : ak || contactOf(stripEntryMark(field.label));
   // A city or state saved as several comma parts ("City, State, Country") is a location answer, not the basic.
   const place = (m: string, a: Answer) => (m === "city" || m === "state") && a.value.some(v => v.includes(","));
   const contactsOf = (a: Answer) => new Set([a.key, ...a.labels].map(w => contactOf(w) || (AUTOCOMPLETE_MEANINGS.has(w) ? w : "")).filter(m => m !== "" && !place(m, a)));
   const intentsOf = (a: Answer) => new Set([a.key, ...a.labels].map(l => intentOf(l)).filter(Boolean));
   if (contact) {
-    for (const a of answers) if (usable(a) && contactsOf(a).has(contact)) candidates.push({ a, via: "autocomplete", score: 0.9 });
+    for (const a of answers) {
+      if (usable(a) && effectiveEntryIndex(a) === fEntry && contactsOf(a).has(contact)) {
+        candidates.push({ a, via: "autocomplete", score: capScore(a, 0.9) });
+      }
+    }
   }
 
   const member = (a: Answer) => want ? intentsOf(a).has(want) : contact !== "" && contactsOf(a).has(contact);

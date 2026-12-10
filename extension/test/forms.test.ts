@@ -66,9 +66,9 @@ describe("repeated sections", () => {
     assignSections(fs);
     expect(fs.map(f => f.label)).toEqual(["Project", "Project (vani section 2)", "Project Section 2"]);
     const bank = mergeCapture(emptyBank(), fs, "x.com", now).bank;
-    expect(Object.keys(bank.answers).sort()).toEqual(["project", "project section 2", "project vani section 2"]);
+    expect(Object.keys(bank.answers).sort()).toEqual(["#2|project", "project", "project section 2"]);
     expect(bank.answers["project section 2"]!.value).toEqual(["Gamma"]);
-    expect(bank.answers["project vani section 2"]!.value).toEqual(["Beta"]);
+    expect(bank.answers["#2|project"]!.value).toEqual(["Beta"]);
     expect(matchField(field({ label: "Project Section 2" }), bank, "y.com")?.value).toEqual(["Gamma"]);
     expect(matchField(field({ label: "Project (vani section 2)" }), bank, "y.com")?.value).toEqual(["Beta"]);
   });
@@ -107,7 +107,7 @@ describe("repeated sections", () => {
       field({ label: "Job Title (vani section 2)", value: ["Lead"] }),
     ];
     const both = mergeCapture(emptyBank(), entries, "x.com", now).bank;
-    expect(Object.keys(both.answers).sort()).toEqual(["job title", "job title vani section 2"]);
+    expect(Object.keys(both.answers).sort()).toEqual(["#2|job title", "job title"]);
     expect(matchField(field({ label: "Job Title" }), both, "y.com")?.value).toEqual(["Engineer"]);
     expect(matchField(field({ label: "Job Title (vani section 2)" }), both, "y.com")?.value).toEqual(["Lead"]);
 

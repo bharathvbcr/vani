@@ -122,7 +122,8 @@ describe("entry n of a question entry 1 holds under another wording", () => {
     expect(ownerIndex(b.answers).find(degree("Degree (vani section 2)"), "standard")).toBeUndefined();
     const out = mergeCapture(b, [degree("Degree (vani section 2)", ["Masters"])], "x.myworkdayjobs.com", NOW).bank;
     expect(out.answers["degree type"]!.value).toEqual(["Bachelors"]); // entry 1 is not overwritten by entry 2's capture
-    expect(out.answers["degree vani section 2"]!.value).toEqual(["Masters"]);
+    expect(out.answers["#2|degree"]!.value).toEqual(["Masters"]);
+    expect(out.answers["#2|degree"]!.entryIndex).toBe(2);
   });
 
   test("another entry's wording is not borrowed (entry 3 of the question is not entry 2's key)", () => {

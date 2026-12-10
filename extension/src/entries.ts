@@ -14,7 +14,9 @@ import type { Trigger } from "./fillreportwire";
 import { type PromptBudget, PROMPT_TIMING, waitFor } from "./fill";
 import { normalizeLabel } from "./normalize";
 import { entryAs, stripEntryMark } from "./sections";
-import { GROUP, type WdEntry, byId, entriesOf, sectionGroupOf, sectionIdOf } from "./wdsections";
+import {
+  type DetectedSection, type WdEntry, addButtonOf, deleteButtonOf, entriesOf, findAllSections, isAddButton, isExcludedActionButton, sectionGroupOf,
+} from "./wdsections";
 import type { FieldInfo } from "./types";
 
 export { type WdEntry, entriesOf };
@@ -38,63 +40,52 @@ export const ENTRY_LIMITS = {
   capMs: 6000,
 };
 
-/** The most a page's heading is quoted back in a note. */
-const MAX_NAME = 40;
-const clean = (s: string | null | undefined, max: number): string => (s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-
 export interface WdSection {
   el: HTMLElement;
-  /** The id its heading carries (aria-labelledby), the key to find it again after the page re-renders. */
+  /** The stable section key (Workday aria-labelledby, element id, or synthetic heuristic key) to find it again after re-renders. */
   id: string;
   name: string;
+  /** Canonical section category ("work_experience", "education", ...). */
+  canonical?: string;
+  /** True when matched via Workday's explicit ARIA section markers. */
+  workday?: boolean;
 }
 
 const WORKDAY_HOSTS = ["myworkdayjobs.com", "myworkdaysite.com", "workday.com"];
 /**
  * Whether a host is Workday's: the domain itself or a subdomain of it (a suffix match on label boundaries, so
- * "myworkdayjobs.com.example.net" is not). portal.ts tells the same pages by `host.includes`, which is looser than a page
- * that gets buttons pressed should be.
+ * "myworkdayjobs.com.example.net" is not). Kept for callers that inspect host identity; repeating-section
+ * expansion now uses the universal heuristic section engine on all hosts.
  */
 export function isWorkdayHost(host: string): boolean {
   const h = host.toLowerCase().replace(/\.$/, "");
   return WORKDAY_HOSTS.some(d => h === d || h.endsWith("." + d));
 }
 
-const buttonText = (b: Element): string => (b.textContent ?? "").replace(/\s+/g, " ").trim().toLowerCase();
-
-/** The add button of a section: its own (not a nested section's), and the page's data-automation-id. */
+/** The add button of a section: its own (not a nested section's), verified safe by the heuristic engine. */
 function addButton(sec: Element): HTMLButtonElement | null {
-  for (const b of Array.from(sec.querySelectorAll<HTMLButtonElement>("button"))) {
-    if (b.getAttribute("data-automation-id") === "add-button" && sectionGroupOf(b) === sec) return b;
-  }
-  return null;
+  return addButtonOf(sec);
 }
 
-/** Every section of the page, in document order. */
+/** Every repeating section of the page (Workday + universal heuristic), in document order. */
 export function findSections(root: ParentNode): WdSection[] {
-  const out: WdSection[] = [];
-  const seen = new Set<string>();
-  for (const g of Array.from(root.querySelectorAll<HTMLElement>(GROUP))) {
-    const id = sectionIdOf(g);
-    if (!id || seen.has(id) || sectionGroupOf(g) !== g || !addButton(g)) continue;
-    seen.add(id);
-    out.push({ el: g, id, name: clean(byId(g, id)?.textContent, MAX_NAME) });
-  }
-  return out;
+  return findAllSections(root).map((s: DetectedSection) => ({
+    el: s.el,
+    id: s.id,
+    name: s.name,
+    canonical: s.canonical,
+    workday: s.workday,
+  }));
 }
 
-/** The section with this heading id now on the page, or null (the page may have re-rendered it). */
+/** The section with this id now on the page, or null (the page may have re-rendered it). */
 function refind(root: ParentNode, id: string): WdSection | null {
   return findSections(root).find(s => s.id === id) ?? null;
 }
 
-/** The Delete button in an entry's heading row, or null: no other button is ever pressed to remove an entry. */
+/** The Delete/Remove button of an entry, or null: no excluded action button is ever pressed. */
 function deleteButton(entry: HTMLElement): HTMLButtonElement | null {
-  const head = byId(entry, entry.getAttribute("aria-labelledby") ?? "");
-  const row = head?.parentElement;
-  if (!row) return null;
-  for (const b of Array.from(row.querySelectorAll<HTMLButtonElement>("button"))) if (buttonText(b) === "delete") return b;
-  return null;
+  return deleteButtonOf(entry);
 }
 
 const pressable = (b: Element | null): b is HTMLButtonElement =>
@@ -182,7 +173,7 @@ export function resetEntryMemo(): void {
 
 export interface EntryOps {
   root: ParentNode;
-  /** The page's host: Add and Delete are pressed on a Workday host only (isWorkdayHost). */
+  /** The page's host. */
   host: string;
   /** The fields under a node (scanForm): a scan of one entry numbers its fields as a scan of the page does (by the entry's position in its section). */
   scan(root: ParentNode): FieldRef[];
@@ -193,10 +184,14 @@ export interface EntryOps {
   /** Epoch ms after which no new Delete is started (the fill's deadline). */
   until?: number;
   /**
-   * The page these entries belong to (origin and path). A Workday tab moves between applications without a reload, and the
-   * next one reuses the same panel ids: a record made on another page is dropped, never pressed, swept or counted.
+   * The page these entries belong to (origin and path). A tab may move between applications without a reload, and the
+   * next one may reuse the same panel ids: a record made on another page is dropped, never pressed, swept or counted.
    */
   where?: string;
+  /** Current page URL reader for navigation detection (defaults to globalThis.location?.href). */
+  href?: () => string;
+  /** Optional rollback hook called if an Add button click triggers navigation. */
+  rollbackNavigation?: () => void;
 }
 
 export interface EntriesDeps extends EntryOps {
@@ -274,15 +269,23 @@ function wanted(pool: readonly FieldRef[], need: number, usable: (i: FieldInfo) 
 
 /**
  * Press Delete on an entry and wait for it to go (found again by id, so a re-render does not read as gone or as kept); true
- * when it is gone. False when there is no Delete, the host is not Workday's, or the page kept the entry.
+ * when it is gone. False when there is no safe Delete button, or the page kept the entry.
  */
 async function removeEntry(ops: EntryOps, c: Created): Promise<boolean> {
   const e = findEntry(c);
   if (!e) return true;
-  const del = isWorkdayHost(ops.host) ? deleteButton(e.el) : null;
+  const del = deleteButton(e.el);
   if (!pressable(del)) return false;
+  const secBefore = refind(ops.root, c.sectionId);
+  const countBefore = secBefore ? entriesOf(secBefore.el).length : 0;
   ops.click(del);
-  return waitFor(() => findEntry(c) === null, ENTRY_LIMITS.goneMs, ops.root as unknown as Node);
+  return waitFor(() => {
+    const secNow = refind(ops.root, c.sectionId);
+    if (!secNow) return true;
+    const nowEntries = entriesOf(secNow.el);
+    // Workday panel ids disappear on delete; heuristic synthetic ids renumber so count drops.
+    return nowEntries.every(x => x.id !== c.panelId) || nowEntries.length < countBefore;
+  }, ENTRY_LIMITS.goneMs, ops.root as unknown as Node);
 }
 
 /** Delete a tracked entry; it stops being tracked only when it is gone, so a failed delete is tried again by the sweep. */
@@ -309,24 +312,20 @@ function sameAsBaseline(c: Created, now: Snapshot): boolean {
 
 /**
  * Bring the page's repeatable sections to the entries the saved answers fill, one section at a time, in document order.
- * Acts only for a Fill the person started (`trigger === "fill"`) on a Workday host; any other trigger or host changes nothing.
- *
- * A section with no entry gets one press of Add as a probe: the new entry stays when some field of it reads a saved
- * answer, and is deleted again when none does (a Fill that found nothing to enter leaves the page as it was; the
- * same page and saved answers are not probed again, and the note says so). A section with entries is counted (the
- * person's own, and the ones an earlier Fill made) and only topped up, never trimmed. Entry n is wanted by wanted().
- * Every entry pressed into existence is tracked by id from the moment it shows, whatever happens next; a press that
- * shows more than one new entry claims all of them (they are all Fill's).
+ * Acts only for a Fill the person started (`trigger === "fill"`); works on any host via the universal heuristic section
+ * detector, with strict button exclusions, sibling entry verification, and navigation rollback.
  */
 export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<EntriesResult> {
   const result: EntriesResult = { added: 0, notes: [] };
-  if (trigger !== "fill" || !isWorkdayHost(deps.host)) return result;
+  if (trigger !== "fill") return result;
   onPage(deps.where);
   adoptLeftovers(deps);
   const start = Date.now();
   const end = start + Math.max(0, Math.min(ENTRY_LIMITS.capMs, PROMPT_TIMING.total - deps.budget.spent, (deps.until ?? Infinity) - start));
   const left = (): number => end - Date.now();
+  const getHref = (): string => deps.href ? deps.href() : (typeof globalThis.location?.href === "string" ? globalThis.location.href : "");
   let adds = 0;
+  let abortedByNavigation = false;
 
   /** Track the new entries with what they hold now. */
   const claim = (sec: WdSection, fresh: readonly WdEntry[]): Created[] =>
@@ -338,33 +337,92 @@ export async function runEntries(deps: EntriesDeps, trigger: Trigger): Promise<E
       return c;
     });
 
-  /** Press Add once and wait for the new entries and their fields: the entries (tracked), or why there are none. */
+  /** Press Add once and verify it inserts a valid sibling entry container without triggering navigation. */
   const press = async (id: string): Promise<{ entries: Created[] } | { why: string }> => {
+    if (abortedByNavigation) return { why: "stopped after navigation was detected" };
     const s = refind(deps.root, id);
     const add = s ? addButton(s.el) : null;
-    if (!s || !pressable(add)) return { why: "the page's Add button is not available" };
+    if (!s || !pressable(add) || !isAddButton(add) || isExcludedActionButton(add)) {
+      return { why: "the page's Add button is not available" };
+    }
     if (adds >= ENTRY_LIMITS.adds) return { why: "stopped at the limit of entries added in one Fill: press Fill again" };
     if (left() <= 0) return { why: "ran out of time adding entries: press Fill again" };
-    const before = new Set(entriesOf(s.el).map(e => e.id));
+    const beforeHref = getHref();
+    const beforeList = entriesOf(s.el);
+    const beforeIds = new Set(beforeList.map(e => e.id));
+    const beforeEls = new Set<Element>(beforeList.map(e => e.el));
+    const beforeParents = new Set<Element>(beforeList.map(e => e.el.parentElement).filter((p): p is HTMLElement => p !== null));
+
+    let navigated = false;
+    const onNav = (): void => { navigated = true; };
+    const win = typeof globalThis.window !== "undefined" && typeof globalThis.window.addEventListener === "function" ? globalThis.window : null;
+    if (win) {
+      win.addEventListener("hashchange", onNav);
+      win.addEventListener("popstate", onNav);
+      win.addEventListener("beforeunload", onNav);
+    }
+
+    const didNavigate = (): boolean => navigated || getHref() !== beforeHref;
+
+    /** Newly inserted entries verified to be valid sibling entry containers inside this section. */
     const fresh = (): WdEntry[] => {
+      if (didNavigate()) return [];
       const now = refind(deps.root, id);
-      return now ? entriesOf(now.el).filter(e => !before.has(e.id)) : [];
+      if (!now) return [];
+      const all = entriesOf(now.el);
+      const added = all.filter(e => !beforeIds.has(e.id));
+      if (added.length === 0) return [];
+      // For heuristic sections that already had entries, verify the new entry is a sibling container
+      // (shares a parent with existing entries or sits alongside another entry in the same parent).
+      if (!now.workday && beforeList.length > 0) {
+        return added.filter(e => {
+          const p = e.el.parentElement;
+          if (!p) return false;
+          if (beforeParents.has(p)) return true;
+          return all.some(other => other.el !== e.el && other.el.parentElement === p);
+        });
+      }
+      return added;
     };
+
     adds++;
-    deps.click(add);
-    let shown: boolean;
+    let shown = false;
     try {
+      deps.click(add);
       shown = await waitFor(() => {
+        if (didNavigate()) return true;
         const f = fresh();
         return f.length > 0 && f.every(e => deps.scan(e.el).length > 0);
       }, Math.min(ENTRY_LIMITS.appearMs, Math.max(0, left())), deps.root as unknown as Node);
     } catch (e) {
       for (const x of claim(s, fresh())) await dropEntry(deps, x); // an error must not leave the entry just made
       throw e;
+    } finally {
+      if (win) {
+        win.removeEventListener("hashchange", onNav);
+        win.removeEventListener("popstate", onNav);
+        win.removeEventListener("beforeunload", onNav);
+      }
     }
+
+    if (didNavigate()) {
+      abortedByNavigation = true;
+      try {
+        if (deps.rollbackNavigation) deps.rollbackNavigation();
+        else if (typeof globalThis.history?.back === "function") globalThis.history.back();
+      } catch { /* best-effort navigation rollback */ }
+      return { why: "Add button triggered navigation: rolled back" };
+    }
+
     const sec = refind(deps.root, id) ?? s;
-    const got = claim(sec, fresh());
-    if (got.length === 0) return { why: "the page did not show a new entry: press Fill again" };
+    const newlyInserted = fresh();
+    if (newlyInserted.length === 0) {
+      // Roll back any unverified/non-sibling stray container if the click mutated DOM without a valid entry.
+      const stray = entriesOf(sec.el).filter(e => !beforeIds.has(e.id) && !beforeEls.has(e.el));
+      for (const x of claim(sec, stray)) await dropEntry(deps, x);
+      return { why: "the page did not show a new entry: press Fill again" };
+    }
+    const got = claim(sec, newlyInserted);
     if (shown) return { entries: got };
     // Some new entry shows no fields: an entry with none is an empty entry, taken out again, or said to stay.
     const bare = got.filter(c => c.baseline !== null && c.baseline.fields.length === 0);

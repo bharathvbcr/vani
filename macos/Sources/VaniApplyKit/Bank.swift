@@ -31,11 +31,16 @@ public struct Answer: Codable, Equatable, Identifiable, Sendable {
     public var review: Bool
     /// The posting a review answer was saved for. Absent when the page had no posting key.
     public var postingKey: String?
+    /// Canonical repeating-section category (e.g. "work_experience", "education"), when scoped to a section.
+    public var section: String?
+    /// 1-based entry index within its repeating section, when scoped to a repeated entry.
+    public var entryIndex: Int?
 
     public var id: String { key }
 
     public init(key: String, labels: [String], kind: FieldKind, value: [String], sensitivity: Sensitivity,
-                signatures: [String], uses: Int, fills: Int, updatedAt: String, review: Bool, postingKey: String? = nil) {
+                signatures: [String], uses: Int, fills: Int, updatedAt: String, review: Bool,
+                postingKey: String? = nil, section: String? = nil, entryIndex: Int? = nil) {
         self.key = key
         self.labels = labels
         self.kind = kind
@@ -47,6 +52,8 @@ public struct Answer: Codable, Equatable, Identifiable, Sendable {
         self.updatedAt = updatedAt
         self.review = review
         self.postingKey = postingKey
+        self.section = section
+        self.entryIndex = entryIndex
     }
 }
 
@@ -65,8 +72,8 @@ public struct Bank: Codable, Equatable, Sendable {
     public var answers: [String: Answer]
     public var settings: Settings
 
-    public init(answers: [String: Answer] = [:], settings: Settings = Settings()) {
-        self.version = 1
+    public init(version: Int = 2, answers: [String: Answer] = [:], settings: Settings = Settings()) {
+        self.version = version
         self.answers = answers
         self.settings = settings
     }

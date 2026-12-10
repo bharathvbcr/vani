@@ -63,15 +63,25 @@ public enum Editing {
         let key = Classifier.normalizeLabel(question)
         if let direct = bank.answers[key] { return direct }
         let sens = Classifier.classify(kind: kind, label: question, name: "", autocomplete: "")
-        if let mark = entryMark(in: key), mark.n >= 2, let first = owner(of: mark.base, kind: kind, in: bank) {
-            var at: Answer?
-            for w in [first.key] + first.labels where entryMark(in: Classifier.normalizeLabel(w)) == nil {
-                guard let a = bank.answers[Classifier.normalizeLabel(sectionLabel(w, mark.n))], a.key != first.key,
-                      a.sensitivity == sens, a.kind.isChoice == kind.isChoice else { continue }
-                if let b = at, (a.uses, a.updatedAt, b.key) <= (b.uses, b.updatedAt, a.key) { continue }
-                at = a
+        if let mark = entryMark(in: key), mark.n >= 2 {
+            let v2DirectKey = BankValidator.structuredKey(section: "", entryIndex: mark.n, baseLabel: mark.base)
+            if let directV2 = bank.answers[v2DirectKey] { return directV2 }
+            if let first = owner(of: mark.base, kind: kind, in: bank) {
+                var at: Answer?
+                for w in [first.key] + first.labels where entryMark(in: Classifier.normalizeLabel(w)) == nil {
+                    let candidates = [
+                        BankValidator.structuredKey(section: first.section ?? "", entryIndex: mark.n, baseLabel: w),
+                        Classifier.normalizeLabel(sectionLabel(w, mark.n)),
+                    ]
+                    for ck in candidates {
+                        guard let a = bank.answers[ck], a.key != first.key,
+                              a.sensitivity == sens, a.kind.isChoice == kind.isChoice else { continue }
+                        if let b = at, (a.uses, a.updatedAt, b.key) <= (b.uses, b.updatedAt, a.key) { continue }
+                        at = a
+                    }
+                }
+                if let at { return at }
             }
-            if let at { return at }
         }
         let want = Classifier.conceptKey(label: question, autocomplete: "")
         if want.isEmpty { return nil }

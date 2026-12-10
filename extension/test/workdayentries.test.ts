@@ -402,7 +402,7 @@ describe("when and what", () => {
     expect(adds(pg)).toBe(2);
   });
 
-  test("a generic 'Add another' on another site is never pressed", async () => {
+  test("a generic 'Add another' that does not insert a sibling entry container is never claimed", async () => {
     const pg = newPage();
     const form = pg.doc.body.append(pg.doc.el("div", { role: "group", "aria-labelledby": "refs" }));
     form.append(pg.doc.el("h4", { id: "refs" }, "References"));
@@ -410,8 +410,8 @@ describe("when and what", () => {
     const b = form.append(pg.doc.el("button", {}, "Add another"));
     b.onclick = () => pg.log.push("clicked");
     const r = await runEntries(depsFor(pg, bankOf(...jobs(1, 2))), "fill");
-    expect(pg.log).toEqual([]);
     expect(r.added).toBe(0);
+    expect(entriesCount()).toBe(0);
   });
 
   test("a disabled Add is not pressed", async () => {
@@ -850,35 +850,33 @@ describe("A6: Undo fails closed", () => {
   });
 });
 
-describe("A7: Add and Delete are pressed on Workday hosts only", () => {
+describe("A7: universal heuristic section engine works across hosts while isWorkdayHost remains accurate", () => {
   test("isWorkdayHost: Workday's domains and their subdomains, not look-alikes", () => {
     for (const h of ["acme.wd5.myworkdayjobs.com", "wd5.myworkdaysite.com", "www.workday.com", "WD1.MyWorkdayJobs.com", "myworkdayjobs.com.", "workday.com"]) expect(isWorkdayHost(h)).toBe(true);
     for (const h of ["", "127.0.0.1", "example.com", "myworkdayjobs.com.example.net", "notworkday.com", "evilmyworkdayjobs.com", "workday.com.evil.example", "careers.example.com"]) expect(isWorkdayHost(h)).toBe(false);
   });
 
-  test("a page with Workday's markers on another host is untouched", async () => {
+  test("repeating sections are expanded and swept on non-Workday hosts too", async () => {
     for (const host of ["127.0.0.1", "myworkdayjobs.com.example.net", "careers.example.com"]) {
       const pg = newPage();
       addSection(pg, WE, ["Job Title"]);
       addSection(pg, "Education", ["School"], { entries: 1 });
       const d = { ...depsFor(pg, bankOf(...jobs(1, 2))), host };
       const r = await runEntries(d, "fill");
-      expect(pg.log).toEqual([]);
-      expect(r).toEqual({ added: 0, notes: [] });
-      expect(await sweepEmptyEntries(d)).toEqual({ removed: 0, stuck: 0, left: 0 });
+      expect(r.added).toBe(2);
+      expect(entryCount(pg, WE)).toBe(2);
+      expect(await sweepEmptyEntries(d)).toEqual({ removed: 2, stuck: 0, left: 0 });
     }
   });
 
-  test("Delete is not pressed on another host either, whatever an entry's state", async () => {
+  test("Delete removes empty Fill-added entries on non-Workday hosts as well", async () => {
     const pg = newPage();
     addSection(pg, WE, ["Job Title"]);
-    const d = depsFor(pg, bankOf(...jobs(1, 2)));
+    const d = { ...depsFor(pg, bankOf(...jobs(1, 2))), host: "careers.example.com" };
     await runEntries(d, "fill");
     ENTRY_LIMITS.goneMs = 100;
-    const off = { ...d, host: "careers.example.com" };
-    expect(await sweepEmptyEntries(off)).toEqual({ removed: 0, stuck: 2, left: 0 });
-    expect(await undoEntries(off, noneWrote, new Set())).toEqual({ deleted: 0, kept: 0, stuck: 2 });
-    expect(dels(pg)).toBe(0);
+    expect(await sweepEmptyEntries(d)).toEqual({ removed: 2, stuck: 0, left: 0 });
+    expect(dels(pg)).toBe(2);
   });
 });
 

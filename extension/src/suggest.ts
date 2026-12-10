@@ -6,7 +6,7 @@ import type { FieldRef } from "./extract";
 import { classify, untouchable } from "./classify";
 import { jaccard, tokens } from "./normalize";
 import { MIN_FUZZY, valueFor } from "./match";
-import { entryReadings } from "./sections";
+import { effectiveEntryIndex, effectiveSection, entryReadings, stripEntryMark } from "./sections";
 import { normalizeLabel } from "./normalize";
 import { MIN_DRAFT_CHARS } from "./draft";
 import type { FillOutcome } from "./fill";
@@ -26,18 +26,25 @@ export function suggest(field: FieldInfo, bank: Bank, host: string, limit = MAX_
   if (untouchable(field.kind)) return [];
   const sens = classify(field);
   if (sens === "secret" || (sens === "self_id" && !bank.settings.captureSelfId)) return [];
-  const [page] = entryReadings(normalizeLabel(field.label), false);
-  const ft = tokens(page?.base ?? "");
+  const fSec = effectiveSection(field);
+  const fEntry = effectiveEntryIndex(field);
+  const base = normalizeLabel(stripEntryMark(field.label));
+  const ft = tokens(base);
   if (ft.size === 0) return [];
-  const usable = (a: Answer) => a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId);
+  const usable = (a: Answer) => {
+    const aSec = effectiveSection(a);
+    return a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId) && (fSec === "" || aSec === "" || fSec === aSec);
+  };
 
   const scored: Array<{ a: Answer; s: number; q: string }> = [];
   for (const a of Object.values(bank.answers)) {
     if (!usable(a)) continue;
+    const aEntry = effectiveEntryIndex(a);
     let best = 0, q = a.key;
     for (const l of [a.key, ...a.labels]) {
       for (const r of entryReadings(l, true)) {
-        if (r.n !== page!.n) continue;
+        const rn = typeof a.entryIndex === "number" ? aEntry : r.n;
+        if (rn !== fEntry) continue;
         const s = jaccard(ft, tokens(r.base));
         if (s > best) { best = s; q = l; }
       }

@@ -3,7 +3,9 @@ import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normal
 import { classify, untouchable } from "./classify";
 import { intentOf } from "./intents";
 import { personalValueText, personalWording } from "./legal";
-import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
+import {
+  canonicalSection, effectiveEntryIndex, effectiveSection, parseStructuredKey, parseV1EntryMarker, sectionLabel, sectionOf, stripEntryMark, structuredKey,
+} from "./sections";
 
 /** Kinds a page-filled value is learned from (FieldInfo.pageFilled): a contact kind or free prose never is. */
 const PAGE_LEARNED_KINDS: ReadonlySet<FieldKind> = new Set(["text", "date", "select"]);
@@ -132,7 +134,7 @@ export function mergeBanks(base: Bank, incoming: Bank): Bank {
     }
   }
   return {
-    version: 1,
+    version: 2,
     answers,
     settings: {
       captureSelfId: base.settings.captureSelfId,
@@ -159,9 +161,14 @@ export interface CaptureResult {
   stored?: number[];
 }
 
-/** The key an answer is stored under: the autocomplete meaning if any, else the label. */
-export function answerKey(f: Pick<FieldInfo, "label" | "autocomplete">): string {
-  return autocompleteKey(f.autocomplete) || normalizeLabel(f.label);
+/** The key an answer is stored under: structured `(section, entryIndex, baseLabel)` tuple (plain `baseLabel` for unscoped entry 1). */
+export function answerKey(f: Pick<FieldInfo, "label" | "autocomplete" | "section" | "entryIndex">): string {
+  const sec = effectiveSection(f);
+  const n = effectiveEntryIndex(f);
+  const ac = n >= 2 ? "" : autocompleteKey(f.autocomplete);
+  const base = ac || normalizeLabel(stripEntryMark(f.label));
+  if (!base) return "";
+  return structuredKey(sec, n, base);
 }
 
 /**
@@ -187,7 +194,7 @@ function kindsCompatible(a: FieldKind, b: FieldKind): boolean {
 
 export interface OwnerIndex {
   /** The answer that already holds this question, under its own key or a sibling wording's. */
-  find(f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity): Answer | undefined;
+  find(f: Pick<FieldInfo, "kind" | "label" | "autocomplete" | "section" | "entryIndex">, sens: Sensitivity): Answer | undefined;
   /** Record an answer stored or changed since the index was built. */
   add(a: Answer): void;
   /** Forget what was built: answers were deleted. */
@@ -196,59 +203,88 @@ export interface OwnerIndex {
   readonly computed: number;
 }
 
+/** Extract clean base wording from a stored key or label (handles v2 structured keys and legacy v1 markers). */
+function baseWordingOf(w: string): string {
+  const parsed = parseStructuredKey(w);
+  if (parsed) return parsed.baseLabel;
+  return normalizeLabel(stripEntryMark(w));
+}
+
 /**
  * Finds the existing answer to a question. The concept map is built once, on the
  * first miss on the exact key, from the key and every wording of each answer (O(N));
  * a lookup is then one map read, however many answers the bank holds. A concept
- * key only counts when non-empty, the kinds are compatible and the sensitivity is
- * equal. Among several matches the most used wins, then the newest, then the key.
+ * key only counts when non-empty, the kinds are compatible, the sensitivity is
+ * equal, and the `(section, entryIndex)` tuple matches. Among several matches the
+ * most used wins, then the newest, then the key.
  */
 export function ownerIndex(answers: Record<string, Answer>): OwnerIndex {
   let byConcept: Map<string, Set<string>> | null = null;
   let computed = 0;
   const addAnswer = (m: Map<string, Set<string>>, a: Answer) => {
+    const aEntry = effectiveEntryIndex(a);
     for (const l of [a.key, ...a.labels]) {
       computed++;
-      const c = conceptKey(l, "");
+      // Keep concept keys scoped: for entry 1 use the base wording; for entry n>=2 also require matching entryIndex at lookup.
+      const base = aEntry >= 2 ? baseWordingOf(l) : (parseStructuredKey(l)?.baseLabel ?? l);
+      const c = conceptKey(base, "");
       if (!c) continue;
       const set = m.get(c);
       if (set) set.add(a.key); else m.set(c, new Set([a.key]));
     }
   };
   /** The answer saved as entry `n` under a wording of the question entry 1's owner holds, or undefined. */
-  const entryOwner = (f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity, n: number): Answer | undefined => {
-    const first = index.find({ ...f, label: stripEntryMark(f.label) }, sens);
+  const entryOwner = (f: Pick<FieldInfo, "kind" | "label" | "autocomplete" | "section" | "entryIndex">, sens: Sensitivity, sec: string, n: number): Answer | undefined => {
+    const first = index.find({ ...f, label: stripEntryMark(f.label), entryIndex: 1 }, sens);
     if (!first) return undefined;
     let best: Answer | undefined;
     for (const w of [first.key, ...first.labels]) {
-      if (sectionOf(normalizeLabel(w)) !== 1) continue; // a marked wording is itself an entry, not a question
-      const a = ownAnswer(answers, normalizeLabel(sectionLabel(w, n)));
-      if (a && a !== first && a.sensitivity === sens && kindsCompatible(a.kind, f.kind) && (!best || preferred(a, best))) best = a;
+      if (sectionOf(normalizeLabel(w)) !== 1 && !parseStructuredKey(w)) continue; // a marked wording is itself an entry, not a question
+      const baseW = baseWordingOf(w);
+      if (!baseW) continue;
+      // Check structured v2 key first, plus legacy v1 key for unmigrated in-memory banks.
+      const keysToTry = [structuredKey(sec, n, baseW)];
+      if (!sec) keysToTry.push(normalizeLabel(sectionLabel(baseW, n)));
+      for (const candidateKey of keysToTry) {
+        const a = ownAnswer(answers, candidateKey);
+        if (a && a !== first && effectiveSection(a) === sec && effectiveEntryIndex(a) === n
+          && a.sensitivity === sens && kindsCompatible(a.kind, f.kind) && (!best || preferred(a, best))) {
+          best = a;
+        }
+      }
     }
     return best;
   };
   const index: OwnerIndex = {
     find(f, sens) {
-      const direct = ownAnswer(answers, answerKey(f));
-      if (direct) return direct;
-      // Entry n of a repeated section is the entry-1 question's other wordings at n: "Degree (vani section 2)" is held by
-      // "degree type vani section 2" when entry 1's "Degree" is held by "degree type". Never entry 1's own answer.
-      const n = sectionOf(normalizeLabel(f.label));
-      if (n >= 2) {
-        const at = entryOwner(f, sens, n);
+      const fSec = effectiveSection(f);
+      const fEntry = effectiveEntryIndex(f);
+      const k = answerKey(f);
+      const direct = ownAnswer(answers, k);
+      if (direct && effectiveSection(direct) === fSec && effectiveEntryIndex(direct) === fEntry) return direct;
+      // Dual-read fallback for unmigrated in-memory v1 banks: check legacy "(vani section N)" key when unscoped.
+      if (!fSec && fEntry >= 2) {
+        const legacyDirect = ownAnswer(answers, normalizeLabel(sectionLabel(stripEntryMark(f.label), fEntry)));
+        if (legacyDirect && effectiveSection(legacyDirect) === "" && effectiveEntryIndex(legacyDirect) === fEntry) return legacyDirect;
+      }
+      // Entry n of a repeated section is the entry-1 question's other wordings at n: "Degree" at entry 2 is held by
+      // "degree type" at entry 2 when entry 1's "Degree" is held by "degree type". Never entry 1's own answer.
+      if (fEntry >= 2) {
+        const at = entryOwner(f, sens, fSec, fEntry);
         if (at) return at;
       }
       computed++;
-      const want = conceptKey(f.label, f.autocomplete);
+      const want = conceptKey(stripEntryMark(f.label), fEntry >= 2 ? "" : f.autocomplete);
       if (!want) return undefined;
       if (!byConcept) {
         byConcept = new Map();
         for (const a of Object.values(answers)) addAnswer(byConcept, a);
       }
       let best: Answer | undefined;
-      for (const k of byConcept.get(want) ?? []) {
-        const a = ownAnswer(answers, k);
+      for (const ck of byConcept.get(want) ?? []) {
+        const a = ownAnswer(answers, ck);
         if (!a || a.sensitivity !== sens || !kindsCompatible(a.kind, f.kind)) continue;
+        if (effectiveSection(a) !== fSec || effectiveEntryIndex(a) !== fEntry) continue;
         // The stored row is re-classified from its key and every wording joined (parseBank): a
         // wording that would change that reading (to secret, which drops the row, or to self_id)
         // makes no owner.
@@ -276,7 +312,7 @@ const preferred = (a: Answer, than: Answer): boolean =>
   a.uses > than.uses || (a.uses === than.uses && (a.updatedAt > than.updatedAt || (a.updatedAt === than.updatedAt && a.key < than.key)));
 
 /** One-shot owner lookup; callers that look up many fields keep an ownerIndex instead. */
-export function findOwner(bank: Bank, f: Pick<FieldInfo, "kind" | "label" | "autocomplete">, sens: Sensitivity): Answer | undefined {
+export function findOwner(bank: Bank, f: Pick<FieldInfo, "kind" | "label" | "autocomplete" | "section" | "entryIndex">, sens: Sensitivity): Answer | undefined {
   return ownerIndex(bank.answers).find(f, sens);
 }
 
@@ -497,7 +533,11 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // The bank-full rule: at MAX_ANSWERS a new question is refused and counted in skippedFull, never evicting an
     // older answer to make room (which answer is "least wanted" is the owner's call: they delete rows in the popup).
     if (!prev && Object.keys(out.answers).length >= MAX_ANSWERS) { res.skippedFull = (res.skippedFull ?? 0) + 1; continue; }
-    const label = normalizeLabel(f.label);
+    const label = normalizeLabel(stripEntryMark(f.label));
+    const fSec = effectiveSection(f);
+    const fEntry = effectiveEntryIndex(f);
+    const aSec = fSec || prev?.section;
+    const aEntry = fSec || fEntry >= 2 ? fEntry : prev?.entryIndex;
     // An AI value takes no site id: the answer holding it is the person's (one host|id names one question, below).
     // Nor a page-filled value: a site id names its question for good, and that is the person's to settle.
     const sig = ai || page ? "" : signature(host, f);
@@ -519,6 +559,8 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
       updatedAt: now.toISOString(),
       review: long,
       ...(bound ? { postingKey: bound } : {}),
+      ...(aSec ? { section: aSec } : {}),
+      ...(aEntry !== undefined ? { entryIndex: aEntry } : {}),
     };
     out.answers[target] = next;
     owners.add(next);
@@ -540,10 +582,12 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     if (sig) takeSignature(out.answers, target, sig);
 
     // Every other answer that shares this intent (a basic or a captured wording) takes the new value. Not an AI value.
-    const want = ai || page ? "" : intentOf(f.label);
+    // Never propagate across different canonical sections or entry indices.
+    const want = ai || page ? "" : intentOf(stripEntryMark(f.label));
     if (want) {
       for (const [k, a] of Object.entries(out.answers)) {
-        if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
+        if (k !== target && effectiveSection(a) === fSec && effectiveEntryIndex(a) === fEntry
+          && [baseWordingOf(a.key), ...a.labels].some(l => intentOf(l) === want)) {
           out.answers[k] = {
             ...a,
             value,
@@ -592,17 +636,87 @@ function isStrArray(x: unknown, cap: number): x is string[] {
   return Array.isArray(x) && x.length <= cap && x.every(s => typeof s === "string" && s.length <= MAX_VALUE_CHARS);
 }
 
+/** Merge two migrated answers that collapsed onto the same Bank v2 key (e.g. legacy "section 2" and "vani section 2"). */
+function mergeMigratedAnswer(existing: Answer, incoming: Answer): Answer {
+  const incomingWins = incoming.updatedAt > existing.updatedAt
+    || (incoming.updatedAt === existing.updatedAt && incoming.uses > existing.uses);
+  const win = incomingWins ? incoming : existing;
+  const lose = incomingWins ? existing : incoming;
+  let labels = [...win.labels];
+  for (const l of lose.labels) labels = addUnique(labels, l, MAX_LABELS);
+  let signatures = [...win.signatures];
+  for (const s of lose.signatures) signatures = addUnique(signatures, s, MAX_SIGNATURES);
+  return {
+    ...win,
+    labels,
+    signatures,
+    uses: Math.max(win.uses, lose.uses),
+    fills: Math.max(win.fills, lose.fills),
+  };
+}
+
 /**
- * Parse an exported bank strictly. Anything malformed is refused whole, never
- * half-imported; a secret-looking answer in the file is dropped (and counted),
- * because a hand-edited export must not smuggle in what capture refuses.
+ * Deterministically migrate a single Bank v1 answer (possibly carrying `vani section N` or legacy `section N` markers)
+ * into a Bank v2 structured Answer.
+ */
+export function migrateV1Answer(ans: Answer): Answer {
+  const marker = parseV1EntryMarker(ans.key);
+  if (marker && marker.base.length >= 2) {
+    const newKey = structuredKey("", marker.n, marker.base);
+    let cleanLabels: string[] = [];
+    for (const l of ans.labels) {
+      const lm = parseV1EntryMarker(normalizeLabel(l));
+      const clean = lm && lm.base.length >= 2 ? lm.base : normalizeLabel(stripEntryMark(l));
+      if (clean) cleanLabels = addUnique(cleanLabels, clean, MAX_LABELS);
+    }
+    if (cleanLabels.length === 0) cleanLabels = [marker.base];
+    return {
+      ...ans,
+      key: newKey,
+      labels: cleanLabels,
+      entryIndex: marker.n,
+    };
+  }
+  return ans;
+}
+
+/**
+ * Reversible downgrade from Bank v2 to a Bank v1 JSON-serializable object, so older extension or macOS host builds
+ * can still read exported data without corruption during rollout.
+ */
+export function downgradeBankToV1(bank: Bank): { version: 1; answers: Record<string, Omit<Answer, "section" | "entryIndex">>; settings: Bank["settings"] } {
+  const answers: Record<string, Omit<Answer, "section" | "entryIndex">> = {};
+  for (const key of Object.keys(bank.answers).sort()) {
+    const a = bank.answers[key]!;
+    const parsed = parseStructuredKey(a.key);
+    const sec = effectiveSection(a);
+    const n = effectiveEntryIndex(a);
+    let v1Key = a.key;
+    let v1Labels = [...a.labels];
+    if (parsed) {
+      const baseWithSec = sec ? normalizeLabel(`${sec.replace(/_/g, " ")} ${parsed.baseLabel}`) : parsed.baseLabel;
+      v1Key = normalizeLabel(sectionLabel(baseWithSec, n));
+      v1Labels = a.labels.map(l => normalizeLabel(sectionLabel(sec ? `${sec.replace(/_/g, " ")} ${l}` : l, n)));
+      if (v1Labels.length === 0) v1Labels = [v1Key];
+    }
+    const { section: _s, entryIndex: _e, ...rest } = a;
+    answers[v1Key] = { ...rest, key: v1Key, labels: v1Labels };
+  }
+  return { version: 1, answers, settings: { ...bank.settings, disabledHosts: [...bank.settings.disabledHosts] } };
+}
+
+/**
+ * Parse an exported bank strictly. Dual-reads Bank v1 (deterministically migrating to v2) and Bank v2.
+ * Anything malformed is refused whole, never half-imported; a secret-looking answer in the file is dropped
+ * (and counted), because a hand-edited export must not smuggle in what capture refuses.
  */
 export function parseBank(json: string): { bank: Bank; droppedSecret: number } {
   if (!utf8Within(json, MAX_BANK_BYTES)) throw new Error(`bank file is larger than ${MAX_BANK_BYTES} bytes`);
   const raw: unknown = JSON.parse(json);
   if (!raw || typeof raw !== "object") throw new Error("bank is not an object");
   const r = raw as Record<string, unknown>;
-  if (r.version !== 1) throw new Error(`bank version ${String(r.version)}, want 1`);
+  if (r.version !== 1 && r.version !== 2) throw new Error(`bank version ${String(r.version)}, want 1 or 2`);
+  const isV1 = r.version === 1;
   const answers = r.answers;
   if (!answers || typeof answers !== "object" || Array.isArray(answers)) throw new Error("bank.answers is not an object");
   const entries = Object.entries(answers as Record<string, unknown>);
@@ -614,7 +728,8 @@ export function parseBank(json: string): { bank: Bank; droppedSecret: number } {
     if (isStrArray(s.disabledHosts, 500)) bank.settings.disabledHosts = s.disabledHosts;
   }
   let droppedSecret = 0;
-  for (const [key, v] of entries) {
+  // Sort keys so v1 -> v2 migration and error messages are completely deterministic.
+  for (const [key, v] of entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const a = v as Record<string, unknown>;
     if (!a || typeof a !== "object" || a.key !== key || typeof key !== "string" || key.length < 2 || key.length > 200) {
       throw new Error(`answer ${JSON.stringify(key).slice(0, 60)} is malformed`);
@@ -629,7 +744,27 @@ export function parseBank(json: string): { bank: Bank; droppedSecret: number } {
     }
     const sens = classify({ kind: a.kind as FieldKind, label: [key, ...(a.labels as string[])].join(" "), name: "", autocomplete: "" });
     if (sens === "secret") { droppedSecret++; continue; }
-    bank.answers[key] = {
+    let section: string | undefined;
+    let entryIndex: number | undefined;
+    if (!isV1) {
+      if (a.section !== undefined) {
+        if (typeof a.section !== "string" || a.section.length > 64) throw new Error(`answer ${key}: section malformed`);
+        const normSec = canonicalSection(a.section);
+        if (normSec) section = normSec;
+      }
+      if (a.entryIndex !== undefined) {
+        if (typeof a.entryIndex !== "number" || !Number.isSafeInteger(a.entryIndex) || a.entryIndex < 1 || a.entryIndex > 99) {
+          throw new Error(`answer ${key}: entryIndex malformed`);
+        }
+        entryIndex = a.entryIndex;
+      }
+      const parsed = parseStructuredKey(key);
+      if (parsed) {
+        if (!section && parsed.section) section = canonicalSection(parsed.section);
+        if (entryIndex === undefined) entryIndex = parsed.entryIndex;
+      }
+    }
+    let ans: Answer = {
       key,
       labels: a.labels as string[],
       kind: a.kind as FieldKind,
@@ -641,7 +776,12 @@ export function parseBank(json: string): { bank: Bank; droppedSecret: number } {
       updatedAt: typeof a.updatedAt === "string" ? a.updatedAt.slice(0, 40) : new Date(0).toISOString(),
       review: a.review === true,
       ...(typeof a.postingKey === "string" && a.postingKey.length > 0 && a.postingKey.length <= 2048 && !/[\u0000-\u001f]/.test(a.postingKey) ? { postingKey: a.postingKey } : {}),
+      ...(section ? { section } : {}),
+      ...(entryIndex !== undefined ? { entryIndex } : {}),
     };
+    if (isV1) ans = migrateV1Answer(ans);
+    const existing = ownAnswer(bank.answers, ans.key);
+    bank.answers[ans.key] = existing ? mergeMigratedAnswer(existing, ans) : ans;
   }
   const bytes = bankBytes(bank);
   if (bytes > MAX_BANK_BYTES) throw new Error(`bank is ${bytes} bytes, max ${MAX_BANK_BYTES}`);

@@ -1,7 +1,9 @@
 import { type Answer, type Bank, type FieldInfo, type Match, CHOICE_KINDS, ownAnswer } from "./types";
 import { autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
 import { classify, untouchable } from "./classify";
-import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf } from "./sections";
+import {
+  effectiveEntryIndex, effectiveSection, entryReadings, legacyEntryKey, parseDate as parseSavedDate, parseStructuredKey, sectionLabel, sectionOf, stripEntryMark, tupleKey,
+} from "./sections";
 import { type BankIndex, bankIndexFor, fuzzyCandidates } from "./bankindex";
 import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./intents";
 import { authorizationWording } from "./legal";
@@ -300,17 +302,31 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
   // list is in bank order, so the candidate order (and so every tie) is the full scan's.
   const idx = bankIndexFor(bank);
   const answers = idx.answers;
+  const fSec = effectiveSection(field);
+  const fEntry = effectiveEntryIndex(field);
+  // Cross-section matching is strictly forbidden: an answer from a different canonical section never matches.
+  const sectionAllowed = (a: Answer): boolean => {
+    const aSec = effectiveSection(a);
+    return fSec === "" || aSec === "" || fSec === aSec;
+  };
+  // A section-scoped answer matching an unscoped field (fSec === "" && aSec !== "") is never a green confident match.
+  const capScore = (a: Answer, score: number): number => (fSec === "" && effectiveSection(a) !== "" ? Math.min(score, BORROWED_ENTRY) : score);
   // A date field takes only an answer that reads as a date: a text answer that merely shares words with its label is not one.
   const dateField = field.kind === "date";
-  const usable = (a: Answer) => a.sensitivity !== "secret" && (a.sensitivity !== "self_id" || bank.settings.captureSelfId) && (!dateField || a.value.some(readsAsDate));
+  const usable = (a: Answer) =>
+    a.sensitivity !== "secret"
+    && (a.sensitivity !== "self_id" || bank.settings.captureSelfId)
+    && (!dateField || a.value.some(readsAsDate))
+    && sectionAllowed(a);
   const candidates: Array<{ a: Answer; via: Match["via"]; score: number }> = [];
 
   const label = normalizeLabel(field.label);
+  const baseLabel = normalizeLabel(stripEntryMark(field.label));
   // An answer saved before the entry marker was namespaced sits under "<question> section n".
-  const legacy = legacyEntryKey(label);
-  const [page] = entryReadings(label, false);
+  const legacy = legacyEntryKey(label) || (fEntry >= 2 && baseLabel ? `${baseLabel} section ${fEntry}` : "");
+  const page = baseLabel ? { base: baseLabel, n: fEntry } : entryReadings(label, false)[0];
   // A date's end of the period: "to" is a stopword, so "Work Experience To" and "work experience from" tokenise alike. Fuzzy and legacy matches never cross it.
-  const direction = dateField ? directionOf(label) : null;
+  const direction = dateField ? directionOf(baseLabel || label) : null;
 
   const stamp = (a: Answer) => Date.parse(a.updatedAt) || 0;
   // Set when this site's id for the field and the field's exact wording name two different answers: the site
@@ -320,10 +336,15 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
   let held = -1;
   const sig = signature(host, field);
   // A generic follow-up ("Please specify") is the site's own field or nothing: no other route below may offer it an answer.
-  const followUp = genericFollowUp(field.label);
+  const followUp = genericFollowUp(stripEntryMark(field.label));
   if (sig) {
     const ft = page ? tokens(page.base) : new Set<string>();
-    const worded = label ? (idx.byKeyOrLabel.get(label) ?? []).filter(i => usable(answers[i]!)) : [];
+    const wordedSet = new Set<number>([
+      ...(label ? idx.byKeyOrLabel.get(label) ?? [] : []),
+      ...(baseLabel && fSec ? idx.byTuple.get(tupleKey(fSec, fEntry, baseLabel)) ?? [] : []),
+      ...(baseLabel ? idx.byTuple.get(tupleKey("", fEntry, baseLabel)) ?? [] : []),
+    ]);
+    const worded = [...wordedSet].filter(i => usable(answers[i]!));
     const readsAsThis = (i: number) => worded.includes(i) || ft.size === 0 || idx.readings[i]!.some(r => jaccard(ft, r.tokens) >= MIN_FUZZY);
     for (const i of idx.bySignature.get(sig) ?? []) {
       if (!usable(answers[i]!)) continue;
@@ -335,15 +356,20 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
         if (held < 0 || stamp(answers[i]!) > stamp(answers[held]!)) held = i;
         continue;
       }
-      candidates.push({ a: answers[i]!, via: "signature", score: 1 });
+      candidates.push({ a: answers[i]!, via: "signature", score: capScore(answers[i]!, 1) });
     }
   }
-  const ak = autocompleteKey(field.autocomplete);
+  const ak = fEntry >= 2 ? "" : autocompleteKey(field.autocomplete);
   const akAnswer = ak ? ownAnswer(bank.answers, ak) : undefined;
-  if (akAnswer && usable(akAnswer)) candidates.push({ a: akAnswer, via: "autocomplete", score: 0.95 });
-  if (label && page) {
+  if (akAnswer && usable(akAnswer) && effectiveEntryIndex(akAnswer) === fEntry) {
+    candidates.push({ a: akAnswer, via: "autocomplete", score: capScore(akAnswer, 0.95) });
+  }
+  if (baseLabel && page) {
     const ft = tokens(page.base);
-    const exact = new Set(idx.byKeyOrLabel.get(label) ?? []);
+    const exactSec = new Set(fSec ? idx.byTuple.get(tupleKey(fSec, fEntry, baseLabel)) ?? [] : []);
+    const exactUnscoped = new Set(idx.byTuple.get(tupleKey("", fEntry, baseLabel)) ?? []);
+    const exactKey = new Set((idx.byKeyOrLabel.get(label) ?? []).filter(i => effectiveEntryIndex(answers[i]!) === fEntry));
+    const exact = new Set([...exactSec, ...exactUnscoped, ...exactKey]);
     const old = new Set(legacy ? idx.byKeyOrLabel.get(legacy) ?? [] : []);
     // Exact and legacy hits are looked up; the rest are fuzzy, but only answers sharing a token with
     // the field can reach MIN_FUZZY (see fuzzyCandidates). Merged back into bank order.
@@ -352,46 +378,56 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     for (const i of hit) {
       const a = answers[i]!;
       if (!usable(a)) continue;
+      if (exactSec.has(i)) {
+        candidates.push({ a, via: "label", score: 0.92 });
+        continue;
+      }
       if (exact.has(i)) {
-        candidates.push({ a, via: "label", score: 0.9 });
+        candidates.push({ a, via: "label", score: capScore(a, 0.9) });
         continue;
       }
       if (direction && opposesDirection(a, direction)) continue;
       // Just under an exact hit, so an entry re-saved under the new key outranks its old twin.
       if (old.has(i)) {
-        candidates.push({ a, via: "label", score: 0.89 });
+        candidates.push({ a, via: "label", score: capScore(a, 0.89) });
         continue;
       }
       let best = 0;
-      // Entry 2 of a repeated section never borrows entry 1's answer (or the reverse).
-      for (const r of idx.readings[i]!) if (r.n === page.n) best = Math.max(best, jaccard(ft, r.tokens));
-      if (best >= MIN_FUZZY) candidates.push({ a, via: "fuzzy", score: 0.5 + 0.35 * best });
+      // Entry 2 of a repeated section never borrows entry 1's answer (or the reverse), and never crosses sections.
+      for (const r of idx.readings[i]!) {
+        if (r.n === page.n && (fSec === "" || r.section === "" || r.section === fSec)) {
+          best = Math.max(best, jaccard(ft, r.tokens));
+        }
+      }
+      if (best >= MIN_FUZZY) candidates.push({ a, via: "fuzzy", score: capScore(a, 0.5 + 0.35 * best) });
     }
     // Entry n>=2 reads through the other wordings of its question: when the page's wording is a key or label of an
     // answer (or is its intent), that answer's own entry n is this field's, whatever wording it was saved under.
     // A borrowed reading, so below CONFIDENT: it fills yellow, and one that cannot map the field's options does not end the search.
-    for (const i of otherWordingEntries(idx, page.base, page.n)) {
+    for (const i of otherWordingEntries(idx, fSec, page.base, page.n)) {
       const a = answers[i]!;
       if (usable(a) && !exact.has(i) && !old.has(i)) candidates.push({ a, via: "label", score: BORROWED_ENTRY });
     }
   }
 
-  // The same question in other words (intents.ts): any answer saved under a wording of it. Below an
-  // exact wording, so a question answered specifically keeps its own answer; among wordings the latest wins.
-  const want = intentOf(field.label);
+  // The same question in other words (intents.ts): any answer saved under a wording of it at the same entry index.
+  // Below an exact wording, so a question answered specifically keeps its own answer; among wordings the latest wins.
+  const want = fEntry >= 2 ? "" : intentOf(stripEntryMark(field.label));
   const intent = want ? intentByKey(want) : undefined;
   if (intent) {
     for (const i of idx.byIntent.get(want) ?? []) {
-      if (usable(answers[i]!)) candidates.push({ a: answers[i]!, via: "intent", score: 0.88 });
+      const a = answers[i]!;
+      if (usable(a) && effectiveEntryIndex(a) === fEntry) candidates.push({ a, via: "intent", score: capScore(a, 0.88) });
     }
   }
 
   // A contact basic (name, email, phone, city...) is one question however it was saved: under its autocomplete
   // key by the popup, or under the form's own label. Answers to it compete as one concept, like an intent's.
-  const contact = want ? "" : ak || contactOf(field.label);
+  const contact = want || fEntry >= 2 ? "" : ak || contactOf(stripEntryMark(field.label));
   if (contact) {
     for (const i of idx.byContact.get(contact) ?? []) {
-      if (usable(answers[i]!)) candidates.push({ a: answers[i]!, via: "autocomplete", score: 0.9 });
+      const a = answers[i]!;
+      if (usable(a) && effectiveEntryIndex(a) === fEntry) candidates.push({ a, via: "autocomplete", score: capScore(a, 0.9) });
     }
   }
   const member = (a: Answer) => want ? idx.intentsOf.get(a)?.has(want) === true : contact !== "" && idx.contactsOf.get(a)?.has(contact) === true;
@@ -399,12 +435,15 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     for (let i = candidates.length - 1; i >= 0; i--) if (candidates[i]!.via !== "signature") candidates.splice(i, 1);
   }
   // A direct claim on this question (this field's id, its exact wording, its declared meaning) or an answer to
-  // its concept. The user's latest word among them wins, then the more used: how often an old answer was
-  // confirmed must not outweigh a correction. Everything below is a looser resemblance, best score first.
+  // its concept. Within direct claims, an exact canonical-section match outranks an unscoped fallback; otherwise
+  // the user's latest word wins, then the more used. Everything below is a looser resemblance, best score first.
   const direct = (c: { a: Answer; score: number }) => c.score >= 0.9 || member(c.a);
+  const sameSection = (c: { a: Answer }) => fSec !== "" && effectiveSection(c.a) === fSec;
   candidates.sort((x, y) => {
     const dx = direct(x), dy = direct(y);
     if (dx !== dy) return dx ? -1 : 1;
+    const sx = sameSection(x), sy = sameSection(y);
+    if (sx !== sy) return sx ? -1 : 1;
     if (!dx && x.score !== y.score) return y.score - x.score;
     return stamp(y.a) - stamp(x.a) || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0) || y.score - x.score;
   });
@@ -454,20 +493,32 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
 
 /**
  * Positions of the answers saved as entry `n` (n>=2) of a repeated section under another wording of the same question.
- * The page's wording `base` (no marker) names the answers entry 1 would match, by key, label or intent; each of their
- * wordings plus "vani section n" is a key or label that entry n was saved under. Never another n, never entry 1's own
- * value, and nothing for a wording no saved answer has: the entry itself has to exist.
+ * The page's wording `base` (no marker) names the answers entry 1 would match, by tuple, key, label or intent; each of their
+ * wordings at entry `n` (in `fSec` or unscoped) is checked via `idx.byTuple` (and legacy v1 key). Never another n, never
+ * entry 1's own value, never a different canonical section, and nothing for a wording no saved answer has.
  */
-function otherWordingEntries(idx: BankIndex, base: string, n: number): number[] {
+function otherWordingEntries(idx: BankIndex, fSec: string, base: string, n: number): number[] {
   if (n < 2 || base === "" || sectionOf(base) !== 1) return [];
   const asked = intentOf(base);
-  const firsts = new Set([...(idx.byKeyOrLabel.get(base) ?? []), ...(asked ? idx.byIntent.get(asked) ?? [] : [])]);
+  const firsts = new Set<number>([
+    ...(fSec ? idx.byTuple.get(tupleKey(fSec, 1, base)) ?? [] : []),
+    ...(idx.byTuple.get(tupleKey("", 1, base)) ?? []),
+    ...(idx.byKeyOrLabel.get(base) ?? []),
+    ...(asked ? (idx.byIntent.get(asked) ?? []).filter(i => effectiveEntryIndex(idx.answers[i]!) === 1) : []),
+  ]);
   const out = new Set<number>();
   for (const f of firsts) {
     const a = idx.answers[f]!;
+    const aSec = effectiveSection(a);
+    if (fSec && aSec && fSec !== aSec) continue;
     for (const w of [a.key, ...(a.labels ?? [])]) {
-      if (sectionOf(w) !== 1) continue; // a marked wording is itself an entry, not a question
-      for (const i of idx.byKeyOrLabel.get(normalizeLabel(sectionLabel(w, n))) ?? []) out.add(i);
+      const parsed = parseStructuredKey(w);
+      if (!parsed && sectionOf(w) !== 1) continue; // a marked wording is itself an entry, not a question
+      const bw = parsed ? parsed.baseLabel : normalizeLabel(w);
+      if (!bw) continue;
+      if (fSec) for (const i of idx.byTuple.get(tupleKey(fSec, n, bw)) ?? []) out.add(i);
+      for (const i of idx.byTuple.get(tupleKey("", n, bw)) ?? []) out.add(i);
+      for (const i of idx.byKeyOrLabel.get(normalizeLabel(sectionLabel(bw, n))) ?? []) out.add(i);
     }
   }
   return [...out].sort((x, y) => x - y);

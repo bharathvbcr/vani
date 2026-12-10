@@ -273,7 +273,7 @@ describe("import/export", () => {
 
   test("malformed files are refused whole", () => {
     expect(() => parseBank("{")).toThrow();
-    expect(() => parseBank(JSON.stringify({ version: 2, answers: {} }))).toThrow(/version/);
+    expect(() => parseBank(JSON.stringify({ version: 3, answers: {} }))).toThrow(/version/);
     expect(() => parseBank(JSON.stringify({ version: 1, answers: [] }))).toThrow();
     expect(() => parseBank(JSON.stringify({ version: 1, answers: { ab: { key: "different" } } }))).toThrow(/malformed/);
     expect(() => parseBank(JSON.stringify({ version: 1, answers: { ab: { key: "ab", kind: "weird", value: [], labels: [], signatures: [] } } }))).toThrow(/kind/);

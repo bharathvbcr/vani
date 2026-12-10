@@ -93,7 +93,9 @@ public final class SQLiteBankStore: @unchecked Sendable {
                 uses INTEGER NOT NULL DEFAULT 0,
                 fills INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL,
-                review INTEGER NOT NULL DEFAULT 0
+                review INTEGER NOT NULL DEFAULT 0,
+                section TEXT,
+                entry_index INTEGER
             );
 
             CREATE TABLE IF NOT EXISTS labels (
@@ -113,6 +115,10 @@ public final class SQLiteBankStore: @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_answers_updated ON answers(updated_at DESC);
         """, db: db)
 
+        // Ensure Bank v2 columns exist on pre-existing SQLite databases.
+        try ensureColumn(table: "answers", column: "section", definition: "TEXT", db: db)
+        try ensureColumn(table: "answers", column: "entry_index", definition: "INTEGER", db: db)
+
         // Initialize revision in meta if not present
         try execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', '0');", db: db)
 
@@ -121,6 +127,24 @@ public final class SQLiteBankStore: @unchecked Sendable {
         let count = try rowCount(table: "answers", db: db)
         if count == 0 && FileManager.default.fileExists(atPath: jsonURL.path) {
             try migrateFromJSON(url: jsonURL, db: db)
+        }
+    }
+
+    private func ensureColumn(table: String, column: String, definition: String, db: OpaquePointer) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK else {
+            throw StoreError.prepareFailed("table_info prepare failed")
+        }
+        defer { sqlite3_finalize(stmt) }
+        var found = false
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let namePtr = sqlite3_column_text(stmt, 1), String(cString: namePtr) == column {
+                found = true
+                break
+            }
+        }
+        if !found {
+            try execute("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);", db: db)
         }
     }
 
@@ -276,8 +300,8 @@ public final class SQLiteBankStore: @unchecked Sendable {
 
         var stmt: OpaquePointer?
         let sql = """
-            INSERT OR REPLACE INTO answers (key, kind, value_json, sensitivity, uses, fills, updated_at, review)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            INSERT OR REPLACE INTO answers (key, kind, value_json, sensitivity, uses, fills, updated_at, review, section, entry_index)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw StoreError.prepareFailed("insertAnswer prepare failed")
@@ -292,6 +316,16 @@ public final class SQLiteBankStore: @unchecked Sendable {
         sqlite3_bind_int(stmt, 6, fills)
         sqlite3_bind_text(stmt, 7, a.updatedAt, -1, SQLITE_TRANSIENT)
         sqlite3_bind_int(stmt, 8, a.review ? 1 : 0)
+        if let sec = a.section, !sec.isEmpty {
+            sqlite3_bind_text(stmt, 9, sec, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, 9)
+        }
+        if let idx = a.entryIndex, let idx32 = Int32(exactly: idx), idx >= 1 {
+            sqlite3_bind_int(stmt, 10, idx32)
+        } else {
+            sqlite3_bind_null(stmt, 10)
+        }
 
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw StoreError.executeFailed("insertAnswer step failed: \(String(cString: sqlite3_errmsg(db)))")
@@ -342,7 +376,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
 
     private func loadAnswersMap(db: OpaquePointer) throws -> [String: Answer] {
         var answers: [String: Answer] = [:]
-        let sql = "SELECT key, kind, value_json, sensitivity, uses, fills, updated_at, review FROM answers;"
+        let sql = "SELECT key, kind, value_json, sensitivity, uses, fills, updated_at, review, section, entry_index FROM answers;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw StoreError.prepareFailed("loadAnswers prepare failed")
@@ -364,6 +398,8 @@ public final class SQLiteBankStore: @unchecked Sendable {
             let fills = Int(sqlite3_column_int(stmt, 5))
             let updatedAt = String(cString: updatedStr)
             let review = sqlite3_column_int(stmt, 7) == 1
+            let section: String? = sqlite3_column_type(stmt, 8) == SQLITE_NULL ? nil : sqlite3_column_text(stmt, 8).map { String(cString: $0) }
+            let entryIndex: Int? = sqlite3_column_type(stmt, 9) == SQLITE_NULL ? nil : Int(sqlite3_column_int(stmt, 9))
 
             answers[key] = Answer(
                 key: key,
@@ -375,7 +411,9 @@ public final class SQLiteBankStore: @unchecked Sendable {
                 uses: uses,
                 fills: fills,
                 updatedAt: updatedAt,
-                review: review
+                review: review,
+                section: section,
+                entryIndex: entryIndex
             )
         }
 

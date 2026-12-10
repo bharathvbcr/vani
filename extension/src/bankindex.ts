@@ -9,23 +9,23 @@
 // order and rebuilds if not. An edit inside one answer (its labels or signatures) is not detectable
 // without re-reading everything; callers that do that must pass a new Bank object.
 import type { Answer, Bank } from "./types";
-import { AUTOCOMPLETE_MEANINGS, contactOf, fitsContact, tokens } from "./normalize";
-import { entryReadings } from "./sections";
+import { AUTOCOMPLETE_MEANINGS, contactOf, fitsContact, normalizeLabel, tokens } from "./normalize";
+import { effectiveEntryIndex, effectiveSection, entryReadings, parseStructuredKey, sectionOf, tupleKey } from "./sections";
 import { intentOf } from "./intents";
 
-export type Reading = { n: number; tokens: Set<string> };
+export type Reading = { section: string; n: number; tokens: Set<string> };
 
 /**
  * A saved wording's entry readings with their tokens, by wording: every field of every rescan
  * compares against every saved wording, and these never change. Bounded; cleared when full.
  */
-const readings = new Map<string, Reading[]>();
+const readings = new Map<string, Array<{ base: string; n: number; tokens: Set<string> }>>();
 const MAX_READINGS = 8192;
 
-function savedReadings(label: string): Reading[] {
+function savedReadings(label: string): Array<{ base: string; n: number; tokens: Set<string> }> {
   let r = readings.get(label);
   if (r) return r;
-  r = entryReadings(label, true).map(e => ({ n: e.n, tokens: tokens(e.base) }));
+  r = entryReadings(label, true).map(e => ({ base: e.base, n: e.n, tokens: tokens(e.base) }));
   if (readings.size >= MAX_READINGS) readings.clear();
   readings.set(label, r);
   return r;
@@ -38,6 +38,8 @@ export interface BankIndex {
   readonly bySignature: ReadonlyMap<string, readonly number[]>;
   /** Answer positions by exact key or label text (a stored wording is already normalized). */
   readonly byKeyOrLabel: ReadonlyMap<string, readonly number[]>;
+  /** Answer positions by structured `(section, entryIndex, baseLabel)` tuple. */
+  readonly byTuple: ReadonlyMap<string, readonly number[]>;
   /** Answer positions by the intent any of its wordings reads as. */
   readonly byIntent: ReadonlyMap<string, readonly number[]>;
   /** The intents of an answer's wordings, for "is this answer for the field's intent". */
@@ -66,6 +68,7 @@ function build(answers: Answer[]): BankIndex {
   builds++;
   const bySignature = new Map<string, number[]>();
   const byKeyOrLabel = new Map<string, number[]>();
+  const byTuple = new Map<string, number[]>();
   const byIntent = new Map<string, number[]>();
   const byToken = new Map<string, number[]>();
   const byContact = new Map<string, number[]>();
@@ -74,18 +77,34 @@ function build(answers: Answer[]): BankIndex {
   const rd: Reading[][] = [];
   answers.forEach((a, i) => {
     for (const s of a.signatures ?? []) push(bySignature, s, i);
+    const aSec = effectiveSection(a);
+    const aEntry = effectiveEntryIndex(a);
+    const explicitV2 = typeof a.entryIndex === "number" || typeof a.section === "string" || parseStructuredKey(a.key) !== null;
     const words = [a.key, ...(a.labels ?? [])];
     const intents = intentsOf.get(a) ?? new Set<string>();
     const contacts = contactsOf.get(a) ?? new Set<string>();
     const mine: Reading[] = [];
     for (const w of words) {
       push(byKeyOrLabel, w, i);
-      const it = intentOf(w);
+      const parsed = parseStructuredKey(w);
+      const base = parsed ? parsed.baseLabel : w;
+      const it = intentOf(base);
       if (it) { intents.add(it); push(byIntent, it, i); }
-      const ct = contactOf(w) || (AUTOCOMPLETE_MEANINGS.has(w) ? w : "");
+      const ct = contactOf(base) || (AUTOCOMPLETE_MEANINGS.has(base) ? base : "");
       if (ct && fitsContact(ct, a.value)) { contacts.add(ct); push(byContact, ct, i); }
+      if (parsed) {
+        if (parsed.baseLabel) push(byTuple, tupleKey(aSec, aEntry, parsed.baseLabel), i);
+      } else if (explicitV2) {
+        if (w && sectionOf(w) === 1) push(byTuple, tupleKey(aSec, aEntry, w), i);
+      } else {
+        const [m] = entryReadings(w, false);
+        if (m && m.base && sectionOf(m.base) === 1 && m.n === aEntry) {
+          push(byTuple, tupleKey(aSec, m.n, m.base), i);
+        }
+      }
       for (const r of savedReadings(w)) {
-        mine.push(r);
+        const n = explicitV2 ? aEntry : r.n;
+        mine.push({ section: aSec, n, tokens: r.tokens });
         for (const t of r.tokens) push(byToken, t, i);
       }
     }
@@ -93,7 +112,7 @@ function build(answers: Answer[]): BankIndex {
     contactsOf.set(a, contacts);
     rd.push(mine);
   });
-  return { answers, bySignature, byKeyOrLabel, byIntent, intentsOf, byContact, contactsOf, readings: rd, byToken };
+  return { answers, bySignature, byKeyOrLabel, byTuple, byIntent, intentsOf, byContact, contactsOf, readings: rd, byToken };
 }
 
 const cache = new WeakMap<Bank, BankIndex>();

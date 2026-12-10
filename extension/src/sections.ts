@@ -9,9 +9,102 @@ import { normalizeLabel } from "./normalize";
 // The entry marker has to survive normalizeLabel (letters and digits only), so it
 // is a namespaced word pair no form writes: "vani section 2". Earlier versions
 // wrote a bare "section 2", which a genuine label such as "Project Section 2"
-// also produces; those keys are still read (see entryReadings) but never written.
+// also produces; those keys are still read (see entryReadings) and migrated to
+// Bank v2 structured keys, never written as new keys.
 const MARK = /(?:^| )vani section (\d{1,2})$/;
 const LEGACY_MARK = /(?:^| )section (\d{1,2})$/;
+const STRUCTURED_KEY = /^([a-z0-9_]*)#(\d{1,2})\|(.*)$/;
+
+/** Canonical repeating-section categories shared across ATS portals and custom forms. */
+const SECTION_ALIASES: ReadonlyArray<[string, RegExp]> = [
+  ["work_experience", /\b(work\s+experience|employment\s+history|employment|professional\s+experience|career\s+history|job\s+history|work\s+history|experience|positions?|jobs?|employers?)\b/],
+  ["education", /\b(education|academic\s+(background|history)|schooling|schools?|degrees?|universit(y|ies)|colleges?)\b/],
+  ["languages", /\b(languages?|language\s+(skills|proficiency))\b/],
+  ["certifications", /\b(certifications?|certificates?|licenses?|credentials?)\b/],
+  ["websites", /\b(websites?|social\s+links?|online\s+profiles?|portfolio\s+links?|links?|urls?)\b/],
+  ["projects", /\b(projects?|publications?|research|portfolio)\b/],
+  ["references", /\b(references?|professional\s+references?)\b/],
+  ["skills", /\b(skills?|competencies)\b/],
+  ["awards", /\b(awards?|honors?|honours?|achievements?)\b/],
+  ["volunteer", /\b(volunteer(ing)?|community\s+service)\b/],
+];
+
+/**
+ * Map a section heading or identifier to its canonical section category ("work_experience", "education", ...),
+ * falling back to a normalized snake_case slug (capped at 40 chars) for custom repeating sections, or "" when empty.
+ */
+export function canonicalSection(raw: string | undefined | null): string {
+  if (!raw) return "";
+  const cleaned = raw
+    .replace(/-section$/i, "")
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+\d+$/, "")
+    .trim();
+  const norm = normalizeLabel(cleaned);
+  if (!norm) return "";
+  for (const [canon, re] of SECTION_ALIASES) {
+    if (re.test(norm)) return canon;
+  }
+  return norm.replace(/\s+/g, "_").slice(0, 40).replace(/^_+|_+$/g, "");
+}
+
+/**
+ * Format a Bank v2 structured key from `(section, entryIndex, baseLabel)`.
+ * Non-section entry-1 fields keep their plain `baseLabel` ("email", "first name") for full compatibility.
+ * Section-scoped fields use `<section>#<n>|<baseLabel>`; unscoped entry n>=2 fields use `#<n>|<baseLabel>`.
+ * Always stays within 200 characters without truncating the section or entryIndex prefix.
+ */
+export function structuredKey(section: string, entryIndex: number, baseLabel: string): string {
+  const sec = canonicalSection(section);
+  const n = Number.isSafeInteger(entryIndex) && entryIndex >= 1 ? Math.min(entryIndex, 99) : 1;
+  const base = normalizeLabel(stripEntryMark(baseLabel));
+  if (!base) return "";
+  if (!sec && n <= 1) return base.slice(0, 200);
+  const prefix = sec ? `${sec}#${n}|` : `#${n}|`;
+  const maxBase = Math.max(1, 200 - prefix.length);
+  return `${prefix}${base.slice(0, maxBase).trimEnd()}`;
+}
+
+/** Parse a Bank v2 structured key (`<section>#<n>|<baseLabel>` or `#<n>|<baseLabel>`), or null for plain keys. */
+export function parseStructuredKey(key: string): { section: string; entryIndex: number; baseLabel: string } | null {
+  const m = STRUCTURED_KEY.exec(key);
+  if (!m) return null;
+  const n = Number(m[2]);
+  if (!Number.isSafeInteger(n) || n < 1) return null;
+  return { section: m[1] ?? "", entryIndex: n, baseLabel: m[3] ?? "" };
+}
+
+/** Canonical index lookup key for a `(section, entryIndex, baseLabel)` tuple. */
+export function tupleKey(section: string, entryIndex: number, baseLabel: string): string {
+  const n = Number.isSafeInteger(entryIndex) && entryIndex >= 1 ? entryIndex : 1;
+  return `${canonicalSection(section)}\u0000${n}\u0000${baseLabel}`;
+}
+
+/** Effective canonical section for a FieldInfo or Answer (explicit field first, else parsed from structured key). */
+export function effectiveSection(x: { section?: string; key?: string }): string {
+  if (typeof x.section === "string" && x.section.length > 0) return canonicalSection(x.section);
+  if (typeof x.key === "string") {
+    const parsed = parseStructuredKey(x.key);
+    if (parsed?.section) return canonicalSection(parsed.section);
+  }
+  return "";
+}
+
+/** Effective 1-based entry index for a FieldInfo or Answer (explicit field first, else structured key, else legacy marker). */
+export function effectiveEntryIndex(x: { entryIndex?: number; key?: string; label?: string }): number {
+  if (typeof x.entryIndex === "number" && Number.isSafeInteger(x.entryIndex) && x.entryIndex >= 1) return x.entryIndex;
+  if (typeof x.key === "string") {
+    const parsed = parseStructuredKey(x.key);
+    if (parsed) return parsed.entryIndex;
+    const fromKey = sectionOf(x.key);
+    if (fromKey >= 2) return fromKey;
+  }
+  if (typeof x.label === "string") {
+    const fromLabel = sectionOf(normalizeLabel(x.label));
+    if (fromLabel >= 2) return fromLabel;
+  }
+  return 1;
+}
 
 /** "Job title" in the 2nd entry reads "Job title (vani section 2)"; the 1st entry keeps its plain label. */
 export function sectionLabel(label: string, n: number): string {
@@ -40,15 +133,36 @@ export function stripEntryMark(label: string): string {
 }
 
 /**
+ * Strip either the namespaced `(vani section N)` marker or the legacy `section N` marker (for v1 -> v2 migration).
+ * Returns `{ base, n }` when a marker with `n >= 2` is found, else `null`.
+ */
+export function parseV1EntryMarker(normalized: string): { base: string; n: number; legacy: boolean } | null {
+  const m = MARK.exec(normalized);
+  if (m) {
+    const n = Number(m[1]);
+    if (n >= 2) return { base: normalized.slice(0, m.index).trim(), n, legacy: false };
+  }
+  const lm = LEGACY_MARK.exec(normalized);
+  if (lm) {
+    const n = Number(lm[1]);
+    if (n >= 2) return { base: normalized.slice(0, lm.index).trim(), n, legacy: true };
+  }
+  return null;
+}
+
+/**
  * The field as entry `n` of its section would present it (what assignSections gives the n-th occurrence of a question):
- * the numbered label, and for n>=2 no `autocomplete` and `@n` on the name and automation id. A field that already
- * carries entry `from`'s numbering is renumbered, never doubled. Pure: the caller's FieldInfo is not changed.
+ * the numbered label, `entryIndex` (and `section` when set), and for n>=2 no `autocomplete` and `@n` on the name and
+ * automation id. A field that already carries entry `from`'s numbering is renumbered, never doubled. Pure: the caller's
+ * FieldInfo is not changed.
  */
 export function entryAs(f: FieldInfo, n: number): FieldInfo {
-  const from = sectionOf(normalizeLabel(f.label));
+  const from = f.entryIndex ?? sectionOf(normalizeLabel(f.label));
   const tail = from >= 2 ? `@${from}` : "";
   const bare = (s: string): string => (tail && s.endsWith(tail) ? s.slice(0, -tail.length) : s);
   const out: FieldInfo = { ...f, label: sectionLabel(stripEntryMark(f.label), n) };
+  if (n >= 2 || out.section) out.entryIndex = n;
+  else delete out.entryIndex;
   if (n >= 2) out.autocomplete = "";
   if (f.name) out.name = n >= 2 ? `${bare(f.name)}@${n}` : bare(f.name);
   if (f.automationId) out.automationId = n >= 2 ? `${bare(f.automationId)}@${n}` : bare(f.automationId);
@@ -57,6 +171,8 @@ export function entryAs(f: FieldInfo, n: number): FieldInfo {
 
 /** The entry number a normalized label or answer key carries: 1 when it has no marker. */
 export function sectionOf(normalized: string): number {
+  const parsed = parseStructuredKey(normalized);
+  if (parsed) return parsed.entryIndex;
   const m = MARK.exec(normalized);
   return m ? Number(m[1]) : 1;
 }
@@ -73,6 +189,8 @@ export interface EntryReading { base: string; n: number }
  * still finds its own answer.
  */
 export function entryReadings(normalized: string, stored: boolean): EntryReading[] {
+  const parsed = parseStructuredKey(normalized);
+  if (parsed) return [{ base: parsed.baseLabel, n: parsed.entryIndex }];
   const m = MARK.exec(normalized);
   if (m) return [{ base: normalized.slice(0, m.index), n: Number(m[1]) }];
   const out: EntryReading[] = [{ base: normalized, n: 1 }];
@@ -85,12 +203,14 @@ export function entryReadings(normalized: string, stored: boolean): EntryReading
 
 /** The pre-marker spelling of an entry label ("job title vani section 2" -> "job title section 2"), or "" for entry 1. */
 export function legacyEntryKey(normalized: string): string {
+  const parsed = parseStructuredKey(normalized);
+  if (parsed && parsed.entryIndex >= 2) return `${parsed.baseLabel} section ${parsed.entryIndex}`.trim();
   const m = MARK.exec(normalized);
   return m && Number(m[1]) >= 2 ? `${normalized.slice(0, m.index)} section ${m[1]}`.trim() : "";
 }
 
-/** Where a field sits in a page that says so itself (Workday's entry panels): its entry's 1-based position in its section. */
-export interface PanelCtx { n: number }
+/** Where a field sits in a page that says so itself (Workday or heuristic entry panels): its entry's 1-based position and canonical section. */
+export interface PanelCtx { n: number; section?: string }
 
 /**
  * Give the 2nd, 3rd... occurrence of the same question (same kind and wording)
@@ -112,6 +232,9 @@ export function assignSections(infos: FieldInfo[], panels: ReadonlyArray<PanelCt
     if (base.length < 2) continue;
     const panel = panels[i];
     if (panel) {
+      const sec = canonicalSection(panel.section);
+      if (sec) f.section = sec;
+      f.entryIndex = panel.n;
       if (panel.n >= 2) Object.assign(f, entryAs(f, panel.n));
       continue;
     }
