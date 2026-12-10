@@ -142,10 +142,11 @@ func (c RankContext) CloseOrder(b *Blend, r ledger.Record) Result {
 // company's marks less its own.
 func (c RankContext) ClosingFor(r ledger.Record) Closing {
 	cl := Closing{HalfLifeDays: c.HalfLifeDays, AgeDays: -1, AgeNeutral: c.AgeNeutral[companyKey(r.Posting.Company)]}
-	if at, _, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known {
+	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known && !(cl.AgeNeutral && src == FromSeen) {
 		cl.AgeDays, cl.AgeKnown = AgeDays(at, c.Now), true
 	} else if !at.IsZero() {
-		// Age unknown, but the first sighting bounds it from below (Score).
+		// Age unknown (or an undated sighting of an age-neutral employer), but
+		// the first sighting bounds it from below (Score).
 		cl.SeenDays, cl.SeenKnown = AgeDays(at, c.Now), true
 	}
 	cl.Company = c.Company[companyKey(r.Posting.Company)]

@@ -17,8 +17,9 @@ import (
 )
 
 // inputsForOracle is InputsFor as it was before it was split into a blend half
-// and ClosingFor (b9036fd), verbatim but for its name and the Seniority slot
-// (added with Weights.SpareSeniorityMismatch, read the same way as RoleFit).
+// and ClosingFor (b9036fd), verbatim but for its name, the Seniority slot
+// (added with Weights.SpareSeniorityMismatch, read the same way as RoleFit),
+// and routing FromSeen sightings of age-neutral employers to SeenKnown.
 func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 	ann := r.Annotations
 	in := Inputs{
@@ -57,10 +58,11 @@ func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 		}
 	}
 
-	if at, _, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known {
+	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known && !(in.AgeNeutral && src == FromSeen) {
 		in.AgeDays, in.AgeKnown = AgeDays(at, c.Now), true
 	} else if !at.IsZero() {
-		// Age unknown, but the first sighting bounds it from below (Score).
+		// Age unknown (or an undated sighting of an age-neutral employer), but
+		// the first sighting bounds it from below (Score).
 		in.SeenDays, in.SeenKnown = AgeDays(at, c.Now), true
 	}
 
