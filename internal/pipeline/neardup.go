@@ -63,6 +63,11 @@ const (
 	// with a company, text or title gate widened (AnnDupWidened names which),
 	// so the audit draws those riskier folds as their own stratum.
 	DupMethodBoardFit = "board-fit"
+	// DupMethodBoardTextFit is AnnDupMethod's value for a job board's copy
+	// posted under an unrelated or staffing-agency company name, matched via
+	// the text-first rare-shingle index (AnnDupWidened includes "agency"), so
+	// the audit draws agency folds as their own stratum.
+	DupMethodBoardTextFit = "board-text-fit"
 
 	// NearDupTitleMin is the token overlap two loose titles need to be compared.
 	NearDupTitleMin = 0.8
@@ -166,10 +171,23 @@ type NearDupReport struct {
 	PlaceWidened, PlaceFitWidened int
 	// CompanyWidened, TextWidened and TitleWidened are the Duplicates whose
 	// fold needed a related company name, the full-text containment, or a cut
-	// title ("company", "text", "title" in AnnDupWidened). A fold can need
-	// several; every fold that needs one of these is dup.method DupMethodBoardFit.
+	// or normalized title ("company", "text", "title" in AnnDupWidened). A fold
+	// can need several; every fold that needs one of these is dup.method
+	// DupMethodBoardFit (unless it also needed the staffing-agency index, which
+	// is DupMethodBoardTextFit).
 	CompanyWidened, TextWidened, TitleWidened int
-	Written                                   int // ledger events appended; 0 when nothing changed
+	// AgencyFolds is the part of Duplicates folded via the text-first staffing
+	// index under an unrelated company name (dup.method DupMethodBoardTextFit,
+	// "agency" in AnnDupWidened).
+	AgencyFolds int
+	// ExcerptFolds is the part of Duplicates folded via the below-ratio
+	// non-opening board-excerpt containment rule.
+	ExcerptFolds int
+	// ExactRoleRescued is the part of Duplicates whose survivor was rescued by
+	// exact roleTitle lookup (below NearDupTitleMin) or exact-role / place
+	// prioritization ahead of the NearDupMaxCandidates cap.
+	ExactRoleRescued int
+	Written          int // ledger events appended; 0 when nothing changed
 	// RelatedSkipped counts job-board postings whose related-company lookup
 	// the guard cut (NearDupRelatedMaxNames): a key too many names share was
 	// not searched, or the name was related to too many employer names and
@@ -300,6 +318,7 @@ type dupRec struct {
 	title      textsim.Set
 	cutTitle   textsim.Set // a cut title's words without its open bracket (cutTitleLookup), for employer postings only; nil when the same as title
 	role       string      // roleTitle: equal only for the same role, seniority and bracketed qualifier
+	normRole   string      // normRoleTitle: deterministically normalized role for job-board-to-employer title widening
 	loc        string
 	desc       string // the board's text (srcutil.SourceText), for the optional similarity
 	read       bool   // text() ran: the description was read (and shingled, if long enough)
@@ -314,19 +333,24 @@ type dupRec struct {
 	full       []uint64 // fullText: the whole text's shingles, sorted
 	fullWords  int      // fullText: the whole text's length in words
 	fullDone   bool
+	body       []uint64 // bodyShingles: non-opening body shingles, sorted
+	bodyDone   bool
 	relSkipped bool        // relatedMatches: the guard left some of the lookup out
 	cutOK      bool        // markCutTitles: a cut title the cut-title rule may read as one
+	plOnce     sync.Once
 	pl         *placeParse // place: the location parsed once, for boardPlaceFit
 	tier       int8        // tierEmployer or tierJobBoard (tierOf)
 	subj       subjKind    // what the stage may do to it (subjectOf)
 }
 
-// place is the record's location parsed for boardPlaceFit, once. It is only
-// called from the decide phase, on one goroutine.
+// place is the record's location parsed for boardPlaceFit, once.
 func (d *dupRec) place() *placeParse {
-	if d.pl == nil {
-		d.pl = parsePlace(d.rec.Posting)
+	if d.pl != nil {
+		return d.pl
 	}
+	d.plOnce.Do(func() {
+		d.pl = parsePlace(d.rec.Posting)
+	})
 	return d.pl
 }
 
@@ -338,7 +362,9 @@ func (d *dupRec) text() {
 		ws := textsim.Words(d.desc, textsim.DefaultMaxBytes)
 		d.words = len(ws)
 		if d.words >= NearDupMinWords {
-			d.shingle = textsim.Shingles(ws, NearDupShingleWords)
+			if s := textsim.Shingles(ws, NearDupShingleWords); len(s) >= NearDupMinWords-NearDupShingleWords+1 {
+				d.shingle = s
+			}
 		}
 	})
 }
@@ -348,12 +374,19 @@ type titleToken struct {
 	hash    uint64
 }
 
+type roleKey struct {
+	company string
+	role    string
+}
+
 type dupMatch struct {
-	j       int
-	score   float64 // the window overlap (Jaccard)
-	widened bool    // a duplicate by boardPlaceFit, not equal places
-	widen   uint8   // the gates a job-board fold widened (widenCompany, ...)
-	contain float64 // the containment, when widen has widenText
+	j           int
+	score       float64 // the window overlap (Jaccard)
+	widened     bool    // a duplicate by boardPlaceFit, not equal places
+	widen       uint8   // the gates a job-board fold widened (widenCompany, ...)
+	contain     float64 // the containment, when widen has widenText
+	excerpt     bool    // matched via below-ratio non-opening excerpt containment
+	exactRescue bool    // candidate rescued by exact roleTitle lookup or exact-role/place cap priority
 }
 
 func better(a dupMatch, have dupMatch, haveOK bool) bool {
@@ -427,10 +460,12 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	buildRec := func(i int) {
 		r := raw[i]
 		tier := tierOf(r.Key)
+		pl := parsePlace(r.Posting)
 		recs[i] = &dupRec{
 			rec: r, company: looseCompany(r.Posting.Company),
 			title: textsim.TokenSet(looseTitleWords(r.Posting.Title)),
-			role:  roleTitle(r.Posting.Title), loc: looseLocation(r.Posting),
+			role:  roleTitle(r.Posting.Title), normRole: normRoleTitle(r.Posting.Title),
+			loc: pl.loose, pl: pl,
 			tier: tier, subj: subjectOf(r.Status, tier),
 		}
 		if lk := cutTitleLookup(r.Key, r.Posting.Title); lk != r.Posting.Title {
@@ -472,17 +507,28 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	}
 
 	// The title index holds every posting; titleMatches keeps the ones ranked
-	// before.
+	// before. roleIndex gives direct exact-role lookup per company so
+	// NearDupTitleMin never excludes an identical roleTitle; normRoleIndex
+	// maps employer postings by normalized role for job-board copies.
 	index := map[titleToken][]int{}
+	roleIndex := map[roleKey][]int{}
+	normRoleIndex := map[roleKey][]int{}
 	for i, a := range recs {
-		if a.company == "" || len(a.title) == 0 {
+		if a.company == "" {
 			continue
 		}
 		for h := range a.title {
 			index[titleToken{a.company, h}] = append(index[titleToken{a.company, h}], i)
 		}
+		if a.role != "" {
+			roleIndex[roleKey{a.company, a.role}] = append(roleIndex[roleKey{a.company, a.role}], i)
+		}
+		if a.tier == tierEmployer && a.normRole != "" {
+			normRoleIndex[roleKey{a.company, a.normRole}] = append(normRoleIndex[roleKey{a.company, a.normRole}], i)
+		}
 	}
 	relIndex := buildRelIndex(recs)
+	agIndex := newAgencyIndex(recs)
 	rep.SetupTook = time.Since(setupStart)
 	if err := ctx.Err(); err != nil {
 		return rep, err
@@ -514,11 +560,11 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 						}
 						i := order[step]
 						a := recs[i]
-						if a.company == "" || len(a.title) == 0 {
+						if a.company == "" || (len(a.title) == 0 && a.role == "") {
 							a.candsReady = true
 							continue
 						}
-						cands, capped := titleMatches(a, i, recs, index)
+						cands, capped := titleMatches(a, i, recs, index, roleIndex, normRoleIndex)
 						rels, relCapped, relSkipped := relatedMatches(a, i, recs, relIndex)
 						a.cands, a.capped, a.rels, a.relCapped, a.relSkipped, a.candsReady = cands, capped, rels, relCapped, relSkipped, true
 						if len(cands)+len(rels) == 0 || wctx.Err() != nil {
@@ -546,7 +592,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// job-board ones (decideOrder). A deadline then costs the oldest postings,
 	// whose pairs have had the most runs to be annotated. The outcomes are the
 	// ones a pass in rank order would reach.
-	d := &nearDup{recs: recs, index: index, relIndex: relIndex, opt: opt, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
+	d := &nearDup{recs: recs, index: index, roleIndex: roleIndex, normRoleIndex: normRoleIndex, relIndex: relIndex, agencyIndex: agIndex, opt: opt, now: now, sctx: sctx, pctx: ctx, deadlineAt: deadlineAt, rep: &rep,
 		out:       make([]*nearDupOutcome, len(recs)),
 		simBudget: time.Duration(float64(deadline) * NearDupSimilarityShare)}
 	for n, i := range order {
@@ -604,10 +650,13 @@ type nearDupOutcome struct {
 
 // nearDup is one run's decide phase.
 type nearDup struct {
-	recs     []*dupRec
-	index    map[titleToken][]int
-	relIndex relIndex
-	opt      NearDupOptions
+	recs          []*dupRec
+	index         map[titleToken][]int
+	roleIndex     map[roleKey][]int
+	normRoleIndex map[roleKey][]int
+	relIndex      relIndex
+	agencyIndex   *agencyIndex
+	opt           NearDupOptions
 	now      time.Time
 	sctx     context.Context
 	pctx     context.Context // the caller's: a cancelled run stops even the newest posting
@@ -671,16 +720,19 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	var compared, skipped int
 	capped, relCapped, relSkipped := false, false, false
 	// A would-be survivor the strict rule passes (no widened gate) is
-	// preferred to a widened one, then the higher ranked. A fold already
-	// written is not revisited, but on a ledger not yet judged a copy whose
-	// job-board survivor now folds onto the employer's posting folds there too
-	// (11 such on the 2026-12-05 copy).
+	// preferred to a widened one, a non-agency widened survivor to an agency
+	// one, then the higher ranked. A fold already written is not revisited,
+	// but on a ledger not yet judged a copy whose job-board survivor now folds
+	// onto the employer's posting folds there too (11 such on the 2026-12-05 copy).
 	prefer := func(m, have dupMatch, ok bool) bool {
 		if !ok {
 			return true
 		}
 		if (m.widen == 0) != (have.widen == 0) {
 			return m.widen == 0
+		}
+		if (m.widen&widenAgency == 0) != (have.widen&widenAgency == 0) {
+			return m.widen&widenAgency == 0
 		}
 		return m.j < have.j
 	}
@@ -694,7 +746,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
 	rolePass := false      // a pair onto an employer posting passed with a's own role
-	if a.company != "" && len(a.title) > 0 {
+	if a.company != "" && (len(a.title) > 0 || a.role != "") {
 		cands, c := d.candidates(i)
 		rels, rc, rs := d.related(i)
 		capped, relCapped, relSkipped = c, rc, rs
@@ -727,7 +779,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				continue
 			}
 			compared++
-			m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle)}
+			m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), exactRescue: tm.exactRescue}
 			// A Duplicate is terminal and hidden, so it needs the same role as well as
 			// the same text and place: the loose title (no brackets) only finds
 			// candidates. "Staff" vs "Senior Staff", "(Federal)" vs "(SLED)" and
@@ -738,6 +790,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			// employer's posting (onto), where places that do not conflict will
 			// do (boardPlaceFit, read once per pair and only when needed).
 			onto := a.tier == tierJobBoard && b.tier == tierEmployer
+			normRole := onto && !sameRole && a.normRole != "" && a.normRole == b.normRole
 			samePlace := a.loc == b.loc
 			fit, fitRead := placeEqual, false
 			placeFits := func() bool {
@@ -791,11 +844,12 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				}
 			default:
 				// A job board's copy whose window overlap is under the bar (or
-				// whose title its source cut) may still be the employer's
-				// posting: its window contained in the other's whole text, or
-				// the cut title a prefix of the employer's. Either way its
+				// whose title was normalized or cut) may still be the employer's
+				// posting: its window contained in the other's whole text, a
+				// non-opening excerpt for exact company/role/place, a
+				// normalized role title, or a cut title prefix. Either way its
 				// annotation below is judged on the window, as before.
-				if onto && (sameRole || cutTitleOf(a, b)) && placeFits() {
+				if onto && (sameRole || normRole || cutTitleOf(a, b)) && placeFits() {
 					w := m
 					markPlace(&w)
 					pass := w.score >= NearDupDuplicate
@@ -803,10 +857,20 @@ func (d *nearDup) decide(i int, newest bool) bool {
 						w.contain = containment(a, b)
 						if pass = w.contain >= NearDupDuplicate; pass {
 							w.widen |= widenText
+						} else if sameRole && samePlace {
+							if w.contain = excerptContainment(a, b); w.contain >= NearDupDuplicate {
+								pass = true
+								w.widen |= widenText
+								w.excerpt = true
+							}
 						}
 					}
 					switch {
 					case pass && sameRole:
+						addDup(w)
+						rolePass = true
+					case pass && normRole:
+						w.widen |= widenTitle
 						addDup(w)
 						rolePass = true
 					case pass:
@@ -826,6 +890,61 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	// lookup capped or skipped, which may have missed a same-role pass.
 	if len(cutPass) > 0 && !capped && !relCapped && !relSkipped && !rolePass && !slices.ContainsFunc(cutPass, func(m dupMatch) bool { return d.recs[m.j].role != d.recs[cutPass[0].j].role }) {
 		for _, m := range cutPass {
+			addDup(m)
+		}
+	}
+	// Text-first staffing-agency lookup: when a job-board subject has no same-
+	// or related-company duplicate yet, search the bounded (role, country)
+	// rare-shingle index over employer postings under unrelated company names.
+	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
+		stop := func() bool {
+			if newest {
+				return d.pctx.Err() != nil
+			}
+			return d.expired()
+		}
+		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
+			d.cut = true
+			return false
+		}
+		for _, tm := range agencyMatches(a, i, d.recs, d.agencyIndex) {
+			if !d.decide(tm.j, false) {
+				if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
+					d.cut = true
+					return false
+				}
+			}
+			if d.out[tm.j].demoted {
+				continue
+			}
+			b := d.recs[tm.j]
+			if a.role != b.role {
+				continue
+			}
+			fit := placeFitOf(a.place(), b.place())
+			if fit == placeConflict {
+				continue
+			}
+			a.text()
+			b.text()
+			if a.shingle == nil || b.shingle == nil {
+				skipped++
+				continue
+			}
+			compared++
+			m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle), widen: widenAgency}
+			if a.loc != b.loc {
+				m.widened = true
+				if placeFitWidens(fit) {
+					m.widen |= widenPlace
+				}
+			}
+			if m.score < NearDupDuplicate {
+				if m.contain = containment(a, b); m.contain < NearDupDuplicate {
+					continue
+				}
+				m.widen |= widenText
+			}
 			addDup(m)
 		}
 	}
@@ -868,7 +987,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		case digested:
 			rep.DigestedBoardKept++
 		}
-		if dup.widen&widenCompany == 0 {
+		if dup.widen&(widenCompany|widenAgency) == 0 {
 			cand, haveCand = dup, true
 		}
 	}
@@ -892,10 +1011,19 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		if dup.widen&widenTitle != 0 {
 			rep.TitleWidened++
 		}
+		if dup.widen&widenAgency != 0 {
+			rep.AgencyFolds++
+		}
+		if dup.excerpt {
+			rep.ExcerptFolds++
+		}
+		if dup.exactRescue {
+			rep.ExactRoleRescued++
+		}
 		if digested {
 			rep.DigestedBoardDuplicates++
 		}
-	case noted && dup.widen&widenCompany == 0, !haveSib && haveCand:
+	case noted && dup.widen&(widenCompany|widenAgency) == 0, !haveSib && haveCand:
 		want[AnnDupCandidateOf] = string(d.recs[cand.j].rec.Key)
 		want[AnnDupScore] = scoreText(cand.score)
 		if cand.widen&widenText != 0 {
@@ -966,20 +1094,20 @@ func (d *nearDup) expired() bool {
 // ran.
 func (d *nearDup) candidates(i int) (cands []dupMatch, capped bool) {
 	a := d.recs[i]
-	if a.company == "" || len(a.title) == 0 {
+	if a.company == "" || (len(a.title) == 0 && a.role == "") {
 		return nil, false
 	}
 	if a.candsReady {
 		return a.cands, a.capped
 	}
-	return titleMatches(a, i, d.recs, d.index)
+	return titleMatches(a, i, d.recs, d.index, d.roleIndex, d.normRoleIndex)
 }
 
 // related is posting i's employer postings under a related company name
 // (relatedMatches), from the pre-warm when it ran.
 func (d *nearDup) related(i int) (rels []dupMatch, capped, skipped bool) {
 	a := d.recs[i]
-	if a.company == "" || len(a.title) == 0 {
+	if a.company == "" || (len(a.title) == 0 && a.role == "") {
 		return nil, false, false
 	}
 	if a.candsReady {
@@ -996,7 +1124,9 @@ func (d *nearDup) related(i int) (rels []dupMatch, capped, skipped bool) {
 func (d *nearDup) decideLeaf(j int) bool {
 	cands, _ := d.candidates(j)
 	rels, _, _ := d.related(j)
-	if len(cands)+len(rels) > 0 || d.pctx.Err() != nil {
+	a := d.recs[j]
+	hasAgency := a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0
+	if len(cands)+len(rels) > 0 || hasAgency || d.pctx.Err() != nil {
 		return false
 	}
 	return d.decide(j, true)
@@ -1084,6 +1214,8 @@ func scoreText(f float64) string { return strconv.FormatFloat(f, 'f', 2, 64) }
 func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 	method, score := DupMethodShingle, m.score
 	switch {
+	case m.widen&widenAgency != 0:
+		method = DupMethodBoardTextFit
 	case m.widen&(widenCompany|widenText|widenTitle) != 0:
 		method = DupMethodBoardFit
 	case m.widened || m.widen != 0:
@@ -1119,13 +1251,13 @@ func duplicateEvent(now time.Time, a, of *dupRec, m dupMatch) *ledger.Event {
 		Annotations: ann, Reason: "duplicate of " + string(of.rec.Key) + " (" + detail + ")"}
 }
 
-// titleMatches are the postings of a's company ranked before it whose titles overlap
-// a's by NearDupTitleMin, closest first, at most NearDupMaxCandidates of them.
-// capped says some were left out. A title its source cut inside a bracket
-// (a.cutTitle) finds employer postings by its words without that bracket, and
-// any other posting by its title as served, so a match between two job-board
-// postings is the same as without the cut-title rule.
-func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) (out []dupMatch, capped bool) {
+// titleMatches are the postings of a's company ranked before it whose titles
+// overlap a's by NearDupTitleMin, or share a's exact roleTitle (or normRoleTitle
+// for a job board onto an employer posting). Before enforcing
+// NearDupMaxCandidates, exact roleTitle matches and non-conflicting place
+// matches are prioritized ahead of loose title matches so large employers with
+// > NearDupMaxCandidates open roles do not drop the true twin.
+func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, roleIndex, normRoleIndex map[roleKey][]int) (out []dupMatch, capped bool) {
 	count := func(words textsim.Set) map[int]int {
 		shared := map[int]int{}
 		for h := range words {
@@ -1145,6 +1277,7 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) 
 			}
 		}
 	}
+	seen := map[int]bool{}
 	for j, n := range shared {
 		// A key a damaged ledger lists twice is never its own survivor; a
 		// separate posting with the same text still is a candidate.
@@ -1160,13 +1293,79 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int) 
 		}
 		if sim := float64(n) / float64(len(words)+len(recs[j].title)-n); sim >= NearDupTitleMin {
 			out = append(out, dupMatch{j: j, score: sim})
+			seen[j] = true
 		}
 	}
-	slices.SortFunc(out, func(x, y dupMatch) int {
+	// Direct exact-role lookup: NearDupTitleMin never excludes an identical
+	// roleTitle at the same company.
+	if a.role != "" {
+		for _, j := range roleIndex[roleKey{a.company, a.role}] {
+			if j >= i {
+				break
+			}
+			if seen[j] || recs[j].rec.Key == a.rec.Key {
+				continue
+			}
+			out = append(out, dupMatch{j: j, score: 0, exactRescue: true})
+			seen[j] = true
+		}
+	}
+	// Normalized-role lookup for job-board copies onto employer postings.
+	if a.tier == tierJobBoard && a.normRole != "" {
+		for _, j := range normRoleIndex[roleKey{a.company, a.normRole}] {
+			if j >= i {
+				break
+			}
+			if seen[j] || recs[j].rec.Key == a.rec.Key || recs[j].tier != tierEmployer {
+				continue
+			}
+			out = append(out, dupMatch{j: j, score: 0})
+			seen[j] = true
+		}
+	}
+	if len(out) <= NearDupMaxCandidates {
+		slices.SortFunc(out, func(x, y dupMatch) int {
+			return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(x.j, y.j))
+		})
+		return out, false
+	}
+	// Record which candidates would have been dropped under the legacy
+	// (score desc, j asc) cap so we can count exact-role cap rescues.
+	legacy := slices.Clone(out)
+	slices.SortFunc(legacy, func(x, y dupMatch) int {
 		return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(x.j, y.j))
 	})
-	if len(out) > NearDupMaxCandidates {
-		return out[:NearDupMaxCandidates], true
+	legacyTop := make(map[int]bool, NearDupMaxCandidates)
+	for _, m := range legacy[:NearDupMaxCandidates] {
+		legacyTop[m.j] = true
 	}
-	return out, false
+	type rankedCand struct {
+		m        dupMatch
+		priority int // 3: exactRole+placeOK, 2: exactRole, 1: placeOK, 0: loose
+	}
+	ranked := make([]rankedCand, len(out))
+	for idx, m := range out {
+		b := recs[m.j]
+		exactRole := a.role != "" && a.role == b.role
+		placeOK := a.loc == b.loc || (a.tier == tierJobBoard && b.tier == tierEmployer && placeFitOf(a.place(), b.place()) != placeConflict)
+		pri := 0
+		if exactRole {
+			pri += 2
+			if !legacyTop[m.j] {
+				m.exactRescue = true
+			}
+		}
+		if placeOK {
+			pri++
+		}
+		ranked[idx] = rankedCand{m: m, priority: pri}
+	}
+	slices.SortFunc(ranked, func(x, y rankedCand) int {
+		return cmp.Or(cmp.Compare(y.priority, x.priority), cmp.Compare(y.m.score, x.m.score), cmp.Compare(x.m.j, y.m.j))
+	})
+	out = out[:NearDupMaxCandidates]
+	for idx := range NearDupMaxCandidates {
+		out[idx] = ranked[idx].m
+	}
+	return out, true
 }

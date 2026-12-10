@@ -2,12 +2,15 @@ package pipeline
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
@@ -43,12 +46,13 @@ const (
 	widenPlace
 	widenText
 	widenTitle
+	widenAgency
 )
 
 var widenNames = []struct {
 	bit  uint8
 	name string
-}{{widenCompany, "company"}, {widenPlace, "place"}, {widenText, "text"}, {widenTitle, "title"}}
+}{{widenCompany, "company"}, {widenPlace, "place"}, {widenText, "text"}, {widenTitle, "title"}, {widenAgency, "agency"}}
 
 // widenString is the AnnDupWidened value for the gates in w: their names in the
 // fixed order, comma-separated; "" for none.
@@ -383,9 +387,10 @@ const NearDupContainMinWords = 100
 const NearDupContainMinRatio = 0.4
 
 // fullText is the record's whole text shingled (sorted hashes), computed
-// once; nil under NearDupMinWords. fullWords is its length in words. It reads
-// desc, so text() runs first. It is only called from the decide phase, on one
-// goroutine.
+// once; nil under NearDupMinWords or when the text has fewer distinct shingles
+// than a non-repetitive NearDupMinWords text. fullWords is its length in words.
+// It reads desc, so text() runs first. It is only called from the decide phase,
+// on one goroutine.
 func (d *dupRec) fullText() []uint64 {
 	if !d.fullDone {
 		d.fullDone = true
@@ -393,31 +398,69 @@ func (d *dupRec) fullText() []uint64 {
 		d.fullWords = len(ws)
 		if len(ws) >= NearDupMinWords {
 			set := textsim.Shingles(ws, NearDupShingleWords)
-			d.full = make([]uint64, 0, len(set))
-			for h := range set {
-				d.full = append(d.full, h)
+			if len(set) >= NearDupMinWords-NearDupShingleWords+1 {
+				d.full = make([]uint64, 0, len(set))
+				for h := range set {
+					d.full = append(d.full, h)
+				}
+				slices.Sort(d.full)
 			}
-			slices.Sort(d.full)
 		}
 	}
 	return d.full
 }
+
+// openingCutoffWords is the number of opening words of an employer description
+// treated as potentially reusable company intro for excerpt containment.
+func openingCutoffWords(totalWords int) int {
+	return min(200, max(NearDupContainMinWords, totalWords/4))
+}
+
+// bodyShingles is the sorted distinct 5-word shingles from the non-opening body
+// of the record's whole text (past openingCutoffWords), computed lazily once.
+func (d *dupRec) bodyShingles() []uint64 {
+	if !d.bodyDone {
+		d.bodyDone = true
+		ws := textsim.Words(d.desc, NearDupFullTextMaxBytes)
+		cut := openingCutoffWords(len(ws))
+		if len(ws) >= cut+NearDupShingleWords {
+			set := textsim.Shingles(ws[cut:], NearDupShingleWords)
+			d.body = make([]uint64, 0, len(set))
+			for h := range set {
+				d.body = append(d.body, h)
+			}
+			slices.Sort(d.body)
+		}
+	}
+	return d.body
+}
+
+// minContainShingles is the fewest distinct 5-word shingles a window of
+// NearDupContainMinWords words must have for standard containment, blocking
+// repetitive single-token or low-diversity stubs.
+const minContainShingles = NearDupContainMinWords - NearDupShingleWords + 1
+
+// NearDupExcerptBodyShare is the minimum fraction of a below-ratio board
+// excerpt's distinct window shingles that must match non-opening body text of
+// the employer posting.
+const NearDupExcerptBodyShare = 0.50
 
 // containment is the larger share of one side's window shingles found in the
 // other side's whole text, for a job board's copy (board) of an employer's
 // posting (emp): 1 when the employer's text sits whole inside a board's
 // wrapper, or the board's inside the employer's after a prefix. Each direction
 // has its own guard: the employer's window counts with NearDupContainMinWords
-// words or more; the board's window counts with NearDupContainMinWords words
-// or more and a board text of at least NearDupContainMinRatio of the
-// employer's, in words. A direction that fails its guard reads 0. Both windows
-// must be shingled (text()).
+// words (and at least minContainShingles distinct shingles) or more; the
+// board's window counts with NearDupContainMinWords words (and at least
+// minContainShingles distinct shingles) or more and a board text of at least
+// NearDupContainMinRatio of the employer's, in words. A direction that fails
+// its guard reads 0. Both windows must be shingled (text()).
 func containment(board, emp *dupRec) float64 {
 	c := 0.0
-	if emp.words >= NearDupContainMinWords {
+	if emp.words >= NearDupContainMinWords && len(emp.shingle) >= minContainShingles {
 		c = shareIn(emp.shingle, board.fullText())
 	}
-	if board.words >= NearDupContainMinWords {
+	if board.words >= NearDupContainMinWords && len(board.shingle) >= minContainShingles {
 		fe := emp.fullText()
 		board.fullText() // sets board.fullWords
 		if emp.fullWords > 0 && float64(board.fullWords) >= NearDupContainMinRatio*float64(emp.fullWords) {
@@ -425,6 +468,32 @@ func containment(board, emp *dupRec) float64 {
 		}
 	}
 	return c
+}
+
+// excerptContainment checks whether a short board excerpt below
+// NearDupContainMinRatio is contained in the employer's full text AND covers
+// non-opening body text. It requires at least NearDupContainMinWords (100)
+// distinct 5-word shingles in the board's window, at least NearDupDuplicate
+// containment in the employer's full text, and at least
+// NearDupExcerptBodyShare of those shingles in the employer's non-opening body.
+// Callers must additionally enforce exact company, exact role, and exact place.
+func excerptContainment(board, emp *dupRec) float64 {
+	if len(board.shingle) < NearDupContainMinWords {
+		return 0
+	}
+	fe := emp.fullText()
+	if len(fe) == 0 {
+		return 0
+	}
+	fullShare := shareIn(board.shingle, fe)
+	if fullShare < NearDupDuplicate {
+		return 0
+	}
+	body := emp.bodyShingles()
+	if len(body) == 0 || shareIn(board.shingle, body) < NearDupExcerptBodyShare {
+		return 0
+	}
+	return fullShare
 }
 
 func shareIn(win textsim.Set, full []uint64) float64 {
@@ -438,4 +507,441 @@ func shareIn(win textsim.Set, full []uint64) float64 {
 		}
 	}
 	return float64(n) / float64(len(win))
+}
+
+var (
+	// Benign leading tags and marketing prefixes that job boards prepend to an
+	// employer's title. Seniority, season, track, and clearance terms are never
+	// stripped.
+	normLeadBracket = regexp.MustCompile(`^\s*[(\[{]\s*(?:remote|hybrid|on-?site|onsite|urgent|hiring|now hiring|immediate|immediate hire|immediate need|hot job|featured|w2|full[- ]time)\s*[)\]}]\s*[-–—:|/]?\s*`)
+	normLeadSep     = regexp.MustCompile(`^\s*(?:urgent|hiring|now hiring|immediate|immediate hire|immediate need|hot job|featured|new|remote|hybrid|on-?site|onsite|wfh|work from home)\s*[-–—:|/]\s*`)
+	normLeadBare    = regexp.MustCompile(`^\s*(?:urgent|now hiring|immediate hire|immediate need|hot job)\s+`)
+)
+
+// normRoleTitle deterministically normalizes a title for job-board-to-employer
+// widening: it strips benign board prefixes, work-mode tags, requisition IDs,
+// punctuation and conjunctions ("and"), joins common hyphenated tech compounds
+// ("full stack" -> "fullstack"), and expands exact-synonym abbreviations
+// ("sr" -> "senior", "jr" -> "junior", "mgr" -> "manager", "eng" -> "engineer").
+// Seniority levels, seasons, years, tracks, and clearance qualifiers stay strict.
+func normRoleTitle(s string) string {
+	s = strings.ToLower(strings.TrimSpace(truncateBytes(s, maxLooseTitleBytes)))
+	if s == "" {
+		return ""
+	}
+	for {
+		next := s
+		if next[0] == '(' || next[0] == '[' || next[0] == '{' {
+			next = normLeadBracket.ReplaceAllString(next, "")
+		}
+		if strings.ContainsAny(next, "-–—:|/") {
+			next = normLeadSep.ReplaceAllString(next, "")
+		}
+		if next != "" && (next[0] == 'u' || next[0] == 'n' || next[0] == 'i' || next[0] == 'h') {
+			next = normLeadBare.ReplaceAllString(next, "")
+		}
+		next = strings.TrimSpace(next)
+		if next == s || next == "" {
+			break
+		}
+		s = next
+	}
+	if strings.ContainsAny(s, "([{") {
+		s = modeBracket.ReplaceAllString(s, " ")
+	}
+	if strings.ContainsAny(s, "-–—|") {
+		s = modeTail.ReplaceAllString(s+" ", " ")
+	}
+	s = reqID.ReplaceAllString(s, " ")
+	ws := textsim.Words(s, maxLooseTitleBytes)
+	if len(ws) == 0 {
+		return ""
+	}
+	out := make([]string, 0, len(ws))
+	for i := 0; i < len(ws); i++ {
+		w := ws[i]
+		if w == "and" {
+			continue
+		}
+		if i+1 < len(ws) {
+			switch w + " " + ws[i+1] {
+			case "full stack":
+				out = append(out, "fullstack")
+				i++
+				continue
+			case "back end":
+				out = append(out, "backend")
+				i++
+				continue
+			case "front end":
+				out = append(out, "frontend")
+				i++
+				continue
+			case "dev ops":
+				out = append(out, "devops")
+				i++
+				continue
+			case "e commerce":
+				out = append(out, "ecommerce")
+				i++
+				continue
+			case "pre sales":
+				out = append(out, "presales")
+				i++
+				continue
+			}
+		}
+		switch w {
+		case "sr":
+			out = append(out, "senior")
+		case "jr":
+			out = append(out, "junior")
+		case "mgr":
+			out = append(out, "manager")
+		case "eng", "engr":
+			out = append(out, "engineer")
+		case "dev":
+			out = append(out, "developer")
+		case "sw":
+			out = append(out, "software")
+		case "swe":
+			out = append(out, "software", "engineer")
+		case "sre":
+			out = append(out, "site", "reliability", "engineer")
+		default:
+			out = append(out, w)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+const (
+	// nearDupAgencyFingerprints is the number of deterministic smallest 5-word
+	// shingle hashes indexed per employer posting in the text-first staffing
+	// index.
+	nearDupAgencyFingerprints = 8
+	// nearDupAgencyQueryFingerprints is the number of deterministic smallest
+	// 5-word shingle hashes probed per job-board posting in agencyMatches.
+	nearDupAgencyQueryFingerprints = 16
+	// nearDupAgencyMaxBucket bounds fan-out per shingle bucket in a
+	// (role, country) partition: a shingle shared by more employer postings
+	// than this is boilerplate and dropped from the index.
+	nearDupAgencyMaxBucket = 16
+	// nearDupAgencyMaxCandidates bounds the employer candidates returned per
+	// job-board posting from the text-first staffing index.
+	nearDupAgencyMaxCandidates = 16
+)
+
+const (
+	agencyFNVOffset = 14695981039346656037
+	agencyFNVPrime  = 1099511628211
+)
+
+// streamBottomKShingles extracts up to k deterministic smallest distinct
+// 5-word FNV-1a shingle hashes from desc (up to maxBytes after SourceText)
+// without allocating a word slice or shingle map. It returns nil if the text
+// has fewer than NearDupMinWords words or fewer than k distinct shingles
+// (blocking repetitive single-token stubs).
+func streamBottomKShingles(desc string, maxBytes, k int, buf []uint64) []uint64 {
+	s := srcutil.SourceText(desc)
+	if maxBytes <= 0 || s == "" || k <= 0 {
+		return nil
+	}
+	if maxBytes > textsim.HardMaxBytes {
+		maxBytes = textsim.HardMaxBytes
+	}
+	if len(s) > maxBytes {
+		for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+			maxBytes--
+		}
+		s = s[:maxBytes]
+	}
+	out := buf[:0]
+	var maxVal uint64
+	maxIdx := -1
+
+	// Ring buffer of the last NearDupShingleWords (5) lowercased word hashes.
+	var ring [NearDupShingleWords]uint64
+	words := 0
+	var utfBuf [utf8.UTFMax]byte
+
+	addHash := func(h uint64) {
+		for _, prev := range out {
+			if prev == h {
+				return
+			}
+		}
+		if len(out) < k {
+			out = append(out, h)
+			if maxIdx < 0 || h > maxVal {
+				maxVal = h
+				maxIdx = len(out) - 1
+			}
+			return
+		}
+		if h < maxVal {
+			out[maxIdx] = h
+			maxVal = out[0]
+			maxIdx = 0
+			for idx := 1; idx < len(out); idx++ {
+				if out[idx] > maxVal {
+					maxVal = out[idx]
+					maxIdx = idx
+				}
+			}
+		}
+	}
+
+	i := 0
+	n := len(s)
+	for i < n {
+		// Skip non-word runes.
+		for i < n {
+			c := s[i]
+			if c < utf8.RuneSelf {
+				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+					break
+				}
+				i++
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				break
+			}
+			i += sz
+		}
+		if i >= n {
+			break
+		}
+		wh := uint64(agencyFNVOffset)
+		for i < n {
+			c := s[i]
+			if c < utf8.RuneSelf {
+				if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+					wh = (wh ^ uint64(c)) * agencyFNVPrime
+					i++
+					continue
+				}
+				if c >= 'A' && c <= 'Z' {
+					wh = (wh ^ uint64(c+'a'-'A')) * agencyFNVPrime
+					i++
+					continue
+				}
+				break
+			}
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				lr := unicode.ToLower(r)
+				m := utf8.EncodeRune(utfBuf[:], lr)
+				for j := range m {
+					wh = (wh ^ uint64(utfBuf[j])) * agencyFNVPrime
+				}
+				i += sz
+				continue
+			}
+			break
+		}
+		ring[words%NearDupShingleWords] = wh
+		words++
+		if words >= NearDupShingleWords {
+			h := uint64(agencyFNVOffset)
+			base := words - NearDupShingleWords
+			for w := range NearDupShingleWords {
+				h = (h ^ ring[(base+w)%NearDupShingleWords]) * agencyFNVPrime
+			}
+			addHash(h)
+		}
+	}
+	if words < NearDupMinWords || len(out) < min(k, NearDupMinWords-NearDupShingleWords+1) {
+		return nil
+	}
+	return out
+}
+
+type agencyPartKey struct {
+	role, country string
+}
+
+type agencyPart struct {
+	buckets map[uint64][]int
+	wide    map[uint64]bool
+}
+
+// agencyIndex is a bounded, lazy text-first inverted index of rare 5-word
+// shingles over employer postings, partitioned by (roleTitle, country).
+// Partitions are built on demand per role using zero-allocation streaming
+// bottom-K fingerprinting so non-matching postings are never full-shingled.
+type agencyIndex struct {
+	empByRole map[string][]int
+	built     map[string]bool
+	parts     map[agencyPartKey]*agencyPart
+}
+
+func newAgencyIndex(recs []*dupRec) *agencyIndex {
+	boardRoles := map[string]bool{}
+	for _, r := range recs {
+		if r.tier == tierJobBoard && r.subj != notSubject && r.role != "" {
+			boardRoles[r.role] = true
+		}
+	}
+	empByRole := map[string][]int{}
+	if len(boardRoles) > 0 {
+		for i, r := range recs {
+			if r.tier == tierEmployer && r.role != "" && boardRoles[r.role] {
+				empByRole[r.role] = append(empByRole[r.role], i)
+			}
+		}
+	}
+	return &agencyIndex{
+		empByRole: empByRole,
+		built:     map[string]bool{},
+		parts:     map[agencyPartKey]*agencyPart{},
+	}
+}
+
+// ensureRole builds all (role, country) partitions for role if not already
+// built. stop is checked between employer postings so building respects the
+// stage deadline; if stop returns true, nothing is cached for role and false is
+// returned.
+func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool) bool {
+	if ix.built[role] {
+		return true
+	}
+	emps := ix.empByRole[role]
+	if len(emps) == 0 {
+		ix.built[role] = true
+		return true
+	}
+	localParts := map[agencyPartKey]*agencyPart{}
+	var fpBuf [nearDupAgencyFingerprints]uint64
+	for _, j := range emps {
+		if stop != nil && stop() {
+			return false
+		}
+		b := recs[j]
+		pl := b.place()
+		if pl.side.unknownCountry {
+			continue
+		}
+		fps := streamBottomKShingles(b.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyFingerprints, fpBuf[:0])
+		if len(fps) == 0 {
+			continue
+		}
+		cs := pl.side.countries
+		if pl.side.nothing() {
+			cs = []string{""}
+		}
+		for _, c := range cs {
+			pk := agencyPartKey{role: role, country: c}
+			part := localParts[pk]
+			if part == nil {
+				part = &agencyPart{buckets: map[uint64][]int{}, wide: map[uint64]bool{}}
+				localParts[pk] = part
+			}
+			for _, h := range fps {
+				if part.wide[h] {
+					continue
+				}
+				bs := part.buckets[h]
+				if len(bs) >= nearDupAgencyMaxBucket {
+					part.wide[h] = true
+					delete(part.buckets, h)
+					continue
+				}
+				part.buckets[h] = append(bs, j)
+			}
+		}
+	}
+	for pk, part := range localParts {
+		ix.parts[pk] = part
+	}
+	ix.built[role] = true
+	return true
+}
+
+// agencyMatches finds bounded employer candidates ranked before job-board
+// posting a with identical roleTitle, compatible country partition, and
+// unrelated company name via shared rare 5-word shingles.
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex) []dupMatch {
+	if a.tier != tierJobBoard || a.role == "" {
+		return nil
+	}
+	pl := a.place()
+	if pl.side.unknownCountry {
+		return nil
+	}
+	var countries []string
+	if pl.side.nothing() {
+		countries = []string{""}
+	} else {
+		countries = append(countries, pl.side.countries...)
+		countries = append(countries, "")
+	}
+	var parts []*agencyPart
+	for _, c := range countries {
+		if part := ix.parts[agencyPartKey{role: a.role, country: c}]; part != nil {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	var fpBuf [nearDupAgencyQueryFingerprints]uint64
+	fps := streamBottomKShingles(a.rec.Posting.Description, textsim.DefaultMaxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0])
+	if len(fps) == 0 {
+		return nil
+	}
+	var hits map[int]int
+	probe := func(hs []uint64) {
+		for _, h := range hs {
+			for _, part := range parts {
+				for _, j := range part.buckets[h] {
+					if j >= i || recs[j].rec.Key == a.rec.Key {
+						continue
+					}
+					if hits == nil {
+						hits = map[int]int{}
+					}
+					hits[j]++
+				}
+			}
+		}
+	}
+	probe(fps)
+	// If the board posting wraps an employer posting past the 4 KiB window,
+	// also probe the full text up to NearDupFullTextMaxBytes when the window
+	// found no hits.
+	if len(hits) == 0 && len(a.rec.Posting.Description) > textsim.DefaultMaxBytes {
+		fullFps := streamBottomKShingles(a.rec.Posting.Description, NearDupFullTextMaxBytes, nearDupAgencyQueryFingerprints, fpBuf[:0])
+		probe(fullFps)
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	type candHit struct {
+		j, n int
+	}
+	list := make([]candHit, 0, len(hits))
+	for j, n := range hits {
+		b := recs[j]
+		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
+			continue
+		}
+		list = append(list, candHit{j: j, n: n})
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	slices.SortFunc(list, func(x, y candHit) int {
+		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))
+	})
+	if len(list) > nearDupAgencyMaxCandidates {
+		list = list[:nearDupAgencyMaxCandidates]
+	}
+	out := make([]dupMatch, len(list))
+	for k, ch := range list {
+		out[k] = dupMatch{j: ch.j}
+	}
+	return out
 }

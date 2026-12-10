@@ -235,6 +235,9 @@ type nearDupSummary struct {
 	CompanyWidened          int `json:"company_widened,omitempty"`
 	TextWidened             int `json:"text_widened,omitempty"`
 	TitleWidened            int `json:"title_widened,omitempty"`
+	AgencyFolds             int `json:"agency_folds,omitempty"`
+	ExcerptFolds            int `json:"excerpt_folds,omitempty"`
+	ExactRoleRescued        int `json:"exact_role_rescued,omitempty"`
 	RelatedCapped           int `json:"related_capped,omitempty"`
 	RelatedSkipped          int `json:"related_skipped,omitempty"`
 	// WorkedOnUnread names the owner's-work checks that could not run (a store
@@ -268,6 +271,7 @@ func summarizeNearDup(nd pipeline.NearDupReport, err error) *nearDupSummary {
 		Subjects: nd.Subjects, DigestedBoardSubjects: nd.DigestedBoardSubjects, DigestedBoardDuplicates: nd.DigestedBoardDuplicates,
 		DigestedBoardKept: nd.DigestedBoardKept, DigestedBoardWaiting: nd.DigestedBoardWaiting, PlaceWidened: nd.PlaceWidened,
 		PlaceFitWidened: nd.PlaceFitWidened, CompanyWidened: nd.CompanyWidened, TextWidened: nd.TextWidened, TitleWidened: nd.TitleWidened,
+		AgencyFolds: nd.AgencyFolds, ExcerptFolds: nd.ExcerptFolds, ExactRoleRescued: nd.ExactRoleRescued,
 		RelatedCapped: nd.RelatedCapped, RelatedSkipped: nd.RelatedSkipped,
 	}
 	if err != nil {
