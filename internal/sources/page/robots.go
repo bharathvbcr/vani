@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -52,11 +51,12 @@ var delayRE = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
 // crawlDelay fetches https://host/robots.txt through d and returns the
 // Crawl-delay it sets for Vani, in seconds (0 when it sets none).
 //
-// Following RFC 9309 §2.3.1: a 4xx means there is no robots.txt, so no delay.
-// Anything else that does not yield a parsed file (a 5xx, a refused or failed
-// request, a timeout, an oversized body) is an error: the delay is unknown,
-// and fetching as if it were zero would be a check that could not run passing
-// as one that did.
+// Following RFC 9309 §2.3.1: a non-429 4xx means there is no robots.txt, so no
+// delay. A 429 is retried within budget and fails as rate limited; anything
+// else that does not yield a parsed file (a 5xx, a refused or failed request,
+// a timeout, an oversized body) is an error: the delay is unknown, and
+// fetching as if it were zero would be a check that could not run passing as
+// one that did.
 func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Duration) (float64, error) {
 	body, found, err := readRobots(ctx, d, host, timeout, "its Crawl-delay is unknown")
 	if err != nil || !found {
@@ -69,10 +69,12 @@ func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Du
 	return secs, nil
 }
 
-// readRobots fetches https://host/robots.txt through d. found is false for a
-// 4xx (RFC 9309 §2.3.1: there is no robots.txt). A 5xx, a refused or failed
-// request, a timeout or a body over maxRobotsBytes is an error; unknown names
-// what the caller could not learn, for the 5xx message.
+// readRobots fetches https://host/robots.txt through d via srcutil.GetExchange.
+// found is false for a non-429 4xx (RFC 9309 §2.3.1: there is no robots.txt).
+// A 429 is retried within budget and fails with *srcutil.RateLimitedError,
+// updating HostThrottle and RateFamily like any other adapter call. A 5xx, a
+// refused or failed request, a timeout or a body over maxRobotsBytes is an
+// error; unknown names what the caller could not learn, for the status message.
 func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -83,37 +85,31 @@ func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Du
 		}
 		return nil, false, fmt.Errorf("page: robots.txt for %s: %w", host, err)
 	}
-	// A host the run's throttle has blocked is asked for nothing more, this
-	// read included (srcutil.HostBlocked): a refused read is an error, never
-	// "no robots.txt".
-	if err := srcutil.HostBlocked(ctx, host, http.MethodGet, u); err != nil {
-		return fail(err)
-	}
-	req, err := http.NewRequestWithContext(rctx, http.MethodGet, u, nil)
+	hdr := http.Header{"User-Agent": {UserAgent}}
+	x, err := srcutil.GetExchange(rctx, d, u, hdr, "", maxRobotsBytes, func(code int) bool {
+		return code >= 200 && code < 300
+	})
 	if err != nil {
+		if errors.Is(err, srcutil.ErrBoardNotFound) {
+			return nil, false, nil
+		}
+		var rl *srcutil.RateLimitedError
+		if errors.As(err, &rl) {
+			return fail(err)
+		}
+		var se *egress.StatusError
+		if errors.As(err, &se) {
+			if se.Code >= 400 && se.Code < 500 && se.Code != http.StatusTooManyRequests {
+				return nil, false, nil
+			}
+			return fail(fmt.Errorf("status %d, so %s: %w", se.Code, unknown, err))
+		}
+		if errors.Is(err, srcutil.ErrBodyTooLarge) {
+			return fail(ErrRobotsTooLarge)
+		}
 		return fail(err)
 	}
-	req.Header.Set("User-Agent", UserAgent)
-	resp, err := d.Do(rctx, req)
-	if err != nil {
-		return fail(err)
-	}
-	defer resp.Body.Close()
-	switch c := resp.StatusCode; {
-	case c >= 200 && c < 300:
-	case c >= 400 && c < 500:
-		return nil, false, nil
-	default:
-		return fail(fmt.Errorf("status %d, so %s", c, unknown))
-	}
-	body, err = io.ReadAll(io.LimitReader(resp.Body, maxRobotsBytes+1))
-	if err != nil {
-		return fail(err)
-	}
-	if len(body) > maxRobotsBytes {
-		return fail(ErrRobotsTooLarge)
-	}
-	return body, true, nil
+	return x.Body, true, nil
 }
 
 // parseCrawlDelay returns the Crawl-delay, in seconds, of the robots.txt

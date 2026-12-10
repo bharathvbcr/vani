@@ -278,21 +278,21 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return out, nil
 }
 
-// checkRobots reads the host's robots.txt and refuses a board whose sitemap or
-// job pages it disallows, as avature does for its paths. A robots.txt that
-// cannot be read fails the board (page.RobotsAllows); a 4xx is no robots.txt
-// and allows. Each read is its own paced request, the way page.RobotsAllows
-// reads the file once per path.
+// checkRobots reads the host's robots.txt once, paced as a request of the
+// board, and refuses a board whose sitemap or job pages it disallows. A
+// robots.txt that cannot be read fails the board (page.RobotsAllowsPaths); a
+// non-429 4xx is no robots.txt and allows.
 func (s *source) checkRobots(ctx context.Context, pace *srcutil.Pacer, host string) error {
-	for _, p := range []string{"/sitemap.xml", "/job/"} {
-		if err := pace.Wait(ctx); err != nil {
-			return err
-		}
-		ok, err := page.RobotsAllows(ctx, s.d, host, p)
-		if err != nil {
-			return err
-		}
-		if !ok {
+	if err := pace.Wait(ctx); err != nil {
+		return err
+	}
+	paths := []string{"/sitemap.xml", "/job/"}
+	allowed, err := page.RobotsAllowsPaths(ctx, s.d, host, paths...)
+	if err != nil {
+		return err
+	}
+	for i, p := range paths {
+		if !allowed[i] {
 			return fmt.Errorf("robots.txt of %s disallows %s", host, p)
 		}
 	}

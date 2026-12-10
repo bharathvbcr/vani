@@ -171,6 +171,7 @@ func TestPCSXForbiddenWithV2DisallowedReportsBoth(t *testing.T) {
 // transport failure and a timeout fail the board before any API request.
 func TestRobotsUnreadableFailsTheBoard(t *testing.T) {
 	for name, rep := range map[string]srctest.Reply{
+		"429":       {Status: 429, Body: []byte("")},
 		"500":       {Status: 500, Body: []byte("oops")},
 		"503":       {Status: 503, Body: []byte("")},
 		"oversized": {Status: 200, Body: []byte(strings.Repeat("#", 600<<10))},
@@ -182,8 +183,15 @@ func TestRobotsUnreadableFailsTheBoard(t *testing.T) {
 		if err == nil || got != nil || !strings.Contains(err.Error(), "robots.txt") {
 			t.Errorf("%s: %d postings, err %v; want a robots.txt error", name, len(got), err)
 		}
-		if paths := pathsOf(d); len(paths) != 1 {
-			t.Errorf("%s: requests %v, want the robots.txt read alone", name, paths)
+		paths := pathsOf(d)
+		if len(paths) == 0 {
+			t.Errorf("%s: no requests made, want robots.txt read", name)
+		}
+		for _, p := range paths {
+			if p != "/robots.txt" {
+				t.Errorf("%s: requests %v, want robots.txt reads alone", name, paths)
+				break
+			}
 		}
 	}
 	// A transport failure.

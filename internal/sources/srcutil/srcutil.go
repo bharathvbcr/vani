@@ -430,6 +430,19 @@ func PostExchange(ctx context.Context, d egress.Doer, rawURL string, body []byte
 	})
 }
 
+// GetExchange is GetBodyLimit for a caller whose headers or non-200 success
+// statuses matter (such as robots.txt, which accepts any 2xx and carries its
+// own User-Agent). A nil ok accepts HTTP 200 only.
+func GetExchange(ctx context.Context, d egress.Doer, rawURL string, header http.Header, accept string, limit int64, ok func(int) bool) (Exchange, error) {
+	if limit <= 0 || limit > maxBody {
+		limit = maxBody
+	}
+	if ok == nil {
+		ok = onlyOK
+	}
+	return fetchX(ctx, d, http.MethodGet, rawURL, nil, header, accept, limit, ok)
+}
+
 // GetBody GETs rawURL and returns the body under DoJSON's status, body-cap
 // and retry rules, for sources that read an HTML page rather than an API.
 func GetBody(ctx context.Context, d egress.Doer, rawURL string) ([]byte, error) {
@@ -569,7 +582,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 		for k, vs := range header {
 			req.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), vs...)
 		}
-		req.Header.Set("Accept", accept)
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
 		reqHost := strings.ToLower(req.URL.Hostname())
 		if err := paceFamily(ctx, reqHost); err != nil {
 			return Exchange{}, fmt.Errorf("sources: %s %s: waiting for the %s family's turn: %w", verb, req.URL.Redacted(), RateFamily(reqHost), err)

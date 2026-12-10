@@ -39,14 +39,13 @@ func TestThrottledHostIsNotAskedAgainByLaterBoards(t *testing.T) {
 
 	_, err := s.List(ctx, board("LLM inference"))
 	wantRateLimited(t, err)
-	if robots, api := split(*seen); robots != 1 || api != 1 {
-		t.Fatalf("first board: %d robots.txt and %d API requests, want 1 and 1 (its budget is empty)", robots, api)
+	if robots, api := split(*seen); robots != 1 || api != 0 {
+		t.Fatalf("first board: %d robots.txt and %d API requests, want 1 and 0 (its budget is empty)", robots, api)
 	}
-	// The host is cooling. Each later board reads robots.txt first, which waits
-	// the cooldown out (charged to the board's budget; the stub does not sleep),
-	// and then sends the one probe: three of them, each after a longer wait.
-	// Before the cooldown the robots.txt read was refused here, so no probe ever
-	// went out and the host stayed closed to every board after the first.
+	// The host is cooling. Each later board reads robots.txt first through
+	// srcutil, which waits the cooldown out (charged to the board's budget; the
+	// stub does not sleep) and sends the one probe: three of them, each after a
+	// longer wait, with no API request past a rate-limited robots.txt.
 	var waits []time.Duration
 	t.Cleanup(srcutil.SetWaitForTest(func(c context.Context, d time.Duration) error {
 		waits = append(waits, d)
@@ -58,7 +57,7 @@ func TestThrottledHostIsNotAskedAgainByLaterBoards(t *testing.T) {
 	for i, name := range []string{"agents", "infra", "tooling"} {
 		_, err = s.List(later(), board(name))
 		wantRateLimited(t, err)
-		if robots, api := split(*seen); !strings.Contains(err.Error(), "host rate limited earlier this run; probed once") || robots != 2+i || api != 2+i {
+		if robots, api := split(*seen); !strings.Contains(err.Error(), "host rate limited earlier this run; probed once") || robots != 2+i || api != 0 {
 			t.Errorf("board %d: %d robots.txt and %d API requests in all, err %v; want one probe", i+2, robots, api, err)
 		}
 	}
@@ -69,7 +68,7 @@ func TestThrottledHostIsNotAskedAgainByLaterBoards(t *testing.T) {
 	// robots.txt read that would come first is refused too.
 	_, err = s.List(later(), board("more"))
 	wantRateLimited(t, err)
-	if robots, api := split(*seen); robots != 4 || api != 4 || len(waits) != 3 {
+	if robots, api := split(*seen); robots != 4 || api != 0 || len(waits) != 3 {
 		t.Errorf("fifth board: %d robots.txt and %d API requests in all, %d waits; want none sent", robots, api, len(waits))
 	}
 	if c := th.Cooldowns()[host]; c.Runs != 1 {
@@ -84,7 +83,7 @@ func TestCooldownFromLastRunSendsOneProbe(t *testing.T) {
 	ctx := srcutil.WithRetryBudget(srcutil.WithHostThrottle(context.Background(), th), srcutil.BoardRetryBudget) // a full budget: none is spent
 	_, err := s.List(ctx, board("LLM inference"))
 	wantRateLimited(t, err)
-	if _, api := split(*seen); !strings.Contains(err.Error(), "host in cooldown after 3 rate-limited runs; probed once") || api != 1 {
-		t.Errorf("%d API requests, err %v; want one probe and the cooldown message", api, err)
+	if robots, api := split(*seen); !strings.Contains(err.Error(), "host in cooldown after 3 rate-limited runs; probed once") || robots != 1 || api != 0 {
+		t.Errorf("%d robots.txt and %d API requests, err %v; want one probe and the cooldown message", robots, api, err)
 	}
 }

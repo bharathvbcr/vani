@@ -3,6 +3,8 @@ package page
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -150,4 +152,53 @@ func TestRobotsAllowsTimeoutAndCancel(t *testing.T) {
 	if got || !errors.Is(err, context.Canceled) {
 		t.Errorf("cancel: got %v, %v", got, err)
 	}
+}
+
+// HTTP 429 on robots.txt is retried within budget; if it recovers, the real
+// rules apply, and if it persists, RobotsAllows and RobotsAllowsPaths fail
+// with *srcutil.RateLimitedError and record the host in HostThrottle.
+func TestRobotsAllows429RetryAndCooldown(t *testing.T) {
+	t.Run("transient 429 retries and enforces disallow", func(t *testing.T) {
+		calls := 0
+		d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: 429, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("User-agent: *\nDisallow: /secret\n")), Request: req}, nil
+		}}
+		got, err := RobotsAllowsPaths(context.Background(), d, "x.example.com", "/public", "/secret")
+		if err != nil || len(got) != 2 || !got[0] || got[1] {
+			t.Fatalf("got %v, %v; want [true false]", got, err)
+		}
+		if n := len(d.requests()); n != 2 {
+			t.Fatalf("%d robots requests, want 2", n)
+		}
+	})
+
+	t.Run("persistent 429 fails and records HostThrottle cooldown", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 0), th)
+		d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"3600"}}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+		}}
+
+		allowed, err := RobotsAllows(ctx, d, "x.example.com", "/p")
+		var rl *srcutil.RateLimitedError
+		if allowed || !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+			t.Fatalf("RobotsAllows: got %v, %v; want false, *srcutil.RateLimitedError", allowed, err)
+		}
+		if _, limited := th.Cooldowns()["x.example.com"]; !limited {
+			t.Fatalf("HostThrottle missing x.example.com: %+v", th.Cooldowns())
+		}
+		before := len(d.requests())
+		got, err := RobotsAllowsPaths(ctx, d, "x.example.com", "/p", "/q")
+		if got != nil || !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("RobotsAllowsPaths on blocked host: got %v, %v; want nil, ErrRateLimited", got, err)
+		}
+		if after := len(d.requests()); after != before {
+			t.Fatalf("blocked host received %d extra requests", after-before)
+		}
+	})
 }

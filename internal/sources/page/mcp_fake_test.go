@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 // TestMain lets the test binary stand in for lightpanda: run as
@@ -16,7 +18,7 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
 		os.Exit(fakeMCP(os.Args[2:]))
 	}
-	os.Exit(m.Run())
+	os.Exit(srcutil.RunWithoutWaits(m))
 }
 
 // fakePage scripts what the fake does for one URL.

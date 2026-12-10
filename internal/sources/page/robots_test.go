@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
 func TestParseCrawlDelay(t *testing.T) {
@@ -155,10 +156,10 @@ func TestNewRobotsPacedBounds(t *testing.T) {
 	}
 }
 
-// A 4xx is no robots.txt: the run goes ahead at the floor. Any other status
-// leaves the delay unknown, so the run is not made.
+// A non-429 4xx is no robots.txt: the run goes ahead at the floor. Any other
+// status leaves the delay unknown, so the run is not made.
 func TestRobotsStatus(t *testing.T) {
-	for _, status := range []int{400, 401, 403, 404, 410, 429, 451} {
+	for _, status := range []int{400, 401, 403, 404, 410, 451} {
 		inner := &timingBrowser{}
 		p := mustRobotsPaced(t, inner, robotsReply(status, "User-agent: *\nCrawl-delay: 60\n"), 0)
 		if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err != nil {
@@ -204,7 +205,7 @@ func TestRobotsFailureNotCached(t *testing.T) {
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 	}}
 	p := mustRobotsPaced(t, inner, d, 0)
-	if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err == nil {
+	if _, err := p.Load(srcutil.WithRetryBudget(context.Background(), 0), "https://careers.example.com/a"); err == nil {
 		t.Fatal("503 robots.txt ran")
 	}
 	status = 404
@@ -248,7 +249,7 @@ func TestRobotsReadIsAVisit(t *testing.T) {
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 	}}
 	p := mustRobotsPaced(t, inner, d, floor)
-	if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err == nil {
+	if _, err := p.Load(srcutil.WithRetryBudget(context.Background(), 0), "https://careers.example.com/a"); err == nil {
 		t.Fatal("503 robots.txt ran")
 	}
 	status = 404
@@ -389,4 +390,74 @@ func TestListRefusesBoardOverCrawlDelayCap(t *testing.T) {
 		t.Fatalf("List: %v", err)
 	}
 	noRuns(t, inner)
+}
+
+// A transient 429 on robots.txt is retried and succeeds; a persistent 429
+// fails Paced.Load with ErrRateLimited, never invokes the inner browser, never
+// caches the floor interval, and records the host in HostThrottle.
+func TestRobots429RetryFailureAndThrottle(t *testing.T) {
+	t.Run("transient 429 retries and honours Crawl-delay", func(t *testing.T) {
+		calls := 0
+		d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: 429, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("User-agent: *\nCrawl-delay: 0.05\n")), Request: req}, nil
+		}}
+		inner := &timingBrowser{}
+		p := mustRobotsPaced(t, inner, d, 0)
+		if _, err := p.Load(context.Background(), "https://careers.example.com/a"); err != nil {
+			t.Fatalf("transient 429 failed: %v", err)
+		}
+		if n := len(d.requests()); n != 2 {
+			t.Fatalf("%d robots requests, want 2", n)
+		}
+		if spans, _ := inner.recorded(); len(spans) != 1 {
+			t.Fatalf("%d inner runs, want 1", len(spans))
+		}
+	})
+
+	t.Run("persistent 429 fails, does not cache interval, and records cooldown", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		ctx := srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget), th)
+
+		status := 429
+		body := "User-agent: *\nCrawl-delay: 60\n"
+		d := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": {"3600"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		}}
+		inner := &timingBrowser{}
+		p := mustRobotsPaced(t, inner, d, 0)
+
+		_, err := p.Load(ctx, "https://careers.example.com/a")
+		var rl *srcutil.RateLimitedError
+		if !errors.Is(err, srcutil.ErrRateLimited) || !errors.As(err, &rl) {
+			t.Fatalf("err = %v, want *srcutil.RateLimitedError", err)
+		}
+		noRuns(t, inner)
+		if _, limited := th.Cooldowns()["careers.example.com"]; !limited {
+			t.Fatalf("HostThrottle did not record careers.example.com: %+v", th.Cooldowns())
+		}
+		// Because the 429 asked for Retry-After: 3600 (over maxInRunCool), the
+		// host is blocked for the rest of the run: a second call sends no request.
+		before := len(d.requests())
+		if _, err := p.Load(ctx, "https://careers.example.com/b"); !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("second load err = %v, want ErrRateLimited", err)
+		}
+		if after := len(d.requests()); after != before {
+			t.Fatalf("blocked host received %d extra requests", after-before)
+		}
+		noRuns(t, inner)
+
+		// The floor interval was not cached: on a fresh context once the host
+		// recovers with a 60s Crawl-delay, Paced reads robots.txt again and
+		// enforces ErrCrawlDelayTooLong rather than running at the floor.
+		status = 200
+		if _, err := p.Load(context.Background(), "https://careers.example.com/c"); !errors.Is(err, ErrCrawlDelayTooLong) {
+			t.Fatalf("after recovery err = %v, want ErrCrawlDelayTooLong (interval must not have been cached on 429)", err)
+		}
+		noRuns(t, inner)
+	})
 }
