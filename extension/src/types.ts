@@ -146,3 +146,10 @@ export const parseTypeahead = (x: unknown): boolean => x === true;
  */
 export const TYPE_CITY_KEY = "vaniTypeCity";
 export const parseTypeCity = (x: unknown): boolean => x !== false;
+
+/**
+ * chrome.storage.local key for WCAG G174 high-contrast mode across the popup and in-page shadow DOM panel.
+ * undefined = unset (honor OS prefers-contrast: more); true = force high contrast; false = force normal contrast.
+ */
+export const HIGH_CONTRAST_KEY = "vaniHighContrast";
+export const parseHighContrast = (x: unknown): boolean | undefined => (typeof x === "boolean" ? x : undefined);

@@ -42,6 +42,11 @@ declare namespace chrome {
       get(keys: string | string[]): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
     } | undefined;
+    interface StorageChange { oldValue?: unknown; newValue?: unknown }
+    const onChanged: {
+      addListener(cb: (changes: Record<string, StorageChange>, areaName: string) => void): void;
+      removeListener?(cb: (changes: Record<string, StorageChange>, areaName: string) => void): void;
+    } | undefined;
   }
   namespace tabs {
     /** `url` is present for the active tab once the user has opened the popup (activeTab) or on a matched host. */

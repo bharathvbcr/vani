@@ -4,6 +4,8 @@
 // through textContent. No inline style attributes (hidden uses the [hidden] attribute, positions are rules in a
 // <style> inside the shadow root), no web-accessible resources, and no non-ASCII characters in this file.
 
+import { HIGH_CONTRAST_KEY, parseHighContrast } from "./types";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const HOST_ATTR = "data-vani-ui";
 
@@ -18,21 +20,64 @@ export const PAGE_CSS = [
   ":host { all: initial; color-scheme: light dark;",
   "    --ok: #10b981; --ok-dark: #059669; --ok-bg: rgba(16, 185, 129, 0.12); --ok-border: rgba(16, 185, 129, 0.28);",
   "    --rev: #f59e0b; --rev-dark: #d97706; --rev-bg: rgba(245, 158, 11, 0.12); --rev-border: rgba(245, 158, 11, 0.28);",
-  "    --ai: #8b5cf6; --ai-bg: rgba(139, 92, 246, 0.12); --ai-border: rgba(139, 92, 246, 0.28);",
-  "    --danger: #ef4444; --danger-bg: rgba(239, 68, 68, 0.12); --danger-border: rgba(239, 68, 68, 0.28);",
+  "    --ai: #6d28d9; --ai-text: #6d28d9; --ai-bg: rgba(139, 92, 246, 0.12); --ai-border: rgba(139, 92, 246, 0.28);",
+  "    --danger: #ef4444; --danger-fill: #b91c1c; --danger-bg: rgba(239, 68, 68, 0.12); --danger-border: rgba(239, 68, 68, 0.28);",
   "    --bg: #ffffff; --surface: #f8fafc; --surface-card: #ffffff; --surface-hover: #f1f5f9; --surface-active: #e2e8f0;",
-  "    --border: #e2e8f0; --border-hover: #cbd5e1; --text: #0f172a; --muted: #64748b;",
+  "    --border: #e2e8f0; --border-hover: #cbd5e1; --text: #0f172a; --muted: #475569;",
   "    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05); --shadow: 0 4px 16px rgba(0, 0, 0, 0.08); --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);",
   "    --radius-sm: 6px; --radius: 10px; --radius-lg: 14px;",
-  "    --accent: #047857; --accent-hover: #065f46; --accent-text: #047857; --rev-text: #b45309; --danger-text: #b91c1c;",
+  "    --accent: #047857; --accent-hover: #065f46; --accent-text: #047857; --rev-text: #92400e; --danger-text: #b91c1c;",
+  "    --kbd-bg: rgba(0, 0, 0, 0.28);",
   "    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px;",
   "}",
   "@media (prefers-color-scheme: dark) {",
   "  :host {",
-  "    --accent-hover: #059669; --accent-text: #34d399; --rev-text: #fbbf24; --danger-text: #f87171;",
+  "    --accent-hover: #065f46; --accent-text: #34d399; --rev-text: #fbbf24; --ai-text: #c4b5fd; --danger-text: #f87171;",
   "    --bg: #090d16; --surface: #0f172a; --surface-card: #141e33; --surface-hover: #1c2944; --surface-active: #243555;",
   "    --border: #212e47; --border-hover: #314468; --text: #f8fafc; --muted: #94a3b8;",
   "    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35); --shadow: 0 4px 20px rgba(0, 0, 0, 0.45); --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.6);",
+  "  }",
+  "}",
+  ":host([data-contrast=\"high\"]) {",
+  "    --bg: #ffffff; --surface: #ffffff; --surface-card: #ffffff; --surface-hover: #e5e7eb; --surface-active: #e2e8f0;",
+  "    --border: #475569; --border-hover: #0f172a; --text: #000000; --muted: #1e293b;",
+  "    --accent: #065f46; --accent-hover: #064e3b; --accent-text: #065f46; --ok-bg: #ecfdf5; --ok-border: #065f46;",
+  "    --rev-text: #78350f; --rev-bg: #fffbeb; --rev-border: #78350f;",
+  "    --ai: #5b21b6; --ai-text: #5b21b6; --ai-bg: #f5f3ff; --ai-border: #5b21b6;",
+  "    --danger-fill: #991b1b; --danger-text: #991b1b; --danger-bg: #fef2f2; --danger-border: #991b1b;",
+  "    --kbd-bg: rgba(0, 0, 0, 0.45);",
+  "}",
+  "@media (prefers-contrast: more) {",
+  "  :host(:not([data-contrast=\"normal\"])) {",
+  "    --bg: #ffffff; --surface: #ffffff; --surface-card: #ffffff; --surface-hover: #e5e7eb; --surface-active: #e2e8f0;",
+  "    --border: #475569; --border-hover: #0f172a; --text: #000000; --muted: #1e293b;",
+  "    --accent: #065f46; --accent-hover: #064e3b; --accent-text: #065f46; --ok-bg: #ecfdf5; --ok-border: #065f46;",
+  "    --rev-text: #78350f; --rev-bg: #fffbeb; --rev-border: #78350f;",
+  "    --ai: #5b21b6; --ai-text: #5b21b6; --ai-bg: #f5f3ff; --ai-border: #5b21b6;",
+  "    --danger-fill: #991b1b; --danger-text: #991b1b; --danger-bg: #fef2f2; --danger-border: #991b1b;",
+  "    --kbd-bg: rgba(0, 0, 0, 0.45);",
+  "  }",
+  "}",
+  "@media (prefers-color-scheme: dark) {",
+  "  :host([data-contrast=\"high\"]) {",
+  "    --bg: #000000; --surface: #0a0f1a; --surface-card: #0a0f1a; --surface-hover: #172033; --surface-active: #1e293b;",
+  "    --border: #94a3b8; --border-hover: #e2e8f0; --text: #ffffff; --muted: #cbd5e1;",
+  "    --accent: #065f46; --accent-hover: #064e3b; --accent-text: #6ee7b7; --ok-bg: #022c22; --ok-border: #6ee7b7;",
+  "    --rev-text: #fde68a; --rev-bg: #2e1a05; --rev-border: #fde68a;",
+  "    --ai: #5b21b6; --ai-text: #ddd6fe; --ai-bg: #1e1038; --ai-border: #ddd6fe;",
+  "    --danger-fill: #991b1b; --danger-text: #fecaca; --danger-bg: #2d0b0b; --danger-border: #fecaca;",
+  "    --kbd-bg: rgba(0, 0, 0, 0.45);",
+  "  }",
+  "}",
+  "@media (prefers-color-scheme: dark) and (prefers-contrast: more) {",
+  "  :host(:not([data-contrast=\"normal\"])) {",
+  "    --bg: #000000; --surface: #0a0f1a; --surface-card: #0a0f1a; --surface-hover: #172033; --surface-active: #1e293b;",
+  "    --border: #94a3b8; --border-hover: #e2e8f0; --text: #ffffff; --muted: #cbd5e1;",
+  "    --accent: #065f46; --accent-hover: #064e3b; --accent-text: #6ee7b7; --ok-bg: #022c22; --ok-border: #6ee7b7;",
+  "    --rev-text: #fde68a; --rev-bg: #2e1a05; --rev-border: #fde68a;",
+  "    --ai: #5b21b6; --ai-text: #ddd6fe; --ai-bg: #1e1038; --ai-border: #ddd6fe;",
+  "    --danger-fill: #991b1b; --danger-text: #fecaca; --danger-bg: #2d0b0b; --danger-border: #fecaca;",
+  "    --kbd-bg: rgba(0, 0, 0, 0.45);",
   "  }",
   "}",
   "* { box-sizing: border-box; }",
@@ -80,7 +125,7 @@ export const PAGE_CSS = [
   ".badge { display: inline-flex; align-items: center; gap: 4px; padding: 2.5px 8px; border-radius: 9999px; font-size: 11px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }",
   ".badge-ok { background: var(--ok-bg); color: var(--accent-text); border: 1px solid var(--ok-border); }",
   ".badge-rev { background: var(--rev-bg); color: var(--rev-text); border: 1px solid var(--rev-border); }",
-  ".badge-ai { background: var(--ai-bg); color: var(--ai); border: 1px solid var(--ai-border); }",
+  ".badge-ai { background: var(--ai-bg); color: var(--ai-text); border: 1px solid var(--ai-border); }",
   ".badge-muted { background: var(--surface-active); color: var(--muted); border: 1px solid var(--border); }",
   ".badge-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }",
   "button { font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);",
@@ -94,13 +139,13 @@ export const PAGE_CSS = [
   "button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }",
   "button.accent { background: var(--ai); color: #fff; border-color: var(--ai); }",
   "button.danger { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }",
-  "button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }",
+  "button.danger:hover:not(:disabled) { background: var(--danger-fill); border-color: var(--danger-fill); color: #fff; }",
   "button.sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }",
   ".icon-btn { width: 28px; height: 28px; padding: 0; background: var(--bg); color: var(--muted); }",
   ".icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-hover); }",
   ".link-btn { padding: 0; border: none; background: none; color: var(--accent-text); font-size: 11px; }",
   ".link-btn:hover:not(:disabled) { background: none; text-decoration: underline; }",
-  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, 0.24); border: 1px solid rgba(255, 255, 255, 0.35);",
+  ".kbd { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--kbd-bg); border: 1px solid rgba(255, 255, 255, 0.35); color: #fff;",
   "  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }",
   "details.card > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); cursor: pointer; list-style: none; }",
   "details.card > summary::-webkit-details-marker { display: none; }",
@@ -121,7 +166,7 @@ export const PAGE_CSS = [
   ".u li.bad { color: var(--danger-text); }",
   ".q { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }",
   ".chip { display: inline-block; margin-top: var(--s1); font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 9999px; background: var(--surface-active); color: var(--muted); }",
-  ".chip.on { background: var(--ai-bg); color: var(--ai); }",
+  ".chip.on { background: var(--ai-bg); color: var(--ai-text); }",
   ".chip.warn { background: var(--rev-bg); color: var(--rev-text); }",
   ".snip { margin-top: var(--s1); font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }",
   ".why, .m { margin-top: var(--s1); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }",
@@ -129,7 +174,7 @@ export const PAGE_CSS = [
   ".h { display: flex; flex-wrap: wrap; gap: var(--s1); margin-top: var(--s2); }",
   ".dr { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".dr textarea { font: inherit; width: 100%; min-height: 96px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--s2); resize: vertical; }",
-  ".dr textarea:focus-visible { outline: 2px solid var(--ai); outline-offset: 1px; }",
+  ".dr textarea:focus-visible { outline: 2px solid var(--ai-text); outline-offset: 1px; }",
   ".sjob { display: flex; gap: var(--s2); align-items: flex-start; justify-content: space-between; }",
   ".sjob-main { min-width: 0; flex: 1; }",
   ".stitle { display: block; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }",
@@ -141,7 +186,25 @@ export const PAGE_CSS = [
   ".rv-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
-  ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }"
+  ".rv-pdf { flex: 1; width: 100%; border: 0; background: #fff; }",
+  "@media (forced-colors: active) {",
+  "  :host {",
+  "    --bg: Canvas; --surface: Canvas; --surface-card: Canvas; --surface-hover: Canvas; --surface-active: Canvas;",
+  "    --border: ButtonBorder; --border-hover: Highlight; --text: CanvasText; --muted: CanvasText;",
+  "    --accent: Highlight; --accent-hover: Highlight; --accent-text: LinkText; --rev-text: CanvasText;",
+  "    --ai: Highlight; --ai-text: LinkText; --danger-fill: ButtonFace; --danger-text: CanvasText;",
+  "    --ok-bg: Canvas; --ok-border: ButtonBorder; --rev-bg: Canvas; --rev-border: ButtonBorder;",
+  "    --ai-bg: Canvas; --ai-border: ButtonBorder; --danger-bg: Canvas; --danger-border: ButtonBorder;",
+  "    --kbd-bg: Canvas;",
+  "  }",
+  "  button, .icon-btn { background: ButtonFace; color: ButtonText; border: 1px solid ButtonBorder; }",
+  "  button.primary, button.accent, button.danger:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border: 1px solid Highlight; }",
+  "  button:disabled { forced-color-adjust: none; background: ButtonFace; color: GrayText; border-color: GrayText; opacity: 1; }",
+  "  .link-btn { background: none; color: LinkText; border: 0; }",
+  "  .badge, .chip, .chip.on, .chip.warn, .kbd { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }",
+  "  .card, .tip, .u li { background: Canvas; color: CanvasText; border: 1px solid ButtonBorder; }",
+  "  button:focus-visible, summary:focus-visible, .dr textarea:focus-visible, *:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }",
+  "}"
 ].join("\n");
 
 /** Text from the page or a model, bounded and stripped of control characters. */
@@ -492,6 +555,13 @@ export function scanBars(doc: Document, view: Window, host: Element): Box[] {
   return bars;
 }
 
+/** Apply a stored high-contrast preference to a root or shadow host element. */
+export function applyContrast(el: Element, pref: boolean | undefined): void {
+  if (pref === true) el.setAttribute("data-contrast", "high");
+  else if (pref === false) el.setAttribute("data-contrast", "normal");
+  else el.removeAttribute("data-contrast");
+}
+
 export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const prior = mounted.get(doc);
   if (prior && prior.host.isConnected) return prior;
@@ -556,6 +626,21 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const view = doc.defaultView;
   const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
   const stops: Array<() => void> = [];
+
+  const storage = typeof chrome !== "undefined" ? chrome.storage : undefined;
+  if (storage?.local?.get) {
+    void storage.local.get(HIGH_CONTRAST_KEY).then(res => {
+      if (!destroyed) applyContrast(host, parseHighContrast(res?.[HIGH_CONTRAST_KEY]));
+    }).catch(() => {});
+  }
+  if (storage?.onChanged?.addListener) {
+    const onStorage = (changes: Record<string, { newValue?: unknown }>, areaName: string): void => {
+      if (destroyed || areaName !== "local" || !Object.hasOwn(changes, HIGH_CONTRAST_KEY)) return;
+      applyContrast(host, parseHighContrast(changes[HIGH_CONTRAST_KEY]?.newValue));
+    };
+    storage.onChanged.addListener(onStorage);
+    stops.push(() => { storage.onChanged?.removeListener?.(onStorage); });
+  }
 
   /** The union of what the dock shows: its notices and cards. */
   const footprint = (): { width: number; height: number } | null => {

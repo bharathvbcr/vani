@@ -1,5 +1,5 @@
 // Popup: act on the current page and manage saved answers.
-import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
+import { type Answer, type Bank, type FieldInfo, HIGH_CONTRAST_KEY, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseHighContrast, parseTypeCity, parseTypeahead } from "./types";
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
@@ -2082,6 +2082,40 @@ if (providerSelect) {
       toast(`AI review provider: ${providerSelect.selectedOptions[0]?.text ?? "Vani's default"}`);
     } catch (e) {
       toast(`Could not save the AI review provider: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+}
+// High-contrast mode (WCAG G174) is kept in chrome.storage.local and synced to both the popup and open in-page panels.
+// undefined = unset (CSS honors @media (prefers-contrast: more)); true = high; false = normal (explicit override).
+function applyPopupContrast(pref: boolean | undefined): void {
+  const root = document.documentElement;
+  if (pref === true) root.setAttribute("data-contrast", "high");
+  else if (pref === false) root.setAttribute("data-contrast", "normal");
+  else root.removeAttribute("data-contrast");
+}
+const highContrastBox = $("#high-contrast") as HTMLInputElement | null;
+if (highContrastBox) {
+  void (async () => {
+    let pref: boolean | undefined;
+    try {
+      pref = parseHighContrast((await chrome.storage.local.get(HIGH_CONTRAST_KEY))[HIGH_CONTRAST_KEY]);
+    } catch {
+      pref = undefined;
+    }
+    applyPopupContrast(pref);
+    const osMore = typeof window.matchMedia === "function" && window.matchMedia("(prefers-contrast: more)").matches;
+    highContrastBox.checked = pref === true || (pref === undefined && osMore);
+  })();
+  highContrastBox.onchange = async () => {
+    const on = highContrastBox.checked;
+    applyPopupContrast(on);
+    try {
+      await chrome.storage.local.set({ [HIGH_CONTRAST_KEY]: on });
+      toast(on ? "High contrast mode enabled." : "High contrast mode disabled.");
+    } catch (e) {
+      highContrastBox.checked = !on;
+      applyPopupContrast(!on);
+      toast(`Could not save high contrast setting: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 }
