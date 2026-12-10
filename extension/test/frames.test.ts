@@ -8,7 +8,7 @@
 // - a message to a frame with no listener fails "Receiving end does not exist".
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  ACCEPT, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, contentListener, createFrameRegistry, mergeFill, notAnswered, sumCaptures, toFrames,
+  ACCEPT, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, contentListener, createFrameRegistry, fanOut, mergeFill, notAnswered, sumCaptures, toFrames,
 } from "../src/frames";
 import { type CaptureReply, type FillReply, type ScanReply, SENDER_POLICY, TO_BACKGROUND, TO_CONTENT } from "../src/messages";
 import { MAX_RESUME_BYTES, toBase64 } from "../src/resume";
@@ -240,10 +240,79 @@ describe("attachResume and tabId across frames", () => {
   });
 
   test("a frame that throws is reported as failed, with its error", async () => {
-    twoTabs(() => { throw new Error("boom"); });
+    twoTabs(() => ({ error: "boom" }));
     const r = await toFrames<FillReply>(attach, { registered: async () => [0], tabId: 7 });
     expect(r.failed).toEqual([{ frameId: 0, error: "boom" }]);
     expect(mergeFill(r)).toEqual([]);
+  });
+
+  test("WebKit-style tabs.sendMessage rejections classify as gone in fanOut and trigger executeScript in toFrames", async () => {
+    const webkitErrors = [
+      "Invalid call to tabs.sendMessage(). The tab was closed.",
+      "Unable to deliver message to frame",
+      "A localized or unknown WebKit transport rejection",
+    ];
+    for (const msg of webkitErrors) {
+      const direct = await fanOut<FillReply>(
+        [0, 5],
+        async () => { throw new Error(msg); },
+        (r): r is FillReply => ACCEPT.fill(r),
+        100,
+      );
+      expect(direct.asked).toBe(0);
+      expect(direct.failed).toEqual([]);
+      expect(direct.gone).toEqual([0, 5]);
+      expect(direct.timedOut).toEqual([]);
+      expect(direct.transportFailed).toEqual([]);
+    }
+
+    let injected = 0;
+    let frameScript = false;
+    g.chrome = {
+      tabs: {
+        query: async () => [{ id: 42 }],
+        sendMessage: async (_tabId: number, _msg: unknown, o?: { frameId?: number }) => {
+          if (!frameScript) throw new Error("Invalid call to tabs.sendMessage(). The tab has no content script.");
+          return { outcomes: [filled(`frame ${o?.frameId ?? 0}`)] };
+        },
+      },
+      scripting: {
+        executeScript: async (d: { files?: string[]; func?: () => unknown }) => {
+          if (d.files) {
+            injected++;
+            frameScript = true;
+            return [{ frameId: 0 }];
+          }
+          return frameScript ? [{ frameId: 0, result: true }] : [];
+        },
+      },
+    };
+    const r = await toFrames<FillReply>({ type: "fill" }, reg([0]));
+    expect(injected).toBe(1);
+    expect(r.asked).toBe(1);
+    expect(mergeFill(r).map(o => o.label)).toEqual(["frame 0"]);
+  });
+
+  test("fanOut structurally separates bounded timeouts, content-script error replies, port closes, and dead frames", async () => {
+    const r = await fanOut<FillReply>(
+      [0, 1, 2, 3, 4],
+      async frameId => {
+        if (frameId === 0) return { outcomes: [filled("Email")] };
+        if (frameId === 1) return { error: "content script failed" };
+        if (frameId === 2) return never();
+        if (frameId === 3) throw new Error("The message port closed before a response was received.");
+        throw new Error("Safari: message could not be delivered to frame");
+      },
+      (x): x is FillReply => ACCEPT.fill(x),
+      40,
+    );
+    expect(r.answered.map(a => a.frameId)).toEqual([0]);
+    expect(r.failed.map(f => f.frameId)).toEqual([1, 2, 3]);
+    expect(r.failed[0]!.error).toBe("content script failed");
+    expect(r.timedOut).toEqual([2]);
+    expect(r.transportFailed).toEqual([3]);
+    expect(r.gone).toEqual([4]);
+    expect(r.asked).toBe(4);
   });
 
   test("every ToContent type has an ACCEPT check, and the shape tables list the same types", () => {

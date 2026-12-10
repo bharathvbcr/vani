@@ -294,4 +294,59 @@ final class ProtocolTests: XCTestCase {
         reply = NativeProtocol.handle(req, store: store, source: .chrome, contacts: Down())
         XCTAssertEqual(reply[jarvisOwnsContactsKey] as? Bool, true)
     }
+
+    func testContactsDispatchesThroughAgentWhenContactsBackendIsNil() throws {
+        struct ContactsAgent: AgentClient, ContactsRunning {
+            let replyFor: @Sendable ([String: Any]) -> [String: Any]
+            func start(kind: String, request: Data) -> [String: Any] { ["error": "unused"] }
+            func result(job: String) -> [String: Any] { ["error": "unused"] }
+            func run(_ request: [String: Any]) -> [String: Any] { replyFor(request) }
+        }
+
+        // 1. When contacts is nil and agent conforms to ContactsRunning, NativeProtocol routes through agent.
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let agent = ContactsAgent { req in
+            switch req["op"] as? String {
+            case "get":
+                return ["key": req["key"] as? String ?? "", "text": "synthetic@example.test"]
+            case "import":
+                return ["stored": ["email"], "failed": [Any]()]
+            default:
+                return ContactsOp.unsupportedReply
+            }
+        }
+        let got = NativeProtocol.handle(["op": "contacts", "request": ["op": "get", "key": "email"]],
+                                        store: store, source: .safari, agent: agent)
+        XCTAssertEqual(got["text"] as? String, "synthetic@example.test")
+        XCTAssertNil(got[jarvisOwnsContactsKey])
+        XCTAssertFalse(ContactsMarker.exists(in: dir))
+
+        // 2. Successful import through agent writes ContactsMarker.
+        let imp = NativeProtocol.handle([
+            "op": "contacts",
+            "request": ["op": "import", "items": [["key": "email", "text": "synthetic@example.test"]]],
+        ], store: store, source: .safari, agent: agent)
+        XCTAssertEqual(imp["stored"] as? [String], ["email"])
+        XCTAssertTrue(ContactsMarker.exists(in: dir))
+
+        // 3. When Jarvis is unconfigured, agentReply returns code "unsupported" and jarvis_owns_contacts: false.
+        let unconfiguredDir = try tempDir(self)
+        let unconfiguredStore = BankStore(directory: unconfiguredDir)
+        let unconfiguredAgent = ContactsAgent { req in
+            guard let data = try? JSONSerialization.data(withJSONObject: req) else { return ["error": "bad"] }
+            let r = ContactsOp.agentReply(request: data, storeDir: unconfiguredDir) {
+                DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"))
+            }
+            guard let out = r.reply, let obj = try? JSONSerialization.jsonObject(with: out) as? [String: Any] else {
+                return ["status": "not_run", "note": "the check did not run", "code": "unavailable"]
+            }
+            return obj
+        }
+        let unsupported = NativeProtocol.handle(["op": "contacts", "request": ["op": "get", "key": "email"]],
+                                                store: unconfiguredStore, source: .safari, agent: unconfiguredAgent)
+        XCTAssertEqual(unsupported["code"] as? String, "unsupported")
+        XCTAssertEqual(unsupported["status"] as? String, "not_run")
+        XCTAssertEqual(unsupported[jarvisOwnsContactsKey] as? Bool, false)
+    }
 }
