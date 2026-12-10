@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -117,7 +118,7 @@ func TestWiredAdvancePlanUSFirst(t *testing.T) {
 	}
 	order := func(w *wired, kind advanceKind) []string {
 		todo := slices.Clone(recs)
-		w.advancePlan(kind, pipeline.DropPolicy{}).Order(todo, recs)
+		w.advancePlan(context.Background(), kind, pipeline.DropPolicy{}, nil).Order(todo, recs)
 		return keysOf(todo)
 	}
 	plain, us := []string{"ab:a:1", "ab:a:2"}, []string{"ab:a:2", "ab:a:1"}

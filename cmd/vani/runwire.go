@@ -55,6 +55,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
+	"github.com/bharathvbcr/decide"
 )
 
 // advanceKind names who asks for the advance phase. The callers share one
@@ -107,7 +108,7 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 //	            US first: the tuned --us-first   US first: advance_us_first
 //	            or advance_us_first
 //	FillFunnel  yes (the run record + warnings)    yes (warnings; it keeps no record)
-func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeline.AdvancePlan {
+func (w *wired) advancePlan(ctx context.Context, kind advanceKind, policy pipeline.DropPolicy, notesSpend decide.Spend) pipeline.AdvancePlan {
 	w.mu.Lock()
 	limit, workers := w.cfg.AdvanceLimit(), w.cfg.AdvanceWorkers()
 	capOverride, workersOverride, listOnly := w.tuned.Advance, w.tuned.Workers, w.tuned.ListOnly
@@ -118,6 +119,7 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 	rank := w.titleRank()
 	p := baseAdvancePlan(kind, limit, workers, w.warnf)
 	p.TitleDrop = policy.PrefilterDropper()
+	notesBudget := withNotesBudgetAvailable(notesBudgetAvailable(ctx, notesSpend))
 	switch kind {
 	case kindRun:
 		if capOverride > 0 {
@@ -130,13 +132,15 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 		// The semantic order reads the cache the warm before the advance phase
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
-		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, w.advanceOrder(), usFirst, slots) }
+		p.Order = func(todo, all []ledger.Record) {
+			orderAdvance(todo, all, rank, w.advanceOrder(), usFirst, slots, notesBudget)
+		}
 		scopeAdvance(&p, tuned, w.warnf)
 	case kindInbox:
 		// An inbox poll is not a run and takes no run options; the config's
 		// advance_us_first orders it all the same.
 		slots := withSlots(p.Limit)
-		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, inboxUSFirst, slots) }
+		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, inboxUSFirst, slots, notesBudget) }
 	}
 	// Counts only. The callback has no posting key; an inbox or rescore with
 	// no live run id is a no-op inside noteLive's writer.
@@ -148,6 +152,28 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy) pipeli
 		w.noteLive(runProgress{Stage: progressAdvance, Attempted: attempted, Limit: limit, Eligible: eligible, Workers: activeWorkers})
 	}
 	return p
+}
+
+// runnerNotesSpend returns the runner's notes daily spend cap, or nil when
+// notes are unmetered.
+func runnerNotesSpend(r *pipeline.Runner) decide.Spend {
+	if r == nil || r.Notes == nil {
+		return nil
+	}
+	return r.Notes.Spend
+}
+
+// notesBudgetAvailable probes spend once to report whether the notes daily cap
+// currently has headroom. A nil spend means notes are unmetered (available);
+// decide.ErrBudget or any read/context error fails closed to false.
+func notesBudgetAvailable(ctx context.Context, spend decide.Spend) bool {
+	if spend == nil {
+		return true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return spend.Allow(ctx, openRouterSpendKey) == nil
 }
 
 // skipsAdvance reports whether the run being started is a --list-only one (the
@@ -199,7 +225,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressLogos})
 			w.refreshLogos(ctx)
 		},
-		Plan: func() pipeline.AdvancePlan { return w.advancePlan(kindRun, runner.Policy) },
+		Plan: func() pipeline.AdvancePlan { return w.advancePlan(ctx, kindRun, runner.Policy, runnerNotesSpend(runner)) },
 		Warm: func(ctx context.Context) {
 			w.noteLive(runProgress{Stage: progressWarm})
 			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropper())
@@ -784,7 +810,7 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 		return nil
 	}
 	defer stop()
-	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
+	_, err = pipeline.Advance(ctx, w.advancePlan(ctx, kindInbox, runner.Policy, runnerNotesSpend(runner)), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	w.warnShadowNotes(runner)
 	if err != nil {
 		st.Error = err.Error()

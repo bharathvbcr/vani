@@ -27,8 +27,8 @@ func TestAdvancePlanDifferencesBetweenCallers(t *testing.T) {
 	w.tune(runOptions{Advance: 7, ListOnly: true})
 	policy := pipeline.DropPolicy{}
 
-	run := w.advancePlan(kindRun, policy)
-	inbox := w.advancePlan(kindInbox, policy)
+	run := w.advancePlan(context.Background(), kindRun, policy, nil)
+	inbox := w.advancePlan(context.Background(), kindInbox, policy, nil)
 	resc := baseAdvancePlan(kindRescore, 3, 2, nil)
 
 	if run.Limit != 7 || !run.Skip || !run.FillFunnel || run.Select != nil || run.QuietCap {
@@ -43,16 +43,16 @@ func TestAdvancePlanDifferencesBetweenCallers(t *testing.T) {
 		t.Errorf("workers: run %d inbox %d", run.Workers, inbox.Workers)
 	}
 	w.tune(runOptions{Advance: 7, Workers: 12})
-	if got := w.advancePlan(kindRun, policy).Workers; got != 12 {
+	if got := w.advancePlan(context.Background(), kindRun, policy, nil).Workers; got != 12 {
 		t.Errorf("tuned run workers = %d, want 12", got)
 	}
-	rep, err := pipeline.Advance(context.Background(), w.advancePlan(kindRun, policy), pipeline.AdvanceDeps{
+	rep, err := pipeline.Advance(context.Background(), w.advancePlan(context.Background(), kindRun, policy, nil), pipeline.AdvanceDeps{
 		Advance: func(context.Context, posting.Key) error { return nil },
 	})
 	if err != nil || rep.Workers != 12 {
 		t.Errorf("Advance report workers = %d (err %v), want 12", rep.Workers, err)
 	}
-	if got := w.advancePlan(kindInbox, policy).Workers; got != cfg.AdvanceWorkers() {
+	if got := w.advancePlan(context.Background(), kindInbox, policy, nil).Workers; got != cfg.AdvanceWorkers() {
 		t.Errorf("inbox workers with run tune = %d, want %d", got, cfg.AdvanceWorkers())
 	}
 	if resc.Limit != 3 || resc.Workers != 2 || resc.Select == nil || !resc.QuietCap || resc.FillFunnel || resc.TitleDrop != nil {
@@ -78,7 +78,7 @@ func TestInboxAdvanceReportsKeptBecauseACheckCouldNotRun(t *testing.T) {
 	fo := &pipeline.FailOpen{}
 	runner := &pipeline.Runner{Funnel: pipeline.Funnel{FailOpen: fo}}
 	recs := liveRecs(2)
-	rep, err := pipeline.Advance(context.Background(), w.advancePlan(kindInbox, pipeline.DropPolicy{}), pipeline.AdvanceDeps{
+	rep, err := pipeline.Advance(context.Background(), w.advancePlan(context.Background(), kindInbox, pipeline.DropPolicy{}, nil), pipeline.AdvanceDeps{
 		Records: recs, Runner: runner,
 		Advance: func(_ context.Context, _ posting.Key) error {
 			fo.Note(pipeline.CauseEmptyDescription)
@@ -105,14 +105,14 @@ func TestAdvancePlanTitleDropComesFromThePolicy(t *testing.T) {
 		TitleSignals:  config.TitleSignals{Read: []config.TitleRead{{Slot: "seniority", Value: "manager", Match: []string{"Manager"}}}},
 	}
 	w := &wired{cfg: cfg}
-	if p := w.advancePlan(kindRun, dropPolicy(config.Config{}, "")); p.TitleDrop != nil {
+	if p := w.advancePlan(context.Background(), kindRun, dropPolicy(config.Config{}, ""), nil); p.TitleDrop != nil {
 		t.Error("no title reading must give no TitleDrop")
 	}
 	live := ledger.Record{Status: posting.Live, Posting: posting.Posting{Title: "Engineering Manager"}}
 	scored := live
 	scored.Status = posting.Scored
 	for _, k := range []advanceKind{kindRun, kindInbox} {
-		p := w.advancePlan(k, dropPolicy(cfg, "d1-ultra"))
+		p := w.advancePlan(context.Background(), k, dropPolicy(cfg, "d1-ultra"), nil)
 		if p.TitleDrop == nil || !p.TitleDrop(live) || p.TitleDrop(scored) {
 			t.Errorf("kind %d: TitleDrop does not follow the policy", k)
 		}

@@ -41,6 +41,14 @@ type orderSettings struct {
 	// slots is the run's cap on postings advanced (advance_per_run); above 0 it
 	// turns on the starvation guard (withSlots, advancestarve.go).
 	slots int
+	// notesBudgetAvailable reports whether the notes daily cap currently has
+	// headroom (withNotesBudgetAvailable). When false (the default), every
+	// NotesDeferred posting waits behind non-deferred work and is skipped by
+	// promoteStarved. When true, only non-budget deferrals (such as
+	// DeferUnknownRelevance) are demoted and skipped; DeferBudget postings stay
+	// in normal rank, score, and freshness order and are eligible for
+	// promoteStarved.
+	notesBudgetAvailable bool
 }
 
 func settingsOf(opts []orderOption) orderSettings {
@@ -197,17 +205,22 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 		}
 		return y.fresh.Compare(x.fresh)
 	})
-	// A scored posting whose note is deferred (unknown relevance, notes budget
-	// spent) costs no call but still takes an advance slot each run; it waits
-	// behind every posting that can move. Stable, so the order above holds. A
-	// warm has no such slots to spend.
+	// A scored posting whose note is deferred costs no call when it cannot
+	// progress yet, but still takes an advance slot each run; it waits behind
+	// every posting that can move. When the notes budget has headroom, only
+	// non-budget deferrals (such as unknown relevance) wait behind: budget-
+	// deferred postings stay in the normal order above. Stable, so the order
+	// above holds. A warm has no such slots to spend.
 	if set.warm {
 		return scores
 	}
 	slices.SortStableFunc(todo, func(a, b ledger.Record) int {
-		return cmp.Compare(boolInt(pipeline.NotesDeferred(a)), boolInt(pipeline.NotesDeferred(b)))
+		return cmp.Compare(
+			boolInt(deferNotesInOrder(a, set.notesBudgetAvailable)),
+			boolInt(deferNotesInOrder(b, set.notesBudgetAvailable)),
+		)
 	})
-	promoteStarved(todo, set.slots, at)
+	promoteStarved(todo, set.slots, at, set.notesBudgetAvailable)
 	return scores
 }
 
@@ -216,6 +229,24 @@ func orderAdvance(todo, all []ledger.Record, rank func(posting.Posting) int, opt
 // nothing, as does a warm order.
 func withSlots(n int) orderOption {
 	return func(s *orderSettings) { s.slots = n }
+}
+
+// withNotesBudgetAvailable tells orderAdvance and promoteStarved whether the
+// notes daily cap currently has headroom. False (the default) demotes and skips
+// every NotesDeferred posting; true keeps DeferBudget postings in normal order
+// and eligible for promoteStarved while still demoting and skipping non-budget
+// deferrals (such as DeferUnknownRelevance).
+func withNotesBudgetAvailable(avail bool) orderOption {
+	return func(s *orderSettings) { s.notesBudgetAvailable = avail }
+}
+
+// deferNotesInOrder reports whether r should be demoted in orderAdvance and
+// skipped by promoteStarved given whether the notes budget has headroom.
+func deferNotesInOrder(r ledger.Record, notesBudgetAvailable bool) bool {
+	if !pipeline.NotesDeferred(r) {
+		return false
+	}
+	return !notesBudgetAvailable || !pipeline.NotesDeferredByBudget(r)
 }
 
 func boolInt(b bool) int {

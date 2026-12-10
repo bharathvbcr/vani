@@ -69,7 +69,7 @@ func TestAdvancePlanLetsStarvedPostingsThrough(t *testing.T) {
 			cfg := config.Default()
 			cfg.AdvancePerRun = 8
 			w := newWired(cfg, t.TempDir(), io.Discard)
-			plan := w.advancePlan(kind, pipeline.DropPolicy{})
+			plan := w.advancePlan(context.Background(), kind, pipeline.DropPolicy{}, nil)
 			plan.Workers = 1
 			var mu sync.Mutex
 			var advanced []posting.Key
@@ -313,5 +313,74 @@ func TestStarvationGuardAppliesUnderUSFirst(t *testing.T) {
 	orderAdvance(todo, slices.Clone(todo), nil, withUSFirst(true), withSlots(8))
 	if todo[0].Key != old.Key {
 		t.Errorf("order %v: the starved non-US posting should lead the run", starveKeys(todo)[:3])
+	}
+}
+
+// When the notes budget has headroom, aged DeferBudget postings past the cap
+// are eligible for starvation promotion while aged DeferUnknownRelevance
+// postings remain skipped. When the notes budget is unavailable (false or
+// omitted), both stay skipped. Zero/sub-share slots never promote.
+func TestOrderAdvanceStarvationBudgetAware(t *testing.T) {
+	pinStarveClock(t)
+	build := func() []ledger.Record {
+		var todo []ledger.Record
+		for i := 0; i < 8; i++ {
+			todo = append(todo, freshRec(i))
+		}
+		unknown := starvedRec(1, 20*24*time.Hour)
+		unknown.Status = posting.Scored
+		unknown.Annotations = map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferUnknownRelevance}
+
+		budget := starvedRec(2, 10*24*time.Hour)
+		budget.Status = posting.Scored
+		budget.Annotations = map[string]string{pipeline.AnnNotesDeferred: pipeline.DeferBudget}
+
+		return append(todo, unknown, budget)
+	}
+
+	// Budget available: aged DeferBudget is promoted into the first 8; older
+	// DeferUnknownRelevance is still skipped.
+	avail := build()
+	before := starveKeys(avail)
+	orderAdvance(avail, slices.Clone(avail), nil, withSlots(8), withNotesBudgetAvailable(true))
+	got := starveKeys(avail)
+	if !slices.Contains(got[:8], "gh:acme:old002") {
+		t.Fatalf("DeferBudget waiter not promoted when budget available: %v", got)
+	}
+	if slices.Contains(got[:8], "gh:acme:old001") {
+		t.Fatalf("DeferUnknownRelevance waiter promoted when budget available: %v", got)
+	}
+	// Rule 7: nothing dropped or duplicated.
+	sortedBefore, sortedAfter := slices.Clone(before), slices.Clone(got)
+	slices.Sort(sortedBefore)
+	slices.Sort(sortedAfter)
+	if !slices.Equal(sortedBefore, sortedAfter) {
+		t.Fatalf("Rule 7 violated:\nbefore %v\nafter  %v", sortedBefore, sortedAfter)
+	}
+
+	// Budget unavailable (explicit false and omitted): neither is promoted.
+	for name, opts := range map[string][]orderOption{
+		"false":   {withSlots(8), withNotesBudgetAvailable(false)},
+		"omitted": {withSlots(8)},
+	} {
+		todo := build()
+		orderAdvance(todo, slices.Clone(todo), nil, opts...)
+		top := starveKeys(todo)[:8]
+		if slices.Contains(top, "gh:acme:old002") || slices.Contains(top, "gh:acme:old001") {
+			t.Errorf("%s: deferred posting promoted into %v", name, top)
+		}
+	}
+
+	// Zero-slot and sub-share edge cases with budget available: promoteStarved
+	// is a no-op, so fresh postings stay first and nothing is lost.
+	for name, slots := range map[string]int{"zero": 0, "too small": 3} {
+		todo := build()
+		orderAdvance(todo, slices.Clone(todo), nil, withSlots(slots), withNotesBudgetAvailable(true))
+		if todo[0].Key != "gh:acme:fresh000" {
+			t.Errorf("slots=%s: unexpected promotion, first key = %s (%v)", name, todo[0].Key, starveKeys(todo))
+		}
+		if len(todo) != len(before) {
+			t.Errorf("slots=%s: len = %d, want %d", name, len(todo), len(before))
+		}
 	}
 }

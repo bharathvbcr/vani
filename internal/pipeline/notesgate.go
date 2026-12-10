@@ -32,6 +32,12 @@ func NotesDeferred(r ledger.Record) bool {
 	return r.Status == posting.Scored && r.Annotations[AnnNotesDeferred] != ""
 }
 
+// NotesDeferredByBudget reports whether r is a scored posting whose note is
+// waiting solely because the daily notes budget was spent.
+func NotesDeferredByBudget(r ledger.Record) bool {
+	return r.Status == posting.Scored && r.Annotations[AnnNotesDeferred] == DeferBudget
+}
+
 // NotesCounts is what the gate did this run.
 type NotesCounts struct {
 	// Below is postings explained without a note: relevance under the floor.

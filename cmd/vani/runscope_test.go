@@ -173,7 +173,7 @@ func TestRunRequestScopeErrorsUnderJSON(t *testing.T) {
 func TestAdvancePlanScopeIsTheRunsOnly(t *testing.T) {
 	w := &wired{cfg: config.Config{AdvancePerRun: 40}}
 	w.tune(runOptions{Companies: []string{"acme"}, States: []string{"TX"}})
-	run, inbox := w.advancePlan(kindRun, pipeline.DropPolicy{}), w.advancePlan(kindInbox, pipeline.DropPolicy{})
+	run, inbox := w.advancePlan(context.Background(), kindRun, pipeline.DropPolicy{}, nil), w.advancePlan(context.Background(), kindInbox, pipeline.DropPolicy{}, nil)
 	if run.Select == nil || inbox.Select != nil {
 		t.Fatalf("run Select set %v, inbox Select set %v", run.Select != nil, inbox.Select != nil)
 	}
@@ -196,7 +196,7 @@ func TestAdvancePlanScopeIsTheRunsOnly(t *testing.T) {
 		}
 	}
 	w.tune(runOptions{})
-	if p := w.advancePlan(kindRun, pipeline.DropPolicy{}); p.Select != nil {
+	if p := w.advancePlan(context.Background(), kindRun, pipeline.DropPolicy{}, nil); p.Select != nil {
 		t.Error("a reset left the scope on")
 	}
 }

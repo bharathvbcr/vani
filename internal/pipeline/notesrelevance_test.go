@@ -47,3 +47,64 @@ func TestNotesGateKeysOnRelevanceNotCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestNotesDeferredByBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		rec            ledger.Record
+		wantDeferred   bool
+		wantByBudget   bool
+	}{
+		{
+			name:         "scored deferred by budget",
+			rec:          ledger.Record{Status: posting.Scored, Annotations: map[string]string{AnnNotesDeferred: DeferBudget}},
+			wantDeferred: true,
+			wantByBudget: true,
+		},
+		{
+			name:         "scored deferred by unknown relevance",
+			rec:          ledger.Record{Status: posting.Scored, Annotations: map[string]string{AnnNotesDeferred: DeferUnknownRelevance}},
+			wantDeferred: true,
+			wantByBudget: false,
+		},
+		{
+			name:         "scored deferred by other reason",
+			rec:          ledger.Record{Status: posting.Scored, Annotations: map[string]string{AnnNotesDeferred: "other"}},
+			wantDeferred: true,
+			wantByBudget: false,
+		},
+		{
+			name:         "scored not deferred empty",
+			rec:          ledger.Record{Status: posting.Scored, Annotations: map[string]string{AnnNotesDeferred: ""}},
+			wantDeferred: false,
+			wantByBudget: false,
+		},
+		{
+			name:         "scored nil annotations",
+			rec:          ledger.Record{Status: posting.Scored},
+			wantDeferred: false,
+			wantByBudget: false,
+		},
+		{
+			name:         "live with budget annotation",
+			rec:          ledger.Record{Status: posting.Live, Annotations: map[string]string{AnnNotesDeferred: DeferBudget}},
+			wantDeferred: false,
+			wantByBudget: false,
+		},
+		{
+			name:         "explained with budget annotation",
+			rec:          ledger.Record{Status: posting.Explained, Annotations: map[string]string{AnnNotesDeferred: DeferBudget}},
+			wantDeferred: false,
+			wantByBudget: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NotesDeferred(tc.rec); got != tc.wantDeferred {
+				t.Errorf("NotesDeferred = %v, want %v", got, tc.wantDeferred)
+			}
+			if got := NotesDeferredByBudget(tc.rec); got != tc.wantByBudget {
+				t.Errorf("NotesDeferredByBudget = %v, want %v", got, tc.wantByBudget)
+			}
+		})
+	}
+}
