@@ -10,6 +10,8 @@
 import { clean, clip, isRecord } from "./guards";
 import type { DraftCode, JobInfo } from "./draft";
 import { DRAFT_HELP, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, ungroundedHelp, ungroundedKind } from "./draft";
+import { bankIdentifyingWords, isPersonalOption, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import type { Bank } from "./types";
 
 export const MAX_FIELDS = 60;
 /** The largest max_chars vani suggest accepts (fieldtriage.MaxMaxChars). */
@@ -109,16 +111,18 @@ export function choiceOptions(options: readonly string[] | undefined): string[] 
 }
 
 /** The `vani suggest` request, or an error when there is nothing to ask about. */
-export function buildSuggestRequest(fields: SuggestField[], job: JobInfo): SuggestRequest {
+export function buildSuggestRequest(fields: SuggestField[], job: JobInfo, bank?: Pick<Bank, "answers"> | null): SuggestRequest {
+  const idents = bankIdentifyingWords(bank);
   const seen = new Set<string>();
   const out: WireField[] = [];
   let optionChars = 0;
   for (const f of fields) {
     const label = clean(f.label);
     if (!label || label.length > MAX_LABEL_CHARS || seen.has(f.id) || !/^[A-Za-z0-9_-]{1,64}$/.test(f.id)) continue;
+    if (isPersonalQuestion(label, idents)) continue;
     if (f.kind === "choice") {
       const options = choiceOptions(f.options);
-      if (!options) continue;
+      if (!options || options.some(o => isPersonalOption(o, idents))) continue;
       // The agent takes a request of 256 KB at most: a page of long option lists stops adding choice questions here.
       const chars = options.reduce((n, o) => n + o.length, 0);
       if (optionChars + chars > MAX_REQUEST_OPTION_CHARS) continue;
@@ -135,11 +139,7 @@ export function buildSuggestRequest(fields: SuggestField[], job: JobInfo): Sugge
   }
   if (out.length === 0) throw new Error("no new free-text questions on this page to suggest answers for");
   return {
-    job: {
-      company: clip(clean(job.company), MAX_COMPANY_CHARS),
-      title: clip(clean(job.title), MAX_TITLE_CHARS),
-      description: clip(job.description.trim(), MAX_DESCRIPTION_CHARS),
-    },
+    job: scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS),
     fields: out,
   };
 }

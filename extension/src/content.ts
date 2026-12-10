@@ -25,7 +25,8 @@ import {
   suggestMessage, tallyChoice, tallyInsert,
 } from "./suggest";
 import { isReadableJob, navigationHref, postingKey, readJobInfo } from "./jobinfo";
-import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, MAX_ATTEMPT, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
+import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, DRAFT_HELP, MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
+import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
 import { classify } from "./classify";
 import { BANK_FULL, hostDisabled } from "./bank";
 import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, postingKey as applicationKey } from "./applied";
@@ -1180,15 +1181,18 @@ function jobInfo(): JobInfo {
 
 /** One draft. The request is the question and the posting; the field's text never leaves the page. */
 async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
+  const idents = bankIdentifyingWords(lastBank);
+  if (isPersonalQuestion(question, idents)) return { ok: false, code: "not_drafted", error: DRAFT_HELP.not_drafted };
+  const scrubbedJob = scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
   let r: DraftResponse;
   try {
-    r = await send<DraftResponse>({ type: "draft", question, job, attempt, ...(maxWords !== undefined ? { maxWords } : {}) });
+    r = await send<DraftResponse>({ type: "draft", question, job: scrubbedJob, attempt, ...(maxWords !== undefined ? { maxWords } : {}) });
   } catch (e) {
     r = { ok: false, code: "unreachable", error: e instanceof Error ? e.message : String(e) };
   }
   if (!r || typeof r !== "object" || !("ok" in r)) r = { ok: false, code: "bad_reply", error: "No reply from the extension." };
   // Safari's extension cannot start vani: the same draft runs as a job in the agent.
-  if (!r.ok && r.code === "unsupported") r = await draftJob(question, job, attempt, maxWords);
+  if (!r.ok && r.code === "unsupported") r = await draftJob(question, scrubbedJob, attempt, maxWords);
   return r;
 }
 
@@ -1328,7 +1332,7 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
 async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
   let request: object;
   try {
-    request = buildDraftRequest(question, job, maxWords, attempt).request;
+    request = buildDraftRequest(question, job, maxWords, attempt, lastBank).request;
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
@@ -1360,9 +1364,10 @@ async function suggestAll(): Promise<void> {
   if (helpBusy) { toast("Finish or close the open draft in the list first, then Suggest."); return; }
   if (reviewing || reviewOpen) { toast("Close Review's list first, then Suggest."); return; }
   const job = jobInfo();
+  const idents = bankIdentifyingWords(lastBank);
   // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
   // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
-  const split = splitUnknown(lastUnknown);
+  const split = splitUnknown(lastUnknown, idents);
   const refs = split.eligible;
   const asks = split.choiceAsk;
   // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
@@ -1375,11 +1380,11 @@ async function suggestAll(): Promise<void> {
       id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
       ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
     })),
-    ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r) ?? [] })),
+    ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r, idents) ?? [] })),
   ];
   let request: SuggestRequest;
   try {
-    request = buildSuggestRequest(fields, job);
+    request = buildSuggestRequest(fields, job, lastBank);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     // Counts only, never labels or values: enough to tell which filter emptied the list.
@@ -1800,7 +1805,7 @@ function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false
   const ref = lastRefs[picked];
   if (!ref) return { ok: false, error: DRAFT_FIELD_ABSENT };
   const job = jobInfo();
-  const o = draftOffer(ref.info, ref.manual, job.description.trim().length);
+  const o = draftOffer(ref.info, ref.manual, job.description.trim().length, bankIdentifyingWords(lastBank));
   if (!draftEnabled(o.offer)) return { ok: false, error: o.note };
   ensurePanel(true); // the popup asked for this draft: it reopens a panel the owner closed
   if (!listEl) return { ok: false, error: "This frame has no panel to show the draft in." };
@@ -1846,9 +1851,10 @@ function renderUnknown(c: Coverage): void {
     listEl.append(li);
     return;
   }
+  const idents = bankIdentifyingWords(lastBank);
   for (const ref of lastUnknown.slice(0, PANEL_LIST)) {
     const label = labelOf(ref);
-    const o = draftOffer(ref.info, ref.manual, posting);
+    const o = draftOffer(ref.info, ref.manual, posting, idents);
     const li = document.createElement("li");
     li.dataset.q = label;
     li.dataset.i = String(lastRefs.indexOf(ref));

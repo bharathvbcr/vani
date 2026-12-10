@@ -52,9 +52,15 @@ function matches(node: MEl, sel: string): boolean {
       if (node.tag !== tagMatch[0].toLowerCase()) continue;
       rest = rest.slice(tagMatch[0].length);
     }
-    if (!tagMatch && !rest.startsWith(".") && !rest.startsWith("[")) continue;
+    if (!tagMatch && !rest.startsWith(".") && !rest.startsWith("[") && !rest.startsWith("#")) continue;
     while (rest.length > 0 && ok) {
-      if (rest.startsWith(".")) {
+      if (rest.startsWith("#")) {
+        const idMatch = rest.match(/^#([a-zA-Z0-9_-]+)/);
+        if (idMatch) {
+          if (node.getAttribute("id") !== idMatch[1]!) ok = false;
+          rest = rest.slice(idMatch[0].length);
+        } else ok = false;
+      } else if (rest.startsWith(".")) {
         const clsMatch = rest.match(/^\.([a-zA-Z0-9_-]+)/);
         if (clsMatch) {
           if (!node.classes.includes(clsMatch[1]!)) ok = false;
@@ -185,3 +191,84 @@ describe("formatJobDetails", () => {
     expect(formatJobDetails({ description: "Only description provided" })).toBe("Only description provided");
   });
 });
+
+describe("readJobInfo #content fallback form stripping", () => {
+  test("strips form, input, textarea, select, textbox, and contenteditable subtrees from #content", () => {
+    const doc = makeDoc([
+      el("div", { id: "content" }, "", [
+        el("h1", {}, "Staff Distributed Systems Engineer"),
+        el("p", {}, "Build high-throughput storage engines and distributed consensus services."),
+        el("form", { id: "application_form" }, "", [
+          el("label", {}, "Full Name"),
+          el("input", { value: "Jordan Rivera" }, "Jordan Rivera"),
+          el("textarea", {}, "jordan.rivera@example.org"),
+          el("select", {}, "United States"),
+        ]),
+        el("div", { role: "textbox" }, "415-555-0199"),
+        el("div", { contenteditable: "true" }, "123 Maple St, Seattle, WA"),
+        el("p", {}, "You will collaborate across storage and networking teams."),
+      ]),
+    ], "Staff Distributed Systems Engineer at Acme");
+
+    const info = readJobInfo(doc, { href: "https://boards.example.com/acme/jobs/123" });
+    expect(info.description).toContain("Build high-throughput storage engines");
+    expect(info.description).toContain("collaborate across storage and networking teams");
+    expect(info.description).not.toContain("Jordan Rivera");
+    expect(info.description).not.toContain("jordan.rivera@example.org");
+    expect(info.description).not.toContain("United States");
+    expect(info.description).not.toContain("415-555-0199");
+    expect(info.description).not.toContain("123 Maple St");
+  });
+
+  test("strips form subtrees via cloneNode when DOM supports cloning", () => {
+    let removedCount = 0;
+    const contentNode = {
+      tagName: "DIV",
+      getAttribute: (n: string) => (n === "id" ? "content" : null),
+      querySelectorAll: () => [],
+      cloneNode() {
+        const clone = {
+          innerHTML: "<p>Build reliable ML pipelines and distributed schedulers.</p><form><input value='Jordan Rivera'></form>",
+          textContent: "Build reliable ML pipelines and distributed schedulers. Jordan Rivera",
+          querySelectorAll(sel: string) {
+            expect(sel).toContain("form");
+            expect(sel).toContain("input");
+            expect(sel).toContain("textarea");
+            expect(sel).toContain("select");
+            expect(sel).toContain('[role="textbox"]');
+            expect(sel).toContain("[contenteditable]");
+            return [{
+              tagName: "FORM",
+              remove() {
+                removedCount++;
+                clone.innerHTML = "<p>Build reliable ML pipelines and distributed schedulers.</p>";
+                clone.textContent = "Build reliable ML pipelines and distributed schedulers.";
+              },
+            }];
+          },
+        };
+        return clone;
+      },
+      textContent: "Build reliable ML pipelines and distributed schedulers. Jordan Rivera",
+    };
+    const doc = {
+      title: "ML Engineer at Acme",
+      createElement: () => {
+        let html = "";
+        return {
+          get innerHTML() { return html; },
+          set innerHTML(v: string) { html = v; },
+          get textContent() { return html.replace(/<[^>]+>/g, " "); },
+        };
+      },
+      querySelector: (sel: string) => (sel.includes("#content") ? contentNode : null),
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const info = readJobInfo(doc, { href: "https://boards.example.com/acme/jobs/456" });
+    expect(removedCount).toBe(1);
+    expect(info.description).toContain("Build reliable ML pipelines");
+    expect(info.description).not.toContain("Jordan Rivera");
+  });
+});
+

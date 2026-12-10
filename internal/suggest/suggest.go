@@ -112,6 +112,11 @@ type Engine struct {
 	Answerer Answerer
 	// Triage bounds the whole triage phase; default DefaultTriage.
 	Triage time.Duration
+	// HasIdentifying reports whether text contains an owner identifying term
+	// (wired by cmd/vani from track.LoadWords(...).OwnerOnly()). When set,
+	// labels or options matching it are pinned as manual before reaching the
+	// decision model or LLM.
+	HasIdentifying func(string) bool
 	// Record, when set, is called once per completed Run with its counts-only
 	// outcome (outcome.go). It must not block for long and must not fail the run.
 	Record func(Outcome)
@@ -467,6 +472,19 @@ func (e Engine) triage(ctx context.Context, fields []fieldtriage.Field) []Sugges
 		// plain essay prompt (draft.NeverDrafted): that one the model reads.
 		if g := fieldtriage.Guard(f.Label); g != "" && draft.NeverDrafted(f.Label) != "" {
 			out[i].Category, out[i].Status, out[i].Reason = g, Manual, guardedReason(g)
+			continue
+		}
+		if f.Kind == fieldtriage.KindChoice {
+			if c := draft.Pinned(f.Label, f.Options); c != "" {
+				out[i].Category, out[i].Status, out[i].Reason = c, Manual, guardedReason(c)
+				continue
+			}
+		} else if c := draft.NeverDrafted(f.Label); c != "" {
+			out[i].Category, out[i].Status, out[i].Reason = c, Manual, guardedReason(c)
+			continue
+		}
+		if e.HasIdentifying != nil && (e.HasIdentifying(f.Label) || slices.ContainsFunc(f.Options, e.HasIdentifying)) {
+			out[i].Category, out[i].Status, out[i].Reason = fieldtriage.Fact, Manual, manualReason[fieldtriage.Fact]
 			continue
 		}
 		wg.Add(1)

@@ -10,6 +10,7 @@ import { entryReadings } from "./sections";
 import { normalizeLabel } from "./normalize";
 import { MIN_DRAFT_CHARS } from "./draft";
 import type { FillOutcome } from "./fill";
+import { isPersonalOption, isPersonalQuestion } from "./privacy";
 import { choiceOptions } from "./suggestjob";
 
 /** Below this two questions share too little to be worth showing. */
@@ -120,7 +121,7 @@ function proseKind(kind: FieldInfo["kind"]): boolean {
   return kind === "text" || kind === "textarea";
 }
 
-export function draftOffer(info: FieldInfo, manual: string, postingChars: number): DraftOfferInfo {
+export function draftOffer(info: FieldInfo, manual: string, postingChars: number, idents: readonly string[] = []): DraftOfferInfo {
   if (manual) {
     const note = /[.!?]$/.test(manual) ? manual : `${manual}.`;
     return { offer: "manual", button: "", note, chip: "By hand" };
@@ -132,7 +133,7 @@ export function draftOffer(info: FieldInfo, manual: string, postingChars: number
     return { offer: "other", button: "", note: "Fill this one on the page.", chip: "On the page" };
   }
   const sens = classify(info);
-  if (sens === "secret" || sens === "self_id") {
+  if (sens === "secret" || sens === "self_id" || isPersonalQuestion(info.label, idents, info.autocomplete)) {
     return { offer: "other", button: "", note: UNDRAFTED_NOTE, chip: "On the page" };
   }
   // A field that allows less than the shortest draft is a short-answer field: a draft written to fit it would be a fragment.
@@ -203,9 +204,9 @@ const PROMPT_OPTION = /^[-–—\s]*(please\s+)?(select|choose|pick)(\s+(one|an?
  * never a sensitive or self-identification question, and only with 2 to 50 options (suggestjob.choiceOptions). A select's
  * own prompt option (empty value, or "Select...") is not an option.
  */
-export function askableChoice(r: FieldRef): string[] | null {
+export function askableChoice(r: FieldRef, idents: readonly string[] = []): string[] | null {
   const i = r.info;
-  if (r.manual !== "" || i.multi === true || classify(i) !== "standard") return null;
+  if (r.manual !== "" || i.multi === true || classify(i) !== "standard" || isPersonalQuestion(i.label, idents, i.autocomplete)) return null;
   if (i.value.some(v => v.trim() !== "")) return null;
   const select = i.kind === "select" && r.widget === "native";
   const radio = i.kind === "radio" && (r.widget === "native" || r.widget === "aria-radio");
@@ -216,7 +217,9 @@ export function askableChoice(r: FieldRef): string[] | null {
     // The live list knows which option is a prompt (empty value) or unavailable (disabled); info.options does not.
     labels = Array.from(live).filter(o => o.value !== "" && !o.disabled).map(o => o.text);
   }
-  return choiceOptions(labels.filter(o => !PROMPT_OPTION.test(o.trim())));
+  const opts = choiceOptions(labels.filter(o => !PROMPT_OPTION.test(o.trim())));
+  if (!opts || opts.some(o => isPersonalOption(o, idents))) return null;
+  return opts;
 }
 
 /**
@@ -249,13 +252,13 @@ export interface UnknownSplit {
   other: number;
 }
 
-export function splitUnknown(unknown: readonly FieldRef[]): UnknownSplit {
+export function splitUnknown(unknown: readonly FieldRef[], idents: readonly string[] = []): UnknownSplit {
   const s: UnknownSplit = { eligible: [], choiceAsk: [], choice: 0, prefilled: 0, byHand: 0, other: 0 };
   for (const r of unknown) {
     const k = r.info.kind;
-    if (r.manual || classify(r.info) !== "standard") s.byHand++;
+    if (r.manual || classify(r.info) !== "standard" || isPersonalQuestion(r.info.label, idents, r.info.autocomplete)) s.byHand++;
     else if (draftable(r)) s.eligible.push(r);
-    else if (askableChoice(r)) s.choiceAsk.push(r);
+    else if (askableChoice(r, idents)) s.choiceAsk.push(r);
     else if (k === "select" || k === "radio" || k === "checkbox") s.choice++;
     else if (k === "text" || k === "textarea" || r.widget === "contenteditable") s.prefilled++;
     else s.other++;
