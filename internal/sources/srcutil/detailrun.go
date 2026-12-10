@@ -4,10 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
+
+// maxDetailWorkers bounds concurrent detail fetches in one DetailStep.Run.
+// The egress client's adaptive per-host concurrency controller further paces
+// and bounds in-flight requests per host.
+const maxDetailWorkers = 8
 
 // heldWhy is the reason a listing reports when it leaves out stored postings
 // whose unusable text was not re-read (Rows.Hold).
@@ -126,66 +132,135 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 	limitedAt := -1 // the Plan.Fetch index whose request was rate limited
 	var limited error
 	cutStored := 0 // stored rows returned as stored after it
-fetch:
-	for n, i := range d.Plan.Fetch {
+
+	if len(d.Plan.Fetch) > 0 {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		p, err := d.Fetch(ctx, i)
-		switch {
-		case err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited):
-			stored, lerr := d.leaveRest(&res, reuse, bad.CanHold(), n, err)
-			if lerr != nil {
-				return res, lerr
-			}
-			limitedAt, limited, cutStored = n, err, stored
-			break fetch
-		case err != nil && d.Gone != nil && errors.Is(err, d.Gone):
-			// Closed between the listing and its detail; leaving it out is the
-			// truth. Many at once is the detail endpoint failing, not postings
-			// closing, and would empty a healthy board.
-			if res.Gone++; res.Gone > allowed || (res.Gone == len(d.Plan.Fetch) && res.Reused == 0) {
-				return res, d.GoneErr(res.Gone, len(d.Plan.Fetch))
-			}
-			continue
-		case err != nil:
-			// A partial listing would age healthy postings as absent, so only a
-			// transient miss the plan can absorb is left for a later run.
-			if !misses.Take(ctx, n, err) {
-				err = misses.Refusal(ctx, n, err)
-				if d.FetchErr != nil {
-					err = d.FetchErr(i, err)
+		type fetchOutcome struct {
+			p        *posting.Posting
+			err      error
+			panicked bool
+			panicVal any
+		}
+		fetchCtx, cancelFetch := context.WithCancel(ctx)
+		results := make([]chan fetchOutcome, len(d.Plan.Fetch))
+		for n := range results {
+			results[n] = make(chan fetchOutcome, 1)
+		}
+		jobs := make(chan int)
+		workers := min(maxDetailWorkers, len(d.Plan.Fetch))
+		var wg sync.WaitGroup
+		wg.Add(workers + 1)
+		go func() {
+			defer wg.Done()
+			defer close(jobs)
+			for n := range d.Plan.Fetch {
+				select {
+				case jobs <- n:
+				case <-fetchCtx.Done():
+					return
 				}
+			}
+		}()
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for n := range jobs {
+					if err := fetchCtx.Err(); err != nil {
+						results[n] <- fetchOutcome{err: err}
+						continue
+					}
+					func() {
+						defer func() {
+							if r := recover(); r != nil {
+								results[n] <- fetchOutcome{panicked: true, panicVal: r}
+							}
+						}()
+						p, err := d.Fetch(fetchCtx, d.Plan.Fetch[n])
+						results[n] <- fetchOutcome{p: p, err: err}
+					}()
+				}
+			}()
+		}
+		stopWorkers := func() {
+			cancelFetch()
+			wg.Wait()
+		}
+		defer stopWorkers()
+
+	fetch:
+		for n, i := range d.Plan.Fetch {
+			if err := ctx.Err(); err != nil {
 				return res, err
 			}
-			if d.Plan.unusableAt(n) {
-				res.Held++
-			} else if n >= d.Plan.New {
-				reuse(i)
-			} else {
-				res.LeftOut++
-				if d.LeftOut != nil {
-					if err := d.LeftOut(i, err); err != nil {
-						return res, err
+			var out fetchOutcome
+			select {
+			case out = <-results[n]:
+			case <-ctx.Done():
+				return res, ctx.Err()
+			}
+			if out.panicked {
+				stopWorkers()
+				panic(out.panicVal)
+			}
+			p, err := out.p, out.err
+			switch {
+			case err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited):
+				stored, lerr := d.leaveRest(&res, reuse, bad.CanHold(), n, err)
+				if lerr != nil {
+					return res, lerr
+				}
+				limitedAt, limited, cutStored = n, err, stored
+				break fetch
+			case err != nil && d.Gone != nil && errors.Is(err, d.Gone):
+				// Closed between the listing and its detail; leaving it out is the
+				// truth. Many at once is the detail endpoint failing, not postings
+				// closing, and would empty a healthy board.
+				if res.Gone++; res.Gone > allowed || (res.Gone == len(d.Plan.Fetch) && res.Reused == 0) {
+					return res, d.GoneErr(res.Gone, len(d.Plan.Fetch))
+				}
+				continue
+			case err != nil:
+				// A partial listing would age healthy postings as absent, so only a
+				// transient miss the plan can absorb is left for a later run.
+				if !misses.Take(ctx, n, err) {
+					err = misses.Refusal(ctx, n, err)
+					if d.FetchErr != nil {
+						err = d.FetchErr(i, err)
+					}
+					return res, err
+				}
+				if d.Plan.unusableAt(n) {
+					res.Held++
+				} else if n >= d.Plan.New {
+					reuse(i)
+				} else {
+					res.LeftOut++
+					if d.LeftOut != nil {
+						if err := d.LeftOut(i, err); err != nil {
+							return res, err
+						}
 					}
 				}
+				res.Unanswered++
+				continue
+			case p == nil:
+				res.Skipped++
+				continue
+			case n >= d.Plan.New:
+				res.Refreshed++
+			default:
+				res.Fetched++
 			}
-			res.Unanswered++
-			continue
-		case p == nil:
-			res.Skipped++
-			continue
-		case n >= d.Plan.New:
-			res.Refreshed++
-		default:
-			res.Fetched++
-		}
-		if d.Accepted != nil {
-			if err := d.Accepted(n, i, *p); err != nil {
-				return res, err
+			if d.Accepted != nil {
+				if err := d.Accepted(n, i, *p); err != nil {
+					return res, err
+				}
 			}
+			res.Slots[i] = p
 		}
-		res.Slots[i] = p
+		stopWorkers()
 	}
 	if limited != nil && res.Fetched+res.Refreshed+res.Skipped+res.Reused+cutStored == 0 {
 		// Nothing answered and nothing stored to show: the board has no

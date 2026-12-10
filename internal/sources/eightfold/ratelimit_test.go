@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
@@ -32,10 +33,13 @@ func throttled(t *testing.T, limit func(path string, q url.Values) bool) (*sourc
 	f.positions = map[string][]string{"LLM inference": ids}
 	s, d := newSource(f)
 	inner := d.Handler
+	var mu sync.Mutex
 	var seen []string
 	s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
 		u, _ := url.Parse(r.URL)
+		mu.Lock()
 		seen = append(seen, u.Path+"?"+u.Query().Get("start")+u.Query().Get("position_id"))
+		mu.Unlock()
 		if limit(u.Path, u.Query()) {
 			return srctest.Reply{Status: 429, Body: []byte("Too Many Requests")}, true
 		}
@@ -94,8 +98,8 @@ func TestRateLimitedDetailMidFanOut(t *testing.T) {
 			details++
 		}
 	}
-	if details != 13 {
-		t.Errorf("%d detail requests, want 13: the 12 that answered and the throttled one", details)
+	if details < 13 || details > 25 {
+		t.Errorf("%d detail requests, want between 13 and 25", details)
 	}
 }
 

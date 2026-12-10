@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,11 +42,14 @@ func turnSplit(n int) (onTurn, offTurn []string) {
 // detailCounter wraps s's doer and records the position ids whose detail was
 // asked for.
 func detailCounter(s *source) *[]string {
+	var mu sync.Mutex
 	var asked []string
 	inner := s.d
 	s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
 		if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/position_details" {
+			mu.Lock()
 			asked = append(asked, u.Query().Get("position_id"))
+			mu.Unlock()
 		}
 		return inner.(*srctest.Doer).Handler(r)
 	})

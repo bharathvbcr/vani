@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
@@ -26,6 +27,9 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/htmltext"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
+
+// maxAshbyWorkers bounds concurrent detail and form requests for one Ashby board.
+const maxAshbyWorkers = 8
 
 // maxGraphQLBody caps one job-board response. A package variable so a test
 // can shrink it. The posting-API list keeps GetJSON's board cap.
@@ -342,16 +346,82 @@ func (s *source) listJobBoard(ctx context.Context, b sources.Board) ([]posting.P
 	}
 	seen := s.now()
 	out := make([]posting.Posting, 0, len(jobs))
+	if len(jobs) == 0 {
+		return out, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type detailOutcome struct {
+		detail   postingPayload
+		err      error
+		panicked bool
+		panicVal any
+	}
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	results := make([]chan detailOutcome, len(jobs))
+	for i := range results {
+		results[i] = make(chan detailOutcome, 1)
+	}
+	work := make(chan int)
+	workers := min(maxAshbyWorkers, len(jobs))
+	var wg sync.WaitGroup
+	wg.Add(workers + 1)
+	go func() {
+		defer wg.Done()
+		defer close(work)
+		for i := range jobs {
+			select {
+			case work <- i:
+			case <-fetchCtx.Done():
+				return
+			}
+		}
+	}()
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				if err := fetchCtx.Err(); err != nil {
+					results[i] <- detailOutcome{err: err}
+					continue
+				}
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							results[i] <- detailOutcome{panicked: true, panicVal: r}
+						}
+					}()
+					id := strings.TrimSpace(jobs[i].ID)
+					detail, err := s.readDetail(fetchCtx, b, id)
+					results[i] <- detailOutcome{detail: detail, err: err}
+				}()
+			}
+		}()
+	}
+	stopWorkers := func() {
+		cancelFetch()
+		wg.Wait()
+	}
+	defer stopWorkers()
 	for i, j := range jobs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		id := strings.TrimSpace(j.ID)
-		detail, err := s.readDetail(ctx, b, id)
-		if err != nil {
-			return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
+		var res detailOutcome
+		select {
+		case res = <-results[i]:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		p, keep, err := detail.posting(b, j, teams, seen)
+		if res.panicked {
+			stopWorkers()
+			panic(res.panicVal)
+		}
+		if res.err != nil {
+			return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, res.err)
+		}
+		p, keep, err := res.detail.posting(b, j, teams, seen)
 		if err != nil {
 			return nil, fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
 		}

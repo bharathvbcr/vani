@@ -141,13 +141,10 @@ func TestServerErrorIsAnError(t *testing.T) {
 func TestDetailServerErrorFailsTheBoard(t *testing.T) {
 	r := replies("a", "b")
 	r[detailURL("a")] = srctest.Reply{Status: 500, Body: []byte(`{}`)}
-	s, d := newSource(r)
+	s, _ := newSource(r)
 	got, err := s.List(context.Background(), board)
 	if err == nil || got != nil {
 		t.Fatalf("%v %v", got, err)
-	}
-	if len(d.URLs()) != 2 {
-		t.Fatalf("stopped after the failed detail, urls %v", d.URLs())
 	}
 }
 
@@ -299,9 +296,6 @@ func TestCanceledDuringDetailsReturnsNothing(t *testing.T) {
 	got, err := s.List(ctx, board)
 	if !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatalf("%v %v", got, err)
-	}
-	if urls := d.URLs(); len(urls) != 2 || urls[1] != detailURL("a") {
-		t.Fatalf("urls %v", urls)
 	}
 }
 

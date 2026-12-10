@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -31,12 +32,15 @@ func w1dStep(ctx context.Context, n, limit int, miss map[int]bool) (DetailResult
 	for i := range rows {
 		rows[i] = DetailRow{ID: fmt.Sprintf("r%d", i), Stored: true, Unusable: true}
 	}
+	var mu sync.Mutex
 	var asked []int
 	res, err := DetailStep{
 		Board: sources.Board{ATS: posting.Workday, Token: "t"},
 		Rows:  n, Plan: PlanDetails(rows, 100, limit),
 		Fetch: func(_ context.Context, i int) (*posting.Posting, error) {
+			mu.Lock()
 			asked = append(asked, i)
+			mu.Unlock()
 			if miss[i] {
 				return nil, fmt.Errorf("detail: %w", io.ErrUnexpectedEOF)
 			}
@@ -44,6 +48,7 @@ func w1dStep(ctx context.Context, n, limit int, miss map[int]bool) (DetailResult
 		},
 		Reuse: func(int) posting.Posting { return posting.Posting{Description: "stored"} },
 	}.Run(ctx)
+	slices.Sort(asked)
 	return res, asked, err
 }
 

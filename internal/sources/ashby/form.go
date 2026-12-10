@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -129,6 +130,18 @@ type formPayload struct {
 	Errors []gqlError `json:"errors"`
 }
 
+func (r *formReader) takeBudget() bool {
+	for {
+		cur := r.left.Load()
+		if cur <= 0 {
+			return false
+		}
+		if r.left.CompareAndSwap(cur, cur-1) {
+			return true
+		}
+	}
+}
+
 // read fills in the form of each posting of out (ids[i] is the board's id of
 // out[i]), asking the job page for those that need it.
 func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out []posting.Posting, ids []string) error {
@@ -138,7 +151,7 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 			r.opt.Report(b, st)
 		}
 	}()
-	asked := 0
+	candidates := make([]int, 0, min(len(out), MaxFormsPerBoard))
 	for i := range out {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -159,26 +172,108 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 			st.Kept++
 			continue
 		}
-		if asked >= MaxFormsPerBoard || st.Failed >= maxFormFailures || r.left.Add(-1) < 0 {
+		if len(candidates) >= MaxFormsPerBoard {
 			st.Skipped++
 			continue
 		}
-		asked++
-		form, err := s.fetchForm(ctx, b, ids[i])
+		candidates = append(candidates, i)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	type formOutcome struct {
+		form     *posting.ApplyForm
+		err      error
+		skipped  bool
+		panicked bool
+		panicVal any
+	}
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	results := make([]chan formOutcome, len(candidates))
+	for k := range results {
+		results[k] = make(chan formOutcome, 1)
+	}
+	work := make(chan int)
+	workers := min(maxAshbyWorkers, len(candidates))
+	var wg sync.WaitGroup
+	wg.Add(workers + 1)
+	go func() {
+		defer wg.Done()
+		defer close(work)
+		for k := range candidates {
+			select {
+			case work <- k:
+			case <-fetchCtx.Done():
+				return
+			}
+		}
+	}()
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for k := range work {
+				if err := fetchCtx.Err(); err != nil {
+					results[k] <- formOutcome{err: err}
+					continue
+				}
+				if !r.takeBudget() {
+					results[k] <- formOutcome{skipped: true}
+					continue
+				}
+				func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							results[k] <- formOutcome{panicked: true, panicVal: rec}
+						}
+					}()
+					form, err := s.fetchForm(fetchCtx, b, ids[candidates[k]])
+					results[k] <- formOutcome{form: form, err: err}
+				}()
+			}
+		}()
+	}
+	stopWorkers := func() {
+		cancelFetch()
+		wg.Wait()
+	}
+	defer stopWorkers()
+	for k, i := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if st.Failed >= maxFormFailures {
+			st.Skipped++
+			continue
+		}
+		var res formOutcome
+		select {
+		case res = <-results[k]:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if res.panicked {
+			stopWorkers()
+			panic(res.panicVal)
+		}
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case errors.Is(err, srcutil.ErrBoardNotFound):
+		case res.skipped:
+			st.Skipped++
+		case errors.Is(res.err, srcutil.ErrBoardNotFound):
 			st.NotFound++
-		case err != nil:
+		case res.err != nil:
 			st.Failed++
 			if st.FirstError == "" {
-				st.FirstError = err.Error()
+				st.FirstError = res.err.Error()
 			}
-		case form == nil:
+			if st.Failed >= maxFormFailures {
+				cancelFetch()
+			}
+		case res.form == nil:
 			st.Unread++
 		default:
-			p.Form = form
+			out[i].Form = res.form
 			st.Fetched++
 		}
 	}

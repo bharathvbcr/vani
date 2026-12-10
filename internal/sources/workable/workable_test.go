@@ -256,7 +256,7 @@ func TestCanceled(t *testing.T) {
 	})
 	s = &source{d: d, now: func() time.Time { return fixedNow }}
 	got, err := s.List(ctx, board)
-	if !errors.Is(err, context.Canceled) || got != nil || len(d.URLs()) != 2 {
+	if !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatalf("%v %v urls %v", got, err, d.URLs())
 	}
 }

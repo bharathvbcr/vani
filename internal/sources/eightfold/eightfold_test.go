@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -188,18 +189,18 @@ func TestPagingUnionAndFilters(t *testing.T) {
 		a = append(a, fmt.Sprint(5000000000+i))
 	}
 	f.positions = map[string][]string{"a": a, "b": {a[0], "6000000000"}}
-	var searches, details int
+	var searches, details atomic.Int32
 	s, _ := newSource(&site{t: t, positions: f.positions, detail: f.detail})
 	inner := s.d.(*srctest.Doer).Handler
 	s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
 		u, _ := url.Parse(r.URL)
 		if u.Path == "/api/pcsx/search" {
-			searches++
+			searches.Add(1)
 			if u.Query().Get("location") != "United States" || u.Query().Get("num") != "10" {
 				t.Errorf("search query %v", u.Query())
 			}
 		} else if u.Path == "/api/pcsx/position_details" {
-			details++
+			details.Add(1)
 		}
 		return inner(r)
 	})
@@ -209,8 +210,8 @@ func TestPagingUnionAndFilters(t *testing.T) {
 	if err != nil || len(got) != 26 {
 		t.Fatalf("got %d, err %v; want 26", len(got), err)
 	}
-	if searches != 4 || details != 26 {
-		t.Errorf("%d search and %d details requests, want 4 and 26", searches, details)
+	if searches.Load() != 4 || details.Load() != 26 {
+		t.Errorf("%d search and %d details requests, want 4 and 26", searches.Load(), details.Load())
 	}
 }
 

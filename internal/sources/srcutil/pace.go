@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -26,12 +27,12 @@ func Sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Pacer spaces one board's requests, which an adapter makes in sequence:
-// Wait returns at once the first time and waits Every before each later
-// request. The waits of one board together may not pass Budget: the Wait that
-// would is ErrPaceBudget at once, without waiting, so a board too large to
-// list at its site's pace fails loudly instead of holding the run. A Pacer is
-// for one List call and one goroutine.
+// Pacer spaces one board's requests: Wait returns at once the first time and
+// waits Every before each later request. The waits of one board together may
+// not pass Budget: the Wait that would is ErrPaceBudget at once, without
+// waiting, so a board too large to list at its site's pace fails loudly
+// instead of holding the run. A Pacer is safe for concurrent use by one
+// board's worker goroutines.
 type Pacer struct {
 	// Every is the gap before each request after the first: a site's
 	// robots.txt Crawl-delay, or the spacing its rate limit was seen to need.
@@ -43,6 +44,8 @@ type Pacer struct {
 	// tests need not wait in real time.
 	Sleep func(ctx context.Context, d time.Duration) error
 
+	mu     sync.Mutex
+	gate   chan struct{}
 	sent   int
 	waited time.Duration
 }
@@ -52,6 +55,23 @@ const MaxPacedRequests = 300
 
 // Wait spaces the next request; call it before every request of the board.
 func (p *Pacer) Wait(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	if p.gate == nil {
+		p.gate = make(chan struct{}, 1)
+	}
+	gate := p.gate
+	p.mu.Unlock()
+
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-gate }()
+
 	if err := ctx.Err(); err != nil {
 		return err
 	}

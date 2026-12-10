@@ -27,7 +27,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -92,15 +95,18 @@ func (e *RPCError) Error() string {
 	return fmt.Sprintf("mcphttp: %s: error %d: %s", e.Method, e.Code, e.Message)
 }
 
-// Client is one server's session. It is not safe for concurrent use: an
-// adapter's List makes its calls one after another.
+// Client is one server's session. After Open completes, Call is safe for
+// concurrent use by an adapter's worker goroutines.
 type Client struct {
 	d        egress.Doer
 	endpoint string
-	session  string
-	version  string
-	nextID   int64
-	open     bool
+
+	mu      sync.RWMutex
+	session string
+	version string
+	open    bool
+
+	nextID atomic.Int64
 }
 
 // New returns a client for endpoint, which must be an absolute https URL.
@@ -120,6 +126,8 @@ func New(d egress.Doer, endpoint string) (*Client, error) {
 // notification. It keeps the session id and protocol revision the server
 // names for every later request. Calling it twice is an error.
 func (c *Client) Open(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.open {
 		return errors.New("mcphttp: already open")
 	}
@@ -160,7 +168,11 @@ func (c *Client) Open(ctx context.Context) error {
 // JSON-RPC error is an *RPCError; an HTTP failure is srcutil's error (a 429 is
 // a *srcutil.RateLimitedError), except a 404, which is ErrEndpointGone.
 func (c *Client) Call(ctx context.Context, tool string, args any, out any) error {
-	if !c.open {
+	c.mu.RLock()
+	open := c.open
+	hdr := c.headers()
+	c.mu.RUnlock()
+	if !open {
 		return errors.New("mcphttp: Call before Open")
 	}
 	if err := ctx.Err(); err != nil {
@@ -170,7 +182,7 @@ func (c *Client) Call(ctx context.Context, tool string, args any, out any) error
 	if err != nil {
 		return err
 	}
-	raw, err := srcutil.PostBodyLimit(ctx, c.d, c.endpoint, body, c.headers(), accept, MaxReply)
+	raw, err := srcutil.PostBodyLimit(ctx, c.d, c.endpoint, body, hdr, accept, MaxReply)
 	if err != nil {
 		return fmt.Errorf("mcphttp: tools/call %s: %w", tool, gone(err))
 	}
@@ -214,8 +226,7 @@ func (c *Client) Call(ctx context.Context, tool string, args any, out any) error
 
 // request encodes one JSON-RPC request and returns its id.
 func (c *Client) request(method string, params any) (json.RawMessage, []byte, error) {
-	c.nextID++
-	id := json.RawMessage(fmt.Sprintf("%d", c.nextID))
+	id := json.RawMessage(strconv.FormatInt(c.nextID.Add(1), 10))
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcphttp: encode %s: %w", method, err)

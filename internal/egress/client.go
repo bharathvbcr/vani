@@ -65,6 +65,12 @@ type Config struct {
 	UserAgent string
 	// PerHostInterval is the minimum spacing between requests to one host.
 	PerHostInterval time.Duration
+	// MaxHostConcurrency bounds concurrent in-flight requests to one host.
+	// Zero uses the default (8).
+	MaxHostConcurrency int
+	// ConcurrencyRampStreak is how many consecutive HTTP 2xx responses raise a
+	// host's concurrency window by 1. Zero uses the default (4).
+	ConcurrencyRampStreak int
 }
 
 // Client is the Doer that enforces the egress rules.
@@ -74,6 +80,7 @@ type Client struct {
 	cfg      Config
 	http     *http.Client
 	transp   *http.Transport
+	limiter  *hostLimiter
 
 	// The three fields below are the injection points for tests. They are
 	// unexported and assigned only here, so no caller outside this package can
@@ -110,6 +117,18 @@ func New(cfg Config) (*Client, error) {
 	case cfg.MaxRedirects == 0:
 		cfg.MaxRedirects = defaultMaxRedirects
 	}
+	switch {
+	case cfg.MaxHostConcurrency < 0 || cfg.MaxHostConcurrency > maxMaxHostConcurrency:
+		return nil, fmt.Errorf("egress: MaxHostConcurrency %d is outside 0..%d", cfg.MaxHostConcurrency, maxMaxHostConcurrency)
+	case cfg.MaxHostConcurrency == 0:
+		cfg.MaxHostConcurrency = defaultMaxHostConcurrency
+	}
+	switch {
+	case cfg.ConcurrencyRampStreak < 0 || cfg.ConcurrencyRampStreak > maxConcurrencyRampStreak:
+		return nil, fmt.Errorf("egress: ConcurrencyRampStreak %d is outside 0..%d", cfg.ConcurrencyRampStreak, maxConcurrencyRampStreak)
+	case cfg.ConcurrencyRampStreak == 0:
+		cfg.ConcurrencyRampStreak = defaultConcurrencyRampStreak
+	}
 	if cfg.UserAgent == "" {
 		cfg.UserAgent = defaultUserAgent
 	}
@@ -122,6 +141,7 @@ func New(cfg Config) (*Client, error) {
 	c := &Client{
 		exact:   map[string]struct{}{},
 		cfg:     cfg,
+		limiter: newHostLimiter(defaultInitHostConcurrency, cfg.MaxHostConcurrency, cfg.ConcurrencyRampStreak, maxConcurrencyHosts),
 		resolve: systemResolve,
 		blocked: blockedAddr,
 		next:    map[string]time.Time{},
@@ -146,8 +166,8 @@ func New(cfg Config) (*Client, error) {
 		// certificate verification.
 		DialContext:           c.dial,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   2,
+		MaxIdleConns:          max(32, cfg.MaxHostConcurrency*4),
+		MaxIdleConnsPerHost:   cfg.MaxHostConcurrency,
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: cfg.Timeout,
@@ -279,7 +299,13 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, err
 	if err := c.vetURL(ctx, req.URL); err != nil {
 		return nil, err
 	}
-	if err := c.pace(ctx, hostKey(req.URL)); err != nil {
+	host := hostKey(req.URL)
+	release, err := c.limiter.acquire(ctx, host, maxHostConcurrencyFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if err := c.pace(ctx, host); err != nil {
+		release(outcomeNeutral)
 		return nil, err
 	}
 	r := req.Clone(ctx)
@@ -291,9 +317,23 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, err
 	}
 	resp, err := c.http.Do(r)
 	if err != nil {
+		if isTimeoutErr(err) {
+			release(outcomeBackoff)
+		} else {
+			release(outcomeNeutral)
+		}
 		return nil, err
 	}
-	resp.Body = &limitedBody{rc: resp.Body, remaining: c.cfg.MaxBodyBytes}
+	outcome := classifyStatus(resp.StatusCode)
+	if outcome == outcomeBackoff {
+		c.limiter.clamp(host)
+	}
+	resp.Body = &limitedBody{
+		rc:        resp.Body,
+		remaining: c.cfg.MaxBodyBytes,
+		onDone:    release,
+		outcome:   outcome,
+	}
 	return resp, nil
 }
 
@@ -426,11 +466,28 @@ func (c *Client) pace(ctx context.Context, host string) error {
 }
 
 // limitedBody enforces the body cap. Unlike io.LimitReader it reports the
-// overrun, so a caller can never mistake a cut body for a whole one.
+// overrun, so a caller can never mistake a cut body for a whole one. When
+// onDone is set, Close releases the host's concurrency permit with the final
+// request outcome.
 type limitedBody struct {
 	rc        io.ReadCloser
 	remaining int64
 	over      bool
+	onDone    func(hostOutcome)
+	outcome   hostOutcome
+}
+
+func (b *limitedBody) noteReadErr(err error) {
+	if err == nil || errors.Is(err, io.EOF) {
+		return
+	}
+	if isTimeoutErr(err) {
+		b.outcome = outcomeBackoff
+		return
+	}
+	if b.outcome == outcomeSuccess {
+		b.outcome = outcomeNeutral
+	}
 }
 
 func (b *limitedBody) Read(p []byte) (int, error) {
@@ -447,8 +504,10 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		n, err := b.rc.Read(one[:])
 		if n > 0 {
 			b.over = true
+			b.noteReadErr(ErrBodyTooLarge)
 			return 0, ErrBodyTooLarge
 		}
+		b.noteReadErr(err)
 		return 0, err
 	}
 	if int64(len(p)) > b.remaining {
@@ -456,10 +515,17 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 	}
 	n, err := b.rc.Read(p)
 	b.remaining -= int64(n)
+	b.noteReadErr(err)
 	return n, err
 }
 
-func (b *limitedBody) Close() error { return b.rc.Close() }
+func (b *limitedBody) Close() error {
+	err := b.rc.Close()
+	if b.onDone != nil {
+		b.onDone(b.outcome)
+	}
+	return err
+}
 
 // blockedAddr reports whether an address must not be reached, and why.
 //

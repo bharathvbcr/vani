@@ -186,3 +186,20 @@ func familyLimited(ctx context.Context, host string) {
 		p.slowed++
 	}
 }
+
+// shouldClampHostConcurrency reports whether requests to host should stay
+// clamped to concurrency 1 in egress.Client: when host is being probed or is
+// throttled in HostThrottle, or belongs to a RateFamily whose FamilyPace has
+// slowed after a 429.
+func shouldClampHostConcurrency(ctx context.Context, host, probeWhy string) bool {
+	if probeWhy != "" {
+		return true
+	}
+	if _, limited := hostLimitedWhy(ctx, host); limited {
+		return true
+	}
+	if p := familyPace(ctx, host); p != nil && p.Slowed() > 0 {
+		return true
+	}
+	return false
+}
