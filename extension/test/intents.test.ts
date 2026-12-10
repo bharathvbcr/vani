@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type FieldInfo, emptyBank } from "../src/types";
 import { mergeCapture } from "../src/bank";
-import { mapChoice, matchField } from "../src/match";
+import { mapChoice, matchField, refusalOf } from "../src/match";
 import { INTENTS, intentOf, motivationEssay } from "../src/intents";
 
 const now = new Date("2026-10-19T12:00:00Z");
@@ -231,5 +231,96 @@ describe("education wordings are not intents", () => {
     expect(matchField(field({ label: "Field of Study" }), bank, "x.example")).toBe(null);
     expect(matchField(field({ label: "Field of Study (vani section 2)" }), bank, "x.example")?.value).toEqual(["Second Studies"]);
     expect(matchField(field({ label: "Major achievements" }), bank, "x.example")).toBe(null);
+  });
+});
+
+describe("yesno intent polarity propagation", () => {
+  test("capturing a verbose option keeps raw wording on the portal answer and propagates canonical Yes/No to siblings", () => {
+    const initial = mergeCapture(emptyBank(), [
+      field({ label: "Visa sponsorship", kind: "select", value: ["Yes"] }),
+    ], "vani-basics", now).bank;
+
+    const later = new Date(now.getTime() + 60_000);
+    const updated = mergeCapture(initial, [
+      field({
+        label: "Will you now or in the future require sponsorship?",
+        kind: "select",
+        options: ["Yes, I will require sponsorship", "No, I will not require sponsorship"],
+        value: ["No, I will not require sponsorship"],
+      }),
+    ], "jobs.lever.co", later).bank;
+
+    // Directly captured portal answer keeps raw wording for literal rematching on the same portal.
+    expect(updated.answers["will you now or in the future require sponsorship"]?.value)
+      .toEqual(["No, I will not require sponsorship"]);
+    // Canonical sibling answer receives normalized ["No"] instead of the verbose string.
+    expect(updated.answers["visa sponsorship"]?.value).toEqual(["No"]);
+
+    // Subsequent portal with plain Yes/No options fills "No".
+    const plain = matchField(
+      field({ label: "Do you require visa sponsorship?", kind: "select", options: ["Yes", "No"] }),
+      updated,
+      "job-boards.greenhouse.io",
+    );
+    expect(plain?.value).toEqual(["No"]);
+
+    // Same portal matches literally without review flag.
+    const samePortal = matchField(
+      field({
+        label: "Will you now or in the future require sponsorship?",
+        kind: "select",
+        options: ["Yes, I will require sponsorship", "No, I will not require sponsorship"],
+      }),
+      updated,
+      "jobs.lever.co",
+    );
+    expect(samePortal?.value).toEqual(["No, I will not require sponsorship"]);
+    expect(samePortal?.review).toBe(false);
+  });
+
+  test("capturing a caveated or non-polarity value does not overwrite clean sibling yesno answers", () => {
+    const initial = mergeCapture(emptyBank(), [
+      field({ label: "Visa sponsorship", kind: "select", value: ["No"] }),
+    ], "vani-basics", now).bank;
+
+    const later = new Date(now.getTime() + 60_000);
+    for (const ambiguous of ["No, but I will require it after OPT", "Prefer not to say", "Yes, depends on role"]) {
+      const updated = mergeCapture(initial, [
+        field({
+          label: "Do you require visa sponsorship?",
+          kind: "select",
+          options: ["Yes", "No", ambiguous],
+          value: [ambiguous],
+        }),
+      ], "jobs.lever.co", later).bank;
+
+      // Existing canonical sibling answer remains untouched.
+      expect(updated.answers["visa sponsorship"]?.value).toEqual(["No"]);
+      expect(updated.answers["visa sponsorship"]?.updatedAt).toBe(now.toISOString());
+    }
+  });
+
+  test("walk still refuses with kind = options when the newest confident candidate is genuinely unmappable", () => {
+    const initial = mergeCapture(emptyBank(), [
+      field({ label: "Visa sponsorship", kind: "select", value: ["No"] }),
+    ], "vani-basics", now).bank;
+
+    const later = new Date(now.getTime() + 60_000);
+    const updated = mergeCapture(initial, [
+      field({
+        label: "Do you require visa sponsorship?",
+        kind: "select",
+        options: ["Yes", "No", "No, but I will require it after OPT"],
+        value: ["No, but I will require it after OPT"],
+      }),
+    ], "jobs.lever.co", later).bank;
+
+    const target = field({ label: "Will you require sponsorship?", kind: "select", options: ["Yes", "No"] });
+    expect(matchField(target, updated, "job-boards.greenhouse.io")).toBe(null);
+    const refusal = refusalOf(target, updated, "job-boards.greenhouse.io");
+    expect(refusal?.kind).toBe("options");
+    if (refusal?.kind === "options") {
+      expect(refusal.saved).toBe("No, but I will require it after OPT");
+    }
   });
 });
