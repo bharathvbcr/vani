@@ -991,6 +991,42 @@ func TestAdvanceWorkers(t *testing.T) {
 	}
 }
 
+func TestDevPrismWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		adv, maxW, want int
+	}{
+		{0, 0, DefaultAdvanceConcurrency},
+		{1, 0, 1},
+		{6, 0, 6},
+		{6, 2, 2},
+		{2, 8, 8},
+		{0, MaxAdvanceConcurrency, MaxAdvanceConcurrency},
+	} {
+		c := valid()
+		c.AdvanceConcurrency = tc.adv
+		c.DevPrism.MaxWorkers = tc.maxW
+		if err := c.Validate(); err != nil {
+			t.Fatalf("adv=%d max_workers=%d: %v", tc.adv, tc.maxW, err)
+		}
+		if got := c.DevPrismWorkers(); got != tc.want {
+			t.Fatalf("adv=%d max_workers=%d: got %d, want %d", tc.adv, tc.maxW, got, tc.want)
+		}
+	}
+	// Unvalidated out-of-range values are still clamped by DevPrismWorkers.
+	c := valid()
+	c.DevPrism.MaxWorkers = MaxAdvanceConcurrency + 5
+	if got := c.DevPrismWorkers(); got != MaxAdvanceConcurrency {
+		t.Fatalf("clamped high: got %d, want %d", got, MaxAdvanceConcurrency)
+	}
+	for _, bad := range []int{-1, MaxAdvanceConcurrency + 1, math.MaxInt} {
+		c := valid()
+		c.DevPrism.MaxWorkers = bad
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "devprism.max_workers") {
+			t.Fatalf("devprism.max_workers %d: err %v", bad, err)
+		}
+	}
+}
+
 func TestPageBoardHardeningOptions(t *testing.T) {
 	pg := func() sources.Board {
 		return sources.Board{
