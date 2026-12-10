@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, isComboWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField } from "./match";
 import { searchWordsFor } from "./optionfamilies";
@@ -1212,23 +1212,41 @@ function setEditable(el: HTMLElement, text: string): boolean {
 
 // --- split fields -------------------------------------------------------------------------
 
-function setPart(el: HTMLElement, role: string, want: string): boolean {
-  if (el.localName === "select") {
-    const s = el as HTMLSelectElement;
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"] as const;
+
+/** Whether a control's displayed text matches the target date part (`want` is zero-padded month/day or 4-digit year). */
+function datePartMatches(text: string, role: string, want: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (role === "month") {
     const n = Number(want);
-    const o = Array.from(s.options).find(x => {
-      const t = x.text.trim();
-      if (role === "month") return monthIndex(t) === n || monthIndex(x.value) === n;
-      if (role === "day") return Number(t) === n && t !== "";
-      return t === want || x.value === want;
-    });
-    if (!o) return false;
-    s.value = o.value;
-    fire(s, "input"); fire(s, "change");
-    return s.value === o.value;
+    if (monthIndex(t) === n) return true;
+    // Handle labelled options like "05 - May" or "5 - May".
+    const m = /^\d{1,2}\s*[-–—:/]\s*([a-z]+)\.?$/i.exec(t);
+    return m !== null && monthIndex(m[1]!) === n;
   }
-  setText(el as HTMLInputElement, want);
-  return (el as HTMLInputElement).value !== "";
+  if (role === "day") return /^\d{1,2}$/.test(t) && Number(t) === Number(want);
+  return t === want;
+}
+
+/** Pick the matching option text for a combobox date part. */
+function pickDatePartOption(options: string[], role: string, want: string): string | null {
+  if (role === "month") {
+    const n = Number(want);
+    const exact = options.find(o => monthIndex(o) === n);
+    if (exact !== undefined) return exact;
+  }
+  return options.find(o => datePartMatches(o, role, want)) ?? null;
+}
+
+function findSelectDateOption(s: HTMLSelectElement, role: string, want: string): HTMLOptionElement | undefined {
+  const n = Number(want);
+  return Array.from(s.options).find(x => {
+    const t = x.text.trim();
+    if (role === "month") return monthIndex(t) === n || monthIndex(x.value) === n || datePartMatches(t, "month", want);
+    if (role === "day") return Number(t) === n && t !== "";
+    return t === want || x.value === want;
+  });
 }
 
 /**
@@ -1399,6 +1417,11 @@ async function putBackDate(ref: FieldRef, was: readonly string[], stop?: () => b
     const e = ref.els[i]!;
     const v = was[i] ?? "";
     if (!e.isConnected) { all = false; continue; }
+    if (isComboWidget(e)) {
+      if (e.localName === "input" && (e as HTMLInputElement).value !== v) setText(e as HTMLInputElement, v);
+      if ((readWidgetValue(e)[0] ?? "") !== v) all = false;
+      continue;
+    }
     if (e.localName === "select") {
       const s = e as HTMLSelectElement;
       if (s.value !== v) { s.value = v; fire(s, "input"); fire(s, "change"); }
@@ -1426,9 +1449,10 @@ async function putBackAfterFail(ref: FieldRef, was: readonly string[], edited?: 
   if (!back && !edited?.()) putBackDone(ref, false);
 }
 
-/** Whether one part of a split date reads `v`: a Workday part by its box and its input, any other by its value. */
+/** Whether one part of a split date reads `v`: a Workday part by its box and its input, a combobox by its widget value, any other by its value. */
 function partReads(e: HTMLElement, v: string): boolean {
   if (!e.isConnected) return false;
+  if (isComboWidget(e)) return (readWidgetValue(e)[0] ?? "") === v;
   if (e.localName === "select") return (e as HTMLSelectElement).value === v;
   if (e.localName !== "input") return true;
   const input = e as HTMLInputElement;
@@ -1437,22 +1461,23 @@ function partReads(e: HTMLElement, v: string): boolean {
 }
 
 /**
- * Write one ISO date into its month/day/year controls; a missing day leaves the day control alone (review). `lost`: a Workday part
- * the widget did not take (writeShownPart); the date is then never reported filled, and every part is put back as it was through
- * the channel it takes (putBackDate). `gone`: a part left the page before its write; the parts already written are put back the
- * same way and nothing is claimed. `recheck`: in a hidden tab, the display boxes are read again once the pass is done (confirmLate).
+ * Write one ISO date into its month/day/year controls; a missing day leaves the day control alone (review). Every part
+ * (Workday display-box, native input, native select, and combobox) is verified after settle and re-read after the loop.
+ * `lost`: a part the widget did not keep; the date is then never reported filled, and every part is put back as it was
+ * (putBackDate). `gone`: a part left the page before its write; the parts already written are put back and nothing is claimed.
+ * `recheck`: in a hidden tab, every written part is read again once the pass is done (confirmLate).
  */
-async function fillSplitDate(ref: FieldRef, saved: string, edited?: () => boolean): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; recheck?: () => boolean }> {
+async function fillSplitDate(
+  ref: FieldRef, saved: string, typeahead: boolean, typing: Typing,
+): Promise<{ ok: boolean; partial: boolean; long?: string; lost?: true; gone?: true; edited?: true; recheck?: () => boolean }> {
+  const edited = typing.edited;
   const p = parseDate(saved);
   if (!p) return { ok: false, partial: false };
   if (p.m === "" && ref.parts?.includes("month")) return { ok: false, partial: false }; // a year alone is no month and year: never half a date
   let any = false, partial = false;
   let long: string | undefined;
   const before = shownValues(ref);
-  const shown: Array<{ el: HTMLElement; want: string }> = [];
-  // Each written part is judged by the display on the page now, found again from its input: a page can put a new display node in
-  // place of the one Fill wrote through (the old one, off the page, keeps its digits). No display any more: not kept.
-  const stillShows = (s: { el: HTMLElement; want: string }): boolean => { const d = partDisplay(s.el); return d !== null && d.isConnected && shows(d, s.want); };
+  const checks: Array<() => boolean> = [];
   for (const [k, el] of ref.els.entries()) {
     // The person typed in the date while Fill waited on a part: Fill stops, and writes nothing more there, a put-back included.
     // Chosen behaviour: a part Fill already wrote stays, and the date is the person's from here (has_value, never recorded for Undo,
@@ -1463,30 +1488,460 @@ async function fillSplitDate(ref: FieldRef, saved: string, edited?: () => boolea
     const role = ref.parts?.[k] ?? "";
     const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
     if (!want) { partial = true; continue; }
+
+    // 1. Combobox part (non-prompt): drive through driveCombo and verify after settle.
+    if (isComboWidget(el)) {
+      const seen: DriveSeen = {};
+      const typed = role === "month" ? (MONTH_NAMES[Number(want) - 1] ?? want) : want;
+      const res = await driveCombo(el, opts => pickDatePartOption(opts, role, want), typed, typeahead, seen, undefined, {
+        budget: typing.budget,
+        excluding: typing.excluding,
+      });
+      if (edited?.()) return { ok: false, partial, edited: true };
+      if (res === false) {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial, lost: true };
+      }
+      await settle(el);
+      if (edited?.()) return { ok: false, partial, edited: true };
+      const comboCheck = (): boolean => el.isConnected && readWidgetValue(el).some(v => datePartMatches(v, role, want));
+      if (!comboCheck()) {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial, lost: true };
+      }
+      if (res === "check") partial = true;
+      checks.push(comboCheck);
+      any = true;
+      continue;
+    }
+
+    // 2. Native <select> part: set value, settle, verify, roll back on miss or revert.
+    if (el.localName === "select") {
+      const s = el as HTMLSelectElement;
+      const o = findSelectDateOption(s, role, want);
+      if (!o) {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial };
+      }
+      const targetVal = o.value;
+      s.value = targetVal;
+      fire(s, "input"); fire(s, "change");
+      await settle(s);
+      if (edited?.()) return { ok: false, partial, edited: true };
+      const selectCheck = (): boolean => s.isConnected && s.value === targetVal && (datePartMatches(selectedText(s), role, want) || s.value === targetVal);
+      if (!s.isConnected || s.value !== targetVal) {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial, lost: true };
+      }
+      checks.push(selectCheck);
+      any = true;
+      continue;
+    }
+
     const tooBig = tooLong(el, want, "answer");
     if (tooBig) { partial = true; long ??= tooBig; continue; } // a part that will not fit its box is left for review, not cut
+
+    // 3. Workday display-box input: keep its dedicated writeShownPart driver unchanged.
     const display = el.localName === "input" ? partDisplay(el) : null;
-    if (!display) { if (setPart(el, role, want)) any = true; continue; }
-    const wrote = await writeShownPart(el as HTMLInputElement, display, want, edited);
-    if (edited?.()) return { ok: false, partial, edited: true };
-    if (wrote === "lost") {
-      await putBackAfterFail(ref, before, edited);
-      return { ok: false, partial, lost: true };
+    if (display) {
+      const wrote = await writeShownPart(el as HTMLInputElement, display, want, edited);
+      if (edited?.()) return { ok: false, partial, edited: true };
+      if (wrote === "lost") {
+        await putBackAfterFail(ref, before, edited);
+        return { ok: false, partial, lost: true };
+      }
+      // Each written part is judged by the display on the page now, found again from its input: a page can put a new display node in
+      // place of the one Fill wrote through (the old one, off the page, keeps its digits). No display any more: not kept.
+      checks.push(() => { const d = partDisplay(el); return d !== null && d.isConnected && shows(d, want); });
+      any = true;
+      continue;
     }
-    shown.push({ el, want });
+
+    // 4. Non-Workday native input: write through writeKept and verify value.
+    const input = el as HTMLInputElement;
+    const w = await writeKept(input, want, now => datePartMatches(now, role, want));
+    if (edited?.()) return { ok: false, partial, edited: true };
+    if (w.verdict !== "kept") {
+      await putBackAfterFail(ref, before, edited);
+      return { ok: false, partial, ...(w.verdict === "lost" ? { lost: true as const } : {}) };
+    }
+    checks.push(() => input.isConnected && datePartMatches(input.value, role, want));
     any = true;
   }
   if (ref.els.some(e => !e.isConnected)) { await putBackAfterFail(ref, before, edited); return { ok: false, partial, gone: true }; } // gone while the last part settled: not filled
   // Each part was checked as it was written; a later part's write can still undo an earlier one (a year that resets its month).
   // Every written part is read again now: a date that no longer shows all of them is put back and never reported filled.
-  if (!shown.every(stillShows)) {
+  if (!checks.every(check => check())) {
     if (edited?.()) return { ok: false, partial, edited: true };
     await putBackAfterFail(ref, before, edited);
     return { ok: false, partial, lost: true };
   }
-  const hidden = ref.els[0]?.ownerDocument.hidden === true && shown.length > 0;
-  const out = { ok: any, partial, ...(hidden ? { recheck: () => shown.every(stillShows) } : {}) };
+  const hidden = ref.els[0]?.ownerDocument.hidden === true && checks.length > 0;
+  const out = { ok: any, partial, ...(hidden ? { recheck: () => ref.els.every(e => e.isConnected) && checks.every(check => check()) } : {}) };
   return long === undefined ? out : { ...out, long };
+}
+
+// --- calendar dialog date driver ----------------------------------------------------------
+
+/** Maximum prev/next navigation steps Stage 2 takes in a calendar dialog before giving up. */
+export const MAX_DIALOG_STEPS = 24;
+
+const MONTH_NAME_RE = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i;
+
+/** Whether `text` displays the saved date `p` (supports ISO, US/EU numeric, and named-month formats). */
+export function matchesSavedDate(text: string, p: { y: string; m: string; d: string }): boolean {
+  const s = text.trim();
+  if (!s) return false;
+  const direct = parseDate(s);
+  if (direct) {
+    return direct.y === p.y && (!p.m || direct.m === p.m) && (!p.d || direct.d === p.d);
+  }
+  const yearMatch = new RegExp(`\\b${p.y}\\b`).test(s);
+  if (!yearMatch) return false;
+  const wantM = p.m ? Number(p.m) : 0;
+  const wantD = p.d ? Number(p.d) : 0;
+  // Numeric formats not handled by parseDate: DD/MM/YYYY, DD.MM.YYYY, DD-MM-YYYY, YYYY/MM/DD
+  const ymd = /^(\d{4})[/.-](\d{1,2})(?:[/.-](\d{1,2}))?$/.exec(s);
+  if (ymd) {
+    return ymd[1] === p.y && (!wantM || Number(ymd[2]) === wantM) && (!wantD || Number(ymd[3] ?? "0") === wantD);
+  }
+  const dmy = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s);
+  if (dmy) {
+    const a = Number(dmy[1]), b = Number(dmy[2]);
+    return dmy[3] === p.y && ((a === wantM && b === wantD) || (b === wantM && a === wantD));
+  }
+  // Named month formats: "June 15, 2026", "15 Jun 2026", "June 2026"
+  const mHit = MONTH_NAME_RE.exec(s);
+  if (!mHit) return !wantM && !wantD;
+  const gotM = monthIndex(mHit[1]!.replace(/^sept$/i, "sep"));
+  if (wantM && gotM !== wantM) return false;
+  if (!wantD) return true;
+  // Remove the 4-digit year and check for a 1-2 digit day token matching wantD.
+  const withoutYear = s.replace(new RegExp(`\\b${p.y}\\b`), " ");
+  const days = Array.from(withoutYear.matchAll(/\b(\d{1,2})\b/g)).map(x => Number(x[1]));
+  return days.includes(wantD);
+}
+
+/** Parse a month and 4-digit year from a calendar dialog header string (e.g. "June 2026", "2026 Jun"). */
+function parseMonthYearHeader(text: string): { month: number; year: number } | null {
+  const s = text.replace(/\s+/g, " ").trim();
+  if (!s || s.length > 80) return null;
+  const yHit = /\b((?:19|20)\d{2})\b/.exec(s);
+  const mHit = MONTH_NAME_RE.exec(s);
+  if (!yHit || !mHit) return null;
+  const month = monthIndex(mHit[1]!.replace(/^sept$/i, "sep"));
+  if (!month) return null;
+  return { month, year: Number(yHit[1]) };
+}
+
+function resolveIdRef(el: Element, id: string): HTMLElement | null {
+  const root = el.getRootNode() as DocumentFragment;
+  return (root.getElementById?.(id) ?? el.ownerDocument.getElementById(id)) as HTMLElement | null;
+}
+
+function visibleDialogs(root: ParentNode): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>("[role=dialog], [role=grid]")).filter(d => d.isConnected && d.getClientRects().length > 0);
+}
+
+/**
+ * Find the calendar popup owned by `trigger`: first via `aria-controls` / `aria-owns`,
+ * else a newly visible `[role="dialog"]` or `[role="grid"]` not present in `before`.
+ */
+function findDialogPopup(trigger: HTMLElement, before: ReadonlySet<HTMLElement>): HTMLElement | null {
+  for (const attr of ["aria-controls", "aria-owns"]) {
+    for (const id of (trigger.getAttribute(attr) ?? "").split(/\s+/)) {
+      if (!id) continue;
+      const target = resolveIdRef(trigger, id);
+      if (target && target.isConnected && target.getClientRects().length > 0) return target;
+    }
+  }
+  const roots = [trigger.getRootNode() as ParentNode, trigger.ownerDocument];
+  for (const r of roots) {
+    const fresh = visibleDialogs(r).filter(d => !before.has(d));
+    if (fresh.length === 0) continue;
+    // Prefer an enclosing role="dialog" over a nested role="grid" so header and nav buttons are included.
+    const outer = fresh.find(d => d.getAttribute("role") === "dialog" && !fresh.some(o => o !== d && o.contains(d)));
+    if (outer) return outer;
+    return fresh[0]!;
+  }
+  return null;
+}
+
+function walkDescendants(root: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const stack: HTMLElement[] = Array.from(root.children ?? []) as HTMLElement[];
+  for (let i = 0; i < stack.length; i++) {
+    const el = stack[i]!;
+    out.push(el);
+    const kids = el.children;
+    if (kids && kids.length > 0) {
+      for (let j = 0; j < kids.length; j++) stack.push(kids[j] as HTMLElement);
+    }
+  }
+  return out;
+}
+
+function readCalendarMonthYear(popup: HTMLElement, grid: HTMLElement): { month: number; year: number } | null {
+  for (const node of [grid, popup]) {
+    const labelledBy = node.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const joined = labelledBy.split(/\s+/).map(id => id ? txt(resolveIdRef(node, id) ?? ({ textContent: "" } as Element)) : "").join(" ");
+      const parsed = parseMonthYearHeader(joined);
+      if (parsed) return parsed;
+    }
+    const label = node.getAttribute("aria-label");
+    if (label) {
+      const parsed = parseMonthYearHeader(label);
+      if (parsed) return parsed;
+    }
+  }
+  // Walk elements in popup excluding gridcells to find heading / live region / header text.
+  const cells = new Set(Array.from(popup.querySelectorAll<HTMLElement>("[role=gridcell]")));
+  const inCell = (e: HTMLElement): boolean => {
+    let n: HTMLElement | null = e;
+    while (n && n !== popup) { if (cells.has(n)) return true; n = n.parentElement; }
+    return false;
+  };
+  const all = walkDescendants(popup);
+  const priority: HTMLElement[] = [];
+  const rest: HTMLElement[] = [];
+  for (const el of all) {
+    if (!el.isConnected || el.getClientRects().length === 0 || inCell(el)) continue;
+    if (/^h[1-6]$/.test(el.localName) || el.getAttribute("role") === "heading" || el.getAttribute("aria-live") !== null) priority.push(el);
+    else rest.push(el);
+  }
+  for (const el of [...priority, ...rest]) {
+    const parsed = parseMonthYearHeader(txt(el));
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+const NAV_PREV_RE = /\b(prev(?:ious)?|back|earlier)\b/i;
+const NAV_NEXT_RE = /\b(next|forward|later)\b/i;
+const NAV_PREV_SYM = /^[<‹«←◀]$/;
+const NAV_NEXT_SYM = /^[>›»→▶]$/;
+
+function findNavButton(popup: HTMLElement, dir: "prev" | "next", unit: "month" | "year"): HTMLElement | null {
+  const cells = new Set(Array.from(popup.querySelectorAll<HTMLElement>("[role=gridcell]")));
+  const inCell = (e: HTMLElement): boolean => {
+    let n: HTMLElement | null = e;
+    while (n && n !== popup) { if (cells.has(n)) return true; n = n.parentElement; }
+    return false;
+  };
+  const all = walkDescendants(popup);
+  const btns = all.filter(el =>
+    (el.localName === "button" || el.getAttribute("role") === "button")
+    && el.isConnected && el.getClientRects().length > 0
+    && (el as HTMLButtonElement).disabled !== true && el.getAttribute("aria-disabled") !== "true"
+    && !inCell(el),
+  );
+  const re = dir === "prev" ? NAV_PREV_RE : NAV_NEXT_RE;
+  const sym = dir === "prev" ? NAV_PREV_SYM : NAV_NEXT_SYM;
+  for (const b of btns) {
+    const meta = `${b.getAttribute("aria-label") ?? ""} ${b.getAttribute("title") ?? ""}`.trim();
+    const label = txt(b);
+    const combined = `${meta} ${label}`.trim();
+    const mentionsYear = /\byear\b/i.test(combined);
+    if (unit === "year") {
+      if (mentionsYear && re.test(combined)) return b;
+      continue;
+    }
+    if (mentionsYear) continue;
+    if (re.test(combined) || sym.test(label)) return b;
+  }
+  return null;
+}
+
+const OUTSIDE_CLASS_RE = /\b(outside|other[-_]?month|adjacent|trailing|leading)\b/i;
+
+function isOutsideCell(cell: HTMLElement): boolean {
+  if (cell.getAttribute("data-outside-month") === "true" || cell.getAttribute("data-other-month") === "true") return true;
+  const cls = cell.getAttribute("class") ?? "";
+  return OUTSIDE_CLASS_RE.test(cls);
+}
+
+function dayClickTarget(cell: HTMLElement): HTMLElement | null {
+  if (cell.getAttribute("aria-disabled") === "true") return null;
+  const inner = walkDescendants(cell).find(
+    e => (e.localName === "button" || e.getAttribute("role") === "button") && e.isConnected && e.getClientRects().length > 0,
+  );
+  if (inner) {
+    if ((inner as HTMLButtonElement).disabled === true || inner.getAttribute("aria-disabled") === "true") return null;
+    return inner;
+  }
+  if ((cell as HTMLButtonElement).disabled === true) return null;
+  return cell;
+}
+
+function findDayCell(grid: HTMLElement, year: number, month: number, day: number): HTMLElement | null {
+  const cells = Array.from(grid.querySelectorAll<HTMLElement>("[role=gridcell]")).filter(c => c.isConnected && c.getClientRects().length > 0);
+  const wantIso = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const wantParsed = { y: String(year), m: String(month).padStart(2, "0"), d: String(day).padStart(2, "0") };
+  // Pass 1: exact match via data-date or full-date aria-label.
+  for (const c of cells) {
+    const target = dayClickTarget(c);
+    if (!target) continue;
+    const dd = c.getAttribute("data-date") ?? target.getAttribute("data-date") ?? "";
+    if (dd === wantIso) return target;
+    const al = c.getAttribute("aria-label") ?? target.getAttribute("aria-label") ?? "";
+    if (al && matchesSavedDate(al, wantParsed)) return target;
+  }
+  // Pass 2: day number text on in-month cells whose aria-label does not name a different month/year.
+  for (const c of cells) {
+    if (isOutsideCell(c)) continue;
+    const target = dayClickTarget(c);
+    if (!target) continue;
+    const al = c.getAttribute("aria-label") ?? target.getAttribute("aria-label") ?? "";
+    if (al) {
+      const hdr = parseMonthYearHeader(al);
+      if (hdr && (hdr.month !== month || hdr.year !== year)) continue;
+    }
+    const label = txt(target) || txt(c);
+    if (/^\d{1,2}$/.test(label) && Number(label) === day) return target;
+  }
+  return null;
+}
+
+/**
+ * Two-stage driver for `aria-haspopup="dialog"|"grid"` date pickers.
+ * Stage 1: editable `<input>` tries direct `writeKept` using the saved date format without opening the popup.
+ * Stage 2: read-only controls, non-input triggers, or rejected Stage 1 writes open the calendar dialog/grid,
+ * navigate month/year within `MAX_DIALOG_STEPS` and `Typing.budget`, click the matching `[role="gridcell"]`,
+ * and verify the resulting value after `settle`. Dismisses with `Escape` and returns `"manual"` on any failure.
+ */
+async function fillDialogDate(ref: FieldRef, saved: string, typing: Typing): Promise<Result> {
+  const el = ref.els[0]!;
+  const parsed = parseDate(saved);
+  if (!parsed) return { ok: false, reason: "manual" };
+
+  const readMatches = (): boolean => {
+    if (!el.isConnected) return false;
+    if (el.localName === "input") return matchesSavedDate((el as HTMLInputElement).value, parsed);
+    return readWidgetValue(el).some(v => matchesSavedDate(v, parsed));
+  };
+
+  // Stage 1: direct writeKept on editable inputs without opening the calendar popup.
+  const isEditableInput = el.localName === "input"
+    && !(el as HTMLInputElement).readOnly
+    && el.getAttribute("aria-readonly") !== "true";
+  if (isEditableInput) {
+    const input = el as HTMLInputElement;
+    const toWrite = input.type === "date" || input.type === "month" ? isoFor(input.type, saved) : saved.trim();
+    if (toWrite) {
+      const long = tooLong(input, toWrite, "answer");
+      if (long) return { ok: false, reason: "too_long", detail: long };
+      const beforeVal = input.value;
+      const w = await writeKept(input, toWrite, now => matchesSavedDate(now, parsed));
+      if (typing.edited?.()) return { ok: false, reason: "has_value" };
+      if (w.verdict === "kept") {
+        return { ok: true, ...(w.recheck ? { recheck: w.recheck } : {}) };
+      }
+      // Clean up rejected text before falling through to Stage 2.
+      if (input.value !== beforeVal) setText(input, beforeVal);
+    }
+  }
+
+  // Stage 2: calendar dialog/grid navigation requires a full date (year, month, day).
+  if (!parsed.m || !parsed.d) return { ok: false, reason: "manual" };
+  const targetYear = Number(parsed.y), targetMonth = Number(parsed.m), targetDay = Number(parsed.d);
+
+  const b = typing.budget;
+  const roomFor = (cap: number): number => Math.min(cap, b ? COMBO_FILL_CAP_MS - (b.comboSpent ?? 0) : Infinity, (b?.until ?? Infinity) - Date.now());
+  const stop = (): void => { if (b) b.cut = true; };
+  const root = widgetRoots(el);
+  const timed = async (cap: number, cond: () => boolean): Promise<boolean> => {
+    const start = Date.now();
+    const room = roomFor(cap);
+    if (room <= 0) { stop(); return false; }
+    const wait = waitFor(cond, room, root);
+    let got = false;
+    try { got = await (typing.excluding ? typing.excluding(wait) : wait); } finally { if (b) b.comboSpent = (b.comboSpent ?? 0) + Math.max(0, Date.now() - start); }
+    if (!got && room < cap) stop();
+    return got;
+  };
+
+  if (roomFor(1) <= 0) { stop(); return { ok: false, reason: "manual" }; }
+  const beforeDialogs = new Set<HTMLElement>([
+    ...visibleDialogs(el.getRootNode() as ParentNode),
+    ...visibleDialogs(el.ownerDocument),
+  ]);
+
+  let popup: HTMLElement | null = null;
+  const dismiss = (): Result => {
+    if (popup && popup.isConnected) key(popup, "Escape");
+    key(el, "Escape");
+    return { ok: false, reason: "manual" };
+  };
+
+  el.focus({ preventScroll: true });
+  realClick(el);
+  if (!(await timed(500, () => (popup = findDialogPopup(el, beforeDialogs)) !== null)) && roomFor(1) > 0) {
+    key(el, "ArrowDown");
+    await timed(300, () => (popup = findDialogPopup(el, beforeDialogs)) !== null);
+  }
+  if (typing.edited?.()) return { ok: false, reason: "has_value" };
+  if (!popup) return dismiss();
+
+  const getGrid = (): HTMLElement | null => {
+    if (!popup || !popup.isConnected) return null;
+    return popup.getAttribute("role") === "grid" ? popup : popup.querySelector<HTMLElement>("[role=grid]");
+  };
+  let grid = getGrid();
+  if (!grid || grid.querySelectorAll("[role=gridcell]").length === 0) return dismiss();
+
+  let cur = readCalendarMonthYear(popup, grid);
+  if (!cur) return dismiss();
+
+  let steps = 0;
+  while (cur.year !== targetYear || cur.month !== targetMonth) {
+    if (typing.edited?.()) return { ok: false, reason: "has_value" };
+    if (steps >= MAX_DIALOG_STEPS || roomFor(1) <= 0) {
+      if (roomFor(1) <= 0) stop();
+      return dismiss();
+    }
+    const diff = (targetYear - cur.year) * 12 + (targetMonth - cur.month);
+    const dir: "prev" | "next" = diff > 0 ? "next" : "prev";
+    const yearBtn = Math.abs(diff) >= 12 ? findNavButton(popup, dir, "year") : null;
+    const btn = yearBtn ?? findNavButton(popup, dir, "month");
+    if (!btn) return dismiss();
+    if (!yearBtn && Math.abs(diff) > MAX_DIALOG_STEPS - steps) return dismiss();
+
+    const prevKey = `${cur.year}-${cur.month}`;
+    realClick(btn);
+    steps++;
+    const changed = await timed(400, () => {
+      const g = getGrid();
+      if (!popup || !g) return false;
+      const next = readCalendarMonthYear(popup, g);
+      return next !== null && `${next.year}-${next.month}` !== prevKey;
+    });
+    if (!changed) return dismiss();
+    grid = getGrid();
+    if (!grid) return dismiss();
+    const next = readCalendarMonthYear(popup, grid);
+    if (!next) return dismiss();
+    const nextDiff = (targetYear - next.year) * 12 + (targetMonth - next.month);
+    if (Math.abs(nextDiff) >= Math.abs(diff)) return dismiss();
+    cur = next;
+  }
+
+  if (typing.edited?.()) return { ok: false, reason: "has_value" };
+  grid = getGrid();
+  if (!grid) return dismiss();
+  const dayTarget = findDayCell(grid, targetYear, targetMonth, targetDay);
+  if (!dayTarget) return dismiss();
+
+  realClick(dayTarget);
+  await settle(el);
+  if (typing.edited?.()) return { ok: false, reason: "has_value" };
+  if (!readMatches()) {
+    await timed(400, readMatches);
+  }
+  if (!readMatches()) return dismiss();
+
+  if (popup.isConnected && popup.getClientRects().length > 0) key(el, "Escape");
+  return el.ownerDocument.hidden === true ? { ok: true, recheck: readMatches } : { ok: true };
 }
 
 function codeDigitsOffered(el: HTMLElement): string[] {
@@ -1528,7 +1983,13 @@ function hasValue(ref: FieldRef): boolean {
   const first = ref.els[0]!;
   switch (ref.widget) {
     // A Workday part whose display box shows digits holds a value even while its input reads "" (the box is the widget's state).
-    case "split-date": return ref.els.some(e => (e as HTMLInputElement).value !== "" || showsDigits(e));
+    case "split-date": return ref.els.some(e =>
+      isComboWidget(e)
+        ? readWidgetValue(e).length > 0
+        : e.localName === "select"
+          ? (e as HTMLSelectElement).value !== ""
+          : ((e as HTMLInputElement).value ?? "") !== "" || showsDigits(e),
+    );
     case "split-phone": return (ref.els[1] as HTMLInputElement).value !== "";
     // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
     case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
@@ -1661,6 +2122,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
   const el = ref.els[0]!;
   // Only the prompt driver writes to a Workday prompt: a field made of one (a split phone's code control) is left for the person.
   if (ref.els.some(isPromptInput) && !(ref.widget === "combobox" && ref.els.length === 1)) return { ok: false, reason: "manual" };
+  if (ref.dialogPicker) return fillDialogDate(ref, m.value[0] ?? "", typing);
   switch (ref.widget) {
     case "combobox":
     {
@@ -1690,7 +2152,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
     case "split-date": {
-      const r = await fillSplitDate(ref, m.value[0] ?? "", typing.edited);
+      const r = await fillSplitDate(ref, m.value[0] ?? "", typeahead, typing);
       if (r.edited) return { ok: false, reason: "has_value" }; // the person is entering the date: it is theirs, as one that held a value
       if (r.ok) return { ok: true, review: r.partial, ...(r.long ? { detail: r.long } : {}), ...(r.recheck ? { recheck: r.recheck } : {}) };
       if (r.lost) return { ok: false, reason: "manual", detail: KEPT_NOT }; // the widget does not show it: for the person's hand, never "filled"
@@ -1818,6 +2280,7 @@ type Restore = (stop?: () => boolean) => void | Promise<boolean>;
  */
 function shownValues(ref: FieldRef): string[] {
   return ref.els.map(e => {
+    if (isComboWidget(e)) return readWidgetValue(e)[0] ?? "";
     const v = (e as HTMLInputElement).value ?? "";
     const d = v === "" && e.localName === "input" ? partDisplay(e) : null;
     return d ? shownDigits(d) : v;
@@ -1827,6 +2290,7 @@ function shownValues(ref: FieldRef): string[] {
 function restoreFor(ref: FieldRef): Restore | null {
   const els = ref.els;
   const el = els[0]!;
+  if (ref.dialogPicker && (ref.widget === "combobox" || (el as HTMLInputElement).readOnly)) return null;
   switch (ref.widget) {
     // A Workday prompt goes back by deleting the chips Fill adds. Any other widget Fill drove by clicking its options
     // has no safe way back: clicking again chooses, it does not clear.
@@ -1841,10 +2305,9 @@ function restoreFor(ref: FieldRef): Restore | null {
       return () => { if (was === "") { el.textContent = ""; fire(el, "input"); } else setEditable(el, was); };
     }
     case "split-date": case "split-phone": {
-      if (els.some(p => p.getAttribute("role") === "combobox" || p.getAttribute("aria-haspopup") === "listbox")) return null;
-      // A Workday date whose parts show in display boxes goes back the way it was written, to what its boxes showed, and is judged
-      // by the boxes (undoFill).
-      if (ref.widget === "split-date" && els.some(p => p.localName === "input" && partDisplay(p) !== null)) {
+      if (els.some(p => isComboWidget(p))) return null;
+      // Split dates (both Workday display-box and native input/select) go back through putBackDate so confirmLate and undoFill verify every part.
+      if (ref.widget === "split-date") {
         const shown = shownValues(ref);
         return async (stop?: () => boolean) => putBackDate(ref, shown, stop);
       }

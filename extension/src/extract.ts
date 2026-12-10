@@ -26,6 +26,8 @@ export interface FieldRef {
   manual: string;
   /** For split fields: the role of each element in `els` ("month"|"day"|"year", "code"|"number"). */
   parts?: string[];
+  /** True when the control is a date picker with aria-haspopup="dialog" or "grid" driven by the two-stage calendar driver. */
+  dialogPicker?: true;
   /**
    * Set when the field is inside one of Workday's repeatable-section entries (wdsections.ts): the entry's position in its
    * section, which is the number in the field's "(vani section n)" label. Never sent anywhere: FieldInfo is the wire shape.
@@ -642,6 +644,11 @@ function isCombo(el: HTMLElement): boolean {
     ((t === "button" || t === "input") && el.getAttribute("aria-haspopup") === "listbox");
 }
 
+/** True when `el` is an ARIA combobox/listbox control (never a native `<select>`). */
+export function isComboWidget(el: HTMLElement): boolean {
+  return (isCombo(el) && el.localName !== "select") || el.getAttribute("role") === "listbox";
+}
+
 export function ownedListbox(el: HTMLElement): HTMLElement | null {
   const root = el.getRootNode() as DocumentFragment;
   for (const a of ["aria-controls", "aria-owns"]) {
@@ -738,6 +745,33 @@ export function comboOptions(el: HTMLElement): string[] {
   const lb = el.getAttribute("role") === "listbox" ? el : ownedListbox(el);
   if (!lb) return [];
   return Array.from(lb.querySelectorAll("[role=option]")).map(o => ownText(o)).filter(Boolean).slice(0, 500);
+}
+
+const DATE_DIALOG_LABEL = /\b(date|dob|birthday|birth\s*day|available\s*from|availability\s*date|preferred\s*start|earliest\s*start|start\s*date|end\s*date|graduation|graduated|expected\s*grad\w*|when\s+can\s+you\s+start|hire\s*date|notice\s*period\s*end)\b/i;
+const DATE_DIALOG_EXACT = /^(from|to|start|end|available|availability)$/;
+const DATE_DIALOG_HINT = /\b(mm\s*[/.-]\s*dd\s*[/.-]\s*yyyy|dd\s*[/.-]\s*mm\s*[/.-]\s*yyyy|yyyy\s*[/.-]\s*mm\s*[/.-]\s*dd|mm\s*[/.-]\s*yyyy|choose\s+date|select\s+date|pick\s+a?\s*date|calendar|date\s*picker)\b/i;
+const DATE_DIALOG_TOKEN = /(?:date[-_]?picker|calendar|(?:^|[-_.\s])(date|dob|birthday|start[-_]?date|end[-_]?date|avail\w*date|grad\w*date)(?:$|[-_.\s\d]))/i;
+
+/**
+ * Whether an `aria-haspopup="dialog"|"grid"` control is a date picker rather than a non-date modal trigger
+ * (address modal, confirmation dialog, etc.). Non-date dialogs stay manual.
+ */
+function isDateDialogControl(el: HTMLElement, info: FieldInfo): boolean {
+  if (info.kind === "date") return true;
+  if (info.autocomplete === "bday") return true;
+  const normLabel = normalizeLabel(info.label);
+  if (DATE_DIALOG_EXACT.test(normLabel) || DATE_DIALOG_LABEL.test(info.label)) return true;
+  const hints = [
+    el.getAttribute("placeholder") ?? "",
+    el.getAttribute("aria-label") ?? "",
+    el.getAttribute("aria-description") ?? "",
+    el.getAttribute("title") ?? "",
+  ];
+  for (const h of hints) {
+    if (DATE_DIALOG_HINT.test(h) || DATE_DIALOG_LABEL.test(h)) return true;
+  }
+  const tokens = [info.name, info.automationId, el.id, el.getAttribute("class") ?? ""];
+  return tokens.some(t => DATE_DIALOG_TOKEN.test(t));
 }
 
 function comboManual(el: HTMLElement): string {
@@ -861,6 +895,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         if (full()) continue;
         const info = base(el, kind, kind === "file" ? fileLabel(el) : labelOf(el));
         let manual = "";
+        let dialogPicker = false;
         if (t === "select") {
           const s = el as HTMLSelectElement;
           info.options = Array.from(s.options).map(o => clean(o.text));
@@ -873,11 +908,18 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         } else if (kind !== "file" && kind !== "password") {
           info.value = i.value ? [i.value] : [];
           const hp = el.getAttribute("aria-haspopup");
-          if (hp === "dialog" || hp === "grid") manual = "date or dialog picker";
+          if (hp === "dialog" || hp === "grid") {
+            if (isDateDialogControl(el, info)) {
+              info.kind = "date";
+              dialogPicker = true;
+            } else {
+              manual = "date or dialog picker";
+            }
+          }
           else if (i.type === "week") manual = "week picker"; // no saved answer is a week
           else if (i.readOnly && kind !== "date") manual = "read-only field (picker)";
         }
-        out.push({ info, els: [el], widget: "native", manual });
+        out.push({ info, els: [el], widget: "native", manual, ...(dialogPicker ? { dialogPicker: true as const } : {}) });
         continue;
       }
 
@@ -890,7 +932,13 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         info.options = comboOptions(el);
         info.value = readWidgetValue(el);
         if (isMultiWidget(el)) info.multi = true;
-        out.push({ info, els: [el], widget: "combobox", manual: comboManual(el) });
+        const hp = el.getAttribute("aria-haspopup");
+        if ((hp === "dialog" || hp === "grid") && isDateDialogControl(el, info)) {
+          info.kind = "date";
+          out.push({ info, els: [el], widget: "combobox", manual: "", dialogPicker: true });
+        } else {
+          out.push({ info, els: [el], widget: "combobox", manual: comboManual(el) });
+        }
         continue;
       }
 
@@ -1035,7 +1083,11 @@ function ids(r: FieldRef): string[] {
 }
 
 function datePart(r: FieldRef): DatePart | "" {
-  if (!nativeSingle(r)) return "";
+  if (r.els.length !== 1 || r.manual || r.dialogPicker) return "";
+  const el = r.els[0]!;
+  if (isPromptInput(el)) return "";
+  const ok = nativeSingle(r) !== null || (r.widget === "combobox" && r.info.multi !== true);
+  if (!ok) return "";
   for (const h of ownHints(r)) {
     const p = datePartRole({ label: h, ids: [] });
     if (p) return p;
@@ -1051,6 +1103,7 @@ function together(a: HTMLElement, b: HTMLElement): boolean {
 }
 
 function partValue(el: HTMLElement): string {
+  if (isComboWidget(el)) return readWidgetValue(el)[0] ?? "";
   if (el.localName === "select") { const s = el as HTMLSelectElement; return s.selectedIndex >= 0 && s.value !== "" ? clean(s.options[s.selectedIndex]!.text) : ""; }
   return clean((el as HTMLInputElement).value);
 }
