@@ -59,8 +59,78 @@ export interface FillOutcome {
   check?: boolean;
 }
 
-const COLORS = { ok: "#2e8b57", review: "#d4a017" } as const;
+export const COLORS = { ok: "#2e8b57", review: "#b45309" } as const;
+export const DESC_OK_ID = "vani-desc-ok";
+export const DESC_REVIEW_ID = "vani-desc-review";
+export const DESC_OK_TEXT = "Autofilled by Vani: matched saved answer. Focus for details.";
+export const DESC_REVIEW_TEXT = "Autofilled by Vani: flagged for review. Focus for details.";
 const marked = new Set<HTMLElement>();
+const origAriaDesc = new WeakMap<HTMLElement, string | null>();
+const markedControls = new WeakMap<HTMLElement, HTMLElement[]>();
+const marksListeners = new Set<() => void>();
+
+/** Subscribe to mark/unmark/clearMarks changes so in-page badges stay synchronized. */
+export function onMarksChanged(fn: () => void): () => void {
+  marksListeners.add(fn);
+  return () => { marksListeners.delete(fn); };
+}
+
+function notifyMarksChanged(): void {
+  for (const fn of marksListeners) {
+    try { fn(); } catch { /* listener failure must not affect fill */ }
+  }
+}
+
+/** Inject two shared visually hidden host-DOM description nodes containing generic status text only (never data-vani-why or personal data). */
+function ensureAriaDescNodes(doc: Document | null | undefined): void {
+  if (!doc || typeof doc.getElementById !== "function" || typeof doc.createElement !== "function") return;
+  const parent = doc.body ?? doc.documentElement;
+  if (!parent || typeof parent.append !== "function") return;
+  const defs: ReadonlyArray<readonly [string, string]> = [
+    [DESC_OK_ID, DESC_OK_TEXT],
+    [DESC_REVIEW_ID, DESC_REVIEW_TEXT],
+  ];
+  for (const [id, text] of defs) {
+    if (doc.getElementById(id)) continue;
+    const span = doc.createElement("span");
+    span.setAttribute("id", id);
+    span.setAttribute("data-vani-desc", "");
+    span.textContent = text;
+    if (span.style) {
+      span.style.position = "absolute";
+      span.style.width = "1px";
+      span.style.height = "1px";
+      span.style.padding = "0";
+      span.style.margin = "-1px";
+      span.style.overflow = "hidden";
+      span.style.clip = "rect(0, 0, 0, 0)";
+      span.style.whiteSpace = "nowrap";
+      span.style.border = "0";
+    }
+    parent.append(span);
+  }
+}
+
+function attachAriaDesc(el: HTMLElement, id: string): void {
+  if (typeof el.getAttribute !== "function" || typeof el.setAttribute !== "function") return;
+  const prev = el.getAttribute("aria-describedby");
+  if (!origAriaDesc.has(el)) origAriaDesc.set(el, prev);
+  const tokens = (prev ?? "").split(/\s+/).filter(t => t !== "" && t !== DESC_OK_ID && t !== DESC_REVIEW_ID);
+  tokens.push(id);
+  el.setAttribute("aria-describedby", tokens.join(" "));
+}
+
+function detachAriaDesc(el: HTMLElement): void {
+  if (typeof el.getAttribute !== "function") return;
+  const orig = origAriaDesc.get(el);
+  origAriaDesc.delete(el);
+  const cur = el.getAttribute("aria-describedby");
+  if (cur === null) return;
+  const tokens = cur.split(/\s+/).filter(t => t !== "" && t !== DESC_OK_ID && t !== DESC_REVIEW_ID);
+  if (tokens.length > 0) el.setAttribute?.("aria-describedby", tokens.join(" "));
+  else if (orig === "") el.setAttribute?.("aria-describedby", "");
+  else el.removeAttribute?.("aria-describedby");
+}
 
 type Win = Window & typeof globalThis;
 const winOf = (el: Element): Win => (el.ownerDocument.defaultView ?? window) as Win;
@@ -1562,20 +1632,36 @@ function markTarget(ref: FieldRef): HTMLElement {
 
 function mark(ref: FieldRef, review: boolean, title: string): void {
   const target = markTarget(ref);
-  target.style.outline = `2px solid ${review ? COLORS.review : COLORS.ok}`;
+  target.style.outline = review ? `2px dashed ${COLORS.review}` : `2px solid ${COLORS.ok}`;
   target.style.outlineOffset = "2px";
   target.setAttribute("data-vani-fill", review ? "review" : "ok");
   target.setAttribute("data-vani-why", title);
+  ensureAriaDescNodes(target.ownerDocument);
+  const descId = review ? DESC_REVIEW_ID : DESC_OK_ID;
+  attachAriaDesc(target, descId);
+  const first = ref.els[0];
+  if (first && first !== target) {
+    attachAriaDesc(first, descId);
+    markedControls.set(target, [first]);
+  }
   marked.add(target);
+  notifyMarksChanged();
 }
 
-function unmark(el: HTMLElement): void {
+function unmark(el: HTMLElement, notify = true): void {
   if (el.style) {
     el.style.outline = "";
     el.style.outlineOffset = "";
   }
   el.removeAttribute?.("data-vani-fill");
   el.removeAttribute?.("data-vani-why");
+  detachAriaDesc(el);
+  const extras = markedControls.get(el);
+  if (extras) {
+    for (const c of extras) detachAriaDesc(c);
+    markedControls.delete(el);
+  }
+  if (notify) notifyMarksChanged();
 }
 
 /**
@@ -1587,9 +1673,10 @@ function unmark(el: HTMLElement): void {
 export function clearMarks(root: ParentNode = document, opts: { forget?: boolean } = {}): void {
   const prev = [...marked];
   marked.clear();
-  for (const el of prev) unmark(el);
-  root.querySelectorAll<HTMLElement>("[data-vani-fill]").forEach(unmark);
+  for (const el of prev) unmark(el, false);
+  root.querySelectorAll<HTMLElement>("[data-vani-fill]").forEach(el => unmark(el, false));
   if (opts.forget !== false) forgetFills();
+  notifyMarksChanged();
 }
 
 type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; recheck?: () => boolean };

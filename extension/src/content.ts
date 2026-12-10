@@ -13,7 +13,7 @@
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { uploadItems, uploadRoot } from "./wdupload";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, onMarksChanged, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
@@ -45,7 +45,7 @@ import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import {
   fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
+  type BadgeTone, type FieldBadgeHandlers, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
 import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
@@ -2210,38 +2210,150 @@ const appliedUi: AppliedUi = {
 // --- field tooltips -------------------------------------------------------------
 
 let tipEl: HTMLElement | null = null;
+let tipTarget: HTMLElement | null = null;
+let tipHovered = false;
+let tipFocused = false;
+let tipPinned = false;
+let tipHideTimer: ReturnType<typeof setTimeout> | undefined;
 
-function showFieldTooltip(target: HTMLElement): void {
+function cancelHideTooltip(): void {
+  if (tipHideTimer !== undefined) {
+    clearTimeout(tipHideTimer);
+    tipHideTimer = undefined;
+  }
+}
+
+function scheduleHideTooltip(): void {
+  cancelHideTooltip();
+  tipHideTimer = setTimeout(() => {
+    tipHideTimer = undefined;
+    if (!tipHovered && !tipFocused && !tipPinned) hideFieldTooltip();
+  }, 150);
+}
+
+function positionFieldTooltip(u: Ui, target: HTMLElement, el: HTMLElement): void {
+  const rect = target.getBoundingClientRect();
+  const tipRect = el.getBoundingClientRect();
+  const tipWidth = tipRect.width > 0 ? tipRect.width : 260;
+  const tipHeight = tipRect.height > 0 ? tipRect.height : 56;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let left = rect.left;
+  if (left + tipWidth > vw - 10) left = vw - tipWidth - 10;
+  if (left < 10) left = 10;
+  let top = rect.top - tipHeight - 8;
+  if (top < 10) top = rect.bottom + 8;
+  if (top + tipHeight > vh - 10) top = Math.max(10, vh - tipHeight - 10);
+  u.placeTip(left, top);
+}
+
+function showFieldTooltip(target: HTMLElement, announce = false): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
   const u = getUi();
-  hideFieldTooltip();
-  tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why);
+  cancelHideTooltip();
+  const isOk = fillType === "ok";
+  const label = isOk ? "Match" : "Review";
+  if (tipTarget === target && tipEl && tipEl.isConnected) {
+    positionFieldTooltip(u, target, tipEl);
+    if (announce) u.announce(label + ": " + why);
+    return;
+  }
+  tipEl?.remove();
+  tipEl = tooltip(document, label, why, isOk ? "ok" : "rev");
+  tipTarget = target;
+  tipEl.addEventListener("pointerenter", () => { tipHovered = true; cancelHideTooltip(); });
+  tipEl.addEventListener("pointerleave", () => { tipHovered = false; scheduleHideTooltip(); });
   u.overlay.append(tipEl);
-  const rect = target.getBoundingClientRect();
-  const tipWidth = 260;
-  let left = rect.left;
-  if (left + tipWidth > window.innerWidth) left = window.innerWidth - tipWidth - 10;
-  if (left < 10) left = 10;
-  let top = rect.top - 34;
-  if (top < 10) top = rect.bottom + 6;
-  u.placeTip(left, top);
+  positionFieldTooltip(u, target, tipEl);
+  if (announce) u.announce(label + ": " + why);
 }
 
 function hideFieldTooltip(): void {
+  cancelHideTooltip();
   tipEl?.remove();
   tipEl = null;
+  tipTarget = null;
+  tipHovered = false;
+  tipFocused = false;
+  tipPinned = false;
+}
+
+const fieldBadgeHandlers: FieldBadgeHandlers = {
+  onActivate(target) {
+    if (tipTarget === target && tipEl && tipPinned) {
+      hideFieldTooltip();
+      return;
+    }
+    tipPinned = true;
+    showFieldTooltip(target, true);
+  },
+  onFocus(target) {
+    tipFocused = true;
+    showFieldTooltip(target, true);
+  },
+  onBlur() {
+    tipFocused = false;
+    scheduleHideTooltip();
+  },
+  onHover(target) {
+    tipHovered = true;
+    showFieldTooltip(target, false);
+  },
+  onLeave() {
+    tipHovered = false;
+    scheduleHideTooltip();
+  },
+};
+
+function syncFieldBadges(): void {
+  if (tipTarget && (!tipTarget.isConnected || !tipTarget.getAttribute("data-vani-fill"))) {
+    hideFieldTooltip();
+  }
+  if (document.querySelector("[data-vani-fill]")) {
+    getUi().syncBadges(fieldBadgeHandlers);
+  } else if (ui) {
+    ui.syncBadges(fieldBadgeHandlers);
+  }
 }
 
 function wireTooltips(): void {
+  onMarksChanged(() => { syncFieldBadges(); });
   document.addEventListener("pointerover", (e: PointerEvent) => {
     const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]") as HTMLElement | null;
-    if (target) showFieldTooltip(target);
+    if (target) {
+      tipHovered = true;
+      showFieldTooltip(target, false);
+    }
   }, true);
   document.addEventListener("pointerout", (e: PointerEvent) => {
     const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]");
-    if (target) hideFieldTooltip();
+    if (target) {
+      tipHovered = false;
+      scheduleHideTooltip();
+    }
+  }, true);
+  document.addEventListener("focusin", (e: FocusEvent) => {
+    const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]") as HTMLElement | null;
+    if (target) {
+      tipFocused = true;
+      showFieldTooltip(target, true);
+    }
+  }, true);
+  document.addEventListener("focusout", (e: FocusEvent) => {
+    const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]");
+    if (target) {
+      tipFocused = false;
+      scheduleHideTooltip();
+    }
+  }, true);
+  document.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Escape" && tipEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      hideFieldTooltip();
+    }
   }, true);
 }
 // --- build or choose a resume ---------------------------------------------------------

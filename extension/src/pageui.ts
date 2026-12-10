@@ -137,7 +137,14 @@ export const PAGE_CSS = [
   ".ssub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
-  ".overlay > .tip { pointer-events: none; }",
+  ".overlay > .tip { pointer-events: auto; }",
+  ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }",
+  ".overlay > .field-badges { pointer-events: none; position: fixed; inset: 0; }",
+  ".field-badge { position: fixed; pointer-events: auto; padding: 2px 7px; border-radius: 9999px; font-size: 11px; font-weight: 700; line-height: 1.25; gap: 3px; background: var(--surface-card); box-shadow: var(--shadow-sm); }",
+  ".field-badge.badge-ok { background: var(--surface-card); color: var(--accent-text); border: 1.5px solid var(--accent-text); }",
+  ".field-badge.badge-rev { background: var(--surface-card); color: var(--rev-text); border: 1.5px dashed var(--rev-text); }",
+  ".field-badge:hover:not(:disabled) { background: var(--surface-hover); }",
+  ".field-badge .ico-xs { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }",
   ".rv-back { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); display: flex; align-items: center; justify-content: center; }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; gap: var(--s2); }",
@@ -369,6 +376,13 @@ export interface MountOptions {
   /** Called once when a drag ends. */
   setPos?: (p: Pos) => void;
 }
+export interface FieldBadgeHandlers {
+  onActivate?: (target: HTMLElement, badge: HTMLButtonElement) => void;
+  onFocus?: (target: HTMLElement, badge: HTMLButtonElement) => void;
+  onBlur?: (target: HTMLElement, badge: HTMLButtonElement) => void;
+  onHover?: (target: HTMLElement, badge: HTMLButtonElement) => void;
+  onLeave?: (target: HTMLElement, badge: HTMLButtonElement) => void;
+}
 export interface Ui {
   host: HTMLElement;
   root: ShadowRoot;
@@ -382,7 +396,71 @@ export interface Ui {
   drag(handle: HTMLElement): void;
   /** Put the overlay tooltip at viewport coordinates (a rule in the shadow root, not an inline style). */
   placeTip(x: number, y: number): void;
+  /** Announce clipped text through the closed Shadow DOM polite live region. */
+  announce(text: string): void;
+  /** Synchronize anchored Shadow DOM status badges with marked fields in the document. */
+  syncBadges(handlers?: FieldBadgeHandlers): void;
   destroy(): void;
+}
+
+export const MAX_FIELD_BADGES = 100;
+const DEFAULT_BADGE_W = 72;
+const DEFAULT_BADGE_H = 22;
+const BADGE_GAP = 4;
+const BADGE_MARGIN = 4;
+const CHECK_PATH = "M5 13l4 4L19 7";
+const WARN_PATH = "M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z";
+
+export interface BadgePos { left: number; top: number }
+
+/**
+ * Compute viewport coordinates for a field's anchored status badge without overlapping the input control.
+ * Returns null when the field is zero-sized or scrolled outside the viewport.
+ */
+export function computeBadgePos(
+  rect: Box & { width?: number; height?: number },
+  badgeSize: { width: number; height: number },
+  viewport: { width: number; height: number },
+): BadgePos | null {
+  const rw = rect.width ?? (rect.right - rect.left);
+  const rh = rect.height ?? (rect.bottom - rect.top);
+  const vw = viewport.width;
+  const vh = viewport.height;
+  if (!(rw >= 2 && rh >= 2 && vw > 0 && vh > 0)) return null;
+  if (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw) return null;
+  const bw = badgeSize.width > 0 ? badgeSize.width : DEFAULT_BADGE_W;
+  const bh = badgeSize.height > 0 ? badgeSize.height : DEFAULT_BADGE_H;
+  const maxLeft = Math.max(BADGE_MARGIN, vw - bw - BADGE_MARGIN);
+  const maxTop = Math.max(BADGE_MARGIN, vh - bh - BADGE_MARGIN);
+  const aboveTop = rect.top - bh - BADGE_GAP;
+  const belowTop = rect.bottom + BADGE_GAP;
+  let left = Math.min(maxLeft, Math.max(BADGE_MARGIN, rect.right - bw));
+  let top: number;
+  if (aboveTop >= BADGE_MARGIN) {
+    top = aboveTop;
+  } else if (belowTop + bh <= vh - BADGE_MARGIN) {
+    top = belowTop;
+  } else if (rect.right + BADGE_GAP + bw <= vw - BADGE_MARGIN) {
+    left = rect.right + BADGE_GAP;
+    top = Math.min(maxTop, Math.max(BADGE_MARGIN, rect.top));
+  } else {
+    top = Math.min(maxTop, Math.max(BADGE_MARGIN, aboveTop));
+  }
+  return { left: coord(left, BADGE_MARGIN), top: coord(top, BADGE_MARGIN) };
+}
+
+/** Build an interactive anchored status badge button with distinct icon and short label. */
+export function fieldBadge(doc: Document, fillType: "ok" | "review", index: number): HTMLButtonElement {
+  const isOk = fillType === "ok";
+  const label = isOk ? "Match" : "Review";
+  const b = make(doc, "button", "field-badge badge " + (isOk ? "badge-ok" : "badge-rev"));
+  b.setAttribute("type", "button");
+  b.setAttribute("data-b", String(index));
+  b.setAttribute("aria-label", label + ": fill details");
+  const svg = icon(doc, isOk ? CHECK_PATH : WARN_PATH);
+  svg.setAttribute("class", "ico-xs");
+  b.append(svg, make(doc, "span", "", label));
+  return b;
 }
 
 const mounted = new WeakMap<Document, Ui>();
@@ -507,15 +585,22 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const notices = make(doc, "div", "notices");
   const dock = make(doc, "div", "dock");
   const overlay = make(doc, "div", "overlay");
+  const fieldBadges = make(doc, "div", "field-badges");
+  overlay.append(fieldBadges);
+  const liveRegion = make(doc, "div", "sr-only");
+  liveRegion.setAttribute("role", "status");
+  liveRegion.setAttribute("aria-live", "polite");
+  liveRegion.setAttribute("aria-atomic", "true");
   stack.append(notices, dock);
-  root.append(css, rules, stack, overlay);
+  root.append(css, rules, stack, overlay, liveRegion);
 
   /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
   let tip: { x: number; y: number } | undefined;
+  let badgeRules = "";
   const writeRules = (): void => {
     const tipRule = tip ? " .tip { left: " + tip.x + "px; top: " + tip.y + "px; }" : "";
-    rules.textContent = ".stack { right: " + pos.right + "px; bottom: " + pos.bottom + "px; }" + tipRule;
+    rules.textContent = ".stack { right: " + pos.right + "px; bottom: " + pos.bottom + "px; }" + tipRule + badgeRules;
   };
   const saved = opts.getPos?.();
   if (saved) pos = { right: coord(saved.right, 16), bottom: coord(saved.bottom, 16) };
@@ -556,6 +641,86 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const view = doc.defaultView;
   const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
   const stops: Array<() => void> = [];
+
+  type TrackedBadge = { target: HTMLElement; badge: HTMLButtonElement; idx: number; fillType: "ok" | "review" };
+  let trackedBadges: TrackedBadge[] = [];
+  let badgeHandlers: FieldBadgeHandlers = {};
+  let badgeFrame = 0;
+  const badgeRo = typeof ResizeObserver === "function" ? new ResizeObserver(() => scheduleBadges()) : null;
+
+  const repositionBadges = (): void => {
+    if (destroyed) return;
+    const vw = doc.documentElement?.clientWidth || view?.innerWidth || 0;
+    const vh = doc.documentElement?.clientHeight || view?.innerHeight || 0;
+    const parts: string[] = [];
+    for (const item of trackedBadges) {
+      if (!item.target.isConnected || !item.target.getAttribute("data-vani-fill")) {
+        setHidden(item.badge, true);
+        continue;
+      }
+      const r = item.target.getBoundingClientRect();
+      const br = item.badge.getBoundingClientRect();
+      const p = computeBadgePos(
+        { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
+        { width: br.width, height: br.height },
+        { width: vw, height: vh },
+      );
+      if (!p) {
+        setHidden(item.badge, true);
+      } else {
+        setHidden(item.badge, false);
+        parts.push(' .field-badge[data-b="' + item.idx + '"] { left: ' + p.left + "px; top: " + p.top + "px; }");
+      }
+    }
+    const next = parts.join("");
+    if (next !== badgeRules) {
+      badgeRules = next;
+      writeRules();
+    }
+  };
+
+  const scheduleBadges = (): void => {
+    if (destroyed) return;
+    if (view && typeof view.requestAnimationFrame === "function") {
+      if (badgeFrame) return;
+      badgeFrame = view.requestAnimationFrame(() => { badgeFrame = 0; repositionBadges(); });
+    } else {
+      repositionBadges();
+    }
+  };
+
+  const syncBadges = (handlers?: FieldBadgeHandlers): void => {
+    if (destroyed) return;
+    if (handlers) badgeHandlers = handlers;
+    const list = typeof doc.querySelectorAll === "function" ? Array.from(doc.querySelectorAll<HTMLElement>("[data-vani-fill]")) : [];
+    const capped = list.slice(0, MAX_FIELD_BADGES);
+    const same = capped.length === trackedBadges.length && capped.every((t, i) => {
+      const cur = trackedBadges[i]!;
+      const ft = t.getAttribute("data-vani-fill") === "ok" ? "ok" : "review";
+      return cur.target === t && cur.fillType === ft;
+    });
+    if (same) {
+      repositionBadges();
+      return;
+    }
+    badgeRo?.disconnect();
+    for (const item of trackedBadges) item.badge.remove();
+    trackedBadges = [];
+    for (let i = 0; i < capped.length; i++) {
+      const target = capped[i]!;
+      const fillType = target.getAttribute("data-vani-fill") === "ok" ? "ok" : "review";
+      const b = fieldBadge(doc, fillType, i);
+      b.addEventListener("click", () => { badgeHandlers.onActivate?.(target, b); });
+      b.addEventListener("focus", () => { badgeHandlers.onFocus?.(target, b); });
+      b.addEventListener("blur", () => { badgeHandlers.onBlur?.(target, b); });
+      b.addEventListener("pointerenter", () => { badgeHandlers.onHover?.(target, b); });
+      b.addEventListener("pointerleave", () => { badgeHandlers.onLeave?.(target, b); });
+      fieldBadges.append(b);
+      trackedBadges.push({ target, badge: b, idx: i, fillType });
+      try { badgeRo?.observe(target); } catch { /* ignore detached or non-element targets */ }
+    }
+    repositionBadges();
+  };
 
   /** The union of what the dock shows: its notices and cards. */
   const footprint = (): { width: number; height: number } | null => {
@@ -662,15 +827,16 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
 
   if (live && view) {
     const opt = { capture: true, passive: true } as const;
-    view.addEventListener("scroll", throttled, opt);
-    view.addEventListener("resize", throttled, opt);
-    stops.push(() => { view.removeEventListener("scroll", throttled, opt); view.removeEventListener("resize", throttled, opt); });
+    const onScrollOrResize = (): void => { throttled(); scheduleBadges(); };
+    view.addEventListener("scroll", onScrollOrResize, opt);
+    view.addEventListener("resize", onScrollOrResize, opt);
+    stops.push(() => { view.removeEventListener("scroll", onScrollOrResize, opt); view.removeEventListener("resize", onScrollOrResize, opt); });
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {
       if (debounce !== undefined) return;
-      debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
+      debounce = view.setTimeout(() => { debounce = undefined; throttled(); syncBadges(); }, MUTATION_DEBOUNCE_MS);
     });
-    const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
+    const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden", "data-vani-fill", "data-vani-why"] }); };
     watch();
     stops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
     // The dock's own size: notices and cards come and go, and the panel folds.
@@ -678,10 +844,10 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
     const resized = new ResizeObserver(schedule);
     resized.observe(stack);
-    stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
+    stops.push(() => { ownChanged.disconnect(); resized.disconnect(); badgeRo?.disconnect(); });
     const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden) schedule(); }, SAFETY_MS);
     stops.push(() => view.clearInterval(safety));
-    stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
+    stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (badgeFrame) view.cancelAnimationFrame(badgeFrame); if (trailing !== undefined) view.clearTimeout(trailing); });
     schedule();
   }
 
@@ -726,8 +892,14 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       });
     },
     placeTip(x, y) { tip = { x: coord(x, 0), y: coord(y, 0) }; writeRules(); },
+    announce(text) {
+      liveRegion.textContent = "";
+      liveRegion.textContent = clip(text);
+    },
+    syncBadges,
     destroy() {
       destroyed = true;
+      badgeRo?.disconnect();
       for (const stop of stops.splice(0)) stop();
       host.remove();
       if (mounted.get(doc) === ui) mounted.delete(doc);
@@ -1013,9 +1185,9 @@ export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
   };
 }
 
-export function tooltip(doc: Document, badgeText: string, text: string): HTMLElement {
+export function tooltip(doc: Document, badgeText: string, text: string, tone: BadgeTone = "ok"): HTMLElement {
   const el = make(doc, "div", "tip");
   el.setAttribute("role", "tooltip");
-  el.append(badge(doc, badgeText, "ok"), make(doc, "p", "", text));
+  el.append(badge(doc, badgeText, tone), make(doc, "p", "", text));
   return el;
 }

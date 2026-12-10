@@ -504,7 +504,7 @@ class FakeEditable extends FakeEl {
 // field's limit is therefore left out of the field (never truncated, never written past the limit, the saved answer
 // untouched) and the field is outlined yellow with the reason, so nobody believes it was answered.
 describe("a field's character limit (maxlength)", () => {
-  const YELLOW = "#d4a017", GREEN = "#2e8b57";
+  const YELLOW = "#b45309", GREEN = "#2e8b57";
   const mkInput = (attrs: Record<string, string> = {}, tag = "input"): FakeInput => {
     const el = new FakeInput(new FakeDoc(), () => {}, tag);
     Object.assign(el.attrs, attrs);
