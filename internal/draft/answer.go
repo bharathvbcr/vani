@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -114,15 +115,15 @@ func (r *AnswerRequest) Validate() error {
 		case len(q.Options) == 1 || len(q.Options) > fieldtriage.MaxOptions:
 			return fail(CodeBadRequest, "question %d has %d options", i+1, len(q.Options))
 		}
-		if c := Pinned(q.Label, q.Options); c != "" {
-			return &Error{Code: CodeNotDrafted, Category: c, Err: fmt.Errorf("draft: question %d is read as %s, which Vani never answers; answer it yourself", i+1, c)}
-		}
 		seen := map[string]bool{}
 		for _, o := range q.Options {
 			if !utf8.ValidString(o) || strings.TrimSpace(o) == "" || runes(o) > fieldtriage.MaxOptionRunes || seen[o] {
 				return fail(CodeBadRequest, "question %d has an empty, repeated, oversized or non-UTF-8 option", i+1)
 			}
 			seen[o] = true
+		}
+		if c := Pinned(q.Label, q.Options); c != "" {
+			return &Error{Code: CodeNotDrafted, Category: c, Err: fmt.Errorf("draft: question %d is read as %s, which Vani never answers; answer it yourself", i+1, c)}
 		}
 	}
 	r.Job.Description = clip(r.Job.Description, MaxPostingRunes)
@@ -145,9 +146,18 @@ func maxAnswerTokens(questions int) int { return questions*150 + 300 }
 // provider error, a refusal, a reply cut off) is the returned *Error; a reply
 // that came back is read field by field and never fails the others.
 func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, error) {
+	rawDesc := r.Job.Description
 	if err := r.Validate(); err != nil {
 		return AnswerResult{}, err
 	}
+	for i, q := range r.Questions {
+		if d.sanitizer.LeaksQuestion(q.Label) || slices.ContainsFunc(q.Options, d.sanitizer.LeaksOption) {
+			return AnswerResult{}, &Error{Code: CodeNotDrafted, Category: fieldtriage.Fact, Err: fmt.Errorf("draft: question %d contains personal or identifying data, which Vani never answers; answer it yourself", i+1)}
+		}
+	}
+	r.Job.Description = rawDesc
+	r.Job = d.sanitizer.SanitizeJob(r.Job)
+	r.Job.Description = clip(r.Job.Description, MaxPostingRunes)
 	res := AnswerResult{Answers: make([]Answer, len(r.Questions)), Model: d.cfg.Model}
 	var sent []int // indexes into r.Questions, in order
 	used := 0
@@ -253,11 +263,20 @@ func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, targ
 			fmt.Fprintf(&in, "  options: %s", opts.String())
 		}
 	}
-	if job.Company != "" {
-		fmt.Fprintf(&in, "Company: %s\n", job.Company)
+	var defSan *Sanitizer
+	company := job.Company
+	if defSan.LeaksJobText(company) {
+		company = ""
 	}
-	if job.Title != "" {
-		fmt.Fprintf(&in, "Job title: %s\n", job.Title)
+	title := job.Title
+	if defSan.LeaksJobText(title) {
+		title = ""
+	}
+	if company != "" {
+		fmt.Fprintf(&in, "Company: %s\n", company)
+	}
+	if title != "" {
+		fmt.Fprintf(&in, "Job title: %s\n", title)
 	}
 	writePosting(&in, post)
 	b.WriteString("\n" + llmbackend.BeginMarker + "\n")

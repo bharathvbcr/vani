@@ -341,6 +341,15 @@ func BuiltinWords() Words {
 	return w
 }
 
+// OwnerOnly returns a Words matching only the owner's identifying-words list
+// (without the built-in terms such as "github", "linkedin", or "visa" that
+// occur naturally in job-posting prose).
+func (w Words) OwnerOnly() Words {
+	out := Words{owner: slices.Clone(w.owner), Personal: w.Personal, Missing: w.Missing}
+	out.c = compile(nil, out.owner)
+	return out
+}
+
 // Found returns the terms of w that occur in s, as Redact would find them: the
 // check Check applies to a track's target summary, and any other text bound for
 // a provider. It folds and matches exactly as Redact does (match.go), so it

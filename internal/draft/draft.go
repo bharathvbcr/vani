@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
@@ -209,14 +210,20 @@ type Config struct {
 	// care about. Only motivation questions get it, as trusted text.
 	MotivationNotes string
 	Timeout         time.Duration
+	// Sanitizer, when set, screens untrusted job-posting fields, questions, and
+	// options against windowed ContactShape, owner identifying words, and
+	// optional bank header strings. A nil Sanitizer still enforces windowed
+	// ContactShape, PersonalShape, UTF-8 validity, and window bounds.
+	Sanitizer *Sanitizer
 }
 
 // Drafter drafts answers from a fixed knowledge-base snapshot.
 type Drafter struct {
-	p      llm.Provider
-	cfg    Config
-	kb     []Evidence
-	rarity map[string]float64 // per term, over kb entries; see rarityOf
+	p         llm.Provider
+	cfg       Config
+	kb        []Evidence
+	rarity    map[string]float64 // per term, over kb entries; see rarityOf
+	sanitizer *Sanitizer
 }
 
 // New validates cfg against the provider. kb may be empty (the draft then
@@ -241,7 +248,7 @@ func New(p llm.Provider, cfg Config, kb []Evidence) (*Drafter, error) {
 	if _, ok := p.Capability(cfg.Model); !ok {
 		return nil, fmt.Errorf("draft: provider %q does not serve model %q", p.Name(), cfg.Model)
 	}
-	return &Drafter{p: p, cfg: cfg, kb: kb, rarity: rarityOf(kb)}, nil
+	return &Drafter{p: p, cfg: cfg, kb: kb, rarity: rarityOf(kb), sanitizer: cfg.Sanitizer}, nil
 }
 
 // EvidenceCount is how many knowledge-base entries this drafter may cite.
@@ -252,8 +259,8 @@ func (d *Drafter) EvidenceCount() int { return len(d.kb) }
 // MaxPostingRunes. What of it is sent is chosen later, by section.
 func (r *Request) Validate() error {
 	r.Question = strings.TrimSpace(r.Question)
-	if r.Question == "" {
-		return fail(CodeBadRequest, "the question is empty")
+	if r.Question == "" || !utf8.ValidString(r.Question) {
+		return fail(CodeBadRequest, "the question is empty or not valid UTF-8")
 	}
 	if n := runes(r.Question); n > MaxQuestionRunes {
 		return fail(CodeBadRequest, "the question is %d characters, over %d", n, MaxQuestionRunes)
@@ -262,7 +269,7 @@ func (r *Request) Validate() error {
 		return fail(CodeBadRequest, "the company or job title is too long")
 	}
 	// Refused before anything is spent, whichever command asked.
-	if c := NeverDrafted(r.Question); c != "" {
+	if c := neverDraftedForRequest(r.Question, r.Job.Company); c != "" {
 		return &Error{Code: CodeNotDrafted, Category: c, Err: fmt.Errorf("draft: this question is read as %s, which Vani never drafts; answer it yourself", c)}
 	}
 	switch {
@@ -319,9 +326,16 @@ const noCompanySection = "- The posting has no section about the company itself:
 // refused as ungrounded (the repair turn: same evidence, told which tokens to
 // leave out). Both turns share one timeout.
 func (d *Drafter) Draft(ctx context.Context, r Request) (Result, error) {
+	rawDesc := r.Job.Description
 	if err := r.Validate(); err != nil {
 		return Result{}, err
 	}
+	if d.sanitizer.LeaksQuestion(r.Question) {
+		return Result{}, &Error{Code: CodeNotDrafted, Category: fieldtriage.Fact, Err: fmt.Errorf("draft: this question contains personal or identifying data, which Vani never drafts; answer it yourself")}
+	}
+	r.Job.Description = rawDesc
+	r.Job = d.sanitizer.SanitizeJob(r.Job)
+	r.Job.Description = clip(r.Job.Description, MaxPostingRunes)
 	post := excerpt(r.Job.Description, MaxDescriptionRunes)
 	motive := Motivation(r.Question)
 	var ev []Evidence
@@ -585,12 +599,21 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 		}
 	}
 	var in strings.Builder
-	fmt.Fprintf(&in, "Question: %s\n", r.Question)
-	if r.Job.Company != "" {
-		fmt.Fprintf(&in, "Company: %s\n", r.Job.Company)
+	var defSan *Sanitizer
+	company := r.Job.Company
+	if defSan.LeaksJobText(company) {
+		company = ""
 	}
-	if r.Job.Title != "" {
-		fmt.Fprintf(&in, "Job title: %s\n", r.Job.Title)
+	title := r.Job.Title
+	if defSan.LeaksJobText(title) {
+		title = ""
+	}
+	fmt.Fprintf(&in, "Question: %s\n", r.Question)
+	if company != "" {
+		fmt.Fprintf(&in, "Company: %s\n", company)
+	}
+	if title != "" {
+		fmt.Fprintf(&in, "Job title: %s\n", title)
 	}
 	writePosting(&in, post)
 	// Unmarked as one piece, so a marker split across fields or lines is caught too.
@@ -602,9 +625,24 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 
 // writePosting renders the posting excerpt by section, for inside the frame.
 func writePosting(in *strings.Builder, post postingText) {
+	var defSan *Sanitizer
+	clean := func(t string) string {
+		if t == "" {
+			return ""
+		}
+		var out strings.Builder
+		for _, ln := range strings.Split(strings.TrimSuffix(t, "\n"), "\n") {
+			if defSan.LeaksJobText(ln) {
+				continue
+			}
+			out.WriteString(ln)
+			out.WriteByte('\n')
+		}
+		return out.String()
+	}
 	switch {
 	case !post.sectioned:
-		if t := post.text(); t != "" {
+		if t := clean(post.text()); t != "" {
 			in.WriteString("Posting:\n" + t)
 		}
 	default:
@@ -613,7 +651,7 @@ func writePosting(in *strings.Builder, post postingText) {
 			{"Posting, about the role:", kindRole},
 			{"Posting, other text:", kindOther},
 		} {
-			if t := post.text(blk.kind); t != "" {
+			if t := clean(post.text(blk.kind)); t != "" {
 				in.WriteString(blk.label + "\n" + t)
 			}
 		}
@@ -627,30 +665,75 @@ var wordRE = regexp.MustCompile(`[\p{L}\p{N}][\p{L}\p{N}+#.\-]*`)
 var essayPromptRE = regexp.MustCompile(`\b(describe|tell us|tell me|a time (when |you )|explain|walk us through|give an example|share an example|how did you|how do you)\b`)
 
 // NeverDrafted is the category of a question Vani never drafts, or "": work
-// authorization, self-identification or an agreement is the applicant's to
-// answer. The consent pattern is broad ("agree"), so a label that is plainly an
-// essay prompt ("a time you didn't agree with your lead") is drafted. It is the
+// authorization, self-identification, an agreement, or personal/contact data is
+// the applicant's to answer. The consent pattern is broad ("agree"), so a label
+// that is plainly an essay prompt ("a time you didn't agree with your lead") is
+// drafted unless it also names personal data or has a contact shape. It is the
 // one rule `vani draft` and `vani suggest` both apply.
 func NeverDrafted(question string) string {
+	if !utf8.ValidString(question) || runes(question) > fieldtriage.MaxLabelRunes {
+		return fieldtriage.Fact
+	}
 	c := fieldtriage.Sensitive(question)
-	if c == fieldtriage.Consent && essayPromptRE.MatchString(strings.ToLower(question)) {
+	consentEssay := c == fieldtriage.Consent && essayPromptRE.MatchString(strings.ToLower(question))
+	if c != "" && !consentEssay {
+		return c
+	}
+	if fieldtriage.PersonalShape(question) {
+		return fieldtriage.Fact
+	}
+	if consentEssay {
+		if fieldtriage.PersonalWords(question) {
+			return fieldtriage.Fact
+		}
+		return ""
+	}
+	if fieldtriage.Personal(question) {
+		return fieldtriage.Fact
+	}
+	return ""
+}
+
+// neverDraftedForRequest is NeverDrafted for a draft request whose posting
+// names company. A motivation question ("Why GitLab?", "Why LinkedIn?") that
+// triggers only because the employer's own name is in personalRE is still
+// drafted when stripping the company name leaves no sensitive, personal, or
+// contact-shaped wording.
+func neverDraftedForRequest(question, company string) string {
+	c := NeverDrafted(question)
+	if c != fieldtriage.Fact || company == "" || !Motivation(question) || fieldtriage.PersonalShape(question) || fieldtriage.Sensitive(question) != "" {
+		return c
+	}
+	trimmed := strings.TrimSpace(company)
+	if trimmed == "" || fieldtriage.PersonalShape(trimmed) {
+		return c
+	}
+	without := strings.ReplaceAll(strings.ToLower(question), strings.ToLower(trimmed), "")
+	if NeverDrafted(without) == "" {
 		return ""
 	}
 	return c
 }
 
 // Pinned is the category of a fact or choice question Vani never answers, or
-// "": its label, or any of its options, reads as work authorization,
-// self-identification or an agreement. A neutral label ("Status", "Select
-// one") over options like "I am not a protected veteran" is pinned by them, so
-// those options never reach a model.
+// "": its label reads as work authorization, self-identification, an agreement,
+// personal/contact data, or a contact shape, or any of its options reads as a
+// sensitive subject or a contact shape. A neutral label ("Status", "Select
+// one") over options like "I am not a protected veteran" or an email address is
+// pinned by them, so those options never reach a model.
 func Pinned(label string, options []string) string {
 	if c := fieldtriage.Sensitive(label); c != "" {
 		return c
 	}
+	if fieldtriage.Personal(label) || fieldtriage.PersonalShape(label) {
+		return fieldtriage.Fact
+	}
 	for _, o := range options {
 		if c := fieldtriage.Sensitive(o); c != "" {
 			return c
+		}
+		if fieldtriage.PersonalShape(o) {
+			return fieldtriage.Fact
 		}
 	}
 	return ""

@@ -150,7 +150,7 @@ func TestSuggestFallbackDeciderUsesTheTriageModel(t *testing.T) {
 
 // A knowledge base that cannot be read costs the drafts, not the page.
 func TestSuggestKBFailureStillTriagesEveryField(t *testing.T) {
-	p := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay", "GitHub URL": "applicant_fact"}}
+	p := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay", "Years of Python?": "applicant_fact"}}
 	kb := defaultDraftKB()
 	kb.selections = nil // fails closed: code kb
 	draftSetupKB(t, "", &draftLLM{}, kb)

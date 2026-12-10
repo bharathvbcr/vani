@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/suggest"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // maxDraftInput caps the request read from stdin. It carries a posting of
@@ -143,12 +144,32 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	return res, "", nil
 }
 
+// promptSanitizer builds the shared prompt sanitizer from the owner's
+// identifying-words list (track.LoadWords) and optional bank header strings.
+// It fails closed if identifying-words.txt exists and cannot be read.
+func (e *env) promptSanitizer(cfg config.Config) (*draft.Sanitizer, error) {
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return nil, fmt.Errorf("prompt sanitizer: %w", err)
+	}
+	var ownerMatch func(string) bool
+	if words.Personal {
+		owner := words.OwnerOnly()
+		ownerMatch = func(s string) bool { return len(owner.Found(s)) > 0 }
+	}
+	return draft.NewSanitizer(ownerMatch, draft.BankHeaderStrings(cfg.KB.Bank)), nil
+}
+
 // drafterWith loads the knowledge-base evidence (when configured) and builds a
 // drafter on p. timeout 0 is the package default. On failure it returns the
 // reply code to report.
 func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration) (*draft.Drafter, string, error) {
 	// Whichever way cfg was built, its note is checked before a prompt can be.
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
+		return nil, codeConfig, err
+	}
+	san, err := e.promptSanitizer(cfg)
+	if err != nil {
 		return nil, codeConfig, err
 	}
 	var evidence []draft.Evidence
@@ -162,7 +183,7 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout}, evidence)
+	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, Sanitizer: san}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}

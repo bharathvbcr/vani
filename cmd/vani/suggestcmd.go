@@ -91,6 +91,10 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if err != nil {
 		return nil, codeConfig, err
 	}
+	san, err := e.promptSanitizer(cfg)
+	if err != nil {
+		return nil, codeConfig, err
+	}
 	var d pageDrafter
 	dr, code, err := e.drafterWith(ctx, cfg, p, 0)
 	switch {
@@ -109,7 +113,7 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, Record: e.recordOutcome}.Run(ctx, req)
+	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, Sanitizer: san, Record: e.recordOutcome}.Run(ctx, req)
 	if err != nil {
 		code := draft.CodeProvider
 		if errors.Is(err, suggest.ErrBadRequest) {

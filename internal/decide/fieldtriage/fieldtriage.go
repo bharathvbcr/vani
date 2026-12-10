@@ -219,6 +219,24 @@ func Personal(text string) bool {
 	return false
 }
 
+// PersonalWords reports whether text names a name or contact detail
+// (personalRE) after folding lookalike characters and treating "_", "-" and
+// "." as spaces, or cannot be read (not UTF-8, or over MaxLabelRunes). Unlike
+// Personal, it does not run Sensitive.
+func PersonalWords(text string) bool {
+	if !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxLabelRunes {
+		return true
+	}
+	for _, t := range []string{text, personalSeps.Replace(text)} {
+		for _, form := range folds(t) {
+			if personalRE.MatchString(form) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // PersonalValue reports whether a saved value is personal data by its shape
 // (an email address, a web address or a phone number, whatever key or label it
 // is filed under) or names a subject Sensitive pins. It does not apply

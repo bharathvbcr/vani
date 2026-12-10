@@ -110,6 +110,11 @@ type Engine struct {
 	D        decide.Decider
 	Drafter  Drafter
 	Answerer Answerer
+	// Sanitizer, when set, checks field labels and choice options against owner
+	// identifying words and bank header strings in addition to
+	// fieldtriage.Personal and fieldtriage.PersonalShape, pinning matches to
+	// Manual before any model call.
+	Sanitizer *draft.Sanitizer
 	// Triage bounds the whole triage phase; default DefaultTriage.
 	Triage time.Duration
 	// Record, when set, is called once per completed Run with its counts-only
@@ -209,7 +214,7 @@ func (e Engine) Run(ctx context.Context, req Request) ([]Suggestion, error) {
 			// sensitive pattern pins the label (checked here, on top of triage: the
 			// post-model defence also covers labels the guard does not pin) or the
 			// category says it is not a question the knowledge base answers.
-			switch c := draft.Pinned(f.Label, f.Options); {
+			switch c := e.pinnedField(f); {
 			case c != "":
 				s.Category, s.Status, s.Reason = c, Manual, manualReason[c]
 			case e.Answerer == nil || (f.Kind == fieldtriage.KindChoice && !answerableChoice[s.Category]):
@@ -230,7 +235,7 @@ func (e Engine) Run(ctx context.Context, req Request) ([]Suggestion, error) {
 			s.Status, s.Reason = Manual, manualReason[s.Category]
 			continue
 		}
-		if c := draft.NeverDrafted(req.Fields[i].Label); c != "" {
+		if c := e.neverDraftedField(req.Fields[i]); c != "" {
 			s.Category, s.Status, s.Reason = c, Manual, manualReason[c]
 			continue
 		}
@@ -465,8 +470,14 @@ func (e Engine) triage(ctx context.Context, fields []fieldtriage.Field) []Sugges
 		out[i].ID = f.ID
 		// Pinned without asking, unless the only pin is the broad consent pattern on a
 		// plain essay prompt (draft.NeverDrafted): that one the model reads.
-		if g := fieldtriage.Guard(f.Label); g != "" && draft.NeverDrafted(f.Label) != "" {
-			out[i].Category, out[i].Status, out[i].Reason = g, Manual, guardedReason(g)
+		var pin string
+		if f.Kind == fieldtriage.KindChoice {
+			pin = e.pinnedField(f)
+		} else {
+			pin = e.neverDraftedField(f)
+		}
+		if pin != "" {
+			out[i].Category, out[i].Status, out[i].Reason = pin, Manual, guardedReason(pin)
 			continue
 		}
 		wg.Add(1)
@@ -511,4 +522,24 @@ func read(ctx context.Context, d decide.Decider, f fieldtriage.Field) Suggestion
 	}
 	s.Category = r.Value
 	return s
+}
+
+func (e Engine) pinnedField(f fieldtriage.Field) string {
+	if c := draft.Pinned(f.Label, f.Options); c != "" {
+		return c
+	}
+	if e.Sanitizer != nil && (e.Sanitizer.LeaksQuestion(f.Label) || slices.ContainsFunc(f.Options, e.Sanitizer.LeaksOption)) {
+		return fieldtriage.Fact
+	}
+	return ""
+}
+
+func (e Engine) neverDraftedField(f fieldtriage.Field) string {
+	if c := draft.NeverDrafted(f.Label); c != "" {
+		return c
+	}
+	if e.Sanitizer != nil && e.Sanitizer.LeaksQuestion(f.Label) {
+		return fieldtriage.Fact
+	}
+	return ""
 }
