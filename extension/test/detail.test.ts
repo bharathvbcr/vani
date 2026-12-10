@@ -354,3 +354,48 @@ describe("extractDetail: adversarial bounds", () => {
     expect(extractDetail(null as unknown as Document, PAGE)).toEqual({ description: "", shortened: false });
   });
 });
+
+describe("extractDetail: strict mode for fetched documents", () => {
+  test("returns empty description for generic authenticated HTML without JobPosting JSON-LD or job-description containers", () => {
+    const accountPage = docOf(`
+      <html><body>
+        <main>
+          <h1>Account & Billing Settings</h1>
+          <article>
+            <p>Account holder: Alice Example. API token: sk-live-secret-value-12345. Card ending in 4242.</p>
+          </article>
+        </main>
+      </body></html>
+    `);
+    expect(extractDetail(accountPage, PAGE, { strict: true })).toEqual({ description: "", shortened: false });
+
+    const bareBody = docOf(`<html><body><p>Private profile details and session token.</p></body></html>`);
+    expect(extractDetail(bareBody, PAGE, { strict: true })).toEqual({ description: "", shortened: false });
+
+    // Non-strict mode (live DOM) still extracts from <main>/<article>/<body> as before.
+    expect(extractDetail(accountPage, PAGE).description).toContain("Account & Billing Settings");
+  });
+
+  test("accepts JobPosting JSON-LD and explicit job-description containers in strict mode", () => {
+    const ldDoc = docOf(`
+      <html><head>
+        <script type="application/ld+json">${JSON.stringify({ "@type": "JobPosting", url: PAGE, description: "<p>Build distributed Go services.</p>" })}</script>
+      </head><body><main><p>Ignored generic main</p></main></body></html>
+    `);
+    expect(extractDetail(ldDoc, PAGE, { strict: true }).description).toBe("Build distributed Go services.");
+
+    const jobDescDoc = docOf(`
+      <html><body>
+        <main><p>Private banner</p><div class="job-description"><p>Own reliability and storage engines in Rust and Go.</p></div></main>
+      </body></html>
+    `);
+    expect(extractDetail(jobDescDoc, PAGE, { strict: true }).description).toBe("Own reliability and storage engines in Rust and Go.");
+
+    const shortPostingDoc = docOf(`
+      <html><body>
+        <div class="posting-description"><p>Lead ML infra.</p></div>
+      </body></html>
+    `);
+    expect(extractDetail(shortPostingDoc, PAGE, { strict: true }).description).toBe("Lead ML infra.");
+  });
+});

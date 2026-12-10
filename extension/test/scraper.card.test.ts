@@ -409,10 +409,10 @@ describe("a one-page listing with many job links", () => {
 
   test("structured data for a few featured roles does not hide the page's other job cards", () => {
     // A careers page that marks up 3 featured roles as JSON-LD and lists 300 roles as cards.
-    const posting = (i: number) => ({ "@type": "JobPosting", title: `Featured Engineer ${i}`, hiringOrganization: { name: "Acme" }, url: `https://careers.example.test/featured/${i}` });
+    const posting = (i: number) => ({ "@type": "JobPosting", title: `Featured Engineer ${i}`, hiringOrganization: { name: "Acme" }, url: `https://careers.example.test/jobs/featured/${i}` });
     const ld = `<script type="application/ld+json">${JSON.stringify({ "@type": "ItemList", itemListElement: [0, 1, 2].map(posting) })}</script>`;
     const r = scrape(ld + Array.from({ length: 300 }, (_, i) => `<p>${listingCard(i)}</p>`).join(""), "careers.example.test");
-    expect(r.jobs.filter(j => j.url.includes("/featured/"))).toHaveLength(3);
+    expect(r.jobs.filter(j => j.url.includes("/jobs/featured/"))).toHaveLength(3);
     expect(r.jobs.filter(j => j.url.includes("/anthropic/jobs/"))).toHaveLength(300);
   });
 

@@ -13,7 +13,7 @@
 //
 // Page content is untrusted: it only ever becomes data in an ingest batch, bounded by ingest.ts.
 
-import { isWorkdaySharedHost, workdaySharedPath } from "./applied";
+import { ID_PARAMS, isWorkdaySharedHost, workdaySharedPath } from "./applied";
 import { clipBytes, excerpt, extractDetail, plainText } from "./detail";
 import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
@@ -763,10 +763,16 @@ function submits(el: HTMLElement): boolean {
   return el.localName === "button" && form != null && (el.getAttribute("type") ?? "submit").toLowerCase() === "submit";
 }
 
+const SCRIPT_SCHEME_RE = /^(?:javascript|vbscript|data):/i;
+
+function isScriptScheme(href: string): boolean {
+  return SCRIPT_SCHEME_RE.test(href.replace(/[\u0000-\u0020]+/g, ""));
+}
+
 /** The listing's own control for its next page, or why there is none to take. */
 export function findNext(doc: Document, pageUrl: string): NextStep {
   const toStep = (el: HTMLElement | null, href: string): NextStep | null => {
-    if (/^\s*(javascript|vbscript|data):/i.test(href)) return el ? { kind: "click", el } : null;
+    if (isScriptScheme(href)) return { kind: "none", why: "the next-page link uses an unsupported scheme, so it was not followed" };
     let url = "";
     try { url = new URL(href, pageUrl).href; } catch { return { kind: "none", why: "the next-page link is not a link" }; }
     if (sameDocument(pageUrl, url)) return el ? { kind: "click", el } : null;
@@ -778,7 +784,7 @@ export function findNext(doc: Document, pageUrl: string): NextStep {
   const rel = doc.querySelector('a[rel~="next"][href], link[rel~="next"][href]');
   const relHref = rel?.getAttribute("href");
   if (rel && relHref) {
-    if (/^\s*(javascript|vbscript|data):/i.test(relHref)) return { kind: "none", why: "the next-page link leaves this listing, so it was not followed" };
+    if (isScriptScheme(relHref)) return { kind: "none", why: "the next-page link uses an unsupported scheme, so it was not followed" };
     const step = toStep(rel.localName === "a" && !disabled(rel) ? rel as HTMLElement : null, relHref);
     if (step) return step;
   }
@@ -811,10 +817,62 @@ export function findNext(doc: Document, pageUrl: string): NextStep {
   }
   const href = next.localName === "a" ? (next.getAttribute("href") ?? "").trim() : "";
   if (!href || href === "#") return { kind: "click", el: next };
-  return toStep(next, href) ?? { kind: "click", el: next };
+  return toStep(next, href) ?? { kind: "none", why: "the next-page link is not usable" };
 }
 
 const fingerprint = (jobs: readonly PageJob[]): string => `${jobs.length}|${jobs[0]?.url ?? ""}|${jobs[jobs.length - 1]?.url ?? ""}`;
+
+const POSTING_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const JOB_PATH_SEGMENT_RE = /\b(?:jobs?|careers?|positions?|openings?|apply|postings?|opportunities)\b/i;
+const CAREER_PREFIX_SEGMENT_RE = /^(?:jobs?|careers?|positions?|openings?|postings?|opportunities|job-openings|job-postings|open-positions|open-roles)$/i;
+const DENIED_DETAIL_SEGMENT_RE = /^(?:accounts?|my-?account|account-settings|admin(?:istrator)?|wp-admin|api|graphql|rest|internal|auth|oauth2?|sso|saml|log-?in|sign-?in|log-?out|sign-?out|sign-?up|register|sessions?|tokens?|password|reset-password|billing|invoices?|payments?|checkout|subscriptions?|profiles?|my-?profile|user-?profile|edit-?profile|settings|preferences|security|privacy|users?|me|dashboard|messages|inbox|notifications|premium|jobs-tracker|explore-career-insights)$/i;
+
+/**
+ * The link names one posting: a path segment that is a number or holds a run of four or more digits
+ * (Citi's /287/103221833776, Workday's _JR12345, SmartRecruiters' 744000160987819-slug, /jobs/57), a
+ * UUID (Lever, Ashby, Rippling), or a job-naming query parameter (applied.ts ID_PARAMS, e.g. gh_jid).
+ */
+export function namesPosting(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (ID_PARAMS.some(p => (u.searchParams.get(p) ?? "").trim() !== "")) return true;
+  if (/^\d+$/.test((u.searchParams.get("currentJobId") ?? "").trim())) return true;
+  return u.pathname.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || POSTING_UUID.test(seg));
+}
+
+function careerPathPrefix(pathname: string): string | null {
+  const segs = pathname.split("/").filter(Boolean);
+  const idx = segs.findIndex(s => CAREER_PREFIX_SEGMENT_RE.test(s));
+  if (idx < 0) return null;
+  return "/" + segs.slice(0, idx + 1).join("/").toLowerCase();
+}
+
+function sharesCareerPathPrefix(pagePath: string, candidatePath: string): boolean {
+  const prefix = careerPathPrefix(pagePath);
+  if (!prefix) return false;
+  const normalized = candidatePath.replace(/\/+$/, "").toLowerCase();
+  return normalized.startsWith(`${prefix}/`);
+}
+
+function hasDeniedDetailPath(pathname: string): boolean {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return true;
+  }
+  for (const p of [pathname, decoded]) {
+    if (/\/talent\/job-posting-redirect(?:\/|$)/i.test(p)) return true;
+    for (const seg of p.split("/").filter(Boolean)) {
+      if (seg === ".." || seg === "." || DENIED_DETAIL_SEGMENT_RE.test(seg)) return true;
+    }
+  }
+  return false;
+}
 
 /** Exact same http(s) origin as `a`, without credentials. */
 function sameOriginHttp(a: string, b: string): boolean {
@@ -829,6 +887,28 @@ function sameOriginHttp(a: string, b: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Strict posting-URL gate for credentialed detail fetches and JSON-LD URLs:
+ * - same-origin http(s) with no URL credentials
+ * - no account, admin, API, auth, billing, or profile path segments
+ * - positive job-path segment (from isJobLink) in the pathname
+ * - shares the listing's career path prefix OR matches `namesPosting`
+ */
+export function isAllowedDetailUrl(pageUrl: string, candidateUrl: string): boolean {
+  if (!sameOriginHttp(pageUrl, candidateUrl)) return false;
+  let page: URL;
+  let cand: URL;
+  try {
+    page = new URL(pageUrl);
+    cand = new URL(candidateUrl);
+  } catch {
+    return false;
+  }
+  if (hasDeniedDetailPath(cand.pathname)) return false;
+  if (!JOB_PATH_SEGMENT_RE.test(cand.pathname)) return false;
+  return sharesCareerPathPrefix(page.pathname, cand.pathname) || namesPosting(cand.href);
 }
 
 /** A job link as a dedupe key: the URL as parsed (host lowercased, path case kept), without a trailing slash or fragment. */
@@ -954,7 +1034,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
   const maxDetails = Number.isFinite(rawMaxDetails) ? Math.max(0, Math.min(Math.floor(rawMaxDetails), maxJobs)) : 0;
   if (deps.loadDetail && maxDetails > 0 && seen.size > 0 && !options.signal?.aborted) {
     const timeoutMs = options.timeoutMs ?? 15_000;
-    const thin = [...seen.entries()].filter(([, j]) => bytes(j.snippet) < THIN_SNIPPET_BYTES && sameOriginHttp(pageUrl, j.url));
+    const thin = [...seen.entries()].filter(([, j]) => bytes(j.snippet) < THIN_SNIPPET_BYTES && isAllowedDetailUrl(pageUrl, j.url));
     const ranked = thin
       .map(([key, j], idx) => ({ key, j, idx, score: rankListing(j, options.profile) }))
       .sort((a, b) => b.score - a.score || a.idx - b.idx);
@@ -1009,7 +1089,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         continue;
       }
       failedInRow = 0;
-      const detail = extractDetail(detailDoc, item.j.url);
+      const detail = extractDetail(detailDoc, item.j.url, { strict: true });
       const updated: PageJob = { ...item.j };
       if (detail.description) {
         updated.snippet = detail.description;

@@ -12,7 +12,8 @@ import {
   extractWorkplaceType,
 } from "./relevance";
 import { ID_PARAMS, isWorkdaySharedHost, postingKey } from "./applied";
-import { excerpt, isPagerText, sameListing } from "./crawler";
+import { excerpt, isAllowedDetailUrl, isPagerText, namesPosting, sameListing } from "./crawler";
+export { namesPosting };
 import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
 import { scorePillText } from "./joblist";
 import { unreadSite, unreadSiteText } from "./jobsites";
@@ -523,7 +524,8 @@ function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undef
         const location = formatJsonLdLocation(it.jobLocation, it.jobLocationType);
         const own = typeof it.url === "string" && it.url.trim() !== "";
         if (!own && !postingIsCurrent(it, doc, ctx)) continue;
-        const url = resolveUrl(own ? String(it.url) : ctx.href, ctx.href || undefined);
+        const resolved = resolveUrl(own ? String(it.url) : ctx.href, ctx.href || undefined);
+        const url = own && resolved && !isAllowedDetailUrl(ctx.href || resolved, resolved) ? "" : resolved;
         const full = descriptionText(String(it.description ?? ""), doc);
         const snippet = clean(full).slice(0, SNIPPET_CHARS);
         const salary = formatJsonLdSalary(it.baseSalary);
@@ -1115,25 +1117,6 @@ function scrapeATSBoards(doc: Document, host: string, base: string, profile?: Pa
 }
 
 interface LinkAt { a: HTMLAnchorElement; url: string }
-
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-
-/**
- * The link names one posting: a path segment that is a number or holds a run of four or more digits
- * (Citi's /287/103221833776, Workday's _JR12345, SmartRecruiters' 744000160987819-slug, /jobs/57), a
- * UUID (Lever, Ashby, Rippling), or a job-naming query parameter (applied.ts ID_PARAMS, e.g. gh_jid).
- */
-export function namesPosting(url: string): boolean {
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return false;
-  }
-  if (ID_PARAMS.some(p => (u.searchParams.get(p) ?? "").trim() !== "")) return true;
-  if (/^\d+$/.test((u.searchParams.get("currentJobId") ?? "").trim())) return true;
-  return u.pathname.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || UUID.test(seg));
-}
 
 /** Links that name postings need at least this many, and more than half the page's job links, to mark the rest as navigation. */
 const MIN_NAMED_LINKS = 3;

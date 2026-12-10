@@ -567,7 +567,7 @@ function detailDoc(opts: { ld?: unknown; mainText?: string; navText?: string }):
     ? { nodeType: 1, localName: "p", childNodes: [{ nodeType: 3, textContent: opts.mainText }], getAttribute: () => null }
     : null;
   const mainNode = pNode
-    ? { nodeType: 1, localName: "main", childNodes: [pNode], getAttribute: () => null }
+    ? { nodeType: 1, localName: "div", childNodes: [pNode], getAttribute: (n: string) => (n === "class" ? "job-description" : null) }
     : null;
   const bodyNode = {
     nodeType: 1,
@@ -578,7 +578,7 @@ function detailDoc(opts: { ld?: unknown; mainText?: string; navText?: string }):
   return {
     body: bodyNode,
     querySelector(sel: string) {
-      if (sel === "main") return mainNode;
+      if (sel.includes("job-description")) return mainNode;
       if (sel === "body") return bodyNode;
       return null;
     },
@@ -674,7 +674,7 @@ describe("crawlPages: same-origin detail fetching", () => {
     const fetched: string[] = [];
     const r = await crawlPages(
       fakeDoc(() => []),
-      page,
+      "https://careers.acme.com/jobs?q=go",
       {
         scrape: () => items,
         loadDetail: async url => {

@@ -472,7 +472,7 @@ function pickArticle(articles: Element[]): Element | null {
   return best;
 }
 
-function extractDomDetail(doc: Document): DetailExtract {
+function extractDomDetail(doc: Document, strict = false): DetailExtract {
   const bodyEl =
     doc.body ??
     doc.querySelector?.("body") ??
@@ -496,17 +496,20 @@ function extractDomDetail(doc: Document): DetailExtract {
     if (inAbout) addCandidate(box, true, false);
   }
   addCandidate(doc.querySelector?.('[id="job-details"], .jobs-description__content .jobs-box__html-content, .jobs-description__content'), true, false);
-  addCandidate(doc.querySelector?.("main"), true, false);
-  addCandidate(doc.querySelector?.('[role="main"]'), true, false);
-  const articles = doc.querySelectorAll ? Array.from(doc.querySelectorAll("article")) : [];
-  addCandidate(pickArticle(articles), true, false);
+  if (!strict) {
+    addCandidate(doc.querySelector?.("main"), true, false);
+    addCandidate(doc.querySelector?.('[role="main"]'), true, false);
+    const articles = doc.querySelectorAll ? Array.from(doc.querySelectorAll("article")) : [];
+    addCandidate(pickArticle(articles), true, false);
+  }
   addCandidate(doc.querySelector?.('[class*="job-description"]'), true, false);
   addCandidate(doc.querySelector?.('[class*="posting-description"]'), true, false);
-  addCandidate(bodyEl, false, true);
+  if (!strict) {
+    addCandidate(bodyEl, false, true);
+  }
 
   if (candidates.length === 0) return { description: "", shortened: false };
 
-  const rawBody = bodyEl ? rawContainerText(bodyEl) : "";
   let chosen = "";
 
   // First pass: prefer the first candidate whose pruned text passes the >65% retention check.
@@ -521,18 +524,28 @@ function extractDomDetail(doc: Document): DetailExtract {
     }
   }
 
-  // Second pass: fall back to body pruning, applying the >65% text-loss safety fallback to raw body text.
   if (!chosen) {
-    const prunedBody = bodyEl ? pruneContainer(bodyEl, false) : "";
-    if (bytes(rawBody) >= 100 && bytes(prunedBody) * 100 < bytes(rawBody) * 35) {
-      chosen = rawBody;
-    } else if (prunedBody) {
-      chosen = prunedBody;
-    } else {
-      // Tiny specific container (< 80 bytes) with empty body fallback.
+    if (strict) {
+      // Strict mode never falls back to generic body text; only accept pruned text from an explicit job container.
       for (const c of candidates) {
-        const raw = c.isBody ? rawBody : rawContainerText(c.el);
-        if (raw) { chosen = raw; break; }
+        if (c.isBody) continue;
+        const pruned = pruneContainer(c.el, c.inSection);
+        if (pruned) { chosen = pruned; break; }
+      }
+    } else {
+      // Second pass: fall back to body pruning, applying the >65% text-loss safety fallback to raw body text.
+      const rawBody = bodyEl ? rawContainerText(bodyEl) : "";
+      const prunedBody = bodyEl ? pruneContainer(bodyEl, false) : "";
+      if (bytes(rawBody) >= 100 && bytes(prunedBody) * 100 < bytes(rawBody) * 35) {
+        chosen = rawBody;
+      } else if (prunedBody) {
+        chosen = prunedBody;
+      } else {
+        // Tiny specific container (< 80 bytes) with empty body fallback.
+        for (const c of candidates) {
+          const raw = c.isBody ? rawBody : rawContainerText(c.el);
+          if (raw) { chosen = raw; break; }
+        }
       }
     }
   }
@@ -543,13 +556,22 @@ function extractDomDetail(doc: Document): DetailExtract {
   return { description: ex.text, shortened: ex.shortened };
 }
 
+export interface ExtractDetailOptions {
+  /**
+   * When true (for fetched detail documents), accept only JobPosting JSON-LD or explicit
+   * job-description DOM selectors and disable generic main/article/body fallbacks.
+   */
+  strict?: boolean;
+}
+
 /**
- * Extract a posting's description (and optional location / posted date) from a fetched detail document.
- * Prefers a matching JSON-LD JobPosting, falling back to boilerplate-pruned main DOM prose.
+ * Extract a posting's description (and optional location / posted date) from a detail document.
+ * Prefers a matching JSON-LD JobPosting, falling back to boilerplate-pruned DOM prose (or only
+ * explicit job-description containers when `options.strict` is true).
  */
-export function extractDetail(doc: Document, pageUrl: string): DetailExtract {
+export function extractDetail(doc: Document, pageUrl: string, options?: ExtractDetailOptions): DetailExtract {
   if (!doc) return { description: "", shortened: false };
   const fromLd = extractJsonLdDetail(doc, pageUrl);
   if (fromLd) return fromLd;
-  return extractDomDetail(doc);
+  return extractDomDetail(doc, options?.strict === true);
 }

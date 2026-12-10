@@ -2,7 +2,7 @@
 // progress in the page, and hands the jobs to Vani through the ingest path (ingestJobs). It runs in the
 // content script, where the board's own API is same-origin, and keeps going if the popup closes.
 
-import { type CrawlProgress, type CrawlReport, type Http, type PageDeps, type PageScrape, crawlListing, describeCrawl, describeSend, readBody, sendCrawl } from "./crawler";
+import { type CrawlProgress, type CrawlReport, type Http, type PageDeps, type PageScrape, crawlListing, describeCrawl, describeSend, isAllowedDetailUrl, readBody, sendCrawl } from "./crawler";
 import type { UserTargetProfile } from "./relevance";
 import { unreadSite, unreadSiteText } from "./jobsites";
 import { scrapePageJobs, scrubPageUrl, workdayCompany } from "./scraper";
@@ -36,11 +36,12 @@ export function progressText(p: CrawlProgress): string {
 }
 
 /** A same-listing page fetched and parsed inert (no script runs, nothing loads), its size bounded. */
-function pageLoader(deps: CrawlRunDeps): PageDeps["load"] {
+function pageLoader(deps: CrawlRunDeps, validateUrl?: (url: string) => boolean): PageDeps["load"] {
   const parse = deps.parseHtml ?? (typeof DOMParser === "undefined" ? undefined : (html: string) => new DOMParser().parseFromString(html, "text/html"));
   if (!parse) return undefined;
   const get = deps.http?.fetch ?? ((u: string, i: RequestInit) => globalThis.fetch(u, i));
   return async (url, signal) => {
+    if (validateUrl && !validateUrl(url)) throw new Error("detail URL is not an allowed posting path");
     const res = await get(url, { signal, credentials: "same-origin", redirect: "error", headers: { Accept: "text/html" } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     if (!/html/i.test(res.headers.get("content-type") ?? "")) throw new Error("the page is not HTML");
@@ -73,6 +74,7 @@ export async function runCrawlToVani(
     return { jobs: r.jobs.map(j => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.description || j.snippet, posted: j.posted })), unread: r.unread, ...(r.boardTotal !== undefined ? { boardTotal: r.boardTotal } : {}) };
   };
   const loader = pageLoader(deps);
+  const detailLoader = pageLoader(deps, url => isAllowedDetailUrl(deps.pageUrl, url));
   const abortSleep = (ms: number): Promise<void> => {
     if (deps.http) return deps.http.sleep(ms);
     if (signal.aborted) return Promise.resolve();
@@ -89,7 +91,7 @@ export async function runCrawlToVani(
       signal.addEventListener("abort", onAbort, { once: true });
     });
   };
-  const pageDeps: PageDeps = { scrape, load: loader, loadDetail: loader, sleep: abortSleep };
+  const pageDeps: PageDeps = { scrape, load: loader, loadDetail: detailLoader, sleep: abortSleep };
   const company = workdayCompany(deps.doc); // the board's API does not name it
   onStatus(opts?.maxPages === 1 ? "Reading full descriptions…" : "Starting the crawl…");
   const report = await crawlListing(deps.doc, deps.pageUrl, pageDeps, {

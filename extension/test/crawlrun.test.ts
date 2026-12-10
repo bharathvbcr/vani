@@ -247,10 +247,11 @@ describe("runCrawlToVani", () => {
     };
     const parseHtml = (html: string) => {
       const text = html.replace(/^DETAIL:/, "");
-      const body = { nodeType: 1, localName: "body", childNodes: [{ nodeType: 3, textContent: text }], getAttribute: () => null };
+      const jd = { nodeType: 1, localName: "div", childNodes: [{ nodeType: 3, textContent: text }], getAttribute: (n: string) => (n === "class" ? "job-description" : null) };
+      const body = { nodeType: 1, localName: "body", childNodes: [jd], getAttribute: () => null };
       return {
         body,
-        querySelector: (s: string) => (s === "body" ? body : null),
+        querySelector: (s: string) => (s.includes("job-description") ? jd : s === "body" ? body : null),
         querySelectorAll: () => [],
       } as unknown as Document;
     };
@@ -278,6 +279,66 @@ describe("runCrawlToVani", () => {
     expect(jobs.find(j => j.url.endsWith("/101"))!.company).toBe("Acme");
     expect(r.report.complete).toBe(false);
     expect(r.text).toContain("1 job description could not be read");
+  });
+
+  test("blocks tampered JSON-LD account URLs and discards generic authenticated HTML bodies with zero stored snippet", async () => {
+    const tamperedLd = JSON.stringify({
+      "@type": "ItemList",
+      itemListElement: [
+        { "@type": "JobPosting", title: "Account Leak", hiringOrganization: { name: "Acme" }, url: "https://careers.acme.com/account/billing" },
+        { "@type": "JobPosting", title: "Admin Leak", hiringOrganization: { name: "Acme" }, url: "/admin/users/12345" },
+        { "@type": "JobPosting", title: "Real Role", hiringOrganization: { name: "Acme" }, url: "/jobs/201" },
+      ],
+    });
+    const listingDoc = {
+      title: "Acme | Careers",
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel.includes("ld+json") ? [{ textContent: tamperedLd }] : []),
+    } as unknown as Document;
+
+    const fetched: string[] = [];
+    const sent: Array<Record<string, unknown>> = [];
+    const http: Http = {
+      sleep: async () => {},
+      async fetch(url, init) {
+        expect(init.credentials).toBe("same-origin");
+        expect(init.redirect).toBe("error");
+        fetched.push(url);
+        return new Response("<body><main>Sensitive account profile data for alice@acme.com</main></body>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      },
+    };
+    const parseHtml = (html: string) => {
+      const main = { nodeType: 1, localName: "main", childNodes: [{ nodeType: 3, textContent: html }], getAttribute: () => null };
+      const body = { nodeType: 1, localName: "body", childNodes: [main], getAttribute: () => null };
+      return {
+        body,
+        querySelector: (s: string) => (s === "main" ? main : s === "body" ? body : null),
+        querySelectorAll: () => [],
+      } as unknown as Document;
+    };
+
+    await runCrawlToVani(
+      {
+        doc: listingDoc,
+        pageUrl: "https://careers.acme.com/careers",
+        pageTitle: "Acme | Careers",
+        http,
+        parseHtml,
+        send: async m => { sent.push(m as Record<string, unknown>); return { queued: (m as { jobs: unknown[] }).jobs.length }; },
+      },
+      false,
+      new AbortController().signal,
+      () => {},
+    );
+
+    expect(fetched).toEqual(["https://careers.acme.com/jobs/201"]);
+    const jobs = sent[0]!.jobs as Array<{ url: string; snippet: string }>;
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.url).toBe("https://careers.acme.com/jobs/201");
+    expect(jobs[0]!.snippet).toBe("");
   });
 });
 

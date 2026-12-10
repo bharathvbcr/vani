@@ -2,7 +2,7 @@
 // Tests named "BUG:" fail against the code at the time of writing; the others pin invariants that hold.
 
 import { describe, expect, test } from "bun:test";
-import { type Http, type PageDeps, type PageJob, type PageScrape, crawlListing, crawlPages, describeCrawl, findNext, sameListing, sendCrawl } from "../src/crawler";
+import { type Http, type PageDeps, type PageJob, type PageScrape, crawlLinkedIn, crawlListing, crawlPages, describeCrawl, findNext, isAllowedDetailUrl, sameListing, sendCrawl } from "../src/crawler";
 
 // ---------------------------------------------------------------- fakes (copied from crawler.test.ts, plus parentElement)
 
@@ -99,11 +99,48 @@ describe("sameListing", () => {
 
 describe("findNext", () => {
   test("a next link that leaves the listing is refused and says why", () => {
-    for (const href of ["//evil.com/search?page=2", "https://a.com@evil.com/", "/admin", "/search/../admin", "data:text/html,x", "javascript:void(0)", "JaVaScRiPt:void(0)", "vbscript:x"]) {
+    for (const href of ["//evil.com/search?page=2", "https://a.com@evil.com/", "/admin", "/search/../admin"]) {
       const s = findNext(fakeDoc(() => [fel("a", { rel: "next", href })]), page);
-      expect([href, s.kind]).not.toEqual([href, "load"]);
+      expect([href, s.kind]).toEqual([href, "none"]);
       const s2 = findNext(fakeDoc(() => [fel("a", { href }, "Next")]), page);
-      expect([href, s2.kind]).not.toEqual([href, "load"]);
+      expect([href, s2.kind]).toEqual([href, "none"]);
+    }
+    for (const href of [
+      "data:text/html,x",
+      "DATA:text/html,<script>alert(1)</script>",
+      "javascript:void(0)",
+      "JaVaScRiPt:void(0)",
+      "java\tscript:alert(1)",
+      "vbscript:x",
+      "  VbScRiPt:msgbox(1)",
+    ]) {
+      const s = findNext(fakeDoc(() => [fel("a", { rel: "next", href })]), page);
+      expect([href, s.kind]).toEqual([href, "none"]);
+      if (s.kind === "none") expect(s.why).toBeTruthy();
+      const s2 = findNext(fakeDoc(() => [fel("a", { href }, "Next")]), page);
+      expect([href, s2.kind]).toEqual([href, "none"]);
+      if (s2.kind === "none") expect(s2.why).toBeTruthy();
+    }
+  });
+
+  test("crawlPages and crawlLinkedIn never click script-scheme pagination anchors and record a crawl note", async () => {
+    for (const href of ["javascript:void(0)", "vbscript:msgbox(1)", "data:text/html,<b>x</b>"]) {
+      const anchor = fel("a", { href }, "Next");
+      const r = await crawlPages(fakeDoc(() => [anchor]), page, { scrape: () => [job(1)], sleep: noSleep }, { delayMs: 0 });
+      expect(anchor.clicked).toBe(0);
+      expect(r.complete).toBe(false);
+      expect(r.notes.some(n => n.includes("unsupported scheme"))).toBe(true);
+
+      const liAnchor = fel("a", { href }, "Next");
+      const li = await crawlLinkedIn(
+        fakeDoc(() => [liAnchor]),
+        "https://www.linkedin.com/jobs/search-results/?keywords=go",
+        { scrape: () => [{ title: "Engineer", company: "Acme", location: "Remote", url: "https://www.linkedin.com/jobs/view/4499000011/", snippet: "full ".repeat(100) }], sleep: noSleep },
+        { delayMs: 0 },
+      );
+      expect(liAnchor.clicked).toBe(0);
+      expect(li.complete).toBe(false);
+      expect(li.notes.some(n => n.includes("unsupported scheme"))).toBe(true);
     }
   });
 
@@ -485,6 +522,99 @@ describe("crawlPages: what it reports as complete", () => {
     expect(r.parts).toBe(1);
     expect(r.complete).toBe(false);
     expect(next.clicked).toBe(0);
+  });
+});
+
+describe("isAllowedDetailUrl and credentialed detail gating", () => {
+  const listing = "https://portal.acme.com/careers/search?q=go";
+
+  test("allows same-origin posting URLs that match career prefix or namesPosting with a positive job path", () => {
+    for (const ok of [
+      "https://portal.acme.com/careers/staff-go-engineer",
+      "https://portal.acme.com/careers/jobs/12345",
+      "https://portal.acme.com/jobs/12345",
+      "https://portal.acme.com/positions/backend-engineer-1234",
+      "https://portal.acme.com/openings/5c561bd0-c180-4ee1-b079-647f3c20bdc0",
+      "https://portal.acme.com/jobs/12345-security-engineer",
+      "https://portal.acme.com/jobs/12345-account-executive",
+    ]) {
+      expect([ok, isAllowedDetailUrl(listing, ok)]).toEqual([ok, true]);
+    }
+  });
+
+  test("rejects denied account, admin, API, auth, billing, profile, traversal, and non-job paths", () => {
+    for (const bad of [
+      "https://portal.acme.com/account",
+      "https://portal.acme.com/account/settings",
+      "https://portal.acme.com/account/12345",
+      "https://portal.acme.com/admin",
+      "https://portal.acme.com/admin/jobs/12345",
+      "https://portal.acme.com/api/v1/jobs/12345",
+      "https://portal.acme.com/auth/login?jobId=12345",
+      "https://portal.acme.com/billing/invoices/12345",
+      "https://portal.acme.com/profile/12345",
+      "https://portal.acme.com/careers/account",
+      "https://portal.acme.com/careers/billing",
+      "https://portal.acme.com/jobs/../admin/12345",
+      "https://portal.acme.com/jobs/%2e%2e/admin",
+      "https://portal.acme.com/jobs/%61dmin/12345",
+      "https://portal.acme.com/dashboard/12345",
+      "https://portal.acme.com/careers",
+      "https://other.acme.com/jobs/12345",
+      "http://portal.acme.com/jobs/12345",
+      "https://user:pass@portal.acme.com/jobs/12345",
+      "javascript:alert(1)",
+    ]) {
+      expect([bad, isAllowedDetailUrl(listing, bad)]).toEqual([bad, false]);
+    }
+  });
+
+  test("crawlPages skips denied paths and discards generic authenticated HTML bodies without job containers or JSON-LD", async () => {
+    const fetched: string[] = [];
+    const jobs: PageJob[] = [
+      { title: "Account Page", company: "Acme", location: "", url: "https://portal.acme.com/account/settings", snippet: "" },
+      { title: "Admin Route", company: "Acme", location: "", url: "https://portal.acme.com/admin/jobs/999", snippet: "" },
+      { title: "API Route", company: "Acme", location: "", url: "https://portal.acme.com/api/v1/jobs/999", snippet: "" },
+      { title: "Generic HTML Job", company: "Acme", location: "", url: "https://portal.acme.com/jobs/101", snippet: "" },
+      { title: "Valid Container Job", company: "Acme", location: "", url: "https://portal.acme.com/jobs/102", snippet: "" },
+    ];
+    const mkBodyDoc = (text: string): Document => {
+      const main = { nodeType: 1, localName: "main", childNodes: [{ nodeType: 3, textContent: text }], getAttribute: () => null };
+      const body = { nodeType: 1, localName: "body", childNodes: [main], getAttribute: () => null };
+      return {
+        body,
+        querySelector: (s: string) => (s === "main" ? main : s === "body" ? body : null),
+        querySelectorAll: () => [],
+      } as unknown as Document;
+    };
+    const mkJobDescDoc = (text: string): Document => {
+      const jd = { nodeType: 1, localName: "div", childNodes: [{ nodeType: 3, textContent: text }], getAttribute: (n: string) => (n === "class" ? "job-description" : null) };
+      const body = { nodeType: 1, localName: "body", childNodes: [jd], getAttribute: () => null };
+      return {
+        body,
+        querySelector: (s: string) => (s.includes("job-description") ? jd : s === "body" ? body : null),
+        querySelectorAll: () => [],
+      } as unknown as Document;
+    };
+
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      listing,
+      {
+        scrape: () => jobs,
+        loadDetail: async url => {
+          fetched.push(url);
+          if (url.endsWith("/101")) return mkBodyDoc("Private account balance: $42,000. SSN: 123-45-6789.");
+          return mkJobDescDoc("Design and operate distributed Go services.");
+        },
+        sleep: noSleep,
+      },
+      { delayMs: 0 },
+    );
+
+    expect(fetched).toEqual(["https://portal.acme.com/jobs/101", "https://portal.acme.com/jobs/102"]);
+    expect(r.jobs.find(j => j.url.endsWith("/101"))!.snippet).toBe("");
+    expect(r.jobs.find(j => j.url.endsWith("/102"))!.snippet).toBe("Design and operate distributed Go services.");
   });
 });
 
