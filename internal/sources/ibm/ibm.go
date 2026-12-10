@@ -277,11 +277,8 @@ func (s *source) search(ctx context.Context, term string) (jobs []job, short int
 					srcutil.ErrTooManyPostings, total, MaxPostings)
 			}
 		}
-		if total == 0 {
-			return nil, 0, nil
-		}
 		rows := resp.Hits.Hits
-		if len(rows) == 0 {
+		if len(rows) == 0 && total > 0 {
 			return nil, 0, fmt.Errorf("%w: no hits at from=%d, with %d of %d read", ErrShape, from, from, total)
 		}
 		added := 0
@@ -299,6 +296,14 @@ func (s *source) search(ctx context.Context, term string) (jobs []job, short int
 			ids[id] = true
 			out = append(out, *h.Source)
 			added++
+		}
+		if page == 0 {
+			if err := srcutil.TotalCoversRows(total, len(out)); err != nil {
+				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
+			}
+		}
+		if total == 0 {
+			return nil, 0, nil
 		}
 		from += len(rows)
 		if from >= total {

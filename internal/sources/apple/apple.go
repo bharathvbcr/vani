@@ -317,6 +317,11 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 			jobNumbers[r.jobNumber] = true
 			rows = append(rows, r)
 		}
+		if page == 1 {
+			if err := srcutil.TotalCoversRows(count, len(jobNumbers)); err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrShape, err)
+			}
+		}
 		slots += len(onPage)
 		if len(jobNumbers) >= count || (slots >= count && slots-len(jobNumbers) <= page) {
 			return rows, nil
