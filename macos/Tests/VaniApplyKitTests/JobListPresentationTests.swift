@@ -52,6 +52,27 @@ final class JobListPresentationTests: XCTestCase {
         }
     }
 
+    func testOneThousandJobsWithLargeGroupsScaleLinearly() {
+        // 1,000 jobs across 5 groups (200 per group) exposes quadratic sibling construction.
+        let jobs = (0..<1_000).map { job("k\($0)", "Company \($0 % 5)", "Software Engineer") }
+        measure {
+            let g = PostingGroups(jobs)
+            XCTAssertEqual(g.groups.count, 5)
+            XCTAssertEqual(g.others(of: "k0").count, 199)
+        }
+    }
+
+    func testFiveThousandJobsWithLargeGroupsScaleLinearly() {
+        // 5,000 jobs across 10 groups (500 per group) verifies O(N) construction at max page size.
+        let jobs = (0..<5_000).map { job("k\($0)", "Company \($0 % 10)", "Software Engineer") }
+        measure {
+            let g = PostingGroups(jobs)
+            XCTAssertEqual(g.groups.count, 10)
+            XCTAssertEqual(g.others(of: "k0").count, 499)
+            XCTAssertEqual(g.others(of: "k0").first?.key, "k10")
+        }
+    }
+
     func testAlsoPostedWording() {
         XCTAssertNil(JobListPresentation.alsoPosted([]))
         XCTAssertEqual(JobListPresentation.alsoPosted([job("a", "A", "T", age: 12)]), "Also posted 12d ago")

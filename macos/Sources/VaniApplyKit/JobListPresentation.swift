@@ -9,44 +9,55 @@ import Foundation
 public struct PostingGroups: Sendable {
     /// Job keys by group, in the order each group first appears in the list.
     public let groups: [[String]]
-    private let siblingsByKey: [String: [Job]]
+    private let groupMembers: [[Job]]
+    private let groupIndexByKey: [String: Int]
 
     /// Groups by the normalized (company, title). A job with a blank company or
     /// title is its own group: two unnamed postings are not known to be one role.
     public init(_ jobs: [Job]) {
-        var order: [String] = []
-        var members: [String: [Job]] = [:]
         var slot: [String: Int] = [:]
+        slot.reserveCapacity(jobs.count)
         var out: [[String]] = []
+        var members: [[Job]] = []
+        out.reserveCapacity(jobs.count)
+        members.reserveCapacity(jobs.count)
         for job in jobs {
             guard let k = JobListPresentation.groupKey(company: job.company, title: job.title) else {
                 out.append([job.key])
+                members.append([job])
                 continue
             }
-            if members[k] == nil {
-                order.append(k)
-                slot[k] = out.count
-                out.append([])
+            if let idx = slot[k] {
+                out[idx].append(job.key)
+                members[idx].append(job)
+            } else {
+                let idx = out.count
+                slot[k] = idx
+                out.append([job.key])
+                members.append([job])
             }
-            members[k, default: []].append(job)
-            out[slot[k]!].append(job.key)
         }
-        var sib: [String: [Job]] = [:]
-        for k in order {
-            let all = members[k] ?? []
-            guard all.count > 1 else { continue }
+        var multiGroups: [[Job]] = []
+        var indexByKey: [String: Int] = [:]
+        for all in members where all.count > 1 {
+            let multiIdx = multiGroups.count
+            multiGroups.append(all)
             for job in all {
-                // A repeated key is one posting listed twice, not a sibling.
-                sib[job.key] = all.filter { $0.key != job.key }
+                indexByKey[job.key] = multiIdx
             }
         }
         groups = out
-        siblingsByKey = sib
+        groupMembers = multiGroups
+        groupIndexByKey = indexByKey
     }
 
     /// The other postings of the same role, in list order. Empty when this one
     /// stands alone or the key is unknown.
-    public func others(of key: String) -> [Job] { siblingsByKey[key] ?? [] }
+    public func others(of key: String) -> [Job] {
+        guard let idx = groupIndexByKey[key] else { return [] }
+        // A repeated key is one posting listed twice, not a sibling.
+        return groupMembers[idx].filter { $0.key != key }
+    }
 }
 
 /// A company's identity mark: up to two initials and a stable hue.

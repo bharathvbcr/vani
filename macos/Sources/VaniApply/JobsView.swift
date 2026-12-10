@@ -11,9 +11,12 @@ struct JobsView: View {
     /// ⌘A asks which slice of the top of the list to re-triage. It is not the system's Select All.
     @State private var askTopTriage = false
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
+    /// The rows ⌘A acts on: the list as it is drawn, duplicates hidden when that is on.
+    @State private var shownJobs: [Job] = []
 
     var body: some View {
         @Bindable var jobs = jobs
+        let prompt = RetriageBatchPresentation.topPrompt(shown: shownJobs.count)
         VStack(spacing: 0) {
             HStack {
                 ViewSwitcher()
@@ -120,29 +123,29 @@ struct JobsView: View {
             RetriageBatchConfirmSheet()
         }
         .background {
-            TopTriageKeyMonitor(canAsk: !topTriagePrompt.choices.isEmpty && !askTopTriage) {
+            TopTriageKeyMonitor(canAsk: !prompt.choices.isEmpty && !askTopTriage) {
                 askTopTriage = true
             }
             .frame(width: 0, height: 0)
         }
-        .confirmationDialog(topTriagePrompt.title, isPresented: $askTopTriage, titleVisibility: .visible) {
-            let shown = jobsOnScreen
-            ForEach(topTriagePrompt.choices, id: \.count) { choice in
-                Button(choice.label) { jobs.selectTopForTriage(choice.count, in: shown) }
+        .confirmationDialog(prompt.title, isPresented: $askTopTriage, titleVisibility: .visible) {
+            ForEach(prompt.choices, id: \.count) { choice in
+                Button(choice.label) { jobs.selectTopForTriage(choice.count, in: shownJobs) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(verbatim: topTriagePrompt.message)
+            Text(verbatim: prompt.message)
+        }
+        .onChange(of: jobs.page, initial: true) {
+            refreshShownJobs()
+        }
+        .onChange(of: hideDuplicates) {
+            refreshShownJobs()
         }
     }
 
-    /// The rows ⌘A and the Triage menu act on: the list as it is drawn, duplicates hidden when that is on.
-    private var jobsOnScreen: [Job] {
-        hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
-    }
-
-    private var topTriagePrompt: RetriageBatchPresentation.TopPrompt {
-        RetriageBatchPresentation.topPrompt(shown: jobsOnScreen.count)
+    private func refreshShownJobs() {
+        shownJobs = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
     }
 }
 
@@ -341,12 +344,12 @@ struct ExportPanels {
 private struct ExportMenu: View {
     @Environment(JobsModel.self) private var jobs
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
+    @State private var onScreenKeys: [String] = []
 
     var body: some View {
-        let onScreen = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
         let pageTotal = jobs.page?.total ?? 0
-        let total = OnScreenExport.menuTotal(hideDuplicates: hideDuplicates, onScreenCount: onScreen.count, pageTotal: pageTotal)
-        let keys = onScreen.map(\.key)
+        let total = OnScreenExport.menuTotal(hideDuplicates: hideDuplicates, onScreenCount: onScreenKeys.count, pageTotal: pageTotal)
+        let keys = onScreenKeys
         let selected = jobs.selectedJobs.map(\.key)
         Menu {
             ForEach(JobsClient.exportSizes.filter { $0 < total }, id: \.self) { n in
@@ -370,6 +373,17 @@ private struct ExportMenu: View {
         }
         .disabled(jobs.exporting || jobs.page == nil)
         .help(exportHelp)
+        .onChange(of: jobs.page, initial: true) {
+            refreshOnScreenKeys()
+        }
+        .onChange(of: hideDuplicates) {
+            refreshOnScreenKeys()
+        }
+    }
+
+    private func refreshOnScreenKeys() {
+        let onScreen = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
+        onScreenKeys = onScreen.map(\.key)
     }
 
     /// Names the countries this export will write, so the menu says what the file holds.
@@ -385,13 +399,13 @@ private struct ExportMenu: View {
 private struct TriageTopMenu: View {
     @Environment(JobsModel.self) private var jobs
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
+    @State private var shownJobs: [Job] = []
 
     var body: some View {
-        let shown = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
-        let choices = RetriageBatchPresentation.topPrompt(shown: shown.count).choices
+        let choices = RetriageBatchPresentation.topPrompt(shown: shownJobs.count).choices
         Menu {
             ForEach(choices, id: \.count) { choice in
-                Button(choice.label) { jobs.selectTopForTriage(choice.count, in: shown) }
+                Button(choice.label) { jobs.selectTopForTriage(choice.count, in: shownJobs) }
                     .accessibilityIdentifier("triage.top.\(choice.count)")
             }
         } label: {
@@ -400,6 +414,16 @@ private struct TriageTopMenu: View {
         .disabled(choices.isEmpty)
         .help("Re-triage the first of these many roles in this list, in its current order (⌘A)")
         .accessibilityIdentifier("triage.top")
+        .onChange(of: jobs.page, initial: true) {
+            refreshShownJobs()
+        }
+        .onChange(of: hideDuplicates) {
+            refreshShownJobs()
+        }
+    }
+
+    private func refreshShownJobs() {
+        shownJobs = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
     }
 }
 
@@ -1160,6 +1184,9 @@ private struct JobList: View {
     @State private var visibleRows = VisibleRowsTracker()
     /// Counts presses of the list's Back to top button; `ListTopScroller` scrolls on each change.
     @State private var topRequests = 0
+    @State private var postingGroups = PostingGroups([])
+    @State private var shownJobs: [Job] = []
+    @State private var loadedByKey: [String: Job] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1209,7 +1236,7 @@ private struct JobList: View {
                             TriageNowButton(waiting: waiting)
                         }
                     }
-                } else if hideDuplicates && Job.hidingPossibleDuplicates(jobs.jobs).isEmpty {
+                } else if hideDuplicates && shownJobs.isEmpty {
                     ContentUnavailableView {
                         Label("Only possible duplicates here", systemImage: "square.on.square")
                     } description: {
@@ -1222,13 +1249,9 @@ private struct JobList: View {
                     // acting on the one open job key; a repost is noted on its rows and
                     // listed in the detail. Several selected rows (⌘-click, ⇧-click)
                     // open the selection pane instead, whose action is the batch re-triage.
-                    let postings = PostingGroups(jobs.jobs)
-                    let shown = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
-                    // Targets are named from the whole loaded list, hidden rows included.
-                    let loaded = Dictionary(jobs.jobs.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
                     ScrollViewReader { proxy in
-                        List(shown, selection: $jobs.selectedKeys) { job in
-                            JobRow(job: job, others: postings.others(of: job.key), duplicates: job.duplicateBadges(loaded: loaded))
+                        List(shownJobs, selection: $jobs.selectedKeys) { job in
+                            JobRow(job: job, others: postingGroups.others(of: job.key), duplicates: job.duplicateBadges(loaded: loadedByKey))
                                 .tag(job.key)
                                 .onAppear { visibleRows.rows.appeared(job.key) }
                                 .onDisappear { visibleRows.rows.disappeared(job.key) }
@@ -1249,11 +1272,11 @@ private struct JobList: View {
                         }
                         .background {
                             ListTopScroller(request: topRequests, animated: !reduceMotion) {
-                                if let first = shown.first { proxy.scrollTo(first.key, anchor: .top) }
+                                if let first = shownJobs.first { proxy.scrollTo(first.key, anchor: .top) }
                             }
                         }
                         .overlay(alignment: .bottomTrailing) {
-                            BackToTopOverlay(tracker: visibleRows, first: shown.first?.key) { topRequests += 1 }
+                            BackToTopOverlay(tracker: visibleRows, first: shownJobs.first?.key) { topRequests += 1 }
                         }
                     }
                 }
@@ -1263,6 +1286,20 @@ private struct JobList: View {
                 footer(page)
             }
         }
+        .onChange(of: jobs.page, initial: true) {
+            rebuildDerivedState()
+        }
+        .onChange(of: hideDuplicates) {
+            shownJobs = hideDuplicates ? Job.hidingPossibleDuplicates(jobs.jobs) : jobs.jobs
+        }
+    }
+
+    private func rebuildDerivedState() {
+        let all = jobs.jobs
+        postingGroups = PostingGroups(all)
+        shownJobs = hideDuplicates ? Job.hidingPossibleDuplicates(all) : all
+        // Targets are named from the whole loaded list, hidden rows included.
+        loadedByKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// What the list is ordered by, and the states that change what it holds:
@@ -1651,27 +1688,24 @@ private struct JobDetail: View {
 }
 
 private struct JobDetailContent: View {
+    private struct OtherPostingsKey: Equatable {
+        let jobKey: String
+        let page: JobsPage?
+    }
+
     @Environment(JobsModel.self) private var jobs
     let job: Job
-    @State private var noteDraft = ""
-    @State private var savingNote = false
-    @State private var saveStatusMessage: String?
-    @State private var showDescription = true
-    @State private var noteOpen = false
     @State private var copiedDetails = false
     @State private var copiedTitle = false
-    @State private var copiedDescription = false
+    @State private var otherPostings: [Job] = []
     // While the note has focus, ⌘⌫ and ⌘S belong to the note, not to Hide and Save.
     @FocusState private var noteFocused: Bool
     /// The header card has scrolled out of view: offer the way back.
     @State private var headerScrolledOff = false
     private static let topID = "jobDetailTop"
 
-    private var noteBytes: Int { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count }
-    private var noteChanged: Bool { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != (job.note ?? "") }
-
     /// Other postings in the list of the same company and title.
-    private var otherPostings: [Job] {
+    private func computeOtherPostings() -> [Job] {
         guard let mine = JobListPresentation.groupKey(company: job.company, title: job.title) else { return [] }
         return jobs.jobs.filter {
             $0.key != job.key && JobListPresentation.groupKey(company: $0.company, title: $0.title) == mine
@@ -1720,11 +1754,10 @@ private struct JobDetailContent: View {
                     RetriageSection(job: job, shortcutEnabled: !noteFocused)
                     if let ranking = job.rankingBreakdown { rankingCard(ranking) }
                     if !job.keywordList.isEmpty { keywords }
-                    let others = otherPostings
-                    if !others.isEmpty { otherPostingsCard(others) }
+                    if !otherPostings.isEmpty { otherPostingsCard(otherPostings) }
                     facts
-                    note
-                    description
+                    JobNoteSection(job: job, noteFocused: $noteFocused)
+                    JobDescriptionSection(text: currentDescription, error: jobs.detailError)
                         .cardStyle()
                 }
                 .padding(20)
@@ -1733,28 +1766,8 @@ private struct JobDetailContent: View {
             }
             .backToTop(headerScrolledOff) { proxy.scrollTo(Self.topID, anchor: .top) }
         }
-        // This view is rebuilt for each job (.id), so the typed note lives in the model, keyed by job,
-        // and the model saves it when the selection moves away (JobsModel.selection).
-        .onAppear { noteDraft = jobs.noteDrafts[job.key] ?? job.note ?? "" }
-        .onChange(of: noteDraft) { _, text in jobs.editNote(job.key, text) }
-        .onDisappear { Task { await jobs.commitNote(job.key) } }
-        .onChange(of: noteFocused) { _, isFocused in
-            if !isFocused && noteChanged && noteBytes <= JobsClient.maxNoteBytes && !savingNote {
-                saveNoteAction()
-            }
-        }
-    }
-
-    private func saveNoteAction() {
-        savingNote = true
-        Task {
-            let success = await jobs.saveNote(job.key, noteDraft)
-            savingNote = false
-            if success {
-                saveStatusMessage = "Saved"
-                try? await Task.sleep(for: .seconds(2))
-                saveStatusMessage = nil
-            }
+        .onChange(of: OtherPostingsKey(jobKey: job.key, page: jobs.page), initial: true) {
+            otherPostings = computeOtherPostings()
         }
     }
 
@@ -2245,26 +2258,61 @@ private struct JobDetailContent: View {
         }
     }
 
-    /// A one-line prompt until there is a note or you start one; then the editor.
-    @ViewBuilder
-    private var note: some View {
-        if noteOpen || noteFocused || !noteDraft.isEmpty {
-            noteEditor
-        } else {
-            HStack(spacing: 8) {
-                Button {
-                    noteOpen = true
-                } label: {
-                    Label("Add a private note", systemImage: "square.and.pencil")
+    private func reasonTint(_ k: Job.Reason.Kind) -> Color {
+        switch k {
+        case .fits: .green
+        case .gap: .orange
+        case .check: .blue
+        case .other: .secondary
+        }
+    }
+}
+
+/// Private note prompt and editor isolated in its own view so keystrokes do not
+/// re-evaluate `JobDetailContent` or re-split the job description.
+private struct JobNoteSection: View {
+    @Environment(JobsModel.self) private var jobs
+    let job: Job
+    var noteFocused: FocusState<Bool>.Binding
+
+    @State private var noteDraft = ""
+    @State private var savingNote = false
+    @State private var saveStatusMessage: String?
+    @State private var noteOpen = false
+
+    private var noteBytes: Int { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count }
+    private var noteChanged: Bool { noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != (job.note ?? "") }
+
+    var body: some View {
+        Group {
+            if noteOpen || noteFocused.wrappedValue || !noteDraft.isEmpty {
+                noteEditor
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        noteOpen = true
+                    } label: {
+                        Label("Add a private note", systemImage: "square.and.pencil")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Write a note for this role. It stays on this Mac and is never sent to a model.")
+                    Text("Kept on this Mac; never sent to a model.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                    Spacer()
                 }
-                .buttonStyle(.borderless)
-                .help("Write a note for this role. It stays on this Mac and is never sent to a model.")
-                Text("Kept on this Mac; never sent to a model.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                Spacer()
+                .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
+        }
+        // JobDetailContent is rebuilt for each job (.id), so the typed note lives in the model,
+        // keyed by job, and the model saves it when the selection moves away (JobsModel.selection).
+        .onAppear { noteDraft = jobs.noteDrafts[job.key] ?? job.note ?? "" }
+        .onChange(of: noteDraft) { _, text in jobs.editNote(job.key, text) }
+        .onDisappear { Task { await jobs.commitNote(job.key) } }
+        .onChange(of: noteFocused.wrappedValue) { _, isFocused in
+            if !isFocused && noteChanged && noteBytes <= JobsClient.maxNoteBytes && !savingNote {
+                saveNoteAction()
+            }
         }
     }
 
@@ -2273,12 +2321,12 @@ private struct JobDetailContent: View {
             Text("Private note").font(.headline)
             VStack(alignment: .leading, spacing: 6) {
                 TextEditor(text: $noteDraft)
-                    .focused($noteFocused)
+                    .focused(noteFocused)
                     .font(.body)
                     .frame(minHeight: 56, maxHeight: 160)
                     .scrollContentBackground(.hidden)
-                    .onAppear { if noteOpen { noteFocused = true } }
-                    .onChange(of: noteFocused) { _, isFocused in
+                    .onAppear { if noteOpen { noteFocused.wrappedValue = true } }
+                    .onChange(of: noteFocused.wrappedValue) { _, isFocused in
                         // An empty note that lost focus folds back to the prompt.
                         if !isFocused && noteDraft.isEmpty { noteOpen = false }
                     }
@@ -2299,7 +2347,7 @@ private struct JobDetailContent: View {
                         saveNoteAction()
                     }
                     .disabled(!noteChanged || noteBytes > JobsClient.maxNoteBytes || savingNote)
-                    .keyboardShortcut(noteFocused ? KeyboardShortcut("s") : nil)
+                    .keyboardShortcut(noteFocused.wrappedValue ? KeyboardShortcut("s") : nil)
                     .help("Save the note (⌘S while typing)")
                 }
                 .font(.caption)
@@ -2309,12 +2357,35 @@ private struct JobDetailContent: View {
         .cardStyle(padding: 12)
     }
 
-    @ViewBuilder
-    private var description: some View {
+    private func saveNoteAction() {
+        savingNote = true
+        Task {
+            let success = await jobs.saveNote(job.key, noteDraft)
+            savingNote = false
+            if success {
+                saveStatusMessage = "Saved"
+                try? await Task.sleep(for: .seconds(2))
+                saveStatusMessage = nil
+            }
+        }
+    }
+}
+
+/// Job description disclosure isolated in its own view with cached paragraph splitting
+/// and word count, so unrelated detail updates do not re-split posting text.
+private struct JobDescriptionSection: View {
+    let text: String?
+    let error: String?
+
+    @State private var showDescription = true
+    @State private var copiedDescription = false
+    @State private var paragraphs: [String] = []
+    @State private var wordCount = 0
+
+    var body: some View {
         DisclosureGroup(isExpanded: $showDescription) {
-            if let text = currentDescription {
+            if text != nil {
                 // Posting text is shown verbatim, a paragraph at a time.
-                let paragraphs = JobListPresentation.paragraphs(text)
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if paragraphs.isEmpty {
                         Text("The board gave no description.").foregroundStyle(.secondary)
@@ -2326,7 +2397,7 @@ private struct JobDetailContent: View {
                     }
                 }
                 .padding(.top, 8)
-            } else if let err = jobs.detailError {
+            } else if let err = error {
                 Text(verbatim: err).foregroundStyle(.red)
             } else {
                 ProgressView().controlSize(.small)
@@ -2334,14 +2405,13 @@ private struct JobDetailContent: View {
         } label: {
             HStack {
                 Text("Job description")
-                if let text = currentDescription, !text.isEmpty {
-                    let words = text.split(whereSeparator: \.isWhitespace).count
-                    Text("· \(words) words")
+                if let text, !text.isEmpty {
+                    Text("· \(wordCount) words")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let text = currentDescription, !text.isEmpty {
+                if let text, !text.isEmpty {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(text, forType: .string)
@@ -2359,14 +2429,14 @@ private struct JobDetailContent: View {
                 }
             }
         }
-    }
-
-    private func reasonTint(_ k: Job.Reason.Kind) -> Color {
-        switch k {
-        case .fits: .green
-        case .gap: .orange
-        case .check: .blue
-        case .other: .secondary
+        .onChange(of: text, initial: true) {
+            if let text {
+                paragraphs = JobListPresentation.paragraphs(text)
+                wordCount = text.isEmpty ? 0 : text.split(whereSeparator: \.isWhitespace).count
+            } else {
+                paragraphs = []
+                wordCount = 0
+            }
         }
     }
 }
