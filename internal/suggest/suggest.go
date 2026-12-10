@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/decide"
 )
@@ -112,9 +113,31 @@ type Engine struct {
 	Answerer Answerer
 	// Triage bounds the whole triage phase; default DefaultTriage.
 	Triage time.Duration
+	// Words holds the owner's identifying-word matcher (e.g. track.Words) used
+	// for fail-closed personal-data checks before triage, drafting, and answering.
+	Words llmbackend.IdentifyingWordMatcher
 	// Record, when set, is called once per completed Run with its counts-only
 	// outcome (outcome.go). It must not block for long and must not fail the run.
 	Record func(Outcome)
+}
+
+// personalDataReason is the reason on a field refused for personal data.
+const personalDataReason = "Personal data was detected in this question or posting, so Vani did not send it to a model. Answer it yourself."
+
+func (e Engine) wordsFor(ctx context.Context) llmbackend.IdentifyingWordMatcher {
+	if e.Words != nil {
+		return e.Words
+	}
+	return llmbackend.IdentifyingWords(ctx)
+}
+
+func hasPersonalOption(options []string, w llmbackend.IdentifyingWordMatcher) bool {
+	for _, o := range options {
+		if fieldtriage.PersonalShape(o) || (w != nil && len(w.FoundOwner(o)) > 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrBadRequest marks a request the engine refuses before asking anything.
@@ -185,10 +208,15 @@ func (e Engine) Run(ctx context.Context, req Request) ([]Suggestion, error) {
 		return nil, err
 	}
 	start := time.Now()
-	out := e.triage(ctx, req.Fields)
+	words := e.wordsFor(ctx)
+	if words != nil {
+		ctx = llmbackend.WithIdentifyingWords(ctx, words)
+	}
+	out := e.triage(ctx, req.Fields, req.Job.Company, words)
 	triaged := time.Since(start)
 
 	hasPosting := utf8.RuneCountInString(req.Job.Description) >= MinDescriptionRunes
+	postingPII := draft.PersonalJob(req.Job, words)
 	// drafted counts drafts that came back: only those use up the page's cap.
 	// attempts counts drafts asked for, so a provider that fails every one cannot
 	// spend without bound: at most MaxDrafts+ExtraAttempts are tried per page.
@@ -212,6 +240,8 @@ func (e Engine) Run(ctx context.Context, req Request) ([]Suggestion, error) {
 			switch c := draft.Pinned(f.Label, f.Options); {
 			case c != "":
 				s.Category, s.Status, s.Reason = c, Manual, manualReason[c]
+			case fieldtriage.Personal(f.Label) || fieldtriage.PersonalShape(f.Label) || (words != nil && len(words.FoundOwner(f.Label)) > 0) || hasPersonalOption(f.Options, words) || postingPII:
+				s.Status, s.Code, s.Reason = Manual, draft.CodePersonalData, personalDataReason
 			case e.Answerer == nil || (f.Kind == fieldtriage.KindChoice && !answerableChoice[s.Category]):
 				s.Status, s.Reason = Manual, manualReason[s.Category]
 				if s.Reason == "" { // an essay reading of a choice has no stock reason
@@ -232,6 +262,10 @@ func (e Engine) Run(ctx context.Context, req Request) ([]Suggestion, error) {
 		}
 		if c := draft.NeverDrafted(req.Fields[i].Label); c != "" {
 			s.Category, s.Status, s.Reason = c, Manual, manualReason[c]
+			continue
+		}
+		if draft.PersonalLabelForCompany(req.Fields[i].Label, req.Job.Company) || (words != nil && len(words.FoundOwner(req.Fields[i].Label)) > 0) || postingPII {
+			s.Status, s.Code, s.Reason = Manual, draft.CodePersonalData, personalDataReason
 			continue
 		}
 		words, short := WordsFor(req.Fields[i].MaxChars)
@@ -265,6 +299,10 @@ func (e Engine) Run(ctx context.Context, req Request) ([]Suggestion, error) {
 					// The drafter pinned a category the triage did not: keep it for the applicant.
 					c := draft.CategoryOf(err)
 					s.Category, s.Status, s.Reason = c, Manual, manualReason[c]
+					continue
+				}
+				if code == draft.CodePersonalData {
+					s.Status, s.Code, s.Reason = Manual, draft.CodePersonalData, personalDataReason
 					continue
 				}
 				s.Status, s.Code, s.Kind, s.Reason = Failed, code, draft.KindOf(err), err.Error()
@@ -348,6 +386,10 @@ func (e Engine) answerPage(ctx context.Context, req Request, out []Suggestion, i
 		bc.turns = draft.TurnsOf(err)
 		for _, i := range idx {
 			s := &out[i]
+			if code == draft.CodePersonalData {
+				s.Status, s.Code, s.Reason = Manual, draft.CodePersonalData, personalDataReason
+				continue
+			}
 			s.Status, s.Code, s.Kind, s.Reason = Failed, code, draft.KindOf(err), err.Error()
 		}
 		return bc
@@ -449,8 +491,9 @@ func fit(text string, maxChars int) (string, bool) {
 }
 
 // triage fills Category for every field, and Status for fields it settles
-// itself: guarded labels (never asked) and unread ones (unsure).
-func (e Engine) triage(ctx context.Context, fields []fieldtriage.Field) []Suggestion {
+// itself: guarded labels (never asked), personal-data labels (never asked),
+// and unread ones (unsure).
+func (e Engine) triage(ctx context.Context, fields []fieldtriage.Field, company string, words llmbackend.IdentifyingWordMatcher) []Suggestion {
 	timeout := e.Triage
 	if timeout <= 0 {
 		timeout = DefaultTriage
@@ -467,6 +510,10 @@ func (e Engine) triage(ctx context.Context, fields []fieldtriage.Field) []Sugges
 		// plain essay prompt (draft.NeverDrafted): that one the model reads.
 		if g := fieldtriage.Guard(f.Label); g != "" && draft.NeverDrafted(f.Label) != "" {
 			out[i].Category, out[i].Status, out[i].Reason = g, Manual, guardedReason(g)
+			continue
+		}
+		if draft.PersonalLabelForCompany(f.Label, company) || (words != nil && len(words.FoundOwner(f.Label)) > 0) {
+			out[i].Status, out[i].Code, out[i].Reason = Manual, draft.CodePersonalData, personalDataReason
 			continue
 		}
 		wg.Add(1)

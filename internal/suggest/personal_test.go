@@ -141,17 +141,29 @@ func TestNoPersonalDataOrPinnedFieldReachesTheBatchedPrompt(t *testing.T) {
 			t.Errorf("an option reached the decision model: %q", s)
 		}
 	}
-	// The same drafter does send the notes to a motivation essay: the seam is live,
-	// so their absence above is the batch's doing and not an empty fixture.
+	// Motivation notes containing contact shapes are now refused fail-closed at
+	// llmbackend.TurnReply before any provider egress; clean notes still reach a
+	// motivation essay (so their absence from the batch above is the batch's doing).
+	blocked := &recProvider{text: "I want to build reliable infrastructure at Modal."}
+	bd, err := draft.New(blocked, draft.Config{Model: "m", MotivationNotes: notesWithContact, Timeout: 2 * time.Second}, kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bd.Draft(context.Background(), draft.Request{Question: "Why Modal?", Job: draft.Job{Company: "Modal", Title: "Engineer", Description: "Build Python services."}}); err == nil {
+		t.Fatal("motivation notes with contact info reached the provider; expected personal_data refusal")
+	}
+	if len(blocked.reqs) != 0 {
+		t.Fatalf("blocked provider received %d requests, want 0", len(blocked.reqs))
+	}
 	essay := &recProvider{text: "I want to build reliable infrastructure at Modal."}
-	ed, err := draft.New(essay, draft.Config{Model: "m", MotivationNotes: notesWithContact, Timeout: 2 * time.Second}, kb)
+	ed, err := draft.New(essay, draft.Config{Model: "m", MotivationNotes: "I care about reliable infrastructure.", Timeout: 2 * time.Second}, kb)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ed.Draft(context.Background(), draft.Request{Question: "Why Modal?", Job: draft.Job{Company: "Modal", Title: "Engineer", Description: "Build Python services."}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(essay.sent(), secretMail) {
+	if !strings.Contains(essay.sent(), "care about reliable") {
 		t.Fatal("the notes did not reach a motivation essay: the test's leak path is not live")
 	}
 	if strings.Contains(essay.sent(), secretCity) {

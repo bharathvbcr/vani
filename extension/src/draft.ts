@@ -44,7 +44,7 @@ export interface JobInfo {
 export type DraftCode =
   | "bad_request" | "budget_exhausted" | "timeout" | "provider" | "empty_reply" | "ungrounded"
   | "config" | "kb" | "account" | "unsupported" | "unreachable" | "bad_reply" | "busy"
-  | "truncated" | "refused" | "not_drafted";
+  | "truncated" | "refused" | "not_drafted" | "personal_data";
 
 /** What an `ungrounded` refusal found unbacked (draft.Kind* in vani's internal/draft). */
 export type UngroundedKind = "figure" | "years" | "credential" | "acronym";
@@ -80,7 +80,7 @@ export function ungroundedHelp(kind?: UngroundedKind): string {
 
 const HOST_CODES: ReadonlySet<string> = new Set([
   "bad_request", "budget_exhausted", "timeout", "provider", "empty_reply", "ungrounded", "config", "kb", "account", "unsupported",
-  "truncated", "refused", "not_drafted",
+  "truncated", "refused", "not_drafted", "personal_data",
 ]);
 
 /** What to tell the user for each failure. */
@@ -101,6 +101,7 @@ export const DRAFT_HELP: Record<DraftCode, string> = {
   truncated: "The model ran out of room before the draft was finished, so it was not used. Try again.",
   refused: "The model declined to write this answer. Write it yourself.",
   not_drafted: "Vani does not draft this question (work authorization or self-identification). Answer it yourself.",
+  personal_data: "Personal data was detected in this question or job posting, so Vani refused to send it to a model. Write this answer yourself.",
 };
 
 /** What to tell the user for a failed reply: DRAFT_HELP, naming what was unbacked for an `ungrounded` one. */

@@ -66,7 +66,7 @@ const RENDERED_DESCRIPTION = '[data-automation-id="jobPostingDescription"]';
 const RENDERED_ID = '[data-automation-id="requisitionId"] dd';
 // Description bodies of boards that render one, read when there is no JSON-LD posting
 // (modern Greenhouse's og:description is only the location) and they are longer.
-const DESCRIPTION_BODY = ".job__description, [class*='job__description'], .ashby-job-posting-description, .job-post-content, #content, [data-qa='job-description']";
+const DESCRIPTION_BODY = ".job__description, [class*='job__description'], .ashby-job-posting-description, .job-post-content, [data-qa='job-description']";
 /** Rendered text read from one element, so a huge page cannot stall a scan. */
 const MAX_RENDERED_CHARS = 200_000;
 
@@ -274,9 +274,9 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   const title = heading || text(jp?.title) || ashbyHeading || (metaOk ? ogTitle : "") || (navigated || rendersPosting ? "" : doc.title);
   let description = jp ? htmlToText(text(jp.description), doc) : metaOk ? meta("og:description") || meta("description") : "";
 
-  // The rendered posting (Workday) replaces a shorter description. A generic description
-  // body only stands in for og/meta text (modern Greenhouse's og:description is only the
-  // location), never for a JSON-LD posting: a wrapper such as #content can hold a whole form.
+  // The rendered posting (Workday) replaces a shorter description. Explicit job-description
+  // selectors only stand in for og/meta text (modern Greenhouse's og:description is only the
+  // location), never for a JSON-LD posting and never generic wrappers such as #content.
   const bodies = jp ? [renderedBody] : [renderedBody, clean(doc.querySelector(DESCRIPTION_BODY)?.textContent).slice(0, MAX_RENDERED_CHARS)];
   for (const body of bodies) {
     if (body.length > description.length) description = body;

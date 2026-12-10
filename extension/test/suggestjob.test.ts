@@ -219,7 +219,7 @@ describe("every code vani suggest and vani draft add says something honest", () 
   const asked = new Set(["f0"]);
 
   test("a job-level failure uses our sentence for draft's codes and suggest's, and the host's text for an unknown one", () => {
-    for (const code of ["kb", "truncated", "refused", "not_drafted", "empty_reply", "account", "attempts_exhausted", "too_long", "no_evidence"]) {
+    for (const code of ["kb", "truncated", "refused", "not_drafted", "personal_data", "empty_reply", "account", "attempts_exhausted", "too_long", "no_evidence"]) {
       const r = parseSuggestReply({ error: "internal detail 0x7f", code }, asked);
       expect(r.ok).toBe(false);
       if (r.ok) continue;
@@ -234,7 +234,7 @@ describe("every code vani suggest and vani draft add says something honest", () 
   });
 
   test("a row without a reason gets the sentence for its code; a row with one keeps it", () => {
-    const rows = ["attempts_exhausted", "too_long", "kb", "truncated", "refused", "not_drafted", "no_evidence", "answer_cap", "too_large"].map((code, i) => ({ id: "f0", status: i < 2 ? "skipped" : "failed", code }));
+    const rows = ["attempts_exhausted", "too_long", "kb", "truncated", "refused", "not_drafted", "personal_data", "no_evidence", "answer_cap", "too_large"].map((code, i) => ({ id: "f0", status: i < 2 ? "skipped" : "failed", code }));
     for (const f of rows) {
       const r = parseSuggestReply({ fields: [f] }, asked);
       if (!r.ok) throw new Error("not a suggestion");

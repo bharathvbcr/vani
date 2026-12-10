@@ -13,10 +13,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
+	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -189,6 +191,9 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 	Shape(b.p, &req)
 	reply, err := TurnReply(ctx, b.p, req)
 	if err != nil {
+		if errors.Is(err, ErrPersonalData) {
+			return allSlots(b.name, q, decide.SlotReading{Reading: decide.Refused, Detail: "personal_data"}), err
+		}
 		if status := requestRejected(err); status != 0 && ctx.Err() == nil {
 			// A reading, not an error: the router turns any error into Unavailable,
 			// which keeps the posting Live to be re-asked every run.
@@ -321,10 +326,92 @@ func (r Reply) Truncated() bool { return r.Stop == llm.StopMaxTokens }
 // Refused reports that the model declined to answer.
 func (r Reply) Refused() bool { return r.Stop == llm.StopRefusal }
 
+// ErrPersonalData is returned by TurnReply before network egress when an
+// outgoing prompt contains a contact shape (email or phone number) or a
+// configured owner identifying word.
+var ErrPersonalData = errors.New("llmbackend: personal data detected in outgoing prompt")
+
+// maxAuditRunes bounds one text block scanned by the egress audit.
+const maxAuditRunes = 512_000
+
+// IdentifyingWordMatcher matches configured owner identifying words (satisfied
+// by track.Words). Using an interface avoids an import cycle through
+// internal/config -> internal/draft -> internal/decide/llmbackend.
+type IdentifyingWordMatcher interface {
+	FoundOwner(string) []string
+}
+
+type identifyingWordsKey struct{}
+
+type matcherBox struct{ m IdentifyingWordMatcher }
+
+var globalIdentifyingWords atomic.Pointer[matcherBox]
+
+// WithIdentifyingWords attaches an owner identifying-word matcher to ctx for
+// TurnReply's fail-closed egress audit.
+func WithIdentifyingWords(ctx context.Context, w IdentifyingWordMatcher) context.Context {
+	return context.WithValue(ctx, identifyingWordsKey{}, w)
+}
+
+// SetIdentifyingWords configures a process-wide owner identifying-word matcher
+// for TurnReply's egress audit when ctx carries none. Pass nil to clear.
+func SetIdentifyingWords(w IdentifyingWordMatcher) {
+	if w == nil {
+		globalIdentifyingWords.Store(nil)
+		return
+	}
+	globalIdentifyingWords.Store(&matcherBox{m: w})
+}
+
+// IdentifyingWords returns the owner identifying-word matcher active for ctx
+// (context-scoped first, then process-wide), or nil when none is configured.
+func IdentifyingWords(ctx context.Context) IdentifyingWordMatcher {
+	if ctx != nil {
+		if w, ok := ctx.Value(identifyingWordsKey{}).(IdentifyingWordMatcher); ok && w != nil {
+			return w
+		}
+	}
+	if p := globalIdentifyingWords.Load(); p != nil && p.m != nil {
+		return p.m
+	}
+	return nil
+}
+
+// auditRequest inspects every text payload in req before network egress and
+// fails closed with ErrPersonalData on any contact shape (email or phone) or
+// configured owner identifying word.
+func auditRequest(ctx context.Context, req llm.Request) error {
+	words := IdentifyingWords(ctx)
+	check := func(text string) bool {
+		if text == "" {
+			return false
+		}
+		if fieldtriage.ContactShapeWindowed(text, maxAuditRunes) {
+			return true
+		}
+		if words != nil && len(words.FoundOwner(text)) > 0 {
+			return true
+		}
+		return false
+	}
+	if check(req.System) {
+		return ErrPersonalData
+	}
+	for _, m := range req.Messages {
+		if check(m.Text()) {
+			return ErrPersonalData
+		}
+	}
+	return nil
+}
+
 // TurnReply is Turn that also returns the stop reason, for a caller whose
 // output must not be accepted cut off (an answer draft). Turn keeps ignoring it
 // so the decision and resume callers behave as before.
 func TurnReply(ctx context.Context, p llm.Provider, req llm.Request) (Reply, error) {
+	if err := auditRequest(ctx, req); err != nil {
+		return Reply{}, err
+	}
 	st, err := p.Stream(ctx, req)
 	if err != nil {
 		return Reply{}, fmt.Errorf("llmbackend: %w", err)

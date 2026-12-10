@@ -52,13 +52,22 @@ describe("parseDraftReply", () => {
   });
 
   test("every host error code is kept; an unknown code reads as provider", () => {
-    for (const code of ["bad_request", "budget_exhausted", "timeout", "provider", "empty_reply", "ungrounded", "config", "kb", "account", "unsupported"]) {
+    for (const code of ["bad_request", "budget_exhausted", "timeout", "provider", "empty_reply", "ungrounded", "config", "kb", "account", "unsupported", "not_drafted", "personal_data"]) {
       const r = parseDraftReply({ error: "x", code });
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.code).toBe(code as typeof r.code);
     }
     const r = parseDraftReply({ error: "x", code: "weird" });
     expect(!r.ok && r.code).toBe("provider");
+  });
+
+  test("personal_data refusal maps to a clear user explanation", () => {
+    const r = parseDraftReply({ error: "draft: personal data detected", code: "personal_data" });
+    expect(r).toEqual({ ok: false, code: "personal_data", error: "draft: personal data detected" });
+    if (r.ok) throw new Error("not a failure");
+    expect(draftHelp(r)).toBe(DRAFT_HELP.personal_data);
+    expect(draftHelp(r)).toMatch(/Personal data/i);
+    expect(draftHelp(r)).toMatch(/yourself/i);
   });
 
   test("an ungrounded draft is refused with a message the user can act on", () => {

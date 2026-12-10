@@ -242,6 +242,23 @@ func PersonalShape(text string) bool {
 	return emailShapeRE.MatchString(text) || urlShapeRE.MatchString(text) || phoneShapeRE.MatchString(text)
 }
 
+// PersonalContact reports whether a label, key or other wording names a
+// personal name or contact detail (personalRE) without checking Sensitive.
+// Text it cannot read (not UTF-8, or over MaxLabelRunes) is reported personal.
+func PersonalContact(text string) bool {
+	if !utf8.ValidString(text) || utf8.RuneCountInString(text) > MaxLabelRunes {
+		return true
+	}
+	for _, t := range []string{text, personalSeps.Replace(text)} {
+		for _, form := range folds(t) {
+			if personalRE.MatchString(form) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ContactShape is PersonalShape without the web address: text shaped like an
 // email address or a phone number (emailShapeRE, phoneShapeRE), or unreadable.
 // A posting is full of company links, so it is read with this one.
@@ -250,6 +267,33 @@ func ContactShape(text string) bool {
 		return true
 	}
 	return emailShapeRE.MatchString(text) || phoneShapeRE.MatchString(text)
+}
+
+// ContactShapeWindowed applies ContactShape over text of any length up to
+// maxRunes (unbounded when maxRunes <= 0), using overlapping MaxLabelRunes
+// windows so a match crossing a boundary is still caught. Invalid UTF-8 or
+// text exceeding maxRunes fails closed and returns true.
+func ContactShapeWindowed(text string, maxRunes int) bool {
+	if !utf8.ValidString(text) {
+		return true
+	}
+	r := []rune(text)
+	if len(r) <= MaxLabelRunes {
+		return ContactShape(text)
+	}
+	if maxRunes > 0 && len(r) > maxRunes {
+		return true
+	}
+	step := MaxLabelRunes / 2
+	for start := 0; ; start += step {
+		end := min(start+MaxLabelRunes, len(r))
+		if ContactShape(string(r[start:end])) {
+			return true
+		}
+		if end == len(r) {
+			return false
+		}
+	}
 }
 
 // Sensitive returns the category a label is pinned to by Guard, SelfID for a

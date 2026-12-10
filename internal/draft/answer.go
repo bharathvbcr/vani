@@ -126,6 +126,26 @@ func (r *AnswerRequest) Validate() error {
 		}
 	}
 	r.Job.Description = clip(r.Job.Description, MaxPostingRunes)
+	if err := checkAnswerPersonalData(r.Job, r.Questions, llmbackend.IdentifyingWords(nil)); err != nil {
+		return err
+	}
+	return nil
+}
+
+func checkAnswerPersonalData(job Job, qs []Question, w llmbackend.IdentifyingWordMatcher) error {
+	if PersonalJob(job, w) {
+		return personalDataError()
+	}
+	for _, q := range qs {
+		if fieldtriage.Personal(q.Label) || fieldtriage.PersonalShape(q.Label) || (w != nil && len(w.FoundOwner(q.Label)) > 0) {
+			return personalDataError()
+		}
+		for _, o := range q.Options {
+			if fieldtriage.PersonalShape(o) || (w != nil && len(w.FoundOwner(o)) > 0) {
+				return personalDataError()
+			}
+		}
+	}
 	return nil
 }
 
@@ -147,6 +167,13 @@ func maxAnswerTokens(questions int) int { return questions*150 + 300 }
 func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, error) {
 	if err := r.Validate(); err != nil {
 		return AnswerResult{}, err
+	}
+	words := d.wordsFor(ctx)
+	if err := checkAnswerPersonalData(r.Job, r.Questions, words); err != nil {
+		return AnswerResult{}, err
+	}
+	if words != nil {
+		ctx = llmbackend.WithIdentifyingWords(ctx, words)
 	}
 	res := AnswerResult{Answers: make([]Answer, len(r.Questions)), Model: d.cfg.Model}
 	var sent []int // indexes into r.Questions, in order
@@ -195,10 +222,15 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 	req := llm.Request{Model: d.cfg.Model, System: answerSystemPrompt, Messages: []llm.Message{user}, MaxTokens: maxAnswerTokens(len(sent))}
 	shape(d.p, &req)
 	text, err := d.rawTurn(ctx, req)
-	res.Turns = 1
 	if err != nil {
+		var de *Error
+		if errors.As(err, &de) && de.Code == CodePersonalData {
+			return AnswerResult{}, de
+		}
+		res.Turns = 1
 		return AnswerResult{}, withTurns(err, 1)
 	}
+	res.Turns = 1
 
 	seeker := []string{d.cfg.TargetSummary}
 	for _, e := range ev {

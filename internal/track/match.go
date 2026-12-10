@@ -471,6 +471,26 @@ func (c *compiled) found(f *folded) (terms []string, at bool) {
 	return terms, at && c.at
 }
 
+// foundOwner returns only the owner terms (t.loose) occurring in f, each once,
+// in list order.
+func (c *compiled) foundOwner(f *folded) []string {
+	hit := map[*term]bool{}
+	for i, r := range f.r {
+		for _, t := range c.byFirst[r] {
+			if t.loose && !hit[t] && t.matchAt(f, i) > 0 {
+				hit[t] = true
+			}
+		}
+	}
+	var terms []string
+	for _, t := range c.terms {
+		if t.loose && hit[t] {
+			terms = append(terms, t.raw)
+		}
+	}
+	return terms
+}
+
 // spans returns the byte spans of s to remove: at each position the longest
 // term match, then the whole whitespace-delimited token around each '@' when the
 // list has the built-in "@"; overlapping spans are merged.

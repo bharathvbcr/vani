@@ -1338,8 +1338,8 @@ async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: 
   }, DRAFT_JOB_TIMEOUT_MS);
   if (!r.ok) return { ok: false, code: "unreachable", error: r.error };
   const reply = parseDraftReply(r.reply);
-  // Word what was unbacked the way the direct path does, not with the host's message.
-  return !reply.ok && reply.code === "ungrounded" ? { ...reply, error: draftHelp(reply) } : reply;
+  // Word ungrounded and personal_data refusals the way the direct path does, not with the host's message.
+  return !reply.ok && (reply.code === "ungrounded" || reply.code === "personal_data") ? { ...reply, error: draftHelp(reply) } : reply;
 }
 
 // --- suggest ----------------------------------------------------------------------

@@ -354,6 +354,18 @@ func (w Words) Found(s string) []string {
 	return terms
 }
 
+// FoundOwner returns the owner identifying terms of w (loaded from
+// identifying-words.txt, excluding the built-in work-authorization and handle
+// list) that occur in s. When w has no owner terms (w.Personal is false), it
+// returns nil.
+func (w Words) FoundOwner(s string) []string {
+	if !w.Personal {
+		return nil
+	}
+	f := foldString(s)
+	return w.compiled().foundOwner(&f)
+}
+
 // Redacted is what Redact puts in place of a term.
 const Redacted = "[redacted]"
 

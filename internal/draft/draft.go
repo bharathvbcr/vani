@@ -84,6 +84,9 @@ const (
 	// CodeNotDrafted: the question is one Vani never drafts (work authorization,
 	// self-identification, an agreement); Category says which.
 	CodeNotDrafted = "not_drafted"
+	// CodePersonalData: personal data (name, contact details, email, phone, or
+	// owner identifying word) was detected in the question, options, or posting.
+	CodePersonalData = "personal_data"
 	// CodeKB: the knowledge base could not be read, so nothing is drafted.
 	CodeKB = "kb"
 )
@@ -208,7 +211,10 @@ type Config struct {
 	// MotivationNotes is the seeker's own non-identifying note on what they
 	// care about. Only motivation questions get it, as trusted text.
 	MotivationNotes string
-	Timeout         time.Duration
+	// Words holds the owner's identifying-word matcher (e.g. track.Words) used
+	// for fail-closed personal-data checks before model egress.
+	Words   llmbackend.IdentifyingWordMatcher
+	Timeout time.Duration
 }
 
 // Drafter drafts answers from a fixed knowledge-base snapshot.
@@ -275,6 +281,69 @@ func (r *Request) Validate() error {
 		return fail(CodeBadRequest, "attempt %d outside [0, %d]", r.Attempt, MaxAttempt)
 	}
 	r.Job.Description = clip(r.Job.Description, MaxPostingRunes)
+	if err := checkRequestPersonalData(r.Question, r.Job, llmbackend.IdentifyingWords(nil)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// PersonalLabel reports whether label names personal data (name, contact, etc.)
+// or has a contact shape (email, URL, phone), while preserving NeverDrafted's
+// essay-prompt exemption for broad consent wording ("agree").
+func PersonalLabel(label string) bool {
+	return PersonalLabelForCompany(label, "")
+}
+
+// PersonalLabelForCompany is PersonalLabel that ignores a plain mention of the
+// hiring company itself (e.g. "Why GitLab?") while still rejecting contact
+// shapes, profile-link wording, and all other personal-data labels.
+func PersonalLabelForCompany(label, company string) bool {
+	if fieldtriage.PersonalShape(label) {
+		return true
+	}
+	check := label
+	if c := strings.TrimSpace(company); c != "" {
+		// A question naming the hiring company itself (e.g. "Why GitLab?" or
+		// "Why LinkedIn?") is not asking for the applicant's profile link.
+		if idx := strings.Index(strings.ToLower(check), strings.ToLower(c)); idx >= 0 {
+			check = check[:idx] + " " + check[idx+len(c):]
+		}
+	}
+	if !fieldtriage.Personal(check) {
+		return false
+	}
+	if fieldtriage.Sensitive(check) == fieldtriage.Consent && essayPromptRE.MatchString(strings.ToLower(label)) {
+		return fieldtriage.PersonalContact(check)
+	}
+	return true
+}
+
+// PersonalText reports whether text contains a contact shape (email or phone,
+// windowed up to MaxPostingRunes) or any owner identifying word in w.
+func PersonalText(text string, w llmbackend.IdentifyingWordMatcher) bool {
+	if text == "" {
+		return false
+	}
+	if fieldtriage.ContactShapeWindowed(text, MaxPostingRunes) {
+		return true
+	}
+	return w != nil && len(w.FoundOwner(text)) > 0
+}
+
+// PersonalJob reports whether any field of j contains a contact shape (email or
+// phone) or an owner identifying word in w.
+func PersonalJob(j Job, w llmbackend.IdentifyingWordMatcher) bool {
+	return PersonalText(j.Company, w) || PersonalText(j.Title, w) || PersonalText(j.Description, w)
+}
+
+func personalDataError() *Error {
+	return &Error{Code: CodePersonalData, Err: errors.New("draft: personal data detected in the question or posting; answer this question yourself")}
+}
+
+func checkRequestPersonalData(question string, job Job, w llmbackend.IdentifyingWordMatcher) error {
+	if PersonalLabelForCompany(question, job.Company) || (w != nil && len(w.FoundOwner(question)) > 0) || PersonalJob(job, w) {
+		return personalDataError()
+	}
 	return nil
 }
 
@@ -322,6 +391,13 @@ func (d *Drafter) Draft(ctx context.Context, r Request) (Result, error) {
 	if err := r.Validate(); err != nil {
 		return Result{}, err
 	}
+	words := d.wordsFor(ctx)
+	if err := checkRequestPersonalData(r.Question, r.Job, words); err != nil {
+		return Result{}, err
+	}
+	if words != nil {
+		ctx = llmbackend.WithIdentifyingWords(ctx, words)
+	}
 	post := excerpt(r.Job.Description, MaxDescriptionRunes)
 	motive := Motivation(r.Question)
 	var ev []Evidence
@@ -342,6 +418,10 @@ func (d *Drafter) Draft(ctx context.Context, r Request) (Result, error) {
 	shape(d.p, &req)
 	text, err := d.turn(ctx, req)
 	if err != nil {
+		var de *Error
+		if errors.As(err, &de) && de.Code == CodePersonalData {
+			return Result{}, de
+		}
 		return Result{}, withTurns(err, 1)
 	}
 	// The seeker's own text, apart from what the model was merely shown: a claim
@@ -454,9 +534,18 @@ func (d *Drafter) turn(ctx context.Context, req llm.Request) (string, error) {
 // rawTurn is one provider turn whose reply text is returned as the model wrote
 // it (a JSON reply must not have its inner spacing folded), with the failures
 // turn lists.
+func (d *Drafter) wordsFor(ctx context.Context) llmbackend.IdentifyingWordMatcher {
+	if d.cfg.Words != nil {
+		return d.cfg.Words
+	}
+	return llmbackend.IdentifyingWords(ctx)
+}
+
 func (d *Drafter) rawTurn(ctx context.Context, req llm.Request) (string, error) {
 	rep, err := llmbackend.TurnReply(ctx, d.p, req)
 	switch {
+	case errors.Is(err, llmbackend.ErrPersonalData):
+		return "", personalDataError()
 	case errors.Is(err, budget.ErrExhausted):
 		return "", &Error{Code: CodeBudget, Err: fmt.Errorf("draft: today's Claude budget is spent: %w", err)}
 	case err != nil && ctx.Err() != nil:

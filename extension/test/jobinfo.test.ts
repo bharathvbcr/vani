@@ -52,13 +52,19 @@ function matches(node: MEl, sel: string): boolean {
       if (node.tag !== tagMatch[0].toLowerCase()) continue;
       rest = rest.slice(tagMatch[0].length);
     }
-    if (!tagMatch && !rest.startsWith(".") && !rest.startsWith("[")) continue;
+    if (!tagMatch && !rest.startsWith(".") && !rest.startsWith("#") && !rest.startsWith("[")) continue;
     while (rest.length > 0 && ok) {
       if (rest.startsWith(".")) {
         const clsMatch = rest.match(/^\.([a-zA-Z0-9_-]+)/);
         if (clsMatch) {
           if (!node.classes.includes(clsMatch[1]!)) ok = false;
           rest = rest.slice(clsMatch[0].length);
+        } else ok = false;
+      } else if (rest.startsWith("#")) {
+        const idMatch = rest.match(/^#([a-zA-Z0-9_-]+)/);
+        if (idMatch) {
+          if (node.getAttribute("id") !== idMatch[1]!) ok = false;
+          rest = rest.slice(idMatch[0].length);
         } else ok = false;
       } else if (rest.startsWith("[")) {
         const attrMatch = rest.match(/^\[([a-zA-Z0-9_-]+)([*~|^$]?=)?['"]?([^'"]*)['"]?\]/);
@@ -153,6 +159,17 @@ describe("readJobInfo", () => {
     expect(info.title).toBe("Member of Technical Staff (Applied AI Engineer, Agent Capabilities)");
     expect(info.company).toBe("Perplexity");
     expect(info.description).toContain("Perplexity Computer is one of the defining products");
+  });
+
+  test("does not scrape generic #content wrappers holding form fields when JSON-LD is absent", () => {
+    const doc = makeDoc([
+      el("div", { id: "content" }, "Application Form First Name: Ada Lovelace Email: ada@example.test Phone: 415-555-0199 Resume Upload"),
+    ], "Legacy Careers Page");
+
+    const info = readJobInfo(doc);
+    expect(info.description).toBe("");
+    expect(info.description).not.toContain("ada@example.test");
+    expect(info.description).not.toContain("Application Form");
   });
 });
 

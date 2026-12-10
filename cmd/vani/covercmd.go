@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/cover"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // coverModelTimeout overrides the drafter timeout for `vani cover` and
@@ -49,6 +51,13 @@ func (e *env) coverConfig(ctx context.Context) (coverWiring, string, error) {
 	}
 	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
 		return coverWiring{}, codeConfig, errors.New("cover: no llm provider is configured")
+	}
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return coverWiring{}, codeConfig, fmt.Errorf("cover: %w", err)
+	}
+	if words.Personal {
+		ctx = llmbackend.WithIdentifyingWords(ctx, words)
 	}
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
 	p, err := draftProvider(ctx, w)

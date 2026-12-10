@@ -81,11 +81,11 @@ func TestSuggestTriagesWithTheDecisionModelAndDraftsEssaysOnly(t *testing.T) {
 	for _, f := range r.Fields {
 		got[f.ID] = f.Status + "/" + f.Category
 	}
-	// No knowledge base is configured here, so the fact has nothing to be answered from.
-	if q2 := r.Fields[1]; q2.Code != "no_evidence" || q2.Reason != "Your knowledge base does not answer this." {
+	// "GitHub URL" is a personal contact question: refused before triage with personal_data.
+	if q2 := r.Fields[1]; q2.Status != "manual" || q2.Code != "personal_data" {
 		t.Errorf("q2 = %+v", q2)
 	}
-	want := map[string]string{"q1": "drafted/essay", "q2": "manual/applicant_fact", "q3": "manual/work_authorization", "q4": "manual/legal_consent"}
+	want := map[string]string{"q1": "drafted/essay", "q2": "manual/", "q3": "manual/work_authorization", "q4": "manual/legal_consent"}
 	for id, w := range want {
 		if got[id] != w {
 			t.Errorf("%s = %s, want %s", id, got[id], w)
@@ -94,12 +94,12 @@ func TestSuggestTriagesWithTheDecisionModelAndDraftsEssaysOnly(t *testing.T) {
 	if r.Fields[0].Draft != "I want to build reliable inference at Modal." || r.Fields[0].Backend != "llm" {
 		t.Errorf("q1 = %+v", r.Fields[0])
 	}
-	if len(p.classify) != 2 || len(p.drafts) != 1 {
-		t.Fatalf("%d classification turns, %d drafts; want 2 and 1", len(p.classify), len(p.drafts))
+	if len(p.classify) != 1 || len(p.drafts) != 1 {
+		t.Fatalf("%d classification turns, %d drafts; want 1 and 1", len(p.classify), len(p.drafts))
 	}
 	for _, m := range append(append([]string{}, p.classify...), p.drafts...) {
-		if strings.Contains(m, "sponsorship") || strings.Contains(m, "Arbitrate") {
-			t.Errorf("a guarded label reached the model: %q", m)
+		if strings.Contains(m, "sponsorship") || strings.Contains(m, "Arbitrate") || strings.Contains(m, "GitHub") {
+			t.Errorf("a guarded or personal label reached the model: %q", m)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/suggest"
+	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
@@ -82,8 +83,15 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
 		return nil, codeConfig, errors.New("suggest: no llm provider is configured")
 	}
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
+	}
 	ctx, cancel := signalContext()
 	defer cancel()
+	if words.Personal {
+		ctx = llmbackend.WithIdentifyingWords(ctx, words)
+	}
 
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
 	// One metered provider for triage and drafts: one budget ledger per process.
@@ -109,7 +117,7 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, Record: e.recordOutcome}.Run(ctx, req)
+	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, Words: words, Record: e.recordOutcome}.Run(ctx, req)
 	if err != nil {
 		code := draft.CodeProvider
 		if errors.Is(err, suggest.ErrBadRequest) {

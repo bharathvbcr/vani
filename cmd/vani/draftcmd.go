@@ -12,9 +12,11 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/suggest"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // maxDraftInput caps the request read from stdin. It carries a posting of
@@ -119,8 +121,15 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
 		return draft.Result{}, codeConfig, errors.New("draft: no llm provider is configured")
 	}
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return draft.Result{}, codeConfig, fmt.Errorf("draft: %w", err)
+	}
 	ctx, cancel := signalContext()
 	defer cancel()
+	if words.Personal {
+		ctx = llmbackend.WithIdentifyingWords(ctx, words)
+	}
 
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
 	p, err := draftProvider(ctx, w)
@@ -162,7 +171,7 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout}, evidence)
+	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Words: llmbackend.IdentifyingWords(ctx), Timeout: timeout}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}

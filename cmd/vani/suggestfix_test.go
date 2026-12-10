@@ -165,9 +165,9 @@ func TestSuggestKBFailureStillTriagesEveryField(t *testing.T) {
 	for _, f := range r.Fields {
 		got[f.ID] = f.Status + "/" + f.Code + "/" + f.Category
 	}
-	// A fact is answered from the knowledge base, so it fails with the essay; the
-	// pinned fields never needed it.
-	want := map[string]string{"q1": "failed/kb/essay", "q2": "failed/kb/applicant_fact", "q3": "manual//work_authorization", "q4": "manual//legal_consent"}
+	// The essay fails with kb; the personal contact field ("GitHub URL") and
+	// pinned fields never needed the knowledge base or model.
+	want := map[string]string{"q1": "failed/kb/essay", "q2": "manual/personal_data/", "q3": "manual//work_authorization", "q4": "manual//legal_consent"}
 	for id, w := range want {
 		if got[id] != w {
 			t.Errorf("%s = %s, want %s", id, got[id], w)
