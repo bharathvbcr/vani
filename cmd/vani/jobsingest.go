@@ -338,11 +338,6 @@ func pageRefusal(b sources.Board) string {
 	return ""
 }
 
-// aggregators are job sites that need a signed-in browser, or whose terms forbid automated reading
-// (Naukri, and Glassdoor's country sites; extension/src/jobsites.ts). Their subdomains too.
-var aggregators = []string{"linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com", "wellfound.com", "dice.com", "monster.com", "simplyhired.com",
-	"naukri.com", "glassdoor.co.in", "glassdoor.co.uk", "glassdoor.ca", "glassdoor.com.au", "glassdoor.sg", "glassdoor.de", "glassdoor.fr", "glassdoor.ie"}
-
 // aggregatorReason is why a job site's page cannot be a saved search, and
 // what to use instead where Vani has a way: a board for the job boards it
 // reads through their own search servers (Dice, ZipRecruiter), the Indeed
@@ -361,12 +356,7 @@ func aggregatorReason(host string) string {
 }
 
 func isAggregator(host string) bool {
-	for _, a := range aggregators {
-		if host == a || strings.HasSuffix(host, "."+a) {
-			return true
-		}
-	}
-	return false
+	return posting.IsAggregatorHost(host)
 }
 
 // deriveBoard maps a listing page to the board that searches it. When the page

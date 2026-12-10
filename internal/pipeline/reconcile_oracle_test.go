@@ -117,6 +117,11 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 						return s, err
 					}
 					s.Duplicate += n
+					n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
+					if err != nil {
+						return s, err
+					}
+					s.Duplicate += n
 					n, err = oracleMarkCrossTwins(ctx, l, p, now, now, existing)
 					if err != nil {
 						return s, err
@@ -145,6 +150,11 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			s.Revived++
 			if twin == "" && !weakKey(p.Key) {
 				n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, now)
+				if err != nil {
+					return s, err
+				}
+				s.Duplicate += n
+				n, err = oracleMarkURLTwins(ctx, l, p, now, existing)
 				if err != nil {
 					return s, err
 				}
