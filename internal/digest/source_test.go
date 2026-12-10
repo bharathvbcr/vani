@@ -38,3 +38,21 @@ func TestJobBoardRowsNameTheirSourceAndCarryTheirNotes(t *testing.T) {
 		t.Fatalf("notes or sources without job-board rows:\n%s", only)
 	}
 }
+
+func TestScrapedAggregatorRowsNameTheirSourceWithoutNotes(t *testing.T) {
+	recs := []ledger.Record{
+		rec("pg:www-linkedin-com-scrape:1", posting.Explained, "LinkedIn role", map[string]string{"rank": "80", "explanation": "x"}),
+		rec("pg:www-dice-com-scrape:2", posting.Explained, "Scraped Dice role", map[string]string{"rank": "70", "explanation": "y"}),
+		rec("pg:careers-acme-com-scrape:3", posting.Explained, "Employer scrape", map[string]string{"rank": "60", "explanation": "z"}),
+	}
+	md, _ := Render(recs, nil, day, Counts{})
+	if strings.Count(md, "- Source: LinkedIn\n") != 1 || strings.Count(md, "- Source: Dice\n") != 1 {
+		t.Fatalf("scraped aggregator source lines wrong:\n%s", md)
+	}
+	if strings.Count(md, "- Source:") != 2 {
+		t.Fatalf("employer scrape got a source line:\n%s", md)
+	}
+	if strings.Contains(md, posting.SourceOf("dc:dice:x").Note) {
+		t.Fatalf("scraped Dice row carried API AI-server note:\n%s", md)
+	}
+}

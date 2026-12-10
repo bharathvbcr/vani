@@ -9,7 +9,7 @@ import (
 
 // The near-duplicate stage's rank. A job board that lists many employers
 // (posting.SourceOf names it: Dice, Himalayas, Remote OK, ZipRecruiter,
-// Adzuna, an Indeed batch) repeats postings the employers list on their own
+// Adzuna, an Indeed batch, or another scraped aggregator batch) repeats postings the employers list on their own
 // boards. The employer's copy is the one to keep, whichever arrived first, so
 // every employer posting ranks before every job-board posting, and within a
 // tier the earlier first seen ranks first (the key breaks a tie). A posting is

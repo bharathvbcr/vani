@@ -49,6 +49,15 @@ func TestSourceLineNamesJobBoards(t *testing.T) {
 	if got := sourceLine("hm:himalayas:a:b"); got != "Source: Himalayas" {
 		t.Fatalf("himalayas: %q", got)
 	}
+	if got := sourceLine("pg:www-linkedin-com-scrape:1"); got != "Source: LinkedIn" {
+		t.Fatalf("linkedin scrape: %q", got)
+	}
+	if got := sourceLine("pg:www-glassdoor-co-uk-scrape:1"); got != "Source: Glassdoor" {
+		t.Fatalf("glassdoor scrape: %q", got)
+	}
+	if got := sourceLine("pg:www-dice-com-scrape:1"); got != "Source: Dice" {
+		t.Fatalf("dice scrape: %q", got)
+	}
 	if got := sourceLine("gh:acme:1"); got != "" {
 		t.Fatalf("employer board: %q", got)
 	}

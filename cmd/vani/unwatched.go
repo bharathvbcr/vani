@@ -148,17 +148,11 @@ func isScrapedKey(k posting.Key) bool {
 
 // aggregatorScrape reports whether slug, a scrape token without its suffix
 // (scrapeToken: the page's host with every run of other characters as '-'),
-// is an aggregator's host or a subdomain of one. The slug has lost its dots, so
-// "my-indeed.com" reads as a subdomain of indeed.com; that only costs a line in
-// status's engagement count.
+// is an aggregator's host or a subdomain of one (posting.IsAggregatorSlug).
+// The slug has lost its dots, so "my-indeed.com" reads as a subdomain of
+// indeed.com; that only costs a line in status's engagement count.
 func aggregatorScrape(slug string) bool {
-	for _, a := range aggregators {
-		as := hostSlug(a)
-		if slug == as || strings.HasSuffix(slug, "-"+as) {
-			return true
-		}
-	}
-	return false
+	return posting.IsAggregatorSlug(slug)
 }
 
 // unwatchedLines are the status lines for f: nothing when every engaged company

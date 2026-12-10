@@ -112,6 +112,46 @@ func TestNearDupEmployerOutranksAnEarlierJobBoardCopy(t *testing.T) {
 	}
 }
 
+// An employer ATS posting outranks an earlier browser-scraped aggregator copy
+// (e.g. LinkedIn or any of the 17 registered aggregator domains), folding the
+// scraped copy onto the employer posting.
+func TestNearDupEmployerOutranksEarlierScrapedAggregatorCopy(t *testing.T) {
+	jd := words("duty", 100)
+	t.Run("linkedin", func(t *testing.T) {
+		l := openLedger(t)
+		copyK := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Engineer", "Remote", jd, t0, posting.Live)
+		own := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantDuplicate(t, l, copyK, own)
+		wantLive(t, l, own)
+		wantNoDupAnnotations(t, l, own)
+	})
+	slugs := []string{
+		"www-linkedin-com", "www-indeed-com", "www-glassdoor-com", "www-ziprecruiter-com",
+		"www-wellfound-com", "www-dice-com", "www-monster-com", "www-simplyhired-com",
+		"www-naukri-com", "www-glassdoor-co-in", "www-glassdoor-co-uk", "www-glassdoor-ca",
+		"www-glassdoor-com-au", "www-glassdoor-sg", "www-glassdoor-de", "www-glassdoor-fr",
+		"www-glassdoor-ie",
+	}
+	for _, slug := range slugs {
+		t.Run(slug, func(t *testing.T) {
+			l := openLedger(t)
+			copyK := ndPut(t, l, posting.Key("pg:"+slug+"-scrape:1"), "Acme", "Engineer", "Remote", jd, t0, posting.Live)
+			own := ndPut(t, l, boardKey(t, "gh", "8"), "Acme", "Engineer", "Remote", jd, t1, posting.Live)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if rep.Duplicates != 1 {
+				t.Fatalf("report %+v", rep)
+			}
+			wantDuplicate(t, l, copyK, own)
+			wantLive(t, l, own)
+			wantNoDupAnnotations(t, l, own)
+		})
+	}
+}
+
 // Less than a duplicate is annotated on the job board's copy only, never on
 // the employer's posting, whichever arrived first.
 func TestNearDupJobBoardNeverAnnotatesAnEmployerPosting(t *testing.T) {
