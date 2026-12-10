@@ -72,10 +72,17 @@ export function noteVaniAttach(el: Element): void {
 }
 
 /** Listen for the owner's uploads on this document, once. Capture phase: the page's own handlers cannot stop it. */
-export function watchUploads(doc: Document): void {
-  if (watchedDocs.has(doc)) return;
+export function watchUploads(doc: Document): () => void {
+  if (watchedDocs.has(doc)) return () => {};
   watchedDocs.add(doc);
   doc.addEventListener("change", noteFileChange, true);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    watchedDocs.delete(doc);
+    doc.removeEventListener("change", noteFileChange, true);
+  };
 }
 
 /** Check if an HTML element currently has a non-empty, valid value. */

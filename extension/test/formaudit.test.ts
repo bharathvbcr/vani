@@ -444,4 +444,35 @@ describe("an upload the page took and then cleared", () => {
     expect(hasValue(required(emptied("flood-0")))).toBe(false);
     expect(hasValue(required(emptied("flood-499")))).toBe(true);
   });
+
+  test("watchUploads returns an idempotent unsubscribe callback that detaches the capture-phase listener", () => {
+    const added: Array<{ type: string; fn: unknown; capture: unknown }> = [];
+    const removed: Array<{ type: string; fn: unknown; capture: unknown }> = [];
+    const doc = {
+      addEventListener(type: string, fn: unknown, capture: unknown) { added.push({ type, fn, capture }); },
+      removeEventListener(type: string, fn: unknown, capture: unknown) { removed.push({ type, fn, capture }); },
+    } as unknown as Document;
+
+    const unsub1 = watchUploads(doc);
+    const unsub2 = watchUploads(doc);
+    expect(added).toHaveLength(1);
+    expect(added[0]!.type).toBe("change");
+    expect(added[0]!.capture).toBe(true);
+
+    // Second call's no-op unsubscribe does not detach the active listener
+    unsub2();
+    expect(removed).toHaveLength(0);
+
+    // Primary unsubscribe removes listener once and is idempotent
+    unsub1();
+    unsub1();
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toEqual(added[0]);
+
+    // After unsubscribe, watchUploads can attach again cleanly
+    const unsub3 = watchUploads(doc);
+    expect(added).toHaveLength(2);
+    unsub3();
+    expect(removed).toHaveLength(2);
+  });
 });

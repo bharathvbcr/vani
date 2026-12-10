@@ -1158,4 +1158,52 @@ describe("crawlLinkedIn live-DOM virtualized scroll + split-pane capture + pagin
     expect(sentPayloads[0]!.jobs).toHaveLength(1);
     expect(sentPayloads[0]!.jobs[0]!.snippet).toContain("Beta full JD with distributed Rust details");
   });
+
+  test("crawlLinkedIn enforces CrawlBudget maxRequests and deadlineMs with partial jobs and complete: false", async () => {
+    const detailHost = el("div", { class: "detail-host" });
+    const ids = ["4490001111", "4490002222", "4490003333"];
+    const makeCards = () => ids.map(id => {
+      const card = makeSduiCard({ id, title: `Engineer ${id}`, company: "Acme", location: "Remote" });
+      card.onclickHandler = () => {
+        detailHost.replaceChildren(
+          makeSduiDetailPane({ id, title: `Engineer ${id}`, company: "Acme", location: "Remote", descriptionParagraphs: [`Detailed description for ${id} `.repeat(25)] }),
+        );
+      };
+      return card;
+    });
+    const listCol = el("div", { "data-testid": "lazy-column" }, ...makeCards());
+    const url = "https://www.linkedin.com/jobs/search-results/?keywords=Engineer";
+    const doc = makeDoc([listCol, detailHost], { url });
+    const deps: PageDeps = {
+      scrape: (d, u) => {
+        const r = scrapePageJobs(d, "www.linkedin.com", PROFILE, u);
+        return { jobs: r.jobs.map(j => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.description || j.snippet })), unread: 0 };
+      },
+      sleep: async () => {},
+    };
+
+    // maxRequests: 1 stops after first card detail click
+    const reqLimited = await crawlLinkedIn(doc, url, deps, { maxRequests: 1, maxPages: 1, delayMs: 0, detailWaitMs: 200 });
+    expect(reqLimited.complete).toBe(false);
+    expect(reqLimited.jobs.length).toBe(3);
+    expect(reqLimited.notes).toContain("stopped at the limit of 1 requests");
+
+    // deadlineMs reached stops before completing all cards
+    detailHost.replaceChildren();
+    const realNow = Date.now;
+    let now = 3_000_000;
+    Date.now = () => now;
+    try {
+      const slowDeps: PageDeps = {
+        ...deps,
+        sleep: async () => { now += 600; },
+      };
+      const timeLimited = await crawlLinkedIn(doc, url, slowDeps, { deadlineMs: 500, maxPages: 1, delayMs: 0, detailWaitMs: 200 });
+      expect(timeLimited.complete).toBe(false);
+      expect(timeLimited.jobs.length).toBe(3);
+      expect(timeLimited.notes.some(n => n.includes("time limit"))).toBe(true);
+    } finally {
+      Date.now = realNow;
+    }
+  });
 });

@@ -45,7 +45,7 @@ import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import {
   fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, type UiLifecycle, badge, createNoticeStack, createUiLifecycle, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
 import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
@@ -818,6 +818,36 @@ function getUi(): Ui {
   return u;
 }
 
+/** Coordinates active UI surfaces (panel, notices, overlay) and tears down the host and listeners on idle or pagehide. */
+const uiLifecycle: UiLifecycle = createUiLifecycle(
+  () => {
+    if (!ui) return;
+    ui.destroy();
+    ui = null;
+  },
+  () => {
+    clearTimeout(appliedHide);
+    clearTimeout(resumeHide);
+    clearTimeout(resumeNoteTimer);
+    if (scanDeferred !== undefined) { clearTimeout(scanDeferred); scanDeferred = undefined; }
+    if (resumeView) {
+      window.removeEventListener("keydown", resumeView.onKey, true);
+      URL.revokeObjectURL(resumeView.url);
+      resumeView.back.remove();
+      resumeView = null;
+    }
+    if (tipEl) { tipEl.remove(); tipEl = null; }
+    panelH = null;
+    extraEl = null;
+    relEl = null;
+    missedBox = null;
+    scrapeBox = null;
+    listWrap = null;
+    listEl = null;
+    listBadge = null;
+  },
+);
+
 function details(): HTMLDetailsElement {
   const d = document.createElement("details");
   d.className = "card";
@@ -905,12 +935,14 @@ function ensurePanel(reopen = false): void {
   extraEl.append(relEl, missedBox, scrapeBox, listWrap);
   u.dock.append(h.el, extraEl);
   u.drag(h.dragHandle);
+  uiLifecycle.acquire("panel");
   syncExtras();
   syncUndo();
 }
 
 /** The cards that hold an offer, a note or a result, stacked above the dock; each key keeps one card. */
 const notices = createNoticeStack(() => getUi().notices);
+notices.onChange?.(n => uiLifecycle.setCount("notices", n));
 
 function putNotice(key: string, card: HTMLElement | null): void {
   notices.put(key, card);
@@ -1094,6 +1126,7 @@ let listForced: boolean | null = null;
 let suggesting = false;
 
 function dismissPanel(): void {
+  const hadPanel = panelH !== null;
   draftEpoch++;
   if (!suggesting) helpBusy = false;
   reviewOpen = false;
@@ -1108,6 +1141,7 @@ function dismissPanel(): void {
   listEl = null;
   listBadge = null;
   panelDismissed = true; // scans leave it closed until the route changes or Vani is asked for
+  if (hadPanel) uiLifecycle.release("panel");
 }
 
 /** The panel's badge slot: the portal while nothing is open, "Draft open" while a draft or Suggest holds the list (a minimised panel still says so). */
@@ -2154,6 +2188,7 @@ async function scheduleScan(): Promise<void> {
     else if (c && c.found >= MIN_FORM_FIELDS) setStatus(coverageLine(c));
     else if (isJobPage) setStatus(s.relevance ? s.relevance.fitLabel : "Job page");
   }
+  ui?.refresh();
 }
 
 /** The repeat-apply note, as a notice card that stays closed on a page the owner dismissed it for (repeatapply.ts holds the behaviour). */
@@ -2219,6 +2254,7 @@ function showFieldTooltip(target: HTMLElement): void {
   hideFieldTooltip();
   tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why);
   u.overlay.append(tipEl);
+  uiLifecycle.acquire("overlay");
   const rect = target.getBoundingClientRect();
   const tipWidth = 260;
   let left = rect.left;
@@ -2230,19 +2266,27 @@ function showFieldTooltip(target: HTMLElement): void {
 }
 
 function hideFieldTooltip(): void {
-  tipEl?.remove();
+  if (!tipEl) return;
+  tipEl.remove();
   tipEl = null;
+  uiLifecycle.release("overlay");
 }
 
-function wireTooltips(): void {
-  document.addEventListener("pointerover", (e: PointerEvent) => {
+function wireTooltips(): () => void {
+  const onOver = (e: PointerEvent): void => {
     const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]") as HTMLElement | null;
     if (target) showFieldTooltip(target);
-  }, true);
-  document.addEventListener("pointerout", (e: PointerEvent) => {
+  };
+  const onOut = (e: PointerEvent): void => {
     const target = (e.target as HTMLElement)?.closest?.("[data-vani-fill]");
     if (target) hideFieldTooltip();
-  }, true);
+  };
+  document.addEventListener("pointerover", onOver, true);
+  document.addEventListener("pointerout", onOut, true);
+  return () => {
+    document.removeEventListener("pointerover", onOver, true);
+    document.removeEventListener("pointerout", onOut, true);
+  };
 }
 // --- build or choose a resume ---------------------------------------------------------
 // After a Fill that left the resume box empty because no resume is chosen for this job,
@@ -2305,6 +2349,7 @@ function closeResumeOverlay(): void {
   URL.revokeObjectURL(resumeView.url);
   resumeView.back.remove();
   resumeView = null;
+  uiLifecycle.release("overlay");
 }
 
 /**
@@ -2343,6 +2388,7 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   u.overlay.append(back);
   close.focus();
   resumeView = { back, url, onKey };
+  uiLifecycle.acquire("overlay");
 }
 
 /** A file input clicked from the button press (a user gesture), resolved on its choice or Cancel. */
@@ -2446,8 +2492,6 @@ const resumeOffer = createResumeOffer({
 
 // --- wiring -------------------------------------------------------------------
 
-watchUploads(document); // the owner's own uploads count as attached in the audit even when the page clears the input
-
 let submitUnconfirmed = false;
 
 function controlText(el: Element): string {
@@ -2533,6 +2577,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
 
 if (!window.__vaniApply && !coveredByParent()) {
   window.__vaniApply = true;
+  uiLifecycle.own(watchUploads(document)); // the owner's own uploads count as attached in the audit even when the page clears the input
   tracker = createTracker({
     doc: document,
     host: location.hostname,
@@ -2549,7 +2594,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     onResult: r => announce(r),
     onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
     onStep: reason => {
-      if (reason === "route change") panelDismissed = false; // a new page: a panel the owner closed may come back
+      if (reason === "route change") { panelDismissed = false; ui?.refresh(); } // a new page: a panel the owner closed may come back
       reportStep("step", reason === "route change");
     },
     onCorrection: noteCorrection,
@@ -2660,7 +2705,7 @@ if (!window.__vaniApply && !coveredByParent()) {
   }));
   // The popup cannot list a cross-origin frame it may not script; this frame tells the background it is here.
   void send({ type: "frameReady" }).catch(() => undefined);
-  wireTooltips();
+  uiLifecycle.own(wireTooltips());
   // The board card shows Stop while a crawl runs; the save row's crawl button and status line follow it.
   onCrawlState((active, text) => {
     panelH?.board?.setRunning(active);
@@ -2679,6 +2724,15 @@ if (!window.__vaniApply && !coveredByParent()) {
   };
   document.addEventListener("input", onLiveInput, true);
   document.addEventListener("change", onLiveInput, true);
+  uiLifecycle.own(() => {
+    clearTimeout(liveInputTimer);
+    document.removeEventListener("input", onLiveInput, true);
+    document.removeEventListener("change", onLiveInput, true);
+  });
+
+  const onPageHide = (): void => { uiLifecycle.teardown(); };
+  window.addEventListener("pagehide", onPageHide);
+  uiLifecycle.own(() => { window.removeEventListener("pagehide", onPageHide); });
 
   void scheduleScan();
 }

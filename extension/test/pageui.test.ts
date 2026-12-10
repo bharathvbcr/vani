@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanControls, section, tooltip, boardCard,
+  boundControls, createNoticeStack, createUiLifecycle, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 
@@ -676,12 +676,12 @@ function livePage(vw = 1280, vh = 800) {
   (root as unknown as Record<string, unknown>)["clientHeight"] = vh;
   d["hidden"] = false;
   const lists = { primary: [] as PageEl[], worded: [] as PageEl[], buttons: [] as PageEl[], fields: [] as PageEl[] };
-  const queries = { primary: 0 };
+  const queries = { primary: 0, bars: 0 };
   d["querySelectorAll"] = (sel: string) => {
     if (sel === PRIMARY_SELECTOR) { queries.primary++; return lists.primary; }
     return sel === WORDED_SELECTOR ? lists.worded : sel === BUTTON_SELECTOR ? lists.buttons : sel === FIELD_SELECTOR ? lists.fields : [];
   };
-  d["elementsFromPoint"] = () => [];
+  d["elementsFromPoint"] = () => { queries.bars++; return []; };
   let now = 10_000;
   let nextId = 1;
   const timeouts = new Map<number, { at: number; fn: () => void }>();
@@ -704,10 +704,30 @@ function livePage(vw = 1280, vh = 800) {
   const realNow = Date.now;
   const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
   const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
-  class Obs { constructor(_cb: () => void) {} observe(): void {} disconnect(): void {} }
+  const realIO = (globalThis as Record<string, unknown>)["IntersectionObserver"];
+  const moTargets: unknown[] = [];
+  const roCbs = new Set<() => void>();
+  const ioState = { observed: new Set<unknown>(), disconnected: 0, cbs: new Set<() => void>() };
+  class MockMO {
+    constructor(_cb: () => void) {}
+    observe(target: unknown): void { moTargets.push(target); }
+    disconnect(): void {}
+  }
+  class MockRO {
+    constructor(private cb: () => void) {}
+    observe(): void { roCbs.add(this.cb); }
+    disconnect(): void { roCbs.delete(this.cb); }
+  }
+  class MockIO {
+    constructor(private cb: () => void) { ioState.cbs.add(cb); }
+    observe(el: unknown): void { ioState.observed.add(el); }
+    unobserve(el: unknown): void { ioState.observed.delete(el); }
+    disconnect(): void { ioState.disconnected++; ioState.observed.clear(); ioState.cbs.delete(this.cb); }
+  }
   Date.now = () => now;
-  (globalThis as Record<string, unknown>)["MutationObserver"] = Obs;
-  (globalThis as Record<string, unknown>)["ResizeObserver"] = Obs;
+  (globalThis as Record<string, unknown>)["MutationObserver"] = MockMO;
+  (globalThis as Record<string, unknown>)["ResizeObserver"] = MockRO;
+  (globalThis as Record<string, unknown>)["IntersectionObserver"] = MockIO;
   const advance = (ms: number): void => {
     for (let left = ms; left > 0;) {
       const step = Math.min(left, 16);
@@ -719,12 +739,16 @@ function livePage(vw = 1280, vh = 800) {
     }
   };
   return {
-    doc, root, lists, queries, view, advance, listeners, timeouts, intervals,
+    doc, root, lists, queries, view, advance, listeners, timeouts, intervals, moTargets, ioState,
     scroll: (): void => { for (const f of [...(listeners.get("scroll") ?? [])]) f(); },
+    resize: (): void => { for (const f of [...(listeners.get("resize") ?? [])]) f(); },
+    triggerDockResize: (): void => { for (const f of [...roCbs]) f(); },
+    triggerIntersection: (): void => { for (const f of [...ioState.cbs]) f(); },
     end: (): void => {
       Date.now = realNow;
       (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
       (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+      (globalThis as Record<string, unknown>)["IntersectionObserver"] = realIO;
     },
   };
 }
@@ -787,7 +811,8 @@ describe("the kit, running", () => {
       pg.advance(1000);
       expect(stack.attrs.has("data-yield")).toBe(true);
       asNode(p.el).rect = rectAt(1144, 744, 120, 40); // what the stylesheet makes of the fold
-      pg.advance(2200);
+      pg.triggerDockResize();
+      pg.advance(600);
       const rules = asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
       expect(rules).toContain("right: 884px");
       expect(stack.attrs.has("data-yield")).toBe(true);
@@ -811,21 +836,120 @@ describe("the kit, running", () => {
     } finally { pg.end(); }
   });
 
-  test("a host the page removes: its listeners and timer go away by themselves, and the next mount is a fresh one", () => {
+  test("mounting UI creates zero setInterval timers and zero doc.body MutationObserver instances", () => {
+    const pg = livePage();
+    try {
+      const ui = mountUi(pg.doc);
+      pg.advance(100);
+      expect(pg.intervals.size).toBe(0);
+      expect(pg.moTargets).toEqual([ui.root]);
+      expect(pg.moTargets).not.toContain(pg.doc.body);
+      ui.destroy();
+    } finally { pg.end(); }
+  });
+
+  test("IntersectionObserver tracks primary actions and ui.refresh discovers dynamically injected buttons", () => {
+    const pg = livePage();
+    try {
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      const initialNext = btn("Next", 1150, 750, 100, 30, "BUTTON", { "data-automation-id": "bottom-navigation-next-button" });
+      pg.lists.primary.push(initialNext);
+      pg.advance(50);
+      expect(pg.ioState.observed.has(initialNext)).toBe(true);
+
+      // Dynamically injected Workday Submit button discovered on explicit refresh (form scan / route change)
+      const dynamicSubmit = btn("Submit", 1100, 720, 120, 40, "BUTTON", { type: "submit" });
+      pg.lists.primary.push(dynamicSubmit);
+      ui.refresh();
+      pg.advance(50);
+      expect(pg.ioState.observed.has(dynamicSubmit)).toBe(true);
+
+      // Intersection callback triggers placement without calling scanBars again
+      const barsBefore = pg.queries.bars;
+      pg.triggerIntersection();
+      pg.advance(50);
+      expect(pg.queries.bars).toBe(barsBefore);
+
+      // Resize triggers scanBars
+      pg.resize();
+      pg.advance(SCROLL_CHECK_MS + 50);
+      expect(pg.queries.bars).toBeGreaterThan(barsBefore);
+
+      ui.destroy();
+      expect(pg.ioState.disconnected).toBe(1);
+      expect(pg.ioState.observed.size).toBe(0);
+    } finally { pg.end(); }
+  });
+
+  test("a host the page removes: its listeners go away on next event or remount, with zero intervals", () => {
     const pg = livePage();
     try {
       const ui = mountUi(pg.doc);
       pg.advance(100);
       expect(pg.listeners.get("scroll")?.size).toBe(1);
-      expect(pg.intervals.size).toBe(1);
+      expect(pg.intervals.size).toBe(0);
       ui.host.remove();
-      pg.advance(1700);
+      ui.refresh();
       expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
       expect(pg.listeners.get("resize")?.size ?? 0).toBe(0);
-      expect(pg.intervals.size).toBe(0);
       const again = mountUi(pg.doc);
       expect(again).not.toBe(ui);
       expect(again.host.isConnected).toBe(true);
+    } finally { pg.end(); }
+  });
+
+  test("createUiLifecycle destroys host when all surfaces close, preserves state on reopen, and detaches owned listeners on teardown", () => {
+    const pg = livePage();
+    try {
+      let savedPos: { right: number; bottom: number } | null = { right: 42, bottom: 88 };
+      let currentUi: ReturnType<typeof mountUi> | null = null;
+      const getUi = () => (currentUi = mountUi(pg.doc, { getPos: () => savedPos, setPos: p => { savedPos = p; } }));
+      let destroys = 0;
+      const lc = createUiLifecycle(() => {
+        if (!currentUi) return;
+        currentUi.destroy();
+        currentUi = null;
+        destroys++;
+      });
+      const notices = createNoticeStack(() => getUi().notices);
+      notices.onChange?.(n => lc.setCount("notices", n));
+
+      // Acquire panel + notice: closing panel alone keeps host alive
+      const first = getUi();
+      lc.acquire("panel");
+      notices.put("applied", notice(pg.doc, "Mark applied?"));
+      expect(lc.count()).toBe(2);
+      lc.release("panel");
+      expect(destroys).toBe(0);
+      expect(first.host.isConnected).toBe(true);
+
+      // Clearing last notice drops count to 0 -> automatic destroy
+      notices.put("applied", null);
+      expect(lc.count()).toBe(0);
+      expect(destroys).toBe(1);
+      expect(first.host.isConnected).toBe(false);
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+
+      // Reopening remounts cleanly with preserved savedPos
+      const reopened = getUi();
+      lc.acquire("panel");
+      expect(reopened).not.toBe(first);
+      expect(reopened.host.isConnected).toBe(true);
+      const rules = asNode(reopened.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      expect(rules).toContain("right: 42px; bottom: 88px;");
+
+      // Teardown (pagehide) destroys host and runs all owned listener cleanups
+      let detached = 0;
+      lc.own(() => { detached++; });
+      lc.own(() => { detached++; });
+      lc.teardown();
+      expect(detached).toBe(2);
+      expect(destroys).toBe(2);
+      expect(reopened.host.isConnected).toBe(false);
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
     } finally { pg.end(); }
   });
 });

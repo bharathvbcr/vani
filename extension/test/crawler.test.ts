@@ -952,3 +952,77 @@ describe("describeCrawl", () => {
     expect(describeCrawl({ ...base, complete: false, notes: [] })).toContain("(incomplete: stopped early)");
   });
 });
+
+describe("CrawlBudget across crawlWorkday and crawlPages", () => {
+  test("crawlWorkday stops on deadlineMs with partial jobs, complete: false, and clear note", async () => {
+    const board = parseWorkdayBoard(`${ORIGIN}/en-US/External`)!;
+    const realNow = Date.now;
+    let now = 1_000_000;
+    Date.now = () => now;
+    try {
+      const inner = fakeWorkday({ jobs: makeJobs(60) });
+      const http: Http = {
+        fetch: async (url, init) => {
+          now += 400; // 3 requests exceed 1000 ms deadline
+          return inner.fetch(url, init);
+        },
+        sleep: async () => {},
+      };
+      const r = await crawlWorkday(board, { deadlineMs: 1000, delayMs: 0, concurrency: 1 }, http);
+      expect(r.complete).toBe(false);
+      expect(r.listed).toBeGreaterThan(0);
+      expect(r.notes.some(n => n.includes("time limit"))).toBe(true);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("crawlPages stops on maxRequests across pagination and detail loads, returning partial jobs with complete: false", async () => {
+    const mkDoc = (page: number): Document => ({
+      querySelector: (sel: string) => (sel.includes('rel~="next"') && page < 5 ? { getAttribute: (k: string) => (k === "href" ? `https://jobs.example.com/list?page=${page + 1}` : null), hasAttribute: () => false } : null),
+      querySelectorAll: () => [],
+    }) as unknown as Document;
+    const deps: PageDeps = {
+      scrape: (_doc, url) => {
+        const p = Number(new URL(url).searchParams.get("page") ?? "1");
+        return [{ title: `Role ${p}`, company: "Acme", location: "Remote", url: `https://jobs.example.com/jobs/${p}`, snippet: "short" }];
+      },
+      load: async url => mkDoc(Number(new URL(url).searchParams.get("page") ?? "1")),
+      loadDetail: async () => ({ body: { textContent: "Full detailed job description ".repeat(30) }, querySelector: () => null, querySelectorAll: () => [] }) as unknown as Document,
+      sleep: async () => {},
+    };
+    const r = await crawlPages(mkDoc(1), "https://jobs.example.com/list?page=1", deps, { maxRequests: 2, delayMs: 0 });
+    expect(r.complete).toBe(false);
+    expect(r.requests).toBe(2);
+    expect(r.jobs.length).toBe(3); // page 1 (local) + page 2 (req 1) + page 3 (req 2)
+    expect(r.notes).toContain("stopped at the limit of 2 requests");
+  });
+
+  test("crawlPages stops on deadlineMs during detail fetching, returning partial jobs with complete: false", async () => {
+    const mkDoc = (): Document => ({ querySelector: () => null, querySelectorAll: () => [] }) as unknown as Document;
+    const realNow = Date.now;
+    let now = 2_000_000;
+    Date.now = () => now;
+    try {
+      const deps: PageDeps = {
+        scrape: () => [
+          { title: "Role 1", company: "Acme", location: "Remote", url: "https://jobs.example.com/jobs/1", snippet: "short" },
+          { title: "Role 2", company: "Acme", location: "Remote", url: "https://jobs.example.com/jobs/2", snippet: "short" },
+          { title: "Role 3", company: "Acme", location: "Remote", url: "https://jobs.example.com/jobs/3", snippet: "short" },
+        ],
+        loadDetail: async () => {
+          now += 600;
+          return { body: { textContent: "Full detailed job description ".repeat(30) }, querySelector: () => null, querySelectorAll: () => [] } as unknown as Document;
+        },
+        sleep: async () => {},
+      };
+      const r = await crawlPages(mkDoc(), "https://jobs.example.com/list", deps, { deadlineMs: 1000, delayMs: 0 });
+      expect(r.complete).toBe(false);
+      expect(r.jobs.length).toBe(3);
+      expect(r.requests).toBeLessThan(3);
+      expect(r.notes.some(n => n.includes("time limit"))).toBe(true);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+});

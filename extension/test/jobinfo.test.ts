@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatJobDetails, readJobInfo } from "../src/jobinfo";
+import { formatJobDetails, postingKey, readJobInfo } from "../src/jobinfo";
 
 interface MEl {
   tag: string;
@@ -183,5 +183,34 @@ describe("formatJobDetails", () => {
     expect(formatJobDetails({})).toBe("");
     expect(formatJobDetails({ title: "Lead Architect" })).toBe("Lead Architect");
     expect(formatJobDetails({ description: "Only description provided" })).toBe("Only description provided");
+  });
+});
+
+describe("postingKey host scoping", () => {
+  test("non-LinkedIn pages execute zero [id] queries during postingKey evaluation", () => {
+    const selectors: string[] = [];
+    const baseDoc = makeDoc([el("h1", {}, "Staff Engineer")], "Staff Engineer");
+    const spyDoc = {
+      ...baseDoc,
+      querySelector: (sel: string) => { selectors.push(sel); return baseDoc.querySelector(sel); },
+      querySelectorAll: (sel: string) => { selectors.push(sel); return baseDoc.querySelectorAll(sel); },
+    } as unknown as Document;
+
+    postingKey(spyDoc, "https://boards.greenhouse.io/acme/jobs/12345");
+    expect(selectors.some(s => s.includes("[id"))).toBe(false);
+  });
+
+  test("LinkedIn pages use prefix selector [id^=\"JobDetails_AboutTheJob_\"] and never bare [id]", () => {
+    const selectors: string[] = [];
+    const baseDoc = makeDoc([el("div", { id: "JobDetails_AboutTheJob_4412345678" }, "Great role")], "Jobs | LinkedIn");
+    const spyDoc = {
+      ...baseDoc,
+      querySelector: (sel: string) => { selectors.push(sel); return baseDoc.querySelector(sel); },
+      querySelectorAll: (sel: string) => { selectors.push(sel); return baseDoc.querySelectorAll(sel); },
+    } as unknown as Document;
+
+    postingKey(spyDoc, "https://www.linkedin.com/jobs/search-results/?currentJobId=4412345678");
+    expect(selectors).toContain('[id^="JobDetails_AboutTheJob_"]');
+    expect(selectors).not.toContain("[id]");
   });
 });

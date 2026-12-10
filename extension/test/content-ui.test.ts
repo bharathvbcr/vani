@@ -213,3 +213,30 @@ describe("what a report or a learn may carry", () => {
     expect(content).toContain("values: bankAnswerValues(b)");
   });
 });
+
+describe("unified UiLifecycle and gated frame startup", () => {
+  test("UiLifecycle tracks panel, notices, and overlay and tears down on dismissPanel and pagehide", () => {
+    expect(content).toContain("const uiLifecycle: UiLifecycle = createUiLifecycle(");
+    expect(between("function ensurePanel(", "const notices =")).toContain('uiLifecycle.acquire("panel")');
+    expect(between("function dismissPanel(", "function syncBadge(")).toContain('uiLifecycle.release("panel")');
+    expect(content).toContain('notices.onChange?.(n => uiLifecycle.setCount("notices", n))');
+    expect(between("function showFieldTooltip(", "function hideFieldTooltip(")).toContain('uiLifecycle.acquire("overlay")');
+    expect(between("function hideFieldTooltip(", "function wireTooltips(")).toContain('uiLifecycle.release("overlay")');
+    expect(between("function showResumeOverlay(", "/** A file input")).toContain('uiLifecycle.acquire("overlay")');
+    expect(between("function closeResumeOverlay(", "function showResumeOverlay(")).toContain('uiLifecycle.release("overlay")');
+  });
+
+  test("watchUploads and all document/window listeners are gated behind coveredByParent and torn down on pagehide", () => {
+    const guardIdx = content.indexOf("if (!window.__vaniApply && !coveredByParent())");
+    expect(guardIdx).toBeGreaterThan(0);
+    const beforeGuard = content.slice(0, guardIdx);
+    const afterGuard = content.slice(guardIdx);
+    expect(beforeGuard).not.toContain("watchUploads(document)");
+    expect(afterGuard).toContain("uiLifecycle.own(watchUploads(document))");
+    expect(afterGuard).toContain("uiLifecycle.own(wireTooltips())");
+    expect(afterGuard).toContain('window.addEventListener("pagehide", onPageHide)');
+    expect(afterGuard).toContain("uiLifecycle.teardown()");
+    expect(between("async function scheduleScan(", "/** The repeat-apply note")).toContain("ui?.refresh()");
+    expect(between("onStep: reason", "reportStep(")).toContain("ui?.refresh()");
+  });
+});

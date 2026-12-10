@@ -382,6 +382,8 @@ export interface Ui {
   drag(handle: HTMLElement): void;
   /** Put the overlay tooltip at viewport coordinates (a rule in the shadow root, not an inline style). */
   placeTip(x: number, y: number): void;
+  /** Re-discover primary actions and re-evaluate dock placement on explicit events (route change, form scan). */
+  refresh(): void;
   destroy(): void;
 }
 
@@ -408,9 +410,8 @@ const MAX_RECT_READS = 2000;
 /** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
 export const PERSON_EVENT = "vani-person";
 const MIN_MOVE_MS = 400;
-const SAFETY_MS = 1500;
-const MUTATION_DEBOUNCE_MS = 150;
-/** A scroll (a stream of events) is looked at at most once per this long, with a trailing look when it stops. */
+const TYPING_RETRY_MS = 1500;
+/** A scroll (a stream of events) is looked at at most once per this long, with a trailing settle when it stops. */
 export const SCROLL_CHECK_MS = 250;
 
 function labelOf(el: Element): string {
@@ -433,7 +434,7 @@ const primaryOf = (el: Element): boolean => !isLink(el) && isPrimaryLabel(labelO
  * MAX_RECT_READS rectangles read in all (the primary passes read only the rectangles of what is worded or marked as primary, so
  * they come first and are never starved); an element off screen costs a read but is not counted against the bound on those weighed.
  */
-export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element): AvoidControl[] {
+export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element, onPrimary?: (el: Element) => void): AvoidControl[] {
   const vw = doc.documentElement?.clientWidth || view.innerWidth;
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
@@ -446,6 +447,7 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
       const el = list[i]!;
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
+      if (primary) onPrimary?.(el);
       if (wordedOnly && !primary) continue;
       const r = el.getBoundingClientRect();
       reads++;
@@ -471,12 +473,15 @@ export function scanBars(doc: Document, view: Window, host: Element): Box[] {
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const bars: Box[] = [];
   const seen = new Set<Element>();
+  const visited = new Set<Element>();
   for (const y of [3, vh - 4]) {
     for (const x of [vw * 0.25, vw * 0.5, vw * 0.75]) {
       for (const hit of doc.elementsFromPoint(x, y).slice(0, 6)) {
         if (hit === host || host.contains(hit)) continue;
         let el: Element | null = hit;
         for (let depth = 0; el && el !== doc.documentElement && el !== doc.body && depth < 12; depth++, el = el.parentElement) {
+          if (visited.has(el)) break;
+          visited.add(el);
           const pos = view.getComputedStyle(el).position;
           if (pos !== "fixed" && pos !== "sticky") continue;
           if (!seen.has(el)) {
@@ -586,9 +591,30 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     writeRules();
   };
 
+  let barsDirty = true;
+  let discoverDirty = true;
+  let cachedBars: Box[] = [];
+  const observedPrimary = new Set<Element>();
+  let io: IntersectionObserver | null = null;
+  const syncPrimary = (found: Set<Element>): void => {
+    if (!io) return;
+    for (const el of observedPrimary) {
+      if (!found.has(el) || (el as { isConnected?: boolean }).isConnected === false) {
+        io.unobserve(el);
+        observedPrimary.delete(el);
+      }
+    }
+    for (const el of found) {
+      if (!observedPrimary.has(el)) {
+        io.observe(el);
+        observedPrimary.add(el);
+      }
+    }
+  };
+
   const check = (): void => {
     if (destroyed) return;
-    if (!host.isConnected) { ui.destroy(); return; } // a host the page removed: its observers and timer go with it
+    if (!host.isConnected) { ui.destroy(); return; } // a host the page removed: its observers and listeners go with it
     if (dragging || !view || doc.hidden) return;
     const vw = doc.documentElement.clientWidth || view.innerWidth;
     const vh = doc.documentElement.clientHeight || view.innerHeight;
@@ -598,12 +624,22 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (!yielded && !folded) full = size;
     const stackWidth = stack.getBoundingClientRect().width;
     if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
+    const primaryFound = io && discoverDirty ? new Set<Element>() : null;
+    const controls = scanControls(doc, view, host, primaryFound ? el => { primaryFound.add(el); } : undefined);
+    if (primaryFound) {
+      discoverDirty = false;
+      syncPrimary(primaryFound);
+    }
+    if (barsDirty) {
+      barsDirty = false;
+      cachedBars = scanBars(doc, view, host);
+    }
     const input: AvoidInput = {
       viewport: { width: vw, height: vh },
       size: yielded && full ? full : size,
       stackWidth,
-      controls: scanControls(doc, view, host),
-      bars: scanBars(doc, view, host),
+      controls,
+      bars: cachedBars,
       current: corner,
       dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
     };
@@ -630,8 +666,8 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       }
       if (held || folded || yielded) return;
       // A panel being typed in keeps its focus, so it is asked again later; a button's focus moves to the header button.
-      if (typing()) { later(SAFETY_MS); return; }
-      if (change()) { keepFocus(); setYield(true); }
+      if (typing()) { later(TYPING_RETRY_MS); return; }
+      if (change()) { keepFocus(); setYield(true); later(MIN_MOVE_MS); }
       return;
     }
     held = false;
@@ -645,12 +681,13 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
 
   let frame = 0;
   let trailing: number | undefined;
+  let scrollEnd: number | undefined;
   let lastRun = 0;
   const schedule = (): void => {
     if (destroyed || frame || !view) return;
     frame = view.requestAnimationFrame(() => { frame = 0; lastRun = Date.now(); check(); });
   };
-  /** A scroll or resize fires continuously: look at most once per SCROLL_CHECK_MS, and once more when it stops. */
+  /** A resize fires continuously: look at most once per SCROLL_CHECK_MS, and once more when it stops. */
   const throttled = (): void => {
     const wait = lastRun + SCROLL_CHECK_MS - Date.now();
     if (wait <= 0) schedule(); else later(wait);
@@ -662,25 +699,42 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
 
   if (live && view) {
     const opt = { capture: true, passive: true } as const;
-    view.addEventListener("scroll", throttled, opt);
-    view.addEventListener("resize", throttled, opt);
-    stops.push(() => { view.removeEventListener("scroll", throttled, opt); view.removeEventListener("resize", throttled, opt); });
-    let debounce: number | undefined;
-    const pageChanged = new MutationObserver(() => {
-      if (debounce !== undefined) return;
-      debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
+    const onScroll = (): void => {
+      const wait = lastRun + SCROLL_CHECK_MS - Date.now();
+      if (wait <= 0) schedule();
+      if (scrollEnd !== undefined) view.clearTimeout(scrollEnd);
+      scrollEnd = view.setTimeout(() => {
+        scrollEnd = undefined;
+        barsDirty = true;
+        discoverDirty = true;
+        schedule();
+      }, SCROLL_CHECK_MS);
+    };
+    const onResize = (): void => {
+      barsDirty = true;
+      discoverDirty = true;
+      throttled();
+    };
+    const onFocusOut = (): void => { if (!typing()) schedule(); };
+    view.addEventListener("scroll", onScroll, opt);
+    view.addEventListener("resize", onResize, opt);
+    root.addEventListener("focusout", onFocusOut);
+    stops.push(() => {
+      view.removeEventListener("scroll", onScroll, opt);
+      view.removeEventListener("resize", onResize, opt);
+      root.removeEventListener("focusout", onFocusOut);
+      if (scrollEnd !== undefined) { view.clearTimeout(scrollEnd); scrollEnd = undefined; }
     });
-    const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
-    watch();
-    stops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
+    if (typeof IntersectionObserver === "function") {
+      io = new IntersectionObserver(() => { schedule(); });
+      stops.push(() => { io?.disconnect(); io = null; observedPrimary.clear(); });
+    }
     // The dock's own size: notices and cards come and go, and the panel folds.
     const ownChanged = new MutationObserver(schedule);
     ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
     const resized = new ResizeObserver(schedule);
     resized.observe(stack);
     stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
-    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden) schedule(); }, SAFETY_MS);
-    stops.push(() => view.clearInterval(safety));
     stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
     schedule();
   }
@@ -726,6 +780,13 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       });
     },
     placeTip(x, y) { tip = { x: coord(x, 0), y: coord(y, 0) }; writeRules(); },
+    refresh() {
+      if (destroyed) return;
+      if (!host.isConnected) { ui.destroy(); return; }
+      barsDirty = true;
+      discoverDirty = true;
+      if (live && view) schedule();
+    },
     destroy() {
       destroyed = true;
       for (const stop of stops.splice(0)) stop();
@@ -996,20 +1057,88 @@ export function noticeCard(doc: Document, text: string, buttons: readonly Notice
 export interface NoticeStack {
   put(key: string, card: HTMLElement | null): void;
   has(key: string): boolean;
+  size?(): number;
+  onChange?(cb: (count: number) => void): () => void;
 }
 
 /** `layer` is asked for each time a card is put, so a host the page removed and the kit mounted again is the one used. */
 export function createNoticeStack(layer: () => HTMLElement): NoticeStack {
   const slots = new Map<string, HTMLElement>();
+  const listeners = new Set<(count: number) => void>();
+  const notify = (): void => { for (const cb of listeners) cb(slots.size); };
   return {
     put(key, card) {
+      const had = slots.has(key);
       slots.get(key)?.remove();
       slots.delete(key);
-      if (!card) return;
+      if (!card) {
+        if (had) notify();
+        return;
+      }
       layer().append(card);
       slots.set(key, card);
+      if (!had) notify();
     },
-    has: key => slots.has(key)
+    has: key => slots.has(key),
+    size: () => slots.size,
+    onChange(cb) {
+      listeners.add(cb);
+      return () => { listeners.delete(cb); };
+    }
+  };
+}
+
+export type UiSurface = "panel" | "notices" | "overlay";
+
+/** Coordinates active UI surfaces by reference count and owns frame-level listener teardown. */
+export interface UiLifecycle {
+  acquire(surface: UiSurface): void;
+  release(surface: UiSurface): void;
+  setCount(surface: UiSurface, count: number): void;
+  count(surface?: UiSurface): number;
+  own(stop: () => void): () => void;
+  teardown(): void;
+}
+
+export function createUiLifecycle(onEmpty: () => void, onTeardown?: () => void): UiLifecycle {
+  const counts: Record<UiSurface, number> = { panel: 0, notices: 0, overlay: 0 };
+  const owned = new Set<() => void>();
+  const total = (): number => counts.panel + counts.notices + counts.overlay;
+  const maybeDestroy = (): void => { if (total() === 0) onEmpty(); };
+  return {
+    acquire(surface) { counts[surface]++; },
+    release(surface) {
+      if (counts[surface] > 0) counts[surface]--;
+      maybeDestroy();
+    },
+    setCount(surface, count) {
+      const next = Math.max(0, Math.floor(count));
+      if (counts[surface] === next) return;
+      counts[surface] = next;
+      maybeDestroy();
+    },
+    count(surface) { return surface ? counts[surface] : total(); },
+    own(stop) {
+      owned.add(stop);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        owned.delete(stop);
+        stop();
+      };
+    },
+    teardown() {
+      counts.panel = 0;
+      counts.notices = 0;
+      counts.overlay = 0;
+      for (const stop of [...owned]) {
+        owned.delete(stop);
+        try { stop(); } catch { /* continue tearing down remaining listeners */ }
+      }
+      onTeardown?.();
+      onEmpty();
+    },
   };
 }
 
