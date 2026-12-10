@@ -29,13 +29,20 @@
   "content_scripts": [
     {
       "matches": [
+        "https://*.myworkdayjobs.com/*",
+        "https://*.myworkdaysite.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
         "https://boards.greenhouse.io/*",
         "https://job-boards.greenhouse.io/*",
         "https://jobs.lever.co/*",
         "https://jobs.eu.lever.co/*",
         "https://jobs.ashbyhq.com/*",
-        "https://*.myworkdayjobs.com/*",
-        "https://*.myworkdaysite.com/*",
         "https://jobs.smartrecruiters.com/*",
         "https://apply.workable.com/*",
         "https://*.icims.com/*",

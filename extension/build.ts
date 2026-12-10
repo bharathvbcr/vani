@@ -23,14 +23,16 @@ async function buildId(): Promise<string> {
   }
 }
 const BUILD_ID = await buildId();
-const distChrome = join(root, "dist-chrome");
-const distSafari = join(root, "dist-safari");
-const distTest = join(root, "dist-test");
+const outRoot = process.env.VANI_DIST_ROOT || root;
+const distChrome = join(outRoot, "dist-chrome");
+const distSafari = join(outRoot, "dist-safari");
+const distTest = join(outRoot, "dist-test");
+const minify = process.env.VANI_UNMINIFIED !== "1";
 
 type Manifest = Record<string, unknown> & { permissions: string[] };
 
 async function bundle(entries: string[], outdir: string): Promise<void> {
-  const r = await Bun.build({ entrypoints: entries.map(e => join(root, e)), outdir, target: "browser", format: "iife", minify: false, define: { VANI_BUILD_ID: JSON.stringify(BUILD_ID) } });
+  const r = await Bun.build({ entrypoints: entries.map(e => join(root, e)), outdir, target: "browser", format: "iife", minify, define: { VANI_BUILD_ID: JSON.stringify(BUILD_ID) } });
   if (!r.success) {
     for (const log of r.logs) console.error(log);
     throw new Error(`build failed for ${entries.join(", ")}`);
@@ -70,7 +72,7 @@ const { key } = await readJson<{ key: string; id: string }>("static/chrome-key.j
 if (typeof key !== "string" || key.length < 100) throw new Error("static/chrome-key.json has no key");
 const permissions = [...base.permissions, "nativeMessaging"];
 
-await rm(join(root, "dist"), { recursive: true, force: true }); // retired output directory
+await rm(join(outRoot, "dist"), { recursive: true, force: true }); // retired output directory
 await buildTarget(distChrome, { ...base, permissions, key, background: { service_worker: "background.js" } });
 await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"] } });
 
