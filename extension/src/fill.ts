@@ -17,7 +17,7 @@ import { codeDigits, monthIndex, parseDate, parsePhone } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
-import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent } from "./wdupload";
+import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
@@ -1555,8 +1555,8 @@ function markTarget(ref: FieldRef): HTMLElement {
   if (ref.els.length > 1 && ref.widget !== "split-phone") return (first.closest("fieldset, [role=radiogroup], [role=group]") as HTMLElement | null) ?? first.parentElement ?? first;
   if (ref.widget === "split-phone" || ref.widget === "split-date") return first.parentElement ?? first;
   if (first.localName === "input" && ref.widget === "combobox") return first.parentElement ?? first;
-  // An upload input is usually hidden behind its button: outline the widget around it.
-  if (ref.info.kind === "file") return (first.closest("[role=group], fieldset") as HTMLElement | null) ?? first.parentElement ?? first;
+  // An upload input is usually hidden behind its button: outline the resolved visible widget around it.
+  if (ref.info.kind === "file") return uploadWidget(first) ?? (first.closest("[role=group], fieldset") as HTMLElement | null) ?? first.parentElement ?? first;
   return first;
 }
 
