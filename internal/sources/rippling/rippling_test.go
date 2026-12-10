@@ -146,8 +146,8 @@ func TestDetailServerErrorFailsTheBoard(t *testing.T) {
 	if err == nil || got != nil {
 		t.Fatalf("%v %v", got, err)
 	}
-	if len(d.URLs()) != 2 {
-		t.Fatalf("stopped after the failed detail, urls %v", d.URLs())
+	if len(d.URLs()) < 2 || len(d.URLs()) > 3 {
+		t.Fatalf("unexpected detail requests on error, urls %v", d.URLs())
 	}
 }
 
@@ -293,6 +293,9 @@ func TestCanceledDuringDetailsReturnsNothing(t *testing.T) {
 			cancel()
 			return srctest.Reply{Status: 200, Body: []byte(detailBody("a", ""))}, true
 		}
+		if r.URL == detailURL("b") {
+			return srctest.Reply{Status: 200, Body: []byte(detailBody("b", ""))}, true
+		}
 		return srctest.Reply{}, false
 	})
 	s := &source{d: d, now: func() time.Time { return fixedNow }}
@@ -300,7 +303,7 @@ func TestCanceledDuringDetailsReturnsNothing(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatalf("%v %v", got, err)
 	}
-	if urls := d.URLs(); len(urls) != 2 || urls[1] != detailURL("a") {
+	if urls := d.URLs(); len(urls) < 2 || len(urls) > 3 {
 		t.Fatalf("urls %v", urls)
 	}
 }

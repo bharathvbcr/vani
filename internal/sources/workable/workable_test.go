@@ -252,11 +252,14 @@ func TestCanceled(t *testing.T) {
 			cancel()
 			return srctest.Reply{Status: 200, Body: []byte(detailJSON("a", ""))}, true
 		}
+		if r.URL == detailURL("b") {
+			return srctest.Reply{Status: 200, Body: []byte(detailJSON("b", ""))}, true
+		}
 		return srctest.Reply{}, false
 	})
 	s = &source{d: d, now: func() time.Time { return fixedNow }}
 	got, err := s.List(ctx, board)
-	if !errors.Is(err, context.Canceled) || got != nil || len(d.URLs()) != 2 {
+	if !errors.Is(err, context.Canceled) || got != nil || len(d.URLs()) < 2 || len(d.URLs()) > 3 {
 		t.Fatalf("%v %v urls %v", got, err, d.URLs())
 	}
 }

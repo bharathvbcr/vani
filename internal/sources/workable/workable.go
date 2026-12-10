@@ -234,7 +234,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		defer func() { s.opt.Report(b, st) }()
 	}
 	res, err := srcutil.DetailStep{
-		Board: b, Rows: len(jobs), Plan: pl, CanDefer: s.opt != nil,
+		Board: b, Rows: len(jobs), Plan: pl, CanDefer: s.opt != nil, Concurrency: 4,
 		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
 			j := jobs[i]
 			var d detail
