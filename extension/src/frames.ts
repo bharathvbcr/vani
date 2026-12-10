@@ -23,6 +23,7 @@ import {
 } from "./messages";
 import type { FillOutcome } from "./fill";
 import { checkResumeFile, checkResumeName } from "./resume";
+import type {} from "./scrapebridge";
 
 /** Reply when a fill is already writing. Not an empty outcome list: that would look like a successful fill of nothing. */
 export const FILL_BUSY = "a fill is already running";
@@ -146,6 +147,37 @@ async function probeFrames(tabId: number, timeoutMs: number): Promise<number[]> 
   return rs.filter(r => r.result === true).map(r => r.frameId);
 }
 
+/**
+ * Inject the cold-path scraper/crawler bundle (`content-scrape.js`) into `frameId` (defaulting to frame 0)
+ * only when it is not already initialized in that frame. Never throws: inaccessible frames return a clear
+ * `{ ok: false, error }` reply.
+ */
+export async function ensureScrapeInjected(
+  tabId: number,
+  frameId = 0,
+  timeoutMs = FRAME_REPLY_MS,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const only = pinnedFrame(frameId);
+    const target = { tabId, frameIds: [only] };
+    const probed = await bounded(
+      chrome.scripting.executeScript<boolean>({ target, func: () => window.__vaniScrape !== undefined }),
+      timeoutMs,
+      "checking the scraper on the page",
+    );
+    if (probed.some(r => r.result === true)) return { ok: true };
+    await bounded(
+      chrome.scripting.executeScript({ target, files: ["content-scrape.js"] }),
+      timeoutMs,
+      "starting the scraper on the page",
+    );
+    return { ok: true };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: error || "Could not start the scraper on this frame." };
+  }
+}
+
 export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   scan: isScanReply,
   fill: isFillReply,
@@ -220,6 +252,12 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
     opts.beforeAsk?.(uniq);
     return uniq;
   };
+  if (msg.type === "scrapeJobs" || msg.type === "crawlToVani") {
+    const only = opts.frameId !== undefined ? pinnedFrame(opts.frameId) : 0;
+    const inj = await ensureScrapeInjected(target, only, timeoutMs);
+    if (!inj.ok) return { asked: 1, answered: [], failed: [{ frameId: only, error: inj.error }], gone: [] };
+    return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+  }
   if (opts.frameId !== undefined) {
     const only = pinnedFrame(opts.frameId);
     return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
@@ -464,12 +502,14 @@ export function contentListener(h: ContentHandlers): Listener {
       return true;
     }
     if (msg.type === "scrapeJobs") {
-      void Promise.resolve().then(() => h.scrapeJobs?.()).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
+      if (!h.scrapeJobs) return false;
+      void Promise.resolve().then(() => h.scrapeJobs!()).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
       return true;
     }
     if (msg.type === "crawlToVani") {
+      if (!h.crawlToVani) return false;
       void Promise.resolve()
-        .then(() => h.crawlToVani ? h.crawlToVani(msg.saveSearch, msg.mode, msg.urls) : { ok: false, error: "This frame cannot crawl." })
+        .then(() => h.crawlToVani!(msg.saveSearch, msg.mode, msg.urls))
         .then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
       return true;
     }

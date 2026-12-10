@@ -6,7 +6,41 @@ import { clean } from "./guards";
 import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
-import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+
+export interface LinkedInJobReader {
+  marker(doc: Document): string;
+  read(doc: Document, pageUrl: string): { company: string; title: string; description: string } | null;
+}
+
+const LINKEDIN_HOST_RE = /(^|\.)linkedin\.com$/i;
+const GENERIC_COMPANY_RE = /^(?:company|logo|linkedin|careers?|jobs?|hiring|verified\s+job)$/i;
+
+function isLinkedInHostName(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  return h !== "" && LINKEDIN_HOST_RE.test(h);
+}
+
+/** Clean a company logo's alt attribute (e.g. "Company logo for, Deloitte." -> "Deloitte"). Returns "" if empty or generic. */
+export function cleanCompanyLogoAltText(alt: string): string {
+  let t = clean(alt);
+  if (!t) return "";
+  t = t
+    .replace(/^(?:company\s+)?logo(?:\s+for|\s+of)?\s*[,:–—-]?\s*/i, "")
+    .replace(/\s+logo$/i, "")
+    .replace(/[.,:;!?]+$/g, "");
+  t = clean(t);
+  if (t.length < 2 || GENERIC_COMPANY_RE.test(t)) return "";
+  return t;
+}
+
+/** Register the cold-path LinkedIn detail reader (called by linkedin.ts in tests and when content-scrape.js loads). */
+export function registerLinkedInJobReader(reader: LinkedInJobReader): void {
+  (globalThis as { __vaniLinkedInReader?: LinkedInJobReader }).__vaniLinkedInReader = reader;
+}
+
+function linkedInReader(): LinkedInJobReader | undefined {
+  return (globalThis as { __vaniLinkedInReader?: LinkedInJobReader }).__vaniLinkedInReader;
+}
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
@@ -186,7 +220,7 @@ export function postingKey(doc: Document, href: string): string {
   // Length and opening together: two postings' bodies rarely agree on both.
   return [
     href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
-    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, linkedInPostingMarker(doc),
+    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, linkedInReader()?.marker(doc) ?? "",
   ].join("\n");
 }
 
@@ -223,9 +257,9 @@ function hostFromHref(raw?: string): string {
 }
 
 export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
-  const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHost(hostFromHref(ctx.href));
+  const onLinkedIn = ctx.portal === "linkedin" || isLinkedInHostName(hostFromHref(ctx.href));
   if (onLinkedIn || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null) {
-    const li = readLinkedInDetail(doc, ctx.href ?? "");
+    const li = linkedInReader()?.read(doc, ctx.href ?? "") ?? null;
     if (li) return { company: li.company, title: li.title, description: li.description };
     if (onLinkedIn) return { company: "", title: "", description: "" };
   }
@@ -287,7 +321,7 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
       .querySelector(".image-container img[alt], .logo img[alt], a[class*='Logo'] img[alt], a[class*='logo'] img[alt], img[class*='Logo'][alt], img[class*='logo'][alt], img[alt*='logo' i]")
       ?.getAttribute("alt");
     if (logoAlt) {
-      const cleaned = cleanCompanyLogoAlt(logoAlt);
+      const cleaned = cleanCompanyLogoAltText(logoAlt);
       if (cleaned) {
         company = cleaned;
       }

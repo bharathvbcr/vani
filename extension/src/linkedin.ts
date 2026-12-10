@@ -5,6 +5,7 @@
 
 import { excerpt, MAX_DETAIL_DEPTH, MAX_DETAIL_NODES } from "./detail";
 import { clean } from "./guards";
+import { registerLinkedInJobReader } from "./jobinfo";
 import { type IngestSource, MAX_SNIPPET } from "./ingest";
 import {
   type UserTargetProfile,
@@ -1014,3 +1015,5 @@ export function mergeScrapedDescriptions(target: ScrapedJob[], sources: readonly
     };
   }
 }
+
+registerLinkedInJobReader({ marker: linkedInPostingMarker, read: readLinkedInDetail });

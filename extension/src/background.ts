@@ -16,7 +16,7 @@ import {
   updateBank,
 } from "./store";
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, senderContext } from "./messages";
-import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, ensureScrapeInjected, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
@@ -940,6 +940,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (tabId === undefined || frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       settleFillFrame(tabId, frameId);
       return { ok: true };
+    }
+    case "ensureScraper": {
+      const tabId = ctx.tabId;
+      const frameId = ctx.frameId;
+      if (tabId === undefined || frameId === undefined) return { ok: false, error: "not from a frame", code: "bad_request" };
+      return ensureScrapeInjected(tabId, frameId);
     }
     case "fillRun": {
       // A page fills its own tab, as the browser names it (senderContext ignores any tabId a page sends): never the active one,

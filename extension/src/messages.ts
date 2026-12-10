@@ -10,7 +10,7 @@ import { MAX_ATTEMPT, type DraftReply, type JobInfo } from "./draft";
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
-import type { RepeatApply } from "./repeatapply";
+import type { RepeatApply } from "./repeatapplywire";
 import type { FormAuditReport } from "./formaudit";
 import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
@@ -88,7 +88,9 @@ export type PageToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean }
   /** The content fill() returned or threw. The sender's frame only. */
-  | { type: "fillSettled" };
+  | { type: "fillSettled" }
+  /** Ask the background to inject content-scrape.js into the sender's own frame on demand. */
+  | { type: "ensureScraper" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -238,6 +240,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   resumeShow: m => typeof m.name === "string" && typeof m.pdf === "string",
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   fillSettled: () => true,
+  ensureScraper: () => true,
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
 };
 
@@ -383,6 +386,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   resumeShow: PAGE,
   attachResume: PAGE,
   fillSettled: PAGE,
+  ensureScraper: PAGE,
   // The popup and the shortcut ask for the active tab; a page asks for its own tab, which the browser names (checkSender refuses a tabId from it).
   fillRun: ANY,
 };

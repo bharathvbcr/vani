@@ -5,7 +5,7 @@
 // confident answer; the page shows it yellow, for review.
 import { clean, clip } from "./guards";
 import type { Transport } from "./store";
-import { NATIVE_HOST } from "./store";
+import { NATIVE_HOST } from "./nativehost";
 
 export const MAX_QUESTION_CHARS = 1000;
 export const MAX_DESCRIPTION_CHARS = 60_000; // vani draft and suggest take a posting up to 60,000 runes (draft.MaxPostingRunes)

@@ -30,13 +30,40 @@ describe("built bundles", () => {
   for (const dist of ["dist-chrome", "dist-safari"]) {
     test(`${dist} scripts are ASCII and parse under windows-1252`, () => {
       const files = readdirSync(join(root, dist)).filter(f => f.endsWith(".js"));
-      expect(files).toEqual(expect.arrayContaining(["background.js", "content.js", "popup.js"]));
+      expect(files).toEqual(expect.arrayContaining(["background.js", "content.js", "content-scrape.js", "popup.js"]));
       for (const f of files) {
         const bytes = readFileSync(join(root, dist, f));
         const high = bytes.findIndex(b => b > 0x7f);
         expect({ f, high }).toEqual({ f, high: -1 });
         expect({ f, err: parseAs1252(bytes) }).toEqual({ f, err: null });
       }
+    });
+
+    test(`${dist} content.js excludes cold-path scraper/crawler/linkedin and drops >60% from 855.1 KB`, () => {
+      const contentBytes = readFileSync(join(root, dist, "content.js"));
+      // 60% smaller than the 855.1 KB baseline -> <= 342.04 KB (350,248 bytes).
+      expect(contentBytes.length).toBeLessThanOrEqual(Math.floor(855.1 * 1024 * 0.4));
+      const content = contentBytes.toString("latin1");
+      for (const coldMarker of [
+        "Listing the board",
+        "Reading descriptions",
+        "A crawl is already running on this page.",
+        "job-card-container",
+        "jobs-search__job-details",
+        "jobright-linkedin-banner-mount",
+        "Crawl all pages to Vani",
+      ]) {
+        expect({ dist, coldMarker, found: content.includes(coldMarker) }).toEqual({ dist, coldMarker, found: false });
+      }
+    });
+
+    test(`${dist} background.js and popup.js exclude PAGE_CSS, and manifest has no web_accessible_resources`, () => {
+      for (const script of ["background.js", "popup.js"]) {
+        const code = readFileSync(join(root, dist, script), "latin1");
+        expect({ dist, script, hasPageCss: code.includes("details.card > ul") || code.includes("--vani-") }).toEqual({ dist, script, hasPageCss: false });
+      }
+      const manifest = JSON.parse(readFileSync(join(root, dist, "manifest.json"), "utf8")) as Record<string, unknown>;
+      expect(manifest.web_accessible_resources).toBeUndefined();
     });
   }
 
@@ -47,8 +74,8 @@ describe("built bundles", () => {
   });
 
   test("escaped combining-mark regex still strips accents", () => {
-    const bg = readFileSync(join(root, "dist-safari/background.js"), "latin1");
-    expect(bg).toContain("/[\\u0300-\\u036f]/g");
+    const content = readFileSync(join(root, "dist-safari/content.js"), "latin1");
+    expect(content).toContain("/[\\u0300-\\u036f]/g");
     expect(new Function('return "Renée".normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")')()).toBe("Renee");
   });
 });

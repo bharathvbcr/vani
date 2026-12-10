@@ -9,8 +9,8 @@ import { MAX_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
 import type { FillReport, FillReportMeta } from "./fillreportwire";
-
-export const NATIVE_HOST = "dev.vbcr.vani_apply";
+import { NATIVE_HOST } from "./nativehost";
+export { NATIVE_HOST };
 const KEY = "vaniBank";
 /** The digest of the browser bank last merged into the Mac app ("" or absent: none). See migrate(). */
 const MERGED_KEY = "vaniBankMerged";
