@@ -396,7 +396,7 @@ func TestRobotsThatCannotBeReadFailsTheBoard(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDoer(map[string]srctest.Reply{robotsURL: rp})
-			got, err := newSource(d).List(context.Background(), board)
+			got, err := newSource(d).List(srcutil.WithRetryBudget(context.Background(), 0), board)
 			if err == nil || got != nil {
 				t.Fatalf("got %d postings, err %v; a robots.txt that could not be read must not pass as allowed", len(got), err)
 			}

@@ -178,7 +178,7 @@ func TestRobotsUnreadableFailsTheBoard(t *testing.T) {
 		f := fixtureSite(t)
 		f.robots = &rep
 		s, d := newSource(f)
-		got, err := s.List(context.Background(), board("LLM inference"))
+		got, err := s.List(noRetry(), board("LLM inference"))
 		if err == nil || got != nil || !strings.Contains(err.Error(), "robots.txt") {
 			t.Errorf("%s: %d postings, err %v; want a robots.txt error", name, len(got), err)
 		}
