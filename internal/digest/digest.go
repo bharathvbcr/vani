@@ -30,6 +30,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/location"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/samecompany"
 )
 
 // Annotation keys come from the ledger package, the one place the pipeline
@@ -168,6 +169,10 @@ type Options struct {
 	// text cannot be read. nil reads nothing back. At most 2*MaxExplore records
 	// are asked for.
 	Hydrate func(ledger.Record) (ledger.Record, bool)
+	// Companies resolves watchlist board domains to a shared company identity
+	// for top-50 company capping; nil identifies companies by canonical name
+	// alone (samecompany.Name).
+	Companies *samecompany.Companies
 }
 
 // Bounds on Options' extra sections.
@@ -256,12 +261,11 @@ func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer) 
 
 // topOpen is up to n roles already digested, still listed and not marked
 // (saved roles have their own section; hidden and applied ones are done), by
-// Relevance, then Score, then key (jobinsight.CompareRelevance), diversified
-// (jobinsight.Diversify). similar counts, per listed role, the roles collapsed
-// into it.
-func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, n int) (top []ledger.Record, similar map[posting.Key]int) {
+// Relevance, then Score, then key (jobinsight.CompareRelevance), with canonical
+// company capping (diverse).
+func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, co *samecompany.Companies, n int) []ledger.Record {
 	if n <= 0 {
-		return nil, nil
+		return nil
 	}
 	var out []ledger.Record
 	for _, r := range recs {
@@ -272,31 +276,23 @@ func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, n i
 	sort.SliceStable(out, func(i, j int) bool {
 		return jobinsight.CompareRelevance(sc.score(out[i]), sc.score(out[j]), string(out[i].Key), string(out[j].Key)) < 0
 	})
-	rows := diverse(out)
-	top = make([]ledger.Record, 0, min(n, len(rows)))
-	similar = map[posting.Key]int{}
+	rows := diverse(out, co)
+	top := make([]ledger.Record, 0, min(n, len(rows)))
 	for _, row := range rows[:min(n, len(rows))] {
 		top = append(top, out[row.Index])
-		similar[out[row.Index].Key] = len(row.Similar)
 	}
-	return top, similar
+	return top
 }
 
-// diverse is jobinsight.Diversify over an ordered list of roles: duplicates
-// collapse and one company leads at most a few rows. Both lists the digest
-// shapes this way (new ranked roles, Top open) go through it.
-func diverse(recs []ledger.Record) []jobinsight.DiverseRow {
+// diverse applies canonical company capping over an ordered list of roles
+// without title folding: at most DiversityPerCompany rows per canonical company
+// stay in the top DiversityWindow, and surplus rows move below the window. Both
+// lists the digest shapes this way (new ranked roles, Top open) go through it.
+func diverse(recs []ledger.Record, co *samecompany.Companies) []jobinsight.DiverseRow {
 	return jobinsight.Diversify(len(recs),
-		func(i int) string { return recs[i].Posting.Company },
-		func(i int) string { return recs[i].Posting.Title },
+		func(i int) string { return co.ID(recs[i].Key, recs[i].Posting.Company) },
+		nil,
 		jobinsight.DiversityPerCompany, jobinsight.DiversityWindow)
-}
-
-// writeSimilar says how many roles a row stands for besides itself.
-func writeSimilar(b *strings.Builder, n int) {
-	if n > 0 {
-		fmt.Fprintf(b, "- Similar: %d more listing(s) of this title at this company\n", n)
-	}
 }
 
 // explore picks up to belowFold digested roles and up to dropped dropped roles,
@@ -513,17 +509,15 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	}
 	if len(ranked) > 0 {
 		fmt.Fprintf(&b, "## Ranked roles (%d)\n\n", len(ranked))
-		// Shaped for reading (jobinsight.Diversify): a duplicate listing folds into
-		// its first row, yet every role is still returned as new so it is marked
-		// Digested and does not come back tomorrow.
-		for _, row := range diverse(ranked) {
+		// Shaped for reading (jobinsight.Diversify without title folding): at
+		// most DiversityPerCompany roles per canonical company lead the top
+		// DiversityWindow, with surplus roles deferred below the window and
+		// every role rendered in full with its own Digested key and Shown entry.
+		for _, row := range diverse(ranked, o.Companies) {
 			r := ranked[row.Index]
-			writeRoleSimilar(&b, r, len(row.Similar))
+			writeRole(&b, r)
 			keys = append(keys, r.Key)
 			show(r, SectionRanked)
-			for _, i := range row.Similar {
-				keys = append(keys, ranked[i].Key)
-			}
 		}
 	}
 	// A posting explained without a rank was never scored (scoring off, or
@@ -558,15 +552,12 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 			show(r, SectionUnsure)
 		}
 	}
-	top, similar := topOpen(recs, m, sc, min(o.TopOpen, MaxTopOpen))
+	top := topOpen(recs, m, sc, o.Companies, min(o.TopOpen, MaxTopOpen))
 	if len(top) > 0 {
 		fmt.Fprintf(&b, "## Top open (%d)\n\n", len(top))
 		b.WriteString("The best roles listed before and still open, by fit alone: age is left out, so a strong role does not sink because it is a few weeks old.\n\n")
 		for _, r := range top {
 			writeBrief(&b, r, sc.score(r), "")
-			if n := similar[r.Key]; n > 0 {
-				fmt.Fprintf(&b, "  - Similar: %d more listing(s) of this title at this company\n", n)
-			}
 			show(r, SectionTopOpen)
 		}
 		b.WriteString("\n")
@@ -755,10 +746,7 @@ func Where(p posting.Posting) string {
 	return "location not listed"
 }
 
-func writeRole(b *strings.Builder, r ledger.Record) { writeRoleSimilar(b, r, 0) }
-
-// writeRoleSimilar is writeRole for a row that stands for similar more roles.
-func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
+func writeRole(b *strings.Builder, r ledger.Record) {
 	p := r.Posting
 	fmt.Fprintf(b, "### %s at %s\n\n", Escape(p.Title, maxFieldRunes), Escape(p.Company, maxFieldRunes))
 
@@ -798,7 +786,6 @@ func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
 	if IsUnsure(r) {
 		fmt.Fprintf(b, "- Why unsure: %s\n", WhyUnsure(r.Annotations))
 	}
-	writeSimilar(b, similar)
 	if ex := strings.TrimSpace(r.Annotations[ledger.AnnExplanation]); ex != "" {
 		fmt.Fprintf(b, "\n%s\n", Escape(ex, maxExplainLen))
 	}
