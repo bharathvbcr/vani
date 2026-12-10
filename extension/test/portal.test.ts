@@ -112,6 +112,66 @@ describe("portal detection & adaptation", () => {
     const pBoard = detectPortal(docBoard, "https://job-boards.greenhouse.io/anthropic");
     expect(pBoard.id).toBe("greenhouse");
     expect(pBoard.isJobBoard).toBe(true);
+
+    const pEuBoards = detectPortal(doc, "https://boards.eu.greenhouse.io/acme/jobs/67890");
+    expect(pEuBoards.id).toBe("greenhouse");
+    expect(pEuBoards.isATS).toBe(true);
+    expect(pEuBoards.isJobBoard).toBe(false);
+
+    const pEuJobBoards = detectPortal(docBoard, "https://job-boards.eu.greenhouse.io/acme");
+    expect(pEuJobBoards.id).toBe("greenhouse");
+    expect(pEuJobBoards.isATS).toBe(true);
+    expect(pEuJobBoards.isJobBoard).toBe(true);
+  });
+
+  test("detects SAP SuccessFactors hosts, embedded iframes, DOM markers, and board vs apply state", () => {
+    for (const url of [
+      "https://career4.successfactors.com/career?company=acme&career_job_req_id=12345",
+      "https://career2.successfactors.eu/career?company=acme&career_job_req_id=12345",
+      "https://performancemanager4.sapsf.com/sfcareer/jobreqcareer?jobId=98765&company=acme",
+      "https://career5.sapsf.eu/sfcareer/jobreqcareer?jobId=98765&company=acme",
+    ]) {
+      const p = detectPortal(makeDoc('<form><input type="text" name="firstName"></form>'), url);
+      expect(p.id).toBe("successfactors");
+      expect(p.isATS).toBe(true);
+      expect(p.isMultiStep).toBe(true);
+      expect(p.isJobBoard).toBe(false);
+      expect(p.tips.length).toBeGreaterThan(0);
+    }
+
+    const listing = detectPortal(
+      makeDoc('<div><a href="/career?career_job_req_id=101">Engineer</a><a href="/career?career_job_req_id=102">Designer</a></div>'),
+      "https://career4.successfactors.com/career?company=acme",
+    );
+    expect(listing.id).toBe("successfactors");
+    expect(listing.isATS).toBe(true);
+    expect(listing.isMultiStep).toBe(true);
+    expect(listing.isJobBoard).toBe(true);
+
+    const searchWithForm = detectPortal(
+      makeDoc('<form><input type="text" name="q"></form>'),
+      "https://career5.sapsf.eu/search?q=engineer",
+    );
+    expect(searchWithForm.id).toBe("successfactors");
+    expect(searchWithForm.isJobBoard).toBe(true);
+
+    const embedded = detectPortal(
+      makeDoc('<iframe src="https://performancemanager4.successfactors.com/career?company=acme&career_job_req_id=99"></iframe>'),
+      "https://careers.company.com/apply",
+    );
+    expect(embedded.id).toBe("successfactors");
+    expect(embedded.isATS).toBe(true);
+    expect(embedded.isMultiStep).toBe(true);
+    expect(embedded.isJobBoard).toBe(false);
+
+    const domMarker = detectPortal(
+      makeDoc('<div id="career_ns" class="rcmApplication"><input type="file" name="resume"></div>'),
+      "https://careers.company.com/jobs/apply",
+    );
+    expect(domMarker.id).toBe("successfactors");
+    expect(domMarker.isATS).toBe(true);
+    expect(domMarker.isMultiStep).toBe(true);
+    expect(domMarker.isJobBoard).toBe(false);
   });
 
   test("detects Lever portal", () => {

@@ -36,7 +36,7 @@ describe("pageKey", () => {
   });
 
   test("the job-naming parameters are the ones internal/joburl keeps", () => {
-    expect(ID_PARAMS).toEqual(["gh_jid", "jid", "job_id", "jobid", "req_id"]);
+    expect(ID_PARAMS).toEqual(["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"]);
   });
 
   // pageKey is what jobFind sends to internal/joburl, so it stays route-specific on Workday;
