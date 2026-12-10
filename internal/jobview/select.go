@@ -316,6 +316,7 @@ func Diversify(sel []Selected, view, by string) []Selected {
 	rows := jobinsight.Diversify(len(sel),
 		func(i int) string { return sel[i].Job.Company },
 		func(i int) string { return sel[i].Job.Title },
+		func(i int) (string, bool) { return sel[i].Job.Location, sel[i].Job.Remote },
 		jobinsight.DiversityPerCompany, jobinsight.DiversityWindow)
 	out := make([]Selected, 0, len(rows))
 	for _, r := range rows {

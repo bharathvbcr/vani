@@ -90,9 +90,16 @@ func TestDigestUsesGivenHalfLife(t *testing.T) {
 	}
 }
 
+func inPlace(r ledger.Record, loc string, remote bool) ledger.Record {
+	r.Posting.Location = loc
+	r.Posting.Remote = remote
+	return r
+}
+
 // At most three roles of one company lead the ranked section, and exact
-// company + title duplicates are one row carrying a similar count; every
-// collapsed role is still returned as new, so it is marked Digested.
+// company + title + location duplicates collapse into one row carrying a
+// similar count; only rendered representatives are returned in keys so
+// unrendered siblings remain Explained for the next run.
 func TestDigestDiversity(t *testing.T) {
 	var recs []ledger.Record
 	for i := 0; i < 5; i++ {
@@ -107,7 +114,7 @@ func TestDigestDiversity(t *testing.T) {
 	}
 	md, keys := Render(recs, nil, day, Counts{})
 	if len(keys) != 8 {
-		t.Fatalf("every role is still new: %v", keys)
+		t.Fatalf("every rendered role is returned as new: %v", keys)
 	}
 	big := 0
 	for _, k := range keys[:6] {
@@ -119,7 +126,7 @@ func TestDigestDiversity(t *testing.T) {
 		t.Errorf("%d BigCo roles in the first six: %v", big, keys)
 	}
 	if !strings.Contains(md, "## Ranked roles (8)") {
-		t.Errorf("heading must count every role:\n%s", md)
+		t.Errorf("heading must count rendered roles:\n%s", md)
 	}
 
 	dup := []ledger.Record{
@@ -127,15 +134,98 @@ func TestDigestDiversity(t *testing.T) {
 		aged(rec("gh:a:2", posting.Explained, "ml engineer!", fit("strong_fit")), 1),
 		aged(rec("gh:a:3", posting.Explained, "Data Engineer", fit("strong_fit")), 1),
 	}
-	md, keys = Render(dup, nil, day, Counts{})
-	if len(keys) != 3 {
-		t.Fatalf("collapsed roles must still be returned as new: %v", keys)
+	md, keys, shown := RenderShown(dup, nil, day, Counts{}, Options{})
+	if want := []posting.Key{"gh:a:1", "gh:a:3"}; !slices.Equal(keys, want) {
+		t.Fatalf("keys = %v, want %v (unrendered sibling must stay out of keys)", keys, want)
+	}
+	shownSet := map[posting.Key]bool{}
+	for _, s := range shown {
+		shownSet[s.Key] = true
+	}
+	for _, k := range keys {
+		if !shownSet[k] {
+			t.Errorf("returned key %s is not in shown impressions", k)
+		}
+	}
+	if !strings.Contains(md, "## Ranked roles (2)") {
+		t.Errorf("heading must count rendered rows (2):\n%s", md)
 	}
 	if n := strings.Count(md, "\n### "); n != 2 {
 		t.Errorf("%d role rows, want 2 (the duplicates collapse):\n%s", n, md)
 	}
-	if !strings.Contains(md, "Similar: 1 more") {
-		t.Errorf("the collapsed row must carry a similar count:\n%s", md)
+	if !strings.Contains(md, "- Similar: 1 more listing(s) of this title at this company\n") {
+		t.Errorf("the collapsed row must preserve the similar line format:\n%s", md)
+	}
+
+	// Simulate marking returned keys Digested: the unrendered sibling remains
+	// Explained and is rendered on the next digest run.
+	digested := map[posting.Key]bool{}
+	for _, k := range keys {
+		digested[k] = true
+	}
+	next := make([]ledger.Record, len(dup))
+	for i, r := range dup {
+		if digested[r.Key] {
+			r.Status = posting.Digested
+		}
+		next[i] = r
+	}
+	md2, keys2, shown2 := RenderShown(next, nil, day, Counts{}, Options{})
+	if want := []posting.Key{"gh:a:2"}; !slices.Equal(keys2, want) {
+		t.Fatalf("next run keys = %v, want %v (unrendered sibling must stay eligible)", keys2, want)
+	}
+	if !strings.Contains(md2, "## Ranked roles (1)") || len(shown2) != 1 || shown2[0].Key != "gh:a:2" {
+		t.Errorf("next run must render gh:a:2 once, got shown=%v:\n%s", shown2, md2)
+	}
+}
+
+func TestDigestDistinctLanguagesAndLocationsRenderSeparately(t *testing.T) {
+	recs := []ledger.Record{
+		inPlace(aged(rec("gh:a:cpp", posting.Explained, "Senior C++ Engineer", fit("strong_fit")), 1), "San Francisco, CA", false),
+		inPlace(aged(rec("gh:a:cs", posting.Explained, "Senior C# Engineer", fit("strong_fit")), 1), "San Francisco, CA", false),
+		inPlace(aged(rec("gh:a:dotnet", posting.Explained, "Senior .NET Engineer", fit("strong_fit")), 1), "San Francisco, CA", false),
+		inPlace(aged(rec("gh:a:nyc", posting.Explained, "Senior C++ Engineer", fit("strong_fit")), 1), "New York, NY", false),
+		inPlace(aged(rec("gh:a:rem-us", posting.Explained, "Senior C++ Engineer", fit("strong_fit")), 1), "Remote - US", false),
+		inPlace(aged(rec("gh:a:rem-eu", posting.Explained, "Senior C++ Engineer", fit("strong_fit")), 1), "Remote - Europe", false),
+	}
+	md, keys, shown := RenderShown(recs, nil, day, Counts{}, Options{})
+	if len(keys) != len(recs) {
+		t.Fatalf("got %d keys (%v), want all %d distinct roles", len(keys), keys, len(recs))
+	}
+	if len(shown) != len(recs) {
+		t.Fatalf("got %d shown, want %d", len(shown), len(recs))
+	}
+	if !strings.Contains(md, fmt.Sprintf("## Ranked roles (%d)", len(recs))) {
+		t.Errorf("heading must count all %d rendered roles:\n%s", len(recs), md)
+	}
+	if strings.Contains(md, "Similar:") {
+		t.Errorf("distinct languages, cities, and remote scopes must not collapse:\n%s", md)
+	}
+}
+
+func TestDigestLegalSuffixVariantsShareCompanyCap(t *testing.T) {
+	variants := []string{"Acme", "Acme, Inc.", "ACME LLC", "Acme Corporation", "Acmé Ltd."}
+	var recs []ledger.Record
+	for i, co := range variants {
+		r := aged(rec(fmt.Sprintf("gh:acme:%d", i), posting.Explained, fmt.Sprintf("Acme role %d", i), fit("strong_fit")), 1)
+		recs = append(recs, inCompany(r, co))
+	}
+	for i := 0; i < 50; i++ {
+		r := aged(rec(fmt.Sprintf("gh:other:%02d", i), posting.Explained, fmt.Sprintf("Other role %d", i), fit("partial_fit")), 1)
+		recs = append(recs, inCompany(r, fmt.Sprintf("OtherCo%02d", i)))
+	}
+	_, keys := Render(recs, nil, day, Counts{})
+	if len(keys) != len(recs) {
+		t.Fatalf("expected all %d roles, got %d", len(recs), len(keys))
+	}
+	acmeTop50 := 0
+	for _, k := range keys[:50] {
+		if strings.HasPrefix(string(k), "gh:acme:") {
+			acmeTop50++
+		}
+	}
+	if acmeTop50 != 3 {
+		t.Errorf("got %d Acme variants in top 50, want 3 (shared company cap)", acmeTop50)
 	}
 }
 

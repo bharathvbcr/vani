@@ -93,7 +93,7 @@ func candOfJob(j *Job, hits []jobinsight.Hit, pay float64) cand {
 		cat = j.Triage["category"]
 	}
 	return cand{key: j.Key, fit: FitOf(*j), closed: j.Closed, markedAt: j.MarkedAt, rk: rankedOf(j), pay: pay, hits: hits, similar: j.Similar,
-		st: rowStatic{company: j.Company, title: j.Title, fit: j.Triage["role_fit"], sponsorship: j.Triage["sponsorship"],
+		st: rowStatic{company: j.Company, title: j.Title, location: j.Location, remote: j.Remote, fit: j.Triage["role_fit"], sponsorship: j.Triage["sponsorship"],
 			workMode: j.Triage["work_mode"], seniority: j.Triage["seniority"], category: cat}}
 }
 
@@ -358,6 +358,7 @@ func diversifyOrder(cs []cand, order []int, view, by string) []int {
 	rows := jobinsight.Diversify(len(order),
 		func(i int) string { return cs[order[i]].st.company },
 		func(i int) string { return cs[order[i]].st.title },
+		func(i int) (string, bool) { st := cs[order[i]].st; return st.location, st.remote },
 		jobinsight.DiversityPerCompany, jobinsight.DiversityWindow)
 	out := make([]int, 0, len(rows))
 	for _, r := range rows {

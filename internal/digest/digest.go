@@ -289,6 +289,7 @@ func diverse(recs []ledger.Record) []jobinsight.DiverseRow {
 	return jobinsight.Diversify(len(recs),
 		func(i int) string { return recs[i].Posting.Company },
 		func(i int) string { return recs[i].Posting.Title },
+		func(i int) (string, bool) { return recs[i].Posting.Location, recs[i].Posting.Remote },
 		jobinsight.DiversityPerCompany, jobinsight.DiversityWindow)
 }
 
@@ -512,18 +513,16 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 		b.WriteString("No new roles today.\n\n")
 	}
 	if len(ranked) > 0 {
-		fmt.Fprintf(&b, "## Ranked roles (%d)\n\n", len(ranked))
+		rows := diverse(ranked)
+		fmt.Fprintf(&b, "## Ranked roles (%d)\n\n", len(rows))
 		// Shaped for reading (jobinsight.Diversify): a duplicate listing folds into
-		// its first row, yet every role is still returned as new so it is marked
-		// Digested and does not come back tomorrow.
-		for _, row := range diverse(ranked) {
+		// its first row. Only rendered representatives are returned in keys so
+		// unrendered siblings remain Explained for later digests or `vani jobs`.
+		for _, row := range rows {
 			r := ranked[row.Index]
 			writeRoleSimilar(&b, r, len(row.Similar))
 			keys = append(keys, r.Key)
 			show(r, SectionRanked)
-			for _, i := range row.Similar {
-				keys = append(keys, ranked[i].Key)
-			}
 		}
 	}
 	// A posting explained without a rank was never scored (scoring off, or

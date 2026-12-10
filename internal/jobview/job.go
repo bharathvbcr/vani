@@ -376,7 +376,8 @@ func InView(view string, r ledger.Record, mark marks.Mark) bool {
 // sorts and stats, cleaned as ToJob cleans it: ToJob and a selection candidate
 // (cand) both take these from staticOf, so they cannot disagree.
 type rowStatic struct {
-	company, title                                  string
+	company, title, location                        string
+	remote                                          bool
 	fit, sponsorship, workMode, seniority, category string
 }
 
@@ -384,8 +385,10 @@ type rowStatic struct {
 func staticOf(r ledger.Record) rowStatic {
 	ann := r.Annotations
 	st := rowStatic{
-		company: CleanText(r.Posting.Company, FieldRunes, false),
-		title:   CleanText(r.Posting.Title, FieldRunes, false),
+		company:  CleanText(r.Posting.Company, FieldRunes, false),
+		title:    CleanText(r.Posting.Title, FieldRunes, false),
+		location: CleanText(r.Posting.Location, FieldRunes, false),
+		remote:   r.Posting.Remote,
 	}
 	if st.title == "" {
 		st.title = "(untitled)"
@@ -466,8 +469,8 @@ func toJob(r ledger.Record, entry marks.Entry, st rowStatic) Job {
 		Key:         r.Key,
 		Company:     st.company,
 		Title:       st.title,
-		Location:    CleanText(p.Location, FieldRunes, false),
-		Remote:      p.Remote,
+		Location:    st.location,
+		Remote:      st.remote,
 		Department:  CleanText(p.Department, FieldRunes, false),
 		Status:      r.Status,
 		Closed:      r.Status == posting.Dead,

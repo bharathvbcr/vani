@@ -200,10 +200,18 @@ func TestCompareOrders(t *testing.T) {
 	}
 }
 
-type dv struct{ company, title string }
+type dv struct {
+	company, title string
+	loc            string
+	remote         bool
+}
 
 func diversify(rows []dv, perCompany, window int) []DiverseRow {
-	return Diversify(len(rows), func(i int) string { return rows[i].company }, func(i int) string { return rows[i].title }, perCompany, window)
+	return Diversify(len(rows),
+		func(i int) string { return rows[i].company },
+		func(i int) string { return rows[i].title },
+		func(i int) (string, bool) { return rows[i].loc, rows[i].remote },
+		perCompany, window)
 }
 
 func TestDiversify(t *testing.T) {
@@ -220,7 +228,13 @@ func TestDiversify(t *testing.T) {
 		}
 	})
 	t.Run("exact company+title duplicates collapse with a count", func(t *testing.T) {
-		rows := []dv{{"Acme", "ML Engineer"}, {"acme ", "ml  engineer"}, {"Acme", "ML Engineer!"}, {"Acme", "Data Engineer"}, {"Beta", "ML Engineer"}}
+		rows := []dv{
+			{company: "Acme", title: "ML Engineer"},
+			{company: "acme ", title: "ml  engineer"},
+			{company: "Acme", title: "ML Engineer!"},
+			{company: "Acme", title: "Data Engineer"},
+			{company: "Beta", title: "ML Engineer"},
+		}
 		got := diversify(rows, 3, 50)
 		if !reflect.DeepEqual(idx(got), []int{0, 3, 4}) {
 			t.Fatalf("kept %v", idx(got))
@@ -229,10 +243,63 @@ func TestDiversify(t *testing.T) {
 			t.Errorf("similar %+v", got)
 		}
 	})
+	t.Run("language punctuation stays distinct", func(t *testing.T) {
+		rows := []dv{
+			{company: "Acme", title: "Senior C++ Engineer", loc: "Seattle, WA"},
+			{company: "Acme", title: "Senior C# Engineer", loc: "Seattle, WA"},
+			{company: "Acme", title: "Senior .NET Engineer", loc: "Seattle, WA"},
+			{company: "Acme", title: "Senior NET Engineer", loc: "Seattle, WA"},
+			{company: "Acme", title: "Senior C++ Engineer!", loc: "Seattle, WA"},
+		}
+		got := diversify(rows, 10, 50)
+		if !reflect.DeepEqual(idx(got), []int{0, 1, 2, 3}) {
+			t.Fatalf("kept %v, want [0 1 2 3]", idx(got))
+		}
+		if !reflect.DeepEqual(got[0].Similar, []int{4}) {
+			t.Errorf("C++ similar = %v, want [4]", got[0].Similar)
+		}
+	})
+	t.Run("distinct locations and remote scopes stay separate while equivalents collapse", func(t *testing.T) {
+		rows := []dv{
+			{company: "Acme", title: "Staff Engineer", loc: "San Francisco, CA"},
+			{company: "Acme", title: "Staff Engineer", loc: "San Francisco, California"},
+			{company: "Acme", title: "Staff Engineer", loc: "New York, NY"},
+			{company: "Acme", title: "Staff Engineer", loc: "San Francisco, CA", remote: true},
+			{company: "Acme", title: "Staff Engineer", loc: "Remote - US"},
+			{company: "Acme", title: "Staff Engineer", loc: "Remote (US)"},
+			{company: "Acme", title: "Staff Engineer", loc: "Remote - Europe"},
+		}
+		got := diversify(rows, 10, 50)
+		if !reflect.DeepEqual(idx(got), []int{0, 2, 3, 4, 6}) {
+			t.Fatalf("kept %v, want [0 2 3 4 6]", idx(got))
+		}
+		if !reflect.DeepEqual(got[0].Similar, []int{1}) {
+			t.Errorf("SF similar = %v, want [1]", got[0].Similar)
+		}
+		if !reflect.DeepEqual(got[3].Similar, []int{5}) {
+			t.Errorf("Remote US similar = %v, want [5]", got[3].Similar)
+		}
+	})
+	t.Run("legal-suffix and accent variants share one per-company cap", func(t *testing.T) {
+		rows := []dv{
+			{company: "Acme", title: "Role 1"},
+			{company: "Acme, Inc.", title: "Role 2"},
+			{company: "Acmé LLC", title: "Role 3"},
+			{company: "ACME Corporation", title: "Role 4"},
+			{company: "Acme Ltd.", title: "Role 5"},
+			{company: "Beta", title: "Role B1"},
+			{company: "Gamma", title: "Role G1"},
+		}
+		got := diversify(rows, 3, 5)
+		want := []int{0, 1, 2, 5, 6, 3, 4}
+		if !reflect.DeepEqual(idx(got), want) {
+			t.Fatalf("order %v, want %v", idx(got), want)
+		}
+	})
 	t.Run("all one company keeps three in the window and moves the rest below it", func(t *testing.T) {
 		var rows []dv
 		for i := 0; i < 8; i++ {
-			rows = append(rows, dv{"Acme", "Role " + string(rune('a'+i))})
+			rows = append(rows, dv{company: "Acme", title: "Role " + string(rune('a'+i))})
 		}
 		got := diversify(rows, 3, 50)
 		if len(got) != 8 {
@@ -245,9 +312,9 @@ func TestDiversify(t *testing.T) {
 	t.Run("the cap holds in the top window and later rows keep their order", func(t *testing.T) {
 		var rows []dv
 		for i := 0; i < 10; i++ {
-			rows = append(rows, dv{"Acme", "Role " + string(rune('a'+i))})
+			rows = append(rows, dv{company: "Acme", title: "Role " + string(rune('a'+i))})
 		}
-		rows = append(rows, dv{"Beta", "one"}, dv{"Gamma", "two"}, dv{"Delta", "three"}, dv{"Eps", "four"})
+		rows = append(rows, dv{company: "Beta", title: "one"}, dv{company: "Gamma", title: "two"}, dv{company: "Delta", title: "three"}, dv{company: "Eps", title: "four"})
 		got := diversify(rows, 3, 6)
 		want := []int{0, 1, 2, 10, 11, 12, 3, 4, 5, 6, 7, 8, 9, 13}
 		if !reflect.DeepEqual(idx(got), want) {
@@ -264,13 +331,13 @@ func TestDiversify(t *testing.T) {
 		}
 	})
 	t.Run("ties keep input order", func(t *testing.T) {
-		rows := []dv{{"A", "x"}, {"B", "x"}, {"A", "y"}, {"B", "y"}}
+		rows := []dv{{company: "A", title: "x"}, {company: "B", title: "x"}, {company: "A", title: "y"}, {company: "B", title: "y"}}
 		if got := idx(diversify(rows, 3, 50)); !reflect.DeepEqual(got, []int{0, 1, 2, 3}) {
 			t.Errorf("order %v", got)
 		}
 	})
 	t.Run("unusable limits and empty names do not panic or drop rows", func(t *testing.T) {
-		rows := []dv{{"", ""}, {"", ""}, {"A", ""}}
+		rows := []dv{{company: "", title: ""}, {company: "", title: ""}, {company: "A", title: ""}}
 		for _, lim := range [][2]int{{0, 0}, {-1, -1}, {1, 1}} {
 			got := diversify(rows, lim[0], lim[1])
 			seen := 0
@@ -284,7 +351,7 @@ func TestDiversify(t *testing.T) {
 	})
 	t.Run("a huge title is normalised within bounds", func(t *testing.T) {
 		long := strings.Repeat("x ", 1<<16)
-		got := diversify([]dv{{"A", long}, {"A", long}}, 3, 50)
+		got := diversify([]dv{{company: "A", title: long}, {company: "A", title: long}}, 3, 50)
 		if len(got) != 1 || len(got[0].Similar) != 1 {
 			t.Errorf("got %+v", got)
 		}

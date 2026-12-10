@@ -12,6 +12,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
 // One builder turns a ledger record into Score's Inputs, so the Jobs list, the
@@ -205,7 +206,7 @@ func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time
 	return c
 }
 
-func companyKey(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+func companyKey(name string) string { return textsim.NormCompany(name) }
 
 // IsUnsure reports whether triage could not decide this posting. The pipeline
 // keeps scoring unsure postings, so after scoring their status is Scored or

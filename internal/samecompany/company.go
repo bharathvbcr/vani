@@ -21,7 +21,6 @@ import (
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
-	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/textsim"
@@ -89,7 +88,7 @@ func (c *Companies) domainOfName(name string) string {
 }
 
 // Name is a company name folded for comparison: case, punctuation, legal
-// suffixes ("Inc.", "LLC", "Corporation"; pipeline.LooseCompany), accents and
+// suffixes ("Inc.", "LLC", "Corporation"; textsim.NormCompany), accents and
 // full-width letters. It is "" for a name with no letter or digit in it, which
 // matches nothing, not even another empty name.
-func Name(s string) string { return pipeline.LooseCompany(textsim.Fold(s)) }
+func Name(s string) string { return textsim.NormCompany(s) }

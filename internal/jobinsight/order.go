@@ -2,8 +2,11 @@ package jobinsight
 
 import (
 	"cmp"
+	"slices"
 	"strings"
-	"unicode"
+
+	"github.com/bharathvbcr/Vani/internal/location"
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 // The one tie-break for every list Vani orders by Score: the digest, the
@@ -59,12 +62,13 @@ const (
 )
 
 // Diversify shapes an already-ordered list of n postings for reading. Exact
-// company + normalised-title duplicates collapse into the first one, which
-// carries the others as Similar. Then at most perCompany rows of one company
-// stay in the first window rows: the surplus is moved to just below the
-// window, in order, never dropped. A perCompany or window below 1 means the
-// defaults. It is pure: company and title read the postings by input index.
-func Diversify(n int, company, title func(i int) string, perCompany, window int) []DiverseRow {
+// company + normalised-title + normalised-location/remote duplicates collapse
+// into the first one, which carries the others as Similar. Then at most
+// perCompany rows of one company stay in the first window rows: the surplus is
+// moved to just below the window, in order, never dropped. A perCompany or
+// window below 1 means the defaults. It is pure: company, title and loc read
+// the postings by input index (a nil loc treats every posting as unlocated).
+func Diversify(n int, company, title func(i int) string, loc func(i int) (string, bool), perCompany, window int) []DiverseRow {
 	if n <= 0 {
 		return nil
 	}
@@ -74,11 +78,16 @@ func Diversify(n int, company, title func(i int) string, perCompany, window int)
 	if window < 1 {
 		window = DiversityWindow
 	}
-	type dupKey struct{ company, title string }
+	type dupKey struct{ company, title, loc string }
 	rows := make([]DiverseRow, 0, n)
 	at := make(map[dupKey]int, n)
 	for i := 0; i < n; i++ {
-		k := dupKey{companyKey(company(i)), normTitle(title(i))}
+		var lk string
+		if loc != nil {
+			raw, remote := loc(i)
+			lk = normLocation(raw, remote)
+		}
+		k := dupKey{companyKey(company(i)), normTitle(title(i)), lk}
 		if j, ok := at[k]; ok {
 			rows[j].Similar = append(rows[j].Similar, i)
 			continue
@@ -103,27 +112,57 @@ func Diversify(n int, company, title func(i int) string, perCompany, window int)
 	return append(out, rows[next:]...)
 }
 
-// normTitle lower-cases s and collapses every run of non-alphanumerics into one
-// space, so "ML  Engineer!" and "ml engineer" are one title. It reads at most
-// maxNormTitle runes: a longer title is told apart by its start.
+// normTitle normalises a title with posting.NormTitle (preserving "++", "#" and
+// ".NET") over at most maxNormTitle runes: a longer title is told apart by its
+// start.
 func normTitle(s string) string {
 	const maxNormTitle = 200
-	var b strings.Builder
-	space, n := false, 0
-	for _, r := range s {
-		if n >= maxNormTitle {
-			break
-		}
-		n++
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			if space && b.Len() > 0 {
-				b.WriteByte(' ')
+	if len(s) > maxNormTitle {
+		n := 0
+		for i := range s {
+			if n == maxNormTitle {
+				s = s[:i]
+				break
 			}
-			space = false
-			b.WriteRune(unicode.ToLower(r))
-		} else {
-			space = true
+			n++
 		}
 	}
-	return b.String()
+	return posting.NormTitle(s)
+}
+
+// normLocation folds a posting's location and remote scope into a canonical key
+// for duplicate grouping. Distinct places, remote flags, and remote scopes stay
+// distinct while equivalent spellings collapse.
+func normLocation(raw string, boardRemote bool) string {
+	loc := location.Parse(raw, boardRemote)
+	var out string
+	if len(loc.Places) > 0 {
+		ks := make([]string, 0, len(loc.Places))
+		for _, pl := range loc.Places {
+			ks = append(ks, location.NormArea(pl.Area)+"|"+pl.State+"|"+location.NormArea(pl.Region))
+		}
+		slices.Sort(ks)
+		out = strings.Join(slices.Compact(ks), ";")
+	} else if !loc.Remote {
+		out = "text:" + location.NormArea(raw)
+	}
+	if loc.Remote {
+		out = "remote:" + normRemoteScope(loc.RemoteScope) + "|" + out
+	}
+	return out
+}
+
+func normRemoteScope(scope string) string {
+	if scope == "" {
+		return ""
+	}
+	parts := strings.Split(scope, ",")
+	ks := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if k := location.NormArea(p); k != "" {
+			ks = append(ks, k)
+		}
+	}
+	slices.Sort(ks)
+	return strings.Join(slices.Compact(ks), ",")
 }
