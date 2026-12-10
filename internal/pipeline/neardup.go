@@ -411,9 +411,23 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	setupStart := time.Now()
 
 	// Every open posting is indexed: it can be a survivor. Which of them the
-	// stage may demote or annotate is its subject kind (subjectOf).
+	// stage may demote or annotate is its subject kind (subjectOf). Existing
+	// Duplicates are indexed in dups and dupChildren so reparenting and legacy
+	// chain compaction run in the write phase without re-reading the ledger.
 	var raw, closedRecs []ledger.Record
+	dups := map[posting.Key]ledger.Record{}
+	var dupKeys []posting.Key
+	dupChildren := map[posting.Key][]posting.Key{}
 	for _, r := range led.All() {
+		if r.Status == posting.Duplicate {
+			if _, seen := dups[r.Key]; !seen {
+				dups[r.Key] = r
+				dupKeys = append(dupKeys, r.Key)
+				if of := posting.Key(r.Annotations[DuplicateOfKey]); of != "" {
+					dupChildren[of] = append(dupChildren[of], r.Key)
+				}
+			}
+		}
 		if r.Posting.Company == "" || r.Posting.Title == "" {
 			continue
 		}
@@ -582,17 +596,89 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// every key once; Written counts only batches that were acknowledged.
 	// A key the listing repeats (a damaged ledger) is decided once per copy;
 	// it is written once, as its highest-ranked copy decided.
+	//
+	// Whenever a posting becomes Duplicate of a survivor, every existing
+	// Duplicate pointing to it (transitively via dupChildren) is reparented to
+	// that survivor in the same write batch so no multi-hop chain is created.
+	// Any legacy multi-hop chain already in the ledger is then compacted to its
+	// non-Duplicate root (with a cycle guard), leaving zero Duplicate records
+	// pointing to another Duplicate.
 	var evs []ledger.Event
 	written := map[posting.Key]bool{}
+	demotedTo := map[posting.Key]posting.Key{}
 	for _, o := range d.out {
 		if o != nil && o.event != nil && !written[o.event.Key] {
 			written[o.event.Key] = true
 			evs = append(evs, *o.event)
+			if o.demoted {
+				root := posting.Key(o.event.Annotations[DuplicateOfKey])
+				demotedTo[o.event.Key] = root
+				if len(dupChildren[o.event.Key]) > 0 {
+					queue := []posting.Key{o.event.Key}
+					seen := map[posting.Key]bool{o.event.Key: true, root: true}
+					for len(queue) > 0 {
+						parent := queue[0]
+						queue = queue[1:]
+						for _, child := range dupChildren[parent] {
+							if seen[child] || written[child] {
+								continue
+							}
+							seen[child] = true
+							written[child] = true
+							evs = append(evs, reparentEvent(now, child, root, parent))
+							queue = append(queue, child)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, k := range dupKeys {
+		if written[k] {
+			continue
+		}
+		of := posting.Key(dups[k].Annotations[DuplicateOfKey])
+		if of == "" {
+			continue
+		}
+		_, inDups := dups[of]
+		_, inDemoted := demotedTo[of]
+		if !inDups && !inDemoted {
+			continue
+		}
+		if root, ok := resolveDupRoot(k, of, dups, demotedTo); ok && root != of {
+			written[k] = true
+			evs = append(evs, reparentEvent(now, k, root, of))
 		}
 	}
 	n, err := appendBatched(ctx, led, evs)
 	rep.Written += n
 	return rep, err
+}
+
+// resolveDupRoot follows duplicate_of hops starting from start through
+// existing Duplicate records (dups) and postings newly demoted in this run
+// (demotedTo), returning the non-Duplicate root key. ok is false if a cycle
+// or a Duplicate with an empty duplicate_of is encountered.
+func resolveDupRoot(child, start posting.Key, dups map[posting.Key]ledger.Record, demotedTo map[posting.Key]posting.Key) (posting.Key, bool) {
+	visited := map[posting.Key]bool{child: true}
+	cur := start
+	for cur != "" {
+		if visited[cur] {
+			return "", false
+		}
+		visited[cur] = true
+		if next, demoted := demotedTo[cur]; demoted {
+			cur = next
+			continue
+		}
+		if r, isDup := dups[cur]; isDup {
+			cur = posting.Key(r.Annotations[DuplicateOfKey])
+			continue
+		}
+		return cur, true
+	}
+	return "", false
 }
 
 // nearDupOutcome is what the decide phase concluded for one posting: the

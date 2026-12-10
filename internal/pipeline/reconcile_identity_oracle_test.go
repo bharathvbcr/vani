@@ -54,8 +54,36 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 	}
 	if weakKey(p.Key) {
 		// Rule 3: the first ATS-keyed record, in key order, with p's tuple, that is not Dead.
+		// If it is a Duplicate, follow duplicate_of to its non-Duplicate root.
+		byKey := map[posting.Key]ledger.Record{}
+		for _, r := range existing {
+			byKey[r.Key] = r
+		}
 		for _, r := range existing {
 			if t, ok := tupleOf(r.Posting); ok && !weakKey(r.Key) && t == fk && r.Status != posting.Dead && bruteShares(p, r.Posting, r.Key) {
+				if r.Status == posting.Duplicate {
+					visited := map[posting.Key]bool{}
+					cur := r.Key
+					for cur != "" {
+						if visited[cur] {
+							cur = ""
+							break
+						}
+						visited[cur] = true
+						cr, exists := byKey[cur]
+						if !exists || cr.Status != posting.Duplicate {
+							break
+						}
+						cur = posting.Key(cr.Annotations[DuplicateOfKey])
+					}
+					if cur == "" {
+						continue
+					}
+					if rootRec, exists := byKey[cur]; !exists || rootRec.Status == posting.Dead {
+						continue
+					}
+					return cur, "", true
+				}
 				return r.Key, "", true
 			}
 		}
@@ -148,6 +176,7 @@ func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Postin
 		return 0, nil
 	}
 	n := 0
+	var demoted []posting.Key
 	for _, c := range bruteCrossCandidates(p, fk, existing) {
 		r, ok := l.Get(c.Key)
 		if !ok || r.Status.Terminal() {
@@ -158,7 +187,14 @@ func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Postin
 		if err := l.Append(ctx, e); err != nil {
 			return n, err
 		}
+		demoted = append(demoted, c.Key)
 		n++
+	}
+	seen := map[posting.Key]bool{}
+	for _, k := range demoted {
+		if err := oracleReparent(ctx, l, existing, k, p.Key, now, seen); err != nil {
+			return n, err
+		}
 	}
 	return n, nil
 }

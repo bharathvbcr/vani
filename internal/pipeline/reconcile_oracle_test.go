@@ -94,7 +94,9 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 		case !known:
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
-			if orig, why, ok := bruteTwinOf(p, now, existing); ok {
+			var orig posting.Key
+			if o, why, ok := bruteTwinOf(p, now, existing); ok {
+				orig = o
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
 				e.Reason = "duplicate of " + string(orig)
@@ -107,12 +109,17 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
 			}
+			if orig != "" {
+				if err := oracleReparent(ctx, l, existing, p.Key, orig, now, nil); err != nil {
+					return s, err
+				}
+			}
 			if e.Status == posting.Live {
 				s.New++
 				// An ATS posting may repeat a fallback record, or the same role
 				// under another ATS, seen earlier.
 				if !weakKey(p.Key) {
-					n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, now)
+					n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
 					if err != nil {
 						return s, err
 					}
@@ -135,16 +142,21 @@ func oracleReconcile(ctx context.Context, l ledger.Ledger, b sources.Board, list
 			var twin posting.Key
 			var why string
 			if k, w, ok := bruteTwinOf(p, rec.FirstSeen, existing); ok && k != of {
-				if r, found := l.Get(k); found && !closed(r.Status) {
+				if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
 					twin, why = k, w
 				}
 			}
 			if err := l.Append(ctx, reviveEvent(rec, p, hash, now, twin, why)); err != nil {
 				return s, err
 			}
+			if twin != "" {
+				if err := oracleReparent(ctx, l, existing, rec.Key, twin, now, nil); err != nil {
+					return s, err
+				}
+			}
 			s.Revived++
 			if twin == "" && !weakKey(p.Key) {
-				n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, now)
+				n, err := oracleMarkWeakTwins(ctx, l, p, weakByTuple, existing, now)
 				if err != nil {
 					return s, err
 				}
@@ -421,12 +433,13 @@ func oracleAbsence(ctx context.Context, l ledger.Ledger, existing []ledger.Recor
 
 // oracleMarkWeakTwins marks live weakly keyed records that repeat the ATS posting p
 // as duplicates of it, so arrival order does not matter.
-func oracleMarkWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, weak map[posting.Key][]posting.Key, now time.Time) (int, error) {
+func oracleMarkWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, weak map[posting.Key][]posting.Key, existing []ledger.Record, now time.Time) (int, error) {
 	fk, err := posting.FallbackKey(p.Company, p.Title, p.Location)
 	if err != nil {
 		return 0, nil
 	}
 	n := 0
+	var demoted []posting.Key
 	for _, k := range weak[fk] {
 		r, ok := l.Get(k)
 		if !ok || r.Status.Terminal() {
@@ -440,10 +453,47 @@ func oracleMarkWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting
 		if err := l.Append(ctx, e); err != nil {
 			return n, err
 		}
+		demoted = append(demoted, k)
 		n++
+	}
+	seen := map[posting.Key]bool{}
+	for _, k := range demoted {
+		if err := oracleReparent(ctx, l, existing, k, p.Key, now, seen); err != nil {
+			return n, err
+		}
 	}
 	if n > 0 {
 		delete(weak, fk)
 	}
 	return n, nil
+}
+
+// oracleReparent scans existing for Duplicate descendants of demoted and
+// reparents each directly to root, matching reparentEvents without the index.
+func oracleReparent(ctx context.Context, l ledger.Ledger, existing []ledger.Record, demoted, root posting.Key, now time.Time, seen map[posting.Key]bool) error {
+	if seen == nil {
+		seen = map[posting.Key]bool{}
+	}
+	seen[demoted] = true
+	seen[root] = true
+	queue := []posting.Key{demoted}
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+		for _, r := range existing {
+			if r.Status != posting.Duplicate || posting.Key(r.Annotations[DuplicateOfKey]) != parent || seen[r.Key] {
+				continue
+			}
+			seen[r.Key] = true
+			cur, ok := l.Get(r.Key)
+			if !ok || cur.Status != posting.Duplicate || posting.Key(cur.Annotations[DuplicateOfKey]) != parent {
+				continue
+			}
+			if err := l.Append(ctx, reparentEvent(now, r.Key, root, parent)); err != nil {
+				return err
+			}
+			queue = append(queue, r.Key)
+		}
+	}
+	return nil
 }

@@ -57,6 +57,53 @@ func rememberedStatus(rec ledger.Record) (posting.Status, bool) {
 	return "", false
 }
 
+// reparentEvent updates a Duplicate record to point directly at root instead of
+// via. Omitted annotations (including duplicate_from and existing dup.* audit
+// annotations) are preserved by ledger folding.
+func reparentEvent(now time.Time, child, root, via posting.Key) ledger.Event {
+	return ledger.Event{
+		V:           ledger.SchemaVersion,
+		At:          now,
+		Key:         child,
+		Status:      posting.Duplicate,
+		Annotations: map[string]string{DuplicateOfKey: string(root)},
+		Reason:      "reparented duplicate of " + string(root) + " (via " + string(via) + ")",
+	}
+}
+
+// reparentEvents returns reparenting events for every existing Duplicate
+// descendant of demoted (transitively via idx.dupChildren) so each points
+// directly at root. seen prevents duplicate events and guards against cycles.
+func reparentEvents(l ledger.Ledger, idx *ledgerIndex, demoted, root posting.Key, now time.Time, seen map[posting.Key]bool) []ledger.Event {
+	if idx == nil || len(idx.dupChildren[demoted]) == 0 {
+		return nil
+	}
+	if seen == nil {
+		seen = map[posting.Key]bool{}
+	}
+	seen[demoted] = true
+	seen[root] = true
+	var evs []ledger.Event
+	queue := []posting.Key{demoted}
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+		for _, child := range idx.dupChildren[parent] {
+			if seen[child] {
+				continue
+			}
+			seen[child] = true
+			r, ok := l.Get(child)
+			if !ok || r.Status != posting.Duplicate || posting.Key(r.Annotations[DuplicateOfKey]) != parent {
+				continue
+			}
+			evs = append(evs, reparentEvent(now, child, root, parent))
+			queue = append(queue, child)
+		}
+	}
+	return evs
+}
+
 // reviveDuplicate takes the listed duplicate rec back when its survivor is
 // gone, and reports whether it did. p is the listing's current version. The
 // record goes Live with its duplicate annotations cleared, so the pipeline
@@ -64,10 +111,12 @@ func rememberedStatus(rec ledger.Record) (posting.Status, bool) {
 // is unchanged or the edit is kept (reviveEvent); if another live record is
 // provably the same job (twinOf, ranked at the record's own first sighting) it
 // instead becomes that record's duplicate in the same event, unless the user
-// marked it (protected). A record that comes back open, Live or restored to
-// the status it remembers, then does what a newly written one does
-// (markTwins): it stands for the role again, so the open records it outranks
-// become its duplicates in this run. marked counts those.
+// marked it (protected) or rec carries a remembered status and the twin is not
+// yet Digested (so triage cannot later drop the twin and hide a shown copy).
+// A record that comes back open, Live or restored to the status it remembers,
+// then does what a newly written one does (markTwins): it stands for the role
+// again, so the open records it outranks become its duplicates in this run.
+// marked counts those.
 func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p posting.Posting, hash string, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, protected func(posting.Key) bool) (revived bool, marked int, err error) {
 	of := posting.Key(rec.Annotations[DuplicateOfKey])
 	_, shown := rememberedStatus(rec)
@@ -78,12 +127,24 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 	var why string
 	if protected == nil || !protected(rec.Key) {
 		if k, w, ok := twinOf(p, rec.FirstSeen, idx); ok && k != of {
-			if r, found := l.Get(k); found && !closed(r.Status) {
+			if r, found := l.Get(k); found && !closed(r.Status) && (!shown || r.Status == posting.Digested) {
 				twin, why = k, w
 			}
 		}
 	}
-	if err := l.Append(ctx, reviveEvent(rec, p, hash, now, twin, why)); err != nil {
+	ev := reviveEvent(rec, p, hash, now, twin, why)
+	if twin != "" {
+		if reparents := reparentEvents(l, idx, rec.Key, twin, now, nil); len(reparents) > 0 {
+			evs := make([]ledger.Event, 0, 1+len(reparents))
+			evs = append(evs, ev)
+			evs = append(evs, reparents...)
+			if _, err := appendBatched(ctx, l, evs); err != nil {
+				return false, 0, err
+			}
+			return true, 0, nil
+		}
+	}
+	if err := l.Append(ctx, ev); err != nil {
 		return false, 0, err
 	}
 	if twin != "" {
@@ -100,9 +161,10 @@ func reviveDuplicate(ctx context.Context, l ledger.Ledger, rec ledger.Record, p 
 // instead of Live when its text is unchanged, or changed by an edit
 // keepAcrossEdit keeps (as reconcile's keptEvent keeps an ordinary record's
 // status); an edit that is not kept, or no usable memory, is Live. The memory
-// is cleared on a revive and kept on a retarget to twin while the text stands
-// (unchanged or kept): it is still a duplicate, of a record that stands for
-// the same text.
+// is cleared on a revive (or when invalid), kept on a retarget to twin while
+// the text stands (unchanged or kept), and downgraded to Live on a retarget
+// with an unkept text edit so the copy still revives as Live if twin is later
+// dropped.
 func reviveEvent(rec ledger.Record, p posting.Posting, hash string, now time.Time, twin posting.Key, why string) ledger.Event {
 	ann := map[string]string{DescHashKey: hash, DuplicateOfKey: ""}
 	_, changed, _ := textChange(rec, hash, p)
@@ -125,11 +187,17 @@ func reviveEvent(rec ledger.Record, p posting.Posting, hash string, now time.Tim
 		}
 	}
 	st := posting.Live
-	if fs, ok := rememberedStatus(rec); ok && stands {
+	fs, validMemory := rememberedStatus(rec)
+	if validMemory && stands {
 		st = fs
 	}
-	if _, remembers := rec.Annotations[DuplicateFromKey]; remembers && (twin == "" || !stands) {
-		ann[DuplicateFromKey] = ""
+	if _, remembers := rec.Annotations[DuplicateFromKey]; remembers {
+		switch {
+		case twin == "" || !validMemory:
+			ann[DuplicateFromKey] = ""
+		case !stands:
+			ann[DuplicateFromKey] = string(posting.Live)
+		}
 	}
 	e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: rec.Key, Status: st, Posting: &p, Annotations: ann}
 	gone := rec.Annotations[DuplicateOfKey]

@@ -97,6 +97,9 @@ func indexEqual(t *testing.T, got, want *ledgerIndex) {
 	if !reflect.DeepEqual(got.byURL, want.byURL) {
 		t.Fatalf("index links\ngot  %v\nwant %v", got.byURL, want.byURL)
 	}
+	if !reflect.DeepEqual(got.dupChildren, want.dupChildren) {
+		t.Fatalf("index dupChildren\ngot  %v\nwant %v", got.dupChildren, want.dupChildren)
+	}
 	if !slices.EqualFunc(got.events, want.events, time.Time.Equal) {
 		t.Fatalf("index events\ngot  %v\nwant %v", got.events, want.events)
 	}
@@ -279,6 +282,9 @@ func TestReconcilerMatchesAFreshScanPerBoard(t *testing.T) {
 			}
 			for _, r := range subject.All() {
 				orig, ok := subject.Get(posting.Key(r.Annotations[DuplicateOfKey]))
+				if r.Status == posting.Duplicate && ok && orig.Status == posting.Duplicate {
+					t.Fatalf("multi-hop duplicate chain: %s -> %s -> %s", r.Key, orig.Key, orig.Annotations[DuplicateOfKey])
+				}
 				if r.Status != posting.Duplicate || !ok || weakKey(r.Key) || weakKey(orig.Key) {
 					continue
 				}
