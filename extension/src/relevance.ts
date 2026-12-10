@@ -117,40 +117,48 @@ const SKILL_VETOES: ReadonlyMap<string, { before?: RegExp; after?: RegExp }> = n
 
 interface CompiledSkill {
   canonical: string;
-  pattern: RegExp;
+  needle: string;
+  len: number;
   veto?: { before?: RegExp; after?: RegExp };
 }
 
-// Precompile skill dictionary patterns once to eliminate RegExp re-compilation in hot extraction loops.
-// "ci/cd" loses its slash here as it does in the text (see normalizeSkillText); a skill with a
-// veto gets a global pattern so every occurrence can be judged, not just the first.
+// Precompute space-padded literal needles once so hot extraction loops use String.prototype.indexOf
+// instead of lookbehind RegExp scanning. Slashes and dots ("ci/cd", "next.js", "node.js") are
+// stripped here to match normalizeSkillText.
 const COMPILED_SKILLS: readonly CompiledSkill[] = SKILL_DICTIONARY.map(skill => {
-  const escaped = skill.toLowerCase().replace(/\//g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const veto = SKILL_VETOES.get(skill);
+  const token = skill.toLowerCase().replace(/[/.]/g, "");
   return {
     canonical: canonicalSkill(skill),
-    veto,
-    pattern: new RegExp(`(?<=[\\s,;.])(?:${escaped})(?=[\\s,;.])`, veto ? "gi" : "i"),
+    needle: ` ${token} `,
+    len: token.length,
+    veto: SKILL_VETOES.get(skill),
   };
 });
 
-/** Lower-case the text and reduce it to the characters a skill is written with. Slash and hyphen
- *  forms of CI/CD and "go-to" are settled first, because the general pass turns every `/` and `-`
- *  into a space, which would leave "ci cd" unmatchable and "go to" indistinguishable from prose. */
+/** Lower-case the text and reduce it to the characters a skill is written with. Slash, hyphen, and
+ *  dotted forms ("ci/cd", "go-to", "next.js", "node.js") are settled first, because the general pass
+ *  turns every character outside `[a-z0-9#+]` into a space so every token is space-padded. */
 function normalizeSkillText(text: string): string {
   const lowered = text.toLowerCase()
     .replace(/\bci\s*[/-]\s*cd\b/g, "cicd")
-    .replace(/\bgo-to\b/g, "goto");
-  return ` ${lowered.replace(/[^a-z0-9#+.]+/g, " ")} `;
+    .replace(/\bgo-to\b/g, "goto")
+    .replace(/\bnext\.js\b/g, "nextjs")
+    .replace(/\bnode\.js\b/g, "nodejs");
+  return ` ${lowered.replace(/[^a-z0-9#+]+/g, " ")} `;
 }
 
-function hasUnvetoedMatch(t: string, { pattern, veto }: CompiledSkill): boolean {
-  for (const m of t.matchAll(pattern)) {
-    const start = m.index;
-    const end = start + m[0].length;
-    if (veto?.before?.test(t.slice(Math.max(0, start - 16), start))) continue;
-    if (veto?.after?.test(t.slice(end, end + 32))) continue;
-    return true;
+function hasUnvetoedMatch(t: string, { needle, len, veto }: CompiledSkill): boolean {
+  let pos = t.indexOf(needle);
+  while (pos !== -1) {
+    const start = pos + 1;
+    const end = start + len;
+    if (
+      !veto?.before?.test(t.slice(Math.max(0, start - 16), start)) &&
+      !veto?.after?.test(t.slice(end, end + 32))
+    ) {
+      return true;
+    }
+    pos = t.indexOf(needle, pos + 1);
   }
   return false;
 }
@@ -341,7 +349,7 @@ export function extractSkills(text: string): string[] {
   const found = new Set<string>();
   for (const skill of COMPILED_SKILLS) {
     if (found.has(skill.canonical)) continue;
-    if (skill.veto ? hasUnvetoedMatch(t, skill) : skill.pattern.test(t)) {
+    if (skill.veto ? hasUnvetoedMatch(t, skill) : t.indexOf(skill.needle) !== -1) {
       found.add(skill.canonical);
     }
   }

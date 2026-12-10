@@ -468,16 +468,25 @@ describe("skill tokens that never matched, or matched English", () => {
     ["Go, Rust and Python", "go"],
     ["Experience with Go and Kubernetes", "go"],
     ["We write Go", "go"],
+    ["We write Go.", "go"],
     ["Go (the language)", "go"],
     ["Go-lang services", "go"],
     ["Design the REST API", "rest"],
     ["REST and GraphQL", "rest"],
     ["Version control with Git.", "git"],
+    ["Built with Next.js and Node.js.", "next.js"],
+    ["Built with Next.js and Node.js.", "node.js"],
   ] as const) {
     test(`still a skill: ${text}`, () => {
       expect(extractSkills(text)).toContain(skill);
     });
   }
+
+  test("adjacent repeated vetoed words share the separating space accurately", () => {
+    expect(extractSkills("go go")).toContain("go");
+    expect(extractSkills("We go go")).toContain("go");
+    expect(extractSkills("You will go go above and beyond.")).toEqual([]);
+  });
 
   test("APIs and RESTful are the api and rest skills", () => {
     expect(extractSkills("Design APIs for partners")).toContain("api");
