@@ -169,7 +169,11 @@ type NearDupReport struct {
 	// title ("company", "text", "title" in AnnDupWidened). A fold can need
 	// several; every fold that needs one of these is dup.method DupMethodBoardFit.
 	CompanyWidened, TextWidened, TitleWidened int
-	Written                                   int // ledger events appended; 0 when nothing changed
+	// WrongWayRepaired counts closed Duplicate employer postings whose
+	// duplicate_of pointed to an open job-board survivor that the pre-index
+	// repair pass reopened before indexing.
+	WrongWayRepaired int
+	Written          int // ledger events appended; 0 when nothing changed
 	// RelatedSkipped counts job-board postings whose related-company lookup
 	// the guard cut (NearDupRelatedMaxNames): a key too many names share was
 	// not searched, or the name was related to too many employer names and
@@ -410,10 +414,29 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	// copying a large ledger alone took a second of the two.
 	setupStart := time.Now()
 
+	all := led.All()
+	repaired, repairedN, err := repairWrongWayFolds(ctx, led, all, now)
+	rep.WrongWayRepaired = repairedN
+	rep.Written += repairedN
+	if err != nil {
+		return rep, err
+	}
+
 	// Every open posting is indexed: it can be a survivor. Which of them the
 	// stage may demote or annotate is its subject kind (subjectOf).
 	var raw, closedRecs []ledger.Record
-	for _, r := range led.All() {
+	var seenRepaired map[posting.Key]bool
+	if len(repaired) > 0 {
+		seenRepaired = make(map[posting.Key]bool, len(repaired))
+	}
+	for _, r := range all {
+		if reopened, ok := repaired[r.Key]; ok {
+			if seenRepaired[r.Key] {
+				continue
+			}
+			seenRepaired[r.Key] = true
+			r = reopened
+		}
 		if r.Posting.Company == "" || r.Posting.Title == "" {
 			continue
 		}

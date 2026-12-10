@@ -360,9 +360,14 @@ search API) and `ro` (Remote OK API). Left:
     employer's digested posting is not judged): 393 on an earlier copy, 69 of them one board watched
     under two tokens (such as `ab:shield` and `ab:shieldai`). These two counts come from a separate
     scan, not from the replay above, and were not re-measured.
-  - Wrong-way folds from before this change (an employer posting made a Duplicate of a job-board
-    one) would never be repaired, because closed records are not indexed. The copy holds none (0), so
-    no repair was built.
+  - Wrong-way folds (an employer posting made a Duplicate of a scraped job-board copy such as LinkedIn)
+    are now prevented and repaired: `posting.SourceOf` shares the 17-domain aggregator registry in
+    `internal/posting` with `jobsingest` and `unwatched` so all 17 aggregator domains rank in
+    `tierJobBoard`, and `AnnotateNearDuplicates` runs an idempotent pre-index repair pass
+    (`repairWrongWayFolds`, counted in `near_dup.wrong_way_repaired`) that reopens closed `Duplicate`
+    employer postings pointing to open job-board survivors so they are indexed in the same run and
+    outrank the job-board copy (preserving owner-work protections on digested copies and never
+    reopening `Dead`/`Dropped` postings or chains onto closed/dead employer postings).
 - **Source credit.** The posting URL is the job board's own page, which is the link back both sites
   require. The digest names the source only through that link and the board's `hm`/`ro` code;
   there is no "via Himalayas" text. Adding a source field to `posting.Posting` is a contract change.

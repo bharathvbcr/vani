@@ -2,6 +2,7 @@ package posting
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -29,6 +30,53 @@ func TestSourceOf(t *testing.T) {
 	}
 	if SourceOf("dc:dice:x").Note == "" || SourceOf("ad:us:1").Note == "" || SourceOf("hm:himalayas:a:b").Note != "" {
 		t.Fatal("notes are not where the terms ask for them")
+	}
+}
+
+func TestSourceOfAllAggregators(t *testing.T) {
+	want := map[string]string{
+		"linkedin.com":     "LinkedIn",
+		"indeed.com":       "Indeed",
+		"glassdoor.com":    "Glassdoor",
+		"ziprecruiter.com": "ZipRecruiter",
+		"wellfound.com":    "Wellfound",
+		"dice.com":         "Dice",
+		"monster.com":      "Monster",
+		"simplyhired.com":  "SimplyHired",
+		"naukri.com":       "Naukri",
+		"glassdoor.co.in":  "Glassdoor",
+		"glassdoor.co.uk":  "Glassdoor",
+		"glassdoor.ca":     "Glassdoor",
+		"glassdoor.com.au": "Glassdoor",
+		"glassdoor.sg":     "Glassdoor",
+		"glassdoor.de":     "Glassdoor",
+		"glassdoor.fr":     "Glassdoor",
+		"glassdoor.ie":     "Glassdoor",
+	}
+	if len(want) != 17 || len(aggregators) != 17 {
+		t.Fatalf("expected 17 aggregators, got table=%d want=%d", len(aggregators), len(want))
+	}
+	for domain, name := range want {
+		if !IsAggregatorHost(domain) || !IsAggregatorHost("www."+domain) || !IsAggregatorHost("WWW."+domain+".") {
+			t.Errorf("IsAggregatorHost(%q) failed", domain)
+		}
+		slug := strings.ReplaceAll(domain, ".", "-")
+		for _, token := range []string{slug + "-scrape", "www-" + slug + "-scrape"} {
+			k := Key("pg:" + token + ":1")
+			if got := SourceOf(k); got.Name != name || got.Note != "" {
+				t.Errorf("SourceOf(%q) = %+v, want Name=%q Note=%q", k, got, name, "")
+			}
+		}
+	}
+	for _, host := range []string{"", "notlinkedin.com", "linkedin.com.evil.io", "naukrigulf.com", "myglassdoor.com", "boards.greenhouse.io"} {
+		if IsAggregatorHost(host) {
+			t.Errorf("IsAggregatorHost(%q) = true, want false", host)
+		}
+	}
+	for _, slug := range []string{"", "notlinkedin-com", "careers-acme-com", "linkedin-com-evil-io"} {
+		if got := AggregatorScrapeName(slug); got != "" {
+			t.Errorf("AggregatorScrapeName(%q) = %q, want empty", slug, got)
+		}
 	}
 }
 

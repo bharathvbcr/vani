@@ -152,13 +152,7 @@ func isScrapedKey(k posting.Key) bool {
 // "my-indeed.com" reads as a subdomain of indeed.com; that only costs a line in
 // status's engagement count.
 func aggregatorScrape(slug string) bool {
-	for _, a := range aggregators {
-		as := hostSlug(a)
-		if slug == as || strings.HasSuffix(slug, "-"+as) {
-			return true
-		}
-	}
-	return false
+	return posting.AggregatorScrapeName(slug) != ""
 }
 
 // unwatchedLines are the status lines for f: nothing when every engaged company
