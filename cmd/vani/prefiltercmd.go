@@ -100,8 +100,11 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 		places[loc]++
 		rep.UnrecognisedRows = append(rep.UnrecognisedRows, prefilterRow{Key: r.Key, Title: r.Posting.Title, Reason: reason, Stage: string(r.Status), Location: loc})
 	}
+	liveExcl := make(map[posting.Key]string)
 	for i, r := range ch.Drop {
-		if r.Status != posting.Live { // a live one is counted below, with the title drops
+		if r.Status == posting.Live {
+			liveExcl[r.Key] = ch.Reasons[i]
+		} else {
 			rep.Kept = append(rep.Kept, prefilterRow{Key: r.Key, Title: r.Posting.Title, Reason: ch.Reasons[i], Stage: string(r.Status)})
 			unrecognised(r, ch.Reasons[i])
 		}
@@ -123,19 +126,28 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 	}
 	const rf = ledger.AnnTriagePrefix + "role_fit"
 	for _, r := range recs {
+		var reason string
+		var drop bool
 		if r.Status == posting.Live {
 			rep.Live++
+			if why, ok := liveExcl[r.Key]; ok {
+				reason, drop = why, true
+				unrecognised(r, reason)
+			} else {
+				_, reason, drop = p.EvaluateTitle(r.Posting.Title, r.Posting.Description)
+			}
+		} else {
+			_, reason, drop = p.EvaluatePosting(r.Posting)
+			if drop && pipeline.Excluded(r) {
+				// An excluded record carries the reason it was dropped under, which
+				// may predate the cause: the policy's reason now is what names it.
+				unrecognised(r, reason)
+			}
 		}
-		_, reason, drop := p.EvaluatePosting(r.Posting)
 		if !drop {
 			continue
 		}
 		row := prefilterRow{Key: r.Key, Title: r.Posting.Title, Reason: reason, Stage: string(r.Status)}
-		if r.Status == posting.Live || pipeline.Excluded(r) {
-			// An excluded record carries the reason it was dropped under, which
-			// may predate the cause: the policy's reason now is what names it.
-			unrecognised(r, reason)
-		}
 		if r.Status == posting.Live {
 			rep.Dropped++
 			rep.ByReason[reason]++

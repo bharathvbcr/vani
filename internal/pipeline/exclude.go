@@ -20,8 +20,7 @@ var excludable = map[posting.Status]bool{
 	posting.Scored: true, posting.Explained: true, posting.Digested: true,
 }
 
-// Excluded reports whether r was dropped by an exclusion (EvaluatePosting or
-// ApplyExclusions).
+// Excluded reports whether r was dropped by an exclusion (ApplyExclusions).
 func Excluded(r ledger.Record) bool {
 	return r.Status == posting.Dropped && r.Annotations[AnnExcluded] != ""
 }
@@ -104,7 +103,32 @@ func ApplyExclusions(ctx context.Context, l ledger.Ledger, now time.Time, p Drop
 	if sc != nil && sc.Pending == nil {
 		return ExclusionChange{}, errors.New("pipeline: letting back excluded postings needs somewhere to keep their pending reopens")
 	}
-	all := l.All()
+	return applyExclusions(ctx, l, l.All(), now, p, protect, fo, sc)
+}
+
+// ApplyExclusionsToKeys is ApplyExclusions scoped to keys: it reads only those
+// records via l.Get without scanning the full ledger, drops unprotected
+// matching records with AnnExcluded, and notes unreadable locations on fo.
+// Duplicate and unknown keys are ignored.
+func ApplyExclusionsToKeys(ctx context.Context, l ledger.Ledger, keys []posting.Key, now time.Time, p DropPolicy, protect func(posting.Key) bool, fo *FailOpen) (ExclusionChange, error) {
+	if len(keys) == 0 {
+		return ExclusionChange{}, nil
+	}
+	seen := make(map[posting.Key]bool, len(keys))
+	subset := make([]ledger.Record, 0, len(keys))
+	for _, k := range keys {
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if r, ok := l.Get(k); ok {
+			subset = append(subset, r)
+		}
+	}
+	return applyExclusions(ctx, l, subset, now, p, protect, fo, nil)
+}
+
+func applyExclusions(ctx context.Context, l ledger.Ledger, all []ledger.Record, now time.Time, p DropPolicy, protect func(posting.Key) bool, fo *FailOpen, sc *ReopenScope) (ExclusionChange, error) {
 	recs := all[:0:0]
 	unavailable := 0
 	for _, r := range all {

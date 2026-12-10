@@ -36,18 +36,17 @@ func (p DropPolicy) ListedDrops() func(posting.Posting) bool {
 }
 
 // PrefilterDropper reports whether the runner would drop a record before
-// asking any backend (a live posting an exclusion or the policy's title
-// reading drops), or is nil when the policy has neither. It is
-// AdvancePlan.TitleDrop.
+// asking any backend (a live posting the policy's title reading drops), or is
+// nil when the policy has no title readings. It is AdvancePlan.TitleDrop.
 func (p DropPolicy) PrefilterDropper() func(ledger.Record) bool {
-	if !p.Prefilters() {
+	if p.ReadTitle == nil {
 		return nil
 	}
 	return func(r ledger.Record) bool {
 		if r.Status != posting.Live {
 			return false
 		}
-		_, _, dropped := p.EvaluatePosting(r.Posting)
+		_, _, dropped := p.EvaluateTitle(r.Posting.Title, r.Posting.Description)
 		return dropped
 	}
 }

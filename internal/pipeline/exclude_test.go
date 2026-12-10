@@ -46,25 +46,36 @@ func excludeRunner(t *testing.T, titles ...string) (*Runner, *fakeTriager, *ledg
 	return r, ft, l, keys
 }
 
-// An excluded posting is dropped at triage with no backend asked, and the
-// reason is recorded; others go through the backends as before.
+// ApplyExclusions owns exclusion drops (with no backend asked and respecting
+// mark protection); Runner.Advance owns title and backend triage and never
+// re-runs exclusions on spared Live postings.
 func TestAdvanceDropsExcludedWithoutABackend(t *testing.T) {
-	r, ft, l, keys := excludeRunner(t, "Software Engineer Intern", "Software Engineer")
-	if err := r.Advance(ctx, keys[0]); err != nil {
-		t.Fatal(err)
+	r, ft, l, keys := excludeRunner(t, "Software Engineer Intern", "Marked Intern", "Software Engineer")
+	marked := func(k posting.Key) bool { return k == keys[1] }
+	ch, err := ApplyExclusions(ctx, l, t0, r.Policy, marked, nil, nil)
+	if err != nil || len(ch.Drop) != 1 || ch.Drop[0].Key != keys[0] || ft.calls != 0 {
+		t.Fatalf("ApplyExclusions: %+v (%v), %d backend call(s)", ch, err, ft.calls)
 	}
 	got := rec(t, l, keys[0])
-	if got.Status != posting.Dropped || ft.calls != 0 {
-		t.Fatalf("status %s, %d backend call(s)", got.Status, ft.calls)
+	if got.Status != posting.Dropped || got.Annotations[AnnExcluded] != `excluded: title matches "Intern"` || !Excluded(got) {
+		t.Errorf("excluded posting: %s %v", got.Status, got.Annotations)
 	}
-	if got.Annotations[AnnExcluded] != `excluded: title matches "Intern"` || got.Annotations["triage.backend"] != ExcludeBackend ||
-		got.Annotations[ledger.AnnLCA] == "" || !Excluded(got) {
-		t.Errorf("annotations %v", got.Annotations)
+	// Advancing the already-dropped posting is a no-op with no backend call.
+	if err := r.Advance(ctx, keys[0]); err != nil || ft.calls != 0 {
+		t.Fatalf("advance dropped: %v, %d backend call(s)", err, ft.calls)
 	}
+	// The marked Live posting was spared by ApplyExclusions; Runner.Advance
+	// triages it through the backend instead of dropping it by exclusion.
 	if err := r.Advance(ctx, keys[1]); err != nil {
 		t.Fatal(err)
 	}
 	if got := rec(t, l, keys[1]); got.Status != posting.Explained || ft.calls != 1 || got.Annotations[AnnExcluded] != "" {
+		t.Fatalf("spared marked posting: %s, %d call(s), %v", got.Status, ft.calls, got.Annotations)
+	}
+	if err := r.Advance(ctx, keys[2]); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec(t, l, keys[2]); got.Status != posting.Explained || ft.calls != 2 || got.Annotations[AnnExcluded] != "" {
 		t.Fatalf("kept posting: %s, %d call(s), %v", got.Status, ft.calls, got.Annotations)
 	}
 }
@@ -194,8 +205,8 @@ func TestApplyExclusionsStopsOnCancel(t *testing.T) {
 	}
 }
 
-// A posting reopened by hand (retriage) that an exclusion still matches has
-// its stale reason cleared only when triage keeps it; triage drops it again.
+// A posting reopened by hand (retriage) has any stale exclusion reason cleared
+// when triage runs.
 func TestAdvanceClearsAStaleExclusion(t *testing.T) {
 	r, _, l, keys := excludeRunner(t, "Engineer")
 	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0, Key: keys[0], Status: posting.Live,
@@ -207,5 +218,62 @@ func TestAdvanceClearsAStaleExclusion(t *testing.T) {
 	}
 	if got := rec(t, l, keys[0]); got.Status != posting.Explained || got.Annotations[AnnExcluded] != "" {
 		t.Fatalf("%s %v", got.Status, got.Annotations)
+	}
+}
+
+// noAllLedger wraps a ledger and fails the test if All() is called, proving
+// key-scoped exclusion passes do not scan the full ledger.
+type noAllLedger struct {
+	ledger.Ledger
+	t *testing.T
+}
+
+func (n noAllLedger) All() []ledger.Record {
+	n.t.Helper()
+	n.t.Fatal("All() called during key-scoped exclusion pass")
+	return nil
+}
+
+func TestApplyExclusionsToKeysScopesWithoutFullScan(t *testing.T) {
+	_, _, l, keys := excludeRunner(t, "Software Intern", "Marked Intern", "Unscoped Intern", "Software Engineer")
+	marked := func(k posting.Key) bool { return k == keys[1] }
+	p := DropPolicy{
+		Exclude: excludeTitle("Intern"),
+		ExcludeUnreadable: func(post posting.Posting) bool {
+			return post.Title == "Software Engineer"
+		},
+	}
+	fo := &FailOpen{}
+	nl := noAllLedger{Ledger: l, t: t}
+
+	// Empty keys is a no-op.
+	if ch, err := ApplyExclusionsToKeys(ctx, nl, nil, t0.Add(time.Hour), p, marked, fo); err != nil || len(ch.Drop) != 0 {
+		t.Fatalf("empty keys: %+v (%v)", ch, err)
+	}
+
+	// Pass keys[0] (duplicated), keys[1] (marked), keys[3] (unreadable location),
+	// and an unknown key; leave keys[2] ("Unscoped Intern") out of scope.
+	target := []posting.Key{keys[0], keys[0], keys[1], keys[3], "gh:acme:missing"}
+	ch, err := ApplyExclusionsToKeys(ctx, nl, target, t0.Add(time.Hour), p, marked, fo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.Drop) != 1 || ch.Drop[0].Key != keys[0] {
+		t.Fatalf("dropped = %+v, want only %s", ch.Drop, keys[0])
+	}
+	if !Excluded(rec(t, l, keys[0])) {
+		t.Errorf("scoped unprotected intern not excluded: %+v", rec(t, l, keys[0]))
+	}
+	if rec(t, l, keys[1]).Status != posting.Live {
+		t.Errorf("marked intern dropped: %s", rec(t, l, keys[1]).Status)
+	}
+	if rec(t, l, keys[2]).Status != posting.Live {
+		t.Errorf("unscoped intern touched: %s", rec(t, l, keys[2]).Status)
+	}
+	if rec(t, l, keys[3]).Status != posting.Live {
+		t.Errorf("kept engineer dropped: %s", rec(t, l, keys[3]).Status)
+	}
+	if got := fo.Counts(); got.LocationUnreadable != 1 || got.Total() != 1 {
+		t.Errorf("fail-open counts = %+v, want 1 location_unreadable", got)
 	}
 }

@@ -169,4 +169,36 @@ func TestPrefilterDropperOnlyDropsLivePostings(t *testing.T) {
 	if (DropPolicy{}).TitleDrops() != nil || (DropPolicy{}).PrefilterDropper() != nil {
 		t.Fatal("a policy that reads no titles must give nil")
 	}
+	// Exclusions alone still power TitleDrops and ListedDrops for board
+	// listing, but PrefilterDropper only evaluates title readings (exclusions
+	// are owned by ApplyExclusions before Advance).
+	exclOnly := DropPolicy{Exclude: excludeTitle("Intern")}
+	if exclOnly.PrefilterDropper() != nil {
+		t.Fatal("an exclusion-only policy must give nil PrefilterDropper")
+	}
+	if td := exclOnly.TitleDrops(); td == nil || !td("SWE Intern") || td("Engineer") {
+		t.Fatal("TitleDrops must continue filtering excluded titles")
+	}
+	if ld := exclOnly.ListedDrops(); ld == nil || !ld(posting.Posting{Title: "SWE Intern"}) || ld(posting.Posting{Title: "Engineer"}) {
+		t.Fatal("ListedDrops must continue filtering excluded listings")
+	}
+
+	both := DropPolicy{
+		Rules:     titleRules,
+		ReadTitle: readsOn(map[string]TitleReading{"Staff": {Slot: "seniority", Value: "staff_plus"}}),
+		Exclude:   excludeTitle("Intern"),
+	}
+	d := both.PrefilterDropper()
+	if d == nil {
+		t.Fatal("policy with ReadTitle must return non-nil PrefilterDropper")
+	}
+	if !d(ledger.Record{Status: posting.Live, Posting: posting.Posting{Title: "Staff Engineer"}}) {
+		t.Error("Live posting matching title rule was not dropped")
+	}
+	if d(ledger.Record{Status: posting.Live, Posting: posting.Posting{Title: "Software Intern"}}) {
+		t.Error("PrefilterDropper must not drop by exclusion")
+	}
+	if d(ledger.Record{Status: posting.Scored, Posting: posting.Posting{Title: "Staff Engineer"}}) {
+		t.Error("PrefilterDropper must not drop non-Live records")
+	}
 }

@@ -760,13 +760,13 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 		}
 		return ctx.Err()
 	}
-	recs := make([]ledger.Record, 0, len(res.Live))
-	for _, k := range res.Live {
-		if r, ok := w.led.Get(k); ok {
-			recs = append(recs, r)
-		}
-	}
 	if testHookAdvanceNew != nil {
+		recs := make([]ledger.Record, 0, len(res.Live))
+		for _, k := range res.Live {
+			if r, ok := w.led.Get(k); ok {
+				recs = append(recs, r)
+			}
+		}
 		err = testHookAdvanceNew(ctx, recs)
 		if err != nil {
 			st.Error = err.Error()
@@ -779,11 +779,28 @@ func (w *wired) pollInbox(ctx context.Context) (err error) {
 	_, runner, stop, err := w.startRun(ctx, true)
 	if err != nil {
 		// No backend, no egress: the postings stay Live for the next run.
-		w.warnf("inbox: %d new job(s) wait for the next run: %v", len(recs), err)
+		w.warnf("inbox: %d new job(s) wait for the next run: %v", len(res.Live), err)
 		st.Error = err.Error()
 		return nil
 	}
 	defer stop()
+	ch, err := pipeline.ApplyExclusionsToKeys(ctx, w.led, res.Live, now(), runner.Policy, w.markProtector(), runner.FailOpen)
+	if err != nil {
+		st.Error = err.Error()
+		return fmt.Errorf("inbox: exclusions: %w", err)
+	}
+	if len(ch.Drop) > 0 {
+		w.warnf("inbox: exclusions dropped %d posting(s)", len(ch.Drop))
+	}
+	recs := make([]ledger.Record, 0, len(res.Live))
+	for _, k := range res.Live {
+		if r, ok := w.led.Get(k); ok && r.Status == posting.Live {
+			recs = append(recs, r)
+		}
+	}
+	if len(recs) == 0 {
+		return nil
+	}
 	_, err = pipeline.Advance(ctx, w.advancePlan(kindInbox, runner.Policy), pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	w.warnShadowNotes(runner)
 	if err != nil {

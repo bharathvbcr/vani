@@ -10,6 +10,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -152,8 +153,8 @@ func TestConfigExcludeRefusesBadInputAndKeepsTheFile(t *testing.T) {
 	}
 }
 
-// The exclusions reach every prefilter the run uses, title-only ones
-// included (Workday's row prefilter).
+// The exclusions reach the listing prefilters (TitleDrops and ListedDrops),
+// while PrefilterDropper owns only title readings during Advance.
 func TestExclusionsReachThePrefilters(t *testing.T) {
 	cfg := config.Config{Exclude: config.Exclude{Titles: []string{"intern"}, Locations: []string{"India"}}}
 	p := dropPolicy(cfg, "d1-ultra")
@@ -161,12 +162,12 @@ func TestExclusionsReachThePrefilters(t *testing.T) {
 	if drops == nil || !drops("SWE Intern") || drops("Software Engineer") {
 		t.Fatal("workday title prefilter ignores the title exclusions")
 	}
-	d := prefilterDropper(p)
-	if d == nil || !d(ledger.Record{Status: posting.Live, Posting: posting.Posting{Title: "Engineer", Location: "Pune, India"}}) {
-		t.Fatal("advance prefilter ignores the location exclusions")
+	listed := p.ListedDrops()
+	if listed == nil || !listed(posting.Posting{Title: "Engineer", Location: "Pune, India"}) || listed(posting.Posting{Title: "Engineer", Location: "Austin, TX"}) {
+		t.Fatal("listed prefilter ignores the location exclusions")
 	}
-	if d(ledger.Record{Status: posting.Scored, Posting: posting.Posting{Title: "Intern"}}) {
-		t.Error("advance prefilter reports a posting past triage")
+	if d := prefilterDropper(p); d != nil {
+		t.Error("advance prefilter should be nil when no title reading is configured")
 	}
 	// Editing the config after the policy is built changes nothing.
 	cfg.Exclude.Titles[0] = "engineer"
@@ -270,4 +271,70 @@ func TestRunOnceAppliesExclusionsBeforeAdvancing(t *testing.T) {
 	if !strings.Contains(warn.String(), "exclusions: dropped 1 posting(s), returned 0 to live") {
 		t.Errorf("warnings: %s", warn.String())
 	}
+}
+
+// Marked Live postings and all Live postings under an unreadable marks
+// directory are never dropped by exclusions in runOnce.
+func TestRunOnceSparesMarkedLiveAndUnreadableMarks(t *testing.T) {
+	t.Run("marked live posting spared", func(t *testing.T) {
+		clearKeys(t)
+		t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+		cfg := defaultWithLLM()
+		cfg.Decide.OpenRouterModel = ""
+		cfg.AdvancePerRun = -1
+		cfg.Exclude = config.Exclude{Titles: []string{"intern"}}
+		w, warn := openWired(t, cfg)
+		kMarked := posting.Key("gh:acme:1")
+		kUnmarked := posting.Key("gh:acme:2")
+		for _, item := range []struct {
+			k     posting.Key
+			title string
+		}{
+			{kMarked, "Marked Intern"},
+			{kUnmarked, "Unmarked Intern"},
+		} {
+			p := posting.Posting{Key: item.k, ATS: posting.Greenhouse, Company: "Acme", Title: item.title, Description: "jd"}
+			if err := w.led.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: item.k, Status: posting.Live, Posting: &p}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := marks.SetMark(marks.Dir(w.stateDir), kMarked, marks.Saved, jobsT0); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.runOnce(context.Background()); err == nil || !strings.Contains(err.Error(), "advance limit") {
+			t.Fatalf("err = %v\n%s", err, warn.String())
+		}
+		if got, _ := w.led.Get(kMarked); got.Status != posting.Live || got.Annotations[pipeline.AnnExcluded] != "" {
+			t.Errorf("marked live posting dropped: %s %v", got.Status, got.Annotations)
+		}
+		if got, _ := w.led.Get(kUnmarked); got.Status != posting.Dropped || !pipeline.Excluded(got) {
+			t.Errorf("unmarked live posting not excluded: %s %v", got.Status, got.Annotations)
+		}
+	})
+
+	t.Run("unreadable marks directory spares all live postings", func(t *testing.T) {
+		clearKeys(t)
+		t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+		cfg := defaultWithLLM()
+		cfg.Decide.OpenRouterModel = ""
+		cfg.AdvancePerRun = -1
+		cfg.Exclude = config.Exclude{Titles: []string{"intern"}}
+		w, warn := openWired(t, cfg)
+		// Place a regular file at marks.Dir so ReadMarks fails on every OS.
+		if err := os.WriteFile(marks.Dir(w.stateDir), []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Software Intern", "Data Intern")
+		if err := w.runOnce(context.Background()); err == nil || !strings.Contains(err.Error(), "advance limit") {
+			t.Fatalf("err = %v\n%s", err, warn.String())
+		}
+		for _, r := range w.led.All() {
+			if r.Status != posting.Live || r.Annotations[pipeline.AnnExcluded] != "" {
+				t.Errorf("%s %q dropped under unreadable marks: %s %v", r.Key, r.Posting.Title, r.Status, r.Annotations)
+			}
+		}
+		if !strings.Contains(warn.String(), "marks unreadable") {
+			t.Errorf("expected unreadable marks warning, got:\n%s", warn.String())
+		}
+	})
 }

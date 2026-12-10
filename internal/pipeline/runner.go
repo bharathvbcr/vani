@@ -152,8 +152,8 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 			if r.Triager == nil {
 				return fmt.Errorf("%w: triager", ErrStageMissing)
 			}
-			// read: exclusion or title drop, too-short description, inherited
-			// reading or the backends (triagestep.go).
+			// read: title drop, too-short description, inherited reading or the
+			// backends (triagestep.go).
 			rd, err := r.read(ctx, key, rec)
 			if err != nil {
 				return err
@@ -187,10 +187,7 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 			if st == posting.Unsure {
 				ann["triage.unsure"] = reason
 			}
-			switch {
-			case rd.ans.Backend == ExcludeBackend:
-				ann[AnnExcluded] = reason
-			case rec.Annotations[AnnExcluded] != "":
+			if rec.Annotations[AnnExcluded] != "" {
 				ann[AnnExcluded] = ""
 			}
 			if err := r.emit(ctx, key, st, reason, ann); err != nil {
@@ -506,8 +503,8 @@ const TitleBackend = "title"
 // dropped before any backend was asked.
 const ExcludeBackend = "exclude"
 
-// AnnExcluded is the drop reason on a posting an exclusion dropped, at triage
-// or by ApplyExclusions; it is cleared when the posting is reopened.
+// AnnExcluded is the drop reason on a posting an exclusion dropped via
+// ApplyExclusions; it is cleared when the posting is reopened.
 const AnnExcluded = "exclude.matched"
 
 // excluded reports the drop reason p's exclusions give post, if any.

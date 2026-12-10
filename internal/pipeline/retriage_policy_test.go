@@ -323,9 +323,7 @@ func TestRetriagePolicyDropsRespectsPrefilters(t *testing.T) {
 	}
 	ex := pol(staffRules)
 	ex.Exclude = func(posting.Posting) (string, bool) { return "company is \"Acme\"", true }
-	rx := &Runner{Ledger: l2, Triager: &fakeTriager{}, Scorer: fakeScorer{}, Explainer: fakeExplainer{text: "n"}, Policy: ex,
-		Now: func() time.Time { return t0.Add(time.Minute) }}
-	if err := rx.Advance(ctx, q.Key); err != nil || rec(t, l2, q.Key).Status != posting.Dropped {
+	if _, err := ApplyExclusions(ctx, l2, t0.Add(time.Minute), ex, nil, nil, nil); err != nil || rec(t, l2, q.Key).Status != posting.Dropped {
 		t.Fatalf("exclusion setup: %v", err)
 	}
 	if got, err := RetriagePolicyDrops(ctx, l2, t0.Add(time.Hour), pol(keptStaff), reviewScope(), false); err != nil || got.Returned() != 0 || got.Unjudged != 0 {

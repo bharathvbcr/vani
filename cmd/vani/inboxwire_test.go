@@ -16,6 +16,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/inbox"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
@@ -365,4 +367,115 @@ func TestPollInboxOnceWaitsForTheMutexAndContainsPanics(t *testing.T) {
 	if !mu.TryLock() {
 		t.Fatal("the lock was kept after a panic")
 	}
+}
+
+// pollInbox applies mark-protected exclusions to newly drained Live records
+// before Advance without scanning unrelated pre-existing ledger records, and
+// spares all Live postings when marks are unreadable.
+func TestPollInboxAppliesMarkProtectedExclusionsBeforeAdvance(t *testing.T) {
+	t.Run("drops unprotected new match, spares pre-existing and marked", func(t *testing.T) {
+		clearKeys(t)
+		t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+		cfg := defaultWithLLM()
+		cfg.Decide.OpenRouterModel = ""
+		cfg.AdvancePerRun = -1
+		cfg.Exclude = config.Exclude{Titles: []string{"intern"}}
+		w, warn := openWired(t, cfg)
+
+		// Pre-existing Live posting matching the exclusion: pollInbox must not
+		// scan or drop it.
+		oldKey := posting.Key("gh:acme:old")
+		oldPost := posting.Posting{Key: oldKey, ATS: posting.Greenhouse, Company: "Acme", Title: "Old Intern", Description: "jd"}
+		if err := w.led.Append(context.Background(), ledger.Event{V: 1, At: time.Now(), Key: oldKey, Status: posting.Live, Posting: &oldPost}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Compute the exact key inbox will assign to "Marked Intern" and mark it
+		// before the poll runs.
+		markedJob := inbox.Job{Title: "Marked Intern", Company: "Acme", Location: "Remote", URL: "https://careers.acme.com/jobs/marked-1"}
+		unmarkedJob := inbox.Job{Title: "Unmarked Intern", Company: "Acme", Location: "Remote", URL: "https://careers.acme.com/jobs/unmarked-2"}
+		keptJob := inbox.Job{Title: "Platform Engineer", Company: "Acme", Location: "Remote", URL: "https://careers.acme.com/jobs/kept-3"}
+		batch := inbox.Batch{
+			Token: "careers-acme-com", Company: "Acme", Jobs: []inbox.Job{markedJob, unmarkedJob, keptJob},
+		}
+		markedKey := batch.Postings()[0].Key
+		if _, err := marks.SetMark(marks.Dir(w.stateDir), markedKey, marks.Saved, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inbox.Write(filepath.Join(w.stateDir, inbox.Dir), batch); err != nil {
+			t.Fatal(err)
+		}
+
+		err := w.pollInbox(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "advance limit") {
+			t.Fatalf("err = %v\n%s", err, warn.String())
+		}
+		if got, _ := w.led.Get(oldKey); got.Status != posting.Live {
+			t.Errorf("pre-existing live record touched by pollInbox: %s", got.Status)
+		}
+		if got, _ := w.led.Get(markedKey); got.Status != posting.Live || got.Annotations[pipeline.AnnExcluded] != "" {
+			t.Errorf("marked live record dropped by pollInbox: %s %v", got.Status, got.Annotations)
+		}
+		var droppedUnmarked, liveKept bool
+		for _, r := range w.led.All() {
+			switch r.Posting.Title {
+			case "Unmarked Intern":
+				droppedUnmarked = r.Status == posting.Dropped && pipeline.Excluded(r)
+			case "Platform Engineer":
+				liveKept = r.Status == posting.Live
+			}
+		}
+		if !droppedUnmarked {
+			t.Errorf("unmarked excluded inbox job was not dropped with AnnExcluded")
+		}
+		if !liveKept {
+			t.Errorf("non-excluded inbox job did not stay Live for Advance")
+		}
+		if !strings.Contains(warn.String(), "inbox: exclusions dropped 1 posting(s)") {
+			t.Errorf("warnings lack exclusion drop summary:\n%s", warn.String())
+		}
+	})
+
+	t.Run("all excluded skips Advance cleanly", func(t *testing.T) {
+		clearKeys(t)
+		t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+		cfg := defaultWithLLM()
+		cfg.Decide.OpenRouterModel = ""
+		cfg.AdvancePerRun = -1
+		cfg.Exclude = config.Exclude{Titles: []string{"intern"}}
+		w, warn := openWired(t, cfg)
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Software Intern")
+		if err := w.pollInbox(context.Background()); err != nil {
+			t.Fatalf("err = %v\n%s", err, warn.String())
+		}
+		recs := w.led.All()
+		if len(recs) != 1 || recs[0].Status != posting.Dropped || !pipeline.Excluded(recs[0]) {
+			t.Fatalf("records = %+v", recs)
+		}
+	})
+
+	t.Run("unreadable marks directory spares all new live postings", func(t *testing.T) {
+		clearKeys(t)
+		t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+		cfg := defaultWithLLM()
+		cfg.Decide.OpenRouterModel = ""
+		cfg.AdvancePerRun = -1
+		cfg.Exclude = config.Exclude{Titles: []string{"intern"}}
+		w, warn := openWired(t, cfg)
+		if err := os.WriteFile(marks.Dir(w.stateDir), []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		spoolBatch(t, w.stateDir, "careers-acme-com", "Software Intern")
+		err := w.pollInbox(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "advance limit") {
+			t.Fatalf("err = %v\n%s", err, warn.String())
+		}
+		recs := w.led.All()
+		if len(recs) != 1 || recs[0].Status != posting.Live || recs[0].Annotations[pipeline.AnnExcluded] != "" {
+			t.Fatalf("unreadable marks must spare all live postings: %+v", recs)
+		}
+		if !strings.Contains(warn.String(), "marks unreadable") {
+			t.Errorf("warnings lack unreadable marks notice:\n%s", warn.String())
+		}
+	})
 }

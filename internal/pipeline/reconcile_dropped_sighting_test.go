@@ -14,7 +14,6 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
-	"github.com/bharathvbcr/decide"
 )
 
 // excludeLocation excludes a posting whose location names word.
@@ -38,8 +37,8 @@ func onlyLocation(word string) func(posting.Posting) (string, bool) {
 	}
 }
 
-// excludedDrop stores a posting of the test board at loc and drops it on ex at
-// triage, with no backend asked.
+// excludedDrop stores a posting of the test board at loc and drops it on ex via
+// ApplyExclusionsToKeys, with no backend asked.
 func excludedDrop(t *testing.T, l ledger.Ledger, id, loc string, ex func(posting.Posting) (string, bool)) posting.Key {
 	t.Helper()
 	p := ghPost(t, id, "jd text "+id)
@@ -47,14 +46,11 @@ func excludedDrop(t *testing.T, l ledger.Ledger, id, loc string, ex func(posting
 	if _, err := Reconcile(ctx, l, board, []posting.Posting{p}, t0); err != nil {
 		t.Fatal(err)
 	}
-	ft := &fakeTriager{ans: decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{"role_fit": jev("strong_fit", 0.95)}}}
-	r := &Runner{Ledger: l, Triager: ft, Scorer: fakeScorer{}, Explainer: fakeExplainer{text: "n"},
-		Policy: DropPolicy{OpenRouter: "d1-ultra", Exclude: ex}, Now: func() time.Time { return t0.Add(time.Minute) }}
-	if err := r.Advance(ctx, p.Key); err != nil {
+	if _, err := ApplyExclusionsToKeys(ctx, l, []posting.Key{p.Key}, t0.Add(time.Minute), DropPolicy{OpenRouter: "d1-ultra", Exclude: ex}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := rec(t, l, p.Key); got.Status != posting.Dropped || !Excluded(got) || ft.calls != 0 {
-		t.Fatalf("setup: %s %v (%d backend calls)", got.Status, got.Annotations, ft.calls)
+	if got := rec(t, l, p.Key); got.Status != posting.Dropped || !Excluded(got) {
+		t.Fatalf("setup: %s %v", got.Status, got.Annotations)
 	}
 	return p.Key
 }
