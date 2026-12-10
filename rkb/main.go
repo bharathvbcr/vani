@@ -39,7 +39,7 @@ Words
 
 Outputs
   rkb render <resume> --claims c.json [--out-dir d] [--final --eco e]   txt + ascii txt + html
-  rkb fit <resume.html> --pages N [--strict] [--final] [--out f.pdf] [--report fit.json]
+  rkb fit <resume.html> --pages N [--strict] [--final] [--out f.pdf] [--report fit.json] [--jobs K]
   rkb ats <resume.pdf> <resume.txt>
   rkb docx <resume> --claims c.json [--pages N] [--font-pt 10] [--out f.docx]
   rkb latex <resume> [--out-dir d] [--compile]
@@ -72,7 +72,7 @@ var flagTable = map[string][]string{
 	"lint":             {"claims", "final", "eco", "sheet", "round"},
 	"review":           {"claims"},
 	"render":           {"claims", "out-dir", "final", "eco"},
-	"fit":              {"pages", "strict", "final", "out", "report"},
+	"fit":              {"pages", "strict", "final", "out", "report", "jobs"},
 	"ats":              {},
 	"docx":             {"claims", "pages", "font-pt", "out", "out-dir"},
 	"latex":            {"out-dir", "compile"},

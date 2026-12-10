@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // fit: fill the target number of pages to the bottom, then export the PDF.
@@ -29,7 +32,57 @@ import (
 //   4 GAP (an inner page ends early)    5 STRICT (orphan last line / too long)
 //   6 UNMEASURED (--strict, but the bullets' lines could not be measured)
 
-const ptPerIn = 72.0
+const (
+	ptPerIn             = 72.0
+	defaultFitWorkers   = 2
+	maxFitWorkers       = 3
+	maxFitBinaryIters   = 7
+	maxFitParallelWaves = 4
+)
+
+func clampFitWorkers(requested int) int {
+	k := requested
+	if k <= 0 {
+		k = defaultFitWorkers
+	}
+	if k > maxFitWorkers {
+		k = maxFitWorkers
+	}
+	if cpus := runtime.NumCPU(); cpus > 0 && k > cpus {
+		k = cpus
+	}
+	if k < 1 {
+		k = 1
+	}
+	return k
+}
+
+func fitMaxWaves(workers int) int {
+	if workers <= 1 {
+		return maxFitBinaryIters
+	}
+	return maxFitParallelWaves
+}
+
+// densityMinStep returns the smallest change in t that can change any CSS
+// variable formatted with %.3f in densityVars.
+func densityMinStep(ranges map[string][3]any) float64 {
+	maxSpan := 0.0
+	for _, r := range ranges {
+		lo, loOK := r[0].(float64)
+		hi, hiOK := r[1].(float64)
+		if !loOK || !hiOK {
+			continue
+		}
+		if s := math.Abs(hi - lo); s > maxSpan {
+			maxSpan = s
+		}
+	}
+	if maxSpan == 0 {
+		return 1.0
+	}
+	return 0.001 / maxSpan
+}
 
 func paperIn(p string) (float64, float64) {
 	if p == "a4" {
@@ -86,7 +139,7 @@ func chromePath() (string, error) {
 func chromeArgs(extra ...string) []string {
 	a := []string{"--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
 		"--no-default-browser-check", "--disable-extensions", "--run-all-compositor-stages-before-draw",
-		"--virtual-time-budget=4000", "--disable-background-networking", "--disable-component-update",
+		"--disable-background-networking", "--disable-component-update",
 		"--disable-sync", "--disable-default-apps", "--no-pings", "--metrics-recording-only", "--disable-domain-reliability"}
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
 		a = append(a, "--no-sandbox")
@@ -95,18 +148,30 @@ func chromeArgs(extra ...string) []string {
 }
 
 func runChrome(args ...string) ([]byte, error) {
+	return runChromeCtx(nil, args...)
+}
+
+func runChromeCtx(ctx context.Context, args ...string) ([]byte, error) {
+	chrome, err := chromePath()
+	if err != nil {
+		return nil, err
+	}
 	prof, err := os.MkdirTemp("", "rkb-chrome-")
 	if err != nil {
 		return nil, fmt.Errorf("chrome profile dir: %v", err)
 	}
 	defer func() { _ = os.RemoveAll(prof) }() // best-effort temp cleanup
-	return runCmd(timeoutChrome, runOpts{}, findChrome(), chromeArgs(append([]string{"--user-data-dir=" + prof}, args...)...)...)
+	return runCmd(timeoutChrome, runOpts{Ctx: ctx}, chrome, chromeArgs(append([]string{"--user-data-dir=" + prof}, args...)...)...)
 }
 
 func printPDF(htmlPath, pdfPath string) error {
+	return printPDFCtx(nil, htmlPath, pdfPath)
+}
+
+func printPDFCtx(ctx context.Context, htmlPath, pdfPath string) error {
 	_ = os.Remove(pdfPath)
 	abs, _ := filepath.Abs(htmlPath)
-	if _, err := runChrome("--no-pdf-header-footer", "--print-to-pdf="+pdfPath, "file://"+abs); err != nil && !fileExists(pdfPath) {
+	if _, err := runChromeCtx(ctx, "--no-pdf-header-footer", "--print-to-pdf="+pdfPath, "file://"+abs); err != nil && !fileExists(pdfPath) {
 		return fmt.Errorf("chrome print failed: %v", err)
 	}
 	if !fileExists(pdfPath) {
@@ -128,7 +193,11 @@ type pdfWord struct {
 
 // pdfWords runs pdftotext -bbox and returns every word with its box.
 func pdfWords(pdf string) ([]pdfWord, [][2]float64, error) {
-	out, err := runCmd(timeoutPoppler, runOpts{}, "pdftotext", "-bbox", pdf, "-")
+	return pdfWordsCtx(nil, pdf)
+}
+
+func pdfWordsCtx(ctx context.Context, pdf string) ([]pdfWord, [][2]float64, error) {
+	out, err := runCmd(timeoutPoppler, runOpts{Ctx: ctx}, "pdftotext", "-bbox", pdf, "-")
 	if err != nil {
 		return nil, nil, fmt.Errorf("pdftotext (poppler) is needed: %v", err)
 	}
@@ -153,7 +222,11 @@ func pdfWords(pdf string) ([]pdfWord, [][2]float64, error) {
 }
 
 func pageFills(pdf, paper string) ([]float64, float64, error) {
-	words, pages, err := pdfWords(pdf)
+	return pageFillsCtx(nil, pdf, paper)
+}
+
+func pageFillsCtx(ctx context.Context, pdf, paper string) ([]float64, float64, error) {
+	words, pages, err := pdfWordsCtx(ctx, pdf)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -218,8 +291,12 @@ var reMeasure = regexp.MustCompile(`(?s)<pre id="rkb-measure">(.*?)</pre>`)
 // a surrogate pair; that is accepted (as U+FFFD), not a reason to lose every
 // metric.
 func measureBullets(htmlPath string) ([]bulletMetric, error) {
+	return measureBulletsCtx(nil, htmlPath)
+}
+
+func measureBulletsCtx(ctx context.Context, htmlPath string) ([]bulletMetric, error) {
 	abs, _ := filepath.Abs(htmlPath)
-	out, _ := runChrome("--window-size=1100,1600", "--dump-dom", "file://"+abs+"#measure")
+	out, _ := runChromeCtx(ctx, "--window-size=1100,1600", "--dump-dom", "file://"+abs+"#measure")
 	return parseMeasure(out)
 }
 
@@ -249,20 +326,32 @@ type FitReport struct {
 }
 
 func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
-	src, err := os.ReadFile(htmlPath)
+	return fitWithWorkers(htmlPath, pdfOut, pages, strict, final, defaultFitWorkers)
+}
+
+func fitWithWorkers(htmlPath, pdfOut string, pages int, strict, final bool, workers int) FitReport {
+	rep, err := fitRun(htmlPath, pdfOut, pages, strict, final, workers)
 	if err != nil {
 		die("%v", err)
 	}
+	return rep
+}
+
+func fitRun(htmlPath, pdfOut string, pages int, strict, final bool, workers int) (FitReport, error) {
+	src, err := os.ReadFile(htmlPath)
+	if err != nil {
+		return FitReport{}, err
+	}
 	if !hasChrome() {
 		if strict || final {
-			die("no Chrome/Chromium found; install Google Chrome or set RKB_CHROME to its binary")
+			return FitReport{}, errors.New("no Chrome/Chromium found; install Google Chrome or set RKB_CHROME to its binary")
 		}
 		fmt.Println("fit: Chrome/Chromium not found; PDF export skipped (txt, html, docx, tex preserved)")
-		return FitReport{Status: 0, Advice: "PDF skipped (no Chrome/Chromium)"}
+		return FitReport{Status: 0, Advice: "PDF skipped (no Chrome/Chromium)"}, nil
 	}
 	page := string(src)
 	if final && strings.Contains(page, `class="unverified"`) {
-		die("refusing to make a final PDF from a draft HTML (it still marks unverified figures); render with --final first")
+		return FitReport{}, errors.New("refusing to make a final PDF from a draft HTML (it still marks unverified figures); render with --final first")
 	}
 	paper := "letter"
 	if m := regexp.MustCompile(`<meta name="rkb-paper" content="(\w+)">`).FindStringSubmatch(page); m != nil {
@@ -272,11 +361,11 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 		pdfOut = strings.TrimSuffix(htmlPath, filepath.Ext(htmlPath)) + ".pdf"
 	}
 	if err := os.MkdirAll(filepath.Dir(pdfOut), 0o755); err != nil {
-		die("%v", err)
+		return FitReport{}, err
 	}
 	work, cleanupWork, err := scratchDir("rkb-fit-")
 	if err != nil {
-		die("fit work dir: %v", err)
+		return FitReport{}, fmt.Errorf("fit work dir: %v", err)
 	}
 	defer cleanupWork()
 	minLast, minInner := cfg.Layout.MinLastFill, cfg.Layout.MinInnerFill
@@ -285,25 +374,35 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 		fills     []float64
 		printable float64
 		pdf       string
+		html      string
 	}
+	var cacheMu sync.Mutex
 	cache := map[string]res{}
-	render := func(t float64) res {
+	render := func(ctx context.Context, t float64) (res, error) {
 		key := fmt.Sprintf("%.4f", t)
+		cacheMu.Lock()
 		if r, ok := cache[key]; ok {
-			return r
+			cacheMu.Unlock()
+			return r, nil
 		}
+		cacheMu.Unlock()
 		h := filepath.Join(work, "p"+key+".html")
 		p := filepath.Join(work, "p"+key+".pdf")
-		writeFile(h, withDensity(page, densityVars(t)))
-		if err := printPDF(h, p); err != nil {
-			die("%v", err)
+		if err := writeAtomic(h, []byte(withDensity(page, densityVars(t)))); err != nil {
+			return res{}, fmt.Errorf("write %s: %v", h, err)
 		}
-		f, pr, err := pageFills(p, paper)
+		if err := printPDFCtx(ctx, h, p); err != nil {
+			return res{}, err
+		}
+		f, pr, err := pageFillsCtx(ctx, p, paper)
 		if err != nil {
-			die("%v", err)
+			return res{}, err
 		}
-		cache[key] = res{f, pr, p}
-		return cache[key]
+		r := res{f, pr, p, h}
+		cacheMu.Lock()
+		cache[key] = r
+		cacheMu.Unlock()
+		return r, nil
 	}
 	lineAt := func(t float64) float64 {
 		v := densityVars(t)
@@ -313,43 +412,134 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 	}
 
 	rep := FitReport{}
-	r0, r1 := render(0), render(1)
+	r0, err := render(nil, 0)
+	if err != nil {
+		return FitReport{}, err
+	}
 	tBest := 0.0
-	switch {
-	case len(r0.fills) > pages:
+	if len(r0.fills) > pages {
 		over := (float64(len(r0.fills)-pages-1) + r0.fills[len(r0.fills)-1]) * r0.printable
 		rep.Status = 2
 		rep.Advice = fmt.Sprintf("OVERFLOW: the tightest setting needs %d pages; cut about %d line(s) — the weakest bullet for this posting first.", len(r0.fills), int(math.Max(1, math.Round(over/lineAt(0)))))
-	case len(r1.fills) < pages || (len(r1.fills) == pages && r1.fills[pages-1] < minLast):
-		short := float64(pages-len(r1.fills))*r1.printable + (1-r1.fills[len(r1.fills)-1])*r1.printable
-		rep.Status = 3
-		tBest = 1
-		rep.Advice = fmt.Sprintf("SHORT: the loosest setting fills %d page(s), last page %.0f%%; add about %d line(s) of real content (the next-best evidenced bullet from the bank).", len(r1.fills), 100*r1.fills[len(r1.fills)-1], int(math.Max(1, math.Round(short/lineAt(1)))))
-	default:
-		lo, hi := 0.0, 1.0
-		for i := 0; i < 10; i++ {
-			mid := (lo + hi) / 2
-			if len(render(mid).fills) <= pages {
-				lo = mid
-			} else {
-				hi = mid
+	} else {
+		r1, err := render(nil, 1)
+		if err != nil {
+			return FitReport{}, err
+		}
+		r1Last := 0.0
+		if len(r1.fills) > 0 {
+			r1Last = r1.fills[len(r1.fills)-1]
+		}
+		switch {
+		case len(r1.fills) < pages || (len(r1.fills) == pages && r1.fills[pages-1] < minLast):
+			short := float64(pages-len(r1.fills))*r1.printable + (1-r1Last)*r1.printable
+			rep.Status = 3
+			tBest = 1
+			rep.Advice = fmt.Sprintf("SHORT: the loosest setting fills %d page(s), last page %.0f%%; add about %d line(s) of real content (the next-best evidenced bullet from the bank).", len(r1.fills), 100*r1Last, int(math.Max(1, math.Round(short/lineAt(1)))))
+		case len(r1.fills) == pages && r1.fills[pages-1] >= minLast:
+			tBest = 1
+			rep.Advice = fmt.Sprintf("OK: %d page(s), last page %.0f%% full.", len(r1.fills), 100*r1.fills[pages-1])
+		default:
+			lo, hi := 0.0, 1.0
+			minStep := densityMinStep(cfg.Layout.DensityRanges)
+			k := clampFitWorkers(workers)
+			maxWaves := fitMaxWaves(k)
+			for wave := 0; wave < maxWaves; wave++ {
+				if hi-lo < minStep || maps.Equal(densityVars(lo), densityVars(hi)) {
+					break
+				}
+				loKey, hiKey := fmt.Sprintf("%.4f", lo), fmt.Sprintf("%.4f", hi)
+				loVars, hiVars := densityVars(lo), densityVars(hi)
+				pts := make([]float64, 0, k)
+				step := (hi - lo) / float64(k+1)
+				prevKey := loKey
+				prevVars := loVars
+				for j := 1; j <= k; j++ {
+					pt := lo + step*float64(j)
+					ptKey := fmt.Sprintf("%.4f", pt)
+					ptVars := densityVars(pt)
+					if ptKey == prevKey || ptKey == hiKey || maps.Equal(ptVars, prevVars) || maps.Equal(ptVars, hiVars) {
+						continue
+					}
+					pts = append(pts, pt)
+					prevKey = ptKey
+					prevVars = ptVars
+				}
+				if len(pts) == 0 {
+					break
+				}
+				waveResults := make([]res, len(pts))
+				waveCtx, cancelWave := context.WithCancel(rootContext())
+				var (
+					wg      sync.WaitGroup
+					errOnce sync.Once
+					waveErr error
+				)
+				for idx, pt := range pts {
+					wg.Add(1)
+					go func(i int, target float64) {
+						defer wg.Done()
+						r, rerr := render(waveCtx, target)
+						if rerr != nil {
+							errOnce.Do(func() {
+								waveErr = rerr
+								cancelWave()
+							})
+							return
+						}
+						waveResults[i] = r
+					}(idx, pt)
+				}
+				wg.Wait()
+				cancelWave()
+				if waveErr != nil {
+					return FitReport{}, waveErr
+				}
+				for i, pt := range pts {
+					if len(waveResults[i].fills) <= pages {
+						lo = pt
+					} else {
+						hi = pt
+						break
+					}
+				}
+				// After 3 parallel waves (bracket <= 1/27 for K=2), stop early
+				// if lo already fills all target pages to at least minLast;
+				// otherwise run the final wave to refine near the boundary.
+				if k >= 2 && wave >= 2 {
+					cacheMu.Lock()
+					rLo, ok := cache[fmt.Sprintf("%.4f", lo)]
+					cacheMu.Unlock()
+					if ok && len(rLo.fills) == pages && rLo.fills[pages-1] >= minLast {
+						break
+					}
+				}
+			}
+			tBest = lo
+			r, err := render(nil, tBest)
+			if err != nil {
+				return FitReport{}, err
+			}
+			last := 0.0
+			if len(r.fills) > 0 {
+				last = r.fills[len(r.fills)-1]
+			}
+			switch {
+			case len(r.fills) < pages:
+				rep.Status, rep.Advice = 3, fmt.Sprintf("SHORT: content ends on page %d of %d; add content.", len(r.fills), pages)
+			case last < minLast:
+				rep.Status = 3
+				rep.Advice = fmt.Sprintf("SHORT: last page %.0f%% full at the loosest setting that fits; add about %d line(s).", 100*last, int(math.Max(1, math.Round((1-last)*r.printable/lineAt(tBest)))))
+			default:
+				rep.Advice = fmt.Sprintf("OK: %d page(s), last page %.0f%% full.", len(r.fills), 100*last)
 			}
 		}
-		tBest = lo
-		r := render(tBest)
-		last := r.fills[len(r.fills)-1]
-		switch {
-		case len(r.fills) < pages:
-			rep.Status, rep.Advice = 3, fmt.Sprintf("SHORT: content ends on page %d of %d; add content.", len(r.fills), pages)
-		case last < minLast:
-			rep.Status = 3
-			rep.Advice = fmt.Sprintf("SHORT: last page %.0f%% full at the loosest setting that fits; add about %d line(s).", 100*last, int(math.Max(1, math.Round((1-last)*r.printable/lineAt(tBest)))))
-		default:
-			rep.Advice = fmt.Sprintf("OK: %d page(s), last page %.0f%% full.", len(r.fills), 100*last)
-		}
 	}
-	best := render(tBest)
-	if rep.Status == 0 {
+	best, err := render(nil, tBest)
+	if err != nil {
+		return FitReport{}, err
+	}
+	if rep.Status == 0 && len(best.fills) > 1 {
 		var gaps []string
 		for i, f := range best.fills[:len(best.fills)-1] {
 			if f < minInner {
@@ -363,18 +553,39 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 	}
 	vars := densityVars(tBest)
 	finalHTML := strings.TrimSuffix(pdfOut, filepath.Ext(pdfOut)) + ".html"
-	writeFile(finalHTML, withDensity(page, vars))
+
+	measureCtx, cancelMeasure := context.WithCancel(rootContext())
+	defer cancelMeasure()
+	type measureRes struct {
+		bm  []bulletMetric
+		err error
+	}
+	measureCh := make(chan measureRes, 1)
+	go func() {
+		bm, merr := measureBulletsCtx(measureCtx, best.html)
+		measureCh <- measureRes{bm, merr}
+	}()
+
+	if err := writeAtomic(finalHTML, []byte(withDensity(page, vars))); err != nil {
+		cancelMeasure()
+		<-measureCh
+		return FitReport{}, fmt.Errorf("write %s: %v", finalHTML, err)
+	}
 	b, err := os.ReadFile(best.pdf)
 	if err != nil || len(b) == 0 {
-		die("fit: the best PDF candidate is missing or empty (%v)", err)
+		cancelMeasure()
+		<-measureCh
+		return FitReport{}, fmt.Errorf("fit: the best PDF candidate is missing or empty (%v)", err)
 	}
 	if err := writeAtomic(pdfOut, b); err != nil {
-		die("%v", err)
+		cancelMeasure()
+		<-measureCh
+		return FitReport{}, err
 	}
-	bm, merr := measureBullets(finalHTML)
-	judgeBullets(&rep, bm, merr, strict)
+	mr := <-measureCh
+	judgeBullets(&rep, mr.bm, mr.err, strict)
 	rep.Density, rep.Vars, rep.Pages, rep.PageFill, rep.PDF, rep.HTML = tBest, vars, len(best.fills), best.fills, pdfOut, finalHTML
-	return rep
+	return rep, nil
 }
 
 // judgeBullets applies the per-bullet line checks to the measured metrics.
@@ -428,7 +639,8 @@ func printFit(rep FitReport) {
 func cmdFit(a *args) {
 	h := a.need(0, "resume html")
 	pages := a.intFlag("pages", 2, 1, 20)
-	rep := fit(h, a.get("out", ""), pages, a.bools["strict"], a.bools["final"])
+	jobs := a.intFlag("jobs", defaultFitWorkers, 1, maxFitWorkers)
+	rep := fitWithWorkers(h, a.get("out", ""), pages, a.bools["strict"], a.bools["final"], jobs)
 	if r := a.get("report", ""); r != "" {
 		writeJSON(r, rep)
 	}

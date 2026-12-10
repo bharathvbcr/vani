@@ -25,19 +25,30 @@ var (
 const killGrace = 2 * time.Second
 
 type runOpts struct {
-	Dir      string   // working directory; "" keeps rkb's
-	Env      []string // full environment; nil keeps rkb's
-	Combined bool     // return stderr interleaved with stdout
+	Ctx      context.Context // optional parent context; nil uses rootContext()
+	Dir      string          // working directory; "" keeps rkb's
+	Env      []string        // full environment; nil keeps rkb's
+	Combined bool            // return stderr interleaved with stdout
 }
 
 // runCmd runs name with args and returns its output. The process leads its own
-// process group, and when timeout expires the whole group is killed, so a
-// converter's helpers (Chrome's renderers, soffice's oosplash) do not outlive
-// it. Expiry is an error naming the bound; a command that cannot be started or
-// exits non-zero returns exec's error with whatever it printed.
+// process group, and when timeout expires or the context is cancelled the whole
+// group is killed, so a converter's helpers (Chrome's renderers, soffice's
+// oosplash) do not outlive it. Expiry is an error naming the bound; a command
+// that cannot be started or exits non-zero returns exec's error with whatever
+// it printed.
 func runCmd(timeout time.Duration, o runOpts, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(rootContext(), timeout)
+	base := rootContext()
+	parent := base
+	if o.Ctx != nil {
+		parent = o.Ctx
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+	if o.Ctx != nil {
+		stop := context.AfterFunc(base, cancel)
+		defer stop()
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env = o.Dir, o.Env
 	var out bytes.Buffer
