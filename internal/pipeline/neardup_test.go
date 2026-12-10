@@ -468,4 +468,64 @@ func TestLooseNames(t *testing.T) {
 	if loc("", false) != loc("", false) || loc("", false) == loc("Austin, TX", false) {
 		t.Error("an unplaced posting must equal only another unplaced one")
 	}
+	// Remote scopes distinguish otherwise identical cities, and equivalent
+	// multi-country scopes compare equal regardless of order.
+	if loc("Portland; Remote - US", false) == loc("Portland; Remote - Canada", false) {
+		t.Error("same city with different remote country scopes must not compare equal")
+	}
+	if loc("Portland; Remote - Europe", false) == loc("Portland; Remote - APAC", false) {
+		t.Error("same city with different remote region scopes must not compare equal")
+	}
+	if loc("Remote (US, Canada)", false) != loc("Remote (Canada, US)", false) {
+		t.Error("reordered multi-country remote scopes must compare equal")
+	}
+	if loc("Portland; Remote (US, Canada)", false) != loc("Portland; Remote (Canada, US)", false) {
+		t.Error("same city with reordered multi-country remote scopes must compare equal")
+	}
+	if loc("Austin, TX; Remote - US", false) == loc("Austin, TX", false) {
+		t.Error("remote-scoped posting must not equal onsite posting at the same city")
+	}
+	if loc("Remote - US", false) == loc("Remote", false) {
+		t.Error("scoped remote posting must not equal unscoped remote posting")
+	}
+	if got := remoteScopeKey("US, Canada, us, "); got != "canada,us" {
+		t.Errorf("remoteScopeKey = %q, want %q", got, "canada,us")
+	}
+	if got := remoteScopeKey(""); got != "" {
+		t.Errorf("remoteScopeKey(\"\") = %q, want empty", got)
+	}
+}
+
+func TestNearDupEmployerOntoEmployerRemoteScopes(t *testing.T) {
+	jd := words("duty", 100)
+	for _, tc := range []struct {
+		name, firstLoc, secondLoc string
+		wantDup                   bool
+	}{
+		{"same city, conflicting country scopes", "Portland; Remote - US", "Portland; Remote - Canada", false},
+		{"same city, conflicting region scopes", "Portland; Remote - Europe", "Portland; Remote - APAC", false},
+		{"reordered multi-country scopes", "Remote (US, Canada)", "Remote (Canada, US)", true},
+		{"same city, reordered multi-country scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			first := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", tc.firstLoc, jd, t0, posting.Live)
+			second := ndPut(t, l, boardKey(t, "gh", "2"), "Acme", "Engineer", tc.secondLoc, jd, t1, posting.Live)
+			rep := annotate(t, l, t1, NearDupOptions{})
+			if !tc.wantDup {
+				if rep.Duplicates != 0 || rep.Siblings != 1 {
+					t.Fatalf("report %+v", rep)
+				}
+				wantLive(t, l, first, second)
+				if got := rec(t, l, second).Annotations[AnnDupSiblingOf]; got != string(first) {
+					t.Fatalf("sibling_of %q, want %q", got, first)
+				}
+				return
+			}
+			wantDuplicate(t, l, second, first)
+			if got := rec(t, l, second).Annotations[AnnDupMethod]; got != DupMethodShingle {
+				t.Fatalf("method %q, want %q", got, DupMethodShingle)
+			}
+		})
+	}
 }
