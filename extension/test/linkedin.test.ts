@@ -1158,4 +1158,48 @@ describe("crawlLinkedIn live-DOM virtualized scroll + split-pane capture + pagin
     expect(sentPayloads[0]!.jobs).toHaveLength(1);
     expect(sentPayloads[0]!.jobs[0]!.snippet).toContain("Beta full JD with distributed Rust details");
   });
+
+  test("crawlLinkedIn never clicks script-scheme fallback pagination anchors", async () => {
+    for (const href of ["javascript:void(0)", "vbscript:x", "data:text/html,<script>alert(1)</script>"]) {
+      let clicks = 0;
+      const card = makeSduiCard({
+        id: "4488000001",
+        title: "Staff Rust Engineer",
+        company: "Acme Corp",
+        location: "Remote",
+      });
+      const badNext = el("a", { href }, "Next");
+      badNext.addEventListener("click", () => { clicks++; });
+      const leftCol = el(
+        "div",
+        { "data-testid": "lazy-column", componentkey: "SearchResultsMainContent" },
+        el("p", {}, "2 results"),
+        card,
+        badNext,
+      );
+      const pageUrl = "https://www.linkedin.com/jobs/search-results/?keywords=Rust";
+      const doc = makeDoc([leftCol], { url: pageUrl });
+      const deps: PageDeps = {
+        scrape: (d, u) => {
+          const r = scrapePageJobs(d, "www.linkedin.com", PROFILE, u);
+          return {
+            jobs: r.jobs.map(j => ({
+              title: j.title,
+              company: j.company,
+              location: j.location,
+              url: j.url,
+              snippet: "Full inline description ".repeat(20),
+            })),
+            unread: 0,
+            boardTotal: r.boardTotal,
+          };
+        },
+        sleep: async () => {},
+      };
+      const report = await crawlLinkedIn(doc, pageUrl, deps, { delayMs: 0, detailWaitMs: 0, profile: PROFILE });
+      expect([href, clicks]).toEqual([href, 0]);
+      expect(report.complete).toBe(false);
+      expect(report.notes.length).toBeGreaterThan(0);
+    }
+  });
 });

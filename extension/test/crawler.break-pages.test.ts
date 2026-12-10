@@ -101,9 +101,21 @@ describe("findNext", () => {
   test("a next link that leaves the listing is refused and says why", () => {
     for (const href of ["//evil.com/search?page=2", "https://a.com@evil.com/", "/admin", "/search/../admin", "data:text/html,x", "javascript:void(0)", "JaVaScRiPt:void(0)", "vbscript:x"]) {
       const s = findNext(fakeDoc(() => [fel("a", { rel: "next", href })]), page);
-      expect([href, s.kind]).not.toEqual([href, "load"]);
+      expect([href, s.kind]).toEqual([href, "none"]);
+      if (s.kind === "none") expect(s.why).toBeTruthy();
       const s2 = findNext(fakeDoc(() => [fel("a", { href }, "Next")]), page);
-      expect([href, s2.kind]).not.toEqual([href, "load"]);
+      expect([href, s2.kind]).toEqual([href, "none"]);
+      if (s2.kind === "none") expect(s2.why).toBeTruthy();
+    }
+  });
+
+  test("crawlPages never clicks script-scheme pagination anchors and ends with a note", async () => {
+    for (const href of ["javascript:void(0)", "JaVaScRiPt:alert(1)", "vbscript:msgbox(1)", "data:text/html,<script>alert(1)</script>"]) {
+      const next = fel("a", { href }, "Next");
+      const r = await crawlPages(fakeDoc(() => [next]), page, { scrape: () => [job(1)], sleep: noSleep }, { delayMs: 0 });
+      expect([href, next.clicked]).toEqual([href, 0]);
+      expect(r.complete).toBe(false);
+      expect(r.notes.length).toBeGreaterThan(0);
     }
   });
 

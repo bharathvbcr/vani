@@ -41,7 +41,7 @@ function pageLoader(deps: CrawlRunDeps): PageDeps["load"] {
   if (!parse) return undefined;
   const get = deps.http?.fetch ?? ((u: string, i: RequestInit) => globalThis.fetch(u, i));
   return async (url, signal) => {
-    const res = await get(url, { signal, credentials: "same-origin", redirect: "error", headers: { Accept: "text/html" } });
+    const res = await get(url, { signal, credentials: "omit", redirect: "error", headers: { Accept: "text/html" } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     if (!/html/i.test(res.headers.get("content-type") ?? "")) throw new Error("the page is not HTML");
     return parse(await readBody(res, MAX_PAGE_BYTES));
@@ -89,7 +89,7 @@ export async function runCrawlToVani(
       signal.addEventListener("abort", onAbort, { once: true });
     });
   };
-  const pageDeps: PageDeps = { scrape, load: loader, loadDetail: loader, sleep: abortSleep };
+  const pageDeps: PageDeps = { scrape, load: loader, sleep: abortSleep };
   const company = workdayCompany(deps.doc); // the board's API does not name it
   onStatus(opts?.maxPages === 1 ? "Reading full descriptions…" : "Starting the crawl…");
   const report = await crawlListing(deps.doc, deps.pageUrl, pageDeps, {

@@ -199,7 +199,7 @@ describe("runCrawlToVani", () => {
     expect((sent[0]!.jobs as Array<{ company: string }>)[0]!.company).toBe("acme");
   });
 
-  test("non-Workday DOM crawl fetches same-origin posting details via pageLoader, skips cross-origin, and handles failures", async () => {
+  test("non-Workday DOM crawl makes zero background detail fetches and keeps listing text", async () => {
     const anchors = [
       {
         children: [],
@@ -236,18 +236,14 @@ describe("runCrawlToVani", () => {
       sleep: async () => {},
       async fetch(url, init) {
         fetched.push({ url, init });
-        if (url === "https://careers.acme.com/jobs/101") {
-          return new Response("DETAIL:Build resilient Go services and Kubernetes tooling.", {
-            status: 200,
-            headers: { "content-type": "text/html; charset=utf-8" },
-          });
-        }
-        return new Response("pdf", { status: 200, headers: { "content-type": "application/pdf" } });
+        return new Response("<html><body>unexpected detail fetch</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
       },
     };
     const parseHtml = (html: string) => {
-      const text = html.replace(/^DETAIL:/, "");
-      const body = { nodeType: 1, localName: "body", childNodes: [{ nodeType: 3, textContent: text }], getAttribute: () => null };
+      const body = { nodeType: 1, localName: "body", childNodes: [{ nodeType: 3, textContent: html }], getAttribute: () => null };
       return {
         body,
         querySelector: (s: string) => (s === "body" ? body : null),
@@ -269,15 +265,74 @@ describe("runCrawlToVani", () => {
       t => statuses.push(t),
     );
 
-    expect(fetched.map(f => f.url)).toEqual(["https://careers.acme.com/jobs/101", "https://careers.acme.com/jobs/102"]);
-    expect(fetched.every(f => f.init.credentials === "same-origin" && f.init.redirect === "error")).toBe(true);
-    expect(statuses.some(s => s === "Reading descriptions 1/2…")).toBe(true);
+    expect(fetched).toEqual([]);
+    expect(r.report.requests).toBe(0);
+    expect(statuses.some(s => s.startsWith("Reading descriptions"))).toBe(false);
     const jobs = sent[0]!.jobs as Array<{ url: string; snippet: string; company: string }>;
     expect(jobs).toHaveLength(3);
-    expect(jobs.find(j => j.url.endsWith("/101"))!.snippet).toBe("Build resilient Go services and Kubernetes tooling.");
     expect(jobs.find(j => j.url.endsWith("/101"))!.company).toBe("Acme");
-    expect(r.report.complete).toBe(false);
-    expect(r.text).toContain("1 job description could not be read");
+    expect(r.report.complete).toBe(true);
+  });
+
+  test("non-Workday DOM pagination fetches use credentials: omit and redirect: error without fetching job details", async () => {
+    const mkAnchor = (href: string, text: string, extra?: Record<string, string>) => ({
+      localName: "a",
+      children: [],
+      parentElement: null,
+      textContent: text,
+      hasAttribute: (n: string) => n === "href" || (extra !== undefined && n in extra),
+      getAttribute: (n: string) => (n === "href" ? href : extra?.[n] ?? null),
+      closest: () => null,
+    });
+    const nextLink = mkAnchor("/careers?page=2", "Next", { rel: "next" });
+    const page1Doc = {
+      title: "Acme | Careers",
+      querySelector: (sel: string) => (sel.startsWith('a[rel~="next"]') ? nextLink : null),
+      querySelectorAll: (sel: string) => (sel === "a[href]" ? [mkAnchor("/jobs/101", "Staff Go Engineer")] : []),
+    } as unknown as Document;
+    const page2Doc = {
+      title: "Acme | Careers",
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel === "a[href]" ? [mkAnchor("/jobs/102", "Platform Engineer")] : []),
+    } as unknown as Document;
+
+    const fetched: Array<{ url: string; init: RequestInit }> = [];
+    const sent: Array<Record<string, unknown>> = [];
+    const http: Http = {
+      sleep: async () => {},
+      async fetch(url, init) {
+        fetched.push({ url, init });
+        return new Response("<html>page2</html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      },
+    };
+
+    const r = await runCrawlToVani(
+      {
+        doc: page1Doc,
+        pageUrl: "https://careers.acme.com/careers",
+        pageTitle: "Acme | Careers",
+        http,
+        parseHtml: () => page2Doc,
+        send: async m => { sent.push(m as Record<string, unknown>); return { queued: (m as { jobs: unknown[] }).jobs.length }; },
+      },
+      false,
+      new AbortController().signal,
+      () => {},
+    );
+
+    expect(fetched.map(f => f.url)).toEqual(["https://careers.acme.com/careers?page=2"]);
+    expect(fetched[0]!.init.credentials).toBe("omit");
+    expect(fetched[0]!.init.redirect).toBe("error");
+    expect(r.report.requests).toBe(1);
+    expect(r.report.parts).toBe(2);
+    expect(r.report.complete).toBe(true);
+    expect((sent[0]!.jobs as Array<{ url: string }>).map(j => j.url)).toEqual([
+      "https://careers.acme.com/jobs/101",
+      "https://careers.acme.com/jobs/102",
+    ]);
   });
 });
 

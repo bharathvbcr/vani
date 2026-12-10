@@ -766,7 +766,7 @@ function submits(el: HTMLElement): boolean {
 /** The listing's own control for its next page, or why there is none to take. */
 export function findNext(doc: Document, pageUrl: string): NextStep {
   const toStep = (el: HTMLElement | null, href: string): NextStep | null => {
-    if (/^\s*(javascript|vbscript|data):/i.test(href)) return el ? { kind: "click", el } : null;
+    if (/^\s*(javascript|vbscript|data):/i.test(href)) return { kind: "none", why: "the next-page link leaves this listing, so it was not followed" };
     let url = "";
     try { url = new URL(href, pageUrl).href; } catch { return { kind: "none", why: "the next-page link is not a link" }; }
     if (sameDocument(pageUrl, url)) return el ? { kind: "click", el } : null;
@@ -811,7 +811,7 @@ export function findNext(doc: Document, pageUrl: string): NextStep {
   }
   const href = next.localName === "a" ? (next.getAttribute("href") ?? "").trim() : "";
   if (!href || href === "#") return { kind: "click", el: next };
-  return toStep(next, href) ?? { kind: "click", el: next };
+  return toStep(next, href) ?? { kind: "none" };
 }
 
 const fingerprint = (jobs: readonly PageJob[]): string => `${jobs.length}|${jobs[0]?.url ?? ""}|${jobs[jobs.length - 1]?.url ?? ""}`;
