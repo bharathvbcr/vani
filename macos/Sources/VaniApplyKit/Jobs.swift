@@ -1586,8 +1586,8 @@ public struct JobsClient: Sendable {
     /// How long an export or its dry run may take; `timeout` unless the client was given one.
     let exportTimeout: TimeInterval
     /// The resident `vani jobs serve` (`JobsServeClient.shared`), which answers list, stats, gaps,
-    /// show, export and find without a process per call; nil runs every command. The app's Jobs tab
-    /// and the vani agent (find only) each hold one.
+    /// show, export, mark, note and find without a process per call; nil runs every command. The
+    /// app's Jobs tab and the vani agent (find only) each hold one.
     public let serve: JobsServeClient?
 
     public init(vaniBinary: URL, configPath: String? = nil, stateDir: String? = nil, halfLifeDays: Double? = nil,
@@ -1652,12 +1652,12 @@ public struct JobsClient: Sendable {
 
     /// Set the mark, or clear it with nil.
     public func mark(_ key: String, _ mark: JobMark?) throws -> Job {
-        try call(["jobs", "mark", "--json", key, mark?.rawValue ?? "clear"])
+        try call(["jobs", "mark", "--json", key, mark?.rawValue ?? "clear"], writes: true)
     }
 
     /// Set the stage of an applied job, or set it back to plain applied with nil. The mark stays applied.
     public func stage(_ key: String, _ stage: JobStage?) throws -> Job {
-        try call(["jobs", "mark", "--json", key, stage?.rawValue ?? "unstage"])
+        try call(["jobs", "mark", "--json", key, stage?.rawValue ?? "unstage"], writes: true)
     }
 
     /// Save the note; an empty note clears it.
@@ -1665,7 +1665,7 @@ public struct JobsClient: Sendable {
         guard text.utf8.count <= Self.maxNoteBytes else {
             throw BankError("A note can be at most \(Self.maxNoteBytes) bytes.")
         }
-        return try call(["jobs", "note", "--json", key, text])
+        return try call(["jobs", "note", "--json", key, text], writes: true)
     }
 
     /// The Export menu's sizes; the largest is the most `vani jobs export --top` takes.
@@ -1722,11 +1722,12 @@ public struct JobsClient: Sendable {
     }
 
     /// Runs `vani <args>` and decodes its reply, with `input` as its stdin. `jobs
-    /// list|stats|gaps|show|export --json` go to the resident serve when there is one and it can
-    /// answer (its reply is the command's, read the same way); otherwise, and for every other
-    /// command, the command runs. `find` takes its own route to serve (`find(url:)`). `writes` marks a call that writes (an export that is not a dry
-    /// run): once serve has taken it, it is never run a second time as the command. `timeout`
-    /// replaces the client's for this call.
+    /// list|stats|gaps|show|export|mark|note --json` go to the resident serve when there is one
+    /// and it can answer (its reply is the command's, read the same way); otherwise, and for every
+    /// other command, the command runs. `find` takes its own route to serve (`find(url:)`). `writes`
+    /// marks a call that writes (mark, note, or an export that is not a dry run): once serve has
+    /// taken it, it is never run a second time as the command. `timeout` replaces the client's for
+    /// this call.
     func call<T: Decodable>(_ args: [String], maxOutputBytes: Int = JobsClient.maxOutputBytes,
                             tooOld: String = "this vani is too old for Jobs; rebuild the app",
                             input: Data? = nil, writes: Bool = false, timeout: TimeInterval? = nil,
