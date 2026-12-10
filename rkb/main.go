@@ -39,7 +39,8 @@ Words
 
 Outputs
   rkb render <resume> --claims c.json [--out-dir d] [--final --eco e]   txt + ascii txt + html
-  rkb fit <resume.html> --pages N [--strict] [--final] [--out f.pdf] [--report fit.json]
+  rkb fit <resume.html> --pages N [--strict] [--final] [--out f.pdf] [--report fit.json] [--worker-dir d]
+  rkb chrome-worker [--worker-dir d] [--idle-timeout 5m] [--max-tabs 3]   warm headless Chrome daemon
   rkb ats <resume.pdf> <resume.txt>
   rkb docx <resume> --claims c.json [--pages N] [--font-pt 10] [--out f.docx]
   rkb latex <resume> [--out-dir d] [--compile]
@@ -72,7 +73,8 @@ var flagTable = map[string][]string{
 	"lint":             {"claims", "final", "eco", "sheet", "round"},
 	"review":           {"claims"},
 	"render":           {"claims", "out-dir", "final", "eco"},
-	"fit":              {"pages", "strict", "final", "out", "report"},
+	"fit":              {"pages", "strict", "final", "out", "report", "worker-dir"},
+	"chrome-worker":    {"worker-dir", "idle-timeout", "max-tabs"},
 	"ats":              {},
 	"docx":             {"claims", "pages", "font-pt", "out", "out-dir"},
 	"latex":            {"out-dir", "compile"},
@@ -87,7 +89,7 @@ var posTable = map[string][2]int{
 	"bank import-tex": {0, 0}, "bank check": {0, 0}, "bank set": {1, 1}, "compose": {1, 1},
 	"claims export": {0, 0}, "claims status": {1, 1}, "claims worksheet": {1, 1}, "claims ingest": {1, -1},
 	"claims add": {0, 0}, "claims vm": {0, 0}, "eco": {0, 0}, "kbcheck": {0, 0}, "lint": {1, 1},
-	"review": {2, 2}, "render": {1, 1}, "fit": {1, 1}, "ats": {2, 2}, "docx": {1, 1}, "latex": {1, 1},
+	"review": {2, 2}, "render": {1, 1}, "fit": {1, 1}, "chrome-worker": {0, 0}, "ats": {2, 2}, "docx": {1, 1}, "latex": {1, 1},
 	"build": {1, 1}, "finalize": {1, 1}, "setup": {0, 0}, "doctor": {0, 0},
 }
 
@@ -171,6 +173,8 @@ func main() {
 		cmdRender(argsFor(cmd, rest))
 	case "fit":
 		cmdFit(argsFor(cmd, rest))
+	case "chrome-worker":
+		cmdChromeWorker(argsFor(cmd, rest))
 	case "ats":
 		cmdATS(argsFor(cmd, rest))
 	case "docx":

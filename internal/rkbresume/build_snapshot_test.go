@@ -426,69 +426,91 @@ func TestBuildLockIsReleasedOnErrorAndCancel(t *testing.T) {
 	free("after a success")
 }
 
-func TestFitHoldsTheChromeLockAndWaitsForItsStepContext(t *testing.T) {
+func TestFitPassesWorkerDirAndDoesNotBlockOnChromeLock(t *testing.T) {
 	lockDir := t.TempDir()
 	chrome := filepath.Join(lockDir, chromeLockName)
 
-	// While fit runs, the Chrome lock is held.
-	f := newFixture(t)
-	f.cfg.LockDir = lockDir
-	f.provider.replies = []string{validReply()}
-	var heldDuringFit, sawFit bool
-	f.rkb.onStep = func(step string, c Command) {
-		if step != "fit" {
-			return
-		}
-		sawFit = true
-		l, err := filelock.TryAcquire(chrome)
-		if err == nil {
-			_ = l.Release()
-			return
-		}
-		heldDuringFit = errors.Is(err, filelock.ErrWouldBlock)
-	}
-	if _, err := f.build(); err != nil {
-		t.Fatal(err)
-	}
-	if !sawFit || !heldDuringFit {
-		t.Fatalf("fit ran=%v, Chrome lock held during it=%v", sawFit, heldDuringFit)
-	}
-	if l, err := filelock.TryAcquire(chrome); err != nil {
-		t.Fatalf("the Chrome lock is still held after the build: %v", err)
-	} else {
-		_ = l.Release()
-	}
-
-	// Another holder keeps fit waiting; the build's own deadline ends the wait,
-	// and nothing ran under the lock.
-	old := minForBase
-	minForBase = 0
-	t.Cleanup(func() { minForBase = old })
+	// Even if an external holder holds the legacy chromeLockName file, rkb fit
+	// does not block on it and instead passes --worker-dir <LockDir> so the
+	// shared Chrome worker daemon handles bounded tab concurrency.
 	other, err := filelock.TryAcquire(chrome)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer other.Release()
-	g := newFixture(t)
-	g.cfg.LockDir = lockDir
-	g.cfg.Provider, g.cfg.NoModel = nil, "test"
-	g.cfg.Deadline = 600 * time.Millisecond
-	start := time.Now()
-	_, err = g.build()
-	if e := asError(t, err); e.Code != CodeTimeout {
-		t.Fatalf("err = %+v, want a timeout", e)
+
+	f := newFixture(t)
+	f.cfg.LockDir = lockDir
+	f.provider.replies = []string{validReply()}
+	var gotWorkerDir string
+	var sawFit bool
+	f.rkb.onStep = func(step string, c Command) {
+		if step != "fit" {
+			return
+		}
+		sawFit = true
+		gotWorkerDir = flag(c.Args, "--worker-dir")
 	}
-	if g.rkb.count("render") != 1 || g.rkb.count("fit") != 0 {
-		t.Errorf("steps = %v, want render reached and fit never run", g.rkb.steps)
+	if _, err := f.build(); err != nil {
+		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("the wait for Chrome took %s past a 600ms build deadline", d)
+	if !sawFit {
+		t.Fatalf("fit did not run")
 	}
-	// The build lock was not left behind by the timed-out wait.
-	if l, err := filelock.TryAcquire(filepath.Join(lockDir, buildLockName)); err != nil {
-		t.Errorf("build lock held after the timeout: %v", err)
-	} else {
-		_ = l.Release()
+	if gotWorkerDir != lockDir {
+		t.Fatalf("--worker-dir = %q, want %q", gotWorkerDir, lockDir)
+	}
+
+	// Two concurrent rkbFit calls targeting the same LockDir overlap in flight
+	// instead of serializing behind resume-chrome.lock.
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	f1 := newFixture(t)
+	f2 := newFixture(t)
+	for _, fx := range []*fixture{f1, f2} {
+		fx.cfg.LockDir = lockDir
+		fx.cfg.Provider, fx.cfg.NoModel = nil, "test"
+		fx.cfg.AllowBase = true
+		fx.rkb.onStep = func(step string, c Command) {
+			if step == "fit" {
+				entered <- struct{}{}
+				<-release
+			}
+		}
+	}
+	// Call rkbFit directly on two builders (since Build itself still serializes
+	// paid model turns on resume-build.lock, while fit no longer serializes on
+	// resume-chrome.lock).
+	b1 := &builder{cfg: f1.cfg, scrub: newScrubber(nil)}
+	b2 := &builder{cfg: f2.cfg, scrub: newScrubber(nil)}
+	done := make(chan error, 2)
+	for _, b := range []*builder{b1, b2} {
+		b := b
+		go func() {
+			outDir := t.TempDir()
+			_, berr := b.rkbFit(context.Background(), "fit", filepath.Join(outDir, "resume.html"),
+				"--pages", "2", "--strict", "--out", filepath.Join(outDir, "resume.pdf"),
+				"--report", filepath.Join(outDir, "fit.json"))
+			if berr != nil {
+				done <- berr
+				return
+			}
+			done <- nil
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("two concurrent rkbFit calls did not enter fit concurrently")
+		}
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatalf("concurrent rkbFit #%d failed: %v", i+1, err)
+		}
 	}
 }
 

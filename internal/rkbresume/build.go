@@ -18,7 +18,6 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/childenv"
-	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 )
 
@@ -637,26 +636,13 @@ func (b *builder) export(ctx context.Context, d string, ch choice) (claimsFile, 
 	return cf, nil
 }
 
-// rkbFit runs `rkb fit`. With a lock folder it first waits, until the step's own
-// time is up, for the Chrome lock: fit starts a headless Chrome, and two at once
-// (two resumes, or a resume and an editor's fit) starve each other past rkb's 90 s
-// Chrome limit.
+// rkbFit runs `rkb fit`. When a lock folder is configured, it passes it as the
+// shared Chrome worker directory so sequential and concurrent fits reuse the
+// warm Chrome daemon with bounded tab concurrency instead of serializing on a
+// coarse file lock.
 func (b *builder) rkbFit(ctx context.Context, args ...string) (Output, *Error) {
-	if b.cfg.LockDir == "" {
-		return b.rkb(ctx, "fit", fitTimeout, args...)
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, fitTimeout)
-	l, err := filelock.Acquire(waitCtx, filepath.Join(b.cfg.LockDir, chromeLockName))
-	cancel()
-	switch {
-	case err == nil:
-		defer l.Release()
-	case ctx.Err() != nil:
-		return Output{}, ctxError(ctx)
-	case errors.Is(err, filelock.ErrWouldBlock):
-		return Output{}, fail(CodeTimeout, "rkb fit waited %s for another page fit to release Chrome", fitTimeout)
-	default:
-		return Output{}, fail(CodeRender, "the Chrome lock could not be taken: %v", err)
+	if b.cfg.LockDir != "" {
+		args = append(append([]string(nil), args...), "--worker-dir", b.cfg.LockDir)
 	}
 	return b.rkb(ctx, "fit", fitTimeout, args...)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -249,6 +250,10 @@ type FitReport struct {
 }
 
 func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
+	return fitWithWorkerDir(htmlPath, pdfOut, defaultWorkerDir(), pages, strict, final)
+}
+
+func fitWithWorkerDir(htmlPath, pdfOut, workerDir string, pages int, strict, final bool) FitReport {
 	src, err := os.ReadFile(htmlPath)
 	if err != nil {
 		die("%v", err)
@@ -274,6 +279,54 @@ func fit(htmlPath, pdfOut string, pages int, strict, final bool) FitReport {
 	if err := os.MkdirAll(filepath.Dir(pdfOut), 0o755); err != nil {
 		die("%v", err)
 	}
+
+	spec := fitSpec{
+		HTML:          page,
+		Paper:         paper,
+		Pages:         pages,
+		Margin:        cfg.Layout.Margin,
+		MinLastFill:   cfg.Layout.MinLastFill,
+		MinInnerFill:  cfg.Layout.MinInnerFill,
+		DensityRanges: cfg.Layout.DensityRanges,
+		Strict:        strict,
+		OrphanRatio:   cfg.Rules.OrphanRatio,
+		MaxLines:      cfg.Rules.MaxLines,
+	}
+
+	ctx, cancel := context.WithTimeout(rootContext(), timeoutChrome)
+	defer cancel()
+
+	res, err := fitViaWorker(ctx, workerDir, spec)
+	if err != nil {
+		if strings.Contains(err.Error(), "pdftotext") || ctx.Err() != nil {
+			die("%v", err)
+		}
+		// Fallback to a one-shot CDP session when the worker socket is unavailable.
+		if b, berr := startCDPBrowser(ctx); berr == nil {
+			res, err = fitWithCDP(ctx, b, spec)
+			b.close()
+		} else if errors.Is(berr, errCDPUnsupported) {
+			return fitLegacy(page, paper, pdfOut, pages, strict)
+		} else {
+			err = berr
+		}
+	}
+	if err != nil {
+		die("%v", err)
+	}
+	finalHTML := strings.TrimSuffix(pdfOut, filepath.Ext(pdfOut)) + ".html"
+	writeFile(finalHTML, res.FinalHTML)
+	if len(res.PDF) == 0 {
+		die("fit: the best PDF candidate is missing or empty")
+	}
+	if err := writeAtomic(pdfOut, res.PDF); err != nil {
+		die("%v", err)
+	}
+	res.Report.PDF, res.Report.HTML = pdfOut, finalHTML
+	return res.Report
+}
+
+func fitLegacy(page, paper, pdfOut string, pages int, strict bool) FitReport {
 	work, cleanupWork, err := scratchDir("rkb-fit-")
 	if err != nil {
 		die("fit work dir: %v", err)
@@ -428,7 +481,7 @@ func printFit(rep FitReport) {
 func cmdFit(a *args) {
 	h := a.need(0, "resume html")
 	pages := a.intFlag("pages", 2, 1, 20)
-	rep := fit(h, a.get("out", ""), pages, a.bools["strict"], a.bools["final"])
+	rep := fitWithWorkerDir(h, a.get("out", ""), a.get("worker-dir", defaultWorkerDir()), pages, a.bools["strict"], a.bools["final"])
 	if r := a.get("report", ""); r != "" {
 		writeJSON(r, rep)
 	}
