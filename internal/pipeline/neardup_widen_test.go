@@ -553,6 +553,20 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"Springfield, Missouri, USA", "Springfield (HQ)", false},    // the country rule: a place whose country cannot be told
 		{"Springfield, Missouri, USA", "Springfield, MO (HQ)", true}, // one state, by name and by code
 		{"Springfield, MO", "Springfield, Missouri (HQ)", true},
+		// A shorter city name does not match inside a longer parsed city name.
+		{"Kansas City, MO", "North Kansas City, MO", false},
+		{"North Kansas City, MO", "Kansas City, MO", false},
+		{"Kansas City, Missouri, USA", "North Kansas City, Missouri, USA", false},
+		{"North Kansas City, Missouri, USA", "Kansas City, Missouri, USA", false},
+		{"Kansas City, MO", "North Kansas City, MO (HQ)", false},
+		{"North Kansas City, MO (HQ)", "Kansas City, MO", false},
+		{"Salem, NC", "Winston-Salem, NC", false},
+		{"Winston-Salem, NC", "Salem, NC", false},
+		{"Salem, NC", "Winston-Salem, NC (HQ)", false},
+		{"Winston-Salem, NC (HQ)", "Salem, NC", false},
+		// Multi-place strings with both the longer city and the exact city still match.
+		{"Kansas City, MO", "North Kansas City, MO; Kansas City, Missouri (HQ)", true},
+		{"Kansas City, MO", "North Kansas City, MO; St. Louis, MO", false},
 		// A city named as its state, where the other side parsed no area: the
 		// state's own name is not taken for the city, so the copy is kept apart.
 		{"New York, New York, USA", "United States - NY New York", false},

@@ -179,8 +179,11 @@ const minAreaRunes = 3
 // same state: when the searched side parsed a place with that area, its state
 // must be empty, or the searching place's when that names one ("Springfield, Illinois" against
 // "Springfield, MO; Chicago, IL" is a conflict, though the employer names
-// Illinois too). Where the searched side parsed no place with that area (a
-// parse gap such as "US-WA-Bellevue"), the text alone decides.
+// Illinois too). A shorter city name does not match inside a longer parsed
+// city name ("Kansas City, MO" does not fit "North Kansas City, MO"). Where
+// the searched side parsed no place with that area (a parse gap such as
+// "US-WA-Bellevue" or reversed-order "United States, Washington, Redmond"),
+// the place's region or unparsed hyphenated code decides.
 func writtenAnotherWay(b, e *placeParse) placeFit {
 	lb := b.loc
 	inState := func(i int) bool {
@@ -226,11 +229,14 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 
 // areaWrittenIn reports whether an area of the places from (location.NormArea, at least
 // minAreaRunes; fromStates their states, placeParse.states) is written as
-// whole words in y.hay, the other side's folded location text. A phrase that
-// is y's own state code, state name or region does not count unless it is
-// also one of y's areas. conflict says a phrase found is the area of one of
-// y's places in another state than the state of the place from that searched
-// for it (both named, by placeStateOf, so a state before a tag counts).
+// whole words in y.hay, the other side's folded location text, and accounted
+// for by at least one place in y.loc.Places. A shorter city name does not
+// match inside a longer parsed city name ("Kansas City" inside "North Kansas
+// City", "Salem" inside "Winston-Salem"). A phrase that is y's own state code,
+// state name or region does not count unless it is also one of y's areas.
+// conflict says a phrase found is the area of one of y's places in another
+// state than the state of the place from that searched for it (both named, by
+// placeStateOf, so a state before a tag counts).
 func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (found, conflict bool) {
 	hay := y.hay
 	var areas, names []string
@@ -253,14 +259,73 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 		if slices.Contains(names, ar) && !slices.Contains(areas, ar) {
 			continue
 		}
+		matched := false
 		for j, q := range y.loc.Places {
 			if qs, ps := y.states[j], fromStates[i]; qs != "" && ps != "" && qs != ps && location.NormArea(q.Area) == ar {
 				return false, true
 			}
+			if placeAccountsForArea(q, y.states[j], ar) {
+				matched = true
+			}
 		}
-		found = true
+		if matched {
+			found = true
+		}
 	}
 	return found, false
+}
+
+// placeAccountsForArea reports whether parsed place q (with US state qState
+// from placeStateOf) legitimately accounts for normalized area ar, without
+// matching ar as a proper substring inside a longer parsed city name.
+func placeAccountsForArea(q location.Place, qState, ar string) bool {
+	if location.NormArea(q.Area) == ar {
+		return true
+	}
+	if strings.Contains(q.Area, ",") {
+		for _, part := range strings.Split(q.Area, ",") {
+			if location.NormArea(part) == ar {
+				return true
+			}
+		}
+	}
+	if q.Region != "" && strings.Contains(" "+location.NormArea(q.Region)+" ", " "+ar+" ") {
+		return true
+	}
+	if q.State == "" && isHyphenCodeArea(q.Area, qState) && strings.Contains(" "+location.NormArea(q.Area)+" ", " "+ar+" ") {
+		return true
+	}
+	return false
+}
+
+// isHyphenCodeArea reports whether a hyphenated area with an empty Place.State
+// looks like an unparsed location code (such as "US-WA-Bellevue" or
+// "USA-TX-Austin") rather than a hyphenated city name followed by a tag (such
+// as "Winston-Salem, NC (HQ)", where qState is "NC" and no hyphen piece names
+// a country or state).
+func isHyphenCodeArea(area, qState string) bool {
+	if !strings.Contains(area, "-") {
+		return false
+	}
+	if qState == "" {
+		return true
+	}
+	for _, tok := range strings.Split(area, "-") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if len(tok) == 2 && tok != strings.ToUpper(tok) {
+			continue
+		}
+		if _, ok := location.CanonicalCountry(tok); ok {
+			return true
+		}
+		if _, ok := location.StateCode(tok); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // maxPlaceTextBytes bounds the location text the area-text fit searches, as
