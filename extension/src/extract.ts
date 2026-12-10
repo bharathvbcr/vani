@@ -978,34 +978,153 @@ function sectionName(section: Element): string {
   return clean(byId(section, id)?.textContent).slice(0, MAX_SECTION_NAME).trim() || id.replace(/-section$/, "").replace(/-+/g, " ").slice(0, MAX_SECTION_NAME).trim();
 }
 
+const CONTAINER_STOP = new Set(["body", "html", "form", "main"]);
+const MAX_CONTAINER_DEPTH = 8;
+const MIN_CONTAINER_SIMILARITY = 0.5;
+
+function setJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  return inter === 0 ? 0 : inter / (a.size + b.size - inter);
+}
+
+/**
+ * Read-only heuristic grouping for non-Workday forms (when `panelOf` returns null): finds repeated sibling containers
+ * (fieldsets, list items, or cards with the same tag and similar field sets) and returns each grouped ref's container
+ * and 1-based ordinal in document order. Single-section forms without repeated sibling containers return an empty map
+ * so flat numbering is preserved.
+ */
+function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly number[]): Map<number, { container: Element; n: number }> {
+  const result = new Map<number, { container: Element; n: number }>();
+  if (ungrouped.length < 2) return result;
+
+  // Map each candidate container to the field keys (kind|normalizedLabel) inside it, and each parent to its candidate children.
+  const fieldsIn = new Map<Element, Set<string>>();
+  const childrenOf = new Map<Element, Element[]>();
+  const childSeen = new Map<Element, Set<Element>>();
+  const ancestorsOf = new Map<number, Element[]>(); // outermost-first list of candidate containers for each ref
+
+  for (const idx of ungrouped) {
+    const r = refs[idx]!;
+    const el = r.els[0];
+    if (!el) continue;
+    const base = normalizeLabel(stripEntryMark(r.info.label));
+    const fieldKey = base ? `${r.info.kind}|${base}` : "";
+    const chain: Element[] = [];
+    for (let cur = el.parentElement, d = 0; cur && d < MAX_CONTAINER_DEPTH; cur = cur.parentElement, d++) {
+      if (CONTAINER_STOP.has(cur.localName)) break;
+      const parent = cur.parentElement;
+      if (!parent) break;
+      chain.push(cur);
+      if (fieldKey) {
+        let set = fieldsIn.get(cur);
+        if (!set) { set = new Set(); fieldsIn.set(cur, set); }
+        set.add(fieldKey);
+      }
+      let seen = childSeen.get(parent);
+      if (!seen) { seen = new Set(); childSeen.set(parent, seen); }
+      if (!seen.has(cur)) {
+        seen.add(cur);
+        let list = childrenOf.get(parent);
+        if (!list) { list = []; childrenOf.set(parent, list); }
+        list.push(cur);
+      }
+    }
+    if (chain.length > 0) ancestorsOf.set(idx, chain.reverse()); // outermost first
+  }
+
+  // Cluster sibling containers under each parent by tag name and field-set Jaccard similarity.
+  const ordinalOf = new Map<Element, number>();
+  for (const siblings of childrenOf.values()) {
+    if (siblings.length < 2) continue;
+    const clusters: Array<{ tag: string; members: Element[] }> = [];
+    for (const c of siblings) {
+      const fset = fieldsIn.get(c);
+      if (!fset || fset.size === 0) continue;
+      let joined = false;
+      for (const cl of clusters) {
+        if (cl.tag !== c.localName) continue;
+        if (cl.members.some(m => setJaccard(fieldsIn.get(m)!, fset) >= MIN_CONTAINER_SIMILARITY)) {
+          cl.members.push(c);
+          joined = true;
+          break;
+        }
+      }
+      if (!joined) clusters.push({ tag: c.localName, members: [c] });
+    }
+    for (const cl of clusters) {
+      if (cl.members.length < 2) continue;
+      cl.members.forEach((c, i) => ordinalOf.set(c, i + 1));
+    }
+  }
+
+  if (ordinalOf.size === 0) return result;
+  for (const idx of ungrouped) {
+    const chain = ancestorsOf.get(idx);
+    if (!chain) continue;
+    // Outermost qualifying repeated sibling container gives the entry boundary (so duplicate fields inside one entry stay together).
+    for (const c of chain) {
+      const n = ordinalOf.get(c);
+      if (n !== undefined) {
+        result.set(idx, { container: c, n });
+        break;
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * Number the fields of a scan by entry (sections.assignSections), given the fields in document order.
  *
  * A field inside one of Workday's repeatable-section entries is entry n of that section, n being the entry's position among
  * its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of the page
- * does). Its date is named for the section ("Work Experience From": a bare "From" or "Year" is asked by Work Experience and
- * by Education alike), and a label that appears more than once in one entry takes its occurrence ("Description 2") and is
- * marked `repeated`. Every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
+ * does). Its label is prefixed with the section's name ("Work Experience Location", "Education From") so shared labels across
+ * sections get distinct bank keys, and a label that appears more than once in one entry takes its occurrence ("Description 2")
+ * and is marked `repeated`. Outside Workday, repeated sibling containers with similar field sets supply entry ordinals via
+ * `PanelCtx`; every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
  */
 export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = new Map()): void {
-  const ctx: Array<PanelCtx | undefined> = [];
+  const ctx: Array<PanelCtx | undefined> = new Array(refs.length);
   const inEntry = new Map<Element, Map<string, FieldRef[]>>();
-  for (const r of refs) {
+  const ungrouped: number[] = [];
+  for (let i = 0; i < refs.length; i++) {
+    const r = refs[i]!;
     const p = r.els[0] ? panelOf(r.els[0], cache) : null;
-    if (!p) { ctx.push(undefined); continue; }
-    if (r.widget === "split-date") r.info.label = `${sectionName(p.section)} ${r.info.label}`;
+    if (!p) { ungrouped.push(i); continue; }
+    const secName = sectionName(p.section);
+    const secNorm = normalizeLabel(secName);
+    const rawNorm = normalizeLabel(stripEntryMark(r.info.label));
+    if (secNorm && rawNorm) {
+      if (rawNorm !== secNorm && !rawNorm.startsWith(secNorm + " ")) {
+        r.info.label = `${secName} ${r.info.label}`;
+      }
+      r.info.sectionPrefix = secName;
+    }
     r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
-    ctx.push({ n: p.ordinal });
+    ctx[i] = { n: p.ordinal };
     const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
     const group = inEntry.get(p.entry) ?? new Map<string, FieldRef[]>();
     inEntry.set(p.entry, group);
     group.set(key, [...(group.get(key) ?? []), r]);
   }
+  if (ungrouped.length >= 2) {
+    const grouped = siblingContainerOrdinals(refs, ungrouped);
+    for (const [i, g] of grouped) {
+      ctx[i] = { n: g.n };
+      const r = refs[i]!;
+      const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+      const group = inEntry.get(g.container) ?? new Map<string, FieldRef[]>();
+      inEntry.set(g.container, group);
+      group.set(key, [...(group.get(key) ?? []), r]);
+    }
+  }
   for (const group of inEntry.values()) {
     for (const [key, same] of group) {
       if (same.length < 2 || key.endsWith("|")) continue;
       same.forEach((r, k) => {
-        r.entry!.repeated = true;
+        if (r.entry) r.entry.repeated = true;
         if (k > 0) r.info.label = `${stripEntryMark(r.info.label)} ${k + 1}`;
       });
     }
