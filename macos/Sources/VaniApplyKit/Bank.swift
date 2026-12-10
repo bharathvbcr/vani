@@ -23,6 +23,8 @@ public struct Answer: Codable, Equatable, Identifiable, Sendable {
     public var labels: [String]
     public var kind: FieldKind
     public var value: [String]
+    /// Canonical boolean meaning ("yes" or "no") for yes/no questions, separate from portal-specific option text.
+    public var polarity: String?
     public var sensitivity: Sensitivity
     public var signatures: [String]
     public var uses: Int
@@ -35,11 +37,13 @@ public struct Answer: Codable, Equatable, Identifiable, Sendable {
     public var id: String { key }
 
     public init(key: String, labels: [String], kind: FieldKind, value: [String], sensitivity: Sensitivity,
-                signatures: [String], uses: Int, fills: Int, updatedAt: String, review: Bool, postingKey: String? = nil) {
+                signatures: [String], uses: Int, fills: Int, updatedAt: String, review: Bool,
+                postingKey: String? = nil, polarity: String? = nil) {
         self.key = key
         self.labels = labels
         self.kind = kind
         self.value = value
+        self.polarity = polarity
         self.sensitivity = sensitivity
         self.signatures = signatures
         self.uses = uses

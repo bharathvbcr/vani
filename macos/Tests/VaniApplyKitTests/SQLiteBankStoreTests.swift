@@ -158,4 +158,41 @@ final class SQLiteBankStoreTests: XCTestCase {
         XCTAssertEqual(again.bank.answers["overflow row"]?.fills, 3)
         XCTAssertEqual(again.bank.answers["kept row"]?.uses, 1)
     }
+
+    func testPolarityPersistsThroughPatchAndResync() throws {
+        let store = try SQLiteBankStore(directory: try tempDir(self).appendingPathComponent("polarity-sqlite"))
+        let ans = Answer(
+            key: "visa sponsorship",
+            labels: ["visa sponsorship"],
+            kind: .select,
+            value: ["No, I will not require sponsorship"],
+            sensitivity: .standard,
+            signatures: [],
+            uses: 1,
+            fills: 0,
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            review: false,
+            polarity: "no"
+        )
+        _ = try store.patch(upsert: [ans], deleteKeys: [])
+        let snap1 = try store.read()
+        XCTAssertEqual(snap1.bank.answers["visa sponsorship"]?.polarity, "no")
+
+        let cleared = Answer(
+            key: "visa sponsorship",
+            labels: ["visa sponsorship"],
+            kind: .select,
+            value: ["Maybe"],
+            sensitivity: .standard,
+            signatures: [],
+            uses: 2,
+            fills: 0,
+            updatedAt: "2026-01-02T00:00:00.000Z",
+            review: false,
+            polarity: nil
+        )
+        try store.resync(Snapshot(rev: 2, bank: Bank(answers: [cleared.key: cleared])))
+        let snap2 = try store.read()
+        XCTAssertNil(snap2.bank.answers["visa sponsorship"]?.polarity)
+    }
 }

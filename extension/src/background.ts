@@ -2,7 +2,7 @@
 // keyboard shortcut. It makes no network requests.
 import { createLock } from "./guards";
 import { type Answer, type Bank, ownAnswer } from "./types";
-import { type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
+import { type CaptureResult, applyAnswerEdit, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
   logActivity,
   logFillReport,
@@ -714,13 +714,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       void logActivity({ event: "delete" });
       return { ok: true };
     case "editAnswer":
-      await update(b => {
-        const a = ownAnswer(b.answers, msg.key);
-        if (!a || !Array.isArray(msg.value)) return b;
-        const value = msg.value.slice(0, MAX_OPTIONS).map(v => String(v).slice(0, MAX_VALUE_CHARS)).filter(Boolean);
-        const review = typeof msg.review === "boolean" ? msg.review : a.review;
-        return { ...b, answers: { ...b.answers, [msg.key]: { ...a, value, review, updatedAt: new Date().toISOString() } } };
-      });
+      await update(b => Array.isArray(msg.value) ? applyAnswerEdit(b, msg.key, msg.value, msg.review, new Date()) : b);
       void logActivity({ event: "edit" });
       return { ok: true };
     case "contacts": {

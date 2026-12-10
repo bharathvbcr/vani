@@ -77,4 +77,19 @@ final class EditingTests: XCTestCase {
         let back = try BankValidator.validate(json: Editing.exportData(bank))
         XCTAssertEqual(back.bank, bank)
     }
+
+    func testManualEditsComputeUpdateAndClearPolarity() throws {
+        let added = try Editing.newAnswer(question: "Do you require visa sponsorship?", kind: .select, text: "No, I will not require sponsorship", in: .empty)
+        XCTAssertEqual(added.polarity, "no")
+        XCTAssertEqual(added.value, ["No, I will not require sponsorship"])
+
+        let flipped = try Editing.edited(added, text: "Yes, I require sponsorship")
+        XCTAssertEqual(flipped.polarity, "yes")
+
+        let ambiguous = try Editing.edited(flipped, text: "No, but I will require it after OPT")
+        XCTAssertNil(ambiguous.polarity)
+
+        let nonYesNo = try Editing.newAnswer(question: "City", kind: .text, text: "Yes", in: .empty)
+        XCTAssertNil(nonYesNo.polarity)
+    }
 }

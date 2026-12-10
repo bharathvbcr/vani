@@ -122,7 +122,9 @@ export function basicsValues(bank: Bank | null, contacts?: Readonly<Record<strin
     for (const a of answers) {
       if ((!latest || a.updatedAt > latest.updatedAt) && [a.key, ...a.labels].some(l => intentOf(l) === want)) latest = a;
     }
-    out[b.id] = latest?.value.join(", ") ?? "";
+    out[b.id] = latest?.polarity
+      ? (latest.polarity === "yes" ? "Yes" : "No")
+      : (latest?.value.join(", ") ?? "");
   }
   return out;
 }

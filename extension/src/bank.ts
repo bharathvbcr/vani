@@ -1,7 +1,7 @@
-import { type Answer, type Bank, type FieldInfo, type FieldKind, type Sensitivity, CHOICE_KINDS, emptyBank, ownAnswer } from "./types";
+import { type Answer, type Bank, type FieldInfo, type FieldKind, type Polarity, type Sensitivity, CHOICE_KINDS, emptyBank, ownAnswer } from "./types";
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normalizeLabel, signature, tokens } from "./normalize";
 import { classify, untouchable } from "./classify";
-import { intentOf } from "./intents";
+import { intentOf, isYesNoIntent } from "./intents";
 import { personalValueText, personalWording } from "./legal";
 import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
 
@@ -398,6 +398,69 @@ function learnFromSubmit(answers: Record<string, Answer>, f: FieldInfo, host: st
   return next;
 }
 
+const POLARITY_YES = new Set(["yes", "y", "true", "i do", "i am", "i agree", "agree", "checked"]);
+const POLARITY_NO = new Set(["no", "n", "false", "i do not", "i am not", "unchecked"]);
+/** Words that introduce a caveat, condition, or uncertainty, making leading polarity ambiguous. */
+const POLARITY_CAVEAT = /\b(but|however|except|unless|although|though|depends|depending|maybe|possibly|perhaps|unsure|uncertain|not sure|undecided|unknown|conditional|conditionally|if|only|partially|sometimes|other)\b/;
+/** Negations or refusals that contradict a leading "yes" (excludes "without", as in "Yes, authorized without sponsorship"). */
+const POLARITY_YES_CONTRADICTION = /\b(no|not|dont|doesnt|didnt|isnt|arent|wasnt|wont|cannot|cant|never|neither|nor|decline|refuse|disagree)\b/;
+/** Positive requirement or opposite token contradicting a leading "no". */
+const POLARITY_NO_CONTRADICTION = /\byes\b|\b(will|would|do)\s+(require|need)\b/;
+
+/**
+ * Unambiguous canonical polarity ("yes" or "no") for a single-value yes/no answer, or undefined when
+ * the text is ambiguous, caveated, contradictory, empty, multi-valued, or lacks leading polarity.
+ */
+export function inferPolarity(value: readonly string[]): Polarity | undefined {
+  if (value.length !== 1) return undefined;
+  const raw = value[0]!.trim();
+  if (!raw || raw.length > 200) return undefined;
+  const norm = normalizeLabel(raw);
+  if (!norm) return undefined;
+  if (POLARITY_YES.has(norm)) return "yes";
+  if (POLARITY_NO.has(norm)) return "no";
+  let lead: Polarity | undefined;
+  if (norm.startsWith("yes ")) lead = "yes";
+  else if (norm.startsWith("no ")) lead = "no";
+  else return undefined;
+  const rest = norm.slice(lead.length + 1);
+  if (POLARITY_CAVEAT.test(rest)) return undefined;
+  if (lead === "yes" && POLARITY_YES_CONTRADICTION.test(rest)) return undefined;
+  if (lead === "no" && POLARITY_NO_CONTRADICTION.test(rest)) return undefined;
+  return lead;
+}
+
+/** Whether an answer's key or any of its labels belongs to a known yes/no intent. */
+export function isYesNoAnswer(a: Pick<Answer, "key" | "labels">): boolean {
+  return [a.key, ...a.labels].some(l => isYesNoIntent(intentOf(l)));
+}
+
+/**
+ * Apply a manual edit (popup editAnswer) to a single answer's value and optional review flag.
+ * Recomputes or clears `polarity` so stale polarity metadata can never diverge from the edited value.
+ */
+export function applyAnswerEdit(bank: Bank, key: string, rawValue: readonly unknown[], review: boolean | undefined, now: Date): Bank {
+  const a = ownAnswer(bank.answers, key);
+  if (!a) return bank;
+  const value = rawValue.slice(0, MAX_OPTIONS).map(v => String(v).slice(0, MAX_VALUE_CHARS)).filter(Boolean);
+  const nextReview = typeof review === "boolean" ? review : a.review;
+  const polarity = isYesNoAnswer(a) ? inferPolarity(value) : undefined;
+  const { polarity: _oldPolarity, ...rest } = a;
+  return {
+    ...bank,
+    answers: {
+      ...bank.answers,
+      [key]: {
+        ...rest,
+        value,
+        review: nextReview,
+        updatedAt: now.toISOString(),
+        ...(polarity ? { polarity } : {}),
+      },
+    },
+  };
+}
+
 export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now: Date, postingKey: string | null = null, submitted = false): CaptureResult {
   const out: Bank = { ...bank, answers: { ...bank.answers } };
   const res: CaptureResult = { bank: out, added: 0, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: [] };
@@ -507,11 +570,15 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // A page-filled value is for review on any posting: the page's reading of the person (a resume parser), not this job's essay.
     const long = savedForReview(f, value, ai, page);
     const bound = long && !ai && !page ? (postingKey || prev?.postingKey) : undefined;
+    const fieldIntent = intentOf(f.label);
+    const yesNoIntent = isYesNoIntent(fieldIntent) || (prev !== undefined && isYesNoAnswer(prev));
+    const polarity = yesNoIntent ? inferPolarity(value) : undefined;
     const next: Answer = {
       key: target,
       labels: addUnique(prev?.labels ?? [], label, MAX_LABELS),
       kind: f.kind,
       value,
+      ...(polarity ? { polarity } : {}),
       sensitivity: sens,
       signatures: addUnique(prev?.signatures ?? [], sig, MAX_SIGNATURES),
       uses: (prev?.uses ?? 0) + 1,
@@ -540,16 +607,33 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     if (sig) takeSignature(out.answers, target, sig);
 
     // Every other answer that shares this intent (a basic or a captured wording) takes the new value. Not an AI value.
-    const want = ai || page ? "" : intentOf(f.label);
+    // For yes/no intents, propagate canonical polarity (and canonical "Yes"/"No" for clean basic or disagreeing rows),
+    // and never overwrite siblings when the captured wording's polarity is ambiguous.
+    const want = ai || page ? "" : fieldIntent;
     if (want) {
-      for (const [k, a] of Object.entries(out.answers)) {
-        if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
-          out.answers[k] = {
-            ...a,
-            value,
-            updatedAt: now.toISOString(),
-            review: host === BASICS_HOST ? false : long,
-          };
+      const wantYesNo = isYesNoIntent(want);
+      if (!wantYesNo || polarity) {
+        const canonical = polarity ? [polarity === "yes" ? "Yes" : "No"] : value;
+        for (const [k, a] of Object.entries(out.answers)) {
+          if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
+            if (wantYesNo && polarity) {
+              const keepWording = a.key !== want && a.polarity === polarity;
+              out.answers[k] = {
+                ...a,
+                value: keepWording ? a.value : canonical,
+                polarity,
+                updatedAt: now.toISOString(),
+                review: host === BASICS_HOST ? false : long,
+              };
+            } else {
+              out.answers[k] = {
+                ...a,
+                value,
+                updatedAt: now.toISOString(),
+                review: host === BASICS_HOST ? false : long,
+              };
+            }
+          }
         }
       }
     }
@@ -627,13 +711,22 @@ export function parseBank(json: string): { bank: Bank; droppedSecret: number } {
     if (!isStrArray(a.value, MAX_OPTIONS) || !isStrArray(a.labels, MAX_LABELS) || !isStrArray(a.signatures, MAX_SIGNATURES)) {
       throw new Error(`answer ${key}: value, labels or signatures malformed`);
     }
-    const sens = classify({ kind: a.kind as FieldKind, label: [key, ...(a.labels as string[])].join(" "), name: "", autocomplete: "" });
+    if (a.polarity !== undefined && a.polarity !== "yes" && a.polarity !== "no") {
+      throw new Error(`answer ${key}: invalid polarity`);
+    }
+    const labels = a.labels as string[];
+    const value = a.value as string[];
+    const sens = classify({ kind: a.kind as FieldKind, label: [key, ...labels].join(" "), name: "", autocomplete: "" });
     if (sens === "secret") { droppedSecret++; continue; }
+    const polarity: Polarity | undefined = a.polarity !== undefined
+      ? a.polarity
+      : ([key, ...labels].some(l => isYesNoIntent(intentOf(l))) ? inferPolarity(value) : undefined);
     bank.answers[key] = {
       key,
-      labels: a.labels as string[],
+      labels,
       kind: a.kind as FieldKind,
-      value: a.value as string[],
+      value,
+      ...(polarity ? { polarity } : {}),
       sensitivity: sens,
       signatures: a.signatures as string[],
       uses: Number.isSafeInteger(a.uses) && (a.uses as number) >= 0 ? (a.uses as number) : 0,

@@ -121,4 +121,23 @@ final class BankValidatorTests: XCTestCase {
         XCTAssertEqual(again.bank, r.bank)
         XCTAssertFalse(String(decoding: try r.bank.encoded(), as: UTF8.self).contains(#"\/"#))
     }
+
+    func testPolarityRoundTripsAndRefusesInvalidValues() throws {
+        let r = try BankValidator.validate(bankJSON([
+            answerJSON("visa sponsorship", value: ["No, I will not require sponsorship"], extra: ["polarity": "no"]),
+            answerJSON("authorized to work", value: ["Yes"], extra: ["polarity": "yes"]),
+            answerJSON("first name", value: ["Ada"]),
+        ]))
+        XCTAssertEqual(r.bank.answers["visa sponsorship"]?.polarity, "no")
+        XCTAssertEqual(r.bank.answers["authorized to work"]?.polarity, "yes")
+        XCTAssertNil(r.bank.answers["first name"]?.polarity)
+
+        let again = try BankValidator.validate(json: try r.bank.encoded())
+        XCTAssertEqual(again.bank, r.bank)
+
+        refused(bankJSON([answerJSON("visa sponsorship", extra: ["polarity": "maybe"])]), "invalid polarity")
+        refused(bankJSON([answerJSON("visa sponsorship", extra: ["polarity": true])]), "invalid polarity")
+        refused(bankJSON([answerJSON("visa sponsorship", extra: ["polarity": 1])]), "invalid polarity")
+        refused(bankJSON([answerJSON("visa sponsorship", extra: ["polarity": NSNull()])]), "invalid polarity")
+    }
 }

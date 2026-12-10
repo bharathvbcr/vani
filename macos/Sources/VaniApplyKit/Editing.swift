@@ -116,15 +116,20 @@ public enum Editing {
         if let existing = owner(of: question, kind: kind, in: bank) { throw EditError.duplicate(existing.key) }
         if bank.answers.count >= Limits.maxAnswers { throw EditError.full }
         let value = try checked(values(from: text, kind: kind))
+        let intent = Classifier.intentOf(question)
+        let polarity = Classifier.isYesNoIntent(intent) ? Classifier.inferPolarity(value) : nil
         return Answer(key: key, labels: [key], kind: kind, value: value, sensitivity: sens, signatures: [],
-                      uses: 0, fills: 0, updatedAt: isoNow(now), review: review(kind, value))
+                      uses: 0, fills: 0, updatedAt: isoNow(now), review: review(kind, value), polarity: polarity)
     }
 
-    /// An existing answer with a new value. The draft flag follows the length, as on capture.
+    /// An existing answer with a new value. The draft flag follows the length, as on capture;
+    /// polarity is recomputed or cleared so stale metadata never diverges from the edited value.
     public static func edited(_ answer: Answer, text: String, now: Date = Date()) throws -> Answer {
         var a = answer
         a.value = try checked(values(from: text, kind: answer.kind))
         a.review = review(a.kind, a.value)
+        let isYesNo = ([a.key] + a.labels).contains { Classifier.isYesNoIntent(Classifier.intentOf($0)) }
+        a.polarity = isYesNo ? Classifier.inferPolarity(a.value) : nil
         a.updatedAt = isoNow(now)
         return a
     }

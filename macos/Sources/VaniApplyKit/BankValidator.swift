@@ -59,6 +59,13 @@ public enum BankValidator {
                   let signatures = stringArray(a["signatures"], cap: Limits.maxSignatures) else {
                 throw BankError("answer \(key): value, labels or signatures malformed")
             }
+            var polarity: String?
+            if let rawPolarity = a["polarity"] {
+                guard let p = rawPolarity as? String, p == "yes" || p == "no" else {
+                    throw BankError("answer \(key): invalid polarity")
+                }
+                polarity = p
+            }
             let sens = Classifier.classify(kind: kind, label: ([key] + labels).joined(separator: " "), name: "", autocomplete: "")
             if sens == .secret {
                 dropped += 1
@@ -78,7 +85,8 @@ public enum BankValidator {
                 postingKey: (a["postingKey"] as? String).flatMap { key in
                     let trimmed = String(key.prefix(2048))
                     return trimmed.isEmpty ? nil : trimmed
-                }
+                },
+                polarity: polarity
             )
         }
 

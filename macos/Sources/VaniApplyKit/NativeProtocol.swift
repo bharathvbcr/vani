@@ -330,9 +330,13 @@ public enum NativeProtocol {
             let updatedAt = try optional(row, "updatedAt", String.self, row: i) ?? isoNow()
             let review = try optional(row, "review", Bool.self, row: i) ?? false
             let postingKey = (try optional(row, "postingKey", String.self, row: i)).flatMap { $0.isEmpty ? nil : String($0.prefix(2048)) }
+            let polarity = try optional(row, "polarity", String.self, row: i)
+            if let p = polarity, p != "yes" && p != "no" {
+                throw BankError("upsert row \(i): invalid polarity")
+            }
             let sens = Classifier.classify(kind: kind, label: ([key] + labels).joined(separator: " "), name: "", autocomplete: "")
             out.append(Answer(key: key, labels: labels, kind: kind, value: value, sensitivity: sens, signatures: signatures,
-                              uses: uses, fills: fills, updatedAt: updatedAt, review: review, postingKey: postingKey))
+                              uses: uses, fills: fills, updatedAt: updatedAt, review: review, postingKey: postingKey, polarity: polarity))
         }
         return out
     }

@@ -224,3 +224,8 @@ export function genericFollowUp(label: string): boolean {
 export function intentByKey(key: string): Intent | undefined {
   return BY_KEY.get(key);
 }
+
+/** Whether `key` is a known yes/no intent. */
+export function isYesNoIntent(key: string): boolean {
+  return key !== "" && BY_KEY.get(key)?.answer === "yesno";
+}

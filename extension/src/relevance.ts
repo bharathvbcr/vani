@@ -155,8 +155,9 @@ function hasUnvetoedMatch(t: string, { pattern, veto }: CompiledSkill): boolean 
   return false;
 }
 
-import type { Bank } from "./types";
+import type { Answer, Bank } from "./types";
 import { basicsValues } from "./basics";
+import { intentOf } from "./intents";
 
 // Checked top to bottom, so a title is read at its highest level ("Senior Director" is a director,
 // "Associate Director" is not a junior). Words that are a level only in some collocations carry a
@@ -217,6 +218,16 @@ export function parseSponsorship(raw: string): boolean | undefined {
   return undefined;
 }
 
+function latestIntentAnswer(bank: Bank, want: string): Answer | undefined {
+  let latest: Answer | undefined;
+  for (const a of Object.values(bank.answers)) {
+    if ((!latest || (a.updatedAt ?? "") > (latest.updatedAt ?? "")) && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
+      latest = a;
+    }
+  }
+  return latest;
+}
+
 /** Construct a tailored UserTargetProfile dynamically from user's Bank and Basics. */
 export function targetProfileFromBank(bank: Bank | null): UserTargetProfile {
   if (!bank) return { ...DEFAULT_PROFILE };
@@ -224,13 +235,23 @@ export function targetProfileFromBank(bank: Bank | null): UserTargetProfile {
   const profile: UserTargetProfile = { ...DEFAULT_PROFILE };
 
   // Visa sponsorship
-  const sponsors = parseSponsorship(v["visa-sponsorship"] ?? "");
-  if (sponsors !== undefined) profile.requiresSponsorship = sponsors;
+  const sponsorAns = latestIntentAnswer(bank, "visa sponsorship");
+  if (sponsorAns?.polarity) {
+    profile.requiresSponsorship = sponsorAns.polarity === "yes";
+  } else {
+    const sponsors = parseSponsorship(v["visa-sponsorship"] ?? "");
+    if (sponsors !== undefined) profile.requiresSponsorship = sponsors;
+  }
 
   // Remote & location preferences
-  const inPersonVal = (v["open-to-working-in-person"] ?? "").toLowerCase();
-  if (inPersonVal.includes("no")) {
-    profile.openToRemote = true;
+  const inPersonAns = latestIntentAnswer(bank, "open to working in person");
+  if (inPersonAns?.polarity) {
+    if (inPersonAns.polarity === "no") profile.openToRemote = true;
+  } else {
+    const inPersonVal = (v["open-to-working-in-person"] ?? "").toLowerCase();
+    if (inPersonVal.includes("no")) {
+      profile.openToRemote = true;
+    }
   }
   const locVal = v["where-youll-work-from"] || v["city"] || v["country"];
   if (locVal) {

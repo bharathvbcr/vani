@@ -1,4 +1,4 @@
-import { type Answer, type Bank, type FieldInfo, type Match, CHOICE_KINDS, ownAnswer } from "./types";
+import { type Answer, type Bank, type FieldInfo, type Match, type Polarity, CHOICE_KINDS, ownAnswer } from "./types";
 import { autocompleteKey, contactOf, jaccard, normalizeLabel, signature, tokens, withoutDialCode } from "./normalize";
 import { classify, untouchable } from "./classify";
 import { entryReadings, legacyEntryKey, parseDate as parseSavedDate, sectionLabel, sectionOf } from "./sections";
@@ -70,7 +70,7 @@ export interface ChoiceMap {
  * where it makes two different options read alike (C++, C#) nothing is guessed. A value with no acceptable option
  * maps to nothing, so the field is left alone.
  */
-export function mapChoiceFor(value: string, options: string[], question = ""): ChoiceMap | null {
+export function mapChoiceFor(value: string, options: string[], question = "", answerPolarity?: Polarity): ChoiceMap | null {
   const sure = (option: string | null): ChoiceMap | null => (option === null ? null : { option, inferred: false });
   const literal = options.findIndex(o => o.trim() === value.trim());
   if (literal >= 0) return sure(options[literal]!);
@@ -93,7 +93,7 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     const set = polarity === "yes" ? YES : NO;
     return norm.findIndex(o => set.has(o) || o.startsWith(polarity + " "));
   };
-  const polarity = YES.has(v) ? "yes" : NO.has(v) ? "no" : "";
+  const polarity = YES.has(v) ? "yes" : NO.has(v) ? "no" : (answerPolarity ?? "");
   if (polarity) {
     const i = yesNo(polarity);
     if (i >= 0) return sure(options[i]!);
@@ -164,6 +164,7 @@ export function valueChoice(field: FieldInfo, a: Answer): { value: string[]; inf
     const v = normalizeLabel(a.value[0] ?? "");
     if (YES.has(v)) return { value: ["yes"], inferred: false };
     if (NO.has(v)) return { value: ["no"], inferred: false };
+    if (a.polarity === "yes" || a.polarity === "no") return { value: [a.polarity], inferred: false };
     return null;
   }
   if (CHOICE_KINDS.has(field.kind) && field.options.length === 0) {
@@ -173,7 +174,7 @@ export function valueChoice(field: FieldInfo, a: Answer): { value: string[]; inf
     return a.value.length > 0 ? { value: many ? a.value : [a.value[0]!], inferred: false } : null;
   }
   if (CHOICE_KINDS.has(field.kind)) {
-    const mapped = a.value.map(v => mapChoiceFor(v, field.options, field.label)).filter((v): v is ChoiceMap => v !== null);
+    const mapped = a.value.map(v => mapChoiceFor(v, field.options, field.label, a.polarity)).filter((v): v is ChoiceMap => v !== null);
     if (mapped.length === 0) return null;
     const used = many ? mapped : [mapped[0]!];
     return { value: used.map(m => m.option), inferred: used.some(m => m.inferred) };

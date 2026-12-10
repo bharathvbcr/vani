@@ -93,7 +93,8 @@ public final class SQLiteBankStore: @unchecked Sendable {
                 uses INTEGER NOT NULL DEFAULT 0,
                 fills INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL,
-                review INTEGER NOT NULL DEFAULT 0
+                review INTEGER NOT NULL DEFAULT 0,
+                polarity TEXT
             );
 
             CREATE TABLE IF NOT EXISTS labels (
@@ -112,6 +113,9 @@ public final class SQLiteBankStore: @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_signatures_sig ON signatures(signature);
             CREATE INDEX IF NOT EXISTS idx_answers_updated ON answers(updated_at DESC);
         """, db: db)
+
+        // Migrate existing databases that predate the polarity column (no-op if already present).
+        _ = try? execute("ALTER TABLE answers ADD COLUMN polarity TEXT;", db: db)
 
         // Initialize revision in meta if not present
         try execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('rev', '0');", db: db)
@@ -276,8 +280,8 @@ public final class SQLiteBankStore: @unchecked Sendable {
 
         var stmt: OpaquePointer?
         let sql = """
-            INSERT OR REPLACE INTO answers (key, kind, value_json, sensitivity, uses, fills, updated_at, review)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            INSERT OR REPLACE INTO answers (key, kind, value_json, sensitivity, uses, fills, updated_at, review, polarity)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw StoreError.prepareFailed("insertAnswer prepare failed")
@@ -292,6 +296,11 @@ public final class SQLiteBankStore: @unchecked Sendable {
         sqlite3_bind_int(stmt, 6, fills)
         sqlite3_bind_text(stmt, 7, a.updatedAt, -1, SQLITE_TRANSIENT)
         sqlite3_bind_int(stmt, 8, a.review ? 1 : 0)
+        if let p = a.polarity {
+            sqlite3_bind_text(stmt, 9, p, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(stmt, 9)
+        }
 
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw StoreError.executeFailed("insertAnswer step failed: \(String(cString: sqlite3_errmsg(db)))")
@@ -342,7 +351,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
 
     private func loadAnswersMap(db: OpaquePointer) throws -> [String: Answer] {
         var answers: [String: Answer] = [:]
-        let sql = "SELECT key, kind, value_json, sensitivity, uses, fills, updated_at, review FROM answers;"
+        let sql = "SELECT key, kind, value_json, sensitivity, uses, fills, updated_at, review, polarity FROM answers;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw StoreError.prepareFailed("loadAnswers prepare failed")
@@ -364,6 +373,7 @@ public final class SQLiteBankStore: @unchecked Sendable {
             let fills = Int(sqlite3_column_int(stmt, 5))
             let updatedAt = String(cString: updatedStr)
             let review = sqlite3_column_int(stmt, 7) == 1
+            let polarity = sqlite3_column_text(stmt, 8).map { String(cString: $0) }
 
             answers[key] = Answer(
                 key: key,
@@ -375,7 +385,8 @@ public final class SQLiteBankStore: @unchecked Sendable {
                 uses: uses,
                 fills: fills,
                 updatedAt: updatedAt,
-                review: review
+                review: review,
+                polarity: polarity
             )
         }
 

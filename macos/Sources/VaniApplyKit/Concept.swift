@@ -199,4 +199,52 @@ extension Classifier {
         if !ac.isEmpty { return ac }
         return tokens(label).sorted { Array($0.utf16).lexicographicallyPrecedes(Array($1.utf16)) }.joined(separator: " ")
     }
+
+    // MARK: polarity (extension/src/bank.ts inferPolarity)
+
+    private static let yesNoIntents: Set<String> = [
+        "authorized to work",
+        "visa sponsorship",
+        "open to relocation",
+        "open to working in person",
+        "interviewed here before",
+        "applied here before",
+        "ai policy for applications",
+    ]
+
+    private static let polarityYes: Set<String> = ["yes", "y", "true", "i do", "i am", "i agree", "agree", "checked"]
+    private static let polarityNo: Set<String> = ["no", "n", "false", "i do not", "i am not", "unchecked"]
+    private static let polarityCaveat = js(#"\b(but|however|except|unless|although|though|depends|depending|maybe|possibly|perhaps|unsure|uncertain|not sure|undecided|unknown|conditional|conditionally|if|only|partially|sometimes|other)\b"#)
+    private static let polarityYesContradiction = js(#"\b(no|not|dont|doesnt|didnt|isnt|arent|wasnt|wont|cannot|cant|never|neither|nor|decline|refuse|disagree)\b"#)
+    private static let polarityNoContradiction = js(#"\byes\b|\b(will|would|do)\s+(require|need)\b"#)
+
+    /// Whether `intent` is a known yes/no intent key.
+    public static func isYesNoIntent(_ intent: String) -> Bool {
+        !intent.isEmpty && yesNoIntents.contains(intent)
+    }
+
+    /// Unambiguous canonical polarity ("yes" or "no") for a single-value yes/no answer,
+    /// mirroring extension/src/bank.ts inferPolarity.
+    public static func inferPolarity(_ value: [String]) -> String? {
+        guard value.count == 1 else { return nil }
+        let raw = value[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, raw.utf16.count <= 200 else { return nil }
+        let norm = normalizeLabel(raw)
+        guard !norm.isEmpty else { return nil }
+        if polarityYes.contains(norm) { return "yes" }
+        if polarityNo.contains(norm) { return "no" }
+        let lead: String
+        if norm.hasPrefix("yes ") {
+            lead = "yes"
+        } else if norm.hasPrefix("no ") {
+            lead = "no"
+        } else {
+            return nil
+        }
+        let rest = String(norm.dropFirst(lead.count + 1))
+        if hit(polarityCaveat, rest) { return nil }
+        if lead == "yes" && hit(polarityYesContradiction, rest) { return nil }
+        if lead == "no" && hit(polarityNoContradiction, rest) { return nil }
+        return lead
+    }
 }

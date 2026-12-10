@@ -69,12 +69,17 @@ export interface FieldInfo {
   confirms?: { key: string; value: string[] };
 }
 
+/** Canonical boolean meaning for yes/no questions, separate from portal-specific option text. */
+export type Polarity = "yes" | "no";
+
 /** One remembered answer. */
 export interface Answer {
   key: string;          // canonical question key (normalized label or autocomplete token)
   labels: string[];     // wordings seen for this question
   kind: FieldKind;      // kind of the field it was last captured from
   value: string[];
+  /** Canonical boolean meaning for yes/no questions, separate from portal-specific option text. */
+  polarity?: Polarity;
   sensitivity: Sensitivity;
   signatures: string[]; // host-scoped stable field identities, e.g. "greenhouse.io|first_name"
   uses: number;         // times captured

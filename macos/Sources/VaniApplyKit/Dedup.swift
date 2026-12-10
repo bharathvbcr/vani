@@ -296,6 +296,7 @@ public enum Dedup {
         out.uses = saturatingSum(([survivor] + others).map(\.uses))
         out.fills = saturatingSum(([survivor] + others).map(\.fills))
         out.value = source.value
+        out.polarity = source.polarity
         out.review = source.review
         out.updatedAt = isoNow(now)
         return Merged(answer: out, droppedLabels: droppedLabels, droppedSignatures: sigs.count - out.signatures.count)
