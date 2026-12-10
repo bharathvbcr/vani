@@ -401,22 +401,44 @@ func savedWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer) [
 	return out
 }
 
+// inRankedBucket reports whether r belongs in the digest's primary
+// priority-ordered bucket (DevPrism scored it — with a rank or
+// coverage_unknown — or it is still unsure) rather than "Not ranked".
+func inRankedBucket(r ledger.Record, sc *scorer) bool {
+	if _, ok := Rank(r); ok {
+		return true
+	}
+	return CoverageUnknown(r) || sc.c.IsUnsure(r)
+}
+
+// sectionOf returns the granular Shown.Section attribution for r so impression
+// logs keep per-bucket provenance while reflecting the merged reading order.
+func sectionOf(r ledger.Record, sc *scorer) string {
+	if sc.c.IsUnsure(r) {
+		return SectionUnsure
+	}
+	if _, ok := Rank(r); ok {
+		return SectionRanked
+	}
+	if CoverageUnknown(r) {
+		return SectionCoverageUnknown
+	}
+	return SectionUnranked
+}
+
 // sortDigest orders out by jobinsight.Score, built from the whole ledger (so
 // the first-crawl and company-marks parts see every posting) and the marks.
 // The digest has no keyword vocabulary, so that part takes its prior for every
 // role alike; the embedding part, rules and title signals come from Options, as
-// `vani jobs` applies them. A role DevPrism did not score stays behind the scored
-// ones: Render lists them under "Not ranked" or "Coverage unknown", each still in this priority order.
+// `vani jobs` applies them. Postings DevPrism never scored (and not unsure)
+// stay behind the scored and unsure ones: Render lists them under "Not ranked",
+// each bucket in priority order.
 func sortDigest(out []ledger.Record, sc *scorer) {
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if IsUnsure(a) != IsUnsure(b) {
-			return !IsUnsure(a)
-		}
-		_, oka := Rank(a)
-		_, okb := Rank(b)
-		if oka != okb {
-			return oka
+		ra, rb := inRankedBucket(a, sc), inRankedBucket(b, sc)
+		if ra != rb {
+			return ra
 		}
 		return jobinsight.ComparePriority(sc.score(a), sc.score(b), string(a.Key), string(b.Key)) < 0
 	})
@@ -491,18 +513,12 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Vani digest %s\n\n", date.Format("2006-01-02"))
 
-	// Select puts scored roles before unscored ones, so splitting keeps order.
-	var ranked, unranked, covUnknown, unsure []ledger.Record
+	// Select puts scored/unsure roles before DevPrism-unscored ones, so splitting keeps order.
+	var ranked, unranked []ledger.Record
 	for _, r := range sel {
-		_, ok := Rank(r)
-		switch {
-		case IsUnsure(r):
-			unsure = append(unsure, r)
-		case ok:
+		if inRankedBucket(r, sc) {
 			ranked = append(ranked, r)
-		case CoverageUnknown(r):
-			covUnknown = append(covUnknown, r)
-		default:
+		} else {
 			unranked = append(unranked, r)
 		}
 	}
@@ -518,44 +534,28 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 		// Digested and does not come back tomorrow.
 		for _, row := range diverse(ranked) {
 			r := ranked[row.Index]
-			writeRoleSimilar(&b, r, len(row.Similar))
+			writeRoleSimilar(&b, r, sc, len(row.Similar))
 			keys = append(keys, r.Key)
-			show(r, SectionRanked)
+			show(r, sectionOf(r, sc))
 			for _, i := range row.Similar {
 				keys = append(keys, ranked[i].Key)
 			}
 		}
 	}
-	// A posting explained without a rank was never scored (scoring off, or
-	// a record from before it was on). Heading it as ranked would let a
-	// skipped stage pass for a ranking.
+	// A posting explained without a rank or coverage_unknown marker was never
+	// scored (scoring off, or a record from before it was on). Heading it as
+	// ranked would let a skipped stage pass for a ranking.
 	if len(unranked) > 0 {
 		fmt.Fprintf(&b, "## Not ranked (%d)\n\n", len(unranked))
 		b.WriteString("DevPrism did not score these, so they have no must-have coverage; they are listed by priority alone.\n\n")
-		for _, r := range unranked {
-			writeRole(&b, r)
+		for _, row := range diverse(unranked) {
+			r := unranked[row.Index]
+			writeRoleSimilar(&b, r, sc, len(row.Similar))
 			keys = append(keys, r.Key)
 			show(r, SectionUnranked)
-		}
-	}
-	// Scored, but the posting names no must-have to measure: coverage is
-	// unknown, which is not the same as never scored.
-	if len(covUnknown) > 0 {
-		fmt.Fprintf(&b, "## Coverage unknown (%d)\n\n", len(covUnknown))
-		b.WriteString("DevPrism scored these but found no must-haves in the posting, so there is no coverage to rank by; they are listed by priority alone.\n\n")
-		for _, r := range covUnknown {
-			writeRole(&b, r)
-			keys = append(keys, r.Key)
-			show(r, SectionCoverageUnknown)
-		}
-	}
-	if len(unsure) > 0 {
-		fmt.Fprintf(&b, "## Unsure (%d)\n\n", len(unsure))
-		b.WriteString("Triage could not decide these; they are kept for you to judge.\n\n")
-		for _, r := range unsure {
-			writeRole(&b, r)
-			keys = append(keys, r.Key)
-			show(r, SectionUnsure)
+			for _, i := range row.Similar {
+				keys = append(keys, unranked[i].Key)
+			}
 		}
 	}
 	top, similar := topOpen(recs, m, sc, min(o.TopOpen, MaxTopOpen))
@@ -755,10 +755,8 @@ func Where(p posting.Posting) string {
 	return "location not listed"
 }
 
-func writeRole(b *strings.Builder, r ledger.Record) { writeRoleSimilar(b, r, 0) }
-
-// writeRoleSimilar is writeRole for a row that stands for similar more roles.
-func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
+// writeRoleSimilar renders one role row that stands for similar more roles.
+func writeRoleSimilar(b *strings.Builder, r ledger.Record, sc *scorer, similar int) {
 	p := r.Posting
 	fmt.Fprintf(b, "### %s at %s\n\n", Escape(p.Title, maxFieldRunes), Escape(p.Company, maxFieldRunes))
 
@@ -779,7 +777,7 @@ func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
 		b.WriteString("- Must-have coverage: not scored\n")
 	}
 	for _, slot := range TriageSlots {
-		if v := strings.TrimSpace(r.Annotations["triage."+slot]); v != "" {
+		if v := sc.c.SlotFor(r, slot).Value; v != "" {
 			fmt.Fprintf(b, "- %s: %s\n", slot, Escape(v, 80))
 		}
 	}
@@ -795,7 +793,7 @@ func writeRoleSimilar(b *strings.Builder, r ledger.Record, similar int) {
 		}
 		fmt.Fprintf(b, "- Employer: %s\n", line)
 	}
-	if IsUnsure(r) {
+	if sc.c.IsUnsure(r) {
 		fmt.Fprintf(b, "- Why unsure: %s\n", WhyUnsure(r.Annotations))
 	}
 	writeSimilar(b, similar)
