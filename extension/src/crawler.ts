@@ -851,23 +851,54 @@ function readScrape(s: readonly PageJob[] | PageScrape): PageScrape {
   return { jobs: Array.isArray(p.jobs) ? p.jobs : [], unread, ...(boardTotal !== undefined ? { boardTotal } : {}) };
 }
 
+const DEFAULT_DEADLINE_MS = 15 * 60_000;
+const DEFAULT_PAGE_REQUESTS = 600;
+
+function deadlineNote(deadlineMs: number): string {
+  return deadlineMs >= 60_000
+    ? `stopped at the crawl's time limit of ${Math.round(deadlineMs / 60_000)} min`
+    : `stopped at the crawl's time limit of ${Math.max(1, Math.round(deadlineMs / 1000))} s`;
+}
+
 /** Every page of the listing on `doc`, walked through its own pagination. */
 export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps, options: CrawlOptions = {}): Promise<CrawlReport> {
   const maxPages = Math.max(1, options.maxPages ?? 50);
   const maxJobs = Math.max(1, options.maxJobs ?? 2000);
   const waitMs = options.pageWaitMs ?? 10_000;
   const delay = options.delayMs ?? 400;
+  const deadlineMs = options.deadlineMs !== undefined && Number.isFinite(options.deadlineMs) ? Math.max(0, options.deadlineMs) : DEFAULT_DEADLINE_MS;
+  const deadline = Date.now() + deadlineMs;
+  const maxRequests = options.maxRequests !== undefined && Number.isFinite(options.maxRequests) ? Math.max(0, Math.floor(options.maxRequests)) : DEFAULT_PAGE_REQUESTS;
   const notes: string[] = [];
   const seen = new Map<string, PageJob>();
   let cur = doc;
   let url = pageUrl;
   let pages = 0;
   let requests = 0;
+  let actions = 0;
   let complete = false;
+  let stoppedByBudget = false;
   let shortened = 0;
   let unread = 0;
   /** The largest count of its jobs the board gave on any page walked. */
   let expected: number | undefined;
+  const budgetHit = (needAction: boolean): boolean => {
+    if (Date.now() >= deadline) {
+      stoppedByBudget = true;
+      complete = false;
+      const msg = deadlineNote(deadlineMs);
+      if (!notes.includes(msg)) notes.push(msg);
+      return true;
+    }
+    if (needAction && actions >= maxRequests) {
+      stoppedByBudget = true;
+      complete = false;
+      const msg = `stopped at the limit of ${maxRequests} requests`;
+      if (!notes.includes(msg)) notes.push(msg);
+      return true;
+    }
+    return false;
+  };
   const keep = (jobs: readonly PageJob[]): number => {
     let n = 0;
     for (const j of jobs) {
@@ -884,6 +915,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
   try {
     for (;;) {
       if (options.signal?.aborted) { notes.push("stopped"); break; }
+      if (budgetHit(false)) break;
       const read = readScrape(deps.scrape(cur, url));
       const found = read.jobs;
       const fresh = keep(found);
@@ -903,8 +935,10 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         else complete = true;
         break;
       }
+      if (budgetHit(true)) break;
       await deps.sleep(delay);
       if (options.signal?.aborted) { notes.push("stopped"); break; }
+      if (budgetHit(true)) break;
       if (step.kind === "load") {
         if (!deps.load) { notes.push("this page's next page is a separate page, which cannot be read here"); break; }
         const ac = new AbortController();
@@ -912,6 +946,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         options.signal?.addEventListener("abort", onAbort);
         const timer = setTimeout(() => ac.abort(), options.timeoutMs ?? 15_000);
         try {
+          actions++;
           requests++;
           cur = await deps.load(step.url, ac.signal);
           url = step.url;
@@ -926,20 +961,24 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
       }
       if (cur !== doc) { notes.push("a fetched page's controls cannot be clicked"); break; }
       const before = fingerprint(found);
+      actions++;
       step.el.click();
       // The new page counts once the list has changed, is not empty, and reads the same on two polls in a
       // row: an emptied list while loading, or a half-rendered one, is never taken as the page.
       let changed = false;
       let last = "";
       for (let waited = 0; waited < waitMs; waited += 250) {
+        if (budgetHit(false)) break;
         await deps.sleep(250);
         if (options.signal?.aborted) break;
+        if (budgetHit(false)) break;
         const now = readScrape(deps.scrape(doc, url)).jobs;
         const fp = fingerprint(now);
         if (now.length > 0 && fp !== before && fp === last) { changed = true; break; }
         last = now.length > 0 && fp !== before ? fp : "";
       }
       if (options.signal?.aborted) { notes.push("stopped"); break; }
+      if (stoppedByBudget) break;
       if (!changed) { notes.push(`page ${pages + 1} did not load within ${Math.round(waitMs / 1000)} s`); break; }
     }
   } catch (e) {
@@ -952,7 +991,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
 
   const rawMaxDetails = options.maxDetails ?? DEFAULT_PAGE_DETAILS;
   const maxDetails = Number.isFinite(rawMaxDetails) ? Math.max(0, Math.min(Math.floor(rawMaxDetails), maxJobs)) : 0;
-  if (deps.loadDetail && maxDetails > 0 && seen.size > 0 && !options.signal?.aborted) {
+  if (deps.loadDetail && maxDetails > 0 && seen.size > 0 && !stoppedByBudget && !options.signal?.aborted) {
     const timeoutMs = options.timeoutMs ?? 15_000;
     const thin = [...seen.entries()].filter(([, j]) => bytes(j.snippet) < THIN_SNIPPET_BYTES && sameOriginHttp(pageUrl, j.url));
     const ranked = thin
@@ -970,12 +1009,14 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         complete = false;
         break;
       }
+      if (budgetHit(true)) break;
       await deps.sleep(delay);
       if (options.signal?.aborted) {
         if (!notes.includes("stopped")) notes.push("stopped");
         complete = false;
         break;
       }
+      if (budgetHit(true)) break;
       const ac = new AbortController();
       const onAbort = () => ac.abort();
       options.signal?.addEventListener("abort", onAbort);
@@ -983,6 +1024,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
       let detailDoc: Document | null = null;
       let fetchErr = false;
       try {
+        actions++;
         requests++;
         detailDoc = await deps.loadDetail(item.j.url, ac.signal);
       } catch {
@@ -1036,7 +1078,7 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
     }
   }
 
-  const whole = complete && unread === 0 && !short;
+  const whole = complete && !stoppedByBudget && unread === 0 && !short;
   return {
     mode: "pages",
     jobs: [...seen.values()],
@@ -1090,6 +1132,9 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
   const onlyKeys = options.onlyUrls && options.onlyUrls.size > 0
     ? new Set([...options.onlyUrls].map(jobKey).filter(Boolean))
     : null;
+  const deadlineMs = options.deadlineMs !== undefined && Number.isFinite(options.deadlineMs) ? Math.max(0, options.deadlineMs) : DEFAULT_DEADLINE_MS;
+  const deadline = Date.now() + deadlineMs;
+  const maxRequests = options.maxRequests !== undefined && Number.isFinite(options.maxRequests) ? Math.max(0, Math.floor(options.maxRequests)) : undefined;
 
   const liveUrl = (): string => {
     try {
@@ -1103,7 +1148,9 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
   const seen = new Map<string, PageJob>();
   const described = new Set<string>();
   let pages = 0;
+  let ops = 0;
   let complete = false;
+  let stoppedByBudget = false;
   let shortened = 0;
   let unread = 0;
   let expected: number | undefined;
@@ -1112,6 +1159,24 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
   let detailFailed = 0;
   let failedInRow = 0;
   let stoppedByFails = false;
+
+  const budgetHit = (needOp: boolean): boolean => {
+    if (Date.now() >= deadline) {
+      stoppedByBudget = true;
+      complete = false;
+      const msg = deadlineNote(deadlineMs);
+      if (!notes.includes(msg)) notes.push(msg);
+      return true;
+    }
+    if (needOp && maxRequests !== undefined && ops >= maxRequests) {
+      stoppedByBudget = true;
+      complete = false;
+      const msg = `stopped at the limit of ${maxRequests} requests`;
+      if (!notes.includes(msg)) notes.push(msg);
+      return true;
+    }
+    return false;
+  };
 
   const collectStep = (pageMap: Map<string, PageJob>, url: string): void => {
     const read = readScrape(deps.scrape(doc, url));
@@ -1134,6 +1199,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
   try {
     for (;;) {
       if (options.signal?.aborted) { notes.push("stopped"); break; }
+      if (budgetHit(false)) break;
 
       const url = liveUrl();
       const pageMap = new Map<string, PageJob>();
@@ -1145,12 +1211,14 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
         const stepSize = Math.max(300, Math.floor(scroller.clientHeight * 0.75));
         let steps = 0;
         for (let top = stepSize; steps < MAX_LINKEDIN_SCROLL_STEPS; top += stepSize, steps++) {
+          if (budgetHit(false)) break;
           const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
           const target = Math.min(top, maxTop);
           scroller.scrollTop = target;
           dispatchScroll(scroller);
           await deps.sleep(scrollDelay);
           if (options.signal?.aborted) break;
+          if (budgetHit(false)) break;
           collectStep(pageMap, liveUrl());
           const updatedMaxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
           if (target >= updatedMaxTop) break;
@@ -1177,13 +1245,14 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
       pages++;
       options.onProgress?.({ phase: "pages", done: pages, jobs: seen.size });
 
+      if (stoppedByBudget) break;
       if (pages > 1 && fresh === 0) {
         notes.push(`page ${pages} showed no jobs not already seen`);
         break;
       }
 
       // Capture full JDs from the live split-pane for every job on this page before paginating away.
-      if (maxDetails > 0 && detailsUsed < maxDetails && !stoppedByFails && !options.signal?.aborted) {
+      if (maxDetails > 0 && detailsUsed < maxDetails && !stoppedByFails && !stoppedByBudget && !options.signal?.aborted) {
         const missing = pageKeys
           .filter(k => !described.has(k) && (!onlyKeys || onlyKeys.has(k)))
           .map(k => ({ key: k, j: seen.get(k)! }));
@@ -1198,6 +1267,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
 
         for (const item of picked) {
           if (options.signal?.aborted) { notes.push("stopped"); break; }
+          if (budgetHit(false)) break;
           const id = linkedInJobId(item.j.url);
           if (!id) continue;
 
@@ -1225,17 +1295,21 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
             continue;
           }
 
+          if (budgetHit(true)) break;
+
           let btn = findLinkedInCardButton(doc, id);
           if (!btn && scroller && typeof scroller.scrollHeight === "number" && typeof scroller.clientHeight === "number" && scroller.scrollHeight > scroller.clientHeight + 20) {
             const stepSize = Math.max(300, Math.floor(scroller.clientHeight * 0.75));
             let steps = 0;
             for (let top = 0; steps < MAX_LINKEDIN_SCROLL_STEPS; top += stepSize, steps++) {
+              if (budgetHit(false)) break;
               const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
               const target = Math.min(top, maxTop);
               scroller.scrollTop = target;
               dispatchScroll(scroller);
               await deps.sleep(scrollDelay);
               if (options.signal?.aborted) break;
+              if (budgetHit(false)) break;
               btn = findLinkedInCardButton(doc, id);
               const updatedMaxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
               if (btn || target >= updatedMaxTop) break;
@@ -1243,6 +1317,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           }
 
           if (options.signal?.aborted) { notes.push("stopped"); break; }
+          if (stoppedByBudget) break;
           if (!btn) {
             detailFailed++;
             failedInRow++;
@@ -1252,16 +1327,20 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
 
           if (detailsUsed > 0) await deps.sleep(delay);
           if (options.signal?.aborted) { notes.push("stopped"); break; }
+          if (budgetHit(true)) break;
 
           const prevDesc = readLinkedInDetail(doc, liveUrl())?.description ?? "";
           try { btn.scrollIntoView?.({ block: "nearest" }); } catch {}
+          ops++;
           btn.click();
 
           const maxPolls = Math.max(1, Math.min(40, pollStep > 0 ? Math.ceil(detailWaitMs / pollStep) : 2));
           let matched: ReturnType<typeof readLinkedInDetail> = null;
           for (let attempt = 0; attempt < maxPolls; attempt++) {
+            if (budgetHit(false)) break;
             await deps.sleep(pollStep);
             if (options.signal?.aborted) break;
+            if (budgetHit(false)) break;
             const d = readLinkedInDetail(doc, liveUrl());
             if (d && d.description && (d.jobId === id || (d.jobId === "" && d.description !== prevDesc))) {
               matched = d;
@@ -1270,6 +1349,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           }
 
           if (options.signal?.aborted) { notes.push("stopped"); break; }
+          if (stoppedByBudget) break;
           detailsUsed++;
           if (matched) {
             failedInRow = 0;
@@ -1298,6 +1378,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
       }
 
       if (options.signal?.aborted) { if (!notes.includes("stopped")) notes.push("stopped"); break; }
+      if (stoppedByBudget) break;
       if (seen.size >= maxJobs) { notes.push(`stopped at ${maxJobs} jobs`); break; }
       if (pages >= maxPages) {
         if (maxPages === 1) complete = true;
@@ -1325,19 +1406,24 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
         nextBtn = fallback.el;
       }
 
+      if (budgetHit(true)) break;
       await deps.sleep(delay);
       if (options.signal?.aborted) { notes.push("stopped"); break; }
+      if (budgetHit(true)) break;
 
       const beforeSet = new Set(pageMap.keys());
       const beforeFp = [...pageMap.keys()].join("|");
+      ops++;
       nextBtn.click();
 
       let changed = false;
       let lastFp = "";
       const maxPagePolls = Math.max(2, Math.min(80, pagePollStep > 0 ? Math.ceil(waitMs / pagePollStep) : 4));
       for (let attempt = 0; attempt < maxPagePolls; attempt++) {
+        if (budgetHit(false)) break;
         await deps.sleep(pagePollStep);
         if (options.signal?.aborted) break;
+        if (budgetHit(false)) break;
         const now = readScrape(deps.scrape(doc, liveUrl())).jobs;
         const nowKeys = now.map(j => jobKey(j.url)).filter(Boolean);
         const fp = nowKeys.join("|");
@@ -1350,6 +1436,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
       }
 
       if (options.signal?.aborted) { notes.push("stopped"); break; }
+      if (stoppedByBudget) break;
       if (!changed) {
         notes.push(`page ${pages + 1} did not load within ${Math.round(waitMs / 1000)} s`);
         break;
@@ -1380,7 +1467,7 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
   const short = !onlyKeys && maxPages > 1 && expected !== undefined && seen.size < expected;
   if (complete && short) notes.push(`the board lists ${expected} jobs and ${seen.size} were read`);
 
-  const whole = complete && unread === 0 && !short && detailFailed === 0 && !stoppedByFails;
+  const whole = complete && !stoppedByBudget && unread === 0 && !short && detailFailed === 0 && !stoppedByFails;
   return {
     mode: "pages",
     jobs: outJobs,

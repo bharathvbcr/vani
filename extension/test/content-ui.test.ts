@@ -77,6 +77,25 @@ describe("closing the panel sticks", () => {
     expect(between("function ensurePanel(", "/** The cards that hold an offer")).toContain("h.setMinimized(savedMin)");
     expect(content).toContain("getPos: () => savedPos, setPos: p => { savedPos = p; }");
   });
+
+  test("dismissPanel and notice/overlay close tear down an idle UI host only when dock, notices, and overlay are all empty", () => {
+    const teardown = between("function destroyIdleUi(", "function details(");
+    expect(teardown).toContain("ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0");
+    expect(teardown).toContain("ui.destroy()");
+    expect(teardown).toContain("ui = null");
+    expect(between("function dismissPanel(", "function syncBadge(")).toContain("destroyIdleUi()");
+    expect(between("const notices = createNoticeStack", "function putNotice(")).toContain("if (!card) destroyIdleUi()");
+    expect(between("function hideFieldTooltip(", "function wireTooltips(")).toContain("destroyIdleUi()");
+    expect(between("function closeResumeOverlay(", "/**\n * The PDF")).toContain("destroyIdleUi()");
+  });
+
+  test("watchUploads(document) is gated behind !window.__vaniApply && !coveredByParent()", () => {
+    const guardStart = content.indexOf("if (!window.__vaniApply && !coveredByParent())");
+    const watchIdx = content.indexOf("watchUploads(document)");
+    expect(guardStart).toBeGreaterThan(0);
+    expect(watchIdx).toBeGreaterThan(guardStart);
+    expect(content.match(/watchUploads\(document\)/g)?.length).toBe(1);
+  });
 });
 
 describe("the crawl button and the repeat-apply card", () => {

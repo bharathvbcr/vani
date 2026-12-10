@@ -14,6 +14,7 @@ import {
   isLinkedInHost,
   isLinkedInNoiseLine,
   linkedInJobId,
+  linkedInPostingMarker,
   normalizeLinkedInTitleText,
   parseLinkedInMetaLine,
   readLinkedInDetail,
@@ -1157,5 +1158,81 @@ describe("crawlLinkedIn live-DOM virtualized scroll + split-pane capture + pagin
     expect(sentPayloads).toHaveLength(1);
     expect(sentPayloads[0]!.jobs).toHaveLength(1);
     expect(sentPayloads[0]!.jobs[0]!.snippet).toContain("Beta full JD with distributed Rust details");
+  });
+
+  test("findAboutTheJobRoot uses [id^='JobDetails_AboutTheJob_'] without scanning unrelated [id] elements", () => {
+    const detail = makeSduiDetailPane({
+      id: "4477889900",
+      title: "Distributed Systems Engineer",
+      company: "Acme Labs",
+      location: "Remote",
+      descriptionParagraphs: ["Build low-latency storage and consensus protocols."],
+    });
+    const doc = makeDoc([el("div", { id: "unrelated-1" }, "noise"), detail], {
+      url: "https://www.linkedin.com/jobs/view/4477889900/",
+    });
+    const selectors: string[] = [];
+    const origQsa = doc.querySelectorAll.bind(doc);
+    (doc as unknown as { querySelectorAll: (s: string) => unknown }).querySelectorAll = (sel: string) => {
+      selectors.push(sel);
+      return origQsa(sel);
+    };
+
+    const marker = linkedInPostingMarker(doc);
+    expect(marker).toContain("JobDetails_AboutTheJob_4477889900");
+    expect(selectors).toContain('[id^="JobDetails_AboutTheJob_"]');
+    expect(selectors).not.toContain("[id]");
+  });
+
+  test("crawlLinkedIn enforces maxRequests and deadlineMs, halting cleanly with collected jobs and stop notes", async () => {
+    const detailHost = el("div", {});
+    const clicked: string[] = [];
+    const makeBtn = (id: string, title: string) =>
+      makeSduiCard({
+        id,
+        title,
+        company: "Acme Corp",
+        location: "Remote",
+        onClick: () => {
+          clicked.push(id);
+          detailHost.replaceChildren(
+            makeSduiDetailPane({ id, title, company: "Acme Corp", location: "Remote", descriptionParagraphs: [`Full description for ${title} `.repeat(15)] }),
+          );
+        },
+      });
+    const col = el(
+      "div",
+      { "data-testid": "lazy-column", componentkey: "SearchResultsMainContent" },
+      el("p", {}, "3 results"),
+      makeBtn("4499000001", "Role One"),
+      makeBtn("4499000002", "Role Two"),
+      makeBtn("4499000003", "Role Three"),
+      el("button", { type: "button", "data-testid": "pagination-controls-next-button-visible", disabled: "true" }, "Next"),
+    );
+    const url = "https://www.linkedin.com/jobs/search-results/?keywords=Systems";
+    const doc = makeDoc([col, detailHost], { url });
+    const makeDeps = (sleepMs = 0): PageDeps => ({
+      scrape: (d, u) => {
+        const r = scrapePageJobs(d, "www.linkedin.com", PROFILE, u);
+        return { jobs: r.jobs.map(j => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.description || j.snippet })), unread: 0, boardTotal: r.boardTotal };
+      },
+      sleep: async () => { if (sleepMs > 0) await new Promise(res => setTimeout(res, sleepMs)); },
+    });
+
+    // maxRequests cap
+    const capped = await crawlLinkedIn(doc, url, makeDeps(), { maxPages: 1, maxRequests: 1, delayMs: 0, detailWaitMs: 200 });
+    expect(clicked).toHaveLength(1);
+    expect(capped.jobs).toHaveLength(3);
+    expect(capped.complete).toBe(false);
+    expect(capped.notes.join(" ")).toContain("stopped at the limit of 1 requests");
+
+    // deadlineMs cap
+    clicked.length = 0;
+    detailHost.replaceChildren();
+    const timedOut = await crawlLinkedIn(doc, url, makeDeps(20), { maxPages: 1, deadlineMs: 15, delayMs: 5, detailWaitMs: 200 });
+    expect(clicked.length).toBeLessThan(3);
+    expect(timedOut.jobs).toHaveLength(3);
+    expect(timedOut.complete).toBe(false);
+    expect(timedOut.notes.join(" ")).toContain("time limit");
   });
 });
