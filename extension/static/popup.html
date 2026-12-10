@@ -1123,6 +1123,13 @@
     gap: 8px;
     margin-top: 16px;
   }
+  .modal-confirm-body {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
 
   /* Toast Notification */
   .toast {
@@ -1683,6 +1690,21 @@
       <div class="modal-actions">
         <button id="modal-add-cancel">Cancel</button>
         <button id="modal-add-save" class="primary">Add to Bank</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Modal: Confirm Action -->
+  <div id="modal-confirm" class="modal-overlay" role="alertdialog" aria-modal="true" aria-labelledby="modal-confirm-title" aria-describedby="modal-confirm-body" hidden>
+    <div class="modal-card">
+      <div class="modal-title">
+        <span id="modal-confirm-title">Confirm Action</span>
+        <button type="button" id="modal-confirm-close" class="sm" aria-label="Close" style="border:none; background:transparent;">✕</button>
+      </div>
+      <div id="modal-confirm-body" class="modal-confirm-body"></div>
+      <div class="modal-actions">
+        <button type="button" id="modal-confirm-cancel">Cancel</button>
+        <button type="button" id="modal-confirm-ok" class="danger">Confirm</button>
       </div>
     </div>
   </div>

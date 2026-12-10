@@ -178,4 +178,74 @@ final class ImportBankReadCapTests: XCTestCase {
         XCTAssertEqual(model.snapshot.bank.answers["kept"]?.value, ["stored"])
         return (dir, model, bankURL, before)
     }
+
+    func testPrepareImportValidatesWithoutModifyingStoreOrActivity() async throws {
+        let (dir, model, bankURL, before) = try keptBank()
+        let incoming = dir.appendingPathComponent("backup-2026.json")
+        let added = Answer(key: "city", labels: ["city"], kind: .text, value: ["Paris"], sensitivity: .standard,
+                           signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
+        let secret = Answer(key: "passport number", labels: ["passport number"], kind: .text, value: ["X1234567"], sensitivity: .standard,
+                            signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
+        try Editing.exportData(Bank(answers: ["city": added, "passport number": secret])).write(to: incoming)
+
+        let pending = await model.prepareImport(from: incoming)
+        let p = try XCTUnwrap(pending)
+        XCTAssertNil(model.actionError)
+        XCTAssertEqual(p.fileName, "backup-2026.json")
+        XCTAssertEqual(p.currentAnswerCount, 1)
+        XCTAssertEqual(p.incomingAnswerCount, 1)
+        XCTAssertEqual(p.droppedSecretCount, 1)
+        XCTAssertEqual(p.baseRev, 1)
+        // Canceling (never calling commitImport) leaves bank.json, rev, and activity log untouched.
+        XCTAssertEqual(model.snapshot.rev, 1)
+        XCTAssertEqual(try Data(contentsOf: bankURL), before)
+        XCTAssertEqual(try model.store?.recentActivity() ?? [], [])
+        XCTAssertFalse(model.hasPreImportBackup)
+    }
+
+    func testCommitImportCreatesBackupAndAllowsRestore() async throws {
+        let (dir, model, _, _) = try keptBank()
+        let incoming = dir.appendingPathComponent("incoming.json")
+        let added = Answer(key: "city", labels: ["city"], kind: .text, value: ["Paris"], sensitivity: .standard,
+                           signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
+        try Editing.exportData(Bank(answers: ["city": added])).write(to: incoming)
+
+        let pending = try XCTUnwrap(await model.prepareImport(from: incoming))
+        let committed = await model.commitImport(pending)
+        XCTAssertTrue(committed)
+        XCTAssertTrue(model.hasPreImportBackup)
+        XCTAssertEqual(model.snapshot.rev, 2)
+        XCTAssertEqual(model.snapshot.bank.answers["city"]?.value, ["Paris"])
+        XCTAssertNil(model.snapshot.bank.answers["kept"])
+
+        let restored = await model.restorePreImportBackup()
+        XCTAssertTrue(restored)
+        XCTAssertFalse(model.hasPreImportBackup)
+        XCTAssertEqual(model.snapshot.rev, 3)
+        XCTAssertEqual(model.snapshot.bank.answers["kept"]?.value, ["stored"])
+        XCTAssertNil(model.snapshot.bank.answers["city"])
+        XCTAssertEqual(model.notice, "Restored 1 answer from the previous bank.")
+    }
+
+    func testCommitImportRefusesStaleRevisionConflict() async throws {
+        let (dir, model, _, _) = try keptBank()
+        let incoming = dir.appendingPathComponent("incoming.json")
+        let added = Answer(key: "city", labels: ["city"], kind: .text, value: ["Paris"], sensitivity: .standard,
+                           signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
+        try Editing.exportData(Bank(answers: ["city": added])).write(to: incoming)
+
+        let pending = try XCTUnwrap(await model.prepareImport(from: incoming))
+        // Another browser writes while the confirmation dialog is open.
+        let concurrent = Answer(key: "other", labels: ["other"], kind: .text, value: ["yes"], sensitivity: .standard,
+                                signatures: [], uses: 1, fills: 0, updatedAt: "2026-10-18T00:00:00.000Z", review: false)
+        _ = try model.store?.update { $0.answers["other"] = concurrent }
+
+        let committed = await model.commitImport(pending)
+        XCTAssertFalse(committed)
+        XCTAssertNotNil(model.actionError)
+        XCTAssertFalse(model.hasPreImportBackup)
+        XCTAssertEqual(model.snapshot.rev, 2)
+        XCTAssertEqual(model.snapshot.bank.answers["other"]?.value, ["yes"])
+        XCTAssertNil(model.snapshot.bank.answers["city"])
+    }
 }

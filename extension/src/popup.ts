@@ -1,6 +1,6 @@
 // Popup: act on the current page and manage saved answers.
 import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, ownAnswer, parseTypeCity, parseTypeahead } from "./types";
-import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
+import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, parseBank, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
 import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
@@ -359,11 +359,17 @@ function render(): void {
     del.textContent = "Del";
     del.title = `Forget "${a.key}"`;
     del.onclick = async () => {
-      if (confirm(`Forget "${a.key}"?`)) {
-        await bg({ type: "deleteAnswer", key: a.key });
-        toast("Answer deleted.");
-        await refresh();
-      }
+      const ok = await openConfirmModal({
+        title: "Forget Saved Answer?",
+        message: `Forget "${a.key}"? Future forms will leave this question blank until you answer it again.`,
+        confirmLabel: "Forget Answer",
+        destructive: true,
+        trigger: del,
+      });
+      if (!ok) return;
+      await bg({ type: "deleteAnswer", key: a.key });
+      toast("Answer deleted.");
+      await refresh();
     };
 
     act.append(copy, edit, del);
@@ -383,6 +389,83 @@ function render(): void {
   renderBasics();
   ($("#selfid") as HTMLInputElement).checked = current.settings.captureSelfId;
   ($("#disabled") as HTMLInputElement).checked = hostDisabled(current, host);
+}
+
+// --- interactive confirm modal --------------------------------------------------------
+
+interface ConfirmModalOptions {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  destructive?: boolean;
+  trigger?: HTMLElement | null;
+}
+
+let activeConfirmCleanup: ((confirmed: boolean) => void) | null = null;
+
+function openConfirmModal(opts: ConfirmModalOptions): Promise<boolean> {
+  if (activeConfirmCleanup) activeConfirmCleanup(false);
+  const overlay = $("#modal-confirm");
+  const titleEl = $("#modal-confirm-title");
+  const bodyEl = $("#modal-confirm-body");
+  const okBtn = $<HTMLButtonElement>("#modal-confirm-ok");
+  const cancelBtn = $<HTMLButtonElement>("#modal-confirm-cancel");
+  const closeBtn = $<HTMLButtonElement>("#modal-confirm-close");
+  const returnTarget = opts.trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+
+  titleEl.textContent = opts.title;
+  bodyEl.textContent = opts.message;
+  okBtn.textContent = opts.confirmLabel;
+  okBtn.className = opts.destructive === false ? "primary" : "danger";
+  overlay.hidden = false;
+
+  return new Promise<boolean>(resolve => {
+    const finish = (confirmed: boolean): void => {
+      if (activeConfirmCleanup !== finish) return;
+      activeConfirmCleanup = null;
+      overlay.hidden = true;
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      closeBtn.onclick = null;
+      overlay.onclick = null;
+      window.removeEventListener?.("keydown", onKeyDown, true);
+      if (returnTarget && typeof returnTarget.focus === "function" && returnTarget.isConnected !== false) {
+        returnTarget.focus();
+      }
+      resolve(confirmed);
+    };
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (overlay.hidden) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false);
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusables = [closeBtn, cancelBtn, okBtn].filter(b => b && !b.disabled);
+        if (focusables.length === 0) return;
+        const idx = focusables.indexOf(document.activeElement as HTMLButtonElement);
+        e.preventDefault();
+        if (e.shiftKey) {
+          focusables[(idx <= 0 ? focusables.length : idx) - 1]?.focus();
+        } else {
+          focusables[(idx + 1) % focusables.length]?.focus();
+        }
+      }
+    };
+
+    activeConfirmCleanup = finish;
+    okBtn.onclick = () => finish(true);
+    cancelBtn.onclick = () => finish(false);
+    closeBtn.onclick = () => finish(false);
+    overlay.onclick = (e: MouseEvent) => {
+      if (e.target === overlay) finish(false);
+    };
+    window.addEventListener?.("keydown", onKeyDown, true);
+    cancelBtn.focus?.();
+  });
 }
 
 // --- interactive edit modal -----------------------------------------------------------
@@ -2114,9 +2197,35 @@ $("#import").onchange = async ev => {
   const file = input.files?.[0];
   input.value = "";
   if (!file) return;
-  if (!confirm("Replace all saved answers with this file?")) return;
+  let json: string;
+  let parsed: ReturnType<typeof parseBank>;
   try {
-    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json: await file.text() });
+    if (file.size > MAX_BANK_BYTES) {
+      throw new Error(`bank file is larger than ${MAX_BANK_BYTES} bytes`);
+    }
+    json = await file.text();
+    parsed = parseBank(json);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    status(`Import refused: ${msg}`);
+    toast("Import refused");
+    return;
+  }
+  const currentCount = current ? Object.keys(current.answers).length : 0;
+  const incomingCount = Object.keys(parsed.bank.answers).length;
+  const droppedNote = parsed.droppedSecret > 0
+    ? ` ${parsed.droppedSecret} secret-looking ${parsed.droppedSecret === 1 ? "entry" : "entries"} will be dropped.`
+    : "";
+  const ok = await openConfirmModal({
+    title: "Replace Saved Answers?",
+    message: `"${file.name}" has ${incomingCount} ${incomingCount === 1 ? "answer" : "answers"} and will replace your ${currentCount} current ${currentCount === 1 ? "answer" : "answers"}.${droppedNote}`,
+    confirmLabel: "Replace Bank",
+    destructive: true,
+    trigger: $("#import-btn"),
+  });
+  if (!ok) return;
+  try {
+    const r = await bg<{ ok?: boolean; answers?: number; droppedSecret?: number; error?: string }>({ type: "replaceBank", json });
     status(r.error ? `Import refused: ${r.error}` : `Imported ${r.answers} answers` + (r.droppedSecret ? `; ${r.droppedSecret} sensitive entries dropped.` : "."));
     toast(r.error ? "Import refused" : `Imported ${r.answers} answers!`);
     await refresh();

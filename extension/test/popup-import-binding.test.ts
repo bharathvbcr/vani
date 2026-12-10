@@ -79,7 +79,9 @@ describe("import picker binding", () => {
     const clearAt = handler.indexOf('input.value = ""');
     expect(clearAt).toBeGreaterThan(handler.indexOf("input.files"));
     expect(clearAt).toBeLessThan(handler.indexOf("if (!file)"));
-    expect(clearAt).toBeLessThan(handler.indexOf("confirm("));
+    expect(clearAt).toBeLessThan(handler.indexOf("parseBank("));
+    expect(handler.indexOf("parseBank(")).toBeLessThan(handler.indexOf("openConfirmModal("));
+    expect(handler).not.toContain("confirm(");
     expect(handler).toContain("replaceBank");
   });
 
