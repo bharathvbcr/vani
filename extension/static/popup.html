@@ -1633,10 +1633,10 @@
 
   <!-- Interactive Modal: Edit Answer -->
   <div id="modal-edit" class="modal-overlay" hidden>
-    <div class="modal-card">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-edit-title">
       <div class="modal-title">
-        <span>Edit Answer</span>
-        <button id="modal-edit-close" class="sm" style="border:none; background:transparent;">✕</button>
+        <span id="modal-edit-title">Edit Answer</span>
+        <button id="modal-edit-close" type="button" aria-label="Close Edit Answer dialog" class="sm" style="border:none; background:transparent;">✕</button>
       </div>
       <div class="modal-field">
         <label>Question Key</label>
@@ -1661,10 +1661,10 @@
 
   <!-- Interactive Modal: Add Custom Answer -->
   <div id="modal-add" class="modal-overlay" hidden>
-    <div class="modal-card">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-add-title">
       <div class="modal-title">
-        <span>Add Saved Answer</span>
-        <button id="modal-add-close" class="sm" style="border:none; background:transparent;">✕</button>
+        <span id="modal-add-title">Add Saved Answer</span>
+        <button id="modal-add-close" type="button" aria-label="Close Add Saved Answer dialog" class="sm" style="border:none; background:transparent;">✕</button>
       </div>
       <div class="modal-field">
         <label>Question or Field Label</label>

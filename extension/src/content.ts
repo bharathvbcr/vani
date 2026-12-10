@@ -43,6 +43,7 @@ import { evaluateRelevance, targetProfileFromBank, type RelevanceResult } from "
 import { type FindRow, applyVaniRow, withRowError } from "./jobrow";
 import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
+import { type ModalSession, activateModal } from "./modal";
 import {
   fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
@@ -2289,7 +2290,7 @@ const resumeUi: OfferUi = {
   },
 };
 
-let resumeView: { back: HTMLElement; url: string; onKey: (e: KeyboardEvent) => void } | null = null;
+let resumeView: { back: HTMLElement; url: string; modal: ModalSession } | null = null;
 let resumeNoteTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Preview opened. The popup closes when Preview takes focus, so the confirmation stays on the page. The name is text, in a closed shadow the page cannot read. No page URL. */
@@ -2300,11 +2301,12 @@ function showResumeNote(name: string): void {
 }
 
 function closeResumeOverlay(): void {
-  if (!resumeView) return;
-  window.removeEventListener("keydown", resumeView.onKey, true);
-  URL.revokeObjectURL(resumeView.url);
-  resumeView.back.remove();
+  const view = resumeView;
+  if (!view) return;
   resumeView = null;
+  URL.revokeObjectURL(view.url);
+  view.back.remove();
+  view.modal.close();
 }
 
 /**
@@ -2320,9 +2322,13 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   back.className = "rv-back";
   const box = document.createElement("div");
   box.className = "card rv-box";
+  box.setAttribute("role", "dialog");
+  box.setAttribute("aria-modal", "true");
+  box.setAttribute("aria-labelledby", "vani-rv-title");
   const bar = document.createElement("div");
   bar.className = "rv-bar";
   const title = document.createElement("h3");
+  title.id = "vani-rv-title";
   title.className = "card-title";
   title.textContent = name;
   const close = btn("s", "Close");
@@ -2337,12 +2343,16 @@ function showResumeOverlay(name: string, bytes: Uint8Array): void {
   pdf.setAttribute("src", url);
   box.append(bar, note, pdf);
   back.append(box);
-  back.addEventListener("click", e => { if (e.target === back) closeResumeOverlay(); });
-  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeResumeOverlay(); };
-  window.addEventListener("keydown", onKey, true);
   u.overlay.append(back);
-  close.focus();
-  resumeView = { back, url, onKey };
+  const modal = activateModal({
+    dialog: box,
+    backdrop: back,
+    root: u.root,
+    win: window,
+    initialFocus: close,
+    onClose: closeResumeOverlay,
+  });
+  resumeView = { back, url, modal };
 }
 
 /** A file input clicked from the button press (a user gesture), resolved on its choice or Cancel. */

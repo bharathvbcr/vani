@@ -26,6 +26,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import { type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
+import { type ModalSession, activateModal } from "./modal";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -387,23 +388,54 @@ function render(): void {
 
 // --- interactive edit modal -----------------------------------------------------------
 
+function popupInertSiblings(activeOverlay: HTMLElement): HTMLElement[] {
+  const children = Array.from(document.body?.children ?? []) as HTMLElement[];
+  return children.filter(el => el !== activeOverlay && el.tagName?.toUpperCase() !== "SCRIPT");
+}
+
+function activePopupFallback(): HTMLElement | null {
+  const addBtn = $("#add-btn");
+  if (addBtn && !addBtn.closest?.("[hidden], .tab-pane:not(.active)")) return addBtn;
+  return ($("#tab-page .btn-primary, #btn-rescan") as HTMLElement | null) ?? addBtn ?? null;
+}
+
 let editingKey: string | null = null;
+let editModalSession: ModalSession | null = null;
+let addModalSession: ModalSession | null = null;
+
 function openEditModal(a: Answer): void {
+  closeAddModal(false);
+  closeEditModal(false);
   editingKey = a.key;
   ($("#edit-key") as HTMLInputElement).value = a.key;
   ($("#edit-value") as HTMLTextAreaElement).value = a.value.join(", ");
   ($("#edit-review") as HTMLInputElement).checked = !!a.review;
-  $("#modal-edit").hidden = false;
-  ($("#edit-value") as HTMLTextAreaElement).focus();
+  const overlay = $("#modal-edit");
+  const dialog = $("#modal-edit .modal-card") ?? overlay;
+  overlay.hidden = false;
+  editModalSession = activateModal({
+    dialog,
+    backdrop: overlay,
+    root: document,
+    win: window,
+    initialFocus: $("#edit-value") as HTMLTextAreaElement,
+    inertSiblings: popupInertSiblings(overlay),
+    fallbackFocus: () => $("#add-btn") ?? $("#q"),
+    onClose: () => { closeEditModal(); },
+  });
 }
 
-function closeEditModal(): void {
+function closeEditModal(restoreFocus = true): ModalSession | null {
+  const session = editModalSession;
+  editModalSession = null;
   $("#modal-edit").hidden = true;
   editingKey = null;
+  session?.close({ restoreFocus });
+  return session;
 }
 
-$("#modal-edit-close").onclick = closeEditModal;
-$("#modal-edit-cancel").onclick = closeEditModal;
+$("#modal-edit-close").onclick = () => { closeEditModal(); };
+$("#modal-edit-cancel").onclick = () => { closeEditModal(); };
 $("#modal-edit-save").onclick = async () => {
   if (!bankReady || !editingKey) return;
   const next = ($("#edit-value") as HTMLTextAreaElement).value.trim();
@@ -414,33 +446,53 @@ $("#modal-edit-save").onclick = async () => {
     ? next.split(",").map(s => s.trim()).filter(Boolean)
     : [next];
   await bg({ type: "editAnswer", key: editingKey, value: val, review });
-  closeEditModal();
+  const session = closeEditModal(false);
   toast("Answer updated.");
-  await refresh();
+  try {
+    await refresh();
+  } finally {
+    session?.restoreFocus();
+  }
 };
 
 // --- interactive add modal -------------------------------------------------------------
 
 function openAddModal(label?: string): void {
   if (!bankReady) return;
+  closeEditModal(false);
+  closeAddModal(false);
   ($("#add-label") as HTMLInputElement).value = typeof label === "string" ? label : "";
   ($("#add-value") as HTMLTextAreaElement).value = "";
   ($("#add-review") as HTMLInputElement).checked = false;
-  $("#modal-add").hidden = false;
-  if (typeof label === "string" && label) {
-    ($("#add-value") as HTMLTextAreaElement).focus();
-  } else {
-    ($("#add-label") as HTMLInputElement).focus();
-  }
+  const overlay = $("#modal-add");
+  const dialog = $("#modal-add .modal-card") ?? overlay;
+  overlay.hidden = false;
+  const initialFocus = typeof label === "string" && label
+    ? ($("#add-value") as HTMLTextAreaElement)
+    : ($("#add-label") as HTMLInputElement);
+  addModalSession = activateModal({
+    dialog,
+    backdrop: overlay,
+    root: document,
+    win: window,
+    initialFocus,
+    inertSiblings: popupInertSiblings(overlay),
+    fallbackFocus: activePopupFallback,
+    onClose: () => { closeAddModal(); },
+  });
 }
 
-function closeAddModal(): void {
+function closeAddModal(restoreFocus = true): ModalSession | null {
+  const session = addModalSession;
+  addModalSession = null;
   $("#modal-add").hidden = true;
+  session?.close({ restoreFocus });
+  return session;
 }
 
 $("#add-btn").onclick = () => openAddModal();
-$("#modal-add-close").onclick = closeAddModal;
-$("#modal-add-cancel").onclick = closeAddModal;
+$("#modal-add-close").onclick = () => { closeAddModal(); };
+$("#modal-add-cancel").onclick = () => { closeAddModal(); };
 $("#modal-add-save").onclick = async () => {
   if (!bankReady) return;
   const label = ($("#add-label") as HTMLInputElement).value.trim();
@@ -470,9 +522,13 @@ $("#modal-add-save").onclick = async () => {
       const key = answerKey(f);
       await bg({ type: "editAnswer", key, value: [val], review: true });
     }
-    closeAddModal();
+    const session = closeAddModal(false);
     toast("Answer added to bank.");
-    await refresh();
+    try {
+      await refresh();
+    } finally {
+      session?.restoreFocus();
+    }
   } else {
     toast("Could not save answer.");
   }
