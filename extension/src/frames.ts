@@ -82,6 +82,8 @@ declare global {
   interface Window {
     /** Set by the content script in the frame that owns a page (a same-origin child frame leaves it to its parent). */
     __vaniApply?: boolean;
+    /** Set by the lightweight bootstrap script (content-boot.ts) while waiting to upgrade a frame to full content.js. */
+    __vaniBoot?: boolean;
   }
 }
 
@@ -140,10 +142,23 @@ export async function fanOut<T>(frameIds: number[], send: (frameId: number) => P
   return out;
 }
 
-/** The frames of a tab that hold a content script listener as far as the extension may script them. */
-async function probeFrames(tabId: number, timeoutMs: number): Promise<number[]> {
-  const rs = await bounded(chrome.scripting.executeScript<boolean>({ target: { tabId, allFrames: true }, func: () => window.__vaniApply === true }), timeoutMs, "listing the page's frames");
-  return rs.filter(r => r.result === true).map(r => r.frameId);
+/** The frames of a tab that hold a full content script listener (`ready`) or are still on `content-boot.js` (`boot`), as far as the extension may script them. */
+async function probeFrames(tabId: number, timeoutMs: number): Promise<{ ready: number[]; boot: number[] }> {
+  const rs = await bounded(
+    chrome.scripting.executeScript<"ready" | "boot" | "none">({
+      target: { tabId, allFrames: true },
+      func: () => (window.__vaniApply === true ? "ready" : window.__vaniBoot === true ? "boot" : "none"),
+    }),
+    timeoutMs,
+    "listing the page's frames",
+  );
+  const ready: number[] = [];
+  const boot: number[] = [];
+  for (const r of rs) {
+    if (r.result === "ready") ready.push(r.frameId);
+    else if (r.result === "boot") boot.push(r.frameId);
+  }
+  return { ready, boot };
 }
 
 export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
@@ -232,10 +247,20 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   }
   const ask = async (): Promise<FanOut<T>> => {
     const [probed, registered] = await Promise.all([
-      probeFrames(target, timeoutMs).catch((): number[] => []),
+      probeFrames(target, timeoutMs).catch((): { ready: number[]; boot: number[] } => ({ ready: [], boot: [] })),
       bounded(opts.registered(target), timeoutMs, "the background's frame list").catch((): number[] => []),
     ]);
-    return fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    const bootToUpgrade = probed.boot.filter(id => !probed.ready.includes(id) && !registered.includes(id));
+    let upgraded: number[] = [];
+    if (bootToUpgrade.length > 0 && (probed.ready.length > 0 || registered.length > 0)) {
+      await bounded(
+        chrome.scripting.executeScript({ target: { tabId: target, frameIds: bootToUpgrade }, files: ["content.js"] }),
+        timeoutMs,
+        "starting Vani on the page",
+      ).catch(() => undefined);
+      upgraded = bootToUpgrade;
+    }
+    return fanOut(askIds([...probed.ready, ...upgraded, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
   };
   const first = await ask();
   if (first.asked > 0) return first;

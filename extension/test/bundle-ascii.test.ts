@@ -30,12 +30,18 @@ describe("built bundles", () => {
   for (const dist of ["dist-chrome", "dist-safari"]) {
     test(`${dist} scripts are ASCII and parse under windows-1252`, () => {
       const files = readdirSync(join(root, dist)).filter(f => f.endsWith(".js"));
-      expect(files).toEqual(expect.arrayContaining(["background.js", "content.js", "popup.js"]));
+      expect(files).toEqual(expect.arrayContaining(["background.js", "content-boot.js", "content.js", "popup.js"]));
       for (const f of files) {
         const bytes = readFileSync(join(root, dist, f));
         const high = bytes.findIndex(b => b > 0x7f);
         expect({ f, high }).toEqual({ f, high: -1 });
         expect({ f, err: parseAs1252(bytes) }).toEqual({ f, err: null });
+      }
+      const bootBytes = readFileSync(join(root, dist, "content-boot.js"));
+      expect(bootBytes.length).toBeLessThan(10 * 1024);
+      for (const nonContent of ["background.js", "popup.js", "content-boot.js"]) {
+        const text = readFileSync(join(root, dist, nonContent), "latin1");
+        expect(text).not.toContain("color-scheme: light dark");
       }
     });
   }
@@ -47,8 +53,8 @@ describe("built bundles", () => {
   });
 
   test("escaped combining-mark regex still strips accents", () => {
-    const bg = readFileSync(join(root, "dist-safari/background.js"), "latin1");
-    expect(bg).toContain("/[\\u0300-\\u036f]/g");
+    const content = readFileSync(join(root, "dist-safari/content.js"), "latin1");
+    expect(content).toContain("/[\\u0300-\\u036f]/g");
     expect(new Function('return "Renée".normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")')()).toBe("Renee");
   });
 });

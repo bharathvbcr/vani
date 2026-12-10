@@ -463,3 +463,65 @@ describe("content script replies", () => {
     expect(ran).toBe(0);
   });
 });
+
+describe("content-boot upgrade in toFrames", () => {
+  interface BootFrame { id: number; ready: boolean; boot: boolean; scriptable?: boolean; reply: (msg: unknown) => Promise<unknown> }
+
+  function bootChrome(frames: BootFrame[]) {
+    const injections: Array<{ allFrames?: boolean; frameIds?: number[]; files: string[] }> = [];
+    const sent: Array<number | undefined> = [];
+    const scriptable = () => frames.filter(f => f.scriptable !== false);
+    g.chrome = {
+      tabs: {
+        query: async () => [{ id: 42 }],
+        sendMessage: (tabId: number, msg: unknown, o?: { frameId?: number }) => {
+          expect(tabId).toBe(42);
+          sent.push(o?.frameId);
+          const f = frames.find(x => x.id === o?.frameId && x.ready);
+          return f ? f.reply(msg) : Promise.reject(new Error("Could not establish connection. Receiving end does not exist."));
+        },
+      },
+      scripting: {
+        executeScript: async (d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; files?: string[]; func?: () => unknown }) => {
+          expect(d.target.tabId).toBe(42);
+          if (d.files) {
+            injections.push({ allFrames: d.target.allFrames, frameIds: d.target.frameIds, files: d.files });
+            const targets = d.target.frameIds
+              ? scriptable().filter(f => d.target.frameIds!.includes(f.id))
+              : scriptable();
+            for (const f of targets) f.ready = true;
+            return targets.map(f => ({ frameId: f.id }));
+          }
+          return scriptable().map(f => {
+            g.window = { __vaniApply: f.ready ? true : undefined, __vaniBoot: f.boot ? true : undefined };
+            return { frameId: f.id, result: d.func!() };
+          });
+        },
+      },
+    };
+    return { injections, sent };
+  }
+
+  test("when all frames are still running content-boot.js, toFrames injects content.js once and asks them", async () => {
+    const { injections, sent } = bootChrome([
+      { id: 0, ready: false, boot: true, reply: async () => ({ outcomes: [filled("Email")] }) },
+    ]);
+    const r = await toFrames<FillReply>({ type: "fill" }, none);
+    expect(injections).toEqual([{ allFrames: true, frameIds: undefined, files: ["content.js"] }]);
+    expect(sent).toEqual([0]);
+    expect(mergeFill(r).map(o => o.label)).toEqual(["Email"]);
+  });
+
+  test("when one frame is already ready (registered) and another is still on content-boot.js, toFrames upgrades the boot frame and asks both", async () => {
+    const { injections, sent } = bootChrome([
+      { id: 0, ready: false, boot: true, reply: async () => EMPTY_FILL },
+      { id: 5, ready: true, boot: true, scriptable: false, reply: async () => ({ outcomes: [filled("First Name")] }) },
+    ]);
+    const r = await toFrames<FillReply>({ type: "fill" }, reg([5]));
+    expect(injections).toEqual([{ allFrames: undefined, frameIds: [0], files: ["content.js"] }]);
+    expect(sent.sort()).toEqual([0, 5]);
+    expect(r.asked).toBe(2);
+    expect(mergeFill(r).map(o => o.label)).toEqual(["First Name"]);
+  });
+});
+

@@ -546,13 +546,38 @@ async function askTopToShow(tabId: number): Promise<boolean> {
   }
 }
 
+/** In-flight content.js injections from content-boot.js, keyed by `${tabId}:${frameId}`, so concurrent triggers never double-inject. */
+const upgradingFrames = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+
+function clearTabUpgrades(tabId: number): void {
+  const prefix = `${tabId}:`;
+  for (const k of upgradingFrames.keys()) if (k.startsWith(prefix)) upgradingFrames.delete(k);
+}
+
+function upgradeFrame(tabId: number, frameId: number): Promise<{ ok: boolean; error?: string }> {
+  const key = `${tabId}:${frameId}`;
+  const existing = upgradingFrames.get(key);
+  if (existing) return existing;
+  const p: Promise<{ ok: boolean; error?: string }> = chrome.scripting
+    .executeScript({ target: { tabId, frameIds: [frameId] }, files: ["content.js"] })
+    .then(
+      () => ({ ok: true }),
+      (e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }),
+    )
+    .finally(() => {
+      if (upgradingFrames.get(key) === p) upgradingFrames.delete(key);
+    });
+  upgradingFrames.set(key, p);
+  return p;
+}
+
 // Navigation clears a tab's badge; put it back while the question waits, and forget a closed tab's.
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") { void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
+  if (info.status === "loading") { void frameRegistry.forget(tabId); clearTabUpgrades(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
 });
-chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); noFieldsTabs.delete(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
+chrome.tabs.onRemoved.addListener(tabId => { clearFillGate(tabId); clearTabUpgrades(tabId); noFieldsTabs.delete(tabId); void applied.dismiss(tabId); void frameRegistry.forget(tabId); });
 
 /**
  * Count one more fill on each answer used (once per occurrence in `keys`). With the Mac app that is a
@@ -841,6 +866,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
       return { ok: true };
+    }
+    case "upgradeFrame": {
+      if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      return upgradeFrame(ctx.tabId, ctx.frameId);
     }
     case "frames": {
       const tabId = ctx.tabId;

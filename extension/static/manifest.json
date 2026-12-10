@@ -42,7 +42,7 @@
         "https://*.bamboohr.com/*",
         "https://jobs.jobvite.com/*"
       ],
-      "js": ["content.js"],
+      "js": ["content-boot.js"],
       "run_at": "document_idle",
       "all_frames": true
     }

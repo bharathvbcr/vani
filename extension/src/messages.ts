@@ -66,6 +66,8 @@ export type PageToBackground =
   | { type: "jobKey"; url?: string }
   /** A content script started in the sender's frame (frames.ts): the frame is listed for the popup to ask. */
   | { type: "frameReady" }
+  /** Lightweight content-boot.js detected an application form and asks the background to inject full content.js into its frame. */
+  | { type: "upgradeFrame" }
   /** The registered frames of the sender's own tab. */
   | { type: "frames" }
   /** Scraped jobs for Vani (docs/EXTENSION_INGEST.md); `saveSearch` also saves the page as a daily search. Bounds: ingest.ts. `page.url` must be on the sender's origin. */
@@ -223,6 +225,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   appliedMark: optTabId,
   appliedDismiss: optTabId,
   frameReady: () => true,
+  upgradeFrame: () => true,
   frames: optTabId,
   ingestJobs: m => ingestJobsProblem(m) === null,
   coverGet: m => optBudget(m.budgetMs),
@@ -368,6 +371,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedMark: ANY,
   appliedDismiss: ANY,
   frameReady: PAGE,
+  upgradeFrame: PAGE,
   frames: ANY,
   ingestJobs: ANY,
   coverGet: PAGE,

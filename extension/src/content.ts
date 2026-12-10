@@ -2446,8 +2446,6 @@ const resumeOffer = createResumeOffer({
 
 // --- wiring -------------------------------------------------------------------
 
-watchUploads(document); // the owner's own uploads count as attached in the audit even when the page clears the input
-
 let submitUnconfirmed = false;
 
 function controlText(el: Element): string {
@@ -2533,6 +2531,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
 
 if (!window.__vaniApply && !coveredByParent()) {
   window.__vaniApply = true;
+  watchUploads(document); // the owner's own uploads count as attached in the audit even when the page clears the input
   tracker = createTracker({
     doc: document,
     host: location.hostname,

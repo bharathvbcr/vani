@@ -6,7 +6,7 @@
 
 import type { RelevanceResult } from "./relevance";
 import { parseFindFormNote } from "./formnote";
-import { type RepeatApply, parseFindRepeatApply } from "./repeatapply";
+import { type RepeatApply, parseFindRepeatApply } from "./repeatapplyparse";
 
 /** The schema version this build reads (jobview.Version). */
 export const JOB_ROW_VERSION = 1;
