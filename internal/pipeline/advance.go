@@ -59,6 +59,12 @@ var ErrAdvanceFailing = errors.New("advance: postings keep failing a stage")
 type AdvanceReport struct {
 	// Eligible postings were waiting for a stage when the phase started.
 	Eligible int `json:"eligible"`
+	// Paused postings were advanceable by status but skipped because they are
+	// currently unverified (absent, held, stale board, or unrefreshed partial
+	// ingest). They remain open in the ledger.
+	Paused       int `json:"paused,omitempty"`
+	PausedLive   int `json:"paused_live,omitempty"`
+	PausedScored int `json:"paused_scored,omitempty"`
 	// Limit is the per-run cap (config advance_per_run).
 	Limit     int `json:"limit"`
 	Workers   int `json:"workers,omitempty"`
@@ -103,6 +109,12 @@ type AdvancePlan struct {
 	// Select says which records the phase advances, in place of the
 	// pipeline-status rule (Advanceable). Nil keeps it.
 	Select func(ledger.Record) bool
+	// Visibility gates selected/Advanceable records through IsActiveForSurface.
+	// Records that fail visibility are counted in AdvanceReport.Paused (and
+	// PausedLive / PausedScored) instead of Eligible, and stay open in the
+	// ledger. When nil and Select is nil, default liveness checks (MissedRuns
+	// == 0 and no MassMissedSinceKey) still apply.
+	Visibility *VisibilityOptions
 	// Order sorts the selected records in the order they advance, given every
 	// ledger record (it says when each board was first crawled). Nil keeps
 	// ledger order. It only orders (Rule 7): no posting is dropped. It lives
@@ -162,6 +174,12 @@ func Advanceable(r ledger.Record) bool {
 		return true
 	}
 	return false
+}
+
+// AdvanceableActive reports whether r is waiting for a stage (Advanceable) and
+// currently verified as active for surfacing (IsActiveForSurface).
+func AdvanceableActive(r ledger.Record, opts VisibilityOptions) bool {
+	return Advanceable(r) && IsActiveForSurface(r, opts)
 }
 
 // Advance advances up to plan.Limit postings. They go in plan.Order (the
@@ -264,21 +282,43 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 	}
 	recs := deps.Records
 	var todo []ledger.Record
+	var paused, pausedLive, pausedScored int
+	recordPaused := func(r ledger.Record) {
+		paused++
+		switch r.Status {
+		case posting.Live:
+			pausedLive++
+		case posting.Scored:
+			pausedScored++
+		}
+	}
 	for _, r := range recs {
 		if plan.Select != nil {
 			if plan.Select(r) {
+				if plan.Visibility != nil && !IsActiveForSurface(r, *plan.Visibility) {
+					recordPaused(r)
+					continue
+				}
 				todo = append(todo, r)
 			}
 			continue
 		}
 		if Advanceable(r) {
+			var vis VisibilityOptions
+			if plan.Visibility != nil {
+				vis = *plan.Visibility
+			}
+			if !IsActiveForSurface(r, vis) {
+				recordPaused(r)
+				continue
+			}
 			todo = append(todo, r)
 		}
 	}
 	if plan.Order != nil {
 		plan.Order(todo, recs)
 	}
-	rep := AdvanceReport{Eligible: len(todo), Limit: limit}
+	rep := AdvanceReport{Eligible: len(todo), Paused: paused, PausedLive: pausedLive, PausedScored: pausedScored, Limit: limit}
 	if plan.Progress != nil {
 		plan.Progress(0, limit, rep.Eligible)
 	}

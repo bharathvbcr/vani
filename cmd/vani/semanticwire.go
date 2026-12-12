@@ -19,6 +19,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
@@ -934,7 +935,9 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 	return digest.Options{Semantic: semanticRank(m), Rules: rules, TitleRank: titleRank, KBMatch: kb,
 		AgeNeutral: jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies), HalfLifeDays: jobinsight.DefaultScoreHalfLifeDays,
 		Weights: weights, EscalateBelowP: rankEscalateBelowP(cfg), Manual: manual, TopOpen: cfg.DigestTopOpen(), ExploreBelowFold: cfg.DigestExploreBelowFold(),
-		ExploreDropped: cfg.DigestExploreDropped()}, warning
+		ExploreDropped: cfg.DigestExploreDropped(), StaleBoards: readStaleBoardPrefixes(stateDir, cfg.Watchlist, now()),
+		WatchedBoards: pipeline.WatchedPrefixSet(cfg.Watchlist), PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
+		TopOpenMaxAge: cfg.DigestTopOpenMaxAge()}, warning
 }
 
 // attachSemantic opens the lookup matcher into in (jobsinsight.go newInsight)

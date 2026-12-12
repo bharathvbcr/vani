@@ -399,6 +399,42 @@ func staleOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) ([]sta
 	return out, n
 }
 
+// stalePrefixesOf returns the complete set of board key prefixes
+// (sources.Board.KeyPrefix) for every watched board that is stale at at,
+// without applying the maxStaleListed display truncation.
+func stalePrefixesOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) map[string]bool {
+	out := map[string]bool{}
+	for k, b := range watchedHealthKeys(watchlist) {
+		r, ok := doc.Boards[k]
+		if !ok {
+			continue
+		}
+		if _, stale := r.isStale(at); stale {
+			if p := b.KeyPrefix(); p != "" {
+				out[p] = true
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// readStaleBoardPrefixes reads <state>/boards/health.json and returns the
+// complete stale-board prefix set for watchlist at at. Missing or unreadable
+// health files fail safe and return nil.
+func readStaleBoardPrefixes(stateDir string, watchlist []sources.Board, at time.Time) map[string]bool {
+	if stateDir == "" || len(watchlist) == 0 {
+		return nil
+	}
+	doc, ok, _ := loadBoardHealth(boardHealthPath(stateDir))
+	if !ok {
+		return nil
+	}
+	return stalePrefixesOf(doc, watchlist, at)
+}
+
 // encodeBoardHealth is the file's bytes. HTML characters are written as they
 // are (not <), so an entry's size is bounded by its fields' bounds.
 func encodeBoardHealth(doc boardHealthDoc) ([]byte, error) {

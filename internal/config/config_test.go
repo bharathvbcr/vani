@@ -939,11 +939,35 @@ func TestDigestSectionKnobs(t *testing.T) {
 
 func TestDigestKnobsLoadFromJSON(t *testing.T) {
 	var c Config
-	if err := json.Unmarshal([]byte(`{"digest":{"top_open":0,"explore_dropped":3}}`), &c); err != nil {
+	if err := json.Unmarshal([]byte(`{"digest":{"top_open":0,"explore_dropped":3,"top_open_max_age_days":21,"partial_freshness_days":7}}`), &c); err != nil {
 		t.Fatal(err)
 	}
 	if c.DigestTopOpen() != 0 || c.DigestExploreDropped() != 3 || c.DigestExploreBelowFold() != 2 {
 		t.Fatalf("%d/%d/%d", c.DigestTopOpen(), c.DigestExploreBelowFold(), c.DigestExploreDropped())
+	}
+	if c.DigestTopOpenMaxAge() != 21*24*time.Hour || c.PartialFreshnessTTL() != 7*24*time.Hour {
+		t.Fatalf("age/ttl = %v/%v, want 21d/7d", c.DigestTopOpenMaxAge(), c.PartialFreshnessTTL())
+	}
+
+	def := valid()
+	if def.DigestTopOpenMaxAge() != DefaultDigestTopOpenMaxAgeDays*24*time.Hour || def.PartialFreshnessTTL() != DefaultPartialFreshnessDays*24*time.Hour {
+		t.Fatalf("defaults %v/%v", def.DigestTopOpenMaxAge(), def.PartialFreshnessTTL())
+	}
+	zero, over := 0, MaxDigestTopOpenMaxAgeDays+1
+	for name, tc := range map[string]struct {
+		d    Digest
+		want string
+	}{
+		"top_open_max_age zero":    {Digest{TopOpenMaxAgeDays: &zero}, "digest.top_open_max_age_days 0"},
+		"top_open_max_age over":    {Digest{TopOpenMaxAgeDays: &over}, "digest.top_open_max_age_days 366"},
+		"partial_freshness zero":   {Digest{PartialFreshnessDays: &zero}, "digest.partial_freshness_days 0"},
+		"partial_freshness over":   {Digest{PartialFreshnessDays: &over}, "digest.partial_freshness_days 366"},
+	} {
+		cc := valid()
+		cc.Digest = tc.d
+		if err := cc.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
 	}
 }
 

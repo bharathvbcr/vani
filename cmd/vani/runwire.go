@@ -131,6 +131,8 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 			p.Workers = workersOverride
 		}
 		p.Skip = listOnly
+		vis := w.visibilityOptions(now())
+		p.Visibility = &vis
 		// The semantic order reads the cache the warm before the advance phase
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
@@ -139,6 +141,8 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 	case kindInbox:
 		// An inbox poll is not a run and takes no run options; the config's
 		// advance_us_first orders it all the same.
+		vis := w.visibilityOptions(now())
+		p.Visibility = &vis
 		slots := withSlots(p.Limit)
 		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, inboxUSFirst, slots) }
 	}
@@ -280,6 +284,30 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 		pipeline.FillFunnelReport(&rep, runner, w.warnf)
 	}
 	return rep, err
+}
+
+// visibilityOptions builds the pipeline visibility options for this wired app
+// at at, using the run's complete (untruncated) stale-board prefix set when
+// available and falling back to <state>/boards/health.json on disk.
+func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
+	w.mu.Lock()
+	ttl := w.cfg.PartialFreshnessTTL()
+	var stale map[string]bool
+	if w.boards != nil && w.boards.stalePrefixes != nil {
+		stale = w.boards.stalePrefixes
+	}
+	stateDir := w.stateDir
+	w.mu.Unlock()
+	watched := w.wholeWatchlist()
+	if stale == nil {
+		stale = readStaleBoardPrefixes(stateDir, watched, at)
+	}
+	return pipeline.VisibilityOptions{
+		Now:                 at,
+		StaleBoards:         stale,
+		WatchedBoards:       pipeline.WatchedPrefixSet(watched),
+		PartialFreshnessTTL: ttl,
+	}
 }
 
 // skipsAdvance reports whether the run being started is a --list-only one (the
@@ -673,6 +701,9 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		health.fetches = w.fetchSnapshot()
 	}
 	boards.Stale, boards.StaleCount, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
+	if health != nil {
+		boards.stalePrefixes = stalePrefixesOf(health.doc, w.watchedBoards(), at)
+	}
 	for _, s := range boards.Stale {
 		w.warnf("stale board: %s", staleBoardLine(s, at))
 	}
