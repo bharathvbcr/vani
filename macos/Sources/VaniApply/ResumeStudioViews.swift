@@ -109,7 +109,7 @@ struct ResumeStudioTopBar: View {
                 chips
                 Spacer(minLength: 8)
             }
-            HStack(spacing: 8) {
+            WrapLayout(spacing: 8) {
                 Button { Task { await editor.preview() } } label: { Label("Preview", systemImage: "eye") }
                     .disabled(editor.previewBlockedReason != nil)
                     .help(editor.previewBlockedReason ?? "Draw your draft as a page to look at. Nothing is saved and the layout is not measured.")
@@ -135,7 +135,6 @@ struct ResumeStudioTopBar: View {
                         .help("Stop. Your draft is kept.")
                         .accessibilityIdentifier("studio.stop")
                 }
-                Spacer(minLength: 8)
                 Button("Reset to base") { Task { await editor.requestReset() } }
                     .disabled(editor.pool?.base == nil || editor.isFitting)
                     .help(editor.pool?.base == nil ? "Your base selection is not known: the knowledge base could not be checked."
@@ -148,6 +147,7 @@ struct ResumeStudioTopBar: View {
                 .help("Ask Vani again: the versions, the knowledge base check and the posting's keywords. Your draft is kept.")
                 .accessibilityIdentifier("studio.refresh")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

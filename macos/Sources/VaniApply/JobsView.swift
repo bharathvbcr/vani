@@ -40,9 +40,9 @@ struct JobsView: View {
             ActiveFiltersBar()
             HSplitView {
                 JobList()
-                    .frame(minWidth: 300, idealWidth: 380, maxWidth: 560)
+                    .frame(minWidth: 260, idealWidth: 340, maxWidth: 560)
                 JobDetail()
-                    .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxHeight: .infinity)
         }
@@ -73,20 +73,15 @@ struct JobsView: View {
                 FilterMenu()
                     .labelStyle(.titleAndIcon)
                 LocationMenu()
-                    .labelStyle(.titleAndIcon)
                 ExportMenu()
-                    .labelStyle(.titleAndIcon)
                 TriageTopMenu()
-                    .labelStyle(.titleAndIcon)
                 Toggle(isOn: $jobs.showInsights) {
                     Label("Insights", systemImage: "chart.dots.scatter")
                 }
                 .keyboardShortcut("i")
-                .labelStyle(.titleAndIcon)
                 .help("Charts over the roles in this list (⌘I)")
                 Button { jobs.reload() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r")
-                    .labelStyle(.titleAndIcon)
                     .help("Reload the list (⌘R)")
             }
         }
@@ -226,32 +221,46 @@ private struct ViewSwitcher: View {
     @Environment(JobsModel.self) private var jobs
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            capsuleBar(compact: false)
+            capsuleBar(compact: true)
+            ScrollView(.horizontal, showsIndicators: false) {
+                capsuleBar(compact: true)
+            }
+        }
+    }
+
+    private func capsuleBar(compact: Bool) -> some View {
         HStack(spacing: 2) {
-            ForEach(JobView.allCases) { v in tab(v) }
+            ForEach(JobView.allCases) { v in tab(v, compact: compact) }
         }
         .padding(2)
         .background(.quaternary.opacity(0.5), in: Capsule())
+        .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func tab(_ v: JobView) -> some View {
+    private func tab(_ v: JobView, compact: Bool) -> some View {
         let selected = jobs.view == v
         let n = JobListPresentation.count(jobs.page, v)
         let empty = n == 0
         return Button {
             jobs.view = v
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: JobBadge.symbol(for: v)).font(.caption)
+            HStack(spacing: compact ? 4 : 5) {
+                if !compact {
+                    Image(systemName: JobBadge.symbol(for: v)).font(.caption)
+                }
                 Text(v.title)
+                    .lineLimit(1)
                 if let n {
                     Text(n.formatted())
                         .font(.caption2.weight(.medium).monospacedDigit())
-                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .padding(.horizontal, compact ? 4 : 5).padding(.vertical, 1)
                         .background(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.16), in: Capsule())
                 }
             }
             .foregroundStyle(selected ? Color.primary : (empty ? Color.secondary.opacity(0.55) : Color.secondary))
-            .padding(.horizontal, 10).padding(.vertical, 4)
+            .padding(.horizontal, compact ? 7 : 10).padding(.vertical, 4)
             .background {
                 if selected { Capsule().fill(.background).shadow(color: .black.opacity(0.12), radius: 1, y: 0.5) }
             }
@@ -1950,7 +1959,7 @@ private struct JobDetailContent: View {
         .help("Record whether you would apply to this posting, for the weekly audit")
         if let pending, state == nil {
             // No keyboard shortcuts here: bare digits would fire while typing in the search field.
-            HStack(spacing: 6) {
+            WrapLayout(spacing: 6) {
                 Text("\(pending.title): what kept it from a yes?").font(.callout).foregroundStyle(.secondary)
                 ForEach(AuditReason.allCases, id: \.self) { r in
                     Button(r.title) { Task { await jobs.giveWouldApplyReason(job.key, r) } }
@@ -1962,8 +1971,8 @@ private struct JobDetailContent: View {
                     .controlSize(.small)
                 Button("Cancel", role: .cancel) { jobs.cancelWouldApplyReason(job.key) }
                     .controlSize(.small)
-                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(busy)
         }
     }
@@ -2862,53 +2871,5 @@ private struct ScoreBar: View {
         case 35...: .accentColor
         default: .secondary
         }
-    }
-}
-
-/// Lays chips out in rows, wrapping at the proposed width.
-struct WrapLayout: Layout {
-    var spacing: CGFloat = 4
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(proposal.width ?? .infinity, subviews)
-        let width = rows.map(\.width).max() ?? 0
-        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
-        return CGSize(width: width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in arrange(bounds.width, subviews) {
-            var x = bounds.minX
-            for i in row.items {
-                let size = subviews[i].sizeThatFits(.unspecified)
-                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-                x += size.width + spacing
-            }
-            y += row.height + spacing
-        }
-    }
-
-    private struct Row {
-        var items: [Int] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func arrange(_ maxWidth: CGFloat, _ subviews: Subviews) -> [Row] {
-        var rows: [Row] = [Row()]
-        for i in subviews.indices {
-            let size = subviews[i].sizeThatFits(.unspecified)
-            let needed = rows[rows.count - 1].items.isEmpty ? size.width : rows[rows.count - 1].width + spacing + size.width
-            if needed > maxWidth, !rows[rows.count - 1].items.isEmpty {
-                rows.append(Row())
-            }
-            var r = rows[rows.count - 1]
-            r.width = r.items.isEmpty ? size.width : r.width + spacing + size.width
-            r.height = max(r.height, size.height)
-            r.items.append(i)
-            rows[rows.count - 1] = r
-        }
-        return rows.filter { !$0.items.isEmpty }
     }
 }
