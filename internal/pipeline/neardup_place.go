@@ -186,30 +186,52 @@ func placeFitOf(b, e *placeParse) placeFit {
 // crossBoardPlaceFit is the directional place test for a same-company pair
 // across two different job boards (subject folding onto survivor). Unlike a
 // blind symmetric placeFitOf, it rejects folding whenever the subject
-// introduces a city or state absent from the survivor; reverse placeState
-// matching is allowed only when the survivor names no finer city and every
-// parsed place in the subject belongs to a state named by the survivor.
+// introduces a city, state, or country absent from the survivor; state-survivor
+// matching is allowed only via placeFitsStateSurvivor.
 func crossBoardPlaceFit(subject, survivor *placeParse) placeFit {
 	if fit := placeFitOf(subject, survivor); fit != placeConflict {
 		return fit
 	}
-	if len(subject.loc.Places) == 0 || len(survivor.loc.Places) == 0 {
+	return placeFitsStateSurvivor(subject, survivor)
+}
+
+// placeFitsStateSurvivor covers the directional cross-board "state then city"
+// case where subj names one or more places inside US state(s) that surv names
+// as state-only places (Area == ""), without introducing any unknown country,
+// any country missing from surv, or a conflicting explicit RemoteScope.
+func placeFitsStateSurvivor(subj, surv *placeParse) placeFit {
+	if len(subj.loc.Places) == 0 || len(surv.loc.Places) == 0 {
 		return placeConflict
 	}
-	for i, p := range survivor.loc.Places {
-		if p.Area != "" || survivor.states[i] == "" {
+	if subj.side.unknownCountry || surv.side.unknownCountry {
+		return placeConflict
+	}
+	if subj.loc.RemoteScope != "" && surv.loc.RemoteScope != "" {
+		if bs, es := remoteScopeKey(subj.loc.RemoteScope), remoteScopeKey(surv.loc.RemoteScope); bs != "" && es != "" && bs != es {
 			return placeConflict
 		}
 	}
-	for _, st := range subject.states {
-		if st == "" || !slices.Contains(survivor.states, st) {
+	for _, c := range subj.side.countries {
+		if !slices.Contains(surv.side.countries, c) {
 			return placeConflict
 		}
 	}
-	if placeFitOf(survivor, subject) == placeState {
-		return placeState
+	for _, st := range subj.states {
+		if st == "" {
+			return placeConflict
+		}
+		covered := false
+		for j, p := range surv.loc.Places {
+			if p.Area == "" && surv.states[j] == st {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return placeConflict
+		}
 	}
-	return placeConflict
+	return placeState
 }
 
 // minAreaRunes is the shortest area the area-text fit looks for.
