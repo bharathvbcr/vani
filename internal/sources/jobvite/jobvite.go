@@ -94,6 +94,7 @@ type Stats struct {
 	Deferred    int `json:"deferred,omitempty"`
 	Gone        int `json:"gone,omitempty"`
 	Unanswered  int `json:"unanswered,omitempty"`
+	Bad         int `json:"bad,omitempty"`
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -313,7 +314,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +381,7 @@ func parseDetail(doc string, b sources.Board, r row, key posting.Key, addr strin
 	}
 	desc := htmltext.Text(doc[start:start+end], srcutil.MaxDescription-len(lead))
 	if strings.TrimSpace(desc) == "" {
-		return posting.Posting{}, fmt.Errorf("%w: job %s has an empty description", ErrShape, r.id)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s has an empty description", ErrShape, r.id))
 	}
 	return posting.Posting{
 		Key:         key,

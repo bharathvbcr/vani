@@ -123,6 +123,7 @@ type Stats struct {
 	Deferred   int `json:"deferred,omitempty"`
 	Gone       int `json:"gone,omitempty"`
 	Unanswered int `json:"unanswered,omitempty"`
+	Bad        int `json:"bad,omitempty"`
 }
 
 // Options turn on the bounded detail step (NewWith).
@@ -411,7 +412,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		},
 		FetchErr: func(i int, err error) error { return fmt.Errorf("job %s: %w", rows[i].id, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -487,11 +488,11 @@ func (j ldJob) posting(b sources.Board, r row, key posting.Key, seen time.Time) 
 	}
 	title := line(j.Title)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty title for job %s", ErrShape, r.id)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: empty title for job %s", ErrShape, r.id))
 	}
 	posted, err := jsonld.ParseDate(strings.TrimSpace(j.DatePosted))
 	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: job %s: %v", ErrShape, r.id, err))
 	}
 	remote := strings.EqualFold(strings.TrimSpace(j.JobLocationType), "TELECOMMUTE")
 	flags := make([]string, 0, len(j.EmploymentType)+1)

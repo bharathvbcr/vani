@@ -94,6 +94,9 @@ type Stats struct {
 	// (srcutil.DetailMisses): a stored one was returned as stored, a new one
 	// was left for a later run like a deferred one.
 	Unanswered int `json:"unanswered,omitempty"`
+	// Bad positions returned a malformed detail row and were skipped via
+	// Rows.Bad when a BadRowSink was installed.
+	Bad int `json:"bad,omitempty"`
 }
 
 // Options configures NewWith.
@@ -205,7 +208,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		},
 		DoneErr: func(err error) error { return fmt.Errorf("apple %q: %w", b.Token, err) },
 	}.Run(ctx)
-	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
+	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered, st.Bad = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered, res.Bad
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +421,7 @@ func (s *source) detail(ctx context.Context, b sources.Board, r row, seen time.T
 		return posting.Posting{}, err
 	}
 	if jd.PositionID != r.position {
-		return posting.Posting{}, fmt.Errorf("%w: details page is position %q, the search row named %q", ErrShape, jd.PositionID, r.position)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: details page is position %q, the search row named %q", ErrShape, jd.PositionID, r.position))
 	}
 	return jd.posting(b, u, seen)
 }
@@ -455,19 +458,19 @@ var positionID = regexp.MustCompile(`^[0-9]{1,15}$`)
 
 func (jd jobsData) posting(b sources.Board, u string, seen time.Time) (posting.Posting, error) {
 	if !positionID.MatchString(jd.PositionID) {
-		return posting.Posting{}, fmt.Errorf("%w: position id %q", ErrShape, jd.PositionID)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: position id %q", ErrShape, jd.PositionID))
 	}
 	key, err := posting.AppleKey(b.Token, jd.PositionID)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.MarkBadRow(err)
 	}
 	title := srcutil.Title(jd.PostingTitle)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty postingTitle", ErrShape)
+		return posting.Posting{}, srcutil.MarkBadRow(fmt.Errorf("%w: empty postingTitle", ErrShape))
 	}
 	posted, err := srcutil.ParseTime("postDateInGMT", jd.PostDateInGMT)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.MarkBadRow(err)
 	}
 	var locs []string
 	for _, l := range jd.Locations {

@@ -8,11 +8,12 @@ import (
 )
 
 const (
-	shellMinVisibleBytes     = 120
-	shellPlaceholderMaxBytes = 300
-	shellChromePercent       = 85
-	botWallMaxBytes          = 1024
-	shellTextCap             = botWallMaxBytes
+	shellMinVisibleBytes      = 120
+	shellPlaceholderMaxBytes  = 300
+	shellChromePercent        = 85
+	botWallMaxBytes           = 1024
+	botWallAmbiguousMainBytes = 60
+	shellTextCap              = botWallMaxBytes
 )
 
 var loadingPlaceholders = []string{
@@ -43,7 +44,7 @@ var loadingPlaceholders = []string{
 	"initializing…",
 }
 
-var botWallPhrases = []string{
+var highConfidenceBotWallPhrases = []string{
 	// Challenge and JS-gate phrases shared with loadingPlaceholders.
 	"please wait",
 	"enable javascript",
@@ -61,10 +62,7 @@ var botWallPhrases = []string{
 	"verify you're human",
 	"human verification",
 	"attention required",
-	"access denied",
 	"access to this page has been denied",
-	"ddos protection",
-	"bot protection",
 	"checking if the site connection is secure",
 	"performing security verification",
 	"please enable cookies",
@@ -77,11 +75,20 @@ var botWallPhrases = []string{
 	"not a robot",
 	"complete the captcha",
 	"solve the captcha",
-	"captcha",
 	"unusual traffic",
 	"automated access",
 	"you have been blocked",
 	"sorry, you have been blocked",
+}
+
+// ambiguousBotWallPhrases also appear legitimately in short security job
+// descriptions, so they only trigger isBotWall when the page lacks
+// job-posting structure or uses the phrase as a standalone <title>.
+var ambiguousBotWallPhrases = []string{
+	"ddos protection",
+	"bot protection",
+	"captcha",
+	"access denied",
 }
 
 type shellMetrics struct {
@@ -355,7 +362,27 @@ func (m shellMetrics) isBotWall() bool {
 	if m.nonChromeBytes > botWallMaxBytes {
 		return false
 	}
-	return hasBotWallPhrase(m.nonChromeText) || hasBotWallPhrase(m.titleText)
+	if hasHighConfidenceBotWallPhrase(m.nonChromeText) || hasHighConfidenceBotWallPhrase(m.titleText) {
+		return true
+	}
+	if !hasAmbiguousBotWallPhrase(m.nonChromeText) && !hasAmbiguousBotWallPhrase(m.titleText) {
+		return false
+	}
+	if isStandaloneAmbiguousTitle(m.titleText) {
+		return true
+	}
+	return m.mainArticleBytes < botWallAmbiguousMainBytes && !m.hasLink
+}
+
+// isExtractedBotChallenge reports whether owner-extracted posting fields still
+// contain a high-confidence bot wall or loading placeholder (for example when
+// broad selectors like "h1" and "p" match a challenge interstitial).
+func isExtractedBotChallenge(title, desc string) bool {
+	if len(desc) > botWallMaxBytes {
+		return false
+	}
+	return hasHighConfidenceBotWallPhrase(desc) || hasHighConfidenceBotWallPhrase(title) ||
+		hasLoadingPlaceholder(desc) || hasLoadingPlaceholder(title)
 }
 
 func hasLoadingPlaceholder(s string) bool {
@@ -371,12 +398,33 @@ func hasLoadingPlaceholder(s string) bool {
 	return false
 }
 
-func hasBotWallPhrase(s string) bool {
+func hasHighConfidenceBotWallPhrase(s string) bool {
+	return hasAnyPhrase(s, highConfidenceBotWallPhrases)
+}
+
+func hasAmbiguousBotWallPhrase(s string) bool {
+	return hasAnyPhrase(s, ambiguousBotWallPhrases)
+}
+
+func isStandaloneAmbiguousTitle(s string) bool {
+	lc := strings.ToLower(strings.Trim(strings.TrimSpace(s), "!.:|-—– "))
+	if lc == "" {
+		return false
+	}
+	for _, pat := range ambiguousBotWallPhrases {
+		if lc == pat {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyPhrase(s string, phrases []string) bool {
 	lc := strings.ToLower(strings.TrimSpace(s))
 	if lc == "" {
 		return false
 	}
-	for _, pat := range botWallPhrases {
+	for _, pat := range phrases {
 		if strings.Contains(lc, pat) {
 			return true
 		}
