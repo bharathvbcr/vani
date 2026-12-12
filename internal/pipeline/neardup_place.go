@@ -19,11 +19,12 @@ const (
 	// that names a country, reads this way too, as does a gap in
 	// internal/location's parse: uncertain keeps both.
 	placeConflict placeFit = iota
-	// placeEqual: equal under looseLocation, the test every pair passes.
+	// placeEqual: equal under looseLocation, the test every pair passes, or two
+	// place-less remote scopes that normalize to the same RemoteScope.
 	placeEqual
 	// placeUnnamed: one side names nothing at all: empty, a bare "Remote", a
-	// work mode, or other text internal/location reads as no place and no
-	// country.
+	// work mode, or other text internal/location reads as no place, no country,
+	// and no remote scope.
 	placeUnnamed
 	// placeCountry: one side names only countries (a country, or remote
 	// scoped to one), and the other names a place in one of them.
@@ -55,10 +56,15 @@ func placeFitWidens(f placeFit) bool { return f == placeState || f == placeArea 
 // one city of several) or marks remote what the employer does not. It never
 // crosses a country:
 //
-//   - a side that names nothing at all fits anything;
+//   - a side that names nothing at all (no place, no country, and no remote
+//     scope) fits anything;
 //   - when either side names a country, both must name countries, share at
-//     least one, and name no place whose country cannot be told; a side that
-//     names only countries then fits;
+//     least one, and name no place or remote scope whose country cannot be
+//     told (regional remote scopes such as "Remote - Europe", "Remote -
+//     Americas", or "Remote (Anywhere)" are unknown-country scopes, not
+//     unnamed locations); a side that names only countries then fits;
+//   - two place-less regional remote scopes fit only when both normalize to
+//     the same RemoteScope; any other place-less regional scope conflicts;
 //   - otherwise every place the job board names must be one of the
 //     employer's (or the places are the same and only the remote flag
 //     differs);
@@ -151,6 +157,12 @@ func placeFitOf(b, e *placeParse) placeFit {
 		}
 	}
 	kb, ke := b.keys, e.keys
+	if len(kb) == 0 || len(ke) == 0 {
+		if len(kb) == 0 && len(ke) == 0 && b.loc.RemoteScope != "" && b.loc.RemoteScope == e.loc.RemoteScope {
+			return placeEqual
+		}
+		return placeConflict
+	}
 	if slices.Equal(kb, ke) {
 		if bs, es := remoteScopeKey(b.loc.RemoteScope), remoteScopeKey(e.loc.RemoteScope); bs != "" && es != "" && bs != es {
 			return placeConflict
@@ -277,15 +289,16 @@ type placeSide struct {
 	// a US state is the US, a city of the country tables its country, a
 	// remote scope that names a country).
 	countries []string
-	// unknownCountry: some place names no country that can be told (an
-	// unknown town, a region such as "Europe", an ambiguous name).
+	// unknownCountry: some place or remote scope names no country that can be
+	// told (an unknown town, a region such as "Europe", a regional remote
+	// scope such as "Remote - Europe" or "Remote (Anywhere)", an ambiguous name).
 	unknownCountry bool
 	// specific: some place names more than a country (a city or a state).
 	specific bool
 }
 
-// nothing reports whether the side names no place and no country.
-func (s placeSide) nothing() bool { return s.places == 0 && len(s.countries) == 0 }
+// nothing reports whether the side names no place, no country, and no remote scope.
+func (s placeSide) nothing() bool { return s.places == 0 && len(s.countries) == 0 && !s.unknownCountry }
 
 func readPlaceSide(l location.Location) placeSide {
 	s := placeSide{places: len(l.Places), countries: location.Countries(l)}
@@ -301,6 +314,15 @@ func readPlaceSide(l location.Location) placeSide {
 			if o.Country == "" {
 				s.unknownCountry = true
 			}
+		}
+	}
+	for _, tok := range strings.Split(l.RemoteScope, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if _, ok := location.CanonicalCountry(tok); !ok {
+			s.unknownCountry = true
 		}
 	}
 	return s
