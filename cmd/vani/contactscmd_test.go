@@ -176,6 +176,33 @@ func TestContactsServeDownChooseDoesNotPass(t *testing.T) {
 	}
 }
 
+// When the owner identity cannot be loaded (Jarvis installed but not answering),
+// choose must report not_run, not a policy "skipped": Fill latches the route
+// down only on not_run.
+func TestContactsChooseIdentityLoadFailureIsNotRun(t *testing.T) {
+	prev := openCatalog
+	openCatalog = func() catalog {
+		return &fakeCatalog{err: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis serve did not answer"}}
+	}
+	models := 0
+	prevModels := contactModels
+	contactModels = func(context.Context, *env) (contacts.Asker, contacts.Asker, error) {
+		models++
+		return &scriptAsk{rd: decide.SlotReading{Reading: decide.Answered, Value: "email"}}, nil, nil
+	}
+	t.Cleanup(func() {
+		openCatalog = prev
+		contactModels = prevModels
+	})
+	code, out, _ := runContacts(t, `{"op":"choose","label":"Hobby","kind":"text"}`)
+	if code != 0 || models != 0 || !strings.Contains(out, `"not_run"`) || strings.Contains(out, `"skipped"`) {
+		t.Fatalf("code %d models %d out %s", code, models, out)
+	}
+	if !strings.Contains(out, contacts.NotRunNote) {
+		t.Fatalf("missing the did-not-run note: %s", out)
+	}
+}
+
 func TestContactsEmptyCatalogDoesNotStartAModel(t *testing.T) {
 	prev := openCatalog
 	openCatalog = func() catalog { return &fakeCatalog{} }

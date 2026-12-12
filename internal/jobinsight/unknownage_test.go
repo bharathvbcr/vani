@@ -86,9 +86,9 @@ func TestUnknownAgeDaysWeight(t *testing.T) {
 	in := googleShaped(0)
 	in.HalfLifeDays = 30
 	w := DefaultWeights()
-	want := w.FreshFloor + (1-w.FreshFloor)*math.Exp2(-unknownAgeHalfLives) // 1.5 resolved half-lives
+	want := w.FreshFloor + (1-w.FreshFloor)*math.Exp2(-unknownAgeHalfLives)
 	if got := ScoreWith(in, w).Fresh; math.Abs(got-want) > 1e-9 {
-		t.Errorf("unset: fresh %.4f, want %.4f (1.5 half-lives of 30 days)", got, want)
+		t.Errorf("unset: fresh %.4f, want %.4f (%.2f half-lives of 30 days)", got, want, unknownAgeHalfLives)
 	}
 	w.UnknownAgeDays = 60
 	if got, want := ScoreWith(in, w).Fresh, w.FreshFloor+(1-w.FreshFloor)*0.25; math.Abs(got-want) > 1e-9 {
@@ -148,5 +148,30 @@ func TestInputsForUnknownAgeCarriesSeenDays(t *testing.T) {
 	}
 	if in := InputsFor(zero, c); in.AgeKnown || in.SeenKnown {
 		t.Errorf("no dates at all must carry no first sighting: %+v", in)
+	}
+}
+
+// Calibrated undated freshness avoids both the 48.5% Day-0 cut (SeenKnown) and
+// the 75% collapse (no sighting date), while staying strictly below Day-0 dated
+// postings and at or below DefaultNeutralFresh.
+func TestUndatedFreshnessBounds(t *testing.T) {
+	w := DefaultWeights()
+	if w.FreshFloor < 0.30 || w.FreshFloor >= 0.50 {
+		t.Errorf("FreshFloor %.2f outside calibrated range [0.30, 0.50)", w.FreshFloor)
+	}
+	day0Seen := ScoreWith(googleShaped(0), w)
+	day0DatedIn := googleShaped(0)
+	day0DatedIn.AgeKnown, day0DatedIn.AgeDays, day0DatedIn.SeenKnown = true, 0, false
+	day0Dated := ScoreWith(day0DatedIn, w)
+	noDates := ScoreWith(Inputs{AgeDays: -1}, w)
+
+	if day0Seen.Fresh < 0.65 || day0Seen.Fresh > DefaultNeutralFresh {
+		t.Errorf("Day-0 SeenKnown undated fresh %.4f outside [0.65, %.2f]", day0Seen.Fresh, DefaultNeutralFresh)
+	}
+	if !(day0Dated.Fresh > day0Seen.Fresh) {
+		t.Errorf("Day-0 dated fresh %.4f must exceed Day-0 SeenKnown undated fresh %.4f", day0Dated.Fresh, day0Seen.Fresh)
+	}
+	if noDates.Fresh != w.FreshFloor {
+		t.Errorf("no-date undated fresh %.4f, want FreshFloor %.4f", noDates.Fresh, w.FreshFloor)
 	}
 }

@@ -187,9 +187,10 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 		return nil
 	}
 	var (
-		mu       sync.Mutex
-		wg       sync.WaitGroup
-		panicked any
+		mu          sync.Mutex
+		wg          sync.WaitGroup
+		panicked    any
+		rateLimited bool
 	)
 	// A panic in a worker (an injected Doer, say) is carried back to this
 	// goroutine and re-raised once every worker has stopped, so the board's
@@ -218,12 +219,12 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 					return
 				}
 				mu.Lock()
-				stop := st.Failed >= maxFormFailures
+				stop := rateLimited || st.Failed >= maxFormFailures
+				if stop {
+					st.Skipped++
+				}
 				mu.Unlock()
 				if stop {
-					mu.Lock()
-					st.Skipped++
-					mu.Unlock()
 					continue
 				}
 				if r.left.Add(-1) < 0 {
@@ -239,6 +240,14 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 				case errors.Is(err, srcutil.ErrBoardNotFound):
 					mu.Lock()
 					st.NotFound++
+					mu.Unlock()
+				case errors.Is(err, srcutil.ErrRateLimited):
+					mu.Lock()
+					rateLimited = true
+					st.Skipped++
+					if st.FirstError == "" {
+						st.FirstError = err.Error()
+					}
 					mu.Unlock()
 				case err != nil:
 					mu.Lock()

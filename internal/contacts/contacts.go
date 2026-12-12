@@ -105,15 +105,27 @@ type Field struct {
 var extraSecret = regexp.MustCompile(`(?i)\b(password|passcode|pin|national id|national identification|tax id|taxpayer|itin|social insurance|national insurance)\b`)
 
 // Blocked is a field this path must not ask a model about: work authorization,
-// consent, self-identification, or a secret.
-func Blocked(f Field) bool {
+// consent, self-identification, a secret, a contact-shaped label, or a label
+// matching any injected owner-identity predicate.
+func Blocked(f Field, hasIdentifying ...func(string) bool) bool {
 	if f.Kind == "password" {
 		return true
 	}
 	if fieldtriage.Sensitive(f.Label) != "" {
 		return true
 	}
-	return extraSecret.MatchString(f.Label)
+	if fieldtriage.PersonalShape(f.Label) {
+		return true
+	}
+	if extraSecret.MatchString(f.Label) {
+		return true
+	}
+	for _, fn := range hasIdentifying {
+		if fn != nil && fn(f.Label) {
+			return true
+		}
+	}
+	return false
 }
 
 // Question is the closed choice over the stored keys plus none.
@@ -165,11 +177,11 @@ func DescriptionsFor(q decide.Question) map[string]map[string]string {
 
 // Choose lists stored keys, asks the decision route, and asks Claude only when
 // that route abstains. A value is fetched only for a chosen catalog key.
-func Choose(ctx context.Context, f Field, store Store, route, claude Asker) Result {
+func Choose(ctx context.Context, f Field, store Store, route, claude Asker, hasIdentifying ...func(string) bool) Result {
 	if err := ctx.Err(); err != nil {
 		return notRun("deadline")
 	}
-	if Blocked(f) {
+	if Blocked(f, hasIdentifying...) {
 		return Result{Status: Skipped, Detail: "blocked"}
 	}
 	keys, err := store.List(ctx)
