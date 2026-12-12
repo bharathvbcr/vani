@@ -545,6 +545,12 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		return nil, err
 	}
 	r.Funnel = buildFunnel(w.cfg, !r.SkipScoring, nspend, notesRelevance(w.cfg, w.stateDir, w.led.All, w.warnf))
+	if r.Funnel.Notes != nil {
+		r.Funnel.Notes.OnPause = func(reason string) {
+			w.warnf("%s", reason)
+			w.noteExplain(explainPaused, reason)
+		}
+	}
 	return r, nil
 }
 
