@@ -11,6 +11,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
+	"github.com/bharathvbcr/Vani/internal/sources/himalayas"
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
 	"github.com/bharathvbcr/Vani/internal/sources/jobvite"
 	"github.com/bharathvbcr/Vani/internal/sources/meta"
@@ -209,6 +210,10 @@ func zipRecruiterFetch(st ziprecruiter.Stats) boardFetch {
 
 func remoteOKFetch(st remoteok.Stats) boardFetch {
 	return boardFetch{Windowed: st.Windowed}
+}
+
+func himalayasFetch(st himalayas.Stats) boardFetch {
+	return boardFetch{Short: st.Tolerated}
 }
 
 func smartRecruitersFetch(st smartrecruiters.Stats) boardFetch {

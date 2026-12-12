@@ -66,6 +66,7 @@ var jsonLeaves = []jsonLeaf{
 	{"config exclude", jsonAlways, ""},
 	{"config models", jsonAlways, ""},
 	{"watchlist list", jsonFlag, ""},
+	{"source verify", jsonFlag, ""},
 	{"watchlist add", jsonFlag, ""},
 	{"watchlist remove", jsonFlag, ""},
 	{"watchlist domain", jsonFlag, ""},
