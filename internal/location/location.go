@@ -421,10 +421,18 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 		return Place{Region: bounded(strings.Join(region, ", "))}, true, scope
 	}
 
-	// A US state: the last word of a lone part written as a code ("El Paso
-	// TX", "Washington DC"), or the last part ("El Paso, TX", "Austin, Texas").
+	// A US state: hyphenated US-ST-City ("US-NY-New York"), reversed
+	// "United States - NY New York", the last word of a lone part written as a
+	// code ("El Paso TX", "Washington DC"), redundant state name + USPS code
+	// pairs with a distinct leading city ("Buffalo, New York (NY)",
+	// "Albany, New York, NY", "Albany, NY (New York) (HQ)",
+	// "Rochester, New York (NY) (HQ)"), or the last part ("El Paso, TX",
+	// "Austin, Texas").
 	if usOnly {
 		if len(parts) == 1 {
+			if p, ok := parseHyphenUSPlace(parts[0]); ok {
+				return p, true, scopeOr(scope, "US")
+			}
 			if i := strings.LastIndexByte(parts[0], ' '); i > 0 && (len(parts[0])-i-1 == 2 || strings.HasPrefix(parts[0][i+1:], "D.C")) {
 				if code, ok := stateOf(parts[0][i+1:]); ok {
 					if scope != "US" && isCountryCity(code, parts[0][i+1:], parts[0][:i]) {
@@ -432,6 +440,25 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 					}
 					return Place{Area: bounded(parts[0][:i]), State: code}, true, scopeOr(scope, "US")
 				}
+			}
+		}
+		if len(parts) == 2 {
+			if s, ok := scopeOf(parts[0]); ok && s == "US" {
+				if p, ok := parseCodeLeadingCity(parts[1]); ok {
+					return p, true, "US"
+				}
+			}
+		}
+		if len(parts) >= 4 && tailAffix[NormArea(parts[len(parts)-1])] {
+			if code, ok := redundantStatePair(parts[len(parts)-3], parts[len(parts)-2]); ok {
+				area := strings.Join(parts[:len(parts)-3], ", ")
+				return Place{Area: bounded(area), State: code}, true, scopeOr(scope, "US")
+			}
+		}
+		if len(parts) >= 3 {
+			if code, ok := redundantStatePair(parts[len(parts)-2], parts[len(parts)-1]); ok {
+				area := strings.Join(parts[:len(parts)-2], ", ")
+				return Place{Area: bounded(area), State: code}, true, scopeOr(scope, "US")
 			}
 		}
 		if code, ok := stateOf(parts[len(parts)-1]); ok {
@@ -454,6 +481,57 @@ func parseSegment(seg string, remote bool) (Place, bool, string) {
 	// Elsewhere: the first part is the area and the rest is the region.
 	rest := append(slices.Clone(parts[1:]), region...)
 	return Place{Area: bounded(parts[0]), Region: bounded(strings.Join(rest, ", "))}, true, scope
+}
+
+// parseHyphenUSPlace parses a hyphenated US state-city code such as
+// "US-NY-New York", "US-WA-Bellevue", or "US-NC-Winston-Salem".
+func parseHyphenUSPlace(part string) (Place, bool) {
+	country, rest, ok := strings.Cut(part, "-")
+	if !ok {
+		return Place{}, false
+	}
+	statePart, city, ok := strings.Cut(rest, "-")
+	if !ok {
+		return Place{}, false
+	}
+	country = strings.TrimSpace(country)
+	statePart = strings.TrimSpace(statePart)
+	city = strings.TrimSpace(city)
+	if city == "" || !isStateCode(statePart) {
+		return Place{}, false
+	}
+	if s, ok := scopeOf(country); !ok || s != "US" || !hasUSToken(country) {
+		return Place{}, false
+	}
+	return Place{Area: bounded(city), State: strings.TrimSuffix(statePart, ".")}, true
+}
+
+// parseCodeLeadingCity parses a reversed "<USPS code> <City>" part such as
+// "NY New York" when preceded by a US country scope.
+func parseCodeLeadingCity(part string) (Place, bool) {
+	i := strings.IndexByte(part, ' ')
+	if i != 2 || !isStateCode(part[:2]) {
+		return Place{}, false
+	}
+	city := strings.TrimSpace(part[i+1:])
+	if city == "" {
+		return Place{}, false
+	}
+	return Place{Area: bounded(city), State: part[:2]}, true
+}
+
+// redundantStatePair reports whether two adjacent parts name the same US state
+// (typically a state name and its USPS code, such as "New York" and "NY").
+func redundantStatePair(a, b string) (string, bool) {
+	ca, oka := stateOf(a)
+	if !oka {
+		return "", false
+	}
+	cb, okb := stateOf(b)
+	if !okb || ca != cb {
+		return "", false
+	}
+	return ca, true
 }
 
 // scopeList joins parts that are all scopes or US states, at least one of

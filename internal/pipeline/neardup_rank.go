@@ -60,9 +60,80 @@ func subjectOf(st posting.Status, tier int8) subjKind {
 	return notSubject
 }
 
-// nearDupRank orders postings by (tier, first seen, key).
+// placeCoverage summarizes a posting's location specificity and breadth for
+// ranking untriaged job-board postings (subjOpen in tierJobBoard). Broader or
+// more specific non-conflicting copies rank ahead of narrower, state-only, or
+// country-only copies so the richer listing survives without losing cities.
+type placeCoverage struct {
+	specificPlaces int // distinct non-country-only places (cities or US states)
+	cities         int // distinct places with a non-empty city/area
+	countries      int // distinct canonical countries
+	remoteScopes   int // distinct normalized remote scope tokens
+}
+
+func placeCoverageOf(pl *placeParse) placeCoverage {
+	if pl == nil {
+		return placeCoverage{}
+	}
+	var c placeCoverage
+	for _, p := range pl.loc.Places {
+		if countryOnly(p) {
+			continue
+		}
+		c.specificPlaces++
+		if p.Area != "" {
+			c.cities++
+		}
+	}
+	c.countries = len(pl.side.countries)
+	c.remoteScopes = len(remoteScopeTokens(pl.loc.RemoteScope))
+	return c
+}
+
+// comparePlaceCoverage orders higher coverage first (descending).
+func comparePlaceCoverage(a, b placeCoverage) int {
+	return cmp.Or(
+		cmp.Compare(b.specificPlaces, a.specificPlaces),
+		cmp.Compare(b.cities, a.cities),
+		cmp.Compare(b.countries, a.countries),
+		cmp.Compare(b.remoteScopes, a.remoteScopes),
+	)
+}
+
+func rankPlace(d *dupRec) *placeParse {
+	if d.pl != nil {
+		return d.pl
+	}
+	return d.place()
+}
+
+// nearDupRank orders postings by tier (employer before job board), then for
+// job-board postings keeps already-digested postings ahead of untriaged ones
+// and ranks untriaged postings by place coverage descending, breaking ties by
+// (first seen, key). Because every key is a pure per-record tuple, the order
+// is a strict weak ordering.
 func nearDupRank(a, b *dupRec) int {
-	return cmp.Or(cmp.Compare(a.tier, b.tier), a.rec.FirstSeen.Compare(b.rec.FirstSeen), cmp.Compare(a.rec.Key, b.rec.Key))
+	if c := cmp.Compare(a.tier, b.tier); c != 0 {
+		return c
+	}
+	if a.tier == tierJobBoard {
+		aOpen, bOpen := 0, 0
+		if a.subj == subjOpen {
+			aOpen = 1
+		}
+		if b.subj == subjOpen {
+			bOpen = 1
+		}
+		if c := cmp.Compare(aOpen, bOpen); c != 0 {
+			return c
+		}
+		if a.subj == subjOpen {
+			if c := comparePlaceCoverage(placeCoverageOf(rankPlace(a)), placeCoverageOf(rankPlace(b))); c != 0 {
+				return c
+			}
+		}
+	}
+	return cmp.Or(a.rec.FirstSeen.Compare(b.rec.FirstSeen), cmp.Compare(a.rec.Key, b.rec.Key))
 }
 
 // decideOrder is the subjects of recs (sorted by nearDupRank), in the order

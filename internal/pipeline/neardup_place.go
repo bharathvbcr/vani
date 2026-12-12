@@ -74,10 +74,9 @@ func placeFitWidens(f placeFit) bool { return f == placeState || f == placeArea 
 //     minAreaRunes) written as whole words in the other side's location text
 //     fits (placeArea). A phrase that is the searched side's own state code,
 //     state name or region counts only when it is also one of that side's
-//     areas — or, for a state name, when the same place also names the state
-//     by its USPS code — so a state-only mention never stands in for a city
-//     ("New York, New York, USA" fits "United States - NY New York", but not
-//     "Yorktown Heights, New York, United States").
+//     areas, so a state-only mention never stands in for a city ("New York,
+//     New York, USA" fits "United States - NY New York", but not "Yorktown
+//     Heights, New York, United States" or "Buffalo, New York (NY)").
 //
 // Anything else is a conflict. It reads internal/location's parse of each side
 // and is bounded as that parse is.
@@ -142,10 +141,52 @@ func distinctStates(states []string) []string {
 	return out
 }
 
+// remoteScopeTokens returns the sorted, distinct normalized tokens of a
+// Location.RemoteScope string.
+func remoteScopeTokens(scope string) []string {
+	if scope == "" {
+		return nil
+	}
+	var parts []string
+	for _, s := range strings.Split(scope, ",") {
+		if norm := location.NormArea(s); norm != "" {
+			parts = append(parts, norm)
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	slices.Sort(parts)
+	return slices.Compact(parts)
+}
+
+// remoteScopeFits reports whether subject remote scope sub is directionally
+// contained in survivor remote scope sup. When either side omits a remote
+// scope, it returns true; when both declare one, every normalized token in sub
+// must appear in sup.
+func remoteScopeFits(sub, sup string) bool {
+	if sub == "" || sup == "" {
+		return true
+	}
+	bt, et := remoteScopeTokens(sub), remoteScopeTokens(sup)
+	if len(bt) == 0 || len(et) == 0 {
+		return true
+	}
+	for _, tok := range bt {
+		if !slices.Contains(et, tok) {
+			return false
+		}
+	}
+	return true
+}
+
 // placeFitOf is boardPlaceFit on two parsed sides.
 func placeFitOf(b, e *placeParse) placeFit {
 	if b.loose == e.loose {
 		return placeEqual
+	}
+	if !remoteScopeFits(b.loc.RemoteScope, e.loc.RemoteScope) {
+		return placeConflict
 	}
 	sb, se := b.side, e.side
 	if sb.nothing() || se.nothing() {
@@ -167,10 +208,7 @@ func placeFitOf(b, e *placeParse) placeFit {
 		return placeConflict
 	}
 	if slices.Equal(kb, ke) {
-		if bs, es := remoteScopeKey(b.loc.RemoteScope), remoteScopeKey(e.loc.RemoteScope); bs != "" && es != "" && bs != es {
-			return placeConflict
-		}
-		// looseLocation differs only by its remote mark (or one side omits a remote scope).
+		// looseLocation differs only by its remote mark (or a narrower/omitted remote scope).
 		return placeRemoteFlag
 	}
 	for _, k := range kb {
@@ -251,12 +289,10 @@ func writtenAnotherWay(b, e *placeParse) placeFit {
 // for by at least one place in y.loc.Places. A shorter city name does not
 // match inside a longer parsed city name ("Kansas City" inside "North Kansas
 // City", "Salem" inside "Winston-Salem"). A phrase that is y's own state code,
-// state name or region does not count unless it is also one of y's areas,
-// except that a state name counts as a city when the same place also names
-// the state by its USPS code (stateNamedWithCode). conflict says a phrase
-// found is the area of one of y's places in another state than the state of
-// the place from that searched for it (both named, by placeStateOf, so a
-// state before a tag counts).
+// state name or region does not count unless it is also one of y's areas.
+// conflict says a phrase found is the area of one of y's places in another
+// state than the state of the place from that searched for it (both named, by
+// placeStateOf, so a state before a tag counts).
 func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (found, conflict bool) {
 	hay := y.hay
 	var areas, names []string
@@ -268,19 +304,10 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 			names = append(names, r)
 		}
 	}
-	var cityStates map[string]string // a state name taken as a city: its state
 	for _, s := range distinctStates(y.states) {
-		code := strings.ToLower(s)
-		names = append(names, code)
+		names = append(names, strings.ToLower(s))
 		if stateName := location.NormArea(location.StateName(s)); stateName != "" {
-			if !stateNamedWithCode(y, s, code, stateName) {
-				names = append(names, stateName)
-			} else {
-				if cityStates == nil {
-					cityStates = map[string]string{}
-				}
-				cityStates[stateName] = s
-			}
+			names = append(names, stateName)
 		}
 	}
 	for i, p := range from {
@@ -290,11 +317,6 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 		}
 		if slices.Contains(names, ar) && !slices.Contains(areas, ar) {
 			continue
-		}
-		// A state name read as a city is that state's city: a place of the
-		// same name in another state is another city.
-		if s, ok := cityStates[ar]; ok && fromStates[i] != "" && fromStates[i] != s && !slices.Contains(areas, ar) {
-			return false, true
 		}
 		matched := false
 		for j, q := range y.loc.Places {
@@ -312,24 +334,6 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 	return found, false
 }
 
-// stateNamedWithCode reports whether y writes both the USPS code and the full
-// state name for state in the same place (in that place's Region, or in y.hay
-// when y has only one place), indicating the state name can stand for a city
-// of the same name (e.g. "United States - NY New York").
-func stateNamedWithCode(y *placeParse, state, code, stateName string) bool {
-	codeWord, nameWord := " "+code+" ", " "+stateName+" "
-	for i, p := range y.loc.Places {
-		if y.states[i] != state || p.Region == "" {
-			continue
-		}
-		reg := " " + location.NormArea(p.Region) + " "
-		if strings.Contains(reg, codeWord) && strings.Contains(reg, nameWord) {
-			return true
-		}
-	}
-	return len(y.loc.Places) == 1 && strings.Contains(y.hay, codeWord) && strings.Contains(y.hay, nameWord)
-}
-
 // placeAccountsForArea reports whether parsed place q (with US state qState
 // from placeStateOf) legitimately accounts for normalized area ar, without
 // matching ar as a proper substring inside a longer parsed city name.
@@ -337,10 +341,12 @@ func placeAccountsForArea(q location.Place, qState, ar string) bool {
 	if location.NormArea(q.Area) == ar {
 		return true
 	}
-	if strings.Contains(q.Area, ",") {
-		for _, part := range strings.Split(q.Area, ",") {
-			if location.NormArea(part) == ar {
-				return true
+	if opts := location.PlaceOptions(q); len(opts) > 1 {
+		for _, o := range opts {
+			for _, part := range strings.Split(o.Text, ",") {
+				if location.NormArea(part) == ar {
+					return true
+				}
 			}
 		}
 	}

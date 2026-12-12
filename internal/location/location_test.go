@@ -133,6 +133,21 @@ func TestParse(t *testing.T) {
 		// No other state name is a country's: Jersey is not New Jersey.
 		{raw: "St Helier, Jersey", places: []Place{{Area: "St Helier", Region: "Jersey"}}, show: "St Helier, Jersey"},
 		{raw: "Jersey City, New Jersey", places: []Place{{Area: "Jersey City", State: "NJ"}}, show: "Jersey City, NJ"},
+		// Redundant state name and USPS code pairs with a distinct leading city.
+		{raw: "Buffalo, New York (NY)", places: []Place{{Area: "Buffalo", State: "NY"}}, show: "Buffalo, NY"},
+		{raw: "Albany, New York, NY", places: []Place{{Area: "Albany", State: "NY"}}, show: "Albany, NY"},
+		{raw: "Albany, NY (New York) (HQ)", places: []Place{{Area: "Albany", State: "NY"}}, show: "Albany, NY"},
+		{raw: "Rochester, New York (NY) (HQ)", places: []Place{{Area: "Rochester", State: "NY"}}, show: "Rochester, NY"},
+		{raw: "New York, New York (NY)", places: []Place{{Area: "New York", State: "NY"}}, show: "New York, NY"},
+		{raw: "New York, New York", places: []Place{{Area: "New York", State: "NY"}}, show: "New York, NY"},
+		// Reversed and hyphenated US state-city forms.
+		{raw: "United States - NY New York", places: []Place{{Area: "New York", State: "NY"}}, show: "New York, NY"},
+		{raw: "US-NY-New York", places: []Place{{Area: "New York", State: "NY"}}, show: "New York, NY"},
+		{raw: "US-WA-Bellevue", places: []Place{{Area: "Bellevue", State: "WA"}}, show: "Bellevue, WA"},
+		{raw: "US-NC-Winston-Salem", places: []Place{{Area: "Winston-Salem", State: "NC"}}, show: "Winston-Salem, NC"},
+		// Unchanged formats keep their existing parse.
+		{raw: "Mountain View, California (HQ)", places: []Place{{Area: "Mountain View", Region: "California, HQ"}}, show: "Mountain View, California, HQ"},
+		{raw: "United States, Washington, Redmond", places: []Place{{Area: "United States", Region: "Washington, Redmond"}}, show: "United States, Washington, Redmond"},
 	}
 	for _, c := range cases {
 		got := Parse(c.raw, c.boardRemote)

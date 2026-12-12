@@ -56,6 +56,26 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"same city with reordered multi-country remote scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", false, false, placeEqual},
 		{"same city, board remote-scoped vs onsite employer", "Austin, TX; Remote - US", "Austin, TX", false, false, placeRemoteFlag},
 		{"same city, onsite board vs remote-scoped employer", "Austin, TX", "Austin, TX; Remote - US", false, false, placeRemoteFlag},
+		// Directional remote-scope containment across all placeFitOf branches.
+		{"subset city with conflicting remote scopes", "Toronto, ON; Remote - Canada", "Toronto, ON; Austin, TX; Remote - US", false, false, placeConflict},
+		{"area fit with conflicting regional remote scopes", "Portland; Remote - Europe", "Portland (HQ); Remote - APAC", false, false, placeConflict},
+		{"state fit with broader board remote scope", "Washington, USA; Remote (US, Canada)", "Seattle, WA; Remote - US", false, false, placeConflict},
+		{"broader remote scope onto narrower remote scope", "Remote (US, Canada)", "Remote - US", false, false, placeConflict},
+		{"narrower remote scope onto broader remote scope", "Remote - US", "Remote (US, Canada)", false, false, placeCountry},
+		{"same city, narrower remote scope onto broader remote scope", "Portland, OR; Remote - US", "Portland, OR; Remote (US, Canada)", false, false, placeRemoteFlag},
+		{"same city, broader remote scope onto narrower remote scope", "Portland, OR; Remote (US, Canada)", "Portland, OR; Remote - US", false, false, placeConflict},
+		// Normalized state-code places: distinct NY cities conflict with New York, NY in both directions.
+		{"New York vs Buffalo New York (NY)", "New York, NY", "Buffalo, New York (NY)", false, false, placeConflict},
+		{"Buffalo New York (NY) vs New York", "Buffalo, New York (NY)", "New York, NY", false, false, placeConflict},
+		{"New York vs Albany New York NY", "New York, NY", "Albany, New York, NY", false, false, placeConflict},
+		{"Albany New York NY vs New York", "Albany, New York, NY", "New York, NY", false, false, placeConflict},
+		{"New York vs Albany NY (New York) (HQ)", "New York, NY", "Albany, NY (New York) (HQ)", false, false, placeConflict},
+		{"Albany NY (New York) (HQ) vs New York", "Albany, NY (New York) (HQ)", "New York, NY", false, false, placeConflict},
+		{"New York vs Rochester New York (NY) (HQ)", "New York, NY", "Rochester, New York (NY) (HQ)", false, false, placeConflict},
+		{"Rochester New York (NY) (HQ) vs New York", "Rochester, New York (NY) (HQ)", "New York, NY", false, false, placeConflict},
+		// Reversed and hyphenated New York forms still match New York, NY.
+		{"New York vs United States - NY New York", "New York, NY", "United States - NY New York", false, false, placeEqual},
+		{"New York vs US-NY-New York", "New York, NY", "US-NY-New York", false, false, placeEqual},
 		{"different city", "Seattle, WA", "Austin, TX", false, false, placeConflict},
 		{"board names a city the employer does not", "Austin, TX; Seattle, WA", "Austin, TX", false, false, placeConflict},
 		// Stage 7: one place written two ways, which the parse does not
@@ -176,9 +196,10 @@ func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployerOrCrossBoard(t *testing.T
 	})
 }
 
-// Same-company cross-board pairs fold non-conflicting places (city vs state in
-// either arrival order, city vs remote country, area written another way),
-// while conflicting cities, states, and countries stay siblings.
+// Same-company cross-board pairs on already-digested postings keep arrival
+// order and fold only directionally non-conflicting later copies, while
+// conflicting or more-specific later copies stay siblings (never blindly
+// folding a city onto a state-only survivor).
 func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct {
@@ -191,7 +212,7 @@ func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 		{"city then country", "dc", "Denver, CO", "hm", "United States", true, DupMethodShingleBoard},
 		{"country then city", "hm", "Remote - US", "dc", "Denver, CO", true, DupMethodShingleBoard},
 		{"city then state", "dc", "Seattle, WA", "hm", "Washington, USA", true, DupMethodShingleBoard},
-		{"state then city", "hm", "Washington, USA", "dc", "Seattle, WA", true, DupMethodShingleBoard},
+		{"state then city digested stays sibling", "hm", "Washington, USA", "dc", "Seattle, WA", false, ""},
 		{"area written another way", "hm", "United States, Washington, Redmond", "dc", "Redmond, Washington, USA", true, DupMethodShingleBoard},
 		{"different cities same state", "hm", "Seattle, WA", "dc", "Bellevue, WA", false, ""},
 		{"different states", "hm", "Washington, USA", "dc", "Oregon, USA", false, ""},
@@ -220,4 +241,69 @@ func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Untriaged cross-board postings use coverage-aware ranking so a broader
+// multi-city, city-specific, or broader-remote-scope posting survives over an
+// earlier narrower or state-only copy, while already-digested job-board
+// postings are never demoted by a later arriving untriaged copy.
+func TestNearDupCrossBoardCoverageRanking(t *testing.T) {
+	jd := words("duty", 100)
+
+	t.Run("later multi-city survives over earlier single-city", func(t *testing.T) {
+		l := openLedger(t)
+		narrow := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Seattle, WA", jd, t0, posting.Live)
+		broad := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", "Engineer", "Seattle, WA; Austin, TX; New York, NY", jd, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.PlaceWidened != 1 || rep.PlaceFitWidened != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantLive(t, l, broad)
+		wantNoDupAnnotations(t, l, broad)
+		wantDuplicate(t, l, narrow, broad)
+		if got := rec(t, l, narrow).Annotations[AnnDupMethod]; got != DupMethodShingleBoard {
+			t.Fatalf("method %q, want %q", got, DupMethodShingleBoard)
+		}
+	})
+
+	t.Run("later city survives over earlier state-only", func(t *testing.T) {
+		l := openLedger(t)
+		stateOnly := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", "Engineer", "Washington, USA", jd, t0, posting.Live)
+		city := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Seattle, WA", jd, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 || rep.PlaceWidened != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantLive(t, l, city)
+		wantNoDupAnnotations(t, l, city)
+		wantDuplicate(t, l, stateOnly, city)
+	})
+
+	t.Run("later broader remote scope survives over earlier narrower remote scope", func(t *testing.T) {
+		l := openLedger(t)
+		narrow := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote - US", jd, t0, posting.Live)
+		broad := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", "Engineer", "Remote (US, Canada)", jd, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantLive(t, l, broad)
+		wantDuplicate(t, l, narrow, broad)
+	})
+
+	t.Run("already-digested job-board posting is not demoted by later broader untriaged copy", func(t *testing.T) {
+		l := openLedger(t)
+		digested := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Seattle, WA", jd, t0, posting.Digested)
+		broad := ndPut(t, l, boardKey(t, "hm", "1"), "Acme", "Engineer", "Seattle, WA; Austin, TX; New York, NY", jd, t1, posting.Live)
+		rep := annotate(t, l, t1, NearDupOptions{})
+		if rep.Duplicates != 0 || rep.Siblings != 1 || rep.DigestedBoardWaiting != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantStatus(t, l, digested, posting.Digested)
+		wantNoDupAnnotations(t, l, digested)
+		wantLive(t, l, broad)
+		if got := rec(t, l, broad).Annotations[AnnDupSiblingOf]; got != string(digested) {
+			t.Fatalf("sibling_of %q, want %q", got, digested)
+		}
+	})
 }

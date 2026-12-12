@@ -1061,9 +1061,6 @@ func (d *nearDup) decide(i int, newest bool) bool {
 				}
 				if !fitRead {
 					fit = placeFitOf(a.place(), b.place())
-					if crossBoard && fit == placeConflict {
-						fit = placeFitOf(b.place(), a.place())
-					}
 					fitRead = true
 				}
 				return fit != placeConflict

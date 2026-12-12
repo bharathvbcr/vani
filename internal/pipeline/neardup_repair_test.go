@@ -327,3 +327,39 @@ func TestNearDupRepairGuardrails(t *testing.T) {
 		wantStatus(t, l, empKey, posting.Duplicate)
 	})
 }
+
+// Employer postings always rank ahead of job-board postings even when the
+// job-board copy has broader multi-city coverage. Reopening a wrong-way-folded
+// employer posting keeps the employer posting live and never demotes it back
+// onto the broader job-board copy.
+func TestNearDupRepairWrongWayPreservesEmployerAheadOfBroaderJobBoard(t *testing.T) {
+	jd := words("duty", 100)
+	l := openLedger(t)
+	broadBoard := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Seattle, WA; Austin, TX; New York, NY", jd, t0, posting.Live)
+	narrowBoard := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Staff Engineer", "Seattle, WA", jd, t0, posting.Live)
+	empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Seattle, WA", jd, t1, posting.Live)
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+		Annotations: map[string]string{
+			DuplicateOfKey: string(broadBoard),
+			AnnDupMethod:   DupMethodShingleBoard,
+			AnnDupScore:    "1.00",
+		},
+		Reason: "historical wrong-way fold",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t2 := t1.Add(time.Hour)
+	rep := annotate(t, l, t2, NearDupOptions{})
+	if rep.WrongWayRepaired != 1 || rep.Duplicates != 1 || rep.Siblings != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	wantStatus(t, l, empKey, posting.Live)
+	wantNoDupAnnotations(t, l, empKey)
+	wantDuplicate(t, l, narrowBoard, empKey)
+	wantStatus(t, l, broadBoard, posting.Live)
+	if got := rec(t, l, broadBoard).Annotations[AnnDupSiblingOf]; got != string(empKey) {
+		t.Fatalf("broadBoard sibling_of = %q, want %q", got, empKey)
+	}
+}
