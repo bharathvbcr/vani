@@ -14,11 +14,8 @@ import (
 // never skipped with "no adapter". Careers pages get theirs per run.
 func TestEveryAcceptedBoardKindHasAnAdapter(t *testing.T) {
 	srcs := apiSources(srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) { return srctest.Reply{}, false }))
-	for _, a := range []posting.ATS{posting.Greenhouse, posting.Lever, posting.Ashby, posting.Workday,
-		posting.Amazon, posting.Google, posting.Apple, posting.Eightfold, posting.Jibe,
-		posting.Gem, posting.SmartRecruiters, posting.IBM, posting.Avature, posting.DEShaw, posting.Atlassian, posting.Meta, posting.Jobvite, posting.OracleHCM,
-		posting.Rippling, posting.Workable, posting.Recruitee, posting.Pinpoint, posting.BambooHR, posting.Personio, posting.Breezy, posting.Teamtailor, posting.HireHive, posting.HiBob, posting.Manatal,
-		posting.TikTok, posting.TalentBrew, posting.Himalayas, posting.RemoteOK, posting.ZipRecruiter, posting.Adzuna, posting.Dice, posting.Feed, posting.Page, posting.Other, "zz"} {
+	all := append(append([]posting.ATS(nil), posting.AllATS...), posting.Other, "zz")
+	for _, a := range all {
 		err := config.ValidBoard(sources.Board{ATS: a})
 		accepted := err == nil || !strings.Contains(err.Error(), "is not one of")
 		_, has := srcs[a]

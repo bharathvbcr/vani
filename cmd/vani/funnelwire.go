@@ -43,6 +43,21 @@ func triageModelID(cfg config.Config) string {
 	// question's shape is part of what a reading depends on.
 	extra := jobcategory.DecideSlot()
 	h.Write([]byte(fmt.Sprintf("%s=%v", extra.Name, extra.Options)))
+	// When the additive domain_fit slot is enabled, fold its full definition
+	// into the context hash so cached readings stay isolated from v2-only runs.
+	if cfg.Decide.DomainFit {
+		df := jdtriage.DomainFitSlot()
+		h.Write([]byte{0})
+		h.Write([]byte(fmt.Sprintf("%s=%v", df.Name, df.Options)))
+		h.Write([]byte{0})
+		h.Write([]byte(jdtriage.DomainFitPrompt))
+		for _, o := range jdtriage.DomainFitOptions {
+			h.Write([]byte{0})
+			h.Write([]byte(o.Value))
+			h.Write([]byte{0})
+			h.Write([]byte(o.Description))
+		}
+	}
 	lappi := "off"
 	if l := cfg.Decide.Lappi; l != nil {
 		lappi = "shadow"

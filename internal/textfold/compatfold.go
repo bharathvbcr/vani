@@ -1,11 +1,11 @@
-package autofill
+package textfold
 
 import (
 	"strconv"
 	"strings"
 )
 
-// compatFold maps the compatibility characters a lookalike spelling of a word
+// CompatFold maps the compatibility characters a lookalike spelling of a word
 // is made of to what Unicode NFKC makes of them: fullwidth ASCII, mathematical
 // alphanumerics (Latin letters, digits), letterlike symbols, circled letters
 // and numbers, superscript and subscript digits, and the Latin ligatures. The
@@ -13,7 +13,7 @@ import (
 // NFKC, so this covers the characters that spell Latin letters and digits,
 // and extension/test/vectors/compat-fold.json (made with the JavaScript
 // engine's own NFKC) pins every one of them.
-func compatFold(s string) string {
+func CompatFold(s string) string {
 	ascii := true
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
@@ -27,7 +27,7 @@ func compatFold(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		b.WriteString(foldRune(r))
+		b.WriteString(compatFoldRune(r))
 	}
 	return b.String()
 }
@@ -47,7 +47,7 @@ var ligatures = []string{"ff", "fi", "fl", "ffi", "ffl", "st", "st"}
 // superDigits are the superscript digits outside U+2070 to U+2079's run.
 var superDigits = map[rune]string{0x00B9: "1", 0x00B2: "2", 0x00B3: "3", 0x2070: "0"}
 
-func foldRune(r rune) string {
+func compatFoldRune(r rune) string {
 	switch {
 	case r < 0x80:
 		return string(r)

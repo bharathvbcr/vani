@@ -234,6 +234,37 @@ func TestTeacherViewOf(t *testing.T) {
 	}
 }
 
+func TestSummarizeTeacherViewsSeparatesSparedSeniority(t *testing.T) {
+	ans := string(decide.Answered)
+	mk := func(rf, sen string) TeacherRow {
+		return TeacherRow{Slots: map[string]TeacherSlot{
+			"role_fit":  {Reading: ans, Value: rf},
+			"seniority": {Reading: ans, Value: sen},
+		}}
+	}
+	rows := []TeacherRow{
+		mk("strong_fit", "mid"),
+		mk("mismatch_seniority", "senior"),  // spared
+		mk("mismatch_seniority", "manager"), // unspared reject
+		mk("mismatch_domain", "senior"),     // domain mismatch
+		mk("adjacent", "mid"),               // unread
+	}
+	if !TeacherSparedSeniority(rows[1], []string{"mid", "senior"}) {
+		t.Error("expected senior mismatch_seniority to be spared")
+	}
+	if TeacherSparedSeniority(rows[2], []string{"mid", "senior"}) {
+		t.Error("manager must not be spared")
+	}
+	if TeacherSparedSeniority(rows[3], []string{"mid", "senior"}) {
+		t.Error("mismatch_domain must not be spared")
+	}
+	got := SummarizeTeacherViews(rows, []string{"mid", "senior"})
+	want := TeacherViewSummary{Wants: 1, SparedSeniority: 1, MismatchDomain: 1, OtherRejects: 1, Unread: 1}
+	if got != want {
+		t.Errorf("summary = %+v, want %+v", got, want)
+	}
+}
+
 // A disagreement-cell label is no sample: the relevance counts leave it out
 // and count it apart.
 func TestRelevanceCountsSelectedOnReadingApart(t *testing.T) {

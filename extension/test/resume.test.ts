@@ -334,6 +334,73 @@ describe("runResume: the canonical key, then the key a resume was stored under b
     expect(m.calls.length).toBe(1);
   });
 
+  // #366 kept Workday ID segments in the posting key. Resumes the installed app saved before it are bound under the key
+  // main computed (no ID segment, no job-naming query), so that key is read as a fallback and never written.
+  describe("the posting key before Workday ID segments were kept (main's)", () => {
+    const W = "https://acme.wd5.myworkdayjobs.com";
+    const url = `${W}/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply/applyManually`;
+    const newKey = `${W}/careers/job/JR-1001/Engineer`;
+    const mainKey = `${W}/careers/job/Engineer`;
+
+    test("a resume saved under main's key is found from the new URL, after the new key and before this page's own", async () => {
+      for (const type of ["resumeGet", "resumeInfo", "resumeOpen"] as const) {
+        const m = mac({ [mainKey]: B64 });
+        expect(await runResume({ type, url }, m.native)).toMatchObject({ found: true });
+        expect(m.calls).toEqual([{ op: type, key: newKey }, { op: type, key: mainKey }]);
+      }
+      const direct = mac({ [mainKey]: B64 });
+      expect(await runResume({ type: "resumeGet", url: newKey }, direct.native)).toMatchObject({ found: true });
+      expect(direct.calls).toEqual([{ op: "resumeGet", key: newKey }, { op: "resumeGet", key: mainKey }]);
+    });
+
+    test("the new key wins over main's, and nothing bound anywhere reads all three keys once", async () => {
+      const m = mac({ [newKey]: B64, [mainKey]: "OLD=" });
+      expect(await runResume({ type: "resumeGet", url }, m.native)).toMatchObject({ found: true, pdf: B64 });
+      expect(m.calls.length).toBe(1);
+      const none = mac();
+      expect(await runResume({ type: "resumeGet", url }, none.native)).toEqual({ found: false });
+      expect(none.calls.map(c => c.key)).toEqual([newKey, mainKey, url]);
+    });
+
+    test("a different requisition with a different title is not matched by another's old-key resume", async () => {
+      const m = mac({ [mainKey]: B64 });
+      expect(await runResume({ type: "resumeGet", url: `${W}/careers/job/JR-2002/Designer` }, m.native)).toEqual({ found: false });
+      expect(m.calls.map(c => c.key)).toEqual([`${W}/careers/job/JR-2002/Designer`, `${W}/careers/job/Designer`]);
+    });
+
+    test("a save goes to the new key only: main's key is never written or retired", async () => {
+      for (const type of ["resumePut", "resumeUseRecent"] as const) {
+        const m = mac({ [mainKey]: "OLD=" });
+        const r = await runResume(type === "resumePut" ? { type, url, name: "r.pdf", pdf: B64 } : { type, url }, m.native);
+        expect(r).not.toHaveProperty("error");
+        expect(m.calls.some(c => c.key === mainKey)).toBe(false);
+        expect(m.bound[mainKey]).toBe("OLD=");
+      }
+      const p = mac({ [mainKey]: "OLD=" });
+      await runResume({ type: "resumePut", url, name: "r.pdf", pdf: B64 }, p.native);
+      expect(p.bound[newKey]).toBe(B64);
+    });
+
+    test("Remove takes the main-key binding this page reads, or the fallback would bring it back", async () => {
+      const m = mac({ [mainKey]: B64 });
+      expect(await runResume({ type: "resumeDelete", url }, m.native)).toEqual({ ok: true, removed: true });
+      expect(m.bound).toEqual({});
+      expect(await runResume({ type: "resumeGet", url }, m.native)).toEqual({ found: false });
+    });
+
+    test("a failed main-key lookup is the failure, never 'not found'", async () => {
+      let n = 0;
+      const r = await runResume({ type: "resumeGet", url: newKey }, async () => (n++ === 0 ? { found: false } : { error: "io", code: "io" }));
+      expect(r).toEqual({ error: "io", code: "io" });
+    });
+
+    test("a page whose key did not change (no ID segment) still costs one lookup", async () => {
+      const m = mac();
+      await runResume({ type: "resumeGet", url: `${W}/careers/job/Senior-Engineer_JR123` }, m.native);
+      expect(m.calls.length).toBe(1);
+    });
+  });
+
   test("a bad request is refused before any call", async () => {
     const m = mac();
     expect(await runResume({ type: "resumeGet", url: "chrome://extensions" }, m.native)).toMatchObject({ code: "bad_request" });

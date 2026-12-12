@@ -215,6 +215,11 @@ type Config struct {
 	// of the same inputs reuses it instead of paying again (choicekeep.go). Empty
 	// keeps nothing.
 	ChoiceDir string
+
+	// ExtraOwnerStrings are additional owner contact strings (such as Jarvis
+	// contacts) scrubbed from untrusted job text and rkb output alongside the
+	// base selection's header strings.
+	ExtraOwnerStrings []string
 }
 
 // Result is a built resume and the record of how it was built. Every field

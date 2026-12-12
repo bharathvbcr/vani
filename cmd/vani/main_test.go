@@ -31,6 +31,9 @@ func setup(t *testing.T) (cfgPath, stateDir string) {
 	stateDir = filepath.Join(dir, "state")
 	t.Setenv("VANI_CONFIG", cfgPath)
 	t.Setenv("VANI_STATE_DIR", stateDir)
+	t.Setenv("VANI_JARVIS_BINARY", "")
+	t.Setenv("VANI_JARVIS_ROOT", "")
+	t.Setenv("VANI_JARVIS_BANK", "")
 	return cfgPath, stateDir
 }
 

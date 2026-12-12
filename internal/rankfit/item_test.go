@@ -51,7 +51,10 @@ func TestPairLossHandComputed(t *testing.T) {
 	t.Parallel()
 	items := handItems()
 	base := jobinsight.DefaultWeights()
-	m := newModel(items, []pair{{0, 1}}, blendOf(base), SharesOf(base).Array(), 1, 2, false)
+	m, err := newModel(items, []pair{{0, 1}}, nil, blendOf(base), SharesOf(base).Array(), 1, 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	x := m.start()
 	g := make([]float64, len(x))
 	if got, want := m.objective(x, g), 0.11433237561621286; math.Abs(got-want) > 1e-12 {
@@ -80,7 +83,10 @@ func TestObjectiveGradientMatchesFiniteDifferences(t *testing.T) {
 		}
 	}
 	for _, diag := range []bool{false, true} {
-		m := newModel(items, pairs, blendOf(base), SharesOf(base).Array(), 0.7, float64(len(items)), diag)
+		m, err := newModel(items, pairs, nil, blendOf(base), SharesOf(base).Array(), 0.7, float64(len(items)), diag)
+		if err != nil {
+			t.Fatal(err)
+		}
 		x := m.start()
 		for i := range x {
 			x[i] += 0.3 * (rng.Float64() - 0.5)

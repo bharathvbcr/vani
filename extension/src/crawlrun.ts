@@ -28,6 +28,23 @@ export interface CrawlRunDeps {
   parseHtml?(html: string): Document;
 }
 
+export type CrawlSendStatus = "sent" | "partial" | "failed" | "skipped";
+
+export interface CrawlRunOutcome {
+  ok: boolean;
+  sendStatus: CrawlSendStatus;
+  sentCount: number;
+  text: string;
+  report: CrawlReport;
+}
+
+/** True only when a crawl reply represents a full send success; tolerates legacy `{ ok }` payloads without `sendStatus`. */
+export function isCrawlSendOk(reply: { ok?: boolean; sendStatus?: CrawlSendStatus } | null | undefined): boolean {
+  if (!reply) return false;
+  if (reply.sendStatus !== undefined) return reply.ok === true && reply.sendStatus === "sent";
+  return reply.ok === true;
+}
+
 /** Progress in words. */
 export function progressText(p: CrawlProgress): string {
   if (p.phase === "listing") return `Listing the board… ${p.jobs} jobs found${p.of ? ` (about ${p.of} pages)` : ""}`;
@@ -68,13 +85,13 @@ export async function runCrawlToVani(
   signal: AbortSignal,
   onStatus: (text: string) => void,
   opts?: { maxPages?: number; onlyUrls?: readonly string[] },
-): Promise<{ text: string; report: CrawlReport }> {
+): Promise<CrawlRunOutcome> {
   const host = (() => { try { return new URL(deps.pageUrl).hostname; } catch { return ""; } })();
   const blocked = unreadSite(host);
   if (blocked) {
     // No page is read, clicked through or fetched on a site whose terms forbid it.
     const report: CrawlReport = { mode: "pages", jobs: [], listed: 0, requests: 0, parts: 0, shortened: 0, complete: false, notes: [unreadSiteText(blocked)] };
-    return { text: `${unreadSiteText(blocked)} Nothing was sent.`, report };
+    return { ok: false, sendStatus: "skipped", sentCount: 0, text: `${unreadSiteText(blocked)} Nothing was sent.`, report };
   }
   const scrape =(d: Document, url: string): PageScrape => {
     const r = scrapePageJobs(d, host, deps.profile, url);
@@ -111,23 +128,37 @@ export async function runCrawlToVani(
   const read = opts?.maxPages === 1 && report.complete
     ? `Read ${report.jobs.length} job${report.jobs.length === 1 ? "" : "s"} with full descriptions.`
     : describeCrawl(report);
-  if (signal.aborted) return { text: `Stopped. ${read} Nothing was sent.`, report };
-  if (report.jobs.length === 0) return { text: `${read} Nothing to send.`, report };
+  if (signal.aborted) return { ok: false, sendStatus: "skipped", sentCount: 0, text: `Stopped. ${read} Nothing was sent.`, report };
+  if (report.jobs.length === 0) return { ok: false, sendStatus: "skipped", sentCount: 0, text: `${read} Nothing to send.`, report };
 
   const pageUrl = scrubPageUrl(deps.pageUrl);
-  if (!pageUrl) return { text: `${read} This page has no web address Vani can use, so nothing was sent.`, report };
+  if (!pageUrl) return { ok: false, sendStatus: "skipped", sentCount: 0, text: `${read} This page has no web address Vani can use, so nothing was sent.`, report };
   const tooBig = report.mode === "workday" && Math.max(report.expected ?? 0, report.listed) > DAEMON_WORKDAY_MAX;
   const save = saveSearch && pageUrl.startsWith("https://") && !tooBig;
   const page = { url: pageUrl, title: bytes(deps.pageTitle) <= MAX_PAGE_TITLE_BYTES ? deps.pageTitle : "" };
   onStatus(`Sending ${report.jobs.length} jobs to Vani…`);
   const sent = await sendCrawl(report, page, save, deps.send, signal);
+  const sendOutcome = describeSend(sent);
+  const sendStatus: CrawlSendStatus = sendOutcome.ok
+    ? "sent"
+    : sent.stopped && (sent.sent > 0 || sent.outcomes.some(o => o.ok))
+      ? "partial"
+      : sent.outcomes.length === 0 && signal.aborted
+        ? "skipped"
+        : "failed";
   // Each part is a sentence of its own; its own closing stop is dropped so none ends in "..".
   const bare = (s: string) => s.replace(/[.\s]+$/, "");
-  const vani = bare(describeSend(sent).text);
+  const vani = bare(sendOutcome.text);
   const notSaved = !saveSearch || save ? ""
     : tooBig ? ` The search was not saved: this board has over ${DAEMON_WORKDAY_MAX} jobs, more than Vani's daily Workday listing reads; narrow it with a search or filter and crawl again to save it.`
       : " The search was not saved (the page is not https).";
-  return { text: `${read} Vani: ${vani}.${sent.leftOut ? ` ${bare(sent.leftOut)}.` : ""}${notSaved}`, report };
+  return {
+    ok: sendStatus === "sent",
+    sendStatus,
+    sentCount: sent.sent,
+    text: `${read} Vani: ${vani}.${sent.leftOut ? ` ${bare(sent.leftOut)}.` : ""}${notSaved}`,
+    report,
+  };
 }
 
 let running: AbortController | null = null;
@@ -176,10 +207,10 @@ export async function runLockedCrawl(
   saveSearch: boolean,
   onStatus: (text: string) => void,
   opts?: { maxPages?: number; onlyUrls?: readonly string[] },
-): Promise<{ ok: boolean; text: string; report: CrawlReport }> {
+): Promise<CrawlRunOutcome> {
   const empty: CrawlReport = { mode: "pages", jobs: [], listed: 0, requests: 0, parts: 0, shortened: 0, complete: false, notes: [] };
   if (running) {
-    return { ok: false, text: "A crawl is already running on this page.", report: empty };
+    return { ok: false, sendStatus: "skipped", sentCount: 0, text: "A crawl is already running on this page.", report: empty };
   }
   const ac = new AbortController();
   running = ac;
@@ -191,12 +222,11 @@ export async function runLockedCrawl(
   try {
     const r = await runCrawlToVani(deps, saveSearch, ac.signal, say, opts);
     notifyCrawlState(r.text);
-    const ok = !ac.signal.aborted && r.report.jobs.length > 0 && !r.text.includes("does not read");
-    return { ok, text: r.text, report: r.report };
+    return r;
   } catch (e: unknown) {
     const msg = `The crawl failed: ${e instanceof Error ? e.message : String(e)}`;
     notifyCrawlState(msg);
-    return { ok: false, text: msg, report: empty };
+    return { ok: false, sendStatus: "failed", sentCount: 0, text: msg, report: empty };
   } finally {
     running = null;
     notifyCrawlState();

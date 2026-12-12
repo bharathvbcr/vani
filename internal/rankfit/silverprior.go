@@ -85,7 +85,10 @@ func FitSilverPrior(items []Item, pairs []SilverPair, judged func(key string) bo
 		return out, err
 	}
 	b := blendOf(base)
-	m := newModel(items, ps, b, SharesOf(base).Array(), lambda, float64(len(items)), false)
+	m, err := newModel(items, ps, nil, b, SharesOf(base).Array(), lambda, float64(len(items)), false)
+	if err != nil {
+		return out, err
+	}
 	x, iters, conv := minimize(m.objective, m.start())
 	out.Shares = sharesFrom(m.shares(x))
 	out.Temperature = math.Exp(x[NumParts])

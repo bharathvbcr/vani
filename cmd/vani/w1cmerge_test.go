@@ -26,7 +26,7 @@ func TestW1cMergePlattOnlyDropsTheSharesHeldOutResult(t *testing.T) {
 	fitted := rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0.Add(1),
 		Calibration: map[string]jobinsight.Calibration{"lappi": {B: 0.9}},
 		Report:      &rankfit.Report{Platt: map[string]rankfit.PlattFit{"lappi": {N: 40}}}}
-	got, err := mergeRankfitPart(cur, true, fitted, true, false, nil)
+	got, err := mergeRankfitPart(cur, true, fitted, true, false, calSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,18 +48,25 @@ func TestW1cMergeWeightsOnlyRefusesAChangedCalibration(t *testing.T) {
 	cur := w1cMergeCur()
 	fitted := rankfit.File{V: rankfit.FileVersion, FittedAt: jobsT0.Add(1), Shares: cur.Shares,
 		Report: &rankfit.Report{Weights: &rankfit.FitResult{HeldOutPairs: 10}}}
-	other := map[string]jobinsight.Calibration{"lappi": {B: 0.1}}
+	other := calSnapshot{fallback: map[string]jobinsight.Calibration{"lappi": {B: 0.1}}}
+	curSnap := calSnapshot{fallback: cur.Calibration, slots: cur.SlotCalibration}
 	if _, err := mergeRankfitPart(cur, true, fitted, false, true, other); err == nil {
 		t.Error("merged over a calibration the fit was not evaluated under")
 	}
-	if _, err := mergeRankfitPart(cur, true, fitted, false, true, nil); err == nil {
+	if _, err := mergeRankfitPart(cur, true, fitted, false, true, calSnapshot{}); err == nil {
 		t.Error("merged over a calibration that appeared after the fit read an empty file")
 	}
 	if _, err := mergeRankfitPart(rankfit.File{}, false, fitted, false, true, other); err == nil {
 		t.Error("merged though the file the fit saw is gone")
 	}
-	if _, err := mergeRankfitPart(cur, true, fitted, false, true, cur.Calibration); err != nil {
+	if _, err := mergeRankfitPart(cur, true, fitted, false, true, curSnap); err != nil {
 		t.Errorf("an unchanged calibration was refused: %v", err)
+	}
+	// A slot calibration change must also be refused on a weights-only fit.
+	curWithSlot := cur
+	curWithSlot.SlotCalibration = map[string]map[string]jobinsight.Calibration{"lappi": {"role_fit": {B: 0.5}}}
+	if _, err := mergeRankfitPart(curWithSlot, true, fitted, false, true, curSnap); err == nil {
+		t.Error("merged over a slot calibration that changed while the fit ran")
 	}
 	// A fit that also refits the calibration owns it and has nothing to compare.
 	if _, err := mergeRankfitPart(cur, true, fitted, true, true, other); err != nil {
@@ -77,14 +84,14 @@ func TestW1cFitBaseWeightsOnlyCarriesTheFilesCalibration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base.Calibration["lappi"] != (jobinsight.Calibration{B: 0.7}) || seen["lappi"].B != 0.7 {
+	if base.Calibration["lappi"] != (jobinsight.Calibration{B: 0.7}) || seen.fallback["lappi"].B != 0.7 {
 		t.Errorf("base calibration %+v, seen %+v; want the file's", base.Calibration, seen)
 	}
 	hand, _, _ := rankfitFitBase(path, true)
 	if len(hand.Calibration) != 0 {
 		t.Errorf("a platt fit started from calibration %+v", hand.Calibration)
 	}
-	if b, s, err := rankfitFitBase(filepath.Join(t.TempDir(), "none.json"), false); err != nil || len(s) != 0 || len(b.Calibration) != 0 {
+	if b, s, err := rankfitFitBase(filepath.Join(t.TempDir(), "none.json"), false); err != nil || len(s.fallback) != 0 || len(b.Calibration) != 0 {
 		t.Errorf("no file: %+v %+v %v", b.Calibration, s, err)
 	}
 	bad := filepath.Join(t.TempDir(), "bad.json")

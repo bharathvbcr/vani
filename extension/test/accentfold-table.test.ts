@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { accentFoldGo, accentTable } from "../scripts/accentfold-table";
 
-describe("vani's accent table (internal/autofill/accentfold.go)", () => {
+describe("vani's accent table (internal/textfold/accentfold.go)", () => {
   test("is what this engine's NFKD gives: regenerate with bun scripts/accentfold-table.ts --write", async () => {
-    const committed = await Bun.file(new URL("../../internal/autofill/accentfold.go", import.meta.url)).text();
+    const committed = await Bun.file(new URL("../../internal/textfold/accentfold.go", import.meta.url)).text();
     expect(committed).toBe(accentFoldGo());
   });
   test("covers letters past Latin: Greek, Cyrillic, Devanagari", () => {

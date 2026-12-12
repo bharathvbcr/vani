@@ -403,3 +403,131 @@ func TestListRefusesBoardOverCrawlDelayCap(t *testing.T) {
 	}
 	noRuns(t, inner)
 }
+
+// A cached robots.txt entry still honors a live HostThrottle block without
+// making another HTTP request.
+func TestCachedReadRobotsHonorsHostThrottleBlock(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+	cache := NewRobotsCache(16, 1<<20)
+	d := robotsReply(http.StatusOK, "User-agent: *\nAllow: /\n")
+	ctx := WithRobotsCache(srcutil.WithHostThrottle(context.Background(), th), cache)
+
+	allowed, err := RobotsAllows(ctx, d, "blocked.example.com", "/jobs")
+	if err != nil || !allowed {
+		t.Fatalf("initial RobotsAllows: got %v, %v; want true, nil", allowed, err)
+	}
+	if n := len(d.requests()); n != 1 {
+		t.Fatalf("initial requests = %d, want 1", n)
+	}
+
+	// Transition the host to hostBlocked in the same HostThrottle via a 429
+	// with a Retry-After longer than maxInRunCool.
+	rlDoer := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {"600"}},
+			Body:       io.NopCloser(strings.NewReader("rate limited")),
+			Request:    req,
+		}, nil
+	}}
+	noRetry := srcutil.WithRetryBudget(ctx, 0)
+	if _, err := srcutil.GetExchange(noRetry, rlDoer, "https://blocked.example.com/jobs", nil, "", 1024, nil); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("seeding 429: got %v, want srcutil.ErrRateLimited", err)
+	}
+
+	allowed, err = RobotsAllows(ctx, d, "blocked.example.com", "/jobs")
+	if allowed || !errors.Is(err, srcutil.ErrRateLimited) || !strings.Contains(err.Error(), "page: robots.txt for blocked.example.com:") {
+		t.Fatalf("cached RobotsAllows on blocked host: got %v, %v; want false, wrapped srcutil.ErrRateLimited", allowed, err)
+	}
+	if _, err := RobotsAllowsPaths(ctx, d, "blocked.example.com", "/jobs", "/about"); !errors.Is(err, srcutil.ErrRateLimited) {
+		t.Fatalf("cached RobotsAllowsPaths on blocked host: got %v, want srcutil.ErrRateLimited", err)
+	}
+	if n := len(d.requests()); n != 1 {
+		t.Fatalf("requests after blocked cached lookups = %d, want 1", n)
+	}
+}
+
+// A cached robots.txt entry honors an in-run HostThrottle cooldown: it fails
+// when retry budget cannot cover the wait, returns context cancellation when
+// cancelled mid-wait, and waits out the cooldown before returning cached policy
+// when budget allows.
+func TestCachedReadRobotsHonorsHostThrottleCooling(t *testing.T) {
+	seedCooling := func(t *testing.T) (*srcutil.HostThrottle, *RobotsCache, *robotsDoer) {
+		t.Helper()
+		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		th := srcutil.NewHostThrottle(nil, func() time.Time { return now })
+		cache := NewRobotsCache(16, 1<<20)
+		d := robotsReply(http.StatusOK, "User-agent: *\nDisallow: /private/\n")
+		base := WithRobotsCache(srcutil.WithHostThrottle(context.Background(), th), cache)
+		if ok, err := RobotsAllows(base, d, "cooling.example.com", "/jobs"); err != nil || !ok {
+			t.Fatalf("seed cache: got %v, %v", ok, err)
+		}
+		rlDoer := &robotsDoer{handle: func(_ context.Context, req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Retry-After": {"10"}},
+				Body:       io.NopCloser(strings.NewReader("slow down")),
+				Request:    req,
+			}, nil
+		}}
+		if _, err := srcutil.GetExchange(srcutil.WithRetryBudget(base, 0), rlDoer, "https://cooling.example.com/jobs", nil, "", 1024, nil); !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("seed cooling 429: got %v, want srcutil.ErrRateLimited", err)
+		}
+		return th, cache, d
+	}
+
+	t.Run("insufficient budget returns ErrRateLimited", func(t *testing.T) {
+		th, cache, d := seedCooling(t)
+		ctx := WithRobotsCache(srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), 0), th), cache)
+		allowed, err := RobotsAllows(ctx, d, "cooling.example.com", "/jobs")
+		if allowed || !errors.Is(err, srcutil.ErrRateLimited) {
+			t.Fatalf("got %v, %v; want false, srcutil.ErrRateLimited", allowed, err)
+		}
+		if n := len(d.requests()); n != 1 {
+			t.Fatalf("requests = %d, want 1", n)
+		}
+	})
+
+	t.Run("cancelled during cooldown returns context.Canceled", func(t *testing.T) {
+		waiting := make(chan struct{})
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, _ time.Duration) error {
+			close(waiting)
+			<-ctx.Done()
+			return ctx.Err()
+		}))
+		th, cache, d := seedCooling(t)
+		ctx, cancel := context.WithCancel(WithRobotsCache(srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget), th), cache))
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := RobotsAllows(ctx, d, "cooling.example.com", "/jobs")
+			errCh <- err
+		}()
+		<-waiting
+		cancel()
+		err := <-errCh
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "page: robots.txt for cooling.example.com:") {
+			t.Fatalf("got %v, want wrapped context.Canceled", err)
+		}
+	})
+
+	t.Run("sufficient budget waits out cooldown and returns cached policy", func(t *testing.T) {
+		var waits []time.Duration
+		t.Cleanup(srcutil.SetWaitForTest(func(ctx context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			return ctx.Err()
+		}))
+		th, cache, d := seedCooling(t)
+		ctx := WithRobotsCache(srcutil.WithHostThrottle(srcutil.WithRetryBudget(context.Background(), srcutil.BoardRetryBudget), th), cache)
+		allowed, err := RobotsAllows(ctx, d, "cooling.example.com", "/private/x")
+		if err != nil || allowed {
+			t.Fatalf("got %v, %v; want false, nil", allowed, err)
+		}
+		if len(waits) != 1 || waits[0] != 10*time.Second {
+			t.Fatalf("waits = %v, want [10s]", waits)
+		}
+		if n := len(d.requests()); n != 1 {
+			t.Fatalf("requests = %d, want 1", n)
+		}
+	})
+}

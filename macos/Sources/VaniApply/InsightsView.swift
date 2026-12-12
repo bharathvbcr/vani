@@ -84,7 +84,7 @@ struct InsightsPanel: View {
                     Label {
                         Text(verbatim: w)
                     } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                     }
                     .lineLimit(1)
                     .help(w)
@@ -117,8 +117,7 @@ struct InsightsPanel: View {
             content()
                 .frame(width: 260, height: 150)
         }
-        .padding(8)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+        .cardStyle(padding: 8, cornerRadius: 8)
         .help(help)
     }
 }
@@ -167,6 +166,7 @@ private struct RelevanceScatter: View {
 /// static `Chart`, so selection changes do not rebuild every `PointMark`.
 private struct RelevanceScatterOverlay: View {
     @Environment(JobsModel.self) private var jobs
+    @FocusState private var isFocused: Bool
     let proxy: ChartProxy
     let points: [Job]
 
@@ -177,6 +177,24 @@ private struct RelevanceScatterOverlay: View {
                     .fill(.clear)
                     .contentShape(Rectangle())
                     .onTapGesture { loc in select(at: loc, geo: geo) }
+                    .focusable(!points.isEmpty)
+                    .focused($isFocused)
+                    .onKeyPress(.leftArrow) { stepSelection(by: -1); return .handled }
+                    .onKeyPress(.rightArrow) { stepSelection(by: 1); return .handled }
+                    .onKeyPress(.upArrow) { stepSelection(by: -1); return .handled }
+                    .onKeyPress(.downArrow) { stepSelection(by: 1); return .handled }
+                    .onKeyPress(.return) { ensureSelection(); return .handled }
+                    .onKeyPress(.space) { ensureSelection(); return .handled }
+                    .accessibilityRepresentation {
+                        VStack {
+                            ForEach(points, id: \.key) { point in
+                                Button(pointAccessibilityLabel(point)) {
+                                    jobs.selection = point.key
+                                }
+                                .accessibilitySelectable(jobs.selection == point.key)
+                            }
+                        }
+                    }
                 if let key = jobs.selection,
                    let selected = jobs.pageIndex.byKey[key],
                    let age = selected.ageDays,
@@ -193,6 +211,32 @@ private struct RelevanceScatterOverlay: View {
                 }
             }
         }
+    }
+
+    private func stepSelection(by delta: Int) {
+        guard !points.isEmpty else { return }
+        if let current = jobs.selection, let idx = points.firstIndex(where: { $0.key == current }) {
+            let next = (idx + delta + points.count) % points.count
+            jobs.selection = points[next].key
+        } else {
+            jobs.selection = delta >= 0 ? points.first?.key : points.last?.key
+        }
+    }
+
+    private func ensureSelection() {
+        guard jobs.selection == nil, let first = points.first else { return }
+        jobs.selection = first.key
+    }
+
+    private func pointAccessibilityLabel(_ job: Job) -> String {
+        var parts = [job.title, job.company]
+        if let r = job.relevance, r.isFinite {
+            parts.append("relevance \(Int(min(max(r, 0), 100).rounded()))")
+        }
+        if let age = job.ageDays {
+            parts.append(age == 0 ? "today" : "\(age) \(age == 1 ? "day" : "days") old")
+        }
+        return parts.joined(separator: ", ")
     }
 
     @ViewBuilder
@@ -261,35 +305,46 @@ struct LabeledBars: View {
         // VoiceOver elements per row.
         VStack(alignment: .leading, spacing: 5) {
             ForEach(rows) { row in
-                HStack(spacing: 6) {
-                    Text(verbatim: row.label)
-                        .font(.caption)
-                        .lineLimit(1)
-                        .frame(width: 104, alignment: .leading)
-                    GeometryReader { geo in
-                        HStack(spacing: 0) {
-                            ForEach(Array(row.segments.enumerated()), id: \.offset) { _, s in
-                                Rectangle().fill(s.color)
-                                    .frame(width: geo.size.width * CGFloat(s.n) / CGFloat(top))
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 2))
+                if let onTap {
+                    Button {
+                        onTap(row.id)
+                    } label: {
+                        barRowContent(row, top: top)
+                            .contentShape(Rectangle())
                     }
-                    .frame(height: 9)
-                    Text("\(row.total)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, alignment: .trailing)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(row.label): \(row.total)")
+                } else {
+                    barRowContent(row, top: top)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(row.label): \(row.total)")
                 }
-                .contentShape(Rectangle())
-                .onTapGesture { onTap?(row.id) }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(row.label): \(row.total)")
-                .accessibilityAddTraits(onTap == nil ? [] : .isButton)
-                .accessibilityAction { onTap?(row.id) }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func barRowContent(_ row: BarRow, top: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: row.label)
+                .font(.caption)
+                .lineLimit(1)
+                .frame(width: 104, alignment: .leading)
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    ForEach(Array(row.segments.enumerated()), id: \.offset) { _, s in
+                        Rectangle().fill(s.color)
+                            .frame(width: geo.size.width * CGFloat(s.n) / CGFloat(top))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+            }
+            .frame(height: 9)
+            Text("\(row.total)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 28, alignment: .trailing)
+        }
     }
 }
 

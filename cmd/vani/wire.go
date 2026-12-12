@@ -249,8 +249,49 @@ type wired struct {
 	// keychains caches each model key read from the Keychain, by service;
 	// guarded by mu (each entry by its own mu).
 	keychains map[string]*keychainCache
+	// jarvisLoaded and jarvisStrings cache the command's Jarvis contact strings
+	// (guarded by mu) so a single command reads Jarvis at most once. jarvisLoad
+	// is held across the read itself, so concurrent first callers wait for the
+	// one read instead of each starting their own (the read is bounded by
+	// autofillJarvisTimeout, so the wait is too).
+	jarvisLoad    sync.Mutex
+	jarvisLoaded  bool
+	jarvisStrings []string
 	// live is shared with App. Nil on a wired value a test built by hand.
 	live *liveNote
+}
+
+// jarvisOwnerStrings returns the Jarvis contact scrubbing strings for this
+// wired instance, loading them once on demand when not preloaded by the caller.
+func (w *wired) jarvisOwnerStrings(ctx context.Context) ([]string, error) {
+	if out, ok := w.cachedJarvisStrings(); ok {
+		return out, nil
+	}
+	w.jarvisLoad.Lock()
+	defer w.jarvisLoad.Unlock()
+	if out, ok := w.cachedJarvisStrings(); ok { // another caller read it while this one waited
+		return out, nil
+	}
+	values, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return nil, err // not cached: the next caller retries, failing closed again if Jarvis is still down
+	}
+	out := jarvisContactStrings(values)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.jarvisLoaded = true
+	w.jarvisStrings = slices.Clone(out)
+	return out, nil
+}
+
+// cachedJarvisStrings returns a copy of the cached Jarvis strings, if loaded.
+func (w *wired) cachedJarvisStrings() ([]string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.jarvisLoaded {
+		return nil, false
+	}
+	return slices.Clone(w.jarvisStrings), true
 }
 
 // runReport is what the last runOnce left for the run record.
@@ -375,7 +416,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
 		jc, err := w.decisionJev(jev.Config{
-			Descriptions: jobcategory.UnifiedDescriptions(),
+			Descriptions: triageDescriptions(w.cfg.Decide),
 			Instructions: triageInstructions(w.cfg.Decide),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
@@ -533,7 +574,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	explainer, skipExplain := w.notes(d, nspend)
 	r := &pipeline.Runner{
 		Ledger:      w.led,
-		Triager:     &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: []decide.Slot{jobcategory.DecideSlot()}},
+		Triager:     &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: triageExtraSlots(w.cfg.Decide)},
 		Explainer:   explainer,
 		Policy:      dropPolicy(w.cfg, w.openRouterName()),
 		SkipExplain: skipExplain,
@@ -549,6 +590,12 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		return nil, err
 	}
 	r.Funnel = buildFunnel(w.cfg, !r.SkipScoring, nspend, notesRelevance(w.cfg, w.stateDir, w.led.All, w.warnf))
+	if r.Funnel.Notes != nil {
+		r.Funnel.Notes.OnPause = func(reason string) {
+			w.warnf("%s", reason)
+			w.noteExplain(explainPaused, reason)
+		}
+	}
 	return r, nil
 }
 

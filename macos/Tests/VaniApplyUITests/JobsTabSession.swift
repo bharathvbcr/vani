@@ -193,6 +193,31 @@ final class JobsTabSession {
 
     func elements(_ match: (AX) -> Bool) -> [AX] { AX(app).all(limit: Self.maxNodes, match) }
 
+    /// Interactive buttons in the host window that expose neither an AXTitle nor an AXDescription,
+    /// excluding standard macOS titlebar chrome buttons.
+    func unlabeledButtons() -> [AX] {
+        let chromeSubroles: Set<String> = [
+            kAXCloseButtonSubrole,
+            kAXMinimizeButtonSubrole,
+            kAXZoomButtonSubrole,
+            kAXFullScreenButtonSubrole,
+        ]
+        return elements { el in
+            el.role == kAXButtonRole
+                && !chromeSubroles.contains(el.subrole)
+                && el.accessibleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// Text inputs in the host window that expose neither an accessible name nor a placeholder.
+    func unlabeledTextInputs() -> [AX] {
+        elements { el in
+            (el.role == kAXTextFieldRole || el.role == kAXTextAreaRole)
+                && el.accessibleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && el.placeholder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     func press(_ el: AX, _ what: String) throws {
         let err = AXUIElementPerformAction(el.ref, kAXPressAction as CFString)
         guard err == .success else { throw Failure(description: "AXPress on \(what) failed: \(err.rawValue)") }
@@ -248,9 +273,18 @@ struct AX {
     }
 
     var role: String { attribute(kAXRoleAttribute) as? String ?? "" }
+    var subrole: String { attribute(kAXSubroleAttribute) as? String ?? "" }
     var title: String { attribute(kAXTitleAttribute) as? String ?? "" }
     var label: String { attribute(kAXDescriptionAttribute) as? String ?? "" }
+    var help: String { attribute(kAXHelpAttribute) as? String ?? "" }
+    var placeholder: String { attribute(kAXPlaceholderValueAttribute) as? String ?? "" }
     var identifier: String { attribute(kAXIdentifierAttribute) as? String ?? "" }
+    var accessibleName: String { title.isEmpty ? label : title }
+    var isSelected: Bool {
+        if let selected = attribute(kAXSelectedAttribute) as? Bool, selected { return true }
+        if let value = attribute(kAXValueAttribute) as? NSNumber, value.boolValue { return true }
+        return false
+    }
     var children: [AX] { ((attribute(kAXChildrenAttribute) as? [AXUIElement]) ?? []).map(AX.init) }
 
     var parent: AX? {

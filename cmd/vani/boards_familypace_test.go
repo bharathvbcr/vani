@@ -131,3 +131,40 @@ func TestListBoardsReportsAFamilySlowedByA429(t *testing.T) {
 		t.Errorf("warnings lack the family slowdown:\n%s", warn.String())
 	}
 }
+
+// A Workday request that retries through five 429s and then reaches a family
+// that answers again must not end the family for the run: the family's in-run
+// cooldown waits, probes once and reopens on the 200, so every later tenant is
+// read. (Stitch PR #386 added a breaker that ended the family for the run after
+// any five 429s within a minute with no 200 between them, including one
+// request's own retries: here it read none of the six boards.)
+func TestListBoardsFamilyRecoversAfterOneRequestsRetryBurst(t *testing.T) {
+	var w waitLog
+	defer srcutil.SetWaitForTest(w.wait)()
+	oldPar := boardListParallel
+	boardListParallel = 1 // t1's retries all come before any other board's request
+	t.Cleanup(func() { boardListParallel = oldPar })
+	var mu sync.Mutex
+	calls := 0
+	srcs := map[posting.ATS]sources.Source{
+		posting.Workday: requestingSource(posting.Workday, 1, func(srctest.Request) int {
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			if calls <= 5 {
+				return http.StatusTooManyRequests
+			}
+			return http.StatusOK
+		}),
+	}
+	boards := []sources.Board{workdayBoard("t1"), workdayBoard("t2"), workdayBoard("t3"), workdayBoard("t4"), workdayBoard("t5"), workdayBoard("t6")}
+	var warn warnLog
+	rep, err := listBoards(context.Background(), boards, srcs, nil, tempReconciler(t).Reconcile, warn.warnf, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Read != 6 || rep.RateLimited != 0 {
+		t.Fatalf("read %d, rate limited %d of 6 after a five-429 burst that then recovered; want all 6 read (%d requests)\n%s",
+			rep.Read, rep.RateLimited, calls, warn.String())
+	}
+}

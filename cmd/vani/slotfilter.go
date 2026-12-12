@@ -42,7 +42,11 @@ func (f slotFilter) Decide(ctx context.Context, q decide.Question) (decide.Answe
 	out := decide.Answer{Backend: f.Name(), Slots: make(map[string]decide.SlotReading, len(q.Slots))}
 	for _, s := range q.Slots {
 		if !f.keep(s.Name) {
-			out.Slots[s.Name] = decide.SlotReading{Reading: decide.NotAsked, Detail: "slot_filtered"}
+			out.Slots[s.Name] = decide.SlotReading{
+				Reading:        decide.NotAsked,
+				NotAskedReason: decide.ReasonSlotFiltered,
+				Detail:         string(decide.ReasonSlotFiltered),
+			}
 		}
 	}
 	if len(kept) == 0 {

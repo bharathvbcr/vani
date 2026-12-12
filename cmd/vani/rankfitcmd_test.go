@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
@@ -78,7 +79,9 @@ func TestRankfitFlagsAreChecked(t *testing.T) {
 	setup(t)
 	for _, args := range [][]string{
 		{"--part", "everything"}, {"--holdout", "0"}, {"--holdout", "95"}, {"--lambda", "0"},
-		{"--lambda", "NaN"}, {"--max-pairs", "0"}, {"stray"},
+		{"--lambda", "NaN"}, {"--max-pairs", "0"}, {"--mark-weight", "0"}, {"--mark-weight", "-1"},
+		{"--mark-weight", "NaN"}, {"--passed-weight", "0"}, {"--passed-weight", "-0.5"},
+		{"--passed-weight", "NaN"}, {"stray"},
 	} {
 		mustCode(t, 2, append([]string{"rankfit"}, args...)...)
 	}
@@ -281,7 +284,7 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 	mustCode(t, 0, "init")
 	seedJudgments(t, stateDir, 400)
 	o, e := mustCode(t, 0, "rankfit", "--part", "weights")
-	for _, want := range []string{"audit judgments: ", "400 labelled postings with the scores recorded when judged or shown, 0 scored now", "held-out pairwise accuracy: fitted", "held-out pairs", "gain interval (95%, 1000 item resamples): [+", "stratum scored", "stratum dropped", "wrote "} {
+	for _, want := range []string{"audit judgments: ", "400 labelled postings with the scores recorded when judged or shown, 0 scored now", "n_eff ", "held-out pairwise accuracy: fitted", "post-stratified stratum weights", "held-out pairs", "gain interval (95%, 1000 item resamples): [+", "stratum scored", "stratum dropped", "wrote "} {
 		if !strings.Contains(o, want) {
 			t.Errorf("output lacks %q:\n%s", want, o)
 		}
@@ -304,5 +307,314 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 	}
 	if s := f.Shares; !(s.Coverage/s.Fit > 0.2/0.3) {
 		t.Errorf("coverage did not gain on fit: %+v", s)
+	}
+}
+
+// rankfit passes full marks.Entry records (with MarkedAt) from marks.Read into
+// rankfit.Targets: a pre-audit mark on an overlay posting is retained, a
+// post-audit mark on an overlay posting and any mark on a closed posting are
+// excluded, and a skipped posting with a digest impression is not counted as
+// passed.
+func TestRankfitPreservesPreAuditOverlayMarks(t *testing.T) {
+	_, stateDir := setup(t)
+	mustCode(t, 0, "init")
+
+	day := func(d, h int) time.Time { return time.Date(2026, 11, d, h, 0, 0, 0, time.UTC) }
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return day(5, 12) }
+
+	entries := []eval.Entry{
+		{Key: "gh:a:eng_pre", Labels: map[string]string{eval.WouldApply: "no"}, Source: eval.EngineeringKept, PSelect: 0.1},
+		{Key: "gh:a:cell_post", Labels: map[string]string{eval.WouldApply: "no"}, Source: eval.CellTeacherWants, PSelect: 0.4},
+		{Key: "gh:a:closed_pre", Labels: map[string]string{eval.WouldApply: "yes"}, Source: eval.ClosedPrefix + "dead", PSelect: 0.01},
+		{Key: "gh:a:rand_skip", Labels: map[string]string{eval.WouldApply: eval.Skip}, Source: "decile:3", PSelect: 0.05},
+	}
+	for _, en := range entries {
+		if err := s.Put(en); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mdir := marks.Dir(stateDir)
+	if _, err := marks.SetMark(mdir, "gh:a:eng_pre", marks.Saved, day(1, 9)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := marks.SetMark(mdir, "gh:a:cell_post", marks.Hidden, day(6, 9)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := marks.SetMark(mdir, "gh:a:closed_pre", marks.Saved, day(1, 9)); err != nil {
+		t.Fatal(err)
+	}
+
+	impressions := []feedback.Impression{
+		{At: day(5, 10), SlateID: "audit-seed", Surface: feedback.SurfaceAudit, Key: "gh:a:eng_pre", Position: 1},
+		{At: day(5, 10), SlateID: "audit-seed", Surface: feedback.SurfaceAudit, Key: "gh:a:cell_post", Position: 2},
+		{At: day(1, 8), SlateID: "2026-11-01", Surface: feedback.SurfaceDigest, Key: "gh:a:rand_skip", Position: 1},
+	}
+	if _, err := feedback.AppendImpressions(context.Background(), stateDir, impressions); err != nil {
+		t.Fatal(err)
+	}
+
+	o, _ := mustCode(t, 0, "rankfit", "--dry-run")
+	want := "audit judgments: 0 yes, 0 maybe, 0 no (1 skipped); marks: 1 saved, 0 hidden; shown and left unmarked: 0"
+	if !strings.Contains(o, want) {
+		t.Errorf("dry-run output lacks %q:\n%s", want, o)
+	}
+}
+
+func TestRankfitPoolCountsMatchesAuditCellModel(t *testing.T) {
+	if got := rankfitPoolCounts(nil, nil); got != nil {
+		t.Fatalf("empty ledger gave %v, want nil", got)
+	}
+	recs := []ledger.Record{
+		{Key: "gh:a:1", Status: posting.Explained},
+		{Key: "gh:a:2", Status: posting.Scored},
+		{Key: "gh:a:1", Status: posting.Explained}, // duplicate key counted once
+		{Key: "gh:a:3", Status: posting.Dropped, Annotations: map[string]string{"drop.reason": "title:exclude_title=intern"}},
+		{Key: "gh:a:4", Status: posting.Dropped, Annotations: map[string]string{"drop.reason": "title:exclude_title=intern"}},
+		{Key: "gh:a:5", Status: posting.Dead},
+		{Key: "gh:a:6", Status: posting.Duplicate},
+		{Key: "gh:a:7", Status: posting.Status("untriaged")},
+	}
+	got := rankfitPoolCounts(recs, nil)
+	if got[eval.CellKept] != 2 {
+		t.Errorf("kept count = %d, want 2 (got %v)", got[eval.CellKept], got)
+	}
+	droppedTotal := 0
+	for k, v := range got {
+		if strings.HasPrefix(k, eval.DroppedPrefix) {
+			droppedTotal += v
+		} else if k != eval.CellKept {
+			t.Errorf("unexpected cell %q: %d", k, v)
+		}
+	}
+	if droppedTotal != 2 {
+		t.Errorf("dropped total = %d, want 2 (got %v)", droppedTotal, got)
+	}
+}
+
+func TestRankfitHierarchicalSlotCalibrationFallbackPromotionAndFailClosed(t *testing.T) {
+	_, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 120 non-inherited postings with role_fit (50% right at p=0.95),
+	// 60 of which also have sponsorship (50% right at p=0.95), plus
+	// 15 inherited postings that must be excluded and reported.
+	for i := range 135 {
+		key := posting.Key(fmt.Sprintf("gh:h:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		gotFit := "strong_fit"
+		if i%2 == 0 {
+			gotFit = "adjacent"
+		}
+		ann := map[string]string{
+			"triage.role_fit":         gotFit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "d1-ultra",
+			"triage.role_fit.p":       "0.9500",
+		}
+		lbl := map[string]string{"role_fit": "strong_fit"}
+		if i < 60 {
+			gotSp := "not_stated"
+			if i%2 == 0 {
+				gotSp = "sponsors_visa"
+			}
+			ann["triage.sponsorship"] = gotSp
+			ann["triage.sponsorship.reading"] = "answered"
+			ann["triage.sponsorship.backend"] = "d1-ultra"
+			ann["triage.sponsorship.p"] = "0.9500"
+			lbl["sponsorship"] = "not_stated"
+		}
+		if i >= 120 {
+			ann[ledger.AnnTriageInheritedFrom] = "gh:h:000"
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: lbl}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	o, _ := mustCode(t, 0, "rankfit", "--part", "platt")
+	if !strings.Contains(o, "inherited triage readings excluded from calibration: 15") {
+		t.Errorf("output missing inherited count:\n%s", o)
+	}
+	f, err := rankfit.Load(weightsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Report == nil || f.Report.PlattInherited != 15 {
+		t.Fatalf("report platt_inherited %+v, want 15", f.Report)
+	}
+	if _, ok := f.SlotCalibration["d1-ultra"]["role_fit"]; !ok {
+		t.Fatalf("expected dedicated role_fit slot calibration, got %+v", f.SlotCalibration)
+	}
+	if _, ok := f.SlotCalibration["d1-ultra"]["sponsorship"]; ok {
+		t.Fatalf("sparse sponsorship should not have dedicated slot calibration yet: %+v", f.SlotCalibration)
+	}
+	if _, ok := f.Calibration["d1-ultra"]; !ok {
+		t.Fatalf("expected gated backend fallback calibration, got %+v", f.Calibration)
+	}
+	if f.Report.PlattSlots["d1-ultra"]["role_fit"].Postings != 120 {
+		t.Errorf("role_fit postings %d, want 120 (inherited excluded)", f.Report.PlattSlots["d1-ultra"]["role_fit"].Postings)
+	}
+	if f.Report.PlattSlotsRefused["d1-ultra"]["sponsorship"] != 60 {
+		t.Errorf("sponsorship refused postings %d, want 60", f.Report.PlattSlotsRefused["d1-ultra"]["sponsorship"])
+	}
+
+	// Promote sponsorship once it reaches 100 non-inherited postings.
+	l, err = ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 60; i < 110; i++ {
+		key := posting.Key(fmt.Sprintf("gh:h:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		gotSp := "not_stated"
+		if i%2 == 0 {
+			gotSp = "sponsors_visa"
+		}
+		ann := map[string]string{
+			"triage.sponsorship":         gotSp,
+			"triage.sponsorship.reading": "answered",
+			"triage.sponsorship.backend": "d1-ultra",
+			"triage.sponsorship.p":       "0.9500",
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: 1, At: jobsT0.Add(time.Minute), Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: map[string]string{"role_fit": "strong_fit", "sponsorship": "not_stated"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	mustCode(t, 0, "rankfit", "--part", "platt")
+	f2, err := rankfit.Load(weightsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f2.SlotCalibration["d1-ultra"]["sponsorship"]; !ok {
+		t.Fatalf("sponsorship was not promoted to slot calibration: %+v", f2.SlotCalibration)
+	}
+
+	// Fail-closed: when no slot or fallback curve beats baseline on held-out
+	// Brier and log-loss, rankfit exits 1 and writes nothing.
+	_, stateDir2 := setup(t)
+	mustCode(t, 0, "init")
+	l2, err := ledger.Open(filepath.Join(stateDir2, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := eval.NewStore(filepath.Join(stateDir2, "eval", "labels"), filepath.Join(stateDir2, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 120 {
+		key := posting.Key(fmt.Sprintf("gh:fc:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		gotFit := "strong_fit"
+		if i%10 >= 7 {
+			gotFit = "adjacent"
+		}
+		// No p, true accuracy 0.70 == AnsweredConf 0.70 -> calibration cannot beat baseline.
+		ann := map[string]string{
+			"triage.role_fit":         gotFit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "claude",
+		}
+		if err := l2.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s2.Put(eval.Entry{Key: key, Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut := mustCode(t, 1, "rankfit", "--part", "platt")
+	if !strings.Contains(errOut, "nothing written") {
+		t.Errorf("expected fail-closed refusal, got stderr:\n%s", errOut)
+	}
+	if _, err := os.Stat(weightsPath(stateDir2)); !os.IsNotExist(err) {
+		t.Fatalf("fail-closed refusal left a weights file: %v", err)
+	}
+}
+
+// With --part all, a calibration that fails its held-out gate leaves the
+// calibration out; it must not stop the weight fit, which has its own gate
+// (before slot calibration, a refused backend never blocked the shares).
+func TestRankfitAllWritesSharesWhenCalibrationRefused(t *testing.T) {
+	_, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+	seedJudgments(t, stateDir, 400)
+
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 120 {
+		key := posting.Key(fmt.Sprintf("gh:fc:%03d", i))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		gotFit := "strong_fit"
+		if i%10 >= 7 {
+			gotFit = "adjacent"
+		}
+		// No p and a true accuracy of 0.70, AnsweredConf itself: no curve can
+		// beat the uncalibrated baseline on held-out Brier and log-loss.
+		ann := map[string]string{
+			"triage.role_fit":         gotFit,
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "claude",
+		}
+		if err := l.Append(context.Background(), ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	o, e := mustCode(t, 0, "rankfit")
+	if !strings.Contains(o, "wrote ") {
+		t.Errorf("rankfit (all) wrote nothing:\n%s\nstderr:\n%s", o, e)
+	}
+	f, err := rankfit.Load(weightsPath(stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Shares == nil {
+		t.Errorf("shares missing from the file: %+v", f)
+	}
+	if f.HasCalibration() {
+		t.Errorf("a calibration that failed its gate was written: %+v %+v", f.Calibration, f.SlotCalibration)
 	}
 }

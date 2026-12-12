@@ -9,64 +9,12 @@ import (
 	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/config"
-	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
-// sourceATS maps freehire's source names to the Vani ATS that reads a board of
-// that kind. It is the one table: a source with no row is reported as one Vani
-// cannot read, and adding an ATS to Vani's discovery is a row here (with
-// IDBoard when freehire's id names the board, which is enough on its own for a
-// subdomain-per-tenant ATS), plus the ATS's host in sources.BoardFromURL when
-// its URLs should be read directly.
-//
-// IDBoard marks a source whose result's external_id begins with the board's
-// token ("nebius:4864833101"), for results whose URL is a company's own page or
-// a shortlink that names no board (greenhouse's careers.nebius.com/?gh_jid=,
-// workable's apply.workable.com/j/{id}). The URL stays the first reading; the
-// id is the fallback, and only where the id's shape was seen to match the URL's
-// board: Greenhouse's across the live fixture (TestFixtureExternalIDMatchesURLBoard,
-// which includes the EU-hosted job-boards.eu.greenhouse.io boards that
-// sources.BoardFromURL does not read), Workable's in one result.
-//
-// Source names are freehire's, lower case. Verified against live results on
-// 2026-10-28: greenhouse, lever, ashby, workday, workable. From freehire's
-// source tree (internal/ingest/atsboard), not seen live: gem, smartrecruiters,
-// rippling, oracle. breezy, teamtailor, hirehive and hibob are the source
-// names in freehire's published sources list; BoardFromURL reads the tenant
-// from the host, so IDBoard stays false.
-type sourceRow struct {
-	Source  string
-	ATS     posting.ATS
-	IDBoard bool
-}
-
-var sourceATS = []sourceRow{
-	{"greenhouse", posting.Greenhouse, true},
-	{"lever", posting.Lever, false},
-	{"ashby", posting.Ashby, false},
-	{"workday", posting.Workday, false},
-	{"gem", posting.Gem, false},
-	{"smartrecruiters", posting.SmartRecruiters, false},
-	{"workable", posting.Workable, true},
-	{"rippling", posting.Rippling, false},
-	{"oracle", posting.OracleHCM, false},
-	{"recruitee", posting.Recruitee, false},
-	{"pinpoint", posting.Pinpoint, false},
-	{"bamboohr", posting.BambooHR, false},
-	{"personio", posting.Personio, false},
-	{"breezy", posting.Breezy, false},
-	{"teamtailor", posting.Teamtailor, false},
-	{"hirehive", posting.HireHive, false},
-	{"hibob", posting.HiBob, false},
-	{"manatal", posting.Manatal, false},
-}
-
-// searchesBoard is true for the ATSs whose board takes the search that found
-// it: a Workday or Oracle HCM company board lists every role the company has
-// unless told to narrow, and the whole company is rarely what a discovery
-// search was after.
-func searchesBoard(a posting.ATS) bool { return a == posting.Workday || a == posting.OracleHCM }
+// Discovery source-to-ATS mappings, external_id fallback flags, custom-domain
+// URL matchers, and search-attachment flags all live in the unified adapter
+// registry (internal/sources/registry.go).
 
 // Why a result's board could not be named. Each is a stable phrase the CLI
 // prints and tests match.
@@ -182,7 +130,7 @@ func readBoard(j Job, searches []string) (sources.Board, string) {
 	if reason != "" {
 		return b, reason
 	}
-	if searchesBoard(b.ATS) {
+	if spec, ok := sources.LookupSpec(b.ATS); ok && spec.DiscoverSearch {
 		setSearches(&b, searches)
 	}
 	if err := config.ValidBoard(b); err != nil {
@@ -217,14 +165,8 @@ func setSearches(b *sources.Board, searches []string) {
 
 // boardOf names the board a result is on, or says why it cannot (reason).
 func boardOf(j Job) (b sources.Board, reason string) {
-	var row *sourceRow
-	for i := range sourceATS {
-		if sourceATS[i].Source == j.Source {
-			row = &sourceATS[i]
-			break
-		}
-	}
-	if row == nil {
+	spec, ok := sources.LookupDiscoverSource(j.Source)
+	if !ok {
 		return b, ReasonNoAdapter
 	}
 	u, err := url.Parse(j.URL)
@@ -234,18 +176,25 @@ func boardOf(j Job) (b sources.Board, reason string) {
 	fromURL, known, err := sources.BoardFromURL(u)
 	switch {
 	case known && err == nil:
-		if fromURL.ATS != row.ATS {
+		if fromURL.ATS != spec.ATS {
 			return b, ReasonOtherATS
 		}
 		return fromURL, ""
-	case !row.IDBoard:
+	case spec.DiscoverFromURL != nil:
+		if db, ok := spec.DiscoverFromURL(u); ok {
+			return db, ""
+		}
+		if !spec.DiscoverIDBoard {
+			return b, ReasonNoBoard
+		}
+	case !spec.DiscoverIDBoard:
 		return b, ReasonNoBoard
 	}
 	token, _, _ := strings.Cut(j.ExternalID, ":")
 	if !tokenRE.MatchString(token) {
 		return b, ReasonBadBoardID
 	}
-	return sources.Board{ATS: row.ATS, Token: token}, ""
+	return sources.Board{ATS: spec.ATS, Token: token}, ""
 }
 
 // printable is whether s holds only characters a terminal shows as themselves:

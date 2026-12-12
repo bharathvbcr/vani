@@ -91,6 +91,12 @@ func TestBoardsFromTheFixture(t *testing.T) {
 		// A Workable shortlink (/j/{id}) names the job only: the id names the account.
 		{posting.Workable, "workana-premium", 1, "", "", "Workana Premium"},
 		{posting.Manatal, "performacentric", 1, "", "", "Performacentric"},
+		// Newly registered enterprise ATS & parity adapters in the live fixture.
+		{posting.JazzHR, "brightvisiontechnologies", 6, "", "", "Bright Vision Technologies"},
+		{posting.Himalayas, "himalayas", 4, "", "", "EdgeQ Technologies Private Limited"},
+		{posting.TalentBrew, "careers-unitedhealthgroup-com", 3, "careers.unitedhealthgroup.com", "", "UnitedHealth Group"},
+		{posting.ICIMS, "careers-simventions", 1, "", "", "SimVentions, Inc"},
+		{posting.ICIMS, "careers-lmi", 1, "", "", "LMI"},
 	} {
 		b, ok := find(c, tc.ats, tc.token)
 		if !ok {
@@ -103,17 +109,22 @@ func TestBoardsFromTheFixture(t *testing.T) {
 		}
 	}
 
-	// Workday boards take the search that found them; the others do not.
+	// Workday and Himalayas boards take the search that found them; the others do not.
 	for _, b := range c.Boards {
-		if want := b.Board.ATS == posting.Workday; (b.Board.Search == "ml engineer") != want || (!want && b.Board.Search != "") {
+		if want := b.Board.ATS == posting.Workday || b.Board.ATS == posting.Himalayas; (b.Board.Search == "ml engineer") != want || (!want && b.Board.Search != "") {
 			t.Errorf("%s/%s search %q", b.Board.ATS, b.Board.Token, b.Board.Search)
 		}
 	}
 
 	// Sources Vani has no adapter for are named, with counts.
-	for source, n := range map[string]int{"aijobs": 6, "jazzhr": 6, "himalayas": 4, "radancy": 3, "loxo": 3, "icims": 2, "adp": 1} {
+	for source, n := range map[string]int{"aijobs": 6, "loxo": 3, "adp": 1} {
 		if got := unreadableCount(c, source, ReasonNoAdapter); got != n {
 			t.Errorf("unreadable %s = %d, want %d", source, got, n)
+		}
+	}
+	for _, mapped := range []string{"radancy", "himalayas", "jazzhr", "icims"} {
+		if got := unreadableCount(c, mapped, ReasonNoAdapter); got != 0 {
+			t.Errorf("mapped source %s still has %d ReasonNoAdapter drops", mapped, got)
 		}
 	}
 
@@ -181,8 +192,11 @@ func TestBoardsReasons(t *testing.T) {
 		ats    posting.ATS
 		token  string
 	}{
-		"unknown source":                {job("jazzhr", "x:1", "https://x.applytojob.com/apply/1", "X"), ReasonNoAdapter, "", ""},
-		"an aggregator":                 {job("himalayas", ":https://himalayas.app/c/a", "https://himalayas.app/c/a", "X"), ReasonNoAdapter, "", ""},
+		"unknown source":                {job("loxo", "x:1", "https://acme.app.loxo.co/job/1", "X"), ReasonNoAdapter, "", ""},
+		"jazzhr tenant host":            {job("jazzhr", "x:1", "https://x.applytojob.com/apply/1/Role", "X"), "", posting.JazzHR, "x"},
+		"icims tenant host":             {job("icims", "x:1", "https://careers-x.icims.com/jobs/1/role/job", "X"), "", posting.ICIMS, "careers-x"},
+		"himalayas job board":           {job("himalayas", ":https://himalayas.app/c/a", "https://himalayas.app/c/a", "X"), "", posting.Himalayas, "himalayas"},
+		"radancy talentbrew":            {job("radancy", "careers.acme.com:123", "https://careers.acme.com/job/city/role/42/123", "Acme"), "", posting.TalentBrew, "careers-acme-com"},
 		"source names are exact":        {job("greenhouse-eu", "x:1", "https://boards.greenhouse.io/x/jobs/1", "X"), ReasonNoAdapter, "", ""},
 		"lever":                         {job("lever", "x:1", "https://jobs.lever.co/x/uuid", "X"), "", posting.Lever, "x"},
 		"lever eu":                      {job("lever", "x:1", "https://jobs.eu.lever.co/x/uuid", "X"), "", posting.Lever, "x"},
@@ -278,15 +292,15 @@ func TestBoardsOfNothing(t *testing.T) {
 
 func TestBoardsGroupUnreadableBySourceAndReason(t *testing.T) {
 	c := Boards([]Job{
-		job("jazzhr", "a:1", "https://a.applytojob.com/apply/1", "A"),
-		job("jazzhr", "a:2", "https://a.applytojob.com/apply/2", "A"),
-		job("icims", "b:1", "https://careers-b.icims.com/jobs/1", "B"),
+		job("loxo", "a:1", "https://a.app.loxo.co/job/1", "A"),
+		job("loxo", "a:2", "https://a.app.loxo.co/job/2", "A"),
+		job("adp", "b:1", "https://workforcenow.adp.com/jobs/1", "B"),
 		job("lever", "c:1", "https://careers.c.com/1", "C"),
 		job("lever", "c:2", "https://boards.greenhouse.io/c/jobs/2", "C"),
 	}, "x")
 	want := []Unreadable{
-		{"jazzhr", ReasonNoAdapter, 2},
-		{"icims", ReasonNoAdapter, 1},
+		{"loxo", ReasonNoAdapter, 2},
+		{"adp", ReasonNoAdapter, 1},
 		{"lever", ReasonOtherATS, 1},
 		{"lever", ReasonNoBoard, 1},
 	}
@@ -295,15 +309,17 @@ func TestBoardsGroupUnreadableBySourceAndReason(t *testing.T) {
 	}
 }
 
-// The table is the one place a source is tied to an ATS: one row per source,
-// and a board of each ATS in it is one Vani accepts.
+// The unified adapter registry is the one place a source is tied to an ATS:
+// one row per source, and a board of each ATS in it is one Vani accepts.
 func TestSourceTable(t *testing.T) {
 	seen := map[string]bool{}
-	for _, r := range sourceATS {
-		if seen[r.Source] || !sourceRE.MatchString(r.Source) {
-			t.Errorf("source %q is repeated or not a freehire source name", r.Source)
+	for _, spec := range sources.Registry() {
+		for _, src := range spec.DiscoverSources {
+			if seen[src] || !sourceRE.MatchString(src) {
+				t.Errorf("source %q is repeated or not a freehire source name", src)
+			}
+			seen[src] = true
 		}
-		seen[r.Source] = true
 	}
 	for source, ats := range map[string]posting.ATS{
 		"greenhouse": posting.Greenhouse, "lever": posting.Lever, "ashby": posting.Ashby, "workday": posting.Workday,
@@ -312,14 +328,16 @@ func TestSourceTable(t *testing.T) {
 		"recruitee": posting.Recruitee, "pinpoint": posting.Pinpoint, "bamboohr": posting.BambooHR, "personio": posting.Personio,
 		"breezy": posting.Breezy, "teamtailor": posting.Teamtailor,
 		"hirehive": posting.HireHive, "hibob": posting.HiBob,
-		"manatal": posting.Manatal,
+		"manatal": posting.Manatal, "jazzhr": posting.JazzHR, "icims": posting.ICIMS,
+		"radancy": posting.TalentBrew, "himalayas": posting.Himalayas,
+		"jobvite": posting.Jobvite, "remoteok": posting.RemoteOK,
 	} {
-		i := slices.IndexFunc(sourceATS, func(r sourceRow) bool { return r.Source == source })
-		if i < 0 || sourceATS[i].ATS != ats {
-			t.Errorf("source %q does not map to %s", source, ats)
+		spec, ok := sources.LookupDiscoverSource(source)
+		if !ok || spec.ATS != ats {
+			t.Errorf("source %q does not map to %s (got %+v, ok=%v)", source, ats, spec, ok)
 		}
 	}
-	if len(sourceATS) != 18 {
-		t.Errorf("%d rows: a new row needs a case here and a host in sources.BoardFromURL", len(sourceATS))
+	if len(seen) != 24 {
+		t.Errorf("%d discovery sources registered, want 24: a new source needs a case here and a host in sources.Registry", len(seen))
 	}
 }

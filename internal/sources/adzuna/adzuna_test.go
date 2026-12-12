@@ -264,7 +264,7 @@ func TestKeyOnlyOnTheWire(t *testing.T) {
 	d := pager(t, func(string) int { return 70 }, func(_ string, i int) string { return rowJSON(idFor(i)) })
 	s := newSource(t, d, Options{})
 	st := Stats{}
-	kd := &keyDoer{inner: d, src: s, id: testID, key: testKey, sec: newSecrets(testID, testKey), st: &st}
+	kd := newKeyDoer(s, testID, testKey, srcutil.NewSecrets(testID, testKey), &st)
 	rec := &recorder{next: kd}
 	rows, _, _, err := search(context.Background(), rec, "gb", "machine learning", url.Values{}, MaxPostings)
 	if err != nil || len(rows) != 70 {
@@ -488,22 +488,22 @@ func TestBodyReadErrorScrubbed(t *testing.T) {
 }
 
 func TestScrubKeepsChain(t *testing.T) {
-	sec := newSecrets(testID, testKey)
+	sec := srcutil.NewSecrets(testID, testKey)
 	base := fmt.Errorf("asked with %s: %w", url.QueryEscape(testKey), srcutil.ErrBoardNotFound)
-	err := sec.scrub(fmt.Errorf("outer %s: %w", testID, base))
+	err := sec.Scrub(fmt.Errorf("outer %s: %w", testID, base))
 	assertNoLeak(t, "scrubbed", err.Error())
 	if !errors.Is(err, srcutil.ErrBoardNotFound) {
 		t.Errorf("errors.Is lost the sentinel: %v", err)
 	}
-	if !strings.Contains(err.Error(), redacted) {
-		t.Errorf("no %s marker: %v", redacted, err)
+	if !strings.Contains(err.Error(), "REDACTED") {
+		t.Errorf("no REDACTED marker: %v", err)
 	}
 	clean := errors.New("nothing secret")
-	if sec.scrub(clean) != clean {
+	if sec.Scrub(clean) != clean {
 		t.Error("a clean error was replaced")
 	}
 	var ue *url.Error
-	timeout := sec.scrub(&url.Error{Op: "Get", URL: "https://api.adzuna.com/x?app_key=" + url.QueryEscape(testKey), Err: timeoutErr{"slow " + testKey}})
+	timeout := sec.Scrub(&url.Error{Op: "Get", URL: "https://api.adzuna.com/x?app_key=" + url.QueryEscape(testKey), Err: timeoutErr{"slow " + testKey}})
 	if !errors.As(timeout, &ue) || !ue.Timeout() || !srcutil.Transient(timeout) {
 		t.Errorf("timeout lost through scrub: %v", timeout)
 	}
@@ -524,14 +524,14 @@ func TestKeyDoerRefuses(t *testing.T) {
 		"https://api.adzuna.com/v1/api/jobs/gb/search/1?app_id=x",
 	} {
 		st := Stats{}
-		kd := &keyDoer{inner: inner, src: s, id: testID, key: testKey, sec: newSecrets(testID, testKey), st: &st}
+		kd := newKeyDoer(s, testID, testKey, srcutil.NewSecrets(testID, testKey), &st)
 		req, _ := http.NewRequest(http.MethodGet, raw, nil)
 		if _, err := kd.Do(context.Background(), req); err == nil {
 			t.Errorf("%s: sent", raw)
 		}
 	}
 	st := Stats{Requests: MaxRequests}
-	kd := &keyDoer{inner: inner, src: s, id: testID, key: testKey, sec: newSecrets(testID, testKey), st: &st}
+	kd := newKeyDoer(s, testID, testKey, srcutil.NewSecrets(testID, testKey), &st)
 	req, _ := http.NewRequest(http.MethodGet, pageURL("gb", "x", nil, 1), nil)
 	if _, err := kd.Do(context.Background(), req); !errors.Is(err, ErrRequestBudget) {
 		t.Errorf("over budget: %v", err)
@@ -904,7 +904,7 @@ func TestPredictedSalary(t *testing.T) {
 }
 
 func TestStableLink(t *testing.T) {
-	sec := newSecrets(testID, testKey)
+	sec := srcutil.NewSecrets(testID, testKey)
 	for _, tc := range []struct{ in, want string }{
 		{"http://adzuna.co.uk/jobs/land/ad/1?v=AB&utm_medium=api&utm_source=x", "https://adzuna.co.uk/jobs/land/ad/1?v=AB"},
 		{"http://www.adzuna.com.au/details/1?UTM_Source=x&v=1", "https://www.adzuna.com.au/details/1?v=1"},
