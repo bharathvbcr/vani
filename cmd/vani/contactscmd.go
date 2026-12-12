@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
@@ -38,6 +39,14 @@ var openCatalog = func() catalog { return jarvisFromEnv() }
 var contactModels = func(ctx context.Context, e *env) (route, claude contacts.Asker, err error) {
 	return e.contactModels(ctx)
 }
+
+// Test seams matching kbmatchEndpoint/kbmatchDoer for loopback HTTP spy tests.
+var (
+	contactsDecisionEndpoint string
+	contactsDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
+		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+	}
+)
 
 type contactRequest struct {
 	Op    string        `json:"op"`
@@ -174,6 +183,16 @@ func (e *env) importContacts(ctx context.Context, items []contactItem) any {
 
 func (e *env) chooseContact(ctx context.Context, f contacts.Field) contacts.Result {
 	cat := openCatalog()
+	var cfg config.Config
+	if e.configPath != "" {
+		if loaded, err := e.loadConfig(); err == nil {
+			cfg = loaded
+		}
+	}
+	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, cat)
+	if err != nil {
+		ident = failClosedOwnerIdentity()
+	}
 	var once sync.Once
 	var routeAsk, claudeAsk contacts.Asker
 	var modelErr error
@@ -194,7 +213,7 @@ func (e *env) chooseContact(ctx context.Context, f contacts.Field) contacts.Resu
 		}
 		return claudeAsk, nil
 	}}
-	return contacts.Choose(ctx, f, cat, route, claude)
+	return contacts.Choose(ctx, f, cat, route, claude, ident.HasIdentifying)
 }
 
 // lazyAsker builds the model the first time it is asked, so an empty catalog
@@ -237,9 +256,14 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 		return nil, nil, err
 	}
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	if err != nil {
+		return nil, nil, err
+	}
+	sc := ident.Scrubber()
 	desc := map[string]map[string]string{contacts.Slot: contacts.Descriptions}
 	var backends []decide.Backend
-	backends = append(backends, fmbackend.New(fmbackend.Config{Descriptions: desc}))
+	backends = append(backends, llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: desc}), sc, llmbackend.ScrubModeAuto))
 	if w.cfg.DecisionConfigured() {
 		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
@@ -247,7 +271,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 			// left off rather than failing the whole check closed as a pass.
 			w.warnf("contacts: openrouter budget: %v", err)
 		} else {
-			d, err := egress.New(egress.Config{AllowedHosts: w.cfg.AllowedHosts})
+			d, err := contactsDecisionDoer(w.cfg)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -255,7 +279,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 				Descriptions: desc,
 				Spend:        spend,
 				SpendKey:     openRouterSpendKey,
-			}, "")
+			}, contactsDecisionEndpoint)
 			var jb *jev.Backend
 			if err == nil {
 				jb, err = jev.New(jc, d)
@@ -263,7 +287,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 			if err != nil {
 				w.warnf("contacts: %s disabled: %v", w.cfg.Decide.ProviderID(), err)
 			} else {
-				backends = append(backends, jb)
+				backends = append(backends, llmbackend.WrapBackendWithScrubber(jb, sc, llmbackend.ScrubModeAuto))
 			}
 		}
 	}

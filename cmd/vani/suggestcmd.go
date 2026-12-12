@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/suggest"
-	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
@@ -31,6 +31,14 @@ var suggestInput io.Reader = os.Stdin
 
 // suggestDecider builds the field-triage router. Tests replace it.
 var suggestDecider = func(w *wired, p llm.Provider) (decide.Decider, error) { return w.fieldRouter(p) }
+
+// Test seams matching kbmatchEndpoint/kbmatchDoer for loopback HTTP spy tests.
+var (
+	suggestDecisionEndpoint string
+	suggestDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
+		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+	}
+)
 
 // suggestReply is the one JSON object `vani suggest` writes.
 type suggestReply struct {
@@ -106,15 +114,16 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	default:
 		return nil, code, err
 	}
-	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
 	if err != nil {
 		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
 	}
+	w.ownerIdent = ident
 	router, err := suggestDecider(w, p)
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, HasIdentifying: ownerWordsMatcher(words), Record: e.recordOutcome}.Run(ctx, req)
+	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, HasIdentifying: ident.HasIdentifying, Record: e.recordOutcome}.Run(ctx, req)
 	if err != nil {
 		code := draft.CodeProvider
 		if errors.Is(err, suggest.ErrBadRequest) {
@@ -151,14 +160,23 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 // when configured, then the LLM. Lappi is not trained on this
 // task and the local model is only ever a shadow, so neither is asked.
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
+	ident := w.ownerIdent
+	if ident == nil {
+		var err error
+		ident, err = loadOwnerIdentity(context.Background(), w.cfg, w.stateDir, openCatalog())
+		if err != nil {
+			return nil, fmt.Errorf("suggest: %w", err)
+		}
+	}
+	sc := ident.Scrubber()
 	var backends []decide.Backend
-	backends = append(backends, logErrors(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), w.warnf, nil))
+	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), sc, llmbackend.ScrubModeAuto), w.warnf, nil))
 	if w.cfg.DecisionConfigured() {
 		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
-		d, err := egress.New(egress.Config{AllowedHosts: w.cfg.AllowedHosts})
+		d, err := suggestDecisionDoer(w.cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -166,7 +184,7 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 			Descriptions: fieldtriage.Descriptions(),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
-		}, "")
+		}, suggestDecisionEndpoint)
 		var jb *jev.Backend
 		if err == nil {
 			jb, err = jev.New(jc, d)
@@ -174,7 +192,7 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 		if err != nil {
 			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
 		} else {
-			backends = append(backends, logErrors(jb, w.warnf, nil))
+			backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(jb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
 		}
 	}
 	lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()})
