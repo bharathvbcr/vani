@@ -21,7 +21,7 @@ const (
 	// ordinary words and does not identify anyone.
 	minScrubRunes = 3
 	maxScrubRunes = 300
-	maxScrubItems = 64
+	maxScrubItems = 256
 )
 
 // scrubber's zero value replaces nothing.
@@ -32,11 +32,15 @@ func newScrubber(strs []string) scrubber {
 	seen := map[string]bool{}
 	var keep []string
 	for _, s := range strs {
+		if len(keep) >= maxScrubItems {
+			break
+		}
 		s = strings.TrimSpace(s)
-		if n := utf8.RuneCountInString(s); n < minScrubRunes || n > maxScrubRunes || seen[s] {
+		key := strings.ToLower(s)
+		if n := utf8.RuneCountInString(s); n < minScrubRunes || n > maxScrubRunes || seen[key] {
 			continue
 		}
-		seen[s] = true
+		seen[key] = true
 		keep = append(keep, s)
 	}
 	if len(keep) == 0 {
@@ -48,9 +52,6 @@ func newScrubber(strs []string) scrubber {
 		}
 		return keep[i] < keep[j]
 	})
-	if len(keep) > maxScrubItems {
-		keep = keep[:maxScrubItems]
-	}
 	parts := make([]string, len(keep))
 	for i, s := range keep {
 		parts[i] = regexp.QuoteMeta(s)

@@ -13,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/Vani/internal/track"
@@ -123,12 +124,20 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	jarvisValues, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return draft.Result{}, jarvisio.CodeUnavailable, fmt.Errorf("draft: %w", err)
+	}
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisContactStrings(jarvisValues)}
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return draft.Result{}, codeConfig, err
 	}
-	d, code, err := e.drafterWith(ctx, cfg, p, 0)
+	hasIdentifying, code, err := e.identifyingMatcherFor(cfg, "draft", jarvisValues)
+	if err != nil {
+		return draft.Result{}, code, err
+	}
+	d, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying)
 	if err != nil {
 		return draft.Result{}, code, err
 	}
@@ -144,9 +153,9 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	return res, "", nil
 }
 
-// drafterWith loads the knowledge-base evidence (when configured) and builds a
-// drafter on p. timeout 0 is the package default. On failure it returns the
-// reply code to report.
+// drafterWith loads Jarvis contacts and knowledge-base evidence (when
+// configured) and builds a drafter on p. timeout 0 is the package default. On
+// failure it returns the reply code to report.
 func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration) (*draft.Drafter, string, error) {
 	hasIdentifying, code, err := e.loadIdentifyingMatcher(ctx, cfg, "draft")
 	if err != nil {
