@@ -20,10 +20,21 @@ import {
   waitForSubmitConfirmation,
 } from "../src/submit";
 import { isFinalSubmit } from "../src/applied";
-import { byFill } from "../src/extract";
+import { savedForReview } from "../src/bank";
+import { type FieldRef, byFill } from "../src/extract";
+import { insertDraft } from "../src/fill";
 import { FRAME_REPLY_MS, releaseFillClaim, tryClaimFill } from "../src/frames";
 import { confirmedInDocuments, visibleText } from "../src/iframes";
-import { emptyBank } from "../src/types";
+import {
+  DRAFT_VALUE_ATTR,
+  clearDraftUserEdit,
+  evaluateCoverGate,
+  evaluateWrites,
+  fileAttached,
+  noteDraftUserEdit,
+} from "../src/readback";
+import { draftOffer } from "../src/suggest";
+import { emptyBank, type FieldInfo } from "../src/types";
 import { createFakePage } from "./fakepage";
 
 const ready = {
@@ -677,6 +688,42 @@ describe("async submit confirmation observer", () => {
     reviewHref = "https://jobs.example/acme/apply/confirmation?error=missing_phone";
     expect(await obs2.wait()).toBe(false);
   });
+
+  test("observeSubmitConfirmation detects false-to-true rendered DOM transitions across click even without MutationObserver records", async () => {
+    class NoopMO {
+      observe(): void {}
+      disconnect(): void {}
+    }
+
+    // Document has no confirmation text before click, then renders confirmation text during/after click.
+    let bodyText = "Application form";
+    const doc = {
+      body: { get innerText() { return bodyText; } },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const obs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 100,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    bodyText = "Thank you for your application! We have received your application.";
+    expect(await obs.wait()).toBe(true);
+
+    // Pre-existing confirmation text before click must still NOT confirm with a no-op observer.
+    const preExistingObs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 40,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    expect(await preExistingObs.wait()).toBe(false);
+  });
 });
 
 describe("submitThisPage async confirmation and unconfirmed recovery", () => {
@@ -1046,5 +1093,270 @@ describe("observeSubmitConfirmation baseline (integ2/ext-submit)", () => {
     form.childNodes = [textNode("Your application has been submitted", form)];
     for (const cb of callbacks) cb([{ type: "characterData", target: form.childNodes[0] } as unknown as MutationRecord]);
     expect(await obs.wait()).toBe(true);
+  });
+});
+
+describe("shared readback verifier (readback.ts)", () => {
+  function baseInfo(overrides: Partial<FieldInfo>): FieldInfo {
+    return {
+      kind: "text",
+      label: "Field",
+      name: "",
+      autocomplete: "",
+      automationId: "",
+      options: [],
+      required: false,
+      value: [],
+      ...overrides,
+    };
+  }
+
+  function makeEl(localName: string, init: Record<string, unknown> = {}): HTMLElement {
+    const attrs: Record<string, string> = {};
+    const el: Record<string, unknown> = {
+      nodeType: 1,
+      localName,
+      isConnected: true,
+      style: {},
+      attrs,
+      getAttribute(k: string) { return attrs[k] ?? null; },
+      setAttribute(k: string, v: string) { attrs[k] = String(v); },
+      removeAttribute(k: string) { delete attrs[k]; },
+      hasAttribute(k: string) { return k in attrs; },
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      parentElement: null,
+    };
+    Object.defineProperties(el, Object.getOwnPropertyDescriptors(init));
+    return el as unknown as HTMLElement;
+  }
+
+  function makeWorkdayFileInput(opts: {
+    files?: Array<{ name: string; size: number }>;
+    mark?: string;
+    itemCount: number;
+  }): FieldRef {
+    let items = opts.itemCount;
+    const group = {
+      querySelector: (sel: string) => (sel.includes("attachments-FileUpload") || sel.includes("select-files") ? {} : null),
+      querySelectorAll: (sel: string) => (sel.includes("file-upload-item") ? Array.from({ length: items }, () => ({})) : []),
+    };
+    const el = makeEl("input", {
+      type: "file",
+      files: opts.files ?? [],
+      closest: (sel: string) => (sel === "[role=group]" ? group : null),
+    });
+    if (opts.mark !== undefined) el.setAttribute("data-vani-file", opts.mark);
+    (el as unknown as { setItemCount: (n: number) => void }).setItemCount = (n: number) => { items = n; };
+    return {
+      info: baseInfo({ kind: "file", label: "Cover Letter", required: true }),
+      els: [el],
+      widget: "native",
+      manual: "",
+    };
+  }
+
+  test("Workday cover-letter file input passes when files[0] matches or when cleared with matching data-vani-file and uploadItems > 0, and fails when item is removed", () => {
+    const expected = { name: "Cover_Letter.pdf", size: 2048 };
+
+    // Direct files[0] match passes both fileAttached and evaluateCoverGate
+    const directRef = makeWorkdayFileInput({ files: [{ name: "Cover_Letter.pdf", size: 2048 }], itemCount: 0 });
+    expect(fileAttached(directRef.els[0]!, expected)).toBe(true);
+    expect(evaluateCoverGate([directRef], expected)).toBe("attached");
+
+    // Workday clears input.files and renders file-upload-item
+    const asyncRef = makeWorkdayFileInput({ files: [], mark: "Cover_Letter.pdf\t2048", itemCount: 1 });
+    expect(fileAttached(asyncRef.els[0]!, expected)).toBe(true);
+    expect(evaluateWrites([asyncRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: true }]);
+    expect(evaluateCoverGate([asyncRef], expected)).toBe("attached");
+
+    // User removes the upload item -> uploadItems === 0 -> missing and readback held: false
+    (asyncRef.els[0] as unknown as { setItemCount: (n: number) => void }).setItemCount(0);
+    expect(fileAttached(asyncRef.els[0]!, expected)).toBe(false);
+    expect(evaluateWrites([asyncRef], new WeakSet())).toEqual([{ label: "Cover Letter", held: false }]);
+    expect(evaluateCoverGate([asyncRef], expected)).toBe("missing");
+
+    // Mismatched file name or byte size fails evaluateCoverGate
+    const wrongRef = makeWorkdayFileInput({ files: [], mark: "Resume.pdf\t2048", itemCount: 1 });
+    expect(evaluateCoverGate([wrongRef], expected)).toBe("missing");
+  });
+
+  test("drafted select, radio group, and ARIA choice fields use readRefValue and detect silent page resets", () => {
+    // 1. Native <select>
+    let selectedIndex = 1;
+    const selectEl = makeEl("select", {
+      multiple: false,
+      options: [{ value: "", text: "Select..." }, { value: "yes", text: "Yes" }, { value: "no", text: "No" }],
+      get selectedIndex() { return selectedIndex; },
+      get value() { return selectedIndex === 1 ? "yes" : selectedIndex === 2 ? "no" : ""; },
+    });
+    selectEl.setAttribute("data-vani-draft", "1");
+    selectEl.setAttribute(DRAFT_VALUE_ATTR, JSON.stringify(["Yes"]));
+    const selectRef: FieldRef = {
+      info: baseInfo({ kind: "select", label: "Work Authorization" }),
+      els: [selectEl],
+      widget: "native",
+      manual: "",
+    };
+    expect(evaluateWrites([selectRef], new WeakSet())).toEqual([{ label: "Work Authorization", held: true }]);
+    selectedIndex = 0; // silent ATS reset
+    expect(evaluateWrites([selectRef], new WeakSet())).toEqual([{ label: "Work Authorization", held: false }]);
+
+    // 2. Native radio group
+    const r1 = makeEl("input", { type: "radio", checked: true, value: "Full-time", labels: [] });
+    r1.setAttribute("aria-label", "Full-time");
+    const r2 = makeEl("input", { type: "radio", checked: false, value: "Contract", labels: [] });
+    r2.setAttribute("aria-label", "Contract");
+    r1.setAttribute("data-vani-draft", "1");
+    r1.setAttribute(DRAFT_VALUE_ATTR, JSON.stringify(["Full-time"]));
+    const radioRef: FieldRef = {
+      info: baseInfo({ kind: "radio", label: "Employment Type" }),
+      els: [r1, r2],
+      widget: "native",
+      manual: "",
+    };
+    expect(evaluateWrites([radioRef], new WeakSet())).toEqual([{ label: "Employment Type", held: true }]);
+    (r1 as unknown as { checked: boolean }).checked = false;
+    expect(evaluateWrites([radioRef], new WeakSet())).toEqual([{ label: "Employment Type", held: false }]);
+    // User switches selection to r2 -> tracked in userEdited -> held: true
+    (r2 as unknown as { checked: boolean }).checked = true;
+    expect(evaluateWrites([radioRef], new WeakSet([r2]))).toEqual([{ label: "Employment Type", held: true }]);
+
+    // 3. ARIA radio group
+    const a1 = makeEl("div", { textContent: "Remote" });
+    a1.setAttribute("aria-label", "Remote");
+    a1.setAttribute("aria-checked", "true");
+    a1.setAttribute("data-vani-draft", "1");
+    a1.setAttribute(DRAFT_VALUE_ATTR, JSON.stringify(["Remote"]));
+    const a2 = makeEl("div", { textContent: "Onsite" });
+    a2.setAttribute("aria-label", "Onsite");
+    a2.setAttribute("aria-checked", "false");
+    const ariaRef: FieldRef = {
+      info: baseInfo({ kind: "radio", label: "Work Mode" }),
+      els: [a1, a2],
+      widget: "aria-radio",
+      manual: "",
+    };
+    expect(evaluateWrites([ariaRef], new WeakSet())).toEqual([{ label: "Work Mode", held: true }]);
+    a1.setAttribute("aria-checked", "false");
+    a2.setAttribute("aria-checked", "true");
+    expect(evaluateWrites([ariaRef], new WeakSet())).toEqual([{ label: "Work Mode", held: false }]);
+  });
+
+  test("user-edited drafted text, textarea, and contenteditable return held: true while preserving draftOffer EDITED_NOTE and savedForReview", () => {
+    const ta = makeEl("textarea", { value: "Initial draft", maxLength: -1 });
+    ta.setAttribute("data-vani-draft", "1");
+    ta.setAttribute("data-vani-draft-text", "Initial draft");
+    const taRef: FieldRef = {
+      info: baseInfo({ kind: "textarea", label: "Why Acme?", value: ["Initial draft"], drafted: true, draftText: "Initial draft" }),
+      els: [ta],
+      widget: "native",
+      manual: "",
+    };
+
+    // Untouched draft matches
+    expect(evaluateWrites([taRef], new WeakSet())).toEqual([{ label: "Why Acme?", held: true }]);
+
+    // Silent page reset without user edit fails readback
+    (ta as unknown as { value: string }).value = "";
+    expect(evaluateWrites([taRef], new WeakSet())).toEqual([{ label: "Why Acme?", held: false }]);
+
+    // User edits the draft -> passes readback, keeps data-vani-draft="1" and data-vani-draft-text intact
+    (ta as unknown as { value: string }).value = "My edited answer about Acme.";
+    const edited = new WeakSet<Element>([ta]);
+    expect(evaluateWrites([taRef], edited)).toEqual([{ label: "Why Acme?", held: true }]);
+    expect(ta.getAttribute("data-vani-draft")).toBe("1");
+    expect(ta.getAttribute("data-vani-draft-text")).toBe("Initial draft");
+
+    // Suggest draftOffer still reports EDITED_NOTE and bank savedForReview stays true
+    const offer = draftOffer(
+      { ...taRef.info, value: ["My edited answer about Acme."], drafted: true, draftText: "Initial draft" },
+      "",
+      500,
+    );
+    expect(offer.note).toBe("You edited this draft. Nothing is replaced until you confirm.");
+    expect(savedForReview({ kind: "textarea", drafted: true }, ["My edited answer about Acme."], false, false)).toBe(true);
+
+    // Contenteditable edited via child node -> noteDraftUserEdit marks enclosing drafted host
+    const ce = makeEl("div", { textContent: "Draft cover body" });
+    ce.setAttribute("data-vani-draft", "1");
+    ce.setAttribute("data-vani-draft-text", "Draft cover body");
+    const child = makeEl("p", {
+      textContent: "Edited cover body",
+      closest: (sel: string) => (sel === "[data-vani-draft='1']" ? ce : null),
+    });
+    const ceRef: FieldRef = {
+      info: baseInfo({ kind: "textarea", label: "Cover Letter Body" }),
+      els: [ce],
+      widget: "contenteditable",
+      manual: "",
+    };
+    (ce as unknown as { textContent: string }).textContent = "Edited cover body";
+    noteDraftUserEdit(child);
+    expect(evaluateWrites([ceRef])).toEqual([{ label: "Cover Letter Body", held: true }]);
+
+    // Re-writing via clearDraftUserEdit resets user-edited status so a later silent reset blocks again
+    clearDraftUserEdit(ceRef);
+    expect(evaluateWrites([ceRef])).toEqual([{ label: "Cover Letter Body", held: false }]);
+
+    // insertDraft clears prior user-edited tracking when overwriting
+    const textInput = makeEl("input", {
+      type: "text",
+      value: "User text",
+      maxLength: -1,
+      focus: () => {},
+      blur: () => {},
+      dispatchEvent: () => true,
+      ownerDocument: { defaultView: { Event: class { constructor(public type: string) {} }, HTMLInputElement: Object } },
+    });
+    const textRef: FieldRef = {
+      info: baseInfo({ kind: "text", label: "Short Answer" }),
+      els: [textInput],
+      widget: "native",
+      manual: "",
+    };
+    noteDraftUserEdit(textInput);
+    const out = insertDraft(textRef, "Fresh draft", { overwrite: true });
+    expect(out.filled).toBe(true);
+    expect(evaluateWrites([textRef])).toEqual([{ label: "Short Answer", held: true }]);
+    (textInput as unknown as { value: string }).value = "";
+    expect(evaluateWrites([textRef])).toEqual([{ label: "Short Answer", held: false }]);
+  });
+});
+
+describe("observeSubmitConfirmation polls every scoped document against its baseline (integ3/ext3)", () => {
+  class NoopMO {
+    observe(): void {}
+    disconnect(): void {}
+  }
+  const docWith = (get: () => string): Document => ({ body: { get innerText() { return get(); } }, querySelectorAll: () => [] }) as unknown as Document;
+  const opts = (doc: Document, timeoutMs: number) => ({
+    docs: [doc],
+    startHref: "https://jobs.example/acme/apply",
+    href: () => "https://jobs.example/acme/apply",
+    timeoutMs,
+    pollMs: 10,
+    MutationObserver: NoopMO as unknown as typeof MutationObserver,
+  });
+
+  test("a form that already shows one phrase confirms when a second appears with no mutation record", async () => {
+    let text = "Once your application has been submitted we will email you.";
+    const obs = observeSubmitConfirmation(opts(docWith(() => text), 200));
+    text += " Thank you for your application!";
+    expect(await obs.wait()).toBe(true);
+  });
+
+  test("the same pre-existing phrase re-rendered never confirms", async () => {
+    let text = "Once your application has been submitted we will email you.";
+    const obs = observeSubmitConfirmation(opts(docWith(() => text), 60));
+    text = "Once your application has been submitted we will email you. Please check the phone field.";
+    expect(await obs.wait()).toBe(false);
+  });
+
+  test("an empty or bodiless document never confirms", async () => {
+    const bare = { body: null, querySelectorAll: () => [] } as unknown as Document;
+    expect(await observeSubmitConfirmation(opts(bare, 40)).wait()).toBe(false);
+    expect(await observeSubmitConfirmation(opts(docWith(() => ""), 40)).wait()).toBe(false);
   });
 });

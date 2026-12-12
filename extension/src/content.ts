@@ -11,8 +11,8 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
-import { uploadItems, uploadRoot } from "./wdupload";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, requiredCoverRefs } from "./readback";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
@@ -49,10 +49,10 @@ import {
   computeTipPosition, fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
-import { auditForm, hasUploadedPreview, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { auditForm, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
-import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
+import { parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
 import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
 import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
@@ -70,7 +70,7 @@ import {
 import { createBankMemo } from "./bankcache";
 import { sendable } from "./ingest";
 import { sendScrape } from "./crawler";
-import { crawlStatus, isCrawlRunning, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
+import { crawlStatus, isCrawlRunning, isCrawlSendOk, onCrawlState, runLockedCrawl, stopCrawl } from "./crawlrun";
 import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
 import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
@@ -1062,7 +1062,12 @@ function renderScrapedDrawer(res: ScrapeResult): void {
     void runLockedCrawl(crawlDeps(), againBox.checked, t => { crawlNote.textContent = t; })
       .then(r => {
         crawlNote.textContent = r.text;
-        toast(r.ok ? "Crawl finished; see the list for what Vani took." : "Crawl ended; see the list.");
+        const ok = isCrawlSendOk(r);
+        toast(
+          ok ? "Crawl finished; see the list for what Vani took."
+            : r.sendStatus === "partial" ? "Crawl partially sent; see the list for what failed."
+              : "Crawl ended; see the list.",
+        );
       });
   });
   const actions = document.createElement("div");
@@ -1504,7 +1509,13 @@ async function fillChoice(ref: FieldRef, choice: string): Promise<FillOutcome> {
   const o = await fillRef(ref, choiceMatch(labelOf(ref), ref.info.kind, choice));
   if (o.filled) {
     forgetFill(ref);
-    ref.els[0]?.setAttribute("data-vani-draft", "1");
+    clearDraftUserEdit(ref);
+    const el = ref.els[0];
+    if (el) {
+      el.setAttribute("data-vani-draft", "1");
+      el.setAttribute(DRAFT_VALUE_ATTR, JSON.stringify(readRefValue(ref)));
+      el.removeAttribute("data-vani-draft-text");
+    }
   }
   return o;
 }
@@ -2412,10 +2423,15 @@ function onLiveInput(ev?: Event): void {
   // Only a trusted user edit outside an active fill lifts this frame's unconfirmed lock and asks the background to clear its record (#195).
   // Typing in Vani's own panel is not an edit of the application (#159).
   const target = ev?.target;
-  const fromPanel = typeof Node !== "undefined" && target instanceof Node && !!panelH?.el?.contains?.(target);
-  if (submitUnconfirmed && !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillActing()) {
-    clearSubmitUnconfirmed();
-    void send({ type: "submitClear" }).catch(() => undefined);
+  const isNode = typeof Node !== "undefined" ? target instanceof Node : !!(target && typeof target === "object" && "nodeType" in target);
+  const fromPanel = isNode && !!panelH?.el?.contains?.(target as Node);
+  const userEdit = !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillWriting() && !fillActing();
+  if (userEdit) {
+    noteDraftUserEdit(target);
+    if (submitUnconfirmed) {
+      clearSubmitUnconfirmed();
+      void send({ type: "submitClear" }).catch(() => undefined);
+    }
   }
   clearTimeout(liveInputTimer);
   liveInputTimer = setTimeout(() => { void scheduleScan(); }, 300);
@@ -2696,55 +2712,14 @@ function finalLabels(roots: readonly ParentNode[]): string[] {
 }
 
 function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
-  const out: { label: string; held: boolean }[] = [];
-  for (const ref of refs) {
-    const el = ref.els[0];
-    if (!el) continue;
-    if (el.getAttribute("data-vani-draft") === "1") {
-      const want = el.getAttribute("data-vani-draft-text") ?? "";
-      const now = ref.widget === "contenteditable" ? (el.textContent ?? "") : ((el as HTMLInputElement).value ?? "");
-      out.push({ label: ref.info.label, held: now === want });
-      continue;
-    }
-    const mark = el.getAttribute("data-vani-file");
-    if (mark !== null && ref.info.kind === "file") {
-      const [name, size] = mark.split("\t");
-      const files = (el as HTMLInputElement).files;
-      const f = files?.[0];
-      const matches = !!f && f.name === name && String(f.size) === size;
-      // A Workday widget takes the file and may empty its input: it holds the file while the widget shows an item.
-      if (uploadRoot(el)) { out.push({ label: ref.info.label, held: uploadItems(el) > 0 || matches }); continue; }
-      // A widget that took the file and emptied its input holds it while it shows the upload. What Vani once attached is no
-      // proof: a page's Remove button can clear the input and the preview without a trusted change, so history never passes here.
-      const cleared = !files || files.length === 0;
-      out.push({
-        label: ref.info.label,
-        held: matches || (cleared && hasUploadedPreview(el)),
-      });
-      continue;
-    }
-    const status = writeStatus(el, readRefValue(ref));
-    if (status === "none") continue;
-    out.push({ label: ref.info.label, held: status === "held" });
-  }
-  return out;
+  return evaluateWrites(refs);
 }
 
 async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "missing"> {
-  const required = refs.filter(r => r.info.required && isCoverField(r.info));
-  if (required.length === 0) return "absent";
+  if (requiredCoverRefs(refs).length === 0) return "absent";
   const got = await coverForThisJob();
-  if (!got.ok || !got.hasPDF) return "missing";
-  const expectedMark = `${got.name}\t${got.bytes.length}`;
-  const ok = required.every(r => {
-    const el = r.els[0] as HTMLInputElement | undefined;
-    if (!el) return false;
-    const f = el.files?.[0];
-    if (f) return f.name === got.name && f.size === got.bytes.length;
-    if (el.getAttribute("data-vani-file") !== expectedMark) return false;
-    return uploadItems(el) > 0 || hasUploadedPreview(el);
-  });
-  return ok ? "attached" : "missing";
+  const expected = got.ok && got.hasPDF ? { name: got.name, size: got.bytes.length } : null;
+  return evaluateCoverGate(refs, expected);
 }
 
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
@@ -2933,10 +2908,10 @@ if (!window.__vaniApply && !coveredByParent()) {
         expandPanel();
         const r = await runLockedCrawl(deps(), saveSearch, t => toast(t), { maxPages: 1, onlyUrls: urls });
         toast(r.text);
-        return { ok: r.ok, text: r.text, jobs: r.report.jobs };
+        return { ok: r.ok, sendStatus: r.sendStatus, sentCount: r.sentCount, text: r.text, jobs: r.report.jobs };
       }
       if (isCrawlRunning()) {
-        return { ok: false, started: false, text: "A crawl is already running on this page." };
+        return { ok: false, sendStatus: "skipped", sentCount: 0, started: false, text: "A crawl is already running on this page." };
       }
       ensurePanel(true);
       expandPanel();
