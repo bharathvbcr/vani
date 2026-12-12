@@ -39,6 +39,7 @@ func TestBeatsBoundaries(t *testing.T) {
 	if !ok.Beats() || ok.NoGainReason() != "" {
 		t.Fatalf("baseline should win: %s", ok.NoGainReason())
 	}
+	scoredOK := []StratumAccuracy{{Stratum: StratumScored, Pairs: MinScoredStratumPairs, FitAccuracy: 0.65, HandAccuracy: 0.60}}
 	for name, mutate := range map[string]func(*FitResult){
 		"n one short":         func(r *FitResult) { r.HeldOutPairs = MinHeldOutPairs - 1 },
 		"lower end exactly 0": func(r *FitResult) { r.GainLo = 0 },
@@ -46,7 +47,28 @@ func TestBeatsBoundaries(t *testing.T) {
 		"lower end NaN":       func(r *FitResult) { r.GainLo = math.NaN() },
 		"never evaluated":     func(r *FitResult) { r.Resamples = 0 },
 		"scored one short": func(r *FitResult) {
-			r.Stratified, r.ScoredPairs = true, MinScoredStratumPairs-1
+			r.Stratified, r.ScoredPairs, r.Strata = true, MinScoredStratumPairs-1, scoredOK
+		},
+		"scored stratum missing": func(r *FitResult) {
+			r.Stratified, r.ScoredPairs = true, MinScoredStratumPairs
+		},
+		"scored stratum regressed": func(r *FitResult) {
+			r.Stratified, r.ScoredPairs = true, MinScoredStratumPairs
+			r.Strata = []StratumAccuracy{{Stratum: StratumScored, Pairs: MinScoredStratumPairs, FitAccuracy: 0.59, HandAccuracy: 0.60}}
+			r.ScoredGainLo, r.ScoredGainHi = 0.01, 0.05
+		},
+		"scored stratum fit NaN": func(r *FitResult) {
+			r.Stratified, r.ScoredPairs = true, MinScoredStratumPairs
+			r.Strata = []StratumAccuracy{{Stratum: StratumScored, Pairs: MinScoredStratumPairs, FitAccuracy: math.NaN(), HandAccuracy: 0.60}}
+			r.ScoredGainLo, r.ScoredGainHi = 0.01, 0.05
+		},
+		"scored gain lower end negative": func(r *FitResult) {
+			r.Stratified, r.ScoredPairs, r.Strata = true, MinScoredStratumPairs, scoredOK
+			r.ScoredGainLo, r.ScoredGainHi = -0.001, 0.05
+		},
+		"scored gain lower end NaN": func(r *FitResult) {
+			r.Stratified, r.ScoredPairs, r.Strata = true, MinScoredStratumPairs, scoredOK
+			r.ScoredGainLo, r.ScoredGainHi = math.NaN(), 0.05
 		},
 	} {
 		r := ok
@@ -57,8 +79,10 @@ func TestBeatsBoundaries(t *testing.T) {
 	}
 	atFloor := ok
 	atFloor.Stratified, atFloor.ScoredPairs = true, MinScoredStratumPairs
+	atFloor.Strata = []StratumAccuracy{{Stratum: StratumScored, Pairs: MinScoredStratumPairs, FitAccuracy: 0.60, HandAccuracy: 0.60}}
+	atFloor.ScoredGainLo, atFloor.ScoredGainHi = 0, 0.04
 	if !atFloor.Beats() {
-		t.Errorf("scored pairs at the floor: %s", atFloor.NoGainReason())
+		t.Errorf("scored pairs at the floor with ScoredGainLo == 0: %s", atFloor.NoGainReason())
 	}
 	if (FitResult{}).Beats() {
 		t.Error("the zero FitResult beats")
@@ -204,5 +228,70 @@ func TestGainIntervalIsDeterministic(t *testing.T) {
 	}
 	if !(a.GainLo < a.GainHi) {
 		t.Errorf("degenerate interval [%v, %v]", a.GainLo, a.GainHi)
+	}
+
+	scored := stratumWorld("sc", 31, 400, scoredShares)
+	dropped := stratumWorld("dr", 32, 400, droppedShares)
+	strat := sampleStrata(7, scored, dropped, 0.5, 0.5)
+	sa, err := Fit(strat, jobinsight.DefaultWeights(), Options{Seed: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb, err := Fit(strat, jobinsight.DefaultWeights(), Options{Seed: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sa.ScoredGainLo != sb.ScoredGainLo || sa.ScoredGainHi != sb.ScoredGainHi {
+		t.Fatalf("same seed, different scored interval: [%v, %v] vs [%v, %v]", sa.ScoredGainLo, sa.ScoredGainHi, sb.ScoredGainLo, sb.ScoredGainHi)
+	}
+	if !(sa.ScoredGainLo < sa.ScoredGainHi) {
+		t.Errorf("degenerate scored interval [%v, %v]", sa.ScoredGainLo, sa.ScoredGainHi)
+	}
+}
+
+// A synthetic stratified dataset where fitted shares improve dropped and mixed
+// pairs enough to clear the pooled gate (GainLo > 0) while regressing the
+// scored stratum: Beats() must fail with a scored-stratum reason.
+func TestScoredStratumRegressionFailsBeats(t *testing.T) {
+	t.Parallel()
+	base := jobinsight.DefaultWeights()
+	handShares := SharesOf(base).Array()
+	// Scored postings already follow the hand weights closely; dropped postings
+	// strongly prefer keyword/coverage over fit, pulling the pooled fit away
+	// from the hand weights.
+	oppShares := [NumParts]float64{0.01, 0.35, 0.01, 0.55, 0.03, 0.02, 0.03}
+	scored := stratumWorld("sc", 51, 150, handShares)
+	for i := range scored {
+		scored[i].Source, scored[i].PSelect = "decile:5", 0.5
+	}
+	dropped := stratumWorld("dr", 52, 600, oppShares)
+	for i := range dropped {
+		dropped[i].Source, dropped[i].PSelect = "dropped:title:role_fit", 0.5
+	}
+	items := append(scored, dropped...)
+	res, err := Fit(items, base, Options{Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, ok := res.Stratum(StratumScored)
+	if !ok {
+		t.Fatalf("missing %s stratum in %+v", StratumScored, res.Strata)
+	}
+	t.Logf("pooled gain [%+.4f, %+.4f] (fit %.4f hand %.4f), scored gain [%+.4f, %+.4f] (fit %.4f hand %.4f, pairs %d)",
+		res.GainLo, res.GainHi, res.FitAccuracy, res.HandAccuracy, res.ScoredGainLo, res.ScoredGainHi, sc.FitAccuracy, sc.HandAccuracy, res.ScoredPairs)
+	if !res.Stratified || res.HeldOutPairs < MinHeldOutPairs || res.ScoredPairs < MinScoredStratumPairs {
+		t.Fatalf("setup: expected enough stratified pairs, got stratified=%v heldOut=%d scored=%d", res.Stratified, res.HeldOutPairs, res.ScoredPairs)
+	}
+	if !(res.GainLo > 0) {
+		t.Fatalf("setup: expected pooled GainLo > 0, got [%+.4f, %+.4f]", res.GainLo, res.GainHi)
+	}
+	if !(sc.FitAccuracy < sc.HandAccuracy) {
+		t.Fatalf("setup: expected scored-stratum regression, got fit %.4f vs hand %.4f", sc.FitAccuracy, sc.HandAccuracy)
+	}
+	if res.Beats() {
+		t.Fatalf("a fit that regressed StratumScored passed Beats()")
+	}
+	if !strings.Contains(res.NoGainReason(), "scored-stratum") {
+		t.Errorf("expected scored-stratum reason, got %q", res.NoGainReason())
 	}
 }

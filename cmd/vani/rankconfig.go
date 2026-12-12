@@ -214,6 +214,12 @@ func sharesGate(f rankfit.File) string {
 	if !unitInterval(r.FitAccuracy) || !unitInterval(r.HandAccuracy) || !(r.FitAccuracy > 0) || r.FitAccuracy < r.HandAccuracy {
 		return lead + fmt.Sprintf("the held-out result's accuracies (fit %v, hand %v) are not a result any fit writes; the file is damaged or edited", r.FitAccuracy, r.HandAccuracy)
 	}
+	if r.Stratified {
+		sc, ok := r.Stratum(rankfit.StratumScored)
+		if !ok || !unitInterval(sc.FitAccuracy) || !unitInterval(sc.HandAccuracy) || !(sc.FitAccuracy > 0) || sc.FitAccuracy < sc.HandAccuracy {
+			return lead + fmt.Sprintf("the scored-stratum accuracies (fit %v, hand %v) are not a result any fit writes; the file is damaged or edited", sc.FitAccuracy, sc.HandAccuracy)
+		}
+	}
 	return ""
 }
 
