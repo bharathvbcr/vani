@@ -71,9 +71,11 @@ func capFor(b sources.Board) (int, error) {
 	return b.MaxPostings, nil
 }
 
-// shortfall is how many rows of a counted query may be missing when the API's
-// last page ends empty (jobs closed mid-walk): a hundredth, at least one.
-func shortfall(count int) int { return max(1, count/100) }
+// shortfall is the bounded approximate-total tolerance when a later page ends
+// empty: Himalayas documents totalCount as approximate, so a clean empty tail
+// within a tenth of the floor (at least one) is kept and reported in
+// Stats.Short so ReconcileShort holds absent postings.
+func shortfall(count int) int { return max(1, count/10) }
 
 // ErrShape is a response whose layout is not the one this source knows.
 var ErrShape = errors.New("himalayas: unexpected search response")
@@ -239,17 +241,21 @@ func pageURL(term string, filters map[string][]string, page int) string {
 	return searchURL + "?" + q.Encode()
 }
 
-// search pages one term to its total. A total over limit fails before
-// any further page; terms that overlap are judged on their union by List.
-// Page 1's totalCount is a floor on the walk (target = max(want, total)), so a
-// later page with a lower totalCount cannot truncate the listing while a higher
-// totalCount still extends it: rows shifted onto a page already read are
-// dropped as repeats once their GUID validates, and a page that adds nothing
-// while target is still unmet is ErrShape.
+// search pages one term to its total. A total over limit fails before any
+// further page; terms that overlap are judged on their union by List.
+// The highest totalCount reported so far is a monotonic floor on the walk
+// (target = max(target, total)), so a later page with a lower totalCount cannot
+// truncate the listing while a higher totalCount still extends it. Rows are
+// deduplicated by trimmed GUID string (including invalid GUIDs so repeated bad
+// rows cannot stall or inflate progress), while only valid distinct GUIDs
+// advance the count checked against target. A clean empty page after page 1
+// within shortfall(target) succeeds and returns max(0, target-valid) as short;
+// a non-empty zero-progress page or a gap above shortfall(target) is ErrShape.
 func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]srcutil.DecodedRow[job], int, error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
-	want := 0 // what page 1 promised
+	valid := 0
+	target := 0 // monotonic floor across pages
 	maxPages := limit/pageSize + 2
 	for page := 1; page <= maxPages; page++ {
 		if err := pace.Wait(ctx); err != nil {
@@ -263,22 +269,21 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 			return nil, 0, fmt.Errorf("%w: page %d has no totalCount or jobs list", ErrShape, page)
 		}
 		total := *resp.TotalCount
-		if page == 1 {
-			want = total
-		}
-		if total > limit {
+		target = max(target, total)
+		if target > limit {
 			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the country, seniority and employment_type filters",
-				srcutil.ErrTooManyPostings, total, limit)
+				srcutil.ErrTooManyPostings, target, limit)
 		}
 		added := 0
 		for _, j := range resp.Jobs {
 			if j.Err == nil {
 				guid := strings.TrimSpace(j.Value.GUID)
+				if ids[guid] {
+					continue // paging shifted under a changing listing (or repeated invalid GUID)
+				}
+				ids[guid] = true
 				if guidRE.MatchString(guid) {
-					if ids[guid] {
-						continue // paging shifted under a changing listing
-					}
-					ids[guid] = true
+					valid++
 				}
 			}
 			out = append(out, j)
@@ -290,15 +295,14 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
-		target := max(want, total)
-		if len(out) >= target {
+		if valid >= target {
 			return out, 0, nil
 		}
-		if len(resp.Jobs) == 0 && target-len(out) <= shortfall(target) {
-			return out, target - len(out), nil
+		if page > 1 && len(resp.Jobs) == 0 && target-valid <= shortfall(target) {
+			return out, max(0, target-valid), nil
 		}
 		if added == 0 {
-			return nil, 0, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, len(out), target)
+			return nil, 0, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, valid, target)
 		}
 	}
 	return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
