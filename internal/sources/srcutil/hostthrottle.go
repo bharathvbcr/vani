@@ -199,12 +199,26 @@ const (
 	sawAnswer
 )
 
+var (
+	closedCh      = func() chan struct{} { ch := make(chan struct{}); close(ch); return ch }()
+	neverClosedCh = make(chan struct{})
+)
+
+type hostWatcher struct {
+	ch   chan struct{}
+	stop func() bool
+}
+
 // HostThrottle is the memory of throttled hosts for one run. It is safe for
 // concurrent use.
 type HostThrottle struct {
 	mu    sync.Mutex
 	clock func() time.Time
 	hosts map[string]*hostEntry
+	// watchers holds per-host channels closed when the host transitions to
+	// hostBlocked. Entries are removed on block or when the watcher's context
+	// ends.
+	watchers map[string]map[*hostWatcher]struct{}
 	// silent is the hosts whose request failed transiently again after its
 	// transport retry (Transient, no answer twice): later requests to them are
 	// sent once, with no transport retry, until one is answered. It says nothing
@@ -310,6 +324,20 @@ func refusal(host, method, path, why string) *RateLimitedError {
 // and reserves nothing, so a request made outside DoJSON (a robots.txt read)
 // can keep the rule that a blocked host is asked for nothing more this run.
 func HostBlocked(ctx context.Context, host, method, rawURL string) error {
+	return admitHost(ctx, host, method, rawURL, false)
+}
+
+// AdmitHost is HostBlocked with probe awareness: it refuses blocked hosts and
+// hosts inside a loaded cooldown window with *RateLimitedError, waits out
+// in-run cooling within retry budgets, and waits on any active probe channel
+// until the probe settles (exiting immediately on ctx.Done()). It sends and
+// reserves nothing, making it the unified admission gate for non-DoJSON callers
+// such as cached robots.txt reads and paced browser navigations.
+func AdmitHost(ctx context.Context, host, method, rawURL string) error {
+	return admitHost(ctx, host, method, rawURL, true)
+}
+
+func admitHost(ctx context.Context, host, method, rawURL string, waitProbe bool) error {
 	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
 	if t == nil {
 		return nil
@@ -330,6 +358,18 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 			why := e.why
 			t.mu.Unlock()
 			return refusal(host, method, path, why)
+		case waitProbe && e.probing != nil:
+			wait := e.probing
+			t.mu.Unlock()
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("sources: %s %s: waiting for the probe of %s: %w", method, path, host, err)
+			}
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return fmt.Errorf("sources: %s %s: waiting for the probe of %s: %w", method, path, host, ctx.Err())
+			}
 		case e.probing == nil && e.cooling && t.clock().Before(e.until):
 			if e.coolingWait != nil {
 				wait := e.coolingWait
@@ -360,6 +400,70 @@ func HostBlocked(ctx context.Context, host, method, rawURL string) error {
 		}
 		t.mu.Unlock()
 		return nil
+	}
+}
+
+// WatchHost returns a channel that is closed when host enters hostBlocked in t
+// (or is already closed if host is currently blocked). Watcher registration is
+// automatically removed when ctx is canceled, leaking no goroutines or entries.
+func (t *HostThrottle) WatchHost(ctx context.Context, host string) <-chan struct{} {
+	if t == nil || host == "" {
+		return neverClosedCh
+	}
+	host = strings.ToLower(host)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e := t.hosts[host]; e != nil && e.phase == hostBlocked {
+		return closedCh
+	}
+	if ctx.Err() != nil {
+		return neverClosedCh
+	}
+	w := &hostWatcher{ch: make(chan struct{})}
+	if t.watchers == nil {
+		t.watchers = map[string]map[*hostWatcher]struct{}{}
+	}
+	ws := t.watchers[host]
+	if ws == nil {
+		ws = map[*hostWatcher]struct{}{}
+		t.watchers[host] = ws
+	}
+	ws[w] = struct{}{}
+	w.stop = context.AfterFunc(ctx, func() {
+		t.removeWatcher(host, w)
+	})
+	return w.ch
+}
+
+// WatchHost returns a channel that is closed when host enters hostBlocked in
+// ctx's HostThrottle, or a never-closing channel when ctx carries no throttle.
+func WatchHost(ctx context.Context, host string) <-chan struct{} {
+	t, _ := ctx.Value(throttleKey{}).(*HostThrottle)
+	return t.WatchHost(ctx, host)
+}
+
+func (t *HostThrottle) removeWatcher(host string, w *hostWatcher) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ws := t.watchers[host]; ws != nil {
+		delete(ws, w)
+		if len(ws) == 0 {
+			delete(t.watchers, host)
+		}
+	}
+}
+
+func (t *HostThrottle) notifyBlockedLocked(host string) {
+	ws := t.watchers[host]
+	if len(ws) == 0 {
+		return
+	}
+	delete(t.watchers, host)
+	for w := range ws {
+		if w.stop != nil {
+			w.stop()
+		}
+		close(w.ch)
 	}
 }
 
@@ -455,6 +559,7 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 		case t.clock().Before(e.until):
 			e.phase = hostBlocked
 			e.why = e.coolingWhy()
+			t.notifyBlockedLocked(host)
 			why := e.why
 			t.mu.Unlock()
 			return "", refuse(why)
@@ -570,12 +675,18 @@ func (t *HostThrottle) limitedBy(host string, probe bool, rl *RateLimitedError) 
 	if probe {
 		e.settle()
 		e.cool(at, rl)
+		if e.phase == hostBlocked {
+			t.notifyBlockedLocked(host)
+		}
 		return
 	}
 	if e.phase == hostOpen {
 		e.phase = hostProbe
 		e.until, e.cooling, e.fails = time.Time{}, false, 0
 		e.cool(at, rl)
+		if e.phase == hostBlocked {
+			t.notifyBlockedLocked(host)
+		}
 	}
 }
 
