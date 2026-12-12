@@ -482,7 +482,7 @@ func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.D
 	wd, err := workday.NewWith(d, workday.Options{
 		Stored:     storedFor,
 		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		DropListed: w.listedDropsFor(policy, pipeline.ListedLocationCaps{MayHaveExtraLocations: true, MayBeRemote: true}),
 		Report: func(b sources.Board, st workday.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, workdayFetch(st))
@@ -603,7 +603,7 @@ func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.D
 	wk, err := workable.NewWith(d, workable.Options{
 		Stored:     storedFor,
 		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		DropListed: w.listedDropsFor(policy, pipeline.ListedLocationCaps{MayHaveExtraLocations: true, MayBeRemote: true}),
 		Report: func(b sources.Board, st workable.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, workableFetch(st))
@@ -619,7 +619,7 @@ func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.D
 	tb, err := talentbrew.NewWith(d, talentbrew.Options{
 		Stored:     storedFor,
 		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		DropListed: w.listedDropsFor(policy, pipeline.ListedLocationCaps{MissingCountry: true, MayHaveExtraLocations: true, MayBeRemote: true}),
 		Report: func(b sources.Board, st talentbrew.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, talentBrewFetch(st))
@@ -687,9 +687,9 @@ func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.D
 	// (re-read on their turn), new ones DropListed drops are never fetched, and
 	// at most bamboohr.MaxDetails detail requests go out per board per run.
 	srcs[posting.BambooHR] = bamboohr.NewWith(d, bamboohr.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
+		Stored:                storedFor,
+		Unusable:              unusable.has,
+		DropListedRemoteKnown: w.listedDropsBambooHR(policy),
 		Report: func(b sources.Board, st srcutil.DetailStats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 			w.noteBoardFetch(b, detailFetch(st))
@@ -851,11 +851,13 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
 	sim, cachedVec, finish := w.nearDupSemantic(ctx)
-	repairedN, err := pipeline.RepairWrongWayFolds(ctx, w.led, now, protect)
+	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+	repairedN, err := pipeline.RepairWrongWayFolds(ctx, w.led, now, protect, worked.protects)
 	var nd pipeline.NearDupReport
-	var worked *workedOn
 	if err == nil {
-		worked = readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+		if repairedN > 0 {
+			worked = readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+		}
 		nd, err = pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{
 			Protected:    protect,
 			WorkedOn:     worked.protects,

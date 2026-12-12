@@ -542,6 +542,15 @@ type DropRule struct {
 	MinLappiScore     float64
 }
 
+// ListedLocationCaps describes what a board's listing row may omit about a
+// posting's location until its detail endpoint is fetched (mirrors
+// config.ListedLocationCaps so pipeline does not import config).
+type ListedLocationCaps struct {
+	MissingCountry        bool
+	MayHaveExtraLocations bool
+	MayBeRemote           bool
+}
+
 // DropPolicy is Rule 7: decisions annotate, this engine rule decides.
 type DropPolicy struct {
 	Rules []DropRule
@@ -558,6 +567,10 @@ type DropPolicy struct {
 	// posting; nil excludes nothing. It reads the posting's own fields, never
 	// a model's reading, so it drops with no threshold.
 	Exclude func(p posting.Posting) (why string, ok bool)
+	// ExcludeListed is Exclude for a listing row whose location fields may be
+	// incomplete according to caps (config.Exclude.MatchListed). When nil,
+	// listing-time prefiltering falls back to Exclude.
+	ExcludeListed func(p posting.Posting, caps ListedLocationCaps) (why string, ok bool)
 	// ExcludeUnreadable reports that a location rule of Exclude could not read
 	// the posting's location, so Exclude kept it without having judged it
 	// (config.Exclude.LocationUnreadable); nil reports nothing. The exclusion
@@ -604,9 +617,34 @@ func (p DropPolicy) excluded(post posting.Posting) (string, bool) {
 	return "excluded: " + why, true
 }
 
+// excludedListed reports the drop reason p's listing-time exclusions give post
+// under caps, if any.
+func (p DropPolicy) excludedListed(post posting.Posting, caps ListedLocationCaps) (string, bool) {
+	if p.ExcludeListed != nil {
+		why, ok := p.ExcludeListed(post, caps)
+		if !ok {
+			return "", false
+		}
+		return "excluded: " + why, true
+	}
+	return p.excluded(post)
+}
+
 // Prefilters reports whether the policy can drop a posting before any
 // backend is asked: it has exclusions or reads titles.
-func (p DropPolicy) Prefilters() bool { return p.Exclude != nil || p.ReadTitle != nil }
+func (p DropPolicy) Prefilters() bool {
+	return p.Exclude != nil || p.ExcludeListed != nil || p.ReadTitle != nil
+}
+
+// EvaluateListed is EvaluatePosting for a listing row whose location fields
+// may be partial according to caps: ExcludeListed runs first, then
+// EvaluateTitle.
+func (p DropPolicy) EvaluateListed(post posting.Posting, caps ListedLocationCaps) (a decide.Answer, reason string, dropped bool) {
+	if why, ok := p.excludedListed(post, caps); ok {
+		return decide.Answer{Backend: ExcludeBackend}, why, true
+	}
+	return p.EvaluateTitle(post.Title, post.Description)
+}
 
 // EvaluatePosting is what triage applies before asking any backend: an
 // exclusion drops first, then EvaluateTitle. dropped false means the backends

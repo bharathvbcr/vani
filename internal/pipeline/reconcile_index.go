@@ -258,6 +258,10 @@ type Reconciler struct {
 	// protected, when set, names records Reconcile must never demote to
 	// Duplicate after the fact (the ones the user marked).
 	protected func(posting.Key) bool
+	// workedOn, when set, reports whether a Digested job-board record has
+	// owner work (resume, letter, eval label, manual triage reading) that keeps
+	// it an immutable survivor against an arriving employer posting.
+	workedOn func(copy, survivor posting.Key) bool
 	// live tunes the mass-absence rule (liveness.go); zero is the defaults.
 	live Liveness
 	// reopen, when set, applies pending reopens as full listings show their
@@ -272,9 +276,20 @@ type Reconciler struct {
 func (r *Reconciler) ReopenOnSighting(s *SightingReopen) { r.reopen = s }
 
 // Protect sets the records Reconcile never demotes to Duplicate once they
-// exist: markCrossTwins skips them. A new posting is never protected, having
+// exist: markURLTwins and markCrossTwins skip them, and protected job-board
+// records retain survivor status. A new posting is never protected, having
 // no mark yet.
 func (r *Reconciler) Protect(f func(posting.Key) bool) { r.protected = f }
+
+// WorkedOn sets the owner-work check Reconcile consults for Digested job-board
+// records so worked-on copies retain survivor status fail-closed while unworked
+// Digested job-board copies allow arriving employer postings to stay Live for
+// handoff in AnnotateNearDuplicates.
+func (r *Reconciler) WorkedOn(f func(copy, survivor posting.Key) bool) { r.workedOn = f }
+
+func (r *Reconciler) survivorPolicy() survivorPolicy {
+	return survivorPolicy{Protected: r.protected, WorkedOn: r.workedOn}
+}
 
 // NewReconciler returns a Reconciler over l; it reads the ledger at its first
 // Reconcile.
