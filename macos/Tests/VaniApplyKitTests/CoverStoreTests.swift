@@ -83,4 +83,34 @@ final class CoverStoreTests: XCTestCase {
         XCTAssertFalse(text.contains("I want this role"))
         XCTAssertFalse(text.contains("Cover_Letter"))
     }
+
+    func testCheckedNameRejectsUnsafeCharactersAndPutFallsBack() throws {
+        XCTAssertEqual(CoverStore.checkedName("Cover_Letter.pdf"), "Cover_Letter.pdf")
+        XCTAssertEqual(CoverStore.checkedName("  résumé_cover.PDF  "), "résumé_cover.PDF")
+
+        let unsafe = [
+            "../escape.pdf",
+            "sub\\escape.pdf",
+            "null\u{0000}byte.pdf",
+            "ctrl\u{001F}.pdf",
+            "del\u{007F}.pdf",
+            "c1\u{0085}.pdf",
+            "c1\u{009F}.pdf",
+            "linesep\u{2028}.pdf",
+            "parasep\u{2029}.pdf",
+            "Cover_\u{202E}fdp.pdf",
+            "zwsp\u{200B}.pdf",
+            "a\u{FEFF}bom.pdf",
+            ".pdf",
+            "notes.txt",
+            String(repeating: "a", count: 201) + ".pdf",
+        ]
+        for bad in unsafe {
+            XCTAssertNil(CoverStore.checkedName(bad), "expected nil for \(bad.debugDescription)")
+        }
+
+        let letters = CoverStore(directory: try tempDir(self))
+        let entry = try letters.put(key: job, name: "Cover_\u{202E}fdp.pdf", pdf: pdf(), body: "I want this role at Acme.")
+        XCTAssertEqual(entry.name, "Cover_Letter.pdf")
+    }
 }

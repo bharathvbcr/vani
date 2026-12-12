@@ -399,7 +399,7 @@ func (e *env) auditorCandidates(keys []posting.Key) (cands []eval.TeacherCandida
 	for _, k := range keys {
 		want[k] = true
 	}
-	snap, err := ledger.ReadSnapshotScoped(filepath.Join(e.stateDir, "ledger"), func(ledger.Snapshot) func(ledger.Record) bool {
+	snap, err := e.readLedgerScoped(func(ledger.Snapshot) func(ledger.Record) bool {
 		return func(r ledger.Record) bool { return want[r.Key] }
 	})
 	if err != nil {

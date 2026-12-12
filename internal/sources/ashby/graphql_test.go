@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
@@ -317,4 +321,192 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+func TestJobBoardOverMaxDetailsDefersReusesAndPrefilters(t *testing.T) {
+	// 360 jobs: 40 stored, 10 prefiltered, 310 remaining new (300 fetched, 10 deferred).
+	const total = 360
+	var listJobs []string
+	details := map[string]srctest.Reply{}
+	var stored []posting.Posting
+	for i := range total {
+		id := fmt.Sprintf("j%d", i+1)
+		title := fmt.Sprintf("Role %d", i+1)
+		listJobs = append(listJobs, fmt.Sprintf(`{"id":%q,"title":%q,"locationName":"NYC","workplaceType":"Hybrid"}`, id, title))
+		details[id] = srctest.Reply{Status: 200, Body: []byte(gqlDetail(jobJSON(id, title, "Eng", "NYC", "Hybrid", "<p>Body</p>", "", true)))}
+		if i < 40 {
+			stored = append(stored, posting.Posting{
+				Key:         posting.Key("ab:ashby:" + id),
+				ATS:         posting.Ashby,
+				Company:     board.Company,
+				Title:       "Stored " + id,
+				Description: "Stored body",
+			})
+		}
+	}
+	list := gqlList("["+strings.Join(listJobs, ",")+"]", "")
+
+	// Without Stored, a board over MaxDetails fails before any detail request.
+	sNoStored, dNoStored := gqlDoer(list, details)
+	if got, err := sNoStored.List(context.Background(), board); !errors.Is(err, srcutil.ErrTooManyPostings) || got != nil {
+		t.Fatalf("without Stored: got=%v err=%v, want ErrTooManyPostings", got, err)
+	}
+	if len(dNoStored.URLs()) != 2 {
+		t.Fatalf("without Stored fetched details: %d urls", len(dNoStored.URLs()))
+	}
+
+	// With Stored, reuses 40, prefilters 10, fetches 300, defers 10.
+	_, d := gqlDoer(list, details)
+	var stats srcutil.DetailStats
+	src, err := NewWithForms(d, FormOptions{
+		Known:  func(posting.Key) (posting.Posting, bool) { return posting.Posting{}, false },
+		Stored: func(sources.Board) []posting.Posting { return stored },
+		DropListed: func(p posting.Posting) bool {
+			for i := 41; i <= 50; i++ {
+				if p.Title == fmt.Sprintf("Role %d", i) {
+					return true
+				}
+			}
+			return false
+		},
+		DetailReport: func(_ sources.Board, st srcutil.DetailStats) { stats = st },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.(*source).now = func() time.Time { return fixedNow }
+	got, err := src.List(context.Background(), board)
+	if err != nil {
+		t.Fatalf("with Stored failed: %v", err)
+	}
+	if stats.Listed != total || stats.Reused != 40 || stats.Prefiltered != 10 || stats.Fetched != MaxDetails || stats.Deferred != 10 || len(got) != 340 {
+		t.Fatalf("stats=%+v len=%d", stats, len(got))
+	}
+	// 1 posting-API 404 + 1 board list + 300 detail requests = 302.
+	if len(d.URLs()) != 302 {
+		t.Fatalf("urls=%d, want 302", len(d.URLs()))
+	}
+}
+
+func TestJobBoardFormFailureCircuitBreaker(t *testing.T) {
+	const total = 10
+	var listJobs []string
+	for i := range total {
+		listJobs = append(listJobs, fmt.Sprintf(`{"id":"j%d","title":"Role %d"}`, i+1, i+1))
+	}
+	list := gqlList("["+strings.Join(listJobs, ",")+"]", "")
+	withFormCount, withoutFormCount := 0, 0
+	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		switch r.URL {
+		case boardURL:
+			return srctest.Reply{Status: 404, Body: []byte(`{}`)}, true
+		case graphQLURL(jobBoardOp):
+			return srctest.Reply{Status: 200, Body: []byte(list)}, true
+		case graphQLURL(jobPostingOp):
+			var req struct {
+				Query     string `json:"query"`
+				Variables struct {
+					ID string `json:"jobPostingId"`
+				} `json:"variables"`
+			}
+			if json.Unmarshal(r.Body, &req) != nil {
+				return srctest.Reply{}, false
+			}
+			if strings.Contains(req.Query, "applicationForm") {
+				withFormCount++
+				return srctest.Reply{Status: 200, Body: []byte(`{"errors":[{"message":"form field broken"}],"data":{"jobPosting":null}}`)}, true
+			}
+			withoutFormCount++
+			return srctest.Reply{Status: 200, Body: []byte(gqlDetail(jobJSON(req.Variables.ID, "Role", "Eng", "NYC", "Hybrid", "<p>Body</p>", "", true)))}, true
+		default:
+			return srctest.Reply{}, false
+		}
+	})
+	s := &source{d: d, now: func() time.Time { return fixedNow }}
+	got, err := s.List(context.Background(), board)
+	if err != nil {
+		t.Fatalf("circuit breaker failed: %v", err)
+	}
+	if len(got) != total {
+		t.Fatalf("got %d postings, want %d", len(got), total)
+	}
+	if withFormCount != maxFormFailures || withoutFormCount != total {
+		t.Fatalf("withForm=%d withoutForm=%d, want %d and %d", withFormCount, withoutFormCount, maxFormFailures, total)
+	}
+}
+
+func TestJobBoardGoneBadRowsAndRateLimit(t *testing.T) {
+	list4 := gqlList(`[{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"},{"id":"d","title":"D"}]`, "")
+	okDetail := func(id string) srctest.Reply {
+		return srctest.Reply{Status: 200, Body: []byte(gqlDetail(jobJSON(id, "Title "+id, "", "", "", "<p>Body</p>", "", true)))}
+	}
+	goneCases := map[string]srctest.Reply{
+		"404":  {Status: 404, Body: []byte(`{}`)},
+		"410":  {Status: 410, Body: []byte(`{}`)},
+		"null": {Status: 200, Body: []byte(`{"data":{"jobPosting":null}}`)},
+	}
+	for name, rep := range goneCases {
+		t.Run("gone_"+name, func(t *testing.T) {
+			s, _ := gqlDoer(list4, map[string]srctest.Reply{
+				"a": okDetail("a"), "b": rep, "c": okDetail("c"), "d": okDetail("d"),
+			})
+			got, err := s.List(context.Background(), board)
+			if err != nil || len(got) != 3 {
+				t.Fatalf("1 of 4 gone: got=%d err=%v", len(got), err)
+			}
+			// 2 of 4 gone fails over MaxGone(4)=1.
+			s2, _ := gqlDoer(list4, map[string]srctest.Reply{
+				"a": okDetail("a"), "b": rep, "c": rep, "d": okDetail("d"),
+			})
+			if got, err := s2.List(context.Background(), board); err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
+				t.Fatalf("2 of 4 gone: got=%v err=%v", got, err)
+			}
+		})
+	}
+
+	// Bad row (empty title) is skipped with BadRowSink and reported once.
+	listBad := gqlList(`[{"id":"a","title":"A"},{"id":"b"},{"id":"c","title":"C"},{"id":"d","title":"D"}]`, "")
+	sBad, _ := gqlDoer(listBad, map[string]srctest.Reply{
+		"a": okDetail("a"),
+		"b": {Status: 200, Body: []byte(gqlDetail(`{"id":"b","isListed":true}`))},
+		"c": okDetail("c"),
+		"d": okDetail("d"),
+	})
+	var sinkCalls []int
+	ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	})
+	ctx, count := srcutil.CountBadRows(ctx)
+	gotBad, err := sBad.List(ctx, board)
+	if err != nil || len(gotBad) != 3 {
+		t.Fatalf("bad row with sink: got=%d err=%v", len(gotBad), err)
+	}
+	if len(sinkCalls) != 1 || sinkCalls[0] != 1 {
+		t.Fatalf("sinkCalls=%v, want [1]", sinkCalls)
+	}
+	if lc := count(); lc.Total != 4 || lc.Skipped != 1 || lc.Held != 0 {
+		t.Fatalf("CountBadRows=%+v", lc)
+	}
+
+	// Rate limit with Stored stops further requests and keeps read postings.
+	_, dRL := gqlDoer(list4, map[string]srctest.Reply{
+		"a": okDetail("a"),
+		"b": {Status: 429, Header: http.Header{"Retry-After": {"0"}}},
+		"c": okDetail("c"),
+		"d": okDetail("d"),
+	})
+	var rlStats srcutil.DetailStats
+	srcRL, err := NewWithForms(dRL, FormOptions{
+		Known:        func(posting.Key) (posting.Posting, bool) { return posting.Posting{}, false },
+		Stored:       func(sources.Board) []posting.Posting { return nil },
+		DetailReport: func(_ sources.Board, st srcutil.DetailStats) { rlStats = st },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcRL.(*source).now = func() time.Time { return fixedNow }
+	gotRL, err := srcRL.List(context.Background(), board)
+	if err != nil || len(gotRL) != 1 || rlStats.Fetched != 1 || rlStats.Unanswered != 3 {
+		t.Fatalf("rate limit: got=%d stats=%+v err=%v", len(gotRL), rlStats, err)
+	}
 }

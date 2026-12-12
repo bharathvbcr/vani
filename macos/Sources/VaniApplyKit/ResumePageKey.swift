@@ -13,7 +13,7 @@ import Foundation
 public enum ResumePageKey {
     public static let maxBytes = 2048
 
-    private static let idParams = ["gh_jid", "jid", "job_id", "jobid", "req_id"]
+    private static let idParams = ["gh_jid", "jid", "job_id", "jobid", "req_id", "career_job_req_id", "jobId"]
     private static let idValue = #"^[A-Za-z0-9_-]{1,64}$"#
     private static let boardValue = #"^[A-Za-z0-9_-]{1,100}$"#
     private static let tokenValue = #"^[0-9]{1,20}$"#
@@ -27,10 +27,14 @@ public enum ResumePageKey {
         let s = trim(raw)
         guard !s.isEmpty, !refused(s), hasHTTPHost(s), let parts = split(s) else { return nil }
         var host = parts.host
-        if host == "job-boards.greenhouse.io" { host = "boards.greenhouse.io" }
+        if host == "job-boards.greenhouse.io" {
+            host = "boards.greenhouse.io"
+        } else if host == "job-boards.eu.greenhouse.io" {
+            host = "boards.eu.greenhouse.io"
+        }
         let path = normalizePath(parts.path)
         let hostPort = parts.port.map { "\(host):\($0)" } ?? host
-        if hostPort == "boards.greenhouse.io", path == "/embed/job_app" {
+        if hostPort == "boards.greenhouse.io" || hostPort == "boards.eu.greenhouse.io", path == "/embed/job_app" {
             let q = formMap(parts.query)
             let board = q["for"] ?? ""
             let token = q["token"] ?? ""

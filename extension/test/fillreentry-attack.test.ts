@@ -195,11 +195,12 @@ function makeEl(sel: string): El {
 const g = globalThis as Record<string, unknown>;
 const saved = { chrome: g.chrome, browser: g.browser, document: g.document, window: g.window };
 let listenerBg: Listener | undefined;
+const updated: Array<(tabId: number, info: { status?: string; url?: string }) => void> = [];
 const removed: Array<(tabId: number) => void> = [];
 const commands: Array<(command: string) => void> = [];
 let activeTabs: Array<{ id?: number; url?: string }> = [];
 const tabSent: Array<{ tabId: number; msg: unknown; frameId: number | undefined }> = [];
-const hangers: Array<{ resolve: (v: unknown) => void }> = [];
+const hangers: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
 let hangFills = false;
 let injectFails = false;
 let probeResults: Array<{ frameId: number; result: boolean }> = [];
@@ -213,7 +214,13 @@ function fillsSent(): Array<{ tabId: number; msg: unknown; frameId: number | und
   return tabSent.filter(s => (s.msg as { type?: string }).type === "fill");
 }
 
+const addedCtors: string[] = [];
+
 beforeAll(async () => {
+  // A popup scan draws selects and inputs: give the bare harness the DOM constructors its instanceof checks read.
+  for (const n of ["HTMLSelectElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLButtonElement", "HTMLElement"]) {
+    if (!(n in g)) { g[n] = class {}; addedCtors.push(n); }
+  }
   g.browser = undefined;
   g.window = g;
   g.addEventListener = () => undefined;
@@ -252,15 +259,22 @@ beforeAll(async () => {
       session: undefined,
     },
     tabs: {
-      onUpdated: { addListener() {} },
+      onUpdated: { addListener(cb: (tabId: number, info: { status?: string; url?: string }) => void) { updated.push(cb); } },
       onRemoved: { addListener(cb: (tabId: number) => void) { removed.push(cb); } },
       query: async () => { if (queryThrows) throw new Error("no window"); return activeTabs; },
       get: async (id: number) => ({ id, url: "https://a.example/" }),
       sendMessage: async (tabId: number, msg: unknown, opts?: { frameId?: number }) => {
         const frameId = opts?.frameId;
         tabSent.push({ tabId, msg, frameId });
+        if ((msg as { type?: string }).type === "scan") {
+          return {
+            fields: 1, matched: 1, host: "a.example", disabled: false,
+            coverage: { found: 1, known: 1, fillable: 1, unknown: 0, manual: 0, skipped: 0, capped: false, unread: 0, unknownLabels: [], unknownListed: 0, questions: [], manualLabels: [], manualQuestions: [], held: [] },
+            portal: { id: "general", name: "General", badge: "", isJobBoard: false },
+          };
+        }
         if ((msg as { type?: string }).type === "fill" && hangFills) {
-          return new Promise(resolve => { hangers.push({ resolve }); });
+          return new Promise((resolve, reject) => { hangers.push({ resolve, reject }); });
         }
         if (frameId !== undefined && noReceiver.has(frameId)) throw new Error("Could not establish connection. Receiving end does not exist.");
         if (frameId !== undefined && portClosed.has(frameId)) throw new Error("The message port closed before a response was received.");
@@ -283,6 +297,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  for (const n of addedCtors.splice(0)) delete g[n];
   g.chrome = saved.chrome;
   g.browser = saved.browser;
   g.document = saved.document;
@@ -379,10 +394,15 @@ describe("shortcut, popup, and the per-tab gate", () => {
   });
 
   test("after the budget the popup button is enabled and a second click still does not send", async () => {
-    installFastBudget();
     activeTabs = [{ id: 4, url: "https://a.example/role" }];
     hangFills = true;
     await register(4, 0);
+    // The popup has seen a form on this tab, so Fill is enabled again once the click is done (busy() restores
+    // the button from page state, not to a blanket enabled).
+    await makeEl("#btn-rescan").onclick!();
+    await ticks(12);
+    expect(makeEl("#fill").disabled).toBe(false);
+    installFastBudget();
     tabSent.length = 0;
     const fillBtn = makeEl("#fill");
     makeEl("#overwrite").checked = false;
@@ -532,6 +552,128 @@ describe("shortcut, popup, and the per-tab gate", () => {
       await run;
     } finally {
       (g.chrome as { tabs: { sendMessage: typeof orig } }).tabs.sendMessage = orig;
+    }
+  });
+
+  test("top-level navigation clears a timed-out fill gate so the new page can fill immediately", async () => {
+    installFastBudget();
+    hangFills = true;
+    activeTabs = [{ id: 6, url: "https://a.example/form-1" }];
+    await register(6, 0);
+    tabSent.length = 0;
+    const first = askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    await untilFills(1);
+    await ticks(6);
+    await first;
+    // Frame timed out without fillSettled: gate stays locked on the same document.
+    const locked = await askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    expect(locked.replies).toEqual([{ error: BUSY }]);
+    expect(fillsSent().length).toBe(1);
+    // Top-level navigation clears the gate.
+    for (const cb of updated) cb(6, { status: "loading" });
+    await ticks(2);
+    hangFills = false;
+    await register(6, 0);
+    tabSent.length = 0;
+    const next = await askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    expect(next.replies[0]).toMatchObject({ asked: 1 });
+    expect(fillsSent().length).toBe(1);
+    await askBg({ type: "fillSettled" }, page(6, 0));
+  });
+
+  test("non-loading tab updates (complete or SPA url change) do not clear an active fill gate", async () => {
+    installFastBudget();
+    hangFills = true;
+    activeTabs = [{ id: 6, url: "https://a.example/spa" }];
+    await register(6, 0);
+    tabSent.length = 0;
+    const first = askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    await untilFills(1);
+    await ticks(6);
+    await first;
+    for (const cb of updated) cb(6, { status: "complete" });
+    for (const cb of updated) cb(6, { url: "https://a.example/spa/step-2" });
+    await ticks(2);
+    const stillLocked = await askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    expect(stillLocked.replies).toEqual([{ error: BUSY }]);
+    expect(fillsSent().length).toBe(1);
+  });
+
+  test("a stale in-flight fill that settles or throws after navigation does not corrupt or clear the new fill gate", async () => {
+    hangFills = true;
+    activeTabs = [{ id: 6, url: "https://a.example/old" }];
+    await register(6, 0);
+    tabSent.length = 0;
+    const stale = askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    await untilFills(1);
+    expect(hangers.length).toBe(1);
+    const staleHanger = hangers.shift()!;
+    // Navigate away and start a new fill on the new document.
+    for (const cb of updated) cb(6, { status: "loading" });
+    await ticks(2);
+    await register(6, 0);
+    const fresh = askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    await untilFills(2);
+    expect(hangers.length).toBe(1);
+    const freshHanger = hangers.shift()!;
+    // Old fill's message port closes (which would settle frame 0 and seal/delete the gate if unguarded).
+    staleHanger.reject(new Error("The message port closed before a response was received."));
+    await stale;
+    await ticks(2);
+    // New fill's gate must still be locked.
+    const duringFresh = await askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    expect(duringFresh.replies).toEqual([{ error: BUSY }]);
+    expect(fillsSent().length).toBe(2);
+    // Completing and settling the fresh fill opens the gate normally.
+    freshHanger.resolve({ outcomes: [{ label: "Note", filled: true }] });
+    await fresh;
+    await askBg({ type: "fillSettled" }, page(6, 0));
+    hangFills = false;
+    const afterFresh = await askBg({ type: "fillRun", tabId: 6, overwrite: false }, {});
+    expect(afterFresh.replies[0]).toMatchObject({ asked: 1 });
+    await askBg({ type: "fillSettled" }, page(6, 0));
+
+    // Also verify a stale fill that throws during injection cannot clear a newly claimed gate.
+    const scripting = (g.chrome as { scripting: { executeScript: (opts: { files?: string[]; func?: unknown }) => Promise<unknown> } }).scripting;
+    const origExec = scripting.executeScript;
+    let rejectInject: ((e: Error) => void) | undefined;
+    let injectStarted = false;
+    scripting.executeScript = async (opts) => {
+      if (opts.files && !injectStarted) {
+        injectStarted = true;
+        return new Promise((_res, rej) => { rejectInject = rej; });
+      }
+      return origExec(opts);
+    };
+    try {
+      noReceiver = new Set([0]);
+      await register(8, 0);
+      const throwingStale = askBg({ type: "fillRun", tabId: 8, overwrite: false }, {});
+      for (let i = 0; i < 30 && !rejectInject; i++) await new Promise(r => realSetTimeout(r, 5));
+      expect(typeof rejectInject).toBe("function");
+      // Navigate tab 8 and start a new hanging fill.
+      for (const cb of updated) cb(8, { status: "loading" });
+      await ticks(2);
+      noReceiver = new Set();
+      hangFills = true;
+      await register(8, 0);
+      tabSent.length = 0;
+      const freshTab8 = askBg({ type: "fillRun", tabId: 8, overwrite: false }, {});
+      await untilFills(1);
+      // Now make the stale fill throw in dispatchFill/runTabFill.
+      rejectInject!(new Error("cannot inject"));
+      const staleRes = await throwingStale;
+      expect(staleRes.replies).toEqual([{ error: "cannot inject" }]);
+      await ticks(2);
+      // Fresh fill's gate on tab 8 must still be locked.
+      const stillBusy = await askBg({ type: "fillRun", tabId: 8, overwrite: false }, {});
+      expect(stillBusy.replies).toEqual([{ error: BUSY }]);
+      expect(fillsSent().length).toBe(1);
+      for (const h of hangers.splice(0)) h.resolve({ outcomes: [{ label: "Note", filled: true }] });
+      await freshTab8;
+      await askBg({ type: "fillSettled" }, page(8, 0));
+    } finally {
+      scripting.executeScript = origExec;
     }
   });
 });

@@ -341,6 +341,23 @@ func BuiltinWords() Words {
 	return w
 }
 
+// OwnerOnly returns a Words matching only the owner's identifying terms from
+// WordsFile (without built-in target-summary terms such as "visa" or
+// "nonprofit"), so untrusted job postings can be scrubbed for owner PII
+// without dropping ordinary job-description lines.
+func (w Words) OwnerOnly() Words {
+	if len(w.owner) == 0 {
+		return Words{Missing: w.Missing}
+	}
+	owner := slices.Clone(w.owner)
+	return Words{
+		owner:    owner,
+		c:        compile(nil, owner),
+		Personal: w.Personal,
+		Missing:  w.Missing,
+	}
+}
+
 // Found returns the terms of w that occur in s, as Redact would find them: the
 // check Check applies to a track's target summary, and any other text bound for
 // a provider. It folds and matches exactly as Redact does (match.go), so it

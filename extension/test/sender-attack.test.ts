@@ -155,6 +155,7 @@ describe("attack: page messages carry no url or tabId", () => {
     const sym = { type: "jobRow", [Symbol("url")]: "https://evil.example/" };
     await ask(sym, top);
     for (const m of nativeSent) expect(JSON.stringify(m)).not.toContain("evil.example");
+    nativeSent = []; // the jobRow above may make a legitimate jobFind on a cold cache; the refusals below must send nothing
     expect(refused(await ask({ type: "resumePreview", key: "x" }, top))).toBe(true);
     expect(refused(await ask({ type: "resumePreview", key: undefined }, sub))).toBe(true);
     for (const s of [top, sub]) {
@@ -340,6 +341,7 @@ describe("attack: rights", () => {
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
+    submitPage: { type: "submitPage", armed: true },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));

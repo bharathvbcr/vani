@@ -382,7 +382,10 @@ func cmdDocx(a *args) {
 	cf := loadClaimsFile(a.get("claims", "claims.json"))
 	pages := a.intFlag("pages", max(c.Meta.Pages, 1), 1, 20)
 	fs := a.floatFlag("font-pt", 10, 6, 16)
-	out := a.get("out", filepath.Join(a.get("out-dir", "."), c.basename(sel)+".docx"))
+	out := a.get("out", "")
+	if out == "" {
+		out = mustJoinSafeOutput(a.get("out-dir", "."), c.basename(sel)+".docx")
+	}
 	// The Word file prints figures bold with no unverified marker, so a
 	// standalone export is refused while any rendered figure is unverified,
 	// by the same check as render --final.

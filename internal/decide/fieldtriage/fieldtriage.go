@@ -252,6 +252,20 @@ func ContactShape(text string) bool {
 	return emailShapeRE.MatchString(text) || phoneShapeRE.MatchString(text)
 }
 
+// ScrubContacts replaces every email-shaped or phone-shaped token in text
+// (using the exact emailShapeRE and phoneShapeRE patterns that ContactShape
+// checks) with replacement. Unlike ContactShape, it works on text of any length
+// and leaves URLs and surrounding prose intact.
+func ScrubContacts(text, replacement string) string {
+	if text == "" {
+		return text
+	}
+	// Replace emails before phones so digits inside an email address are
+	// redacted as one email token rather than partially matched as a phone.
+	text = emailShapeRE.ReplaceAllLiteralString(text, replacement)
+	return phoneShapeRE.ReplaceAllLiteralString(text, replacement)
+}
+
 // Sensitive returns the category a label is pinned to by Guard, SelfID for a
 // label only the broader pattern flags, or "" when no pattern matches. A
 // field Sensitive flags is never drafted, whatever a model read it as.

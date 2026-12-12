@@ -57,7 +57,7 @@ func TestListReadsTheLiveShape(t *testing.T) {
 	if p.Key != "tm:acme:2370d02d-914f-44e0-abf2-8ec6eb860415" || p.ATS != posting.Teamtailor {
 		t.Errorf("key %s ats %s", p.Key, p.ATS)
 	}
-	if p.Title != "Regional HR partner" || p.Company != "Acme" || p.Location != "Gothenburg" || p.Remote {
+	if p.Title != "Regional HR partner" || p.Company != "Acme" || p.Location != "Gothenburg, VG, SE" || p.Remote {
 		t.Errorf("posting %+v", p)
 	}
 	if p.URL != "https://acme.teamtailor.com/jobs/8690571-regional-hr-business-partner" {
@@ -88,13 +88,43 @@ func TestEmploymentAndLocationShapes(t *testing.T) {
 		},
 		"string location": {
 			job:    `"jobLocation":"Remote"`,
-			loc:    "",
+			loc:    "Remote",
 			remote: true,
 		},
 		"locality says remote": {
 			job:    `"jobLocation":[{"address":{"addressLocality":"Remote"}}]`,
 			loc:    "Remote",
 			remote: true,
+		},
+		"country says remote": {
+			job:    `"jobLocation":[{"address":{"addressCountry":"Remote"}}]`,
+			loc:    "Remote",
+			remote: true,
+		},
+		"place name only": {
+			job:    `"jobLocation":[{"name":"Stockholm HQ"}]`,
+			loc:    "Stockholm HQ",
+			remote: false,
+		},
+		"place name fallback on empty address": {
+			job:    `"jobLocation":[{"name":"London Office","address":{}}]`,
+			loc:    "London Office",
+			remote: false,
+		},
+		"multiple places": {
+			job:    `"jobLocation":[{"address":{"addressLocality":"Gothenburg","addressRegion":"VG","addressCountry":"SE"}},{"address":{"addressLocality":"New York","addressRegion":"NY","addressCountry":"US"}},{"address":{"addressLocality":"gothenburg","addressRegion":"vg","addressCountry":"se"}}]`,
+			loc:    "Gothenburg, VG, SE; New York, NY, US",
+			remote: false,
+		},
+		"country as a Schema.org Country object": {
+			job:    `"jobLocation":[{"address":{"addressLocality":"Gothenburg","addressCountry":{"@type":"Country","name":"Sweden"}}}]`,
+			loc:    "Gothenburg, Sweden",
+			remote: false,
+		},
+		"country of an unknown shape reads as none": {
+			job:    `"jobLocation":[{"address":{"addressLocality":"Oslo","addressCountry":["NO"]}}]`,
+			loc:    "Oslo",
+			remote: false,
 		},
 		"title does not mark remote": {
 			job:    `"jobLocation":[{"address":{"addressLocality":"Austin"}}]`,

@@ -288,13 +288,24 @@ func (r *Reader) closeFile() error {
 
 // lineSum is the SHA-256 of the bytes [off, end) of rd, one line at most.
 func lineSum(rd io.ReaderAt, off, end int64) ([32]byte, error) {
+	sum, _, err := lineSumBuf(rd, off, end, nil)
+	return sum, err
+}
+
+// lineSumBuf is lineSum reusing buf when it is large enough, avoiding a fresh
+// per-line allocation when verifying checkpointSamples lines in a row.
+func lineSumBuf(rd io.ReaderAt, off, end int64, buf []byte) ([32]byte, []byte, error) {
 	n := end - off
 	if off < 0 || n <= 0 || n > MaxLineBytes {
-		return [32]byte{}, fmt.Errorf("line at %d..%d is out of bounds", off, end)
+		return [32]byte{}, buf, fmt.Errorf("line at %d..%d is out of bounds", off, end)
 	}
-	buf := make([]byte, n)
+	if int64(cap(buf)) < n {
+		buf = make([]byte, n)
+	} else {
+		buf = buf[:n]
+	}
 	if _, err := rd.ReadAt(buf, off); err != nil {
-		return [32]byte{}, err
+		return [32]byte{}, buf, err
 	}
-	return sha256.Sum256(buf), nil
+	return sha256.Sum256(buf), buf, nil
 }

@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,6 +66,7 @@ type fake struct {
 	// detail overrides a detail's reply; ok=false serves the default one.
 	detail func(id string) (srctest.Reply, bool)
 
+	mu                sync.Mutex
 	listings, details int
 	offsets           []int
 	urlsAsked         []string // every detail URL
@@ -102,6 +105,7 @@ func (f *fake) doer() *srctest.Doer {
 		finder := u.Query().Get("finder")
 		switch u.Path {
 		case listPath:
+			f.mu.Lock()
 			f.listings++
 			term := ""
 			if m := keywordRE.FindStringSubmatch(finder); m != nil {
@@ -109,6 +113,7 @@ func (f *fake) doer() *srctest.Doer {
 			}
 			offset, _ := strconv.Atoi(offsetRE.FindStringSubmatch(finder)[1])
 			f.offsets = append(f.offsets, offset)
+			f.mu.Unlock()
 			all := f.ids
 			if rows, hit := f.byTerm[term]; hit {
 				all = rows
@@ -131,8 +136,10 @@ func (f *fake) doer() *srctest.Doer {
 			raw, _ := json.Marshal(map[string]any{"items": []any{map[string]any{"TotalJobsCount": total, "requisitionList": list}}, "count": 1, "hasMore": false, "limit": 200, "offset": 0})
 			return ok(raw), true
 		case detailPath:
+			f.mu.Lock()
 			f.details++
 			f.urlsAsked = append(f.urlsAsked, r.URL)
+			f.mu.Unlock()
 			id := idParamRE.FindStringSubmatch(finder)[1]
 			if f.detail != nil {
 				if rep, hit := f.detail(id); hit {
@@ -281,18 +288,24 @@ func TestListFromRecordedAnswers(t *testing.T) {
 	if lu.Query().Get("expand") != "requisitionList.secondaryLocations" || lu.Query().Get("onlyData") != "true" {
 		t.Errorf("listing query %q", lu.RawQuery)
 	}
-	du, _ := url.Parse(reqs[1].URL)
-	if want := `ById;Id="210804083",siteNumber=CX_1001`; du.Query().Get("finder") != want {
-		t.Errorf("detail finder %q, want %q", du.Query().Get("finder"), want)
-	}
-	fields := du.Query().Get("fields")
-	for _, banned := range []string{"HiringManager", "ExternalContact", "CorporateDescription", "OrganizationDescription"} {
-		if strings.Contains(fields, banned) {
-			t.Errorf("detail fields %q ask for %s", fields, banned)
+	var detailFinders []string
+	for _, req := range reqs[1:] {
+		du, _ := url.Parse(req.URL)
+		detailFinders = append(detailFinders, du.Query().Get("finder"))
+		fields := du.Query().Get("fields")
+		for _, banned := range []string{"HiringManager", "ExternalContact", "CorporateDescription", "OrganizationDescription"} {
+			if strings.Contains(fields, banned) {
+				t.Errorf("detail fields %q ask for %s", fields, banned)
+			}
+		}
+		if !strings.Contains(fields, "ExternalDescriptionStr") {
+			t.Errorf("detail fields %q do not ask for the description", fields)
 		}
 	}
-	if !strings.Contains(fields, "ExternalDescriptionStr") {
-		t.Errorf("detail fields %q do not ask for the description", fields)
+	slices.Sort(detailFinders)
+	wantFinders := []string{`ById;Id="210801417",siteNumber=CX_1001`, `ById;Id="210804083",siteNumber=CX_1001`}
+	if !slices.Equal(detailFinders, wantFinders) {
+		t.Errorf("detail finders %v, want %v", detailFinders, wantFinders)
 	}
 }
 
@@ -756,6 +769,7 @@ func TestDependencyDownAndTimeoutAreErrors(t *testing.T) {
 
 // dropAfter answers its first `after` requests, then fails every one.
 type dropAfter struct {
+	mu    sync.Mutex
 	inner egress.Doer
 	after int
 	n     int
@@ -763,8 +777,11 @@ type dropAfter struct {
 }
 
 func (d *dropAfter) Do(ctx context.Context, r *http.Request) (*http.Response, error) {
+	d.mu.Lock()
 	d.n++
-	if d.n > d.after {
+	over := d.n > d.after
+	d.mu.Unlock()
+	if over {
 		return nil, d.err
 	}
 	return d.inner.Do(ctx, r)
@@ -792,7 +809,7 @@ func TestCanceledContextStopsTheListingAndTheDetails(t *testing.T) {
 	}
 
 	// Canceled between details: the walk over the fetches stops.
-	f = &fake{ids: ids(5)}
+	f = &fake{ids: ids(20)}
 	ctx, cancel = context.WithCancel(context.Background())
 	f.detail = func(id string) (srctest.Reply, bool) {
 		if id == f.ids[1] {
@@ -803,8 +820,8 @@ func TestCanceledContextStopsTheListingAndTheDetails(t *testing.T) {
 	if _, err := New(f.doer()).List(ctx, jpmc()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("details: err %v, want context.Canceled", err)
 	}
-	if f.details != 2 {
-		t.Errorf("%d detail requests, want 2: none after the cancel", f.details)
+	if f.details >= len(f.ids) {
+		t.Errorf("%d detail requests, want fewer than %d: walk must stop after cancel", f.details, len(f.ids))
 	}
 }
 

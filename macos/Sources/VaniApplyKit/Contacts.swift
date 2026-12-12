@@ -106,7 +106,7 @@ extension DraftRunner {
             "VANI_NO_KEYCHAIN": "1",
         ]
         if !jarvis.bank.isEmpty { extra["VANI_JARVIS_BANK"] = jarvis.bank }
-        switch invoke(arguments: ["contacts"], input: data, timeout: model ? 45 : 8,
+        switch invoke(arguments: ["contacts"], input: data, timeout: model ? ContactsOp.chooseTimeout : ContactsOp.shortTimeout,
                       withDecisionKey: model, usesModel: model, extraEnvironment: extra) {
         case let .failure(f):
             return ["error": f.error ?? "jarvis serve did not answer", "code": f.code ?? "unavailable",
@@ -126,4 +126,115 @@ public struct ContactsClient: ContactsRunning {
         self.jarvis = jarvis
     }
     public func run(_ request: [String: Any]) -> [String: Any] { runner.contacts(request, jarvis: jarvis) }
+}
+
+/// Validation, timeouts, and agent-side dispatch for the `contacts` XPC op.
+/// Contact values are never logged.
+public enum ContactsOp {
+    /// Ceiling on an XPC contacts request (covers an import of catalog items).
+    public static let maxRequestBytes = 128 * 1024
+    public static let allowedOps: Set<String> = ["get", "put", "list", "choose", "import"]
+
+    /// Subprocess budgets in `DraftRunner.contacts`.
+    public static let shortTimeout: TimeInterval = 8
+    public static let chooseTimeout: TimeInterval = 45
+
+    /// XPC hop timeouts: cover `DraftRunner.contacts` plus the XPC hop.
+    public static let shortXPCSeconds: TimeInterval = shortTimeout + 5
+    public static let chooseXPCSeconds: TimeInterval = chooseTimeout + 5
+
+    public static func xpcTimeout(for request: [String: Any]) -> TimeInterval {
+        (request["op"] as? String) == "choose" ? chooseXPCSeconds : shortXPCSeconds
+    }
+
+    public static var unsupportedReply: [String: Any] {
+        [
+            "status": "not_run",
+            "note": "the check did not run",
+            "code": "unsupported",
+            "error": "contacts are not available here",
+        ]
+    }
+
+    /// Validates an untrusted XPC `contacts` payload and returns a clean JSON object
+    /// containing only the allowed fields for the operation, or nil if invalid.
+    public static func validatedRequest(from data: Data) -> [String: Any]? {
+        guard !data.isEmpty, data.count <= maxRequestBytes else { return nil }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let op = obj["op"] as? String, allowedOps.contains(op) else { return nil }
+        switch op {
+        case "list":
+            return ["op": "list"]
+        case "get":
+            guard let key = obj["key"] as? String, !key.isEmpty, key.utf8.count <= 256 else { return nil }
+            return ["op": "get", "key": key]
+        case "put":
+            guard let key = obj["key"] as? String, !key.isEmpty, key.utf8.count <= 256,
+                  let text = obj["text"] as? String, !text.isEmpty, text.count <= 10_000 else { return nil }
+            return ["op": "put", "key": key, "text": text]
+        case "choose":
+            guard let label = obj["label"] as? String, !label.isEmpty, label.count <= 1000,
+                  let kind = obj["kind"] as? String, kind.count <= 64 else { return nil }
+            return ["op": "choose", "label": label, "kind": kind]
+        case "import":
+            guard let rawItems = obj["items"] as? [Any], rawItems.count <= 64 else { return nil }
+            var items: [[String: String]] = []
+            items.reserveCapacity(rawItems.count)
+            for raw in rawItems {
+                guard let item = raw as? [String: Any],
+                      let key = item["key"] as? String, !key.isEmpty, key.utf8.count <= 256,
+                      let text = item["text"] as? String, !text.isEmpty, text.count <= 10_000 else { return nil }
+                items.append(["key": key, "text": text])
+            }
+            return ["op": "import", "items": items]
+        default:
+            return nil
+        }
+    }
+
+    /// The agent's answer to one XPC `contacts` call: validates the payload, loads Jarvis
+    /// from `storeDir`, and runs `ContactsClient` when configured. Unconfigured Jarvis
+    /// answers `code: "unsupported"` so the caller can cache the negative reply.
+    public static func agentReply(request data: Data, storeDir: URL, runner: () -> DraftRunner) -> (reply: Data?, error: String?) {
+        guard let validated = validatedRequest(from: data) else {
+            return (nil, "not a contacts request")
+        }
+        let replyObject: [String: Any]
+        if let jarvis = JarvisLocation.load(from: storeDir) {
+            replyObject = ContactsClient(runner: runner(), jarvis: jarvis).run(validated)
+        } else {
+            replyObject = unsupportedReply
+        }
+        guard let out = try? JSONSerialization.data(withJSONObject: replyObject) else {
+            return (nil, "the reply could not be encoded")
+        }
+        return (out, nil)
+    }
+}
+
+/// Safari's route: the agent runs `vani contacts`. An agent that is not running, or predates
+/// this call, answers `status: "not_run"` with its error code.
+extension XPCAgentClient: ContactsRunning {
+    public func run(_ request: [String: Any]) -> [String: Any] {
+        let data: Data
+        do { data = try JSONSerialization.data(withJSONObject: request) } catch {
+            return ["error": "the request is not a contacts request", "code": "E_BAD_REQUEST"]
+        }
+        let r = call(timeout: ContactsOp.xpcTimeout(for: request)) { agent, done, box in
+            agent.contacts(request: data) { replyData, error in
+                if let replyData { box.set(["reply": replyData]) } else { box.set(["error": error ?? "the agent sent no result"]) }
+                done.signal()
+            }
+        }
+        if let replyData = r["reply"] as? Data,
+           let obj = try? JSONSerialization.jsonObject(with: replyData) as? [String: Any] {
+            return obj
+        }
+        return [
+            "status": "not_run",
+            "note": "the check did not run",
+            "code": r["code"] as? String ?? "unavailable",
+            "error": r["error"] as? String ?? "the Vani Apply agent did not answer",
+        ]
+    }
 }

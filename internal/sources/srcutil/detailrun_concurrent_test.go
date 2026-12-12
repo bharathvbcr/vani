@@ -1,0 +1,333 @@
+package srcutil
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bharathvbcr/Vani/internal/posting"
+)
+
+func TestDetailStepConcurrentOverlapAndOrder(t *testing.T) {
+	const total = 12
+	pl := DetailPlan{New: 6}
+	for i := range total {
+		if i < 8 {
+			pl.Fetch = append(pl.Fetch, i)
+		} else {
+			pl.Reuse = append(pl.Reuse, i)
+		}
+	}
+
+	var (
+		inFlight    atomic.Int32
+		maxInFlight atomic.Int32
+		reached     = make(chan struct{})
+		once        sync.Once
+	)
+	// Unsynchronized slices/counters mutated only by hooks on the coordinator
+	// goroutine; go test -race verifies no concurrent access.
+	var (
+		acceptedOrder []int
+		reuseCount    int
+	)
+
+	d := DetailStep{
+		Rows: total, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			if cur >= 4 {
+				once.Do(func() { close(reached) })
+			}
+			select {
+			case <-reached:
+			case <-time.After(2 * time.Second):
+			case <-ctx.Done():
+				inFlight.Add(-1)
+				return nil, ctx.Err()
+			}
+			// Delay earlier rows slightly longer so workers finish out of order.
+			time.Sleep(time.Duration(8-i) * time.Millisecond)
+			inFlight.Add(-1)
+			return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", i))}, nil
+		},
+		Reuse: func(i int) posting.Posting {
+			reuseCount++
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+		Accepted: func(n, i int, _ posting.Posting) error {
+			acceptedOrder = append(acceptedOrder, i)
+			if n != i {
+				return fmt.Errorf("unexpected n=%d i=%d", n, i)
+			}
+			return nil
+		},
+	}
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if maxInFlight.Load() < 4 {
+		t.Fatalf("max in-flight = %d, want >= 4 (concurrent fan-out reverted to sequential)", maxInFlight.Load())
+	}
+	if res.Fetched != 6 || res.Refreshed != 2 || res.Reused != 4 || reuseCount != 4 {
+		t.Fatalf("result %+v, reuseCount %d", res, reuseCount)
+	}
+	if !slices.Equal(acceptedOrder, []int{0, 1, 2, 3, 4, 5, 6, 7}) {
+		t.Fatalf("Accepted order = %v, want [0 1 2 3 4 5 6 7]", acceptedOrder)
+	}
+	wantKeys := "fetched-0 fetched-1 fetched-2 fetched-3 fetched-4 fetched-5 fetched-6 fetched-7 stored-8 stored-9 stored-10 stored-11"
+	if got := keysOf(res.Slots); got != wantKeys {
+		t.Fatalf("slots = %s, want %s", got, wantKeys)
+	}
+}
+
+func TestDetailStepConcurrentCancelsWorkersOnRateLimit(t *testing.T) {
+	pl := DetailPlan{New: 3, Fetch: []int{0, 1, 2, 3, 4, 5}, Reuse: []int{6, 7, 8, 9}}
+	canceled := make(chan struct{}, 4)
+	row2Started := make(chan struct{})
+	var leftCount int
+
+	d := DetailStep{
+		Rows: 10, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			switch i {
+			case 0:
+				return &posting.Posting{Key: "fetched-0"}, nil
+			case 1:
+				<-row2Started
+				return nil, stepLimited()
+			default:
+				if i == 2 {
+					close(row2Started)
+				}
+				<-ctx.Done()
+				canceled <- struct{}{}
+				return nil, ctx.Err()
+			}
+		},
+		Reuse: func(i int) posting.Posting {
+			return posting.Posting{Key: posting.Key(fmt.Sprint("stored-", i))}
+		},
+		LeftOut: func(int, error) error {
+			leftCount++
+			return nil
+		},
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatalf("rate limit with listing should keep partial result: %v", err)
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("in-flight worker context was not canceled on ErrRateLimited")
+	}
+	if res.Fetched != 1 || res.Refreshed != 0 || res.Reused != 4 || res.Unanswered != 5 || res.LeftOut != 2 || leftCount != 2 {
+		t.Fatalf("result %+v, leftCount %d", res, leftCount)
+	}
+	want := "fetched-0 - - stored-3 stored-4 stored-5 stored-6 stored-7 stored-8 stored-9"
+	if got := keysOf(res.Slots); got != want {
+		t.Fatalf("slots = %s, want %s", got, want)
+	}
+}
+
+func TestDetailStepConcurrentCancelsWorkersOnFatalError(t *testing.T) {
+	boom := errors.New("HTTP 500")
+	pl := DetailPlan{New: 6, Fetch: []int{0, 1, 2, 3, 4, 5}}
+	workerStarted := make(chan struct{})
+	canceled := make(chan struct{}, 4)
+
+	d := DetailStep{
+		Rows: 6, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			if i == 0 {
+				<-workerStarted
+				return nil, boom
+			}
+			if i == 1 {
+				close(workerStarted)
+			}
+			<-ctx.Done()
+			canceled <- struct{}{}
+			return nil, ctx.Err()
+		},
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}
+
+	_, err := d.Run(context.Background())
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("in-flight worker context was not canceled on fatal error")
+	}
+}
+
+func TestDetailStepConcurrentCancelsWorkersOnGoneOverflow(t *testing.T) {
+	// 30 fetched: MaxGone(30) == 3, so the 4th gone fails and cancels in-flight workers.
+	pl := DetailPlan{New: 30}
+	for i := range 30 {
+		pl.Fetch = append(pl.Fetch, i)
+	}
+	blockerStarted := make(chan struct{})
+	canceled := make(chan struct{}, 4)
+
+	d := DetailStep{
+		Rows: 30, Plan: pl, CanDefer: true, Concurrency: 4,
+		Gone: errRowGone,
+		GoneErr: func(gone, fetch int) error {
+			return fmt.Errorf("%d of %d gone", gone, fetch)
+		},
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			if i < 4 {
+				if i == 3 {
+					<-blockerStarted
+				}
+				return nil, errRowGone
+			}
+			if i == 4 {
+				close(blockerStarted)
+			}
+			<-ctx.Done()
+			canceled <- struct{}{}
+			return nil, ctx.Err()
+		},
+	}
+
+	res, err := d.Run(context.Background())
+	if err == nil || res.Gone != 4 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("in-flight worker context was not canceled on Gone overflow")
+	}
+}
+
+func TestDetailStepConcurrentCancelsWorkersOnMissRefusal(t *testing.T) {
+	// 30 fetched: MaxMissed(30) == 3, so the 4th transient miss refuses and cancels in-flight workers.
+	pl := DetailPlan{New: 30}
+	for i := range 30 {
+		pl.Fetch = append(pl.Fetch, i)
+	}
+	blockerStarted := make(chan struct{})
+	canceled := make(chan struct{}, 4)
+
+	d := DetailStep{
+		Rows: 30, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			if i < 4 {
+				if i == 3 {
+					<-blockerStarted
+				}
+				return nil, stepTimeout()
+			}
+			if i == 4 {
+				close(blockerStarted)
+			}
+			<-ctx.Done()
+			canceled <- struct{}{}
+			return nil, ctx.Err()
+		},
+		FetchErr: func(i int, err error) error { return fmt.Errorf("row %d: %w", i, err) },
+	}
+
+	res, err := d.Run(context.Background())
+	if !errors.Is(err, ErrTooManyMisses) || !errors.Is(err, os.ErrDeadlineExceeded) || res.Unanswered != 3 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	select {
+	case <-canceled:
+	default:
+		t.Fatal("in-flight worker context was not canceled on DetailMisses refusal")
+	}
+}
+
+func runSlowHTTPDetailStep(tb testing.TB, srv *httptest.Server, concurrency, n int) time.Duration {
+	tb.Helper()
+	client := srv.Client()
+	pl := DetailPlan{New: n}
+	for i := range n {
+		pl.Fetch = append(pl.Fetch, i)
+	}
+	step := DetailStep{
+		Rows: n, Plan: pl, CanDefer: true, Concurrency: concurrency,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/detail/%d", srv.URL, i), nil)
+			if err != nil {
+				return nil, err
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			return &posting.Posting{Key: posting.Key(fmt.Sprint("k-", i))}, nil
+		},
+	}
+	start := time.Now()
+	res, err := step.Run(context.Background())
+	elapsed := time.Since(start)
+	if err != nil || res.Fetched != n {
+		tb.Fatalf("concurrency=%d: res=%+v err=%v", concurrency, res, err)
+	}
+	return elapsed
+}
+
+func TestDetailStepConcurrentSlowHTTPSpeedup(t *testing.T) {
+	const delay = 25 * time.Millisecond
+	const n = 12
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	seq := runSlowHTTPDetailStep(t, srv, 1, n)
+	par := runSlowHTTPDetailStep(t, srv, 4, n)
+	speedup := float64(seq) / float64(par)
+	if speedup < 3.0 {
+		t.Fatalf("speedup %.2fx < 3.0x (seq=%v, par=%v)", speedup, seq, par)
+	}
+}
+
+func BenchmarkDetailStepConcurrency(b *testing.B) {
+	const delay = 20 * time.Millisecond
+	const n = 12
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	for _, conc := range []int{1, 4} {
+		b.Run(fmt.Sprintf("Concurrency%d", conc), func(b *testing.B) {
+			for b.Loop() {
+				runSlowHTTPDetailStep(b, srv, conc, n)
+			}
+		})
+	}
+}

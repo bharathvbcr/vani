@@ -278,6 +278,32 @@ func TestReaderCorruptTailFailsLoudAndRecovers(t *testing.T) {
 	sameView(t, "recovered", viewOf(t, r), freshView(t, dir))
 }
 
+// A fold that failed on a corrupt line may already have applied the valid lines
+// before it; SaveCheckpoint must refuse rather than persist that state.
+func TestReaderSaveCheckpointRefusesAfterFailedFold(t *testing.T) {
+	state := t.TempDir()
+	dir := filepath.Join(state, "ledger")
+	growLedger(t, dir, 0, 3)
+	r, err := OpenReader(dir, ckOpts(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	appendRaw(t, dir, lineOf(t, ev("gh:acme:0-0", posting.Scored, t0))+`{"v":1,"key":"gh:acme:x","status":"bogus","at":"2026-10-01T12:00:00Z"}`+"\n")
+	if _, err := r.Advance(); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("corrupt tail: %v, want ErrCorrupt", err)
+	}
+	if err := os.Remove(ckOpts(state).Checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveCheckpoint(); err == nil {
+		t.Fatal("SaveCheckpoint saved after a failed fold")
+	}
+	if _, err := os.Stat(ckOpts(state).Checkpoint); !os.IsNotExist(err) {
+		t.Fatalf("a checkpoint exists after a refused save: %v", err)
+	}
+}
+
 func ckOpts(dir string) ReaderOptions {
 	return ReaderOptions{Checkpoint: filepath.Join(dir, "readmodel", "ledger.ckpt"), SaveAfter: 1}
 }

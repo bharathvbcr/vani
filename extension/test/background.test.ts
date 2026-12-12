@@ -315,11 +315,11 @@ describe("attachResume routing", () => {
     expect(sentToTabs()).toEqual([]);
   });
 
-  test("a frame that throws yields no outcomes from it and never reaches another tab", async () => {
+  test("a frame that replies with an error yields no outcomes from it and never reaches another tab", async () => {
     reset();
     activeTabs = [{ id: 9 }];
     await ask({ type: "frameReady" }, { tab: { id: 12 }, frameId: 0, url: "https://a.example/" });
-    tabReply = () => { throw new Error("boom"); };
+    tabReply = () => ({ error: "boom" });
     const r = await sendAttach({}, { tab: { id: 12 }, frameId: 0, url: "https://a.example/" });
     expect(r.replies).toEqual([{ outcomes: [] }]);
     expect(sentToTabs().every(s => s.tabId === 12)).toBe(true);
@@ -348,12 +348,13 @@ describe("sender policy", () => {
     jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" },
     similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: {}, appliedDismiss: {},
-    frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
+    bootContent: {}, frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
     resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     resumeDelete: { url: own }, resumePreview: {}, resumeShow: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
     fillSettled: {}, fillRun: {},
+    submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -531,11 +532,12 @@ describe("autofill job", () => {
 describe("resume messages", () => {
   const own = "https://boards.greenhouse.io/acme/jobs/1";
   const claimed = "https://boards.greenhouse.io/other/jobs/2";
+  const crossOrigin = "https://evil.example/other/jobs/2";
   const last = () => nativeSent.at(-1) as { op?: string; key?: string } | undefined;
 
-  test("a content script gets the resume keyed by its own frame's URL; a message that names another URL is refused", async () => {
+  test("a content script gets the resume keyed by its own frame's URL; a cross-origin URL is refused", async () => {
     const before = nativeSent.length;
-    expect((await ask({ type: "resumeGet", url: claimed }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies).toEqual([{ error: "resumeGet from a page carries no url", code: "bad_request" }]);
+    expect((await ask({ type: "resumeGet", url: crossOrigin }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies).toEqual([{ error: "resumeGet carries a url that is not on the sender's origin", code: "bad_request" }]);
     expect(nativeSent.length).toBe(before);
     const r = await ask({ type: "resumeGet" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toEqual({ op: "resumeGet", key: own });
@@ -545,7 +547,7 @@ describe("resume messages", () => {
 
   test("a content script's resumePut binds to its own page too", async () => {
     const before = nativeSent.length;
-    expect((await ask({ type: "resumePut", url: claimed, name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
+    expect((await ask({ type: "resumePut", url: crossOrigin, name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
     expect(nativeSent.length).toBe(before);
     await ask({ type: "resumePut", name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toMatchObject({ op: "resumePut", key: own, name: "Resume_Test.pdf" });
@@ -567,10 +569,10 @@ describe("resume messages", () => {
     } finally { nativeReply = undefined; }
   });
 
-  test("resumeUseRecent binds under the sender's own frame URL, never a URL the page names, and not from the popup", async () => {
+  test("resumeUseRecent binds under the sender's own frame URL, refuses a cross-origin URL, and is not accepted from the popup", async () => {
     const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
     const before = nativeSent.length;
-    for (const claim of [{ url: claimed }, { tabId: 9 }]) {
+    for (const claim of [{ url: crossOrigin }, { tabId: 9 }]) {
       expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
     }
     expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
@@ -619,7 +621,7 @@ describe("resume messages", () => {
     await ask({ type: "resumePreview" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
     expect(last()).toEqual({ op: "resumeOpen", key: own });
     const before = nativeSent.length;
-    for (const claim of [{ url: claimed }, { key: claimed }, { tabId: 9 }]) {
+    for (const claim of [{ url: crossOrigin }, { key: claimed }, { tabId: 9 }]) {
       expect((await ask({ type: "resumePreview", ...claim }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
     }
     expect(nativeSent.length).toBe(before);
@@ -1334,11 +1336,12 @@ describe("sender context: no page message steers a native call", () => {
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
     contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
-    appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, frameReady: {}, frames: {},
+    appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, bootContent: {}, frameReady: {}, frames: {},
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
     coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
     fillSettled: {}, fillRun: {},
+    submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 

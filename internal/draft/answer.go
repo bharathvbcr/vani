@@ -114,15 +114,15 @@ func (r *AnswerRequest) Validate() error {
 		case len(q.Options) == 1 || len(q.Options) > fieldtriage.MaxOptions:
 			return fail(CodeBadRequest, "question %d has %d options", i+1, len(q.Options))
 		}
-		if c := Pinned(q.Label, q.Options); c != "" {
-			return &Error{Code: CodeNotDrafted, Category: c, Err: fmt.Errorf("draft: question %d is read as %s, which Vani never answers; answer it yourself", i+1, c)}
-		}
 		seen := map[string]bool{}
 		for _, o := range q.Options {
 			if !utf8.ValidString(o) || strings.TrimSpace(o) == "" || runes(o) > fieldtriage.MaxOptionRunes || seen[o] {
 				return fail(CodeBadRequest, "question %d has an empty, repeated, oversized or non-UTF-8 option", i+1)
 			}
 			seen[o] = true
+		}
+		if c := Pinned(q.Label, q.Options); c != "" {
+			return &Error{Code: CodeNotDrafted, Category: c, Err: fmt.Errorf("draft: question %d is read as %s, which Vani never answers; answer it yourself", i+1, c)}
 		}
 	}
 	r.Job.Description = clip(r.Job.Description, MaxPostingRunes)
@@ -148,6 +148,17 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 	if err := r.Validate(); err != nil {
 		return AnswerResult{}, err
 	}
+	for i, q := range r.Questions {
+		if leaksPersonalText(q.Label, d.hasIdent) {
+			return AnswerResult{}, &Error{Code: CodeNotDrafted, Category: fieldtriage.Fact, Err: fmt.Errorf("draft: question %d contains personal or identifying data, which Vani never answers; answer it yourself", i+1)}
+		}
+		for _, o := range q.Options {
+			if leaksPersonalText(o, d.hasIdent) {
+				return AnswerResult{}, &Error{Code: CodeNotDrafted, Category: fieldtriage.Fact, Err: fmt.Errorf("draft: question %d has an option containing personal or identifying data, which Vani never answers; answer it yourself", i+1)}
+			}
+		}
+	}
+	r.Job = scrubJob(r.Job, d.hasIdent)
 	res := AnswerResult{Answers: make([]Answer, len(r.Questions)), Model: d.cfg.Model}
 	var sent []int // indexes into r.Questions, in order
 	used := 0
@@ -191,7 +202,7 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 	for k, i := range sent {
 		qs[k] = r.Questions[i]
 	}
-	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: answerMessage(r.Job, qs, post, ev, d.cfg.TargetSummary)}}}
+	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: answerMessage(r.Job, qs, post, ev, d.cfg.TargetSummary, d.hasIdent)}}}
 	req := llm.Request{Model: d.cfg.Model, System: answerSystemPrompt, Messages: []llm.Message{user}, MaxTokens: maxAnswerTokens(len(sent))}
 	shape(d.p, &req)
 	text, err := d.rawTurn(ctx, req)
@@ -227,7 +238,12 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 // are page text and sit inside the frame as one unmarked piece; everything
 // outside it is the seeker's own or ours (the question ids are generated here:
 // a field id from the page never reaches the prompt).
-func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, target string) string {
+func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, target string, hasIdent ...func(string) bool) string {
+	var hi func(string) bool
+	if len(hasIdent) > 0 {
+		hi = hasIdent[0]
+	}
+	job = scrubJob(job, hi)
 	var b strings.Builder
 	if t := strings.TrimSpace(target); t != "" {
 		fmt.Fprintf(&b, "Target roles (written by the seeker): %s\n\n", t)
@@ -259,7 +275,7 @@ func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, targ
 	if job.Title != "" {
 		fmt.Fprintf(&in, "Job title: %s\n", job.Title)
 	}
-	writePosting(&in, post)
+	writePosting(&in, post, hi)
 	b.WriteString("\n" + llmbackend.BeginMarker + "\n")
 	b.WriteString(llmbackend.Unmark(in.String()))
 	b.WriteString("\n" + llmbackend.EndMarker + "\n")

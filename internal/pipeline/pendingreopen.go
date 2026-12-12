@@ -354,7 +354,7 @@ func (s *SightingReopen) event(l ledger.Ledger, rec ledger.Record, listed postin
 	case dropRefresh:
 		ev = reopenEvent(r, now, reasonRefreshDrop+", listed again")
 	case dropModel:
-		ev = keepReadingEvent(r, s.Policy, now)
+		ev = keepReadingEvent(l, r, s.Policy, now)
 		ev.Reason += ", listed again"
 	default:
 		s.Cleared++

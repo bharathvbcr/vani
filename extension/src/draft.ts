@@ -4,8 +4,10 @@
 // field values and nothing from the answer bank. A draft is never filled as a
 // confident answer; the page shows it yellow, for review.
 import { clean, clip } from "./guards";
+import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
 import type { Transport } from "./store";
 import { NATIVE_HOST } from "./store";
+import type { Bank } from "./types";
 
 export const MAX_QUESTION_CHARS = 1000;
 export const MAX_DESCRIPTION_CHARS = 60_000; // vani draft and suggest take a posting up to 60,000 runes (draft.MaxPostingRunes)
@@ -172,11 +174,11 @@ export const draftTransport: Transport = msg =>
  */
 export function createDrafter(transport: Transport = draftTransport, timeoutMs = DRAFT_TIMEOUT_MS) {
   let inFlight = false;
-  return async (question: string, job: JobInfo, maxWords?: number, attempt?: number): Promise<DraftReply> => {
+  return async (question: string, job: JobInfo, maxWords?: number, attempt?: number, bank?: Pick<Bank, "answers"> | null): Promise<DraftReply> => {
     if (inFlight) return { ok: false, code: "busy", error: DRAFT_HELP.busy };
     inFlight = true;
     try {
-      return await requestDraft(question, job, { maxWords, attempt, transport, timeoutMs });
+      return await requestDraft(question, job, { maxWords, attempt, transport, timeoutMs, bank });
     } finally {
       inFlight = false;
     }
@@ -184,16 +186,24 @@ export function createDrafter(transport: Transport = draftTransport, timeoutMs =
 }
 
 /** The native request, or an error when there is nothing to draft for. */
-export function buildDraftRequest(question: string, job: JobInfo, maxWords = DEFAULT_WORDS, attempt = 0): { op: "draft"; request: object } {
+export function buildDraftRequest(
+  question: string,
+  job: JobInfo,
+  maxWords = DEFAULT_WORDS,
+  attempt = 0,
+  bank?: Pick<Bank, "answers"> | null,
+): { op: "draft"; request: object } {
+  const idents = bankIdentifyingWords(bank);
   const q = clip(clean(question), MAX_QUESTION_CHARS);
   if (q.length < 3) throw new Error("this field has no readable question to draft an answer for");
-  const description = clip(job.description.trim(), MAX_DESCRIPTION_CHARS);
-  if (description.length < 40) throw new Error("no job description was found on this page to draft from");
+  if (isPersonalQuestion(q, idents)) throw new Error("Vani does not draft personal or contact questions.");
+  const scrubbed = scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
+  if (scrubbed.description.trim().length < 40) throw new Error("no job description was found on this page to draft from");
   const words = Number.isFinite(maxWords) ? Math.min(MAX_WORDS, Math.max(MIN_WORDS, Math.round(maxWords))) : DEFAULT_WORDS;
   if (!Number.isInteger(attempt) || attempt < 0 || attempt > MAX_ATTEMPT) throw new Error("attempt is out of range");
   const request: { question: string; job: { company: string; title: string; description: string }; max_words: number; attempt?: number } = {
     question: q,
-    job: { company: clip(clean(job.company), MAX_COMPANY_CHARS), title: clip(clean(job.title), MAX_TITLE_CHARS), description },
+    job: scrubbed,
     max_words: words,
   };
   // A first draft stays the request it always was. A later attempt is what makes temperature 0 write different prose.
@@ -221,11 +231,11 @@ export function parseDraftReply(x: unknown): DraftReply {
 export async function requestDraft(
   question: string,
   job: JobInfo,
-  opts: { maxWords?: number; attempt?: number; transport?: Transport; timeoutMs?: number } = {},
+  opts: { maxWords?: number; attempt?: number; transport?: Transport; timeoutMs?: number; bank?: Pick<Bank, "answers"> | null } = {},
 ): Promise<DraftReply> {
   let msg: { op: "draft"; request: object };
   try {
-    msg = buildDraftRequest(question, job, opts.maxWords, opts.attempt ?? 0);
+    msg = buildDraftRequest(question, job, opts.maxWords, opts.attempt ?? 0, opts.bank);
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }

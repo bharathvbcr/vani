@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Http } from "../src/crawler";
+import { type Http, type PageJob, crawlPages } from "../src/crawler";
 import { crawlStatus, isCrawlRunning, onCrawlState, progressText, runCrawlToVani, runLockedCrawl, stopCrawl } from "../src/crawlrun";
 import { MAX_PAGE_JOB_LINKS } from "../src/scraper";
 
@@ -270,7 +270,7 @@ describe("runCrawlToVani", () => {
     );
 
     expect(fetched.map(f => f.url)).toEqual(["https://careers.acme.com/jobs/101", "https://careers.acme.com/jobs/102"]);
-    expect(fetched.every(f => f.init.credentials === "same-origin" && f.init.redirect === "error")).toBe(true);
+    expect(fetched.every(f => f.init.credentials === "omit" && f.init.redirect === "error")).toBe(true);
     expect(statuses.some(s => s === "Reading descriptions 1/2…")).toBe(true);
     const jobs = sent[0]!.jobs as Array<{ url: string; snippet: string; company: string }>;
     expect(jobs).toHaveLength(3);
@@ -278,6 +278,167 @@ describe("runCrawlToVani", () => {
     expect(jobs.find(j => j.url.endsWith("/101"))!.company).toBe("Acme");
     expect(r.report.complete).toBe(false);
     expect(r.text).toContain("1 job description could not be read");
+  });
+
+  test("pagination load requests default to credentials: omit and redirect: error", async () => {
+    const nextAnchor = {
+      localName: "a",
+      textContent: "Next",
+      getAttribute: (n: string) => (n === "rel" ? "next" : n === "href" ? "/careers?page=2" : null),
+      hasAttribute: (n: string) => n === "rel" || n === "href",
+      closest: () => null,
+      parentElement: null,
+    };
+    const page1Anchors = [
+      {
+        children: [],
+        parentElement: null,
+        textContent: "Backend Engineer",
+        getAttribute: (n: string) => (n === "href" ? "/jobs/101" : null),
+        closest: () => null,
+      },
+    ];
+    const page1Doc = {
+      title: "Acme | Careers",
+      querySelector: (sel: string) => (sel.startsWith('a[rel~="next"]') ? nextAnchor : null),
+      querySelectorAll: (sel: string) => (sel === "a[href]" ? page1Anchors : []),
+    } as unknown as Document;
+
+    const fetched: Array<{ url: string; init: RequestInit }> = [];
+    const http: Http = {
+      sleep: async () => {},
+      async fetch(url, init) {
+        fetched.push({ url, init });
+        return new Response("PAGE2", { status: 200, headers: { "content-type": "text/html" } });
+      },
+    };
+    const parseHtml = (html: string) => {
+      if (html === "PAGE2") {
+        const page2Anchors = [
+          {
+            children: [],
+            parentElement: null,
+            textContent: "Systems Engineer",
+            getAttribute: (n: string) => (n === "href" ? "/jobs/102" : null),
+            closest: () => null,
+          },
+        ];
+        return {
+          title: "Acme | Careers",
+          querySelector: () => null,
+          querySelectorAll: (sel: string) => (sel === "a[href]" ? page2Anchors : []),
+        } as unknown as Document;
+      }
+      const body = { nodeType: 1, localName: "body", childNodes: [{ nodeType: 3, textContent: "Full JD." }], getAttribute: () => null };
+      return {
+        body,
+        querySelector: (s: string) => (s === "body" ? body : null),
+        querySelectorAll: () => [],
+      } as unknown as Document;
+    };
+
+    await runCrawlToVani(
+      {
+        doc: page1Doc,
+        pageUrl: "https://careers.acme.com/careers",
+        pageTitle: "Acme | Careers",
+        http,
+        parseHtml,
+        send: async m => ({ queued: (m as { jobs: unknown[] }).jobs.length }),
+      },
+      false,
+      new AbortController().signal,
+      () => {},
+    );
+
+    expect(fetched.some(f => f.url === "https://careers.acme.com/careers?page=2")).toBe(true);
+    expect(fetched.every(f => f.init.credentials === "omit" && f.init.redirect === "error")).toBe(true);
+  });
+
+  test("same-origin JSON-LD URLs pointing to sensitive or non-posting paths are never passed to loadDetail", async () => {
+    const ldItems = [
+      { "@type": "JobPosting", title: "Account Trap", description: "short", hiringOrganization: { name: "Acme" }, url: "/account/settings" },
+      { "@type": "JobPosting", title: "API Trap", description: "short", hiringOrganization: { name: "Acme" }, url: "/api/profile" },
+      { "@type": "JobPosting", title: "Admin Trap", description: "short", hiringOrganization: { name: "Acme" }, url: "https://careers.acme.com/admin/users" },
+      { "@type": "JobPosting", title: "Billing Trap", description: "short", hiringOrganization: { name: "Acme" }, url: "/billing/invoices/12345" },
+      { "@type": "JobPosting", title: "Auth Trap", description: "short", hiringOrganization: { name: "Acme" }, url: "/auth/token" },
+      { "@type": "JobPosting", title: "Login Trap", description: "short", hiringOrganization: { name: "Acme" }, url: "/login?job_id=999" },
+      { "@type": "JobPosting", title: "Messages Trap", description: "short", hiringOrganization: { name: "Acme" }, url: "/messages/5555" },
+      { "@type": "JobPosting", title: "Settings Trap", description: "short", hiringOrganization: { name: "Acme" }, url: "/settings" },
+      { "@type": "JobPosting", title: "Real Go Engineer", description: "short", hiringOrganization: { name: "Acme" }, url: "/jobs/201" },
+    ];
+    const listingDoc = {
+      title: "Acme | Careers",
+      createElement: () => {
+        let html = "";
+        return { get innerHTML() { return html; }, set innerHTML(v: string) { html = v; }, get textContent() { return html.replace(/<[^>]+>/g, " "); } };
+      },
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel.includes("ld+json") ? [{ textContent: JSON.stringify(ldItems) }] : []),
+    } as unknown as Document;
+
+    const fetched: Array<{ url: string; init: RequestInit }> = [];
+    const http: Http = {
+      sleep: async () => {},
+      async fetch(url, init) {
+        fetched.push({ url, init });
+        return new Response("Build Go services for Vani.", { status: 200, headers: { "content-type": "text/html" } });
+      },
+    };
+    const parseHtml = (html: string) => {
+      const body = { nodeType: 1, localName: "body", childNodes: [{ nodeType: 3, textContent: html }], getAttribute: () => null };
+      return {
+        body,
+        querySelector: (s: string) => (s === "body" ? body : null),
+        querySelectorAll: () => [],
+      } as unknown as Document;
+    };
+
+    await runCrawlToVani(
+      {
+        doc: listingDoc,
+        pageUrl: "https://careers.acme.com/careers",
+        pageTitle: "Acme | Careers",
+        http,
+        parseHtml,
+        send: async m => ({ queued: (m as { jobs: unknown[] }).jobs.length }),
+      },
+      false,
+      new AbortController().signal,
+      () => {},
+    );
+
+    expect(fetched.map(f => f.url)).toEqual(["https://careers.acme.com/jobs/201"]);
+    expect(fetched[0]!.init.credentials).toBe("omit");
+    expect(fetched[0]!.init.redirect).toBe("error");
+  });
+
+  test("crawlPages detail allowlist blocks sensitive and non-posting same-origin URLs directly", async () => {
+    const items: PageJob[] = [
+      { title: "Account", company: "Acme", location: "", url: "https://careers.acme.com/account/settings", snippet: "thin" },
+      { title: "API", company: "Acme", location: "", url: "https://careers.acme.com/api/profile", snippet: "thin" },
+      { title: "API Jobs", company: "Acme", location: "", url: "https://careers.acme.com/api/v1/jobs/123", snippet: "thin" },
+      { title: "Encoded Account", company: "Acme", location: "", url: "https://careers.acme.com/%61ccount/1234", snippet: "thin" },
+      { title: "Dashboard", company: "Acme", location: "", url: "https://careers.acme.com/dashboard", snippet: "thin" },
+      { title: "Valid Posting", company: "Acme", location: "", url: "https://careers.acme.com/jobs/301", snippet: "thin" },
+    ];
+    const fetched: string[] = [];
+    const emptyDoc = { querySelector: () => null, querySelectorAll: () => [] } as unknown as Document;
+    await crawlPages(
+      emptyDoc,
+      "https://careers.acme.com/careers",
+      {
+        scrape: () => items,
+        loadDetail: async url => {
+          fetched.push(url);
+          const body = { nodeType: 1, localName: "body", childNodes: [{ nodeType: 3, textContent: "Role details." }], getAttribute: () => null };
+          return { body, querySelector: (s: string) => (s === "body" ? body : null), querySelectorAll: () => [] } as unknown as Document;
+        },
+        sleep: async () => {},
+      },
+      { delayMs: 0 },
+    );
+    expect(fetched).toEqual(["https://careers.acme.com/jobs/301"]);
   });
 });
 

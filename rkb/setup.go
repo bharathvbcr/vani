@@ -3,11 +3,15 @@ package main
 import (
 	"archive/zip"
 	"bufio"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,35 +158,149 @@ func cmdSetup(a *args) {
 	fmt.Println("environment for checks:", strings.Join(goEnv(), " "))
 }
 
-func installGo(version string) {
-	client := &http.Client{Timeout: 2 * time.Minute}
-	resp, err := client.Get("https://raw.githubusercontent.com/actions/go-versions/main/versions-manifest.json")
+const (
+	goManifestURL  = "https://raw.githubusercontent.com/actions/go-versions/main/versions-manifest.json"
+	maxGoArchive   = 256 << 20 // 256 MiB cap on a Go toolchain archive
+	maxGoRedirects = 10
+)
+
+var allowedGoDownloadHosts = map[string]bool{
+	"github.com":                           true,
+	"objects.githubusercontent.com":        true,
+	"release-assets.githubusercontent.com": true,
+}
+
+func validateGoDownloadURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
 	if err != nil {
-		die("go manifest: %v", err)
+		return fmt.Errorf("invalid download URL %q: %w", rawURL, err)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("download URL %q must use https", rawURL)
+	}
+	if u.User != nil {
+		return fmt.Errorf("download URL %q must not contain userinfo", rawURL)
+	}
+	host := strings.ToLower(u.Hostname())
+	if !allowedGoDownloadHosts[host] {
+		return fmt.Errorf("download URL host %q is not allowlisted", host)
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return fmt.Errorf("download URL %q uses non-default port %q", rawURL, port)
+	}
+	return nil
+}
+
+func validateSHA256(digest string) (string, error) {
+	if len(digest) != 64 {
+		return "", fmt.Errorf("invalid sha256 digest %q: expected 64 hex characters", digest)
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return "", fmt.Errorf("invalid sha256 digest %q: %w", digest, err)
+	}
+	return strings.ToLower(digest), nil
+}
+
+func downloadGoArchive(baseClient *http.Client, rawURL, expectedSHA, destFile string, maxBytes int64) (err error) {
+	if err := validateGoDownloadURL(rawURL); err != nil {
+		return err
+	}
+	wantSHA, err := validateSHA256(expectedSHA)
+	if err != nil {
+		return err
+	}
+	var client http.Client
+	if baseClient != nil {
+		client = *baseClient
+	}
+	if client.Timeout == 0 {
+		client.Timeout = 5 * time.Minute
+	}
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxGoRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxGoRedirects)
+		}
+		return validateGoDownloadURL(req.URL.String())
+	}
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		return fmt.Errorf("download %s: %w", rawURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }() // read-only body: a close error changes nothing
 	if resp.StatusCode != http.StatusOK {
-		die("go manifest: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("download %s: HTTP %d", rawURL, resp.StatusCode)
+	}
+	if resp.ContentLength > maxBytes {
+		return fmt.Errorf("download %s: archive larger than %d bytes, refusing it", rawURL, maxBytes)
+	}
+	f, err := os.OpenFile(destFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create temp archive: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(destFile)
+		}
+	}()
+	h := sha256.New()
+	n, copyErr := io.Copy(f, io.TeeReader(io.LimitReader(resp.Body, maxBytes+1), h))
+	closeErr := f.Close()
+	if copyErr != nil {
+		return fmt.Errorf("download %s: %w", rawURL, copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("write archive: %w", closeErr)
+	}
+	if n > maxBytes {
+		return fmt.Errorf("download %s: archive larger than %d bytes, refusing it", rawURL, maxBytes)
+	}
+	gotSHA := hex.EncodeToString(h.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(gotSHA), []byte(wantSHA)) != 1 {
+		return fmt.Errorf("sha256 mismatch for %s: got %s, want %s", rawURL, gotSHA, wantSHA)
+	}
+	return nil
+}
+
+func installGo(version string) {
+	client := &http.Client{Timeout: 5 * time.Minute}
+	dest := filepath.Join(home(), ".local", "go")
+	if err := installGoWith(client, goManifestURL, dest, version, maxGoArchive); err != nil {
+		die("%v", err)
+	}
+}
+
+func installGoWith(client *http.Client, manifestURL, dest, version string, maxBytes int64) error {
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Minute}
+	}
+	resp, err := client.Get(manifestURL)
+	if err != nil {
+		return fmt.Errorf("go manifest: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }() // read-only body: a close error changes nothing
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("go manifest: HTTP %d", resp.StatusCode)
 	}
 	var man []struct {
 		Version string `json:"version"`
 		Stable  bool   `json:"stable"`
 		Files   []struct {
-			P string `json:"platform"`
-			A string `json:"arch"`
-			U string `json:"download_url"`
+			P      string `json:"platform"`
+			A      string `json:"arch"`
+			U      string `json:"download_url"`
+			SHA256 string `json:"sha256"`
 		} `json:"files"`
 	}
 	const maxManifest = 32 << 20 // the manifest is about 1 MiB; a bigger body is not it
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
 	if err != nil {
-		die("go manifest: %v", err)
+		return fmt.Errorf("go manifest: %w", err)
 	}
 	if len(body) > maxManifest {
-		die("go manifest: larger than %d bytes, refusing it", maxManifest)
+		return fmt.Errorf("go manifest: larger than %d bytes, refusing it", maxManifest)
 	}
 	if err := json.Unmarshal(body, &man); err != nil {
-		die("go manifest: %v", err)
+		return fmt.Errorf("go manifest: %w", err)
 	}
 	arch := runtime.GOARCH
 	for _, v := range man {
@@ -191,24 +309,33 @@ func installGo(version string) {
 		}
 		for _, f := range v.Files {
 			if f.P == runtime.GOOS && f.A == arch {
-				dest := filepath.Join(home(), ".local", "go")
-				if err := os.MkdirAll(dest, 0o755); err != nil {
-					die("go install dir: %v", err)
+				if err := validateGoDownloadURL(f.U); err != nil {
+					return err
 				}
-				tgz := filepath.Join(os.TempDir(), "go.tgz")
-				if out, err := exec.Command("curl", "-sL", "--max-time", "300", "-o", tgz, f.U).CombinedOutput(); err != nil {
-					die("download %s: %v %s", f.U, err, out)
+				if _, err := validateSHA256(f.SHA256); err != nil {
+					return err
+				}
+				tmpDir, cleanup, err := scratchDir("rkb-go-*")
+				if err != nil {
+					return fmt.Errorf("go temp dir: %w", err)
+				}
+				defer cleanup()
+				tgz := filepath.Join(tmpDir, "go.tgz")
+				if err := downloadGoArchive(client, f.U, f.SHA256, tgz, maxBytes); err != nil {
+					return err
+				}
+				if err := os.MkdirAll(dest, 0o755); err != nil {
+					return fmt.Errorf("go install dir: %w", err)
 				}
 				if out, err := exec.Command("tar", "xzf", tgz, "-C", dest).CombinedOutput(); err != nil {
-					die("extract: %v %s", err, out)
+					return fmt.Errorf("extract: %w %s", err, out)
 				}
-				_ = os.Remove(tgz) // the archive is already extracted; a leftover temp file is harmless
 				fmt.Printf("go %s installed in %s\n", v.Version, dest)
-				return
+				return nil
 			}
 		}
 	}
-	die("no Go %s build for %s/%s in the manifest", version, runtime.GOOS, arch)
+	return fmt.Errorf("no Go %s build for %s/%s in the manifest", version, runtime.GOOS, arch)
 }
 
 var reSumLine = regexp.MustCompile(`^(golang\.org/x/[\w.-]+)\s+(v[^\s/]+)(/go\.mod)?\s+h1:`)
@@ -233,10 +360,11 @@ func buildGoProxy(out string, sums []string) error {
 			return fmt.Errorf("read %s: %w", p, scanErr)
 		}
 	}
-	work := filepath.Join(os.TempDir(), "go-mirror-src")
-	if err := os.MkdirAll(work, 0o755); err != nil {
+	work, cleanup, err := scratchDir("rkb-goproxy-*")
+	if err != nil {
 		return err
 	}
+	defer cleanup()
 	ok, bad := 0, 0
 	keysSorted := make([][2]string, 0, len(need))
 	for k := range need {
@@ -255,23 +383,21 @@ func buildGoProxy(out string, sums []string) error {
 		}
 		name := strings.Split(mod, "/")[2]
 		src := filepath.Join(work, name+"@"+ver)
-		if !dirExists(src) {
-			ref := ver
-			if m := regexp.MustCompile(`-(\d{14})-([0-9a-f]{12})$`).FindStringSubmatch(ver); m != nil {
-				ref = m[2]
-			}
-			url := "https://github.com/golang/" + name
-			var err error
-			if ref == ver {
-				err = exec.Command("git", "clone", "-q", "--depth", "1", "--branch", ver, url, src).Run()
-			} else if err = exec.Command("git", "clone", "-q", "--filter=blob:none", url, src).Run(); err == nil {
-				err = exec.Command("git", "-C", src, "checkout", "-q", ref).Run()
-			}
-			if err != nil {
-				bad++
-				fmt.Printf("FAIL %s@%s: %v\n", mod, ver, err)
-				continue
-			}
+		ref := ver
+		if m := regexp.MustCompile(`-(\d{14})-([0-9a-f]{12})$`).FindStringSubmatch(ver); m != nil {
+			ref = m[2]
+		}
+		repoURL := "https://github.com/golang/" + name
+		var cloneErr error
+		if ref == ver {
+			cloneErr = exec.Command("git", "clone", "-q", "--depth", "1", "--branch", ver, repoURL, src).Run()
+		} else if cloneErr = exec.Command("git", "clone", "-q", "--filter=blob:none", repoURL, src).Run(); cloneErr == nil {
+			cloneErr = exec.Command("git", "-C", src, "checkout", "-q", ref).Run()
+		}
+		if cloneErr != nil {
+			bad++
+			fmt.Printf("FAIL %s@%s: %v\n", mod, ver, cloneErr)
+			continue
 		}
 		if err := writeProxyModule(out, mod, ver, src, full); err != nil {
 			bad++

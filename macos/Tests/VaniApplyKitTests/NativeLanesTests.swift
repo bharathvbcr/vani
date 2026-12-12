@@ -4,8 +4,8 @@ import XCTest
 
 /// An agent whose calls can be held at a gate, as a `vani jobs find` under load holds the XPC hop. A held call
 /// waits at most `hold` seconds, so code that runs requests one after another fails here instead of hanging.
-private final class GatedAgent: AgentClient, JobsBackend, SimilarBackend, @unchecked Sendable {
-    enum Call: String { case find, mark, ingest, similar, start, result }
+private final class GatedAgent: AgentClient, JobsBackend, SimilarBackend, ContactsRunning, @unchecked Sendable {
+    enum Call: String { case find, mark, ingest, similar, start, result, contacts }
 
     let hold: TimeInterval
     private let lock = NSLock()
@@ -21,7 +21,7 @@ private final class GatedAgent: AgentClient, JobsBackend, SimilarBackend, @unche
     init(hold: TimeInterval = 10, holding: Set<Call> = []) {
         self.hold = hold
         held = holding
-        for c in [Call.find, .mark, .ingest, .similar, .start, .result] { gates[c] = DispatchSemaphore(value: 0) }
+        for c in [Call.find, .mark, .ingest, .similar, .start, .result, .contacts] { gates[c] = DispatchSemaphore(value: 0) }
     }
 
     func release(_ c: Call, times: Int = 1) { for _ in 0..<times { gates[c]!.signal() } }
@@ -55,6 +55,7 @@ private final class GatedAgent: AgentClient, JobsBackend, SimilarBackend, @unche
     func similar(_ request: SimilarOp.Request) -> [String: Any] { run(.similar) { SimilarOp.unavailable("fake") } }
     func start(kind: String, request: Data) -> [String: Any] { run(.start) { ["job": "j1"] } }
     func result(job: String) -> [String: Any] { run(.result) { ["pending": true] } }
+    func run(_ request: [String: Any]) -> [String: Any] { run(.contacts) { ["key": "email", "text": "synthetic@example.test"] } }
 }
 
 /// Every reply, by the caller's request number.
@@ -86,6 +87,8 @@ private var jobStart: [String: Any] { ["op": "jobStart", "kind": "suggest",
 private var jobResult: [String: Any] { ["op": "jobResult", "job": "j1"] }
 private var ingest: [String: Any] { ["op": "jobsIngest", "page": ["url": "https://careers.acme.com/search"],
                                       "jobs": [["title": "Engineer", "url": "https://careers.acme.com/jobs/1"]]] }
+private var contactsGet: [String: Any] { ["op": "contacts", "request": ["op": "get", "key": "email"]] }
+private var contactsChoose: [String: Any] { ["op": "contacts", "request": ["op": "choose", "label": "Hobby", "kind": "text"]] }
 
 final class NativeLanesTests: XCTestCase {
     private func lanes(_ store: BankStore, _ agent: GatedAgent, limits: [NativeLanes.Lane: Int] = [:],
@@ -205,7 +208,43 @@ final class NativeLanesTests: XCTestCase {
         XCTAssertEqual(replies.first(1)?["code"] as? String, "busy")
     }
 
-    func testOpensDraftsAndContactsStayInOrderWithTheResumeFiles() throws {
+    func testAHeldContactsOpDelaysNoStoreOrOtherLaneOp() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let agent = GatedAgent(holding: [.contacts])
+        let l = lanes(store, agent)
+        let replies = Replies()
+        l.submit(contactsChoose) { replies.add(0, $0) }
+        l.submit(["op": "get"]) { replies.add(1, $0) }
+        l.submit(["op": "ping"]) { replies.add(2, $0) }
+        l.submit(jobStart) { replies.add(3, $0) }
+        XCTAssertEqual(agent.finished(.contacts), 0, "the contacts op was still held when store ops ran")
+        XCTAssertEqual(replies.count(1), 1, "get is answered inline before submit returns")
+        XCTAssertEqual(replies.first(1)?["rev"] as? Int, 0)
+        XCTAssertEqual(replies.first(2)?["ok"] as? Bool, true)
+        XCTAssertEqual(replies.count(0), 0)
+        XCTAssertTrue(eventually(agent.hold - 0.5) { replies.count(3) == 1 })
+        XCTAssertEqual(replies.first(3)?["job"] as? String, "j1")
+        agent.release(.contacts)
+        XCTAssertTrue(eventually { replies.count(0) == 1 })
+        XCTAssertEqual(replies.first(0)?["text"] as? String, "synthetic@example.test")
+    }
+
+    func testAContactsOpPastTheCapIsAnsweredBusyAndNeverRuns() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let agent = GatedAgent(holding: [.contacts])
+        let l = lanes(store, agent, limits: [.contacts: 2])
+        let replies = Replies()
+        l.submit(contactsGet) { replies.add(0, $0) }
+        l.submit(contactsGet) { replies.add(1, $0) }
+        l.submit(contactsGet) { replies.add(2, $0) }
+        let busy = try XCTUnwrap(replies.first(2), "the third contacts op is refused before submit returns")
+        XCTAssertEqual(busy["code"] as? String, "busy")
+        agent.release(.contacts, times: 2)
+        XCTAssertTrue(eventually { replies.count(0) == 1 && replies.count(1) == 1 })
+        XCTAssertEqual(agent.started(.contacts), 2, "the refused contacts op never reached the agent")
+    }
+
+    func testOpensAndDraftsStayInOrderWithTheResumeFiles() throws {
         let store = BankStore(directory: try tempDir(self))
         let opened = Replies()
         let caller = pthread_mach_thread_np(pthread_self())
@@ -223,8 +262,7 @@ final class NativeLanesTests: XCTestCase {
         l.submit(["op": "resumeDelete", "key": job]) { replies.add(2, $0) }
         l.submit(["op": "resumeOpen", "key": job]) { replies.add(3, $0) }
         l.submit(["op": "draft", "request": ["question": "Why us?"]]) { replies.add(4, $0) }
-        l.submit(["op": "contacts", "request": ["op": "list"]]) { replies.add(5, $0) }
-        XCTAssertEqual(replies.total, 6, "each was answered before its submit returned")
+        XCTAssertEqual(replies.total, 5, "each was answered before its submit returned")
         XCTAssertEqual(replies.first(0)?["ok"] as? Bool, true, "\(String(describing: replies.first(0)))")
         XCTAssertEqual(replies.first(1)?["ok"] as? Bool, true, "the open after the put saw the resume")
         XCTAssertEqual(replies.first(2)?["removed"] as? Bool, true)
@@ -232,7 +270,6 @@ final class NativeLanesTests: XCTestCase {
         XCTAssertEqual(opened.count(1), 1, "Preview was asked once, on the submitting thread")
         XCTAssertEqual(opened.count(0), 0)
         XCTAssertEqual(replies.first(4)?["code"] as? String, "unsupported")
-        XCTAssertEqual(replies.first(5)?["code"] as? String, "unsupported")
     }
 
     // MARK: lookups stay one at a time
@@ -463,11 +500,12 @@ final class NativeLanesTests: XCTestCase {
         let table: [NativeLanes.Lane: [String]] = [
             .store: ["ping", "get", "getChunk", "put", "patch", "log", "fillReport", "resumePut", "resumeGet", "resumeInfo",
                      "resumeDelete", "resumeRecent", "resumeUseRecent", "coverGet", "coverInfo", "resumeOpen", "resumeOpenData",
-                     "coverOpen", "draft", "contacts", "unknownOp", ""],
+                     "coverOpen", "draft", "unknownOp", ""],
             .lookup: ["jobFind", "jobMark"],
             .jobs: ["jobStart", "jobResult"],
             .similar: ["similar"],
             .ingest: ["jobsIngest"],
+            .contacts: ["contacts"],
         ]
         for (lane, ops) in table {
             for op in ops { XCTAssertEqual(NativeLanes.lane(for: ["op": op]), lane, op) }

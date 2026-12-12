@@ -243,7 +243,7 @@ func (e *env) coverPosting(rawKey string) (posting.Posting, error) {
 		return posting.Posting{}, fmt.Errorf("cover: the posting key is not usable")
 	}
 	k := posting.Key(rawKey)
-	snap, err := ledger.ReadSnapshotScoped(filepath.Join(e.stateDir, "ledger"), rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
+	snap, err := e.readLedgerScoped(rowScope(func(ledger.Snapshot) (posting.Key, bool) { return k, true }))
 	if err != nil {
 		return posting.Posting{}, fmt.Errorf("cover: read the ledger: %s", oneLine(err.Error(), 200))
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/suggest"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // maxDraftInput caps the request read from stdin. It carries a posting of
@@ -151,6 +152,10 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
 		return nil, codeConfig, err
 	}
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("draft: %w", err)
+	}
 	var evidence []draft.Evidence
 	if cfg.KB.Bank != "" && cfg.KB.RKB != "" {
 		b, claims, el, err := eligibleBank(ctx, cfg)
@@ -162,9 +167,19 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout}, evidence)
+	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: ownerWordsMatcher(words)}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}
 	return d, "", nil
+}
+
+// ownerWordsMatcher returns a predicate matching only the owner's identifying
+// terms from track.WordsFile, or nil when no owner terms are configured.
+func ownerWordsMatcher(words track.Words) func(string) bool {
+	owner := words.OwnerOnly()
+	if !owner.Personal {
+		return nil
+	}
+	return func(s string) bool { return len(owner.Found(s)) > 0 }
 }

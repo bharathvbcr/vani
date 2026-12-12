@@ -173,6 +173,8 @@ scratch/
 *.key
 *.p12
 *.keychain
+# Stitch CLI repo binding (stitch config set workspace); local only
+.stitch.json
 
 # OS metadata
 .DS_Store

@@ -365,7 +365,7 @@ function walkPruned(node: Node, budget: Budget, depth: number, inAnchor: boolean
   const e = node as Element;
   const tag = tagOf(e);
   if (depth > 0 && isBoilerplateElement(e, inSection)) return EMPTY_WALK;
-  if (depth === 0 && ALWAYS_SKIP_TAGS.has(tag)) return EMPTY_WALK;
+  if (depth === 0 && (ALWAYS_SKIP_TAGS.has(tag) || isHiddenElement(e))) return EMPTY_WALK;
   if (tag === "br") return { text: "\n", totalBytes: 0, anchorBytes: 0, nonAnchorWords: 0 };
 
   const childAnchor = inAnchor || tag === "a";
@@ -429,6 +429,7 @@ function walkRaw(node: Node, budget: Budget, depth: number): string {
   const e = node as Element;
   const tag = tagOf(e);
   if (ALWAYS_SKIP_TAGS.has(tag)) return "";
+  if (isHiddenElement(e)) return "";
   if (tag === "br") return "\n";
 
   const { nodes, elementOnly } = childList(e);

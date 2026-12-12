@@ -33,7 +33,7 @@ func split(seen []string) (robots, api int) {
 }
 
 func TestThrottledHostIsNotAskedAgainByLaterBoards(t *testing.T) {
-	s, seen := throttled(t, func(string, url.Values) bool { return true })
+	s, seen := throttled(t, func(path string, _ url.Values) bool { return path != "/robots.txt" })
 	th := srcutil.NewHostThrottle(nil, nil)
 	ctx := throttledCtx(th)
 
@@ -78,7 +78,7 @@ func TestThrottledHostIsNotAskedAgainByLaterBoards(t *testing.T) {
 }
 
 func TestCooldownFromLastRunSendsOneProbe(t *testing.T) {
-	s, seen := throttled(t, func(string, url.Values) bool { return true })
+	s, seen := throttled(t, func(path string, _ url.Values) bool { return path != "/robots.txt" })
 	at := time.Date(2026, 10, 23, 9, 0, 0, 0, time.UTC)
 	th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{host: {Runs: 2, Last: at.Add(-24 * time.Hour)}}, func() time.Time { return at })
 	ctx := srcutil.WithRetryBudget(srcutil.WithHostThrottle(context.Background(), th), srcutil.BoardRetryBudget) // a full budget: none is spent

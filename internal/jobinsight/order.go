@@ -58,12 +58,15 @@ const (
 	DiversityPerCompany = 3
 )
 
-// Diversify shapes an already-ordered list of n postings for reading. Exact
-// company + normalised-title duplicates collapse into the first one, which
-// carries the others as Similar. Then at most perCompany rows of one company
-// stay in the first window rows: the surplus is moved to just below the
-// window, in order, never dropped. A perCompany or window below 1 means the
-// defaults. It is pure: company and title read the postings by input index.
+// Diversify shapes an already-ordered list of n postings for reading. When
+// title is non-nil, exact company + normalised-title duplicates collapse into
+// the first one, which carries the others as Similar; when title is nil, no
+// rows are collapsed into Similar and only company capping runs. Then at most
+// perCompany rows of one company stay in the first window rows: the surplus is
+// moved to just below the window, in order, never dropped. Rows with an empty
+// company key are not capped against each other. A perCompany or window below 1
+// means the defaults. It is pure: company and title read the postings by input
+// index.
 func Diversify(n int, company, title func(i int) string, perCompany, window int) []DiverseRow {
 	if n <= 0 {
 		return nil
@@ -74,29 +77,43 @@ func Diversify(n int, company, title func(i int) string, perCompany, window int)
 	if window < 1 {
 		window = DiversityWindow
 	}
-	type dupKey struct{ company, title string }
-	rows := make([]DiverseRow, 0, n)
-	at := make(map[dupKey]int, n)
-	for i := 0; i < n; i++ {
-		k := dupKey{companyKey(company(i)), normTitle(title(i))}
-		if j, ok := at[k]; ok {
-			rows[j].Similar = append(rows[j].Similar, i)
-			continue
+	companyAt := func(i int) string {
+		if company == nil {
+			return ""
 		}
-		at[k] = len(rows)
-		rows = append(rows, DiverseRow{Index: i})
+		return companyKey(company(i))
+	}
+	rows := make([]DiverseRow, 0, n)
+	if title == nil {
+		for i := 0; i < n; i++ {
+			rows = append(rows, DiverseRow{Index: i})
+		}
+	} else {
+		type dupKey struct{ company, title string }
+		at := make(map[dupKey]int, n)
+		for i := 0; i < n; i++ {
+			k := dupKey{companyAt(i), normTitle(title(i))}
+			if j, ok := at[k]; ok {
+				rows[j].Similar = append(rows[j].Similar, i)
+				continue
+			}
+			at[k] = len(rows)
+			rows = append(rows, DiverseRow{Index: i})
+		}
 	}
 	out := make([]DiverseRow, 0, len(rows))
 	var deferred []DiverseRow
 	perCo := map[string]int{}
 	next := 0
 	for ; next < len(rows) && len(out) < window; next++ {
-		c := companyKey(company(rows[next].Index))
-		if perCo[c] >= perCompany {
+		c := companyAt(rows[next].Index)
+		if c != "" && perCo[c] >= perCompany {
 			deferred = append(deferred, rows[next])
 			continue
 		}
-		perCo[c]++
+		if c != "" {
+			perCo[c]++
+		}
 		out = append(out, rows[next])
 	}
 	out = append(out, deferred...)

@@ -87,8 +87,8 @@ describe("a native wait made for a Fill is cut at the time the Fill has left", (
       expect(reply, JSON.stringify(msg)).toMatchObject(CUT);
       expect(ms, JSON.stringify(msg)).toBeLessThan(SLACK);
     }
-    // The next get is asked of the Mac app: a cut reply is not the memo of a host that has no Jarvis.
-    nativeReply = () => ({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", jarvis_owns_contacts: true });
+    // The next get is asked of the Mac app: a cut reply is not the memo of an unsupported host.
+    nativeReply = () => ({ status: "not_run", note: "the check did not run", code: "unavailable", error: "jarvis serve did not answer", jarvis_owns_contacts: true });
     const before = contactCalls("get");
     await ask({ type: "contacts", op: "get", key: "email" }, page);
     await ask({ type: "contacts", op: "get", key: "email" }, page);
@@ -110,6 +110,16 @@ describe("a native wait made for a Fill is cut at the time the Fill has left", (
     const frame = { tab: { id: 7, url: "https://jobs.example/apply" }, frameId: 3, url: "https://jobs.example/embed/form" };
     const { reply, ms } = await ask({ type: "resumeGet", budgetMs: 300 }, frame);
     expect(calls("resumeGet")).toBe(2);
+    expect(reply).toMatchObject(CUT);
+    expect(ms).toBeLessThan(SLACK);
+  });
+
+  test("subframe coverGet fallback shares the one budget too", async () => {
+    natives.length = 0;
+    nativeReply = m => (m.op === "coverGet" && natives.filter(n => n.op === "coverGet").length === 1 ? { found: false } : HANG);
+    const frame = { tab: { id: 7, url: "https://jobs.example/apply" }, frameId: 3, url: "https://jobs.example/embed/form" };
+    const { reply, ms } = await ask({ type: "coverGet", budgetMs: 300 }, frame);
+    expect(calls("coverGet")).toBe(2);
     expect(reply).toMatchObject(CUT);
     expect(ms).toBeLessThan(SLACK);
   });

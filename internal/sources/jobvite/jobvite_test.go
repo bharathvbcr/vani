@@ -33,8 +33,8 @@ var (
 const (
 	robotsURL = "https://jobs.jobvite.com/robots.txt"
 	listURL   = "https://jobs.jobvite.com/nutanix/jobs"
-	// upfront is robots.txt twice (list path, job path) and the list.
-	upfront = 3
+	// upfront is robots.txt once (list path and job path) and the list.
+	upfront = 2
 )
 
 var fixtureIDs = []string{"oUQKAfwO", "olJUAfwi", "ogcSAfwE"}
@@ -157,7 +157,7 @@ func TestListReadsTheListAndAJobPage(t *testing.T) {
 		t.Fatalf("description:\n%s", p.Description)
 	}
 	urls := d.URLs()
-	if len(urls) != upfront+3 || urls[0] != robotsURL || urls[1] != robotsURL || urls[2] != listURL {
+	if len(urls) != upfront+3 || urls[0] != robotsURL || urls[1] != listURL {
 		t.Fatalf("requests %v", urls)
 	}
 	if (*reps)[0] != (Stats{Listed: 3, Fetched: 3}) {

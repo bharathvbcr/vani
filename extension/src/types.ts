@@ -67,6 +67,12 @@ export interface FieldInfo {
    * (bank.mergeCapture): one edited or deleted meanwhile (in the Mac app) is left as it is. It can only narrow a capture.
    */
   confirms?: { key: string; value: string[] };
+  /**
+   * The Workday section name prepended to `label` by extract.numberRefs (e.g. "Work Experience" for
+   * "Work Experience Location"). Used by matchField to fall back to a legacy unprefixed bank key
+   * at yellow review confidence when no exact section-prefixed answer exists.
+   */
+  sectionPrefix?: string;
 }
 
 /** One remembered answer. */

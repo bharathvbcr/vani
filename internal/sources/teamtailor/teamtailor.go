@@ -164,8 +164,31 @@ type place struct {
 }
 
 type address struct {
-	Locality string `json:"addressLocality"`
-	Region   string `json:"addressRegion"`
+	Locality string  `json:"addressLocality"`
+	Region   string  `json:"addressRegion"`
+	Country  country `json:"addressCountry"`
+}
+
+// country is a PostalAddress addressCountry, which Schema.org allows as text or
+// as a Country object; the object's name is the place. Any other shape reads as
+// no country rather than failing the board.
+type country string
+
+func (c *country) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*c = country(s)
+		return nil
+	}
+	var o struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(b, &o); err == nil {
+		*c = country(o.Name)
+		return nil
+	}
+	*c = ""
+	return nil
 }
 
 func boardURL(token string) string { return "https://" + token + ".teamtailor.com/jobs.json" }
@@ -362,14 +385,21 @@ func (it item) where() (string, bool) {
 	parts := make([]string, 0, len(it.Job.Locations))
 	remote := false
 	for _, p := range it.Job.Locations {
+		var formatted string
 		if p.Address != nil {
-			parts = append(parts, p.Address.Locality)
+			formatted = srcutil.JoinDistinct(", ", p.Address.Locality, p.Address.Region, string(p.Address.Country))
 		}
-		if saysRemote(p.Name) || (p.Address != nil && (saysRemote(p.Address.Locality) || saysRemote(p.Address.Region))) {
+		if formatted == "" {
+			formatted = p.Name
+		}
+		if formatted != "" {
+			parts = append(parts, formatted)
+		}
+		if saysRemote(p.Name) || (p.Address != nil && (saysRemote(p.Address.Locality) || saysRemote(p.Address.Region) || saysRemote(string(p.Address.Country)))) {
 			remote = true
 		}
 	}
-	return srcutil.JoinDistinct(", ", parts...), remote
+	return srcutil.JoinDistinct("; ", parts...), remote
 }
 
 func saysRemote(s string) bool {

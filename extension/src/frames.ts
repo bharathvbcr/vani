@@ -99,10 +99,22 @@ export interface FanOut<T> {
   failed: Array<{ frameId: number; error: string }>;
   /** Listed but with no listener any more (the frame navigated or was removed): not Vani frames, not counted. */
   gone: number[];
+  /** Subset of `failed` whose `tabs.sendMessage` promise rejected (browser transport failure, not a reply timeout). */
+  transportFailed: number[];
+  /** Subset of `failed` that hit the `bounded` reply timeout. */
+  timedOut: number[];
 }
 
-/** Chrome's error for a message to a frame with no onMessage listener. */
-const NO_RECEIVER = /Receiving end does not exist/;
+/** Chrome's error when a listener accepted the message and its port closed mid-flight (the listener existed, so do not re-inject). */
+const PORT_CLOSED = /The message port closed before a response was received/;
+
+/** Thrown only by `bounded` when a frame's reply budget elapses, separating timeouts from browser transport rejections. */
+class FrameTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FrameTimeoutError";
+  }
+}
 
 function errorText(x: unknown): string | null {
   return typeof x === "object" && x !== null && "error" in x && typeof x.error === "string" ? x.error : null;
@@ -112,7 +124,7 @@ function errorText(x: unknown): string | null {
 async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what}: no answer in ${Math.round(ms / 1000)} s`)), ms); })]);
+    return await Promise.race([p, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new FrameTimeoutError(`${what}: no answer in ${Math.round(ms / 1000)} s`)), ms); })]);
   } finally {
     clearTimeout(timer);
   }
@@ -120,21 +132,37 @@ async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 
 /** Ask each frame on its own and wait for all of them, each for at most `timeoutMs`. Never throws. */
 export async function fanOut<T>(frameIds: number[], send: (frameId: number) => Promise<unknown>, accept: (r: unknown) => r is T, timeoutMs: number): Promise<FanOut<T>> {
-  const out: FanOut<T> = { asked: 0, answered: [], failed: [], gone: [] };
-  type Settled = { ok: true; frameId: number; reply: T } | { ok: false; frameId: number; error: string };
+  const out: FanOut<T> = { asked: 0, answered: [], failed: [], gone: [], transportFailed: [], timedOut: [] };
+  type Settled =
+    | { kind: "answered"; frameId: number; reply: T }
+    | { kind: "reply"; frameId: number; error: string }
+    | { kind: "timeout"; frameId: number; error: string }
+    | { kind: "transport"; frameId: number; error: string };
   const settled = await Promise.all([...new Set(frameIds)].map(async (frameId): Promise<Settled> => {
     try {
       const r = await bounded(send(frameId), timeoutMs, `frame ${frameId}`);
-      if (accept(r)) return { ok: true, frameId, reply: r };
-      return { ok: false, frameId, error: errorText(r) ?? "malformed reply" };
+      if (accept(r)) return { kind: "answered", frameId, reply: r };
+      return { kind: "reply", frameId, error: errorText(r) ?? "malformed reply" };
     } catch (e) {
-      return { ok: false, frameId, error: e instanceof Error ? e.message : String(e) };
+      const error = e instanceof Error ? e.message : String(e);
+      if (e instanceof FrameTimeoutError) return { kind: "timeout", frameId, error };
+      return { kind: "transport", frameId, error };
     }
   }));
   for (const s of settled.sort((a, b) => a.frameId - b.frameId)) {
-    if (s.ok) out.answered.push({ frameId: s.frameId, reply: s.reply });
-    else if (NO_RECEIVER.test(s.error)) out.gone.push(s.frameId);
-    else out.failed.push({ frameId: s.frameId, error: s.error });
+    if (s.kind === "answered") {
+      out.answered.push({ frameId: s.frameId, reply: s.reply });
+    } else if (s.kind === "timeout") {
+      out.failed.push({ frameId: s.frameId, error: s.error });
+      out.timedOut.push(s.frameId);
+    } else if (s.kind === "reply") {
+      out.failed.push({ frameId: s.frameId, error: s.error });
+    } else if (PORT_CLOSED.test(s.error)) {
+      out.failed.push({ frameId: s.frameId, error: s.error });
+      out.transportFailed.push(s.frameId);
+    } else {
+      out.gone.push(s.frameId);
+    }
   }
   out.asked = out.answered.length + out.failed.length;
   return out;
@@ -152,6 +180,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
   stillFilling: r => typeof r === "object" && r !== null && "shown" in r,
   noFields: r => typeof r === "object" && r !== null && "shown" in r,
   submitPage: r => typeof r === "object" && r !== null && ("sent" in r || "code" in r || "error" in r),
+  checkConfirm: r => typeof r === "object" && r !== null && typeof (r as { confirmed?: unknown }).confirmed === "boolean",
   capture: isCaptureReply,
   clearMarks: () => true,
   appliedShow: r => typeof r === "object" && r !== null && "shown" in r,
@@ -402,6 +431,7 @@ export interface ContentHandlers {
   /** Say in this frame's panel that the tab-wide fill found no form field anywhere, and report it once. Only the top frame is asked. */
   noFields?(): void;
   submitPage?(): Promise<unknown> | unknown;
+  checkConfirm?(): Promise<{ confirmed: boolean }> | { confirmed: boolean };
   capture(): Promise<CaptureReply>;
   clearMarks?(): void | Promise<void>;
   /** Show a pending Applied question; only the top frame has one (null in a sub-frame). */
@@ -512,6 +542,11 @@ export function contentListener(h: ContentHandlers): Listener {
     if (msg.type === "submitPage") {
       void Promise.resolve().then(() => h.submitPage?.() ?? { error: "This frame cannot submit.", code: "off" })
         .then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e), code: "off" }));
+      return true;
+    }
+    if (msg.type === "checkConfirm") {
+      void Promise.resolve().then(() => h.checkConfirm?.() ?? { confirmed: false })
+        .then(sendResponse, () => sendResponse({ confirmed: false }));
       return true;
     }
     if (msg.type === "fill") {

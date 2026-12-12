@@ -568,7 +568,10 @@ func (e *env) runReportOf(ref runRef, at time.Time, detail bool) runReport {
 		if n := r.Explain; n != nil {
 			b.add(b.clean("Notes: " + n.Mode + ": " + n.Note))
 		}
-		if nd := r.NearDup; nd != nil && (nd.SimilarityOff != "" || nd.SimilarityNote != "") {
+		if nd := r.NearDup; nd != nil && (nd.DigestedBoardCarriedOver > 0 || nd.SimilarityOff != "" || nd.SimilarityNote != "") {
+			if nd.DigestedBoardCarriedOver > 0 {
+				b.add(fmt.Sprintf("Near-duplicates: %d reading(s) carried over", nd.DigestedBoardCarriedOver))
+			}
 			if nd.SimilarityOff != "" {
 				b.add(b.clean("Near-duplicates: " + nd.SimilarityOff))
 			}

@@ -166,3 +166,21 @@ func TestCheckRejectsUnknownVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBuildAttributesAggregatorScrapes(t *testing.T) {
+	for key, want := range map[string]string{
+		"pg:www-linkedin-com-scrape:1":    "LinkedIn",
+		"pg:www-glassdoor-co-uk-scrape:2": "Glassdoor",
+		"pg:www-wellfound-com-scrape:3":   "Wellfound",
+		"pg:careers-acme-com-scrape:4":    "",
+		"gh:acme:5":                       "",
+	} {
+		row := Build(Inputs{Key: key, Title: "Engineer", Company: "Acme"})
+		if row.Source != want {
+			t.Errorf("Build(%q).Source = %q, want %q", key, row.Source, want)
+		}
+		if row.SourceNote != "" {
+			t.Errorf("Build(%q).SourceNote = %q, want empty", key, row.SourceNote)
+		}
+	}
+}

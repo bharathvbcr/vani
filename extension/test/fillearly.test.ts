@@ -153,8 +153,8 @@ describe("awaitsMeaning and the phase agree", () => {
     const matches = new Map<(typeof fields)[number], Match | null>(fields.map((r, i) => [r, i === 0 ? sureMatch : null]));
     const before = new Map(matches);
     const yes = new Set(fields.filter(r => awaitsMeaning(r, matches, false)));
-    const ask = async (req: { texts: string[]; split: number }) => ({
-      available: true, split: req.split, private: false,
+    const ask = async (req: { texts: string[]; split: number; private: boolean }) => ({
+      available: true, split: req.split, private: req.private,
       pairs: Array.from({ length: req.split }, (_, a) => ({ a, b: req.split, cos: 0.99, tier: "likely" })),
     });
     await settleBySimilarity(fields, matches, ask as never, { bank, host: "jobs.example" }, emptyReport());

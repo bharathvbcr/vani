@@ -308,6 +308,43 @@ func TestJobsPendingFlagsWhatThePrefilterWouldDrop(t *testing.T) {
 	}
 }
 
+func TestJobsPendingMarkedUntriagedConsistentWithProtectedEval(t *testing.T) {
+	cfgPath, state := setup(t)
+	mustCode(t, 0, "init")
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DropRules = []config.DropRule{{Slot: "seniority", Values: []string{"manager"}, MinOpenRouterProb: 0.9}}
+	cfg.TitleSignals.Read = []config.TitleRead{{Slot: "seniority", Value: "manager", Match: []string{"Manager"}}}
+	cfg.Exclude.Titles = []string{"sommelier"}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	seedJobs(t, state,
+		seedJob{key: "gh:acme:savedexcl", title: "Sommelier Engineer", status: posting.Live},
+		seedJob{key: "gh:acme:savedboth", title: "Sommelier Manager", status: posting.Live, age: time.Hour},
+	)
+	mustCode(t, 0, "jobs", "mark", "gh:acme:savedexcl", "saved")
+	mustCode(t, 0, "jobs", "mark", "gh:acme:savedboth", "saved")
+
+	o, _ := mustCode(t, 0, "jobs", "list", "--json", "--view", "saved")
+	var l jobview.List
+	if err := json.Unmarshal([]byte(o), &l); err != nil {
+		t.Fatal(err)
+	}
+	got := map[posting.Key]string{}
+	for _, j := range l.Jobs {
+		got[j.Key] = j.PrefilterDrop
+	}
+	if got["gh:acme:savedexcl"] != "" {
+		t.Errorf("marked exclusion-only posting flagged as %q, want empty", got["gh:acme:savedexcl"])
+	}
+	if got["gh:acme:savedboth"] != "title" {
+		t.Errorf("marked exclusion+title posting flagged as %q, want %q", got["gh:acme:savedboth"], "title")
+	}
+}
+
 // `jobs find` answers for a live posting too, without a row (which would carry
 // scores it does not have): the extension then keeps its labelled estimate.
 func TestJobsFindAnswersForAnUntriagedPostingWithoutARow(t *testing.T) {

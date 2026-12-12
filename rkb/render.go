@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"html"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -292,7 +291,7 @@ func renderResume(c *Composed, cf *ClaimsFile, final bool) rendered {
 
 	for _, s := range c.Sections {
 		txt = append(txt, "", strings.ToUpper(s.Title))
-		body = append(body, fmt.Sprintf(`<section data-kind="%s"><h2>%s</h2>`, s.Kind, html.EscapeString(s.Title)))
+		body = append(body, fmt.Sprintf(`<section data-kind="%s"><h2>%s</h2>`, html.EscapeString(s.Kind), html.EscapeString(s.Title)))
 		if s.Lead != "" {
 			R.field = "section lead " + s.Title
 			txt = append(txt, R.text(s.Lead))
@@ -412,7 +411,11 @@ func renderResume(c *Composed, cf *ClaimsFile, final bool) rendered {
 	}
 	var sv strings.Builder
 	for _, k := range sortedKeys(c.Meta.Style) {
-		fmt.Fprintf(&sv, "  %s: %s;\n", k, c.Meta.Style[k])
+		v := c.Meta.Style[k]
+		if validateStyleVar(k, v) != nil {
+			continue
+		}
+		fmt.Fprintf(&sv, "  %s: %s;\n", k, v)
 	}
 	f := func(x float64) string { return fmt.Sprintf("%g", x) }
 	page := strings.NewReplacer(
@@ -448,9 +451,9 @@ func cmdRender(a *args) {
 		die("unregistered figure token(s): %s", strings.Join(sortedKeys(r.R.missing), ", "))
 	}
 	base := c.basename(sel)
-	writeFile(filepath.Join(out, base+".txt"), r.Text)
-	writeFile(filepath.Join(out, base+".ascii.txt"), toASCII(r.Text))
-	writeFile(filepath.Join(out, base+".html"), r.HTML)
+	writeFile(mustJoinSafeOutput(out, base+".txt"), r.Text)
+	writeFile(mustJoinSafeOutput(out, base+".ascii.txt"), toASCII(r.Text))
+	writeFile(mustJoinSafeOutput(out, base+".html"), r.HTML)
 	msg := fmt.Sprintf("wrote %s.{txt,ascii.txt,html} in %s (%d figures", base, out, len(r.R.used))
 	if len(r.R.unverified) > 0 {
 		msg += fmt.Sprintf(", %d NOT double-verified: %s", len(r.R.unverified), strings.Join(sortedKeys(r.R.unverified), ", "))

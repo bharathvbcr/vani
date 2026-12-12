@@ -30,9 +30,9 @@ const (
 	// robotsTxt is both live robots.txt files (jobs.intuit.com and jobs.citi.com,
 	// 2026-10-28), byte for byte.
 	robotsTxt = "User-agent: *\r\nDisallow:/search-jobs/\r\n"
-	// upfront is the requests made before the first job page: robots.txt for
-	// /sitemap.xml, robots.txt for /job/, and the sitemap.
-	upfront = 3
+	// upfront is the requests made before the first job page: robots.txt once
+	// (for /sitemap.xml and /job/) and the sitemap.
+	upfront = 2
 
 	// The two Intuit jobs of testdata/intuit-sitemap.xml, as the sitemap writes them.
 	mlURL     = "https://jobs.intuit.com/job/mountain-view/staff-machine-learning-engineer/27595/87369450000"
@@ -214,7 +214,7 @@ func TestListReadsTheIntuitSitemapAndJobPages(t *testing.T) {
 	}
 	urls := d.URLs()
 	if len(urls) != upfront+2 || urls[0] != robotsURL || urls[upfront-1] != sitemapURL {
-		t.Fatalf("requests %v: want robots.txt, robots.txt, the sitemap, then each job page", urls)
+		t.Fatalf("requests %v: want robots.txt, the sitemap, then each job page", urls)
 	}
 	for _, u := range urls {
 		if strings.Contains(u, "/search-jobs") || !strings.HasPrefix(u, "https://jobs.intuit.com/") {
@@ -396,7 +396,7 @@ func TestRobotsThatCannotBeReadFailsTheBoard(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDoer(map[string]srctest.Reply{robotsURL: rp})
-			got, err := newSource(d).List(context.Background(), board)
+			got, err := newSource(d).List(srcutil.WithRetryBudget(context.Background(), 0), board)
 			if err == nil || got != nil {
 				t.Fatalf("got %d postings, err %v; a robots.txt that could not be read must not pass as allowed", len(got), err)
 			}

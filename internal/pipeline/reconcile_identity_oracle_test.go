@@ -6,6 +6,7 @@ package pipeline
 // Reconciler to the ledger it leaves.
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -22,30 +23,37 @@ func tupleOf(p posting.Posting) (posting.Key, bool) {
 	return fk, err == nil
 }
 
-func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (posting.Key, string, bool) {
-	// Rule 1: a link exactly one live ATS-keyed record carries.
-	var found posting.Key
+func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, bool) {
+	var found ledger.Record
+	has := false
 	for _, u := range urlKeys(p) {
-		var claim []posting.Key
+		var claim []ledger.Record
 		for _, r := range existing {
 			if r.Key == p.Key || weakKey(r.Key) || closed(r.Status) {
 				continue
 			}
 			if slices.Contains(urlKeys(r.Posting), u) {
-				claim = append(claim, r.Key)
+				claim = append(claim, r)
 			}
 		}
 		if len(claim) != 1 {
 			continue
 		}
-		if found != "" && found != claim[0] {
-			found = ""
-			break
+		if has && found.Key != claim[0].Key {
+			return ledger.Record{}, false
 		}
-		found = claim[0]
+		found, has = claim[0], true
 	}
-	if found != "" {
-		return found, "same url", true
+	return found, has
+}
+
+func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (posting.Key, string, bool) {
+	// Rule 1: a link exactly one live ATS-keyed record carries. An employer-tier
+	// ATS posting beats a non-terminal, unprotected job-board record.
+	if found, ok := bruteURLClaim(p, existing); ok {
+		if weakKey(p.Key) || tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
+			return found.Key, "same url", true
+		}
 	}
 	// A conflict between two links is no answer from rule 1 at all.
 	fk, hasTuple := tupleOf(p)
@@ -54,8 +62,36 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 	}
 	if weakKey(p.Key) {
 		// Rule 3: the first ATS-keyed record, in key order, with p's tuple, that is not Dead.
+		// If it is a Duplicate, follow duplicate_of to its non-Duplicate root.
+		byKey := map[posting.Key]ledger.Record{}
+		for _, r := range existing {
+			byKey[r.Key] = r
+		}
 		for _, r := range existing {
 			if t, ok := tupleOf(r.Posting); ok && !weakKey(r.Key) && t == fk && r.Status != posting.Dead && bruteShares(p, r.Posting, r.Key) {
+				if r.Status == posting.Duplicate {
+					visited := map[posting.Key]bool{}
+					cur := r.Key
+					for cur != "" {
+						if visited[cur] {
+							cur = ""
+							break
+						}
+						visited[cur] = true
+						cr, exists := byKey[cur]
+						if !exists || cr.Status != posting.Duplicate {
+							break
+						}
+						cur = posting.Key(cr.Annotations[DuplicateOfKey])
+					}
+					if cur == "" {
+						continue
+					}
+					if rootRec, exists := byKey[cur]; !exists || rootRec.Status == posting.Dead {
+						continue
+					}
+					return cur, "", true
+				}
 				return r.Key, "", true
 			}
 		}
@@ -111,22 +147,44 @@ func bruteSurvivor(p posting.Posting, now time.Time, fk posting.Key, existing []
 	if len(cands) == 0 {
 		return "", false
 	}
-	// The earliest first seen, ties by key: sort everyone and take the head.
+	// Employer tier (and settled job-board records) before non-terminal
+	// job-board records, then earliest first seen, ties by key.
 	type ranked struct {
-		at  time.Time
-		key posting.Key
+		tier int8
+		at   time.Time
+		key  posting.Key
 	}
-	all := []ranked{{now, p.Key}}
+	all := []ranked{{tierOf(p.Key), now, p.Key}}
 	for _, r := range cands {
-		all = append(all, ranked{r.FirstSeen, r.Key})
+		all = append(all, ranked{identityTier(r.Key, r.Status, nil), r.FirstSeen, r.Key})
 	}
 	slices.SortFunc(all, func(a, b ranked) int {
-		if c := a.at.Compare(b.at); c != 0 {
-			return c
-		}
-		return compareKeys(a.key, b.key)
+		return cmp.Or(cmp.Compare(a.tier, b.tier), a.at.Compare(b.at), compareKeys(a.key, b.key))
 	})
 	return all[0].key, true
+}
+
+func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, existing []ledger.Record) (int, error) {
+	if weakKey(p.Key) || tierOf(p.Key) != tierEmployer {
+		return 0, nil
+	}
+	found, ok := bruteURLClaim(p, existing)
+	if !ok || tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
+		return 0, nil
+	}
+	r, ok := l.Get(found.Key)
+	if !ok || r.Status.Terminal() {
+		return 0, nil
+	}
+	e := ledger.Event{
+		V: ledger.SchemaVersion, At: now, Key: found.Key, Status: posting.Duplicate,
+		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
+		Reason:      "duplicate of " + string(p.Key) + " (same url)",
+	}
+	if err := l.Append(ctx, e); err != nil {
+		return 0, err
+	}
+	return 1, nil
 }
 
 func compareKeys(a, b posting.Key) int {
@@ -148,6 +206,7 @@ func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Postin
 		return 0, nil
 	}
 	n := 0
+	var demoted []posting.Key
 	for _, c := range bruteCrossCandidates(p, fk, existing) {
 		r, ok := l.Get(c.Key)
 		if !ok || r.Status.Terminal() {
@@ -158,7 +217,14 @@ func oracleMarkCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Postin
 		if err := l.Append(ctx, e); err != nil {
 			return n, err
 		}
+		demoted = append(demoted, c.Key)
 		n++
+	}
+	seen := map[posting.Key]bool{}
+	for _, k := range demoted {
+		if err := oracleReparent(ctx, l, existing, k, p.Key, now, seen); err != nil {
+			return n, err
+		}
 	}
 	return n, nil
 }

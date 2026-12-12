@@ -21,8 +21,9 @@ import { heldReview, matchField, refusalOf } from "./match";
 import { MAX_SIMILAR_TEXT, MAX_SIMILAR_TEXTS } from "./messages";
 import { contactOf, normalizeLabel } from "./normalize";
 import { classify } from "./classify";
+import { camelWords, residenceWording } from "./autofilljob";
 import { genericFollowUp, motivationEssay } from "./intents";
-import { legalWording } from "./legal";
+import { legalWording, personalShape, personalWording } from "./legal";
 import { jarvisKeyOf } from "./contacts";
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 
@@ -85,21 +86,28 @@ export function simText(s: string): string {
   return clip(clean(s), MAX_SIMILAR_TEXT);
 }
 
+/** Whether text matches personal wording, residence wording, or a contact value shape. */
+function personalText(s: string): boolean {
+  return personalWording(s) || residenceWording(s) || personalShape(s);
+}
+
 /**
- * Whether a field may be matched or settled by an embedding at all: a standard question that is not legal, not a contact
- * basic (Jarvis owns those), not an essay, not a file or a password.
+ * Whether a field may be matched or settled by an embedding at all: a standard question that is not legal, not personal or
+ * residence wording, not a contact basic (Jarvis owns those), not an essay, not a file or a password.
  */
 export function similarAllowed(info: FieldInfo): boolean {
   if (info.kind === "file" || info.kind === "password" || info.kind === "hidden") return false;
   if (classify(info) !== "standard") return false;
   if (normalizeLabel(info.label) === "" || legalWording(info.label) || motivationEssay(info.label) || genericFollowUp(info.label)) return false;
+  if (personalText(info.label) || personalText(info.name) || personalText(camelWords(info.name)) || personalText(info.autocomplete)) return false;
   return jarvisKeyOf(info) === "" && contactOf(info.label) === "";
 }
 
-/** Whether a saved answer may be offered to an unmatched field by its wording: a standard, confident answer to no legal question. */
+/** Whether a saved answer may be offered to an unmatched field by its wording: a standard, confident answer to no legal or personal question. */
 function offerable(a: Answer): boolean {
   if (a.sensitivity !== "standard" || a.review === true || a.value.length === 0) return false;
-  return [a.key, ...a.labels].every(w => !legalWording(w) && contactOf(w) === "" && !motivationEssay(w) && !genericFollowUp(w));
+  if (a.value.some(v => personalShape(v))) return false;
+  return [a.key, ...a.labels].every(w => !legalWording(w) && !personalText(w) && contactOf(w) === "" && !motivationEssay(w) && !genericFollowUp(w));
 }
 
 /** The id's answer, as match.ts sets it on a Match: `wording` is the saved question wording it was captured under. */
@@ -253,7 +261,7 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
     const own = matches.get(ref) ?? null;
     if (own) {
       const alt = alternativeOf(own);
-      if (!alt || legalWording(alt.wording)) continue;
+      if (!alt || legalWording(alt.wording) || personalText(alt.wording)) continue;
       const label = simText(ref.info.label), wording = simText(alt.wording);
       if (label && wording) ambiguous.push({ ref, own, alt, label, wording });
       continue;
@@ -325,7 +333,7 @@ export async function settleBySimilarity<R extends { info: FieldInfo; manual: st
     }
     if (first.length === 0 || second.length === 0) return;
     report.newQuestions += askUnmatched.length;
-    const req: SimilarRequest = { texts: [...first, ...second], split: first.length, private: false, minCos: LIKELY_COS };
+    const req: SimilarRequest = { texts: [...first, ...second], split: first.length, private: true, minCos: LIKELY_COS };
     let reading: SimReading;
     try { reading = parseSimilar(await ask(req), req); } catch { reading = down("the check did not run"); }
     if (closed) return;

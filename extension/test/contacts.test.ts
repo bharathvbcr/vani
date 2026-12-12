@@ -19,13 +19,24 @@ class Ev {
   constructor(public type: string) {}
 }
 
+class FakeInputProto {
+  set value(v: string) {
+    if ((this as unknown as { localName?: string }).localName !== "input") throw new TypeError("Illegal invocation");
+    (this as unknown as { _value: string })._value = v;
+  }
+  get value(): string {
+    if ((this as unknown as { localName?: string }).localName !== "input") throw new TypeError("Illegal invocation");
+    return (this as unknown as { _value: string })._value;
+  }
+}
+
 class Doc {
   hidden = false;
   body = { append() {} };
   defaultView = {
     Event: Ev,
     InputEvent: Ev,
-    HTMLInputElement: class {},
+    HTMLInputElement: FakeInputProto,
     HTMLTextAreaElement: class {},
     requestAnimationFrame: (cb: () => void) => { cb(); return 1; },
   };
@@ -34,7 +45,9 @@ class Doc {
 class Box {
   localName = "input";
   type = "text";
-  value = "";
+  _value = "";
+  get value(): string { return this._value; }
+  set value(v: string) { this._value = v; }
   isConnected = true;
   style: Record<string, string> = {};
   attrs: Record<string, string> = {};
@@ -48,7 +61,35 @@ class Box {
   blur(): void {}
 }
 
-function ref(box: Box, field: Partial<FieldInfo>): FieldRef {
+class SelectBox {
+  localName = "select";
+  multiple = false;
+  options: { value: string; text: string; selected: boolean }[];
+  isConnected = true;
+  style: Record<string, string> = {};
+  attrs: Record<string, string> = {};
+  ownerDocument: Doc;
+  constructor(doc: Doc, opts: { value: string; text: string; selected?: boolean }[]) {
+    this.ownerDocument = doc;
+    const hasSelected = opts.some(o => o.selected === true);
+    this.options = opts.map((o, i) => ({ value: o.value, text: o.text, selected: hasSelected ? o.selected === true : i === 0 }));
+  }
+  get selectedIndex(): number { return this.options.findIndex(o => o.selected); }
+  get selectedOptions(): { value: string; text: string; selected: boolean }[] { return this.options.filter(o => o.selected); }
+  get value(): string { return this.options[this.selectedIndex]?.value ?? ""; }
+  set value(v: string) {
+    const idx = this.options.findIndex(o => o.value === v);
+    this.options.forEach((o, i) => { o.selected = i === idx; });
+  }
+  getAttribute(name: string): string | null { return this.attrs[name] ?? null; }
+  setAttribute(name: string, value: string): void { this.attrs[name] = value; }
+  removeAttribute(name: string): void { delete this.attrs[name]; }
+  dispatchEvent(): boolean { return true; }
+  focus(): void {}
+  blur(): void {}
+}
+
+function ref(box: Box | SelectBox, field: Partial<FieldInfo>): FieldRef {
   return { info: info(field), els: [box as unknown as HTMLElement], widget: "native", manual: "" };
 }
 
@@ -287,6 +328,194 @@ describe("fill", () => {
     expect(out[MAX_CONTACT_ASKS]).toMatchObject({ filled: false, reason: "not_run" });
     expect(out[MAX_CONTACT_ASKS]?.detail).toContain(NOT_RUN_NOTE);
     expect(out.slice(0, MAX_CONTACT_ASKS).every(o => o.reason === "no_match")).toBe(true);
+  });
+
+  test("native select contact field fills via setSelect alongside subsequent fields without throwing", async () => {
+    const doc = new Doc();
+    const country = new SelectBox(doc, [
+      { value: "", text: "Select a country" },
+      { value: "CA", text: "Canada" },
+      { value: "US", text: "United States" },
+    ]);
+    const email = new Box(doc);
+    const out = await fillAll(
+      [
+        ref(country, { label: "Country", kind: "select", autocomplete: "country-name", options: ["Select a country", "Canada", "United States"] }),
+        ref(email, { label: "Email", kind: "email", autocomplete: "email" }),
+      ],
+      emptyBank(),
+      "jobs.example",
+      {
+        contacts: {
+          get: async key => {
+            if (key === "country") return { status: "value", text: "United States" };
+            if (key === "email") return { status: "value", text: secret };
+            return { status: "missing" };
+          },
+          choose: async () => ({ status: "empty" }),
+        },
+      },
+    );
+    expect(out[0]).toMatchObject({ filled: true, review: false, key: "country" });
+    expect(country.value).toBe("US");
+    expect(out[1]).toMatchObject({ filled: true, review: false, key: "email" });
+    expect(email.value).toBe(secret);
+    expect(email.attrs["data-vani-why"]).toBe("contact");
+  });
+
+  test("native select contact field with no matching option reports no_option and does not abort later fields", async () => {
+    const doc = new Doc();
+    const country = new SelectBox(doc, [
+      { value: "", text: "Select a country" },
+      { value: "CA", text: "Canada" },
+    ]);
+    const email = new Box(doc);
+    const out = await fillAll(
+      [
+        ref(country, { label: "Country", kind: "select", autocomplete: "country-name", options: ["Select a country", "Canada"] }),
+        ref(email, { label: "Email", kind: "email", autocomplete: "email" }),
+      ],
+      emptyBank(),
+      "jobs.example",
+      {
+        contacts: {
+          get: async key => {
+            if (key === "country") return { status: "value", text: "United States" };
+            if (key === "email") return { status: "value", text: secret };
+            return { status: "missing" };
+          },
+          choose: async () => ({ status: "empty" }),
+        },
+      },
+    );
+    expect(out[0]).toMatchObject({ filled: false, reason: "no_option", key: "country" });
+    expect(country.value).toBe("");
+    expect(out[1]).toMatchObject({ filled: true, review: false, key: "email" });
+    expect(email.value).toBe(secret);
+  });
+
+  test("opts.overwrite controls prefilled native inputs and selects for contacts.get", async () => {
+    logs.length = 0;
+    const contacts = {
+      get: async (key: string) => {
+        if (key === "email") return { status: "value" as const, text: secret };
+        if (key === "country") return { status: "value" as const, text: "United States" };
+        return { status: "missing" as const };
+      },
+      choose: async () => ({ status: "empty" as const }),
+    };
+
+    const doc1 = new Doc();
+    const prefilledEmail = new Box(doc1);
+    prefilledEmail.value = "existing@example.com";
+    const prefilledCountry = new SelectBox(doc1, [
+      { value: "", text: "Select" },
+      { value: "CA", text: "Canada", selected: true },
+      { value: "US", text: "United States" },
+    ]);
+    const keepOut = await fillAll(
+      [
+        ref(prefilledEmail, { label: "Email", kind: "email", autocomplete: "email" }),
+        ref(prefilledCountry, { label: "Country", kind: "select", autocomplete: "country-name" }),
+      ],
+      emptyBank(),
+      "jobs.example",
+      { contacts, overwrite: false },
+    );
+    expect(keepOut[0]).toMatchObject({ filled: false, reason: "has_value", key: "email" });
+    expect(prefilledEmail.value).toBe("existing@example.com");
+    expect(keepOut[1]).toMatchObject({ filled: false, reason: "has_value", key: "country" });
+    expect(prefilledCountry.value).toBe("CA");
+
+    const doc2 = new Doc();
+    const overwriteEmail = new Box(doc2);
+    overwriteEmail.value = "existing@example.com";
+    const overwriteCountry = new SelectBox(doc2, [
+      { value: "", text: "Select" },
+      { value: "CA", text: "Canada", selected: true },
+      { value: "US", text: "United States" },
+    ]);
+    const overOut = await fillAll(
+      [
+        ref(overwriteEmail, { label: "Email", kind: "email", autocomplete: "email" }),
+        ref(overwriteCountry, { label: "Country", kind: "select", autocomplete: "country-name" }),
+      ],
+      emptyBank(),
+      "jobs.example",
+      { contacts, overwrite: true },
+    );
+    expect(overOut[0]).toMatchObject({ filled: true, review: false, key: "email" });
+    expect(overwriteEmail.value).toBe(secret);
+    expect(overwriteEmail.attrs["data-vani-why"]).toBe("contact");
+    expect(overOut[1]).toMatchObject({ filled: true, review: false, key: "country" });
+    expect(overwriteCountry.value).toBe("US");
+    expect(logs.join("\n")).not.toContain(secret);
+  });
+
+  test("opts.overwrite controls prefilled native inputs for contacts.choose", async () => {
+    logs.length = 0;
+    const contacts = {
+      get: async () => ({ status: "missing" as const }),
+      choose: async () => ({ status: "filled" as const, key: "website", text: secret, review: true }),
+    };
+
+    const kept = box();
+    kept.value = "https://existing.example";
+    const keepOut = await fillAll(
+      [ref(kept, { label: "Where can we read your writing?" })],
+      emptyBank(),
+      "jobs.example",
+      { contacts, overwrite: false },
+    );
+    expect(keepOut[0]).toMatchObject({ filled: false, reason: "has_value", key: "website" });
+    expect(kept.value).toBe("https://existing.example");
+
+    const overwritten = box();
+    overwritten.value = "https://existing.example";
+    const overOut = await fillAll(
+      [ref(overwritten, { label: "Where can we read your writing?" })],
+      emptyBank(),
+      "jobs.example",
+      { contacts, overwrite: true },
+    );
+    expect(overOut[0]).toMatchObject({ filled: true, review: true, key: "website" });
+    expect(overwritten.value).toBe(secret);
+    expect(overwritten.attrs["data-vani-fill"]).toBe("review");
+    expect(overwritten.attrs["data-vani-why"]).not.toContain(secret);
+    expect(logs.join("\n")).not.toContain(secret);
+  });
+
+  test("an exception on one field is isolated as fill_error and remaining fields still fill", async () => {
+    const doc = new Doc();
+    const throwingGet = new Box(doc);
+    const throwingWrite = new Box(doc);
+    throwingWrite.dispatchEvent = () => { throw new Error("page handler threw"); };
+    const healthy = new Box(doc);
+
+    const out = await fillAll(
+      [
+        ref(throwingGet, { label: "First name", autocomplete: "given-name" }),
+        ref(throwingWrite, { label: "Last name", autocomplete: "family-name" }),
+        ref(healthy, { label: "Email", kind: "email", autocomplete: "email" }),
+      ],
+      emptyBank(),
+      "jobs.example",
+      {
+        contacts: {
+          get: async key => {
+            if (key === "given_name") throw new Error("boom");
+            if (key === "family_name") return { status: "value", text: "Lovelace" };
+            if (key === "email") return { status: "value", text: secret };
+            return { status: "missing" };
+          },
+          choose: async () => ({ status: "empty" }),
+        },
+      },
+    );
+    expect(out[0]).toEqual({ label: "First name", filled: false, reason: "manual", code: "fill_error" });
+    expect(out[1]).toMatchObject({ label: "Last name", filled: false, reason: "manual", code: "fill_error", key: "family_name" });
+    expect(out[2]).toMatchObject({ label: "Email", filled: true, review: false, key: "email" });
+    expect(healthy.value).toBe(secret);
   });
 });
 
