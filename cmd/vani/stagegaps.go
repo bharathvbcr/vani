@@ -11,6 +11,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
+	"github.com/bharathvbcr/Vani/internal/sources/himalayas"
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
 	"github.com/bharathvbcr/Vani/internal/sources/jobvite"
 	"github.com/bharathvbcr/Vani/internal/sources/meta"
@@ -200,7 +201,7 @@ func diceFetch(st dice.Stats) boardFetch {
 }
 
 func adzunaFetch(st adzuna.Stats) boardFetch {
-	return boardFetch{Windowed: st.Windowed}
+	return boardFetch{Short: st.Short, Windowed: st.Windowed}
 }
 
 func zipRecruiterFetch(st ziprecruiter.Stats) boardFetch {
@@ -248,10 +249,12 @@ func avatureFetch(st avature.Stats) boardFetch {
 }
 
 func appleFetch(st apple.Stats) boardFetch {
-	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Unanswered: st.Unanswered}
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Short: st.Short, Unanswered: st.Unanswered}
 }
 
 func ibmFetch(st ibm.Stats) boardFetch { return boardFetch{Short: st.Short} }
+
+func himalayasFetch(st himalayas.Stats) boardFetch { return boardFetch{Short: st.Short} }
 
 func detailFetch(st srcutil.DetailStats) boardFetch {
 	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}

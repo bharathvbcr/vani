@@ -558,6 +558,11 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	srcs[posting.IBM] = ibm.NewWith(d, ibm.Options{
 		Report: func(b sources.Board, st ibm.Stats) { w.noteBoardFetch(b, ibmFetch(st)) },
 	})
+	// Himalayas lists in one step; its report carries only the rows its
+	// searches counted and did not list.
+	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
+		Report: func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
+	})
 	// Rippling's list has no description either: the same bounds as
 	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
 	// rippling.MaxDetails requests a board a run).
