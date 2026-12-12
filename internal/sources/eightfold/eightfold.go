@@ -563,7 +563,8 @@ func (s *source) searchV2(ctx context.Context, a api, host, domain, term string,
 // additions) but never lower it, so a later page answering a smaller or zero
 // count cannot truncate the listing. Duplicate rows still advance the raw read
 // offset so paging moves past shifted rows, but the loop stops only when
-// distinct len(ids) reaches floor or an empty page arrives. probe marks the
+// distinct len(ids) reaches floor, an empty page arrives, or a page adds no new
+// id with the rows still missing within shortfall(floor). probe marks the
 // first search of a board over pcsx: its first page answering 403 is a
 // *pcsxForbidden rather than a plain error. Returns the distinct listings and
 // any tolerated shortfall (floor - len(ids), never below zero).
@@ -618,6 +619,13 @@ func (s *source) search(ctx context.Context, a api, domain, term string, filters
 			}
 		}
 		if added == 0 {
+			// A page that only repeats rows already read: the listing stopped
+			// growing. Within the shortfall allowance that ends the walk (the
+			// missing rows are reported as Short); past it the walk fails.
+			if len(ids) >= floor-shortfall(floor) {
+				ended = true
+				break
+			}
 			return nil, 0, fmt.Errorf("%w: page at %d added nothing with %d of %d read", ErrShape, read, len(ids), floor)
 		}
 		if len(ids) > MaxPostings {
