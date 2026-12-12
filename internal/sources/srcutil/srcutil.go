@@ -515,6 +515,31 @@ func keepHostProbe(ctx context.Context) bool {
 	return keep
 }
 
+type statusHookKey struct{}
+
+// withStatusHook attaches a per-response HTTP status callback to ctx.
+// fetchLoop calls it on HTTP 200 (after body read and any rateLimited check)
+// and on HTTP 429 (including intermediate retries and rateLimited 200 bodies).
+func withStatusHook(ctx context.Context, fn func(status int)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	if prev, _ := ctx.Value(statusHookKey{}).(func(int)); prev != nil {
+		next := fn
+		fn = func(status int) {
+			prev(status)
+			next(status)
+		}
+	}
+	return context.WithValue(ctx, statusHookKey{}, fn)
+}
+
+func noteStatus(ctx context.Context, status int) {
+	if fn, _ := ctx.Value(statusHookKey{}).(func(int)); fn != nil {
+		fn(status)
+	}
+}
+
 // fetchX is fetch with the success statuses ok accepts, returning the
 // response's status and headers with its body. When rateLimited is non-nil and
 // returns true for an HTTP 200 body, fetchLoop treats that reply as HTTP 429.
@@ -661,6 +686,9 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 				return Exchange{}, err
 			}
 			if code != http.StatusOK || rateLimited == nil || !rateLimited(raw) {
+				if code == http.StatusOK {
+					noteStatus(ctx, http.StatusOK)
+				}
 				return Exchange{Status: code, Header: hdr, Body: raw}, nil
 			}
 			code = http.StatusTooManyRequests
@@ -670,6 +698,7 @@ func fetchLoop(ctx context.Context, d egress.Doer, method, rawURL string, body [
 			resp.Body.Close()
 		}
 		if code == http.StatusTooManyRequests {
+			noteStatus(ctx, http.StatusTooManyRequests)
 			familyLimited(ctx, reqHost)
 		}
 		if code == http.StatusNotFound {
