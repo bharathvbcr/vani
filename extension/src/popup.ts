@@ -3,7 +3,7 @@ import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, o
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, noJarvisHere, omitContactAnswers, putStored, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
-import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
+import { type FanOut, sumCaptures, mergeFill, notAnswered } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
 import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
@@ -41,10 +41,13 @@ function bgMutate<T = { ok?: boolean }>(msg: ExtensionToBackground, fallback?: s
   return runMutation<T>(() => bg<unknown>(msg), fallback);
 }
 
-/** The frames of a tab whose content script registered with the background (frames.ts). */
-async function registered(tabId: number): Promise<number[]> {
-  const r = await bg<{ frames?: unknown }>({ type: "frames", tabId });
-  return Array.isArray(r?.frames) ? r.frames.filter((f): f is number => typeof f === "number") : [];
+/** Route a ToContent request through the background's per-frame port broker. */
+async function toTab<T>(msg: ToContent, opts: { tabId?: number; frameId?: number; timeoutMs?: number } = {}): Promise<FanOut<T>> {
+  const r = await bg<FanOut<T> | { error?: string }>({ type: "toFrames", msg, ...opts });
+  if (!r || !("answered" in r) || !Array.isArray(r.answered)) {
+    throw new Error(r && "error" in r && typeof r.error === "string" ? r.error : "Vani could not reach the page");
+  }
+  return r;
 }
 
 export interface TabScanExtended {
@@ -59,7 +62,7 @@ export interface TabScanExtended {
 
 /** Every frame's own coverage and features aggregated across all frames. */
 async function scanTabExtended(): Promise<TabScanExtended> {
-  const r = await toFrames<ScanReply>({ type: "scan" }, { registered });
+  const r = await toTab<ScanReply>({ type: "scan" });
   const answers: FrameAnswer[] = [
     ...r.answered.map(a => ({ frameId: a.frameId, result: a.reply })),
     ...r.failed.map(f => ({ frameId: f.frameId, result: null })),
@@ -1103,9 +1106,9 @@ async function askDraftField(q: PageQuestion, button: HTMLButtonElement): Promis
   button.disabled = true;
   button.textContent = "Opening…";
   try {
-    const r = await toFrames<{ ok?: boolean; error?: string }>(
+    const r = await toTab<{ ok?: boolean; error?: string }>(
       { type: "draftField", label: q.label, ordinal: q.ordinal },
-      { registered, frameId: q.frameId },
+      { frameId: q.frameId },
     );
     const replies = r.answered.map(a => a.reply);
     const err = draftStartError(replies);
@@ -1352,18 +1355,14 @@ let scrapedSkipped = 0;
 /** Hostname reported by the most recent scrape. */
 let scrapedHost = "";
 
-/** Ask the active tab's top frame, falling back to toFrames (auto-injects on activeTab sites like LinkedIn). */
+/** Ask the active tab's top frame through the background port broker (auto-injects on activeTab sites like LinkedIn). */
 async function sendToTopFrame<T>(msg: ToContent, valid?: (x: T) => boolean): Promise<T | null> {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab?.id === undefined) return null;
-  let r = await chrome.tabs.sendMessage<T>(tab.id, msg, { frameId: 0 }).catch(() => null);
-  if (r === null || r === undefined || (valid && !valid(r))) {
-    const fan = await toFrames<T>(msg, { tabId: tab.id, registered }).catch(() => null);
-    const hit = fan?.answered.find(a => a.frameId === 0)?.reply ?? fan?.answered[0]?.reply ?? null;
-    if (hit !== null && hit !== undefined && (!valid || valid(hit))) return hit;
-    return null;
-  }
-  return r;
+  const fan = await toTab<T>(msg, { tabId: tab.id }).catch(() => null);
+  const hit = fan?.answered.find(a => a.frameId === 0)?.reply ?? fan?.answered[0]?.reply ?? null;
+  if (hit !== null && hit !== undefined && (!valid || valid(hit))) return hit;
+  return null;
 }
 
 function syncCrawlButtons(active: boolean): void {
@@ -1663,11 +1662,7 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     jump.onclick = async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (tab?.id !== undefined) {
-        if (m.frameId !== undefined) {
-          await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex }, { frameId: m.frameId });
-        } else {
-          await chrome.tabs.sendMessage(tab.id, { type: "jumpToMissed", index: m.refIndex });
-        }
+        await toTab({ type: "jumpToMissed", index: m.refIndex }, { tabId: tab.id, ...(m.frameId !== undefined ? { frameId: m.frameId } : {}) });
         flashCopied(jump, "✓ Focused");
         toast(`Jumped to "${m.label}"`);
       }
@@ -2167,7 +2162,7 @@ async function followRow(t: TabScanExtended, input: Parameters<typeof homeState>
   if (!t.relevance || tab?.id === undefined) return; // no posting read from the page: nothing was rated
   let rel: RelevanceResult | undefined;
   try {
-    const r = await toFrames<{ relevance?: RelevanceResult }>({ type: "getRelevance" }, { registered, tabId: tab.id, frameId: 0, timeoutMs: ROW_FOLLOW_MS });
+    const r = await toTab<{ relevance?: RelevanceResult }>({ type: "getRelevance" }, { tabId: tab.id, frameId: 0, timeoutMs: ROW_FOLLOW_MS });
     rel = r.answered[0]?.reply.relevance;
   } catch { return; }
   if (!rel || seq !== rescanSeq) return;
@@ -2197,10 +2192,10 @@ async function rescanTab(notify = false): Promise<void> {
     }
     if (tab?.id !== undefined) {
       void appliedRow(tab.id, tab.url, seq);
-      void chrome.tabs
-        .sendMessage<{ running?: boolean; text?: string }>(tab.id, { type: "crawlToVani", saveSearch: false, mode: "status" }, { frameId: 0 })
-        .then(r => {
+      void toTab<{ running?: boolean; text?: string }>({ type: "crawlToVani", saveSearch: false, mode: "status" }, { tabId: tab.id, frameId: 0 })
+        .then(fan => {
           if (closed || seq !== rescanSeq) return;
+          const r = fan.answered[0]?.reply;
           syncCrawlButtons(r?.running === true);
           const out = $("#scraper-save-result");
           if (r?.running === true && out && r.text) out.textContent = r.text;
@@ -2363,7 +2358,7 @@ $("#save").onclick = async () => {
   if (!bankReady) return;
   const done = busy($("#save") as HTMLButtonElement | null, "Saving…", () => !bankReady);
   try {
-    const r = await toFrames<CaptureReply>({ type: "capture" }, { registered });
+    const r = await toTab<CaptureReply>({ type: "capture" });
     const c = sumCaptures(r);
     if (c.refused && c.added + c.updated === 0) {
       status(`Not saved: ${c.refused}` + notAnswered(r), "warn");
@@ -2384,7 +2379,7 @@ const clearMarksBtn = $("#clear-marks");
 if (clearMarksBtn) {
   clearMarksBtn.onclick = async () => {
     try {
-      await toFrames({ type: "clearMarks" }, { registered });
+      await toTab({ type: "clearMarks" });
       toast("Field highlights cleared from page.");
     } catch (e) {
       statusError(e, "Could not clear highlights");

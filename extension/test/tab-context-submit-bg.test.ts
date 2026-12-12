@@ -2,6 +2,7 @@
 // and redirect-aware submit tracking (in-page confirmation, full-page POST redirect, unconfirmed lock,
 // passive Mark Applied resumption without auto-marking, and TTL auto-expiry across worker restarts).
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { FrameDisconnectError } from "../src/frames";
 import { SUBMIT_PENDING_TTL_MS } from "../src/submit";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -215,7 +216,7 @@ describe("redirect-aware submit tracking", () => {
       if (m.type === "submitPage") {
         // Simulate content script calling submitBegin right before click, then dying on redirect.
         return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
-          throw new Error("The message port closed before a response was received.");
+          throw new FrameDisconnectError("frame port disconnected");
         });
       }
       if (m.type === "checkConfirm") return { confirmed: true };

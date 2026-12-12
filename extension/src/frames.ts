@@ -23,6 +23,29 @@ import {
 } from "./messages";
 import type { FillOutcome } from "./fill";
 import { checkResumeFile, checkResumeName } from "./resume";
+import {
+  FRAME_PORT_NAME,
+  FrameDisconnectError,
+  FrameGoneError,
+  type ConnectFramePortOptions,
+  type FramePortBroker,
+  type FramePortBrokerOptions,
+  type FramePortClient,
+  connectFramePort,
+  createFramePortBroker,
+} from "./frameport";
+
+export {
+  FRAME_PORT_NAME,
+  FrameDisconnectError,
+  FrameGoneError,
+  type ConnectFramePortOptions,
+  type FramePortBroker,
+  type FramePortBrokerOptions,
+  type FramePortClient,
+  connectFramePort,
+  createFramePortBroker,
+};
 
 /** Reply when a fill is already writing. Not an empty outcome list: that would look like a successful fill of nothing. */
 export const FILL_BUSY = "a fill is already running";
@@ -105,10 +128,9 @@ export interface FanOut<T> {
   timedOut: number[];
 }
 
-/** Chrome's error when a listener accepted the message and its port closed mid-flight (the listener existed, so do not re-inject). */
-const PORT_CLOSED = /The message port closed before a response was received/;
+export type FrameSettleKind = "answered" | "reply" | "timeout" | "transport" | "gone";
 
-/** Thrown only by `bounded` when a frame's reply budget elapses, separating timeouts from browser transport rejections. */
+/** Thrown only by `bounded` when a frame's reply budget elapses, separating timeouts from transport disconnects. */
 class FrameTimeoutError extends Error {
   constructor(message: string) {
     super(message);
@@ -131,23 +153,34 @@ async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 }
 
 /** Ask each frame on its own and wait for all of them, each for at most `timeoutMs`. Never throws. */
-export async function fanOut<T>(frameIds: number[], send: (frameId: number) => Promise<unknown>, accept: (r: unknown) => r is T, timeoutMs: number): Promise<FanOut<T>> {
+export async function fanOut<T>(
+  frameIds: number[],
+  send: (frameId: number) => Promise<unknown>,
+  accept: (r: unknown) => r is T,
+  timeoutMs: number,
+  onSettled?: (frameId: number, kind: FrameSettleKind) => void,
+): Promise<FanOut<T>> {
   const out: FanOut<T> = { asked: 0, answered: [], failed: [], gone: [], transportFailed: [], timedOut: [] };
   type Settled =
     | { kind: "answered"; frameId: number; reply: T }
     | { kind: "reply"; frameId: number; error: string }
     | { kind: "timeout"; frameId: number; error: string }
-    | { kind: "transport"; frameId: number; error: string };
+    | { kind: "transport"; frameId: number; error: string }
+    | { kind: "gone"; frameId: number; error: string };
   const settled = await Promise.all([...new Set(frameIds)].map(async (frameId): Promise<Settled> => {
+    let res: Settled;
     try {
       const r = await bounded(send(frameId), timeoutMs, `frame ${frameId}`);
-      if (accept(r)) return { kind: "answered", frameId, reply: r };
-      return { kind: "reply", frameId, error: errorText(r) ?? "malformed reply" };
+      if (accept(r)) res = { kind: "answered", frameId, reply: r };
+      else res = { kind: "reply", frameId, error: errorText(r) ?? "malformed reply" };
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
-      if (e instanceof FrameTimeoutError) return { kind: "timeout", frameId, error };
-      return { kind: "transport", frameId, error };
+      if (e instanceof FrameTimeoutError) res = { kind: "timeout", frameId, error };
+      else if (e instanceof FrameDisconnectError) res = { kind: "transport", frameId, error };
+      else res = { kind: "gone", frameId, error };
     }
+    try { onSettled?.(frameId, res.kind); } catch { /* callback errors must not break fanOut */ }
+    return res;
   }));
   for (const s of settled.sort((a, b) => a.frameId - b.frameId)) {
     if (s.kind === "answered") {
@@ -157,7 +190,7 @@ export async function fanOut<T>(frameIds: number[], send: (frameId: number) => P
       out.timedOut.push(s.frameId);
     } else if (s.kind === "reply") {
       out.failed.push({ frameId: s.frameId, error: s.error });
-    } else if (PORT_CLOSED.test(s.error)) {
+    } else if (s.kind === "transport") {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.transportFailed.push(s.frameId);
     } else {
@@ -219,6 +252,20 @@ export interface ToFramesOptions {
    * happens to show the same question: that would start two paid drafts.
    */
   frameId?: number;
+  /**
+   * Transport used to send one ToContent message to a specific frame (e.g. the background's port broker).
+   * Defaults to chrome.tabs.sendMessage when omitted.
+   */
+  send?(tabId: number, frameId: number, msg: ToContent, timeoutMs: number): Promise<unknown>;
+  /**
+   * Optional hook invoked right after scripting.executeScript injects content.js, allowing
+   * newly started content scripts to open their runtime ports before the second ask().
+   */
+  afterInject?(tabId: number, timeoutMs: number): Promise<void>;
+  /**
+   * Called immediately as each frame settles inside fanOut (answered, reply error, timeout, transport disconnect, or gone).
+   */
+  onFrameSettled?(frameId: number, kind: FrameSettleKind): void;
 }
 
 /** The one frame a field action may message. Throws when the id is not a frame id. */
@@ -244,6 +291,8 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   const target = tabId;
   const accept = ACCEPT[msg.type] as (r: unknown) => r is T;
   const to = (frameId: number): ToContent => opts.forFrame?.(frameId) ?? msg;
+  const sendOne = (frameId: number): Promise<unknown> =>
+    opts.send ? opts.send(target, frameId, to(frameId), timeoutMs) : chrome.tabs.sendMessage(target, to(frameId), { frameId });
   const askIds = (ids: readonly number[]): number[] => {
     const uniq = [...new Set(ids)];
     opts.beforeAsk?.(uniq);
@@ -251,11 +300,11 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
   };
   if (opts.frameId !== undefined) {
     const only = pinnedFrame(opts.frameId);
-    return fanOut(askIds([only]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    return fanOut(askIds([only]), sendOne, accept, timeoutMs, opts.onFrameSettled);
   }
   if (opts.origin !== undefined) {
     const ids = await bounded(opts.registered(target, opts.origin), timeoutMs, "the background's frame list");
-    const pinned = await fanOut(askIds(ids), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    const pinned = await fanOut(askIds(ids), sendOne, accept, timeoutMs, opts.onFrameSettled);
     if (pinned.asked === 0) throw new Error("the page that offered this is no longer open in the tab");
     return pinned;
   }
@@ -264,11 +313,12 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
       probeFrames(target, timeoutMs).catch((): number[] => []),
       bounded(opts.registered(target), timeoutMs, "the background's frame list").catch((): number[] => []),
     ]);
-    return fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    return fanOut(askIds([...probed, ...registered]), sendOne, accept, timeoutMs, opts.onFrameSettled);
   };
   const first = await ask();
   if (first.asked > 0) return first;
   await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content.js"] }), timeoutMs, "starting Vani on the page");
+  if (opts.afterInject) await opts.afterInject(target, timeoutMs);
   const second = await ask();
   if (second.asked === 0) throw new Error("Vani could not start on this page");
   return second;
@@ -299,6 +349,8 @@ export interface FrameStore {
 export interface FrameRegistry {
   /** A content script started in this frame (at `origin`, when known). `pageURL` is the browser's frame URL. The newest MAX_FRAMES_PER_TAB frames of a tab are kept. */
   add(tabId: number, frameId: number, origin?: string, pageURL?: string): Promise<void>;
+  /** Remove a single frame (e.g. when its runtime port disconnects). */
+  remove(tabId: number, frameId: number): Promise<void>;
   /** The tab's frames; with `origin`, only those registered at exactly that origin. */
   list(tabId: number, origin?: string): Promise<number[]>;
   /** Page URLs recorded for this tab's frames, in frame order. Empty when none were recorded. */
@@ -373,6 +425,24 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
         if (typeof u === "string") urls[String(f)] = u;
       }
       m[k] = { frames, at: now(), origins, urls };
+      await write(m);
+    }),
+    remove: (tabId, frameId) => locked(async () => {
+      const k = slot(tabId);
+      if (k === null || !isFrameId(frameId)) return;
+      const m = await read();
+      const entry = m[k];
+      if (!entry || !entry.frames.includes(frameId)) return;
+      const frames = entry.frames.filter(f => f !== frameId);
+      if (frames.length === 0) {
+        delete m[k];
+      } else {
+        const origins = { ...(entry.origins ?? {}) };
+        const urls = { ...(entry.urls ?? {}) };
+        delete origins[String(frameId)];
+        delete urls[String(frameId)];
+        m[k] = { frames, at: entry.at, origins, urls };
+      }
       await write(m);
     }),
     list: (tabId, origin) => locked(async () => {

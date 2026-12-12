@@ -96,6 +96,7 @@ describe("adversarial: sender shapes", () => {
     jobRow: { url: own }, jobKey: { url: own }, bootContent: {}, frameReady: {}, resumeGet: { url: own }, resumePreview: {},
     resumeShow: { name: "R.pdf", pdf: pdfOf(32) }, attachResume: { name: "R.pdf", pdf: pdfOf(32), pickedAt: "" },
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
+    toFrames: { msg: { type: "scan" } },
   };
 
   test("the manifest has one tabless context (the popup): no options page, offscreen document, side panel, devtools page or externally_connectable, in either build", () => {
@@ -108,8 +109,8 @@ describe("adversarial: sender shapes", () => {
     // build.ts spreads the same base into dist-chrome and dist-safari and adds only nativeMessaging, key and background.
     const build = readFileSync(join(import.meta.dir, "../build.ts"), "utf8");
     expect(build).not.toMatch(/externally_connectable|web_accessible|options_ui|side_panel|offscreen/);
-    for (const f of ["background.ts", "content.ts", "popup.ts", "nativeport.ts", "store.ts"]) {
-      expect(readFileSync(join(import.meta.dir, "../src", f), "utf8")).not.toMatch(/onMessageExternal|onConnectExternal|runtime\.onConnect\b/);
+    for (const f of ["background.ts", "content.ts", "popup.ts", "nativeport.ts", "store.ts", "frameport.ts"]) {
+      expect(readFileSync(join(import.meta.dir, "../src", f), "utf8")).not.toMatch(/onMessageExternal|onConnectExternal/);
     }
   });
 

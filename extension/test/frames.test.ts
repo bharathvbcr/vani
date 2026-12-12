@@ -8,7 +8,7 @@
 // - a message to a frame with no listener fails "Receiving end does not exist".
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  ACCEPT, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, contentListener, createFrameRegistry, fanOut, mergeFill, notAnswered, sumCaptures, toFrames,
+  ACCEPT, FrameDisconnectError, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, contentListener, createFrameRegistry, fanOut, mergeFill, notAnswered, sumCaptures, toFrames,
 } from "../src/frames";
 import { type CaptureReply, type FillReply, type ScanReply, SENDER_POLICY, TO_BACKGROUND, TO_CONTENT } from "../src/messages";
 import { MAX_RESUME_BYTES, toBase64 } from "../src/resume";
@@ -300,7 +300,7 @@ describe("attachResume and tabId across frames", () => {
         if (frameId === 0) return { outcomes: [filled("Email")] };
         if (frameId === 1) return { error: "content script failed" };
         if (frameId === 2) return never();
-        if (frameId === 3) throw new Error("The message port closed before a response was received.");
+        if (frameId === 3) throw new FrameDisconnectError("frame port disconnected");
         throw new Error("Safari: message could not be delivered to frame");
       },
       (x): x is FillReply => ACCEPT.fill(x),

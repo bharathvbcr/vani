@@ -140,7 +140,9 @@ export type ExtensionToBackground =
    */
   | { type: "fillRun"; overwrite?: boolean; typeahead?: boolean; tabId?: number }
   /** Explicit Submit this page from the popup, coordinated by the background across redirects. */
-  | { type: "submitPage"; armed: true; tabId?: number };
+  | { type: "submitPage"; armed: true; tabId?: number }
+  /** Route a non-gated ToContent request from the popup through the background's per-frame port broker. */
+  | { type: "toFrames"; msg: ToContent; tabId?: number; frameId?: number; timeoutMs?: number };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -261,6 +263,13 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   submitConfirm: () => true,
   submitUnconfirmed: () => true,
   submitClear: () => true,
+  toFrames: m => {
+    const c = checkToContent(m.msg);
+    if ("error" in c) return false;
+    return optTabId(m)
+      && (m.frameId === undefined || (typeof m.frameId === "number" && Number.isInteger(m.frameId) && m.frameId >= 0))
+      && (m.timeoutMs === undefined || (typeof m.timeoutMs === "number" && Number.isFinite(m.timeoutMs) && m.timeoutMs > 0 && m.timeoutMs <= 60_000));
+  },
 };
 
 /**
@@ -417,6 +426,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
   submitClear: PAGE,
+  toFrames: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };

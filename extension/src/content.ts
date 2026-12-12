@@ -35,7 +35,7 @@ import {
   buildSuggestRequest, runJob, runSuggest,
 } from "./suggestjob";
 import type { CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
-import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
+import { FILL_BUSY, connectFramePort, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { isUnsupportedSaveHost, unreadSite } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
@@ -2768,7 +2768,7 @@ if (!window.__vaniApply && !coveredByParent()) {
   // Every frame running this answers every message, an empty result included: the
   // popup asks each frame on its own and adds the answers up (frames.ts).
   const flow = applied;
-  chrome.runtime.onMessage.addListener(contentListener({
+  const listener = contentListener({
     scan,
     fill,
     submitPage: () => submitThisPage(),
@@ -2866,9 +2866,10 @@ if (!window.__vaniApply && !coveredByParent()) {
       });
       return { outcomes };
     },
-  }));
-  // The popup cannot list a cross-origin frame it may not script; this frame tells the background it is here.
-  void send({ type: "frameReady" }).catch(() => undefined);
+  });
+  chrome.runtime.onMessage.addListener(listener);
+  // Open a long-lived named port to the background for structural disconnect tracking and cross-origin frame discovery.
+  connectFramePort(listener);
   wireDocument(document);
   // The board card shows Stop while a crawl runs; the save row's crawl button and status line follow it.
   onCrawlState((active, text) => {

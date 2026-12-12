@@ -8,6 +8,7 @@ declare namespace chrome {
     /** `tab` is absent for an extension page such as the popup; `frameId` is 0 for a tab's top frame. */
     interface MessageSender { tab?: { id?: number; url?: string }; frameId?: number; url?: string; origin?: string }
     const lastError: { message?: string } | undefined;
+    const id: string | undefined;
     function sendMessage<T = unknown>(message: unknown): Promise<T>;
     /** The absolute URL of a file in this extension ("" gives its root, chrome-extension://<id>/). */
     function getURL(path: string): string;
@@ -15,14 +16,20 @@ declare namespace chrome {
     function getManifest(): { version: string };
     /** Callback form only: Chrome does not return a promise from this call. The reply is whatever JSON the host sent: check it before use. */
     function sendNativeMessage(application: string, message: object, cb: (response: unknown) => void): void;
-    /** A long-lived native port. While it is open Chrome keeps the service worker alive (Chrome 105+). */
+    /** A long-lived port (native or extension runtime). While open, Chrome keeps the service worker alive (Chrome 105+). */
     interface Port {
+      name?: string;
+      sender?: MessageSender;
       postMessage(message: object): void;
       disconnect(): void;
       onMessage: { addListener(cb: (message: unknown) => void): void };
       onDisconnect: { addListener(cb: () => void): void };
     }
+    function connect(connectInfo?: { name?: string }): Port;
     function connectNative(application: string): Port;
+    const onConnect: {
+      addListener(cb: (port: Port) => void): void;
+    };
     /**
      * `message` is whatever another part of the extension sent: check it (messages.ts) before use. Return true only when
      * sendResponse will be called later; Chrome then holds the sender's port open until it is.

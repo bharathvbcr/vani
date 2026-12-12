@@ -1,7 +1,7 @@
 // A frame whose message port has closed is not still writing. The shortcut must be able to send
 // again while the tab is still open. A sender timeout must not be what opens the gate.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { FILL_BUSY } from "../src/frames";
+import { FILL_BUSY, FrameDisconnectError } from "../src/frames";
 import { isFillReply } from "../src/messages";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -45,7 +45,7 @@ beforeAll(async () => {
         if ((msg as { type?: string }).type !== "fill") return {};
         const m = (opts?.frameId !== undefined ? frameMode[opts.frameId] : undefined) ?? mode;
         if (m === "hang") return new Promise(() => undefined);
-        if (m === "closed") throw new Error("The message port closed before a response was received.");
+        if (m === "closed") throw new FrameDisconnectError("frame port disconnected");
         if (m === "webkit-gone") throw new Error("Invalid call to tabs.sendMessage(). The frame was removed.");
         return { outcomes: [{ label: "Note", filled: true }] };
       },

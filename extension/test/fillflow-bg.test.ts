@@ -1,5 +1,6 @@
 // The tab-wide fill in the background: the empty-frame notice and toolbar badge, the counts a panel gets, and which frames reopen a closed panel.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { FrameDisconnectError } from "../src/frames";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 
@@ -146,7 +147,7 @@ describe("the notice is not sent when 'no fields' is not what the frames said", 
 
   test("one frame did not answer: its fields are unknown", async () => {
     await register(0, 3);
-    fillReply = id => { if (id === 3) throw new Error("The message port closed before a response was received."); return NO_FIELDS; };
+    fillReply = id => { if (id === 3) throw new FrameDisconnectError("frame port disconnected"); return NO_FIELDS; };
     await ask({ type: "fillRun" }, frame(0));
     await settle();
     expect(notices()).toEqual([]);

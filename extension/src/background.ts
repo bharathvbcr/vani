@@ -15,8 +15,8 @@ import {
   storageMode,
   updateBank,
 } from "./store";
-import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, senderContext } from "./messages";
-import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, checkToContent, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, senderContext } from "./messages";
+import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, type ToFramesOptions, createFramePortBroker, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
@@ -238,7 +238,7 @@ async function confirmOpened(tabId: number | undefined, reply: unknown): Promise
   if (name) {
     try {
       const r = await Promise.race([
-        chrome.tabs.sendMessage(tabId, { type: "resumeNoted", name } satisfies ToContent, { frameId: 0 }),
+        sendToFrame(tabId, 0, { type: "resumeNoted", name } satisfies ToContent, NOTE_MS),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error("note timeout")), NOTE_MS)),
       ]);
       shown = replyRecord(r)?.shown === true;
@@ -539,9 +539,9 @@ async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean;
   if (!rec || rec.status !== "pending") return null;
   let confirmed = false;
   try {
-    const r = await toFrames<{ confirmed: boolean }>(
+    const r = await toBrokerFrames<{ confirmed: boolean }>(
       { type: "checkConfirm" },
-      { registered: async () => [0], tabId, frameId: 0, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
+      { tabId, frameId: 0, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
     );
     confirmed = r.answered.some(a => a.reply.confirmed === true);
   } catch {
@@ -583,9 +583,9 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
   };
   pendingSubmitWaiters.set(tabId, onLoadDone);
   try {
-    const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
+    const r = await toBrokerFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
       { type: "submitPage", armed: true },
-      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000 },
+      { tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000 },
     );
     const sentReply = r.answered.map(a => a.reply).find(x => x?.sent === true);
     if (sentReply) return { sent: true };
@@ -650,51 +650,163 @@ const frameRegistry = createFrameRegistry({
     : undefined,
 });
 
+const hasPortTransport = (): boolean => typeof chrome.runtime?.onConnect?.addListener === "function";
+
+const framePortBroker = createFramePortBroker({
+  ownURL,
+  onConnect: (tabId, frameId, origin, url) => {
+    void frameRegistry.add(tabId, frameId, origin, url);
+  },
+  onDisconnect: (tabId, frameId) => {
+    settleFillFrame(tabId, frameId);
+    void frameRegistry.remove(tabId, frameId);
+  },
+});
+
+if (hasPortTransport()) {
+  chrome.runtime.onConnect.addListener(port => {
+    framePortBroker.handleConnect(port);
+  });
+}
+
+async function listRegisteredFrames(tabId: number, origin?: string): Promise<number[]> {
+  const [live, stored] = await Promise.all([
+    Promise.resolve(framePortBroker.list(tabId, origin)),
+    frameRegistry.list(tabId, origin).catch((): number[] => []),
+  ]);
+  return [...new Set([...stored, ...live])];
+}
+
+function sendToFrame(tabId: number, frameId: number, msg: ToContent, timeoutMs?: number): Promise<unknown> {
+  if (framePortBroker.has(tabId, frameId) || hasPortTransport()) {
+    return framePortBroker.send(tabId, frameId, msg, timeoutMs);
+  }
+  return chrome.tabs.sendMessage(tabId, msg, { frameId });
+}
+
+function toBrokerFrames<T>(msg: ToContent, opts: Omit<ToFramesOptions, "registered" | "send" | "afterInject"> = {}): Promise<FanOut<T>> {
+  return toFrames<T>(msg, {
+    ...opts,
+    registered: (tid, o) => listRegisteredFrames(tid, o),
+    send: (tid, fid, m, ms) => sendToFrame(tid, fid, m, ms),
+    ...(hasPortTransport() ? { afterInject: async (tid, ms) => { await framePortBroker.waitForTab(tid, Math.min(500, ms)); } } : {}),
+  });
+}
+
 /** Send to every frame of the active tab that runs Vani: the keyboard shortcut here, and the live check (test/live-bg.ts). */
 export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanOut<T>> {
-  return toFrames<T>(msg, { registered: tabId => frameRegistry.list(tabId), timeoutMs });
+  return toBrokerFrames<T>(msg, { timeoutMs });
 }
 
 /**
  * One fill per tab, shared by the shortcut and the popup. Check-and-set is synchronous.
- * A frame reply, including the reply budget elapsing, does not clear it. A frame whose message
- * port has closed is not writing, so that frame is settled the same way a gone frame is.
+ * A frame reply, including the reply budget elapsing, does not clear it. A frame whose runtime
+ * port disconnects, or that returns a reply error (FILL_BUSY / malformed), is settled immediately.
  * fillSettled clears a frame that did write, and top-level navigation or closing the tab clears the gate.
+ * In-flight lock metadata is persisted in chrome.storage.session with a bounded TTL so MV3 service
+ * worker restarts never leave stale locks permanently wedged.
  */
 
-type FillGate = { pending: Set<number>; sealed: boolean };
+const FILL_GATES_KEY = "vani.fillGates";
+const HYDRATED_FILL_GATE_TTL_MS = 60_000;
+
+interface StoredFillGate {
+  pending: number[];
+  sealed: boolean;
+  updatedAt: number;
+}
+
+type FillGate = { pending: Set<number>; sealed: boolean; updatedAt: number; hydrated?: boolean };
 const fillGates = new Map<number, FillGate>();
+const mutatedFillGateTabs = new Set<number>();
+
+function persistFillGates(): void {
+  if (!chrome.storage?.session) return;
+  const out: Record<string, StoredFillGate> = {};
+  for (const [tabId, gate] of fillGates) {
+    out[String(tabId)] = { pending: [...gate.pending], sealed: gate.sealed, updatedAt: gate.updatedAt };
+  }
+  void chrome.storage.session.set({ [FILL_GATES_KEY]: out }).catch(() => undefined);
+}
+
+async function hydrateFillGates(): Promise<void> {
+  if (!chrome.storage?.session) return;
+  try {
+    const raw = (await chrome.storage.session.get(FILL_GATES_KEY))[FILL_GATES_KEY];
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return;
+    const now = Date.now();
+    let pruned = false;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const tabId = Number(k);
+      if (!Number.isInteger(tabId) || tabId < 0) { pruned = true; continue; }
+      const e = v as Partial<StoredFillGate> | null;
+      if (!e || !Array.isArray(e.pending) || typeof e.updatedAt !== "number" || now - e.updatedAt > HYDRATED_FILL_GATE_TTL_MS) {
+        pruned = true;
+        continue;
+      }
+      const pending = e.pending.filter((id): id is number => typeof id === "number" && Number.isInteger(id) && id >= 0);
+      if (pending.length === 0) { pruned = true; continue; }
+      if (mutatedFillGateTabs.has(tabId) || fillGates.has(tabId)) continue;
+      // Hydrated gates are sealed so a worker restart mid-dispatch cannot leave an unsealed gate stuck.
+      fillGates.set(tabId, { pending: new Set(pending), sealed: true, updatedAt: e.updatedAt, hydrated: true });
+    }
+    if (pruned) persistFillGates();
+  } catch { /* session storage unavailable */ }
+}
+
+void hydrateFillGates();
 
 function claimFillGate(tabId: number): FillGate | null {
-  if (!Number.isInteger(tabId) || tabId < 0 || fillGates.has(tabId)) return null;
-  const gate: FillGate = { pending: new Set(), sealed: false };
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const existing = fillGates.get(tabId);
+  if (existing) {
+    if (existing.hydrated && Date.now() - existing.updatedAt > HYDRATED_FILL_GATE_TTL_MS) {
+      fillGates.delete(tabId);
+    } else {
+      return null;
+    }
+  }
+  mutatedFillGateTabs.add(tabId);
+  const gate: FillGate = { pending: new Set(), sealed: false, updatedAt: Date.now() };
   fillGates.set(tabId, gate);
+  persistFillGates();
   return gate;
 }
 
 function armFillFrames(tabId: number, gate: FillGate, frameIds: readonly number[]): void {
   if (fillGates.get(tabId) !== gate) return;
+  mutatedFillGateTabs.add(tabId);
   const next = new Set<number>();
   for (const id of frameIds) if (Number.isInteger(id) && id >= 0) next.add(id);
   gate.pending = next;
+  gate.updatedAt = Date.now();
+  persistFillGates();
 }
 
 function settleFillFrame(tabId: number, frameId: number, gate?: FillGate): void {
   const g = fillGates.get(tabId);
   if (!g || (gate !== undefined && g !== gate) || !Number.isInteger(frameId)) return;
+  mutatedFillGateTabs.add(tabId);
   g.pending.delete(frameId);
+  g.updatedAt = Date.now();
   if (g.sealed && g.pending.size === 0) fillGates.delete(tabId);
+  persistFillGates();
 }
 
 function sealFillGate(tabId: number, gate: FillGate): void {
   if (fillGates.get(tabId) !== gate) return;
+  mutatedFillGateTabs.add(tabId);
   gate.sealed = true;
+  gate.updatedAt = Date.now();
   if (gate.pending.size === 0) fillGates.delete(tabId);
+  persistFillGates();
 }
 
 function clearFillGate(tabId: number, gate?: FillGate): void {
   if (gate !== undefined && fillGates.get(tabId) !== gate) return;
+  mutatedFillGateTabs.add(tabId);
   fillGates.delete(tabId);
+  persistFillGates();
 }
 
 /**
@@ -743,7 +855,7 @@ async function noticeNoFields(tabId: number, r: FanOut<FillReply>): Promise<void
       return;
     }
     await markNoFields(tabId, true);
-    await fanOut([0], frameId => chrome.tabs.sendMessage(tabId, { type: "noFields" } satisfies ToContent, { frameId }), (x: unknown): x is { shown: boolean } => ACCEPT.noFields(x), STILL_FILLING_MS);
+    await fanOut([0], frameId => sendToFrame(tabId, frameId, { type: "noFields" } satisfies ToContent, STILL_FILLING_MS), (x: unknown): x is { shown: boolean } => ACCEPT.noFields(x), STILL_FILLING_MS);
   } catch { /* a notice is never worth failing a fill */ }
 }
 
@@ -766,15 +878,23 @@ async function markNoFields(tabId: number, on: boolean): Promise<void> {
 /** `reopenFrame`: the one frame whose closed panel this fill brings back (a panel's own press); the popup and the shortcut set `msg.reopen` for all. */
 async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply>> {
   try {
-    const r = await toFrames<FillReply>(msg, {
-      registered: id => frameRegistry.list(id),
+    const r = await toBrokerFrames<FillReply>(msg, {
       tabId,
       timeoutMs,
       beforeAsk: ids => armFillFrames(tabId, gate, ids),
+      onFrameSettled: (frameId, kind) => {
+        if (kind === "reply" || kind === "transport" || kind === "gone") {
+          settleFillFrame(tabId, frameId, gate);
+        }
+      },
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
     });
+    const timedOutSet = new Set(r.timedOut);
     for (const id of r.gone) settleFillFrame(tabId, id, gate);
     for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+    for (const f of r.failed) {
+      if (!timedOutSet.has(f.frameId)) settleFillFrame(tabId, f.frameId, gate);
+    }
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
@@ -815,8 +935,8 @@ async function fillActiveTab(): Promise<void> {
 /** Ask the frames of a tab to say, if they are the ones filling, that a press was refused. Registered frames only: nothing is injected for a notice. */
 async function noticeStillFilling(tabId: number): Promise<void> {
   try {
-    const ids = await frameRegistry.list(tabId);
-    await fanOut(ids, frameId => chrome.tabs.sendMessage(tabId, { type: "stillFilling" } satisfies ToContent, { frameId }), (r: unknown): r is { shown: boolean } => ACCEPT.stillFilling(r), STILL_FILLING_MS);
+    const ids = await listRegisteredFrames(tabId);
+    await fanOut(ids, frameId => sendToFrame(tabId, frameId, { type: "stillFilling" } satisfies ToContent, STILL_FILLING_MS), (r: unknown): r is { shown: boolean } => ACCEPT.stillFilling(r), STILL_FILLING_MS);
   } catch { /* a notice is never worth failing the shortcut */ }
 }
 
@@ -839,7 +959,7 @@ async function badge(tabId: number | undefined, show: boolean, text = "✓?", co
 /** Ask the top frame to show the question for a form that is in a frame. False when it cannot (no script there). */
 async function askTopToShow(tabId: number): Promise<boolean> {
   try {
-    const r = await chrome.tabs.sendMessage<{ shown?: boolean } | undefined>(tabId, { type: "appliedShow" } satisfies ToContent, { frameId: 0 });
+    const r = await sendToFrame(tabId, 0, { type: "appliedShow" } satisfies ToContent, STILL_FILLING_MS) as { shown?: boolean } | undefined;
     return r?.shown === true;
   } catch {
     return false;
@@ -876,6 +996,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
 });
 chrome.tabs.onRemoved.addListener(tabId => {
+  framePortBroker.disconnectTab(tabId);
   clearFillGate(tabId);
   tabLoading.delete(tabId);
   const waiter = pendingSubmitWaiters.get(tabId);
@@ -1202,7 +1323,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "frames": {
       const tabId = ctx.tabId;
-      return { frames: tabId === undefined ? [] : await frameRegistry.list(tabId) };
+      return { frames: tabId === undefined ? [] : await listRegisteredFrames(tabId) };
     }
     case "ingestJobs":
       // Only the contract's fields go to the host, whatever else the message carried.
@@ -1367,13 +1488,25 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // else the tab now shows (it may have navigated) or to a frame of another origin.
       const origin = ctx.origin;
       if (origin === null) return { error: "no origin" };
-      const r = await toFrames<FillReply>({
+      const r = await toBrokerFrames<FillReply>({
         type: "attachResume",
         name: file.name,
         pdf: msg.pdf,
         pickedAt: msg.pickedAt.slice(0, 40),
-      }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
+      }, { tabId, origin });
       return { outcomes: mergeFill(r) };
+    }
+    case "toFrames": {
+      const checked = checkToContent(msg.msg);
+      if ("error" in checked) return { error: checked.error, code: "bad_request" };
+      if (checked.msg.type === "fill" || checked.msg.type === "submitPage" || checked.msg.type === "attachResume") {
+        return { error: `${checked.msg.type} must use its own background message`, code: "bad_request" };
+      }
+      return toBrokerFrames(checked.msg, {
+        tabId: ctx.tabId,
+        frameId: msg.frameId,
+        timeoutMs: msg.timeoutMs,
+      });
     }
     default:
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.
