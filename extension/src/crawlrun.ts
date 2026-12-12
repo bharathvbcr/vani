@@ -35,16 +35,24 @@ export function progressText(p: CrawlProgress): string {
   return `Page ${p.done}: ${p.jobs} jobs so far…`;
 }
 
-/** A same-listing page fetched and parsed inert (no script runs, nothing loads), its size bounded. */
-function pageLoader(deps: CrawlRunDeps): PageDeps["load"] {
+/** A page fetched and parsed inert (no script runs, nothing loads), its size bounded. */
+function htmlLoader(deps: CrawlRunDeps, credentials: RequestCredentials = "omit"): PageDeps["load"] {
   const parse = deps.parseHtml ?? (typeof DOMParser === "undefined" ? undefined : (html: string) => new DOMParser().parseFromString(html, "text/html"));
   if (!parse) return undefined;
   const get = deps.http?.fetch ?? ((u: string, i: RequestInit) => globalThis.fetch(u, i));
   return async (url, signal) => {
-    const res = await get(url, { signal, credentials: "same-origin", redirect: "error", headers: { Accept: "text/html" } });
+    const res = await get(url, { signal, credentials, redirect: "error", headers: { Accept: "text/html" } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     if (!/html/i.test(res.headers.get("content-type") ?? "")) throw new Error("the page is not HTML");
     return parse(await readBody(res, MAX_PAGE_BYTES));
+  };
+}
+
+/** Separate pagination and detail loaders so detail fetches always omit browser credentials. */
+function pageLoader(deps: CrawlRunDeps): { load: PageDeps["load"]; loadDetail: PageDeps["loadDetail"] } {
+  return {
+    load: htmlLoader(deps, "omit"),
+    loadDetail: htmlLoader(deps, "omit"),
   };
 }
 
@@ -72,7 +80,7 @@ export async function runCrawlToVani(
     const r = scrapePageJobs(d, host, deps.profile, url);
     return { jobs: r.jobs.map(j => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.description || j.snippet, posted: j.posted })), unread: r.unread, ...(r.boardTotal !== undefined ? { boardTotal: r.boardTotal } : {}) };
   };
-  const loader = pageLoader(deps);
+  const { load, loadDetail } = pageLoader(deps);
   const abortSleep = (ms: number): Promise<void> => {
     if (deps.http) return deps.http.sleep(ms);
     if (signal.aborted) return Promise.resolve();
@@ -89,7 +97,7 @@ export async function runCrawlToVani(
       signal.addEventListener("abort", onAbort, { once: true });
     });
   };
-  const pageDeps: PageDeps = { scrape, load: loader, loadDetail: loader, sleep: abortSleep };
+  const pageDeps: PageDeps = { scrape, load, loadDetail, sleep: abortSleep };
   const company = workdayCompany(deps.doc); // the board's API does not name it
   onStatus(opts?.maxPages === 1 ? "Reading full descriptions…" : "Starting the crawl…");
   const report = await crawlListing(deps.doc, deps.pageUrl, pageDeps, {

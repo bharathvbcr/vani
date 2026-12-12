@@ -122,32 +122,36 @@ interface CompiledSkill {
 }
 
 // Precompile skill dictionary patterns once to eliminate RegExp re-compilation in hot extraction loops.
-// "ci/cd" loses its slash here as it does in the text (see normalizeSkillText); a skill with a
-// veto gets a global pattern so every occurrence can be judged, not just the first.
+// "ci/cd", "next.js", and "node.js" lose their punctuation here as they do in the text (see
+// normalizeSkillText); a skill with a veto gets a global pattern so every occurrence can be judged,
+// not just the first. Using a leading literal space instead of a lookbehind keeps literal-prefix
+// scanning fast, while keeping the trailing space as a lookahead lets consecutive identical tokens
+// match sequentially during matchAll.
 const COMPILED_SKILLS: readonly CompiledSkill[] = SKILL_DICTIONARY.map(skill => {
-  const escaped = skill.toLowerCase().replace(/\//g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = skill.toLowerCase().replace(/[/.]/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const veto = SKILL_VETOES.get(skill);
   return {
     canonical: canonicalSkill(skill),
     veto,
-    pattern: new RegExp(`(?<=[\\s,;.])(?:${escaped})(?=[\\s,;.])`, veto ? "gi" : "i"),
+    pattern: new RegExp(` ${escaped}(?= )`, veto ? "g" : ""),
   };
 });
 
-/** Lower-case the text and reduce it to the characters a skill is written with. Slash and hyphen
- *  forms of CI/CD and "go-to" are settled first, because the general pass turns every `/` and `-`
- *  into a space, which would leave "ci cd" unmatchable and "go to" indistinguishable from prose. */
+/** Lower-case the text and reduce it to the characters a skill is written with. Slash, hyphen,
+ *  and dot forms of CI/CD, "go-to", Next.js, and Node.js are settled first, because the general
+ *  pass turns every character outside [a-z0-9#+] into a space so single spaces delimit every token. */
 function normalizeSkillText(text: string): string {
   const lowered = text.toLowerCase()
     .replace(/\bci\s*[/-]\s*cd\b/g, "cicd")
-    .replace(/\bgo-to\b/g, "goto");
-  return ` ${lowered.replace(/[^a-z0-9#+.]+/g, " ")} `;
+    .replace(/\bgo-to\b/g, "goto")
+    .replace(/\b(next|node)\.js\b/g, "$1js");
+  return ` ${lowered.replace(/[^a-z0-9#+]+/g, " ")} `;
 }
 
 function hasUnvetoedMatch(t: string, { pattern, veto }: CompiledSkill): boolean {
   for (const m of t.matchAll(pattern)) {
-    const start = m.index;
-    const end = start + m[0].length;
+    const start = m.index + 1;
+    const end = start + m[0].length - 1;
     if (veto?.before?.test(t.slice(Math.max(0, start - 16), start))) continue;
     if (veto?.after?.test(t.slice(end, end + 32))) continue;
     return true;
