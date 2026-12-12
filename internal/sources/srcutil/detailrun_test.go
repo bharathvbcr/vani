@@ -328,7 +328,7 @@ func TestDetailStepCombinesHeldAndBadRowsWithoutDoubleCounting(t *testing.T) {
 	if len(sinkCalls) != 1 || sinkCalls[0] != 7 || sinkFirst[0] != "invalid datePosted" {
 		t.Fatalf("sink got %v %q, want [7] %q", sinkCalls, sinkFirst, "invalid datePosted")
 	}
-	// CountBadRows sees Total=30 once (not doubled), Skipped=2, Held=5.
+	// CountBadRows sees Total=30 (every listed row, once, not doubled), Skipped=2, Held=5.
 	if lc := count(); lc.Total != 30 || lc.Skipped != 2 || lc.Held != 5 || !lc.Used {
 		t.Fatalf("CountBadRows = %+v, want Total=30 Skipped=2 Held=5 Used=true", lc)
 	}
@@ -336,5 +336,181 @@ func TestDetailStepCombinesHeldAndBadRowsWithoutDoubleCounting(t *testing.T) {
 	want := DetailStats{Listed: 30, Refreshed: 18, Deferred: 5, Held: 5, Bad: 2}
 	if st != want {
 		t.Fatalf("Stats = %+v, want %+v", st, want)
+	}
+}
+
+func TestDetailStepBadRowBoundsAgainstFetchedNotListedRows(t *testing.T) {
+	errBad := errors.New("empty title")
+	isBad := func(err error) bool { return errors.Is(err, errBad) }
+
+	// 100 listed rows, 90 reused, 10 fetched: MaxGone(10) = 1 (not MaxGone(100) = 10).
+	var sinkCalls []int
+	ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	})
+	ctx, count := CountBadRows(ctx)
+
+	d, _ := stepOf(100, 10, 0, map[int]error{0: errBad})
+	d.BadRow = isBad
+	res, err := d.Run(ctx)
+	if err != nil || res.Bad != 1 || res.Fetched != 9 || res.Reused != 90 {
+		t.Fatalf("1 bad of 10 fetched: res=%+v err=%v", res, err)
+	}
+	if len(sinkCalls) != 1 || sinkCalls[0] != 1 {
+		t.Fatalf("sink got %v, want [1]", sinkCalls)
+	}
+	// The step's own bound is on the 10 fetched, but the listing's counter
+	// holds all 100 listed rows: the run's combined allowance is out of those.
+	if lc := count(); lc.Total != 100 || lc.Skipped != 1 || !lc.Used {
+		t.Fatalf("CountBadRows = %+v, want Total=100 Skipped=1 Used=true", lc)
+	}
+
+	// 2 bad of 10 fetched exceeds MaxGone(10) = 1 and must fail the board.
+	sinkCalls = nil
+	d, _ = stepOf(100, 10, 0, map[int]error{0: errBad, 1: errBad})
+	d.BadRow = isBad
+	_, err = d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	}))
+	if !errors.Is(err, errBad) || !strings.HasPrefix(err.Error(), "row 1: ") || len(sinkCalls) != 0 {
+		t.Fatalf("2 bad of 10 fetched: err=%v sink=%v", err, sinkCalls)
+	}
+}
+
+func TestDetailStepBadRowFailsWhenAllFetchedRowsAreBadWithNothingReused(t *testing.T) {
+	errBad := errors.New("empty title")
+	isBad := func(err error) bool { return errors.Is(err, errBad) }
+
+	// Single fetched row, nothing reused: bad row must fail the board and report nothing.
+	var sinkCalls []int
+	d, _ := stepOf(1, 1, 0, map[int]error{0: errBad})
+	d.BadRow = isBad
+	res, err := d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	}))
+	if !errors.Is(err, errBad) || !strings.HasPrefix(err.Error(), "row 0: ") || res.Bad != 1 || len(sinkCalls) != 0 {
+		t.Fatalf("single bad row with nothing reused: res=%+v err=%v sink=%v", res, err, sinkCalls)
+	}
+
+	// Single fetched bad row beside a reused posting succeeds and reports 1 bad row.
+	sinkCalls = nil
+	d, _ = stepOf(2, 1, 0, map[int]error{0: errBad})
+	d.BadRow = isBad
+	res, err = d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	}))
+	if err != nil || res.Bad != 1 || res.Reused != 1 || len(sinkCalls) != 1 || sinkCalls[0] != 1 {
+		t.Fatalf("single bad row beside reused: res=%+v err=%v sink=%v", res, err, sinkCalls)
+	}
+}
+
+func TestDetailStepMixedGoneAndBadRowWithNothingReusedFails(t *testing.T) {
+	errBad := errors.New("empty title")
+	isBad := func(err error) bool { return errors.Is(err, errBad) }
+
+	// 2 fetched rows, 0 reused: 1 gone + 1 bad -> neither exceeds MaxGone(2)=1,
+	// but nothing was answered or reused, so the board must fail with ErrNothingAnswered.
+	var sinkCalls []int
+	d, _ := stepOf(2, 2, 0, map[int]error{0: errRowGone, 1: errBad})
+	d.BadRow = isBad
+	d.DoneErr = func(err error) error { return fmt.Errorf("board: %w", err) }
+	res, err := d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	}))
+	if !errors.Is(err, ErrNothingAnswered) || !strings.HasPrefix(err.Error(), "board: ") || res.Gone != 1 || res.Bad != 1 || len(sinkCalls) != 0 {
+		t.Fatalf("mixed gone+bad with nothing reused: res=%+v err=%v sink=%v", res, err, sinkCalls)
+	}
+
+	// Same mix beside a reused posting succeeds and reports the bad row.
+	sinkCalls = nil
+	d, _ = stepOf(3, 2, 0, map[int]error{0: errRowGone, 1: errBad})
+	d.BadRow = isBad
+	res, err = d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	}))
+	if err != nil || res.Gone != 1 || res.Bad != 1 || res.Reused != 1 || len(sinkCalls) != 1 || sinkCalls[0] != 1 {
+		t.Fatalf("mixed gone+bad beside reused: res=%+v err=%v sink=%v", res, err, sinkCalls)
+	}
+}
+
+func TestDetailStepBadRowSucceedsWhenRateLimitKeepsStoredRows(t *testing.T) {
+	errBad := errors.New("empty title")
+	isBad := func(err error) bool { return errors.Is(err, errBad) }
+
+	// 2 fetched rows (1 new, 1 stored refresh), 0 reused: row 0 is bad, row 1 is
+	// rate limited and kept as stored (cutStored=1). The board must succeed with
+	// the stored posting and report the bad row.
+	var sinkCalls []int
+	d, _ := stepOf(2, 1, 1, map[int]error{0: errBad, 1: ErrRateLimited})
+	d.BadRow = isBad
+	res, err := d.Run(WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	}))
+	if err != nil {
+		t.Fatalf("bad row + rate-limit cutStored failed: %v", err)
+	}
+	if res.Bad != 1 || res.Unanswered != 1 || len(Postings(res.Slots)) != 1 || res.Slots[1].Key != "stored-1" {
+		t.Fatalf("res=%+v slots=%s", res, keysOf(res.Slots))
+	}
+	if len(sinkCalls) != 1 || sinkCalls[0] != 1 {
+		t.Fatalf("sink got %v, want [1]", sinkCalls)
+	}
+}
+
+func TestDetailStepZeroFetchStillReportsHeldRows(t *testing.T) {
+	rows := []DetailRow{
+		{ID: "u0", Stored: true, Unusable: true},
+		{ID: "u1", Stored: true, Unusable: true},
+	}
+	pl := PlanDetails(rows, 100, 0)
+	if len(pl.Fetch) != 0 || len(pl.Held) != 2 {
+		t.Fatalf("unexpected plan: %+v", pl)
+	}
+	var sinkCalls []int
+	ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+		sinkCalls = append(sinkCalls, skipped)
+	})
+	res, err := DetailStep{
+		Rows: len(rows), Plan: pl, CanDefer: true,
+		Fetch: func(context.Context, int) (*posting.Posting, error) {
+			t.Fatal("Fetch must not be called when Plan.Fetch is empty")
+			return nil, nil
+		},
+		Reuse: func(i int) posting.Posting { return posting.Posting{Key: posting.Key(fmt.Sprintf("s-%d", i))} },
+	}.Run(ctx)
+	if err != nil || res.Held != 2 || len(sinkCalls) != 1 || sinkCalls[0] != 2 {
+		t.Fatalf("zero-fetch held: res=%+v err=%v sink=%v", res, err, sinkCalls)
+	}
+}
+
+// The run bounds the rows a detail step skipped and the rows it skips later
+// (cmd/vani storableListing) together, out of the counter's total. That total
+// must be every listed row, not only the fetched ones: with 20 listed, 17
+// reused and 3 fetched of which 1 is bad, the step hands back 19 postings and
+// the combined allowance is MaxGone(20)=2, so one more unstorable row still
+// fits. Counting only the 3 fetched made it MaxGone(19)=1 and failed the board.
+func TestDetailStepCounterTotalsEveryListedRow(t *testing.T) {
+	errBad := errors.New("empty title")
+	ctx := WithBadRowSink(context.Background(), func(sources.Board, int, string) {})
+	ctx, count := CountBadRows(ctx)
+	d, _ := stepOf(20, 3, 0, map[int]error{1: errBad})
+	d.BadRow = func(err error) bool { return errors.Is(err, errBad) }
+	res, err := d.Run(ctx)
+	if err != nil || res.Bad != 1 || res.Reused != 17 || res.Fetched != 2 {
+		t.Fatalf("res=%+v err=%v, want Bad=1 Reused=17 Fetched=2", res, err)
+	}
+	lc := count()
+	if lc.Total != 20 || lc.Skipped != 1 {
+		t.Fatalf("CountBadRows = %+v, want Total=20 (every listed row) Skipped=1", lc)
+	}
+	listed := len(Postings(res.Slots))
+	if got := MaxGone(max(lc.Total, listed+lc.Skipped)); got != 2 {
+		t.Fatalf("combined allowance = MaxGone(%d) = %d, want MaxGone(20) = 2", max(lc.Total, listed+lc.Skipped), got)
+	}
+
+	// Without a counter on ctx the step runs as before.
+	d, _ = stepOf(20, 3, 0, nil)
+	if res, err := d.Run(context.Background()); err != nil || res.Fetched != 3 || res.Reused != 17 {
+		t.Fatalf("no counter: res=%+v err=%v", res, err)
 	}
 }

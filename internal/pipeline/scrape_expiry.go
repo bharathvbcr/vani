@@ -65,11 +65,14 @@ type ScrapeExpiryReport struct {
 }
 
 // scrapeSighting returns the latest trusted sighting timestamp of r at now.
-// It validates any legacy ScrapeSeenAtKey annotation with readStamp (rejecting
+// Shared by ExpireScrapes, SurfaceVisibility (via lastSightingOf), and
+// ReconcilePartial so expiry, visibility gating, and re-scrape throttling
+// apply identical timestamp validation rules.
+// It validates any ScrapeSeenAtKey annotation with readStamp (rejecting
 // malformed, ahead-of-clock, or pre-FirstSeen stamps), reads r.LastSighted
-// (falling back to r.LastEvent or r.FirstSeen when LastSighted is zero for
-// synthetic test records), and rejects timestamps more than MaxStampAhead past
-// now.
+// (falling back to ScrapeSeenAtKey, r.LastEvent, or r.FirstSeen when
+// LastSighted is zero for synthetic test records), and rejects timestamps
+// more than MaxStampAhead past now.
 func scrapeSighting(r ledger.Record, now time.Time) (time.Time, bool) {
 	var stamp time.Time
 	if r.Annotations[ScrapeSeenAtKey] != "" {

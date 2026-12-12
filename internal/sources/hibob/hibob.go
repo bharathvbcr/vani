@@ -49,7 +49,7 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 func (*source) ATS() posting.ATS { return posting.HiBob }
 
 type payload struct {
-	Ads *[]ad `json:"jobAdDetails"`
+	Ads *srcutil.DecodedSlice[ad] `json:"jobAdDetails"`
 }
 
 type ad struct {
@@ -105,7 +105,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	out := make([]posting.Posting, 0, len(ads))
 	keys := make(map[posting.Key]int, len(ads))
 	rows := srcutil.NewRows(ctx, b, len(ads))
-	for i, ad := range ads {
+	for i, r := range ads {
+		if r.Err != nil {
+			if ferr := rows.Bad(r.Err); ferr != nil {
+				return nil, fmt.Errorf("hibob %q: posting %d: %w", b.Token, i, ferr)
+			}
+			continue
+		}
+		ad := r.Value
 		p, err := ad.posting(b, seen)
 		if err != nil {
 			if ferr := rows.Bad(err); ferr != nil {

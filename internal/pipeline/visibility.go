@@ -116,20 +116,21 @@ func isPartialIngest(r ledger.Record, watched map[string]bool) bool {
 	return true
 }
 
-// lastSightingOf returns the best available sighting timestamp for r.
-// Folded ledger records carry LastSighted; synthetic test records that leave
-// LastSighted zero fall back to LastEvent, FirstSeen, then Posting.SeenAt.
-func lastSightingOf(r ledger.Record) time.Time {
-	if !r.LastSighted.IsZero() {
-		return r.LastSighted
+// lastSightingOf returns the best available trusted sighting timestamp for r
+// at now. It shares scrapeSighting's validation rules so folded LastSighted
+// (and legacy ScrapeSeenAtKey) takes precedence over r.LastEvent and
+// unreadable or future stamps fail safe.
+func lastSightingOf(r ledger.Record, now time.Time) (time.Time, bool) {
+	if seen, ok := scrapeSighting(r, now); ok {
+		return seen, true
 	}
-	if !r.LastEvent.IsZero() {
-		return r.LastEvent
+	if !r.LastSighted.IsZero() || r.Annotations[ScrapeSeenAtKey] != "" || !r.LastEvent.IsZero() || !r.FirstSeen.IsZero() {
+		return time.Time{}, false
 	}
-	if !r.FirstSeen.IsZero() {
-		return r.FirstSeen
+	if t := r.Posting.SeenAt; !t.IsZero() && !t.After(now.Add(MaxStampAhead)) {
+		return t, true
 	}
-	return r.Posting.SeenAt
+	return time.Time{}, false
 }
 
 // SurfaceVisibility checks whether r is currently verified as active for
@@ -152,7 +153,7 @@ func SurfaceVisibility(r ledger.Record, opts VisibilityOptions) VisibilityReason
 		if ttl == 0 {
 			ttl = DefaultPartialFreshnessTTL
 		}
-		if seen := lastSightingOf(r); !seen.IsZero() && !seen.After(opts.Now) && opts.Now.Sub(seen) > ttl {
+		if seen, ok := lastSightingOf(r, opts.Now); ok && !seen.After(opts.Now) && opts.Now.Sub(seen) > ttl {
 			return VisibilityPartialStale
 		}
 	}
