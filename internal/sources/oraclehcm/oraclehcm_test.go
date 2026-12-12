@@ -1202,3 +1202,98 @@ func TestATS(t *testing.T) {
 		t.Fatal("wrong ATS")
 	}
 }
+
+type funcDoer func(context.Context, *http.Request) (*http.Response, error)
+
+func (fn funcDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return fn(ctx, req)
+}
+
+func TestVerifySiteOption(t *testing.T) {
+	t.Run("200 live detail URL verifies site", func(t *testing.T) {
+		f := &fake{ids: ids(1)}
+		baseDoer := f.doer()
+		var probedURL string
+		d := funcDoer(func(ctx context.Context, req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.String(), "/hcmUI/CandidateExperience/") {
+				probedURL = req.URL.String()
+				return &http.Response{
+					StatusCode: 200,
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			}
+			return baseDoer.Do(ctx, req)
+		})
+		var gotStats Stats
+		s, err := NewWith(d, Options{
+			Stored:     func(sources.Board) []posting.Posting { return nil },
+			VerifySite: true,
+			Report:     func(_ sources.Board, st Stats) { gotStats = st },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := list(t, s, jpmc())
+		if err != nil || len(got) != 1 {
+			t.Fatalf("got %d postings, err %v", len(got), err)
+		}
+		if probedURL != got[0].URL {
+			t.Fatalf("probedURL = %q, want %q", probedURL, got[0].URL)
+		}
+		if gotStats.SiteUnverified || gotStats.SiteVerifyError != "" {
+			t.Fatalf("expected verified site, got %+v", gotStats)
+		}
+	})
+
+	t.Run("404 live detail URL sets SiteUnverified without failing board", func(t *testing.T) {
+		f := &fake{ids: ids(1)}
+		baseDoer := f.doer()
+		d := funcDoer(func(ctx context.Context, req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.String(), "/hcmUI/CandidateExperience/") {
+				return &http.Response{
+					StatusCode: 404,
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			}
+			return baseDoer.Do(ctx, req)
+		})
+		var gotStats Stats
+		s, err := NewWith(d, Options{
+			Stored:     func(sources.Board) []posting.Posting { return nil },
+			VerifySite: true,
+			Report:     func(_ sources.Board, st Stats) { gotStats = st },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := list(t, s, jpmc())
+		if err != nil || len(got) != 1 {
+			t.Fatalf("got %d postings, err %v (must not fail board)", len(got), err)
+		}
+		if !gotStats.SiteUnverified || !strings.Contains(gotStats.SiteVerifyError, "HTTP 404") {
+			t.Fatalf("expected SiteUnverified with HTTP 404, got %+v", gotStats)
+		}
+	})
+
+	t.Run("VerifySite disabled does not probe live detail URL", func(t *testing.T) {
+		f := &fake{ids: ids(1)}
+		var gotStats Stats
+		s, err := NewWith(f.doer(), Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st Stats) { gotStats = st },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := list(t, s, jpmc())
+		if err != nil || len(got) != 1 {
+			t.Fatalf("got %d postings, err %v", len(got), err)
+		}
+		if gotStats.SiteUnverified {
+			t.Fatalf("unexpected SiteUnverified when VerifySite is false: %+v", gotStats)
+		}
+	})
+}
+

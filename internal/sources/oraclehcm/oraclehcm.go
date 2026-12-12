@@ -56,6 +56,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -191,6 +192,12 @@ type Options struct {
 	Unusable func(k posting.Key) bool
 	// Report, when set, receives each board's counts, a failed board's too.
 	Report func(sources.Board, Stats)
+	// VerifySite, when true, probes one listed posting's live candidate-
+	// experience detail URL (publicURL) after listing succeeds. Oracle's REST
+	// endpoints ignore siteNumber, so a mistyped site still lists the tenant
+	// under broken job URLs; a failed probe sets Stats.SiteUnverified without
+	// failing the board.
+	VerifySite bool
 }
 
 // Stats counts what one List did. Every listed row is counted once, in
@@ -225,6 +232,11 @@ type Stats struct {
 	// Relocated reused rows were listed with a place other than the stored
 	// posting's, and were returned with the listed one.
 	Relocated int `json:"relocated,omitempty"`
+	// SiteUnverified is set when Options.VerifySite probed a listed posting's
+	// public job URL and could not verify the configured site number (non-2xx
+	// status or transport error).
+	SiteUnverified  bool   `json:"site_unverified,omitempty"`
+	SiteVerifyError string `json:"site_verify_error,omitempty"`
 }
 
 // NewWith returns the Oracle HCM source with the bounded detail step: stored
@@ -340,7 +352,35 @@ func (s *source) List(ctx context.Context, b sources.Board) (out []posting.Posti
 	// Set only for a board that lists: a failed one is not reconciled, so
 	// its unlisted rows age nothing.
 	st.Short = w.short
+	if s.opt != nil && s.opt.VerifySite && len(out) > 0 {
+		if verr := s.verifySiteURL(ctx, out[0].URL); verr != nil {
+			st.SiteUnverified = true
+			st.SiteVerifyError = verr.Error()
+		}
+	}
 	return out, nil
+}
+
+// verifySiteURL checks that a listed posting's public candidate-experience URL
+// answers HTTP 2xx. Oracle's REST APIs ignore siteNumber, so probing one live
+// detail URL catches a mistyped site number without failing the board.
+func (s *source) verifySiteURL(ctx context.Context, rawURL string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := s.d.Do(ctx, req)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d for %s", resp.StatusCode, rawURL)
+	}
+	return nil
 }
 
 // listURL is the request for one page of a term's listing; an empty term lists

@@ -188,14 +188,16 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	if runner != nil && runner.Notes != nil {
 		stopEarly = runner.Notes.Exhausted
 	}
+	vis := w.visibilityOptions(now())
 	p := pipeline.AdvancePlan{
-		Limit:     notesDrainLimit,
-		Workers:   workers,
-		Select:    sel,
-		Order:     w.orderNotesDrain,
-		QuietCap:  true,
-		Warn:      w.warnf,
-		StopEarly: stopEarly,
+		Limit:      notesDrainLimit,
+		Workers:    workers,
+		Select:     sel,
+		Visibility: &vis,
+		Order:      w.orderNotesDrain,
+		QuietCap:   true,
+		Warn:       w.warnf,
+		StopEarly:  stopEarly,
 	}
 	p.Progress = func(attempted, limit, eligible int) {
 		var activeWorkers int
@@ -407,7 +409,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 // readBoards assembles the board sources of a run and lists and reconciles every
 // configured board through them. The careers-page browser and its proxy live
 // for this listing only. The board report is kept for the run record.
-func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
+func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
 	// A board taken off the watchlist is never listed again, so its open
 	// postings close here, before the ledger is snapshotted for the listing.
 	removed, err := w.closeRemovedBoards(ctx, now())
@@ -542,10 +544,14 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	srcs[posting.Adzuna] = adz
 	// Oracle HCM costs a detail request per posting too, bounded the same way.
 	oc, err := oraclehcm.NewWith(d, oraclehcm.Options{
-		Stored:   storedFor,
-		Unusable: unusable.has,
+		Stored:     storedFor,
+		Unusable:   unusable.has,
+		VerifySite: true,
 		Report: func(b sources.Board, st oraclehcm.Stats) {
 			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			if st.SiteUnverified {
+				w.warnf("board %s/%s: Oracle HCM site number could not be verified against live detail URL (%s); Oracle ignores unknown site numbers in API requests, so a mistyped site still lists the tenant under broken job URLs", b.ATS, b.Token, st.SiteVerifyError)
+			}
 			w.noteBoardFetch(b, oracleFetch(st))
 		},
 	})
@@ -694,14 +700,20 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	})
 	var pageErr error
 	if w.hasPageBoard() {
-		src, stop, err := w.pageSource(ctx, d)
-		if err != nil {
-			// Page boards are skipped with a warning below; API boards still run.
-			w.warnf("careers-page boards disabled: %v", err)
-			pageErr = err
+		c, ok := d.(*egress.Client)
+		if !ok {
+			pageErr = errors.New("careers-page boards require an egress client")
+			w.warnf("careers-page boards disabled: %v", pageErr)
 		} else {
-			defer stop()
-			srcs[posting.Page] = src
+			src, stop, err := w.pageSource(ctx, c)
+			if err != nil {
+				// Page boards are skipped with a warning below; API boards still run.
+				w.warnf("careers-page boards disabled: %v", err)
+				pageErr = err
+			} else {
+				defer stop()
+				srcs[posting.Page] = src
+			}
 		}
 	}
 
