@@ -111,10 +111,14 @@ func (e *chargingExplainer) Explain(ctx context.Context, _ ledger.Record) (strin
 
 func seedDeferredBudget(t *testing.T, l *ledger.File, n int) []posting.Key {
 	t.Helper()
-	keys := make([]posting.Key, 0, n)
+	ps := make([]posting.Posting, n)
+	keys := make([]posting.Key, n)
 	for i := 0; i < n; i++ {
-		p := dupPost(t, fmt.Sprintf("%d", i+1), "Remote", longDesc+fmt.Sprintf(" #%d", i+1))
-		reconcileFunnel(t, l, p)
+		ps[i] = dupPost(t, fmt.Sprintf("%d", i+1), "Remote", longDesc+fmt.Sprintf(" #%d", i+1))
+		keys[i] = ps[i].Key
+	}
+	reconcileFunnel(t, l, ps...)
+	for _, p := range ps {
 		err := l.Append(ctx, ledger.Event{
 			V:      ledger.SchemaVersion,
 			At:     t0,
@@ -130,7 +134,6 @@ func seedDeferredBudget(t *testing.T, l *ledger.File, n int) []posting.Key {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys = append(keys, p.Key)
 	}
 	return keys
 }

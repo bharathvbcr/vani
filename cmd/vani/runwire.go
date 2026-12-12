@@ -91,9 +91,9 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 	case kindRun, kindInbox:
 		p.FillFunnel = true
 	case kindRescore:
-		p.Select, p.QuietCap = rescorable, true
+		p.Select, p.QuietCap, p.BypassVisibility = rescorable, true, true
 	case kindRescoreCoverage:
-		p.Select, p.QuietCap = pipeline.CoverageRescorable, true
+		p.Select, p.QuietCap, p.BypassVisibility = pipeline.CoverageRescorable, true, true
 	}
 	return p
 }
@@ -187,14 +187,16 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	if runner != nil && runner.Notes != nil {
 		stopEarly = runner.Notes.Exhausted
 	}
+	vis := w.visibilityOptions(now())
 	p := pipeline.AdvancePlan{
-		Limit:     notesDrainLimit,
-		Workers:   workers,
-		Select:    sel,
-		Order:     w.orderNotesDrain,
-		QuietCap:  true,
-		Warn:      w.warnf,
-		StopEarly: stopEarly,
+		Limit:      notesDrainLimit,
+		Workers:    workers,
+		Select:     sel,
+		Visibility: &vis,
+		Order:      w.orderNotesDrain,
+		QuietCap:   true,
+		Warn:       w.warnf,
+		StopEarly:  stopEarly,
 	}
 	p.Progress = func(attempted, limit, eligible int) {
 		var activeWorkers int
@@ -265,10 +267,14 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 		return pipeline.AdvanceReport{}, nil
 	}
 	plan := w.drainNotesPlan(runner)
+	var vis pipeline.VisibilityOptions
+	if plan.Visibility != nil {
+		vis = *plan.Visibility
+	}
 	recs := w.led.All()
 	hasDeferred := false
 	for _, r := range recs {
-		if plan.Select(r) {
+		if plan.Select(r) && (plan.BypassVisibility || pipeline.IsActiveForSurface(r, vis)) {
 			hasDeferred = true
 			break
 		}
@@ -293,13 +299,15 @@ func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
 	w.mu.Lock()
 	ttl := w.cfg.PartialFreshnessTTL()
 	var stale map[string]bool
-	if w.boards != nil && w.boards.stalePrefixes != nil {
+	computed := false
+	if w.boards != nil && w.boards.stalePrefixesComputed {
 		stale = w.boards.stalePrefixes
+		computed = true
 	}
 	stateDir := w.stateDir
 	w.mu.Unlock()
 	watched := w.wholeWatchlist()
-	if stale == nil {
+	if !computed {
 		stale = readStaleBoardPrefixes(stateDir, watched, at)
 	}
 	return pipeline.VisibilityOptions{
@@ -721,6 +729,7 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	boards.Stale, boards.StaleCount, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
 	if health != nil {
 		boards.stalePrefixes = stalePrefixesOf(health.doc, w.watchedBoards(), at)
+		boards.stalePrefixesComputed = true
 	}
 	for _, s := range boards.Stale {
 		w.warnf("stale board: %s", staleBoardLine(s, at))
