@@ -9,6 +9,7 @@ struct RetriageSection: View {
     let job: Job
     /// False while the note has focus: the shortcut then belongs to the note, as ⌘S and ⌘⌫ do.
     let shortcutEnabled: Bool
+    @State private var confirmClear = false
 
     private var retriage: RetriageModel { jobs.retriage }
     /// This posting's state; another posting's is not shown here.
@@ -35,6 +36,19 @@ struct RetriageSection: View {
             .cardStyle()
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Re-triage with Sonnet")
+            .onChange(of: job.key) { confirmClear = false }
+            .confirmationDialog(
+                "Clear Sonnet's reading?",
+                isPresented: $confirmClear,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Reading", role: .destructive) {
+                    retriage.clear(job)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Clearing removes Sonnet's paid reading for this posting and restores prior rankings. Nothing is spent.")
+            }
         }
     }
 
@@ -94,7 +108,7 @@ struct RetriageSection: View {
                     .font(.subheadline.weight(.semibold))
                 if stale != nil { Chip(text: "out of date", tint: .orange) }
                 Spacer()
-                Button("Clear", systemImage: "xmark.circle") { retriage.clear(job) }
+                Button("Clear", systemImage: "xmark.circle") { confirmClear = true }
                     .buttonStyle(.borderless)
                     .disabled(retriage.isBusy || retriage.otherBusy())
                     .accessibilityIdentifier("retriage.clear")

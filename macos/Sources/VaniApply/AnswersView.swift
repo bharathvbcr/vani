@@ -104,12 +104,32 @@ struct AnswersView: View {
     }
 }
 
+struct SheetErrorBanner: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.red)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
 struct AnswerEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let answer: Answer
     @State private var text = ""
     @State private var revealed = false
+    @State private var saveError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -130,15 +150,25 @@ struct AnswerEditor: View {
                     .font(.body)
                     .frame(minHeight: 120)
                     .border(.separator)
+                    .onChange(of: text) { saveError = nil }
             }
             Text(caption).font(.caption).foregroundStyle(.secondary)
+            if let saveError {
+                SheetErrorBanner(message: saveError)
+            }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
+                    saveError = nil
                     let key = answer.key
                     let saving = text
-                    Task { if await model.edit(key: key, text: saving) { dismiss() } }
+                    Task {
+                        switch await model.edit(key: key, text: saving, reportError: false) {
+                        case .success: dismiss()
+                        case let .failure(error): saveError = error.description
+                        }
+                    }
                 }
                     .keyboardShortcut(.defaultAction)
                     .disabled(answer.sensitivity == .selfID && !revealed)
@@ -163,6 +193,7 @@ struct AddAnswerSheet: View {
     @State private var question = ""
     @State private var kind: FieldKind = .text
     @State private var text = ""
+    @State private var saveError: String?
 
     private var sensitivity: Sensitivity {
         Classifier.classify(kind: kind, label: question, name: "", autocomplete: "")
@@ -180,13 +211,18 @@ struct AddAnswerSheet: View {
             Text("Add an answer").font(.headline)
             Form {
                 TextField("Question", text: $question, prompt: Text("as the form asks it, e.g. Notice period"))
+                    .onChange(of: question) { saveError = nil }
                 Picker("Kind", selection: $kind) {
                     ForEach(Editing.manualKinds, id: \.self) { Text($0.rawValue).tag($0) }
                 }
+                .onChange(of: kind) { saveError = nil }
             }
             Text(kind.isChoice ? "Choices to pick, one per line (matched to the form's options)" : "Answer")
                 .font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $text).frame(minHeight: 100).border(.separator)
+            TextEditor(text: $text)
+                .frame(minHeight: 100)
+                .border(.separator)
+                .onChange(of: text) { saveError = nil }
             switch sensitivity {
             case .secret:
                 Label(EditError.secret.description, systemImage: "lock.fill").foregroundStyle(.red).font(.callout)
@@ -203,20 +239,35 @@ struct AddAnswerSheet: View {
                         .font(.callout).foregroundStyle(.orange)
                     Spacer()
                     Button("Add as a wording of “\(existing.key)”") {
+                        saveError = nil
                         let label = question
                         let key = existing.key
-                        Task { if await model.addWording(label, to: key) { dismiss() } }
+                        Task {
+                            switch await model.addWording(label, to: key, reportError: false) {
+                            case .success: dismiss()
+                            case let .failure(error): saveError = error.description
+                            }
+                        }
                     }
                 }
+            }
+            if let saveError {
+                SheetErrorBanner(message: saveError)
             }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Add") {
+                    saveError = nil
                     let q = question
                     let k = kind
                     let body = text
-                    Task { if await model.add(question: q, kind: k, text: body) { dismiss() } }
+                    Task {
+                        switch await model.add(question: q, kind: k, text: body, reportError: false) {
+                        case .success: dismiss()
+                        case let .failure(error): saveError = error.description
+                        }
+                    }
                 }
                     .keyboardShortcut(.defaultAction)
                     .disabled(sensitivity == .secret || question.trimmingCharacters(in: .whitespaces).isEmpty)

@@ -630,16 +630,33 @@ final class JobsModel {
     /// This one write always re-lists: which postings the exclusion hides is vani's
     /// matching (company names normalised, and the config's other exclusion lists),
     /// over postings this page does not hold.
-    func excludeCompany(of job: Job, using exclusions: ExclusionsEditor) async {
+    @discardableResult
+    func excludeCompany(of job: Job, using exclusions: ExclusionsEditor) async -> Bool {
         let index = jobs.firstIndex { $0.key == job.key }
         if let problem = await exclusions.add(job.company, to: \.companies) {
             actionError = problem
-            return
+            return false
         }
         await refresh()
         if selection == job.key, pageIndex.byKey[job.key] == nil {
             selection = index.flatMap { jobs.isEmpty ? nil : jobs[min($0, jobs.count - 1)].key }
         }
+        return true
+    }
+
+    /// Removes a previously excluded company from `exclusions.lists.companies`,
+    /// waits for the save to settle, and refreshes the jobs list so its roles return.
+    func unexcludeCompany(_ company: String, using exclusions: ExclusionsEditor) async {
+        let target = company.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        exclusions.lists.companies.removeAll {
+            $0.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") == target
+        }
+        await exclusions.settled()
+        if exclusions.unsaved, let problem = exclusions.problem {
+            actionError = problem
+            return
+        }
+        await refresh()
     }
 
     /// Takes the single-flight flag for an export, including the alert and the save panel

@@ -9,8 +9,11 @@ import VaniApplyKit
 /// it is shown verbatim (never as Markdown) and only http(s) links open.
 struct JobsView: View {
     @Environment(JobsModel.self) private var jobs
+    @Environment(ExclusionsEditor.self) private var exclusions
     /// ⌘A asks which slice of the top of the list to re-triage. It is not the system's Select All.
     @State private var askTopTriage = false
+    @State private var jobToExclude: Job?
+    @State private var excludedCompanyUndo: String?
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
 
     var body: some View {
@@ -38,8 +41,29 @@ struct JobsView: View {
             }
             SavedSearchesSection()
             ActiveFiltersBar()
+            if let company = excludedCompanyUndo {
+                HStack(spacing: 8) {
+                    Text("Excluded \u{201C}\(company)\u{201D}. Unmarked roles are hidden and future runs will drop them.")
+                        .font(.callout)
+                    Spacer()
+                    Button("Undo") {
+                        let restore = company
+                        excludedCompanyUndo = nil
+                        Task { await jobs.unexcludeCompany(restore, using: exclusions) }
+                    }
+                    Button { excludedCompanyUndo = nil } label: {
+                        Image(systemName: "xmark").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.quaternary.opacity(0.6))
+                Divider()
+            }
             HSplitView {
-                JobList()
+                JobList(onRequestExclude: { jobToExclude = $0 })
                     .frame(minWidth: 300, idealWidth: 380, maxWidth: 560)
                 JobDetail()
                     .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
@@ -134,6 +158,26 @@ struct JobsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(verbatim: topTriagePrompt.message)
+        }
+        .confirmationDialog(
+            jobToExclude.map { "Exclude \u{201C}\($0.company)\u{201D}?" } ?? "",
+            isPresented: Binding(get: { jobToExclude != nil }, set: { if !$0 { jobToExclude = nil } }),
+            titleVisibility: .visible,
+            presenting: jobToExclude
+        ) { job in
+            Button("Exclude Company", role: .destructive) {
+                jobToExclude = nil
+                Task {
+                    if await jobs.excludeCompany(of: job, using: exclusions) {
+                        excludedCompanyUndo = job.company.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                jobToExclude = nil
+            }
+        } message: { job in
+            Text("Unmarked roles at \(job.company) will hide immediately and future runs will drop them. Roles you saved, applied to, or hid stay.")
         }
     }
 
@@ -1165,6 +1209,7 @@ private struct StaleRowsBanner: View {
 
 private struct JobList: View {
     @Environment(JobsModel.self) private var jobs
+    let onRequestExclude: (Job) -> Void
     static let hideDuplicatesKey = "jobs.hidePossibleDuplicates"
     /// Off by default: duplicates are noted on their rows, not removed.
     @AppStorage(JobList.hideDuplicatesKey) private var hideDuplicates = false
@@ -1256,7 +1301,7 @@ private struct JobList: View {
                                 jobs.jobs.filter { keys.contains($0.key) }
                             }
                             if picked.count == 1, let job = picked.first {
-                                JobMenu(job: job)
+                                JobMenu(job: job, onRequestExclude: onRequestExclude)
                             } else if picked.count > 1 {
                                 SelectionMenu(picked: picked)
                             }
@@ -1578,9 +1623,9 @@ func copyJobDetailsToPasteboard(job: Job, description: String? = nil) {
 
 /// The mark actions, shared by the row's context menu and the detail pane.
 private struct JobMenu: View {
-    @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(JobsModel.self) private var jobs
     let job: Job
+    let onRequestExclude: (Job) -> Void
 
     var body: some View {
         Button(job.mark == .saved ? "Unsave" : "Save", systemImage: "bookmark") { act(.saved) }
@@ -1617,7 +1662,7 @@ private struct JobMenu: View {
         // Exclude postings. Roles you saved, applied to or hid stay.
         if !job.company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Button("Exclude \u{201C}\(job.company)\u{201D}", systemImage: "nosign") {
-                Task { await jobs.excludeCompany(of: job, using: exclusions) }
+                onRequestExclude(job)
             }
             .help("Add this company to Settings › Exclude postings: Jobs hides its roles and the next run drops them.")
         }

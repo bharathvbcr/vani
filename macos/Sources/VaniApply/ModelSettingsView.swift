@@ -20,6 +20,7 @@ struct ModelSettingsSection: View {
     @State private var pasted: [String: String] = [:]
     @State private var stored: [String: Bool] = [:]
     @State private var keyProblem: String?
+    @State private var keyToRemove: ModelKeyItem?
 
     var body: some View {
         Section("Models") {
@@ -69,6 +70,22 @@ struct ModelSettingsSection: View {
             }
         }
         .task(id: client.configPath) { load() }
+        .confirmationDialog(
+            keyToRemove.map { "Remove \($0.title)?" } ?? "",
+            isPresented: Binding(get: { keyToRemove != nil }, set: { if !$0 { keyToRemove = nil } }),
+            titleVisibility: .visible,
+            presenting: keyToRemove
+        ) { item in
+            Button("Remove Key", role: .destructive) {
+                keyToRemove = nil
+                removeKey(item)
+            }
+            Button("Cancel", role: .cancel) {
+                keyToRemove = nil
+            }
+        } message: { item in
+            Text("This removes \(item.title) from your login Keychain. Used by \(item.usedBy.joined(separator: ", ")).")
+        }
     }
 
     @ViewBuilder
@@ -84,7 +101,7 @@ struct ModelSettingsSection: View {
                     .accessibilityLabel("\(item.title), paste to replace")
                 Button("Save") { saveKey(item) }
                     .disabled((pasted[item.service] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Remove") { removeKey(item) }
+                Button("Remove") { keyToRemove = item }
                     .disabled(stored[item.service] != true)
             }
         }
