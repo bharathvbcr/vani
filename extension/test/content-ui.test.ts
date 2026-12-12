@@ -90,11 +90,15 @@ describe("closing the panel sticks", () => {
   });
 
   test("watchUploads(document) is gated behind !window.__vaniApply && !coveredByParent()", () => {
+    // Since #168 the owning frame wires each same-origin document once through wireDocument, which is where
+    // watchUploads runs; the top document is wired only inside the startup guard.
     const guardStart = content.indexOf("if (!window.__vaniApply && !coveredByParent())");
-    const watchIdx = content.indexOf("watchUploads(document)");
+    const wireIdx = content.indexOf("wireDocument(document)");
     expect(guardStart).toBeGreaterThan(0);
-    expect(watchIdx).toBeGreaterThan(guardStart);
-    expect(content.match(/watchUploads\(document\)/g)?.length).toBe(1);
+    expect(wireIdx).toBeGreaterThan(guardStart);
+    expect(content.match(/wireDocument\(document\)/g)?.length).toBe(1);
+    expect(content.match(/watchUploads\(/g)?.length).toBe(1);
+    expect(between("function wireDocument(", "function wireDocuments(")).toContain("watchUploads(doc)");
   });
 });
 
