@@ -250,7 +250,8 @@ func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, ran
 	if survivor, ok := crossSurvivor(p, rank, idx, protected); !ok || survivor != p.Key {
 		return 0, nil
 	}
-	var evs []ledger.Event
+	var evs, reparents []ledger.Event
+	seen := map[posting.Key]bool{}
 	for _, k := range crossCandidates(p, idx) {
 		r, ok := l.Get(k)
 		if !ok || r.Status.Terminal() || protected != nil && protected(k) {
@@ -258,6 +259,10 @@ func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, ran
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
 			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key) + " (same role on another ats)"})
+		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
 	}
-	return appendBatched(ctx, l, evs)
+	demoted := len(evs)
+	evs = append(evs, reparents...)
+	n, err := appendBatched(ctx, l, evs)
+	return min(n, demoted), err
 }

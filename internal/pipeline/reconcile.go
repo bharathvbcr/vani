@@ -277,7 +277,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 		case !known:
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
-			if orig, why, ok := twinOf(p, now, idx, rc.protected); ok {
+			var orig posting.Key
+			if o, why, ok := twinOf(p, now, idx, rc.protected); ok {
+				orig = o
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
 				e.Reason = "duplicate of " + string(orig)
@@ -286,6 +288,17 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				}
 				s.Duplicate++
 				s.ListedDuplicate++
+			}
+			if orig != "" {
+				if reparents := reparentEvents(l, idx, p.Key, orig, now, nil); len(reparents) > 0 {
+					evs := make([]ledger.Event, 0, 1+len(reparents))
+					evs = append(evs, e)
+					evs = append(evs, reparents...)
+					if _, err := appendBatched(ctx, l, evs); err != nil {
+						return s, err
+					}
+					break
+				}
 			}
 			if err := l.Append(ctx, e); err != nil {
 				return s, err
@@ -696,7 +709,8 @@ func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx 
 	if err != nil || twinned[fk] {
 		return 0, nil
 	}
-	var evs []ledger.Event
+	var evs, reparents []ledger.Event
+	seen := map[posting.Key]bool{}
 	for _, k := range idx.weak[fk] {
 		if !sharesIdentity(p, idx.info[k]) {
 			continue // the tuple alone is not proof (reconcile_requisition.go)
@@ -707,8 +721,12 @@ func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx 
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,
 			Annotations: map[string]string{DuplicateOfKey: string(p.Key)}, Reason: "duplicate of " + string(p.Key)})
+		reparents = append(reparents, reparentEvents(l, idx, k, p.Key, now, seen)...)
 	}
+	demoted := len(evs)
+	evs = append(evs, reparents...)
 	n, err := appendBatched(ctx, l, evs)
+	n = min(n, demoted)
 	if err != nil {
 		return n, err
 	}

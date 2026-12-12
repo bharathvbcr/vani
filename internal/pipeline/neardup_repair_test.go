@@ -255,10 +255,15 @@ func TestNearDupRepairGuardrails(t *testing.T) {
 				t.Fatal(err)
 			}
 			rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
-			if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			// Legacy chain compaction (PR #157) may retarget empKey straight
+			// at the chain's root; the repair itself must write nothing.
+			if rep.WrongWayRepaired != 0 {
 				t.Fatalf("chain ending in %s: report %+v", st, rep)
 			}
 			wantStatus(t, l, empKey, posting.Duplicate)
+			if r, _ := l.Get(empKey); posting.Key(r.Annotations[DuplicateOfKey]) != liKey && posting.Key(r.Annotations[DuplicateOfKey]) != origEmp {
+				t.Fatalf("chain ending in %s: duplicate_of = %q", st, r.Annotations[DuplicateOfKey])
+			}
 		}
 	})
 

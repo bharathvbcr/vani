@@ -244,21 +244,23 @@ func TestReviveEventRememberedStatus(t *testing.T) {
 		listed     string // the listed text: "" is the same text
 		twin       posting.Key
 		wantStatus posting.Status
-		wantClear  bool // the event clears duplicate_from
+		wantClear  bool   // the event clears duplicate_from
+		wantFrom   string // if non-empty, the event writes this duplicate_from value
 	}{
-		{"no memory", "", false, "", "", posting.Live, false},
-		{"no memory, kept edit", "", false, near, "", posting.Live, false},
-		{"digested, same text", "digested", true, "", "", posting.Digested, true},
-		{"scored, same text", "scored", true, "", "", posting.Scored, true},
-		{"digested, changed text", "digested", true, other, "", posting.Live, true},
-		{"digested, kept edit", "digested", true, near, "", posting.Digested, true},
-		{"garbage", "not-a-status", true, "", "", posting.Live, true},
-		{"empty", "", true, "", "", posting.Live, true},
-		{"closed status", "dead", true, "", "", posting.Live, true},
-		{"duplicate", "duplicate", true, "", "", posting.Live, true},
-		{"retargeted, same text: still remembered", "digested", true, "", "gh:acme:2", posting.Duplicate, false},
-		{"retargeted, kept edit: still remembered", "digested", true, near, "gh:acme:2", posting.Duplicate, false},
-		{"retargeted, changed text", "digested", true, other, "gh:acme:2", posting.Duplicate, true},
+		{"no memory", "", false, "", "", posting.Live, false, ""},
+		{"no memory, kept edit", "", false, near, "", posting.Live, false, ""},
+		{"digested, same text", "digested", true, "", "", posting.Digested, true, ""},
+		{"scored, same text", "scored", true, "", "", posting.Scored, true, ""},
+		{"digested, changed text", "digested", true, other, "", posting.Live, true, ""},
+		{"digested, kept edit", "digested", true, near, "", posting.Digested, true, ""},
+		{"garbage", "not-a-status", true, "", "", posting.Live, true, ""},
+		{"empty", "", true, "", "", posting.Live, true, ""},
+		{"closed status", "dead", true, "", "", posting.Live, true, ""},
+		{"duplicate", "duplicate", true, "", "", posting.Live, true, ""},
+		{"retargeted, same text: still remembered", "digested", true, "", "gh:acme:2", posting.Duplicate, false, ""},
+		{"retargeted, kept edit: still remembered", "digested", true, near, "gh:acme:2", posting.Duplicate, false, ""},
+		{"retargeted, changed text: downgraded to live", "digested", true, other, "gh:acme:2", posting.Duplicate, false, string(posting.Live)},
+		{"retargeted, garbage: cleared", "not-a-status", true, "", "gh:acme:2", posting.Duplicate, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listed := p
@@ -273,9 +275,11 @@ func TestReviveEventRememberedStatus(t *testing.T) {
 			if cleared := has && v == ""; cleared != tc.wantClear {
 				t.Fatalf("duplicate_from in the event: %q (present %v), want cleared=%v", v, has, tc.wantClear)
 			}
-			// Kept means kept as it was: the event omits it or writes the
-			// remembered value again, never another status.
-			if !tc.wantClear && has && v != tc.from {
+			if tc.wantFrom != "" {
+				if !has || v != tc.wantFrom {
+					t.Fatalf("duplicate_from in the event: %q (present %v), want %q", v, has, tc.wantFrom)
+				}
+			} else if !tc.wantClear && has && v != tc.from {
 				t.Fatalf("duplicate_from in the event: %q, want it omitted or %q", v, tc.from)
 			}
 		})
