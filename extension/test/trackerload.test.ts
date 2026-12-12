@@ -28,4 +28,14 @@ describe("tracker load events", () => {
     expect(s.flushReads).toBeGreaterThan(0);
     expect(s.flushFresh, "Save compares against the bank as it is now").toEqual([true]);
   });
+
+  test("detaching a ShadowRoot, pruning observers, and reattaching the same ShadowRoot re-wires listeners and captures input", async () => {
+    const s = await run();
+    expect(s.srWiredBeforeDetach).toBe(true);
+    expect(s.srPrunedListeners).toBe(0);
+    expect(s.srPrunedDisconnected).toBe(true);
+    expect(s.srRewiredListeners).toBe(true);
+    expect(s.srRewiredObserver).toBe(true);
+    expect(s.srCapturedAfterReattach).toBe(true);
+  });
 });

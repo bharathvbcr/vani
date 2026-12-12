@@ -787,6 +787,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       if (!isStaleRoot(r)) continue;
       mo.disconnect();
       observers.delete(r);
+      wired.delete(r);
       const offs = rootCleanups.get(r);
       if (offs) {
         for (const c of offs) c();

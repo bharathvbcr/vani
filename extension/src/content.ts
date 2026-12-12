@@ -827,10 +827,10 @@ function getUi(): Ui {
   return u;
 }
 
-/** Tear down the shadow host, timers, and observers once dock, notices, and overlay are all empty. */
+/** Tear down the shadow host, timers, and observers once dock, notices, overlay, and live region are all empty. */
 function destroyIdleUi(): void {
   if (!ui) return;
-  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0) return;
+  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0 || (ui.live.textContent ?? "") !== "") return;
   ui.destroy();
   ui = null;
 }
@@ -2282,13 +2282,14 @@ function announceFieldStatus(target: HTMLElement): void {
 
 function clearFieldAnnouncement(): void {
   ui?.announce("");
+  destroyIdleUi();
 }
 
 function showFieldTooltip(target: HTMLElement): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
-  hideFieldTooltip();
+  hideFieldTooltip(true);
   const u = getUi();
   const tone: BadgeTone = fillType === "ok" ? "ok" : "rev";
   tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why, tone);
@@ -2312,14 +2313,14 @@ function showFieldTooltip(target: HTMLElement): void {
   u.placeTip(left, top);
 }
 
-function hideFieldTooltip(): void {
+function hideFieldTooltip(replacing = false): void {
   cancelHideTooltip();
   tipHovered = false;
   tipTarget = null;
   if (!tipEl) return;
   tipEl.remove();
   tipEl = null;
-  destroyIdleUi();
+  if (!replacing) destroyIdleUi();
 }
 
 const tooltipDocs = new WeakSet<Document>();
@@ -2350,9 +2351,8 @@ function wireTooltips(doc: Document): void {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
     if (!target || target === tipDismissedTarget) return;
     cancelHideTooltip();
+    if (!(tipTarget === target && tipEl)) showFieldTooltip(target);
     announceFieldStatus(target);
-    if (tipTarget === target && tipEl) return;
-    showFieldTooltip(target);
   }, true);
   doc.addEventListener("focusout", (e: FocusEvent) => {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
@@ -2882,3 +2882,5 @@ if (!window.__vaniApply && !coveredByParent()) {
 
   void scheduleScan();
 }
+
+export const __tooltipTest = { wireTooltips, getUi: () => ui };
