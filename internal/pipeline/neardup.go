@@ -572,7 +572,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	if !opt.SkipRepair {
 		var repairedN int
 		var err error
-		repaired, repairedN, err = repairWrongWayFolds(ctx, led, all, now, opt.Protected)
+		repaired, repairedN, err = repairWrongWayFolds(ctx, led, all, now, opt.Protected, opt.WorkedOn)
 		rep.WrongWayRepaired = repairedN
 		rep.Written += repairedN
 		if err != nil {

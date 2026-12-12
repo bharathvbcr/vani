@@ -49,9 +49,10 @@ func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, 
 
 func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (posting.Key, string, bool) {
 	// Rule 1: a link exactly one live ATS-keyed record carries. An employer-tier
-	// ATS posting beats a non-terminal, unprotected job-board record.
+	// posting (including weak-keyed employer careers pages) does not fold onto a
+	// non-terminal, unprotected job-board record.
 	if found, ok := bruteURLClaim(p, existing); ok {
-		if weakKey(p.Key) || tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
+		if tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
 			return found.Key, "same url", true
 		}
 	}
@@ -69,6 +70,7 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 		}
 		for _, r := range existing {
 			if t, ok := tupleOf(r.Posting); ok && !weakKey(r.Key) && t == fk && r.Status != posting.Dead && bruteShares(p, r.Posting, r.Key) {
+				target, status := r.Key, r.Status
 				if r.Status == posting.Duplicate {
 					visited := map[posting.Key]bool{}
 					cur := r.Key
@@ -87,12 +89,16 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 					if cur == "" {
 						continue
 					}
-					if rootRec, exists := byKey[cur]; !exists || rootRec.Status == posting.Dead {
+					rootRec, exists := byKey[cur]
+					if !exists || rootRec.Status == posting.Dead {
 						continue
 					}
-					return cur, "", true
+					target, status = cur, rootRec.Status
 				}
-				return r.Key, "", true
+				if tierOf(p.Key) < identityTier(target, status, nil) {
+					continue
+				}
+				return target, "", true
 			}
 		}
 		return "", "", false

@@ -217,13 +217,20 @@ func urlKeys(p posting.Posting) []string {
 	return out
 }
 
+// settledJobBoardSurvivor reports whether a job-board record is settled
+// (terminal, including Digested, or protected) and must not be demoted or
+// flipped by an employer posting.
+func settledJobBoardSurvivor(k posting.Key, status posting.Status, protected func(posting.Key) bool) bool {
+	return status.Terminal() || (protected != nil && protected(k))
+}
+
 // identityTier is the exact-identity survivor tier of an existing record:
 // tierJobBoard for a non-terminal, unprotected job-board record (which an
-// employer-tier ATS posting beats), and tierEmployer for an employer record or
-// a settled/protected job-board record (which exact-identity never demotes or
+// employer-tier posting beats), and tierEmployer for an employer record or a
+// settled/protected job-board record (which exact-identity never demotes or
 // flips).
 func identityTier(k posting.Key, status posting.Status, protected func(posting.Key) bool) int8 {
-	if tierOf(k) == tierJobBoard && !status.Terminal() && (protected == nil || !protected(k)) {
+	if tierOf(k) == tierJobBoard && !settledJobBoardSurvivor(k, status, protected) {
 		return tierJobBoard
 	}
 	return tierEmployer
@@ -263,7 +270,7 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, protected func(p
 	}
 	if weakKey(p.Key) {
 		if fk, err := posting.FallbackKey(p.Company, p.Title, p.Location); err == nil {
-			if k, found := idx.atsTwinSharing(p, fk); found {
+			if k, found := idx.atsTwinSharing(p, fk, protected); found {
 				return k, "", true
 			}
 		}
@@ -301,14 +308,16 @@ func urlClaim(p posting.Posting, idx *ledgerIndex) (posting.Key, bool) {
 }
 
 // urlTwin is rule 1. Two of p's links naming different records name none.
-// An employer-tier ATS posting beats a non-terminal, unprotected job-board
-// record (markURLTwins demotes the job-board record when p is written live).
+// An employer-tier posting (including a weak-keyed employer careers page) does
+// not fold onto a non-terminal, unprotected job-board record (markURLTwins
+// demotes the job-board record when an ATS-keyed employer posting is written
+// live).
 func urlTwin(p posting.Posting, idx *ledgerIndex, protected func(posting.Key) bool) (posting.Key, bool) {
 	found, ok := urlClaim(p, idx)
 	if !ok {
 		return "", false
 	}
-	if !weakKey(p.Key) && tierOf(p.Key) < identityTier(found, idx.info[found].status, protected) {
+	if tierOf(p.Key) < identityTier(found, idx.info[found].status, protected) {
 		return "", false
 	}
 	return found, true
