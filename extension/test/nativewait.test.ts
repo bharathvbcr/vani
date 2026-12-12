@@ -88,6 +88,25 @@ describe("budgeted", () => {
     expect(calls, "the second call was never made").toEqual([3000]);
   });
 
+  test("a transport whose own limit (the budget) fires before the cut is still the cut, not its timeout's reply", async () => {
+    // The port's retry of a failed connect re-reads Date.now() and can arm its timer 1 ms short of the budget's, so its "timed
+    // out" (native()'s unreachable reply) settles at the moment of the cut, before the cut's own timer has run. That race
+    // decided resumeGet's reply in fillbudget-bg.test.ts on about half of solo runs. Here it is made to happen every time: the
+    // transport's timer is armed 1 ms short and, as a real clock does, the clock it settles on already reads the cut.
+    const unreachable = { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
+    const t0 = Date.now();
+    const call = budgeted((_m, ms) => new Promise(res => { setTimeout(() => { jest.setSystemTime(t0 + 200); res(unreachable); }, ms - 1); }), 200);
+    const a = settled(call({ op: "resumeGet" }, 10_000));
+    await advance(199);
+    expect(a.done, "settled on the transport's timer, before the cut's").toBe(true);
+    expect(a.value).toEqual(DEADLINE_REPLY);
+  });
+
+  test("an error reply inside the budget is still that reply", async () => {
+    const unreachable = { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
+    expect(await budgeted(async () => unreachable, 200)({ op: "resumeGet" }, 10_000)).toEqual(unreachable);
+  });
+
   test("a call whose own limit is shorter keeps it", async () => {
     const calls: number[] = [];
     const call = budgeted(async (_m, ms) => { calls.push(ms); return "ok"; }, 12_000);

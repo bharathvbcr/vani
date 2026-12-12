@@ -246,3 +246,80 @@ func TestDigestRecoveryAfterCleanReconcile(t *testing.T) {
 		t.Fatalf("recovered posting must surface in digest, got %v", keys)
 	}
 }
+
+func TestDigestSuppressesDeferredScrapes(t *testing.T) {
+	ctx := context.Background()
+	l, err := ledger.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open ledger: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+
+	t0 := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	liBoard := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "Acme"}
+	newKey, err := posting.PageKey(liBoard.Token, "https://www.linkedin.com/jobs/view/7001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digKey, err := posting.PageKey(liBoard.Token, "https://www.linkedin.com/jobs/view/7002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newScrape := posting.Posting{
+		Key: newKey, ATS: posting.Page, Company: "Acme", Title: "Deferred New Scrape",
+		Location: "Remote", URL: "https://www.linkedin.com/jobs/view/7001", Description: "Build Go services",
+	}
+	digScrape := posting.Posting{
+		Key: digKey, ATS: posting.Page, Company: "Acme", Title: "Deferred Digested Scrape",
+		Location: "Remote", URL: "https://www.linkedin.com/jobs/view/7002", Description: "Build Go platforms",
+	}
+	ghBoard := sources.Board{ATS: posting.Greenhouse, Token: "acme", Company: "Acme"}
+	freshATS := posting.Posting{
+		Key: "gh:acme:7003", ATS: posting.Greenhouse, Company: "Acme", Title: "Active ATS Role",
+		Location: "Remote", URL: "https://boards.greenhouse.io/acme/jobs/7003", Description: "Build Go systems",
+	}
+
+	rc := pipeline.NewReconciler(l)
+	if _, err := rc.ReconcilePartial(ctx, liBoard, []posting.Posting{newScrape, digScrape}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rc.Reconcile(ctx, ghBoard, []posting.Posting{freshATS}, t0); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range []ledger.Event{
+		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: newKey, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "90"}},
+		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: digKey, Status: posting.Digested, Annotations: map[string]string{ledger.AnnRank: "85"}},
+		{V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: freshATS.Key, Status: posting.Explained, Annotations: map[string]string{ledger.AnnRank: "80"}},
+	} {
+		if err := l.Append(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Day 31: ExpireScrapes defers both scrapes (moving LastEvent to day31 while preserving old ScrapeSeenAtKey).
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := pipeline.ExpireScrapes(ctx, l, day31, pipeline.ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deferred != 2 || rep.Expired != 0 {
+		t.Fatalf("day 31 ExpireScrapes = %+v, want Deferred=2 Expired=0", rep)
+	}
+
+	md, keys, shown := RenderShown(l.All(), nil, day31, Counts{}, Options{
+		TopOpen:             5,
+		ExploreBelowFold:    5,
+		PartialFreshnessTTL: pipeline.DefaultPartialFreshnessTTL,
+	})
+	if len(keys) != 1 || keys[0] != freshATS.Key {
+		t.Fatalf("new keys = %v, want [%s]", keys, freshATS.Key)
+	}
+	for _, s := range shown {
+		if s.Key == newKey || s.Key == digKey {
+			t.Fatalf("deferred scrape %s surfaced in digest section %q", s.Key, s.Section)
+		}
+	}
+	if strings.Contains(md, "Deferred New Scrape") || strings.Contains(md, "Deferred Digested Scrape") {
+		t.Fatalf("deferred scrape appeared in digest markdown:\n%s", md)
+	}
+}

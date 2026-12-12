@@ -10,8 +10,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bharathvbcr/Vani/internal/autofill"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 const (
@@ -68,6 +71,16 @@ func loadJarvisContactMap(ctx context.Context) (map[string]string, error) {
 		values[key] = text
 	}
 	return values, nil
+}
+
+// loadJarvisContacts reads stored Jarvis contact values as autofill answers
+// for local PII containment when Jarvis is configured.
+func loadJarvisContacts(ctx context.Context, caller string) ([]autofill.Answer, error) {
+	values, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", caller, err)
+	}
+	return autofill.ContactAnswers(values), nil
 }
 
 // jarvisContactStrings extracts deterministic, deduplicated owner scrubbing
@@ -160,4 +173,43 @@ func combineOwnerStrings(primary, secondary []string) []string {
 	out = append(out, primary...)
 	out = append(out, secondary...)
 	return out
+}
+
+// combineIdentifyingMatchers returns a predicate matching either a or b, or nil
+// when neither predicate is set.
+func combineIdentifyingMatchers(a, b func(string) bool) func(string) bool {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	default:
+		return func(s string) bool { return a(s) || b(s) }
+	}
+}
+
+// identifyingMatcherFrom builds a combined identifying-word predicate from
+// already-loaded track words and Jarvis contact values.
+func identifyingMatcherFrom(words track.Words, jarvisValues map[string]string) func(string) bool {
+	return combineIdentifyingMatchers(
+		ownerWordsMatcher(words, jarvisValues),
+		autofill.IdentifyingMatcher(autofill.ContactAnswers(jarvisValues)),
+	)
+}
+
+// loadIdentifyingMatcher combines owner identifying words from
+// identifying-words.txt (when present) with Jarvis contact identifying words
+// (when VANI_JARVIS_* is configured). Fails closed with jarvisio.CodeUnavailable
+// when Jarvis is configured and unreadable, and with codeConfig when
+// identifying-words.txt is unreadable.
+func (e *env) loadIdentifyingMatcher(ctx context.Context, cfg config.Config, caller string) (func(string) bool, string, error) {
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("%s: %w", caller, err)
+	}
+	jarvisValues, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return nil, jarvisio.CodeUnavailable, fmt.Errorf("%s: %w", caller, err)
+	}
+	return identifyingMatcherFrom(words, jarvisValues), "", nil
 }

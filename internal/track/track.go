@@ -341,6 +341,12 @@ func BuiltinWords() Words {
 	return w
 }
 
+// OwnerTerms returns a copy of the owner's raw terms loaded from WordsFile.
+// Callers must never log, print, or persist these values.
+func (w Words) OwnerTerms() []string {
+	return slices.Clone(w.owner)
+}
+
 // OwnerOnly returns a Words matching only the owner's identifying terms from
 // WordsFile (without built-in target-summary terms such as "visa" or
 // "nonprofit"), so untrusted job postings can be scrubbed for owner PII

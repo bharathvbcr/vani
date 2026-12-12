@@ -133,7 +133,12 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	if err != nil {
 		return draft.Result{}, codeConfig, err
 	}
-	d, code, err := e.drafterWithContacts(ctx, cfg, p, 0, jarvisValues)
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return draft.Result{}, codeConfig, fmt.Errorf("draft: %w", err)
+	}
+	hasIdentifying := identifyingMatcherFrom(words, jarvisValues)
+	d, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying)
 	if err != nil {
 		return draft.Result{}, code, err
 	}
@@ -153,21 +158,19 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 // configured) and builds a drafter on p. timeout 0 is the package default. On
 // failure it returns the reply code to report.
 func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration) (*draft.Drafter, string, error) {
-	jarvisValues, err := loadJarvisContactMap(ctx)
+	hasIdentifying, code, err := e.loadIdentifyingMatcher(ctx, cfg, "draft")
 	if err != nil {
-		return nil, jarvisio.CodeUnavailable, fmt.Errorf("draft: %w", err)
+		return nil, code, err
 	}
-	return e.drafterWithContacts(ctx, cfg, p, timeout, jarvisValues)
+	return e.drafterWithIdentifying(ctx, cfg, p, timeout, hasIdentifying)
 }
 
-func (e *env) drafterWithContacts(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, jarvisValues map[string]string) (*draft.Drafter, string, error) {
+// drafterWithIdentifying builds a drafter with a preloaded identifying-word
+// matcher so callers such as `vani draft` and `vani suggest` share one Jarvis contact load.
+func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, hasIdentifying func(string) bool) (*draft.Drafter, string, error) {
 	// Whichever way cfg was built, its note is checked before a prompt can be.
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
 		return nil, codeConfig, err
-	}
-	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
-	if err != nil {
-		return nil, codeConfig, fmt.Errorf("draft: %w", err)
 	}
 	var evidence []draft.Evidence
 	if cfg.KB.Bank != "" && cfg.KB.RKB != "" {
@@ -180,7 +183,7 @@ func (e *env) drafterWithContacts(ctx context.Context, cfg config.Config, p llm.
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: ownerWordsMatcher(words, jarvisValues)}, evidence)
+	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: hasIdentifying}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}

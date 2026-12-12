@@ -500,6 +500,21 @@ type Exchange struct {
 	Body   []byte
 }
 
+type keepHostProbeKey struct{}
+
+// WithKeepHostProbe returns ctx marked so a successful HTTP reply does not
+// clear a host's HostThrottle probe or cooldown state. Requests that answer
+// locally without hitting the rate-limited upstream (such as MCP initialize
+// handshakes) use it so the next real request remains the host's probe.
+func WithKeepHostProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, keepHostProbeKey{}, true)
+}
+
+func keepHostProbe(ctx context.Context) bool {
+	keep, _ := ctx.Value(keepHostProbeKey{}).(bool)
+	return keep
+}
+
 // fetchX is fetch with the success statuses ok accepts, returning the
 // response's status and headers with its body. When rateLimited is non-nil and
 // returns true for an HTTP 200 body, fetchLoop treats that reply as HTTP 429.
@@ -527,10 +542,10 @@ func fetchX(ctx context.Context, d egress.Doer, method, rawURL string, body []by
 	}
 	switch {
 	case err == nil:
-		if path == "/robots.txt" {
-			// A CDN-cached /robots.txt 200 does not prove a rate-limited API
-			// host has reopened; leave any probe state for the board's own
-			// request while still clearing silent.
+		if path == "/robots.txt" || keepHostProbe(ctx) {
+			// A CDN-cached /robots.txt 200 or an MCP handshake reply does not
+			// prove a rate-limited API host has reopened; leave any probe state
+			// for the board's own request while still clearing silent.
 			th.heard(host)
 			th.inconclusive(host, probeWhy != "")
 		} else {
