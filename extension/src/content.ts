@@ -11,7 +11,7 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, filledBy, fillWriting, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
@@ -1510,7 +1510,11 @@ async function fillChoice(ref: FieldRef, choice: string): Promise<FillOutcome> {
   const o = await fillRef(ref, choiceMatch(labelOf(ref), ref.info.kind, choice));
   if (o.filled) {
     forgetFill(ref);
-    ref.els[0]?.setAttribute("data-vani-draft", "1");
+    const el = ref.els[0];
+    if (el) {
+      el.setAttribute("data-vani-draft", "1");
+      el.setAttribute("data-vani-draft-text", readRefValue(ref).join("\n"));
+    }
   }
   return o;
 }
@@ -2404,6 +2408,40 @@ function wireTooltips(doc: Document): void {
   }, true);
 }
 
+function clearDraftAttrs(target: EventTarget | null | undefined): void {
+  if (!target || typeof target !== "object") return;
+  const raw = target as Partial<HTMLElement> & { nodeType?: number; parentElement?: HTMLElement | null };
+  const el = raw.nodeType === 3 ? raw.parentElement : (raw as Partial<HTMLElement>);
+  if (!el || typeof el.removeAttribute !== "function") return;
+  const strip = (n: Partial<Element> | null | undefined): void => {
+    if (!n || typeof n.removeAttribute !== "function") return;
+    n.removeAttribute("data-vani-draft");
+    n.removeAttribute("data-vani-draft-text");
+  };
+  strip(el);
+  if (typeof el.closest === "function") {
+    const ancestor = el.closest("[data-vani-draft]");
+    if (ancestor && ancestor !== el) strip(ancestor);
+  }
+  const input = el as Partial<HTMLInputElement>;
+  if ((el.localName === "input" || el.tagName === "INPUT") && input.type === "radio" && input.name) {
+    const form = input.form ?? null;
+    const root = (form ?? (typeof el.getRootNode === "function" ? el.getRootNode() : null) ?? el.ownerDocument) as Partial<ParentNode> | null | undefined;
+    if (root && typeof root.querySelectorAll === "function") {
+      for (const sib of Array.from(root.querySelectorAll('input[type="radio"]'))) {
+        const s = sib as HTMLInputElement;
+        if (s.name === input.name && (form ? s.form === form : !s.form)) strip(sib);
+      }
+    }
+  }
+  if (typeof el.closest === "function" && el.getAttribute?.("role") === "radio") {
+    const group = el.closest('[role="radiogroup"]');
+    if (group && typeof group.querySelectorAll === "function") {
+      for (const sib of Array.from(group.querySelectorAll('[role="radio"]'))) strip(sib);
+    }
+  }
+}
+
 // Real-time reactivity as user types or selects options in form controls
 let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
 function onLiveInput(ev?: Event): void {
@@ -2411,9 +2449,13 @@ function onLiveInput(ev?: Event): void {
   // Typing in Vani's own panel is not an edit of the application (#159).
   const target = ev?.target;
   const fromPanel = typeof Node !== "undefined" && target instanceof Node && !!panelH?.el?.contains?.(target);
-  if (submitUnconfirmed && !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillActing()) {
-    clearSubmitUnconfirmed();
-    void send({ type: "submitClear" }).catch(() => undefined);
+  const userEdit = !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillActing() && !fillWriting();
+  if (userEdit) {
+    clearDraftAttrs(target);
+    if (submitUnconfirmed) {
+      clearSubmitUnconfirmed();
+      void send({ type: "submitClear" }).catch(() => undefined);
+    }
   }
   clearTimeout(liveInputTimer);
   liveInputTimer = setTimeout(() => { void scheduleScan(); }, 300);
@@ -2670,7 +2712,18 @@ function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
     if (!el) continue;
     if (el.getAttribute("data-vani-draft") === "1") {
       const want = el.getAttribute("data-vani-draft-text") ?? "";
-      const now = ref.widget === "contenteditable" ? (el.textContent ?? "") : ((el as HTMLInputElement).value ?? "");
+      const isChoiceDraft =
+        ref.info.kind === "select" ||
+        ref.info.kind === "radio" ||
+        ref.info.kind === "checkbox" ||
+        ref.widget === "combobox" ||
+        ref.widget === "aria-radio" ||
+        ref.widget === "aria-checkbox";
+      const now = isChoiceDraft
+        ? readRefValue(ref).join("\n")
+        : ref.widget === "contenteditable"
+          ? (el.textContent ?? "")
+          : ((el as HTMLInputElement).value ?? "");
       out.push({ label: ref.info.label, held: now === want });
       continue;
     }
@@ -2710,7 +2763,8 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
     const f = el.files?.[0];
     if (f) return f.name === got.name && f.size === got.bytes.length;
     if (el.getAttribute("data-vani-file") !== expectedMark) return false;
-    return uploadItems(el) > 0 || hasUploadedPreview(el);
+    if (uploadRoot(el)) return uploadItems(el) > 0;
+    return hasUploadedPreview(el);
   });
   return ok ? "attached" : "missing";
 }
