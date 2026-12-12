@@ -14,15 +14,18 @@ import (
 // open job-board survivor.
 const maxWrongWayChainHops = 16
 
-// wrongWayJobBoardSurvivor resolves the open job-board survivor behind a closed
-// Duplicate employer posting whose duplicate_of is `of`.
+// wrongWayJobBoardSurvivor resolves the non-terminal, unprotected job-board
+// survivor behind a closed Duplicate employer posting `emp` whose duplicate_of
+// is `of`.
 //
 // It follows duplicate_of chains only while each link is a Duplicate in
-// tierJobBoard, stopping at the first open tierJobBoard record (surv, true) or
-// at anything missing, Dead, Dropped, cyclic, or in tierEmployer (zero, false).
-// This avoids reopening postings whose survivor already died/dropped or chains
-// that ultimately point onto a closed or dead employer posting.
-func wrongWayJobBoardSurvivor(led ledger.Ledger, of posting.Key) (ledger.Record, bool) {
+// tierJobBoard, stopping at the first open tierJobBoard record (surv, true)
+// when it is neither settled (Digested/terminal or Protected) nor WorkedOn, or
+// returning (zero, false) for anything missing, Dead, Dropped, cyclic,
+// settled/worked-on, or in tierEmployer. This avoids reopening postings whose
+// survivor already died/dropped/settled or chains that ultimately point onto a
+// closed or dead employer posting.
+func wrongWayJobBoardSurvivor(led ledger.Ledger, of, emp posting.Key, protected func(posting.Key) bool, workedOn func(copy, survivor posting.Key) bool) (ledger.Record, bool) {
 	if of == "" || tierOf(of) != tierJobBoard {
 		return ledger.Record{}, false
 	}
@@ -34,10 +37,13 @@ func wrongWayJobBoardSurvivor(led ledger.Ledger, of posting.Key) (ledger.Record,
 			return ledger.Record{}, false
 		}
 		if !closed(surv.Status) {
-			if tierOf(surv.Key) == tierJobBoard {
-				return surv, true
+			if tierOf(surv.Key) != tierJobBoard || settledJobBoardSurvivor(surv.Key, surv.Status, protected) {
+				return ledger.Record{}, false
 			}
-			return ledger.Record{}, false
+			if workedOn != nil && workedOn(surv.Key, emp) {
+				return ledger.Record{}, false
+			}
+			return surv, true
 		}
 		if surv.Status != posting.Duplicate || tierOf(surv.Key) != tierJobBoard {
 			return ledger.Record{}, false
@@ -104,17 +110,18 @@ func RepairWrongWayFolds(ctx context.Context, led ledger.Ledger, now time.Time, 
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	_, n, err := repairWrongWayFolds(ctx, led, led.All(), now, protected)
+	_, n, err := repairWrongWayFolds(ctx, led, led.All(), now, protected, nil)
 	return n, err
 }
 
 // repairWrongWayFolds finds closed Duplicate employer postings whose
-// duplicate_of points to a non-terminal, unprotected job-board survivor,
-// appends reopen events to led, and returns the updated records keyed by
-// posting.Key so the caller can index them in the same NearDupStage run.
+// duplicate_of points to a non-terminal, unprotected, non-worked-on job-board
+// survivor, appends reopen events to led, and returns the updated records
+// keyed by posting.Key so the caller can index them in the same NearDupStage
+// run.
 //
 // When no wrong-way fold exists, it allocates nothing and writes zero events.
-func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Record, now time.Time, protected func(posting.Key) bool) (map[posting.Key]ledger.Record, int, error) {
+func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Record, now time.Time, protected func(posting.Key) bool, workedOn func(copy, survivor posting.Key) bool) (map[posting.Key]ledger.Record, int, error) {
 	var evs []ledger.Event
 	var seen map[posting.Key]bool
 	for _, r := range all {
@@ -122,8 +129,7 @@ func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Re
 			continue
 		}
 		of := posting.Key(r.Annotations[DuplicateOfKey])
-		surv, ok := wrongWayJobBoardSurvivor(led, of)
-		if !ok || identityTier(surv.Key, surv.Status, protected) != tierJobBoard {
+		if _, ok := wrongWayJobBoardSurvivor(led, of, r.Key, protected, workedOn); !ok {
 			continue
 		}
 		if seen == nil {
