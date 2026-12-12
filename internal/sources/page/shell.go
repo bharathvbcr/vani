@@ -105,8 +105,9 @@ var strongBotWallPhrases = []string{
 }
 
 // ambiguousBotWallPhrases can legitimately appear in concise security or web
-// engineering postings and therefore require corroboration (a challenge title
-// or a second distinct challenge indicator) before isBotWall returns true.
+// engineering postings and therefore require corroboration (a challenge title,
+// structural challenge markup, meta refresh, or a second distinct challenge
+// indicator) before isBotWall returns true.
 var ambiguousBotWallPhrases = []string{
 	"captcha",
 	"ddos protection",
@@ -133,6 +134,7 @@ var botWallTitlePhrases = []string{
 	"one more step",
 	"please wait",
 	"ddos-guard",
+	"ddos protection by",
 	"request blocked",
 	"access blocked",
 	"403 forbidden",
@@ -141,14 +143,38 @@ var botWallTitlePhrases = []string{
 	"captcha challenge",
 }
 
+// challengeMarkupMarkers are well-known WAF/CAPTCHA widget markers in HTML tag
+// attributes (<script>, <iframe>, <form>, <div>, <section>).
+var challengeMarkupMarkers = []string{
+	"cdn-cgi/challenge-platform",
+	"cf-challenge",
+	"cf_chl_",
+	"cf-turnstile",
+	"cf-browser-verification",
+	"challenge-form",
+	"challenge-running",
+	"px-captcha",
+	"captcha-delivery",
+	"datadome",
+	"g-recaptcha",
+	"h-captcha",
+	"hcaptcha",
+	"arkoselabs",
+	"funcaptcha",
+	"aws-waf",
+	"awswaf",
+}
+
 type shellMetrics struct {
-	hasLink          bool
-	totalBytes       int
-	chromeBytes      int
-	mainArticleBytes int
-	nonChromeBytes   int
-	nonChromeText    string
-	titleText        string
+	hasLink            bool
+	hasChallengeMarkup bool
+	hasMetaRefresh     bool
+	totalBytes         int
+	chromeBytes        int
+	mainArticleBytes   int
+	nonChromeBytes     int
+	nonChromeText      string
+	titleText          string
 }
 
 // looksLikeShell reports whether doc resembles an unhydrated JS/SPA shell or a
@@ -175,29 +201,33 @@ func looksLikePlaceholderShell(doc string) bool {
 
 func inspectShell(doc string) shellMetrics {
 	var (
-		inHead           bool
-		navDepth         int
-		headerDepth      int
-		footerDepth      int
-		mainDepth        int
-		hasLink          bool
-		totalBytes       int
-		chromeBytes      int
-		mainArticleBytes int
-		nonChromeBytes   int
-		nonChrome        strings.Builder
-		titleText        string
+		inHead             bool
+		navDepth           int
+		headerDepth        int
+		footerDepth        int
+		mainDepth          int
+		hasLink            bool
+		hasChallengeMarkup bool
+		hasMetaRefresh     bool
+		totalBytes         int
+		chromeBytes        int
+		mainArticleBytes   int
+		nonChromeBytes     int
+		nonChrome          strings.Builder
+		titleText          string
 	)
 
 	finish := func() shellMetrics {
 		return shellMetrics{
-			hasLink:          hasLink,
-			totalBytes:       totalBytes,
-			chromeBytes:      chromeBytes,
-			mainArticleBytes: mainArticleBytes,
-			nonChromeBytes:   nonChromeBytes,
-			nonChromeText:    nonChrome.String(),
-			titleText:        titleText,
+			hasLink:            hasLink,
+			hasChallengeMarkup: hasChallengeMarkup,
+			hasMetaRefresh:     hasMetaRefresh,
+			totalBytes:         totalBytes,
+			chromeBytes:        chromeBytes,
+			mainArticleBytes:   mainArticleBytes,
+			nonChromeBytes:     nonChromeBytes,
+			nonChromeText:      nonChrome.String(),
+			titleText:          titleText,
 		}
 	}
 
@@ -320,6 +350,14 @@ func inspectShell(doc string) shellMetrics {
 			break
 		}
 		sc := selfClosed(doc, k, end)
+		if !hasChallengeMarkup && (name == "script" || name == "iframe" || name == "form" || name == "div" || name == "section") {
+			if hasChallengeMarkupAttr(doc[k:end]) {
+				hasChallengeMarkup = true
+			}
+		}
+		if !hasMetaRefresh && name == "meta" && hasMetaRefreshAttr(doc[k:end]) {
+			hasMetaRefresh = true
+		}
 		switch name {
 		case "title":
 			if !sc {
@@ -425,12 +463,15 @@ func (m shellMetrics) isBotWall() bool {
 		return true
 	}
 	if bodyAmbig == 1 {
-		if hasChallengeTitle(m.titleText) || hasLoadingPlaceholder(m.nonChromeText) || hasLoadingPlaceholder(m.titleText) {
+		if m.hasChallengeMarkup || m.hasMetaRefresh || hasChallengeTitle(m.titleText) || hasLoadingPlaceholder(m.nonChromeText) || hasLoadingPlaceholder(m.titleText) {
 			return true
 		}
 		if countDistinctAmbiguousBotWallPhrases(m.nonChromeText, m.titleText) >= 2 {
 			return true
 		}
+	}
+	if bodyAmbig == 0 && (m.hasChallengeMarkup || m.hasMetaRefresh) && countAmbiguousBotWallPhrases(m.titleText) >= 1 {
+		return true
 	}
 	if bodyAmbig == 0 && hasChallengeTitle(m.titleText) && countAmbiguousBotWallPhrases(m.titleText) >= 2 {
 		return true
@@ -567,4 +608,18 @@ func hasChallengeTitle(s string) bool {
 		}
 	}
 	return false
+}
+
+func hasChallengeMarkupAttr(rawAttrs string) bool {
+	for _, marker := range challengeMarkupMarkers {
+		if htmltext.IndexFold(rawAttrs, marker) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasMetaRefreshAttr(rawAttrs string) bool {
+	return htmltext.IndexFold(rawAttrs, "http-equiv") >= 0 &&
+		htmltext.IndexFold(rawAttrs, "refresh") >= 0
 }

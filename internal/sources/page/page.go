@@ -48,6 +48,13 @@ const (
 	maxPatternLen     = 512
 	maxNextPatternLen = 256
 	proxyUser         = "vani"
+
+	// minChallengeIsolationPostings is the smallest board size on which a
+	// single-posting ErrBotChallenge may be skipped and counted via
+	// srcutil.Rows (when a BadRowSink is active). Below this threshold
+	// srcutil.MaxGone(n) == 1 would mask a >10% challenge rate (e.g. 50% on a
+	// 2-posting board), so tiny boards fail closed.
+	minChallengeIsolationPostings = 10
 )
 
 // tokenRE is what a proxy token may contain; it keeps the proxy URL and the
@@ -202,6 +209,7 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		WantStructuredData: true,
 		ExtractSchema:      buildExtractSchema(b.Extract),
 	}
+	rows := srcutil.NewRows(ctx, b, len(urls))
 	out := make([]posting.Posting, 0, len(urls))
 	for _, u := range urls {
 		if err := ctx.Err(); err != nil {
@@ -213,6 +221,13 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		}
 		p, keep, err := s.build(b, u, pd, seenAt)
 		if err != nil {
+			if errors.Is(err, ErrBotChallenge) && len(urls) >= minChallengeIsolationPostings {
+				if berr := rows.Bad(err); berr == nil {
+					continue
+				} else {
+					return nil, berr
+				}
+			}
 			return nil, err
 		}
 		if !keep {
@@ -227,6 +242,9 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 		}
 		p.Key = key
 		out = append(out, p)
+	}
+	if err := rows.Done(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
