@@ -55,13 +55,264 @@ func TestBeatsBoundaries(t *testing.T) {
 			t.Errorf("%s: still beats", name)
 		}
 	}
-	atFloor := ok
-	atFloor.Stratified, atFloor.ScoredPairs = true, MinScoredStratumPairs
-	if !atFloor.Beats() {
-		t.Errorf("scored pairs at the floor: %s", atFloor.NoGainReason())
+
+	stratOK := FitResult{
+		HeldOutPairs: 120, // below MinHeldOutPairs, allowed because stratified gates on scored stratum
+		GainLo:       -0.02,
+		GainHi:       0.04, // pooled interval spans 0, allowed because scored clears 0
+		Resamples:    BootstrapResamples,
+		Stratified:   true,
+		ScoredPairs:  MinScoredStratumPairs,
+		Strata: []StratumAccuracy{
+			{Stratum: StratumScored, Pairs: MinScoredStratumPairs, FitAccuracy: 0.65, HandAccuracy: 0.60, GainLo: 0.001, GainHi: 0.05},
+			{Stratum: StratumMixed, Pairs: MinDiagnosticStratumPairs, FitAccuracy: 0.56, HandAccuracy: 0.60, GainLo: -0.08, GainHi: 0.01},
+			{Stratum: StratumDropped, Pairs: MinDiagnosticStratumPairs, FitAccuracy: 0.55, HandAccuracy: 0.60, GainLo: -0.09, GainHi: 0.01},
+		},
 	}
+	if !stratOK.Beats() {
+		t.Fatalf("stratified baseline at floor should win: %s", stratOK.NoGainReason())
+	}
+	for name, tc := range map[string]struct {
+		mutate   func(*FitResult)
+		wantPart string
+	}{
+		"missing scored stratum": {
+			func(r *FitResult) { r.Strata = []StratumAccuracy{r.Strata[1], r.Strata[2]} },
+			"scored-stratum",
+		},
+		"scored stratum pairs short": {
+			func(r *FitResult) { r.Strata[0].Pairs = MinScoredStratumPairs - 1 },
+			"scored-stratum",
+		},
+		"scored GainLo exactly 0": {
+			func(r *FitResult) { r.Strata[0].GainLo = 0 },
+			"scored-stratum",
+		},
+		"scored GainLo negative": {
+			func(r *FitResult) { r.Strata[0].GainLo = -0.001 },
+			"scored-stratum",
+		},
+		"scored GainLo NaN": {
+			func(r *FitResult) { r.Strata[0].GainLo = math.NaN() },
+			"scored-stratum",
+		},
+		"duplicate stratum": {
+			func(r *FitResult) { r.Strata = append(r.Strata, r.Strata[0]) },
+			"duplicate",
+		},
+		"mixed diagnostic regression": {
+			func(r *FitResult) { r.Strata[1].FitAccuracy = r.Strata[1].HandAccuracy - MaxDiagnosticStratumDrop - 0.001 },
+			StratumMixed,
+		},
+		"dropped diagnostic regression": {
+			func(r *FitResult) { r.Strata[2].FitAccuracy = r.Strata[2].HandAccuracy - MaxDiagnosticStratumDrop - 0.001 },
+			StratumDropped,
+		},
+		"mixed diagnostic NaN": {
+			func(r *FitResult) { r.Strata[1].FitAccuracy = math.NaN() },
+			StratumMixed,
+		},
+	} {
+		r := stratOK
+		r.Strata = append([]StratumAccuracy(nil), stratOK.Strata...)
+		tc.mutate(&r)
+		reason := r.NoGainReason()
+		if r.Beats() || !strings.Contains(reason, tc.wantPart) {
+			t.Errorf("%s: beats=%v reason=%q, want failure containing %q", name, r.Beats(), reason, tc.wantPart)
+		}
+	}
+
+	// Diagnostic strata below MinDiagnosticStratumPairs do not block a genuine scored gain.
+	smallDiag := stratOK
+	smallDiag.Strata = append([]StratumAccuracy(nil), stratOK.Strata...)
+	smallDiag.Strata[1].Pairs = MinDiagnosticStratumPairs - 1
+	smallDiag.Strata[1].FitAccuracy = 0.20
+	smallDiag.Strata[2].Pairs = MinDiagnosticStratumPairs - 1
+	smallDiag.Strata[2].FitAccuracy = 0.20
+	if !smallDiag.Beats() {
+		t.Errorf("small diagnostic strata blocked scored gain: %s", smallDiag.NoGainReason())
+	}
+
 	if (FitResult{}).Beats() {
 		t.Error("the zero FitResult beats")
+	}
+}
+
+// Per-stratum bootstrap intervals are populated, finite, ordered, and deterministic.
+func TestStratumBootstrapIntervalsArePopulatedAndDeterministic(t *testing.T) {
+	t.Parallel()
+	scored := stratumWorld("sc", 31, 3000, scoredShares)
+	dropped := stratumWorld("dr", 32, 3000, droppedShares)
+	sample := sampleStrata(7, scored, dropped, 0.1, 1.0)
+	a, err := Fit(sample, jobinsight.DefaultWeights(), Options{Seed: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Fit(sample, jobinsight.DefaultWeights(), Options{Seed: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Strata) != len(b.Strata) || len(a.Strata) < 3 {
+		t.Fatalf("strata len %d vs %d", len(a.Strata), len(b.Strata))
+	}
+	for i := range a.Strata {
+		sa, sb := a.Strata[i], b.Strata[i]
+		if sa != sb {
+			t.Fatalf("stratum %s not deterministic: %+v vs %+v", sa.Stratum, sa, sb)
+		}
+		if !finiteAll(sa.GainLo, sa.GainHi) || !(sa.GainLo <= sa.GainHi) {
+			t.Errorf("stratum %s invalid interval [%v, %v]", sa.Stratum, sa.GainLo, sa.GainHi)
+		}
+		gain := sa.FitAccuracy - sa.HandAccuracy
+		if !(sa.GainLo <= gain+1e-9 && gain <= sa.GainHi+1e-9) {
+			t.Errorf("stratum %s interval [%.4f, %.4f] does not hold point gain %.4f", sa.Stratum, sa.GainLo, sa.GainHi, gain)
+		}
+	}
+}
+
+// Stratified primary-gate isolation via evaluateHeldOut:
+// 1. Strong dropped gains with a scored regression fail Beats() even when the pooled interval clears 0.
+// 2. Genuine scored gains with noisy dropped pairs pulling the pooled interval across 0 still pass Beats()
+//    when diagnostic strata remain within MaxDiagnosticStratumDrop.
+// 3. Severe dropped regression fails Beats() with a message naming the dropped stratum.
+func TestStratifiedGateScoredPrimaryAndDroppedIsolation(t *testing.T) {
+	t.Parallel()
+	base := jobinsight.DefaultWeights()
+	b := blendOf(base)
+	hand := SharesOf(base).Array()
+
+	// Build a held-out set where fitted favours Coverage heavily over Fit.
+	fitted := hand
+	fitted[PartCoverage] = 0.85
+	fitted[PartFit] = 0.02
+
+	makeItem := func(key, src string, p float64, grade int, fitVal, covVal float64) Item {
+		it := Item{Key: key, Source: src, PSelect: p, Grade: grade, Judged: true, Gate: 0.9, Fresh: 0.9}
+		it.Present[PartFit], it.Known[PartFit], it.Conf[PartFit], it.Value[PartFit] = true, true, 1, fitVal
+		it.Present[PartCoverage], it.Known[PartCoverage], it.Conf[PartCoverage], it.Value[PartCoverage] = true, true, 1, covVal
+		return it
+	}
+
+	evalItems := func(items []Item) FitResult {
+		t.Helper()
+		var by grades
+		testItems := make([]int, len(items))
+		for i, it := range items {
+			by[it.Grade] = append(by[it.Grade], i)
+			testItems[i] = i
+		}
+		test := by.sample(1<<30, 0)
+		ev, err := evaluateHeldOut(items, testItems, test, b, fitted, hand, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return FitResult{
+			FitAccuracy: ev.fit, HandAccuracy: ev.hand,
+			HeldOutPairs: ev.pairs, HeldOutItems: ev.items,
+			GainLo: ev.gainLo, GainHi: ev.gainHi, Resamples: ev.bootstrapSamples,
+			Strata: ev.strata, ScoredPairs: ev.scoredPairs, ScoredItems: ev.scoredItems,
+			Stratified: ev.stratified,
+		}
+	}
+
+	// Case 1: dropped has strong positive gain (coverage predicts grade) and huge HT weight,
+	// while scored regresses (fit predicts grade, opposite of coverage).
+	// Pooled GainLo > 0, yet stratified Beats() must fail on StratumScored.
+	var case1 []Item
+	for i := range 20 {
+		g := GradeNo
+		fitV, covV := 0.2, 0.8
+		if i%2 == 0 {
+			g = GradeYes
+			fitV, covV = 0.8, 0.2 // hand (higher Fit) wins, fitted (higher Coverage) loses
+		}
+		case1 = append(case1, makeItem("sc:"+string(rune('a'+i)), "decile:5", 1.0, g, fitV, covV))
+	}
+	for i := range 40 {
+		g := GradeNo
+		fitV, covV := 0.8, 0.2
+		if i%2 == 0 {
+			g = GradeYes
+			fitV, covV = 0.2, 0.8 // fitted (higher Coverage) wins strongly
+		}
+		case1 = append(case1, makeItem("dr:"+string(rune('a'+i)), "dropped:t:role_fit", 0.05, g, fitV, covV))
+	}
+	r1 := evalItems(case1)
+	if !(r1.GainLo > 0) {
+		t.Fatalf("case1 setup: expected pooled GainLo > 0, got [%.4f, %.4f]", r1.GainLo, r1.GainHi)
+	}
+	if r1.Beats() || !strings.Contains(r1.NoGainReason(), "scored-stratum") {
+		t.Errorf("case1: scored regression with strong dropped gain beat gate: beats=%v reason=%q strata=%+v", r1.Beats(), r1.NoGainReason(), r1.Strata)
+	}
+
+	// Case 2: scored has strong positive gain (coverage predicts grade), while dropped has
+	// high-weight neutral/slightly noisy pairs (both fitted and hand tie on dropped) so pooled
+	// interval spans 0, yet diagnostic strata do not regress -> must pass Beats().
+	var case2 []Item
+	for i := range 24 {
+		g := GradeNo
+		fitV, covV := 0.8, 0.2
+		if i%2 == 0 {
+			g = GradeYes
+			fitV, covV = 0.2, 0.8 // fitted wins on scored
+		}
+		case2 = append(case2, makeItem("sc:"+string(rune('a'+i)), "decile:5", 1.0, g, fitV, covV))
+	}
+	// Dropped items: half favour fitted slightly, half favour hand slightly, with tiny PSelect
+	// so dropped variance dominates pooled bootstrap and pulls pooled GainLo <= 0 while dropped
+	// accuracy stays equal to hand (0 drop <= MaxDiagnosticStratumDrop).
+	for i := range 20 {
+		g := GradeNo
+		if i%2 == 0 {
+			g = GradeYes
+		}
+		var fitV, covV float64
+		if i < 10 {
+			if g == GradeYes {
+				fitV, covV = 0.2, 0.8
+			} else {
+				fitV, covV = 0.8, 0.2
+			}
+		} else {
+			if g == GradeYes {
+				fitV, covV = 0.8, 0.2
+			} else {
+				fitV, covV = 0.2, 0.8
+			}
+		}
+		case2 = append(case2, makeItem("dr:"+string(rune('a'+i)), "dropped:t:role_fit", 0.01, g, fitV, covV))
+	}
+	r2 := evalItems(case2)
+	if r2.GainLo > 0 {
+		t.Fatalf("case2 setup: expected noisy dropped pairs to pull pooled GainLo <= 0, got [%.4f, %.4f]", r2.GainLo, r2.GainHi)
+	}
+	if !r2.Beats() {
+		t.Errorf("case2: genuine scored gain with noisy dropped pairs failed gate: %s (strata=%+v)", r2.NoGainReason(), r2.Strata)
+	}
+
+	// Case 3: scored gains strongly, but dropped regresses severely -> fails naming "dropped".
+	var case3 []Item
+	for i := range 24 {
+		g := GradeNo
+		fitV, covV := 0.8, 0.2
+		if i%2 == 0 {
+			g = GradeYes
+			fitV, covV = 0.2, 0.8
+		}
+		case3 = append(case3, makeItem("sc:"+string(rune('a'+i)), "decile:5", 0.5, g, fitV, covV))
+	}
+	for i := range 24 {
+		g := GradeNo
+		fitV, covV := 0.2, 0.8
+		if i%2 == 0 {
+			g = GradeYes
+			fitV, covV = 0.8, 0.2 // severe regression on dropped
+		}
+		case3 = append(case3, makeItem("dr:"+string(rune('a'+i)), "dropped:t:role_fit", 0.5, g, fitV, covV))
+	}
+	r3 := evalItems(case3)
+	if r3.Beats() || !strings.Contains(r3.NoGainReason(), StratumDropped) {
+		t.Errorf("case3: severe dropped regression did not fail naming dropped: beats=%v reason=%q strata=%+v", r3.Beats(), r3.NoGainReason(), r3.Strata)
 	}
 }
 

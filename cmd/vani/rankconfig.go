@@ -208,10 +208,32 @@ func sharesGate(f rankfit.File) string {
 		return lead + reason
 	}
 	// No fit that passed the gate writes accuracies outside [0,1], a fitted
-	// accuracy of 0 (absent in a damaged file) or one below the hand accuracy it
-	// was measured against, so such a result is a damaged or hand-edited file;
-	// NoGainReason reads none of these.
-	if !unitInterval(r.FitAccuracy) || !unitInterval(r.HandAccuracy) || !(r.FitAccuracy > 0) || r.FitAccuracy < r.HandAccuracy {
+	// accuracy of 0 (absent in a damaged file), or a primary-gate fitted
+	// accuracy below the hand accuracy it was measured against, so such a
+	// result is a damaged or hand-edited file; NoGainReason reads none of these.
+	if !unitInterval(r.FitAccuracy) || !unitInterval(r.HandAccuracy) {
+		return lead + fmt.Sprintf("the held-out result's accuracies (fit %v, hand %v) are not a result any fit writes; the file is damaged or edited", r.FitAccuracy, r.HandAccuracy)
+	}
+	var scored *rankfit.StratumAccuracy
+	for i := range r.Strata {
+		s := &r.Strata[i]
+		if !unitInterval(s.FitAccuracy) || !unitInterval(s.HandAccuracy) ||
+			math.IsNaN(s.GainLo) || math.IsInf(s.GainLo, 0) ||
+			math.IsNaN(s.GainHi) || math.IsInf(s.GainHi, 0) {
+			return lead + fmt.Sprintf("the held-out result's %q stratum accuracies (fit %v, hand %v, gain [%v, %v]) are not a result any fit writes; the file is damaged or edited",
+				s.Stratum, s.FitAccuracy, s.HandAccuracy, s.GainLo, s.GainHi)
+		}
+		if s.Stratum == rankfit.StratumScored {
+			scored = s
+		}
+	}
+	if r.Stratified {
+		if scored == nil || !(scored.FitAccuracy > 0) || scored.FitAccuracy < scored.HandAccuracy {
+			return lead + "the held-out result's scored-stratum accuracies are not a result any fit writes; the file is damaged or edited"
+		}
+		return ""
+	}
+	if !(r.FitAccuracy > 0) || r.FitAccuracy < r.HandAccuracy {
 		return lead + fmt.Sprintf("the held-out result's accuracies (fit %v, hand %v) are not a result any fit writes; the file is damaged or edited", r.FitAccuracy, r.HandAccuracy)
 	}
 	return ""

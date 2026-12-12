@@ -212,19 +212,30 @@ How models agree:
 
 `vani rankfit --part weights` writes a weights file only when `FitResult.Beats()` holds:
 
-- **n:** at least `MinHeldOutPairs` (200) held-out judged pairs, printed with the run.
-- **Interval:** a 95% percentile bootstrap of the accuracy gain (fitted minus hand), over the
-  held-out **items** (`BootstrapResamples` = 1000, fixed seed from `--seed`). Items, not pairs,
-  are resampled because pairs share postings and are correlated; a pair-level interval would be too
-  narrow. The lower end must be above 0. A bare `fitted > hand` was true in 5 of 20 null worlds
+- **Bootstrap intervals:** `evaluateHeldOut` computes a 95% percentile bootstrap of the accuracy
+  gain (fitted minus hand) over the held-out **items** (`BootstrapResamples` = 1000, fixed seed
+  from `--seed`), both pooled across all held-out pairs and separately for each present stratum
+  (`scored`, `dropped`, `mixed`, `unstratified`), resampling only the held-out items participating
+  in that stratum. Items, not pairs, are resampled because pairs share postings and are correlated;
+  a pair-level interval would be too narrow. A bare `fitted > hand` was true in 5 of 20 null worlds
   (labels drawn from the hand weights themselves).
-- **Strata:** each judgment is weighted by 1/`p_select` (Horvitz-Thompson), in the fit and in the
-  held-out accuracy, because the audit draws 10 dropped for 5 scored. A `p_select` outside [1e-9, 1] on
-  a sampled label is refused. Held-out accuracy is also printed per stratum (scored, dropped, mixed),
-  and when the held-out set holds sampled postings, at least `MinScoredStratumPairs` (50) pairs must
-  be between two scored-stratum postings: the ranking orders scored postings, so a held-out set of
-  mostly dropped ones cannot carry the claim. Marks, impressions and manual labels carry no
+- **Unstratified fits:** when no held-out posting is audit-sampled, the gate requires at least
+  `MinHeldOutPairs` (200) held-out judged pairs and the pooled 95% item-bootstrap lower end above 0
+  (`GainLo > 0`).
+- **Stratified fits — primary gate (`scored` stratum):** each judgment is weighted by 1/`p_select`
+  (Horvitz-Thompson), in the fit and in the held-out accuracy, because the audit draws 10 dropped
+  for 5 scored. A `p_select` outside [1e-9, 1] on a sampled label is refused. Because ranking
+  orders kept postings and Horvitz-Thompson weights on oversampled dropped pairs can dominate the
+  pooled interval, stratified fits gate primarily on the `scored` stratum: `StratumScored` must be
+  present in `Strata`, have at least `MinScoredStratumPairs` (50) pairs between two scored-stratum
+  postings, and clear 0 on its own 95% item-bootstrap lower bound (`scored.GainLo > 0`). The pooled
+  interval is still printed as diagnostic context. Marks, impressions and manual labels carry no
   inclusion probability and weigh 1.
+- **Stratified fits — diagnostic non-regression bounds (`mixed`, `dropped`):** per-stratum
+  accuracies and bootstrap intervals are printed for `mixed` and `dropped` as diagnostic guardrails.
+  Whenever `mixed` or `dropped` has at least `MinDiagnosticStratumPairs` (50) pairs, its fitted
+  accuracy must not drop below hand accuracy by more than `MaxDiagnosticStratumDrop` (0.05); a
+  larger regression blocks promotion and names the failing diagnostic stratum.
 - The scored-stratum floor (`MinScoredStratumPairs` = 50) needs at least 13 scored held-out items
   (13 items make 78 pairs at most; 10 make 45), which in practice means roughly 200-250 labels, so
   the first fit at 150 labels will often be refused by design (fail-closed). A `p_select` under

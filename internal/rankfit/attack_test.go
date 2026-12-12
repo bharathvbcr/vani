@@ -18,7 +18,7 @@ func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 func resultFinite(r FitResult) bool {
 	ok := finite(r.FitAccuracy) && finite(r.HandAccuracy) && finite(r.GainLo) && finite(r.GainHi)
 	for _, s := range r.Strata {
-		ok = ok && finite(s.FitAccuracy) && finite(s.HandAccuracy)
+		ok = ok && finite(s.FitAccuracy) && finite(s.HandAccuracy) && finite(s.GainLo) && finite(s.GainHi)
 	}
 	return ok
 }
