@@ -486,8 +486,10 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   const observers: MutationObserver[] = [];
-  const unobservedDocs: Document[] = [];
+  const domTransitionDocs: Document[] = [];
   const cleanups: Array<() => void> = [];
+
+  const checkDomTransition = (): boolean => domTransitionDocs.some(d => hasConfirmationInDom(d));
 
   const stop = (): void => {
     if (stopped) return;
@@ -515,10 +517,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
 
   const onPoll = (): void => {
     if (stopped) return;
-    if (checkUrl()) { resolveConfirmed(); return; }
-    for (const doc of unobservedDocs) {
-      if (hasConfirmationInDom(doc)) { resolveConfirmed(); return; }
-    }
+    if (checkUrl() || checkDomTransition()) { resolveConfirmed(); return; }
   };
 
   const drainObservers = (): boolean => {
@@ -535,20 +534,23 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
 
   for (const doc of opts.docs) {
     if (!doc) continue;
+    const hadPreExistingConfirm = hasConfirmationInDom(doc);
+    if (!hadPreExistingConfirm) domTransitionDocs.push(doc);
     const docWin = doc.defaultView as (Window & { MutationObserver?: typeof MutationObserver }) | null | undefined;
     const MO = opts.MutationObserver
       ?? docWin?.MutationObserver
       ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
       ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
     const root = doc.body ?? doc.documentElement ?? doc;
-    let attached = false;
     if (MO && root) {
       try {
         const obs = new MO((records?: MutationRecord[]) => {
           if (stopped) return;
           if (Array.isArray(records) && records.length > 0) {
-            if (confirmationFromMutations(records)) resolveConfirmed();
-          } else if (hasConfirmationInDom(doc) || checkUrl()) {
+            if (confirmationFromMutations(records) || (!hadPreExistingConfirm && hasConfirmationInDom(doc))) {
+              resolveConfirmed();
+            }
+          } else if ((!hadPreExistingConfirm && hasConfirmationInDom(doc)) || checkUrl()) {
             // Compatibility fallback for fake MutationObserver harnesses that omit MutationRecord arrays.
             resolveConfirmed();
           }
@@ -561,12 +563,10 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
           attributeFilter: CONFIRM_ATTR_FILTER,
         });
         observers.push(obs);
-        attached = true;
       } catch {
-        attached = false;
+        /* fall back to polling checkDomTransition / checkUrl */
       }
     }
-    if (!attached) unobservedDocs.push(doc);
   }
 
   if (win?.addEventListener) {
@@ -584,7 +584,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   return {
     stop,
     wait(): Promise<boolean> {
-      if (confirmed || checkUrl() || drainObservers()) {
+      if (confirmed || checkUrl() || drainObservers() || checkDomTransition()) {
         stop();
         return Promise.resolve(true);
       }
@@ -607,7 +607,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
         }
 
         timer = setTimeout(() => {
-          const ok = confirmed || checkUrl() || drainObservers() || unobservedDocs.some(d => hasConfirmationInDom(d));
+          const ok = confirmed || checkUrl() || drainObservers() || checkDomTransition();
           finish(ok);
         }, timeoutMs);
       });

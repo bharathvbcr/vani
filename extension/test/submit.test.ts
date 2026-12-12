@@ -654,6 +654,42 @@ describe("async submit confirmation observer", () => {
     reviewHref = "https://jobs.example/acme/apply/confirmation?error=missing_phone";
     expect(await obs2.wait()).toBe(false);
   });
+
+  test("observeSubmitConfirmation detects false-to-true rendered DOM transitions across click even without MutationObserver records", async () => {
+    class NoopMO {
+      observe(): void {}
+      disconnect(): void {}
+    }
+
+    // Document has no confirmation text before click, then renders confirmation text during/after click.
+    let bodyText = "Application form";
+    const doc = {
+      body: { get innerText() { return bodyText; } },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const obs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 100,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    bodyText = "Thank you for your application! We have received your application.";
+    expect(await obs.wait()).toBe(true);
+
+    // Pre-existing confirmation text before click must still NOT confirm with a no-op observer.
+    const preExistingObs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 40,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    expect(await preExistingObs.wait()).toBe(false);
+  });
 });
 
 describe("submitThisPage async confirmation and unconfirmed recovery", () => {
