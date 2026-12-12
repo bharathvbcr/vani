@@ -228,6 +228,10 @@ type Semantic struct {
 	// WarmPerRun bounds how many postings one daily run embeds. Zero means
 	// DefaultSemanticWarmPerRun; at most MaxSemanticWarmPerRun.
 	WarmPerRun int `json:"warm_per_run,omitempty"`
+	// DupBoardShare is the percentage (MinSemanticDupBoardShare..MaxSemanticDupBoardShare)
+	// of uncached duplicate-vector warm-up slots reserved for digested job-board
+	// postings. Zero means DefaultSemanticDupBoardShare.
+	DupBoardShare int `json:"dup_board_share,omitempty"`
 }
 
 // MaxRankPenalties bounds Config.RankPenalties.
@@ -243,10 +247,13 @@ const (
 	MaxAgeNeutralNameBytes = 80
 )
 
-// Semantic warm bounds (Semantic.WarmPerRun).
+// Semantic warm bounds (Semantic.WarmPerRun, Semantic.DupBoardShare).
 const (
-	DefaultSemanticWarmPerRun = 1000
-	MaxSemanticWarmPerRun     = 5000
+	DefaultSemanticWarmPerRun    = 1000
+	MaxSemanticWarmPerRun        = 5000
+	DefaultSemanticDupBoardShare = 50
+	MinSemanticDupBoardShare     = 10
+	MaxSemanticDupBoardShare     = 90
 )
 
 // SemanticOn reports whether semantic matching is configured: a snapshot and
@@ -259,6 +266,14 @@ func (c Config) SemanticWarmLimit() int {
 		return DefaultSemanticWarmPerRun
 	}
 	return c.Semantic.WarmPerRun
+}
+
+// SemanticDupBoardShare is DupBoardShare with zero read as the default.
+func (c Config) SemanticDupBoardShare() int {
+	if c.Semantic.DupBoardShare == 0 {
+		return DefaultSemanticDupBoardShare
+	}
+	return c.Semantic.DupBoardShare
 }
 
 // Per-run advance bounds (Config.AdvancePerRun, Config.AdvanceConcurrency).
@@ -1607,6 +1622,9 @@ func (c Config) Validate() error {
 	}
 	if c.Semantic.WarmPerRun < 0 || c.Semantic.WarmPerRun > MaxSemanticWarmPerRun {
 		add("semantic.warm_per_run %d must be within 0..%d (0 means %d)", c.Semantic.WarmPerRun, MaxSemanticWarmPerRun, DefaultSemanticWarmPerRun)
+	}
+	if s := c.Semantic.DupBoardShare; s != 0 && (s < MinSemanticDupBoardShare || s > MaxSemanticDupBoardShare) {
+		add("semantic.dup_board_share %d must be 0 or within %d..%d (0 means %d)", s, MinSemanticDupBoardShare, MaxSemanticDupBoardShare, DefaultSemanticDupBoardShare)
 	}
 	if c.Semantic.Snapshot != "" && c.KB.Bank == "" {
 		add("semantic.snapshot needs kb.bank: the profile is built from the knowledge base")

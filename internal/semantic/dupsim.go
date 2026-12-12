@@ -26,6 +26,13 @@ const (
 	// reports false (Full says so), and the later postings are embedded
 	// without a title.
 	MaxTitleIndex = 100000
+
+	// DefaultDupBoardShare, MinDupBoardShare, and MaxDupBoardShare bound the
+	// percentage of uncached duplicate-vector warm-up slots reserved for
+	// digested job-board postings in WarmDupPools.
+	DefaultDupBoardShare = 50
+	MinDupBoardShare     = 10
+	MaxDupBoardShare     = 90
 )
 
 // TitleIndex maps a description to the title of the posting that carries it, so
@@ -256,6 +263,181 @@ func WarmDupVectorsWith(ctx context.Context, e Embedder, c *VectorCache, docs []
 	if len(toEmbed) > 0 {
 		_, err = embedDistinct(ctx, e, c, toEmbed, KindSimilarity, &rep)
 	}
+	if opt.DeferSave && err == nil {
+		return rep, nil
+	}
+	save := c.Save
+	if opt.DeferSave {
+		save = func() error { return c.SaveContext(ctx) }
+	}
+	if serr := save(); serr != nil && rep.Err == "" {
+		rep.Err = serr.Error()
+		if err == nil {
+			err = serr
+		}
+	}
+	return rep, err
+}
+
+// WarmDupPools pre-populates c (semantic-vectors.json) with KindSimilarity
+// vectors of DupText(d.Title, d.Description) for open employer postings and
+// digested job-board postings, reserving boardShare percent of the uncached
+// embedding budget (default DefaultDupBoardShare; clamped to
+// MinDupBoardShare..MaxDupBoardShare) for digested board postings. Cached and
+// blank docs do not count against either quota, duplicate DupText keys across
+// both pools are embedded once, and unused uncached quota from either pool
+// spills over to the other pool so the combined batch uses up to max slots.
+func WarmDupPools(ctx context.Context, e Embedder, c *VectorCache, employer, board []Doc, max, boardShare int) (Report, error) {
+	return WarmDupPoolsWith(ctx, e, c, employer, board, max, boardShare, WarmOptions{})
+}
+
+// WarmDupPoolsWith is WarmDupPools with options (see WarmDupVectorsWith for
+// opt.DeferSave semantics).
+func WarmDupPoolsWith(ctx context.Context, e Embedder, c *VectorCache, employer, board []Doc, max, boardShare int, opt WarmOptions) (Report, error) {
+	var rep Report
+	if e == nil {
+		rep.Unavailable = true
+		rep.Err = "no embedder"
+		return rep, fmt.Errorf("%w: no embedder", ErrUnavailable)
+	}
+	if c == nil {
+		return rep, fmt.Errorf("%w: no vector cache", ErrCache)
+	}
+	model := e.Model()
+	if model == "" {
+		rep.Err = "embedder has no model identity"
+		return rep, fmt.Errorf("%w: embedder has no model identity", ErrEmbed)
+	}
+	if max <= 0 || max > MaxWarmDocs {
+		max = MaxWarmDocs
+	}
+	if boardShare <= 0 {
+		boardShare = DefaultDupBoardShare
+	} else if boardShare < MinDupBoardShare {
+		boardShare = MinDupBoardShare
+	} else if boardShare > MaxDupBoardShare {
+		boardShare = MaxDupBoardShare
+	}
+
+	boardQuota := (max*boardShare + 50) / 100
+	employerQuota := max - boardQuota
+
+	var boardPool, empPool DupPoolReport
+	seenCached := map[string]bool{}
+	scanPool := func(docs []Doc, pool *DupPoolReport) []string {
+		var uncached []string
+		seen := make(map[string]bool, len(docs))
+		for _, d := range docs {
+			if isBlank(d.Description) {
+				pool.Skipped++
+				rep.Skipped++
+				continue
+			}
+			text := DupText(d.Title, d.Description)
+			if seen[text] {
+				continue
+			}
+			seen[text] = true
+			if _, ok := c.Get(model, KindSimilarity, text); ok {
+				if !seenCached[text] {
+					seenCached[text] = true
+					pool.Cached++
+					rep.Cached++
+				}
+				continue
+			}
+			uncached = append(uncached, text)
+		}
+		return uncached
+	}
+
+	boardUncached := scanPool(board, &boardPool)
+	empUncached := scanPool(employer, &empPool)
+
+	selected := make(map[string]bool, min(max, len(boardUncached)+len(empUncached)))
+	take := func(src []string, pos *int, limit int, dst *[]string) {
+		for *pos < len(src) && len(*dst) < limit {
+			text := src[*pos]
+			*pos++
+			if selected[text] {
+				continue
+			}
+			selected[text] = true
+			*dst = append(*dst, text)
+		}
+	}
+
+	var boardSelected, empSelected []string
+	boardPos, empPos := 0, 0
+	// Pass 1: fill each pool's reserved uncached quota.
+	take(boardUncached, &boardPos, boardQuota, &boardSelected)
+	take(empUncached, &empPos, employerQuota, &empSelected)
+
+	// Pass 2: spill unused uncached capacity from either pool to the other.
+	if rem := max - (len(boardSelected) + len(empSelected)); rem > 0 {
+		take(boardUncached, &boardPos, len(boardSelected)+rem, &boardSelected)
+	}
+	if rem := max - (len(boardSelected) + len(empSelected)); rem > 0 {
+		take(empUncached, &empPos, len(empSelected)+rem, &empSelected)
+	}
+
+	// Count remaining uncached distinct texts once across pools as skipped.
+	seenSkipped := map[string]bool{}
+	countSkipped := func(src []string, pos int, pool *DupPoolReport) {
+		for ; pos < len(src); pos++ {
+			text := src[pos]
+			if selected[text] || seenSkipped[text] {
+				continue
+			}
+			seenSkipped[text] = true
+			pool.Skipped++
+			rep.Skipped++
+		}
+	}
+	countSkipped(boardUncached, boardPos, &boardPool)
+	countSkipped(empUncached, empPos, &empPool)
+
+	// Interleave selected texts so an interrupted warm makes progress on both pools.
+	totalSelected := len(boardSelected) + len(empSelected)
+	toEmbed := make([]string, 0, totalSelected)
+	isBoard := make([]bool, 0, totalSelected)
+	for i := 0; i < len(boardSelected) || i < len(empSelected); i++ {
+		if i < len(boardSelected) {
+			toEmbed = append(toEmbed, boardSelected[i])
+			isBoard = append(isBoard, true)
+		}
+		if i < len(empSelected) {
+			toEmbed = append(toEmbed, empSelected[i])
+			isBoard = append(isBoard, false)
+		}
+	}
+
+	var err error
+	if len(toEmbed) > 0 {
+		_, err = embedDistinct(ctx, e, c, toEmbed, KindSimilarity, &rep)
+		for i := 0; i < rep.Scored && i < len(isBoard); i++ {
+			if isBoard[i] {
+				boardPool.Scored++
+			} else {
+				empPool.Scored++
+			}
+		}
+		failStart := len(isBoard) - rep.Failed
+		if failStart < 0 {
+			failStart = 0
+		}
+		for i := failStart; i < len(isBoard); i++ {
+			if isBoard[i] {
+				boardPool.Failed++
+			} else {
+				empPool.Failed++
+			}
+		}
+	}
+
+	rep.EmployerPool = &empPool
+	rep.BoardPool = &boardPool
+
 	if opt.DeferSave && err == nil {
 		return rep, nil
 	}

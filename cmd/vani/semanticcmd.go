@@ -30,12 +30,19 @@ func (e *env) cmdSemanticWarm(args []string) error {
 	fs := e.newFlags("semantic warm")
 	max := fs.Int("max", 0, fmt.Sprintf("most postings to embed (default semantic.warm_per_run; at most %d)", semantic.MaxWarmDocs))
 	dupVectors := fs.Bool("dup-vectors", false, "pre-populate semantic-vectors.json for open employer and digested job-board postings (outside the near-duplicate stage deadline)")
+	boardShare := fs.Int("board-share", 0, fmt.Sprintf("percent of --dup-vectors budget reserved for digested board postings (%d-%d; default semantic.dup_board_share)", config.MinSemanticDupBoardShare, config.MaxSemanticDupBoardShare))
 	asJSON := e.jsonFlag(fs, `{"limit","report"} on stdout: the warm's counts, as a run records them`)
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *max < 0 || *max > semantic.MaxWarmDocs {
 		return usagef("semantic warm: --max must be 1-%d", semantic.MaxWarmDocs)
+	}
+	if *boardShare != 0 && (*boardShare < config.MinSemanticDupBoardShare || *boardShare > config.MaxSemanticDupBoardShare) {
+		return usagef("semantic warm: --board-share must be %d-%d", config.MinSemanticDupBoardShare, config.MaxSemanticDupBoardShare)
+	}
+	if *boardShare != 0 && !*dupVectors {
+		return usagef("semantic warm: --board-share requires --dup-vectors")
 	}
 	cfg, err := e.loadConfig()
 	if err != nil {
@@ -49,13 +56,17 @@ func (e *env) cmdSemanticWarm(args []string) error {
 		if limit == 0 {
 			limit = cfg.SemanticWarmLimit()
 		}
+		share := *boardShare
+		if share == 0 {
+			share = cfg.SemanticDupBoardShare()
+		}
 		recs, err := e.ledgerRecords() // no lock: works while the daemon runs
 		if err != nil {
 			return err
 		}
 		ctx, stop := signalContext()
 		defer stop()
-		rep := warmDupVectors(ctx, cfg, e.stateDir, recs, limit)
+		rep := warmDupVectorsWithShare(ctx, cfg, e.stateDir, recs, limit, share)
 		werr := warmShortfall(rep)
 		if *asJSON {
 			return e.reply(true, &semanticWarmReply{Limit: limit, Report: rep}, werr, nil)

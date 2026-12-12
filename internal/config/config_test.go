@@ -40,6 +40,35 @@ func TestDefaultIsValid(t *testing.T) {
 	}
 }
 
+func TestSemanticDupBoardShareValidation(t *testing.T) {
+	c := valid()
+	if got := c.SemanticDupBoardShare(); got != DefaultSemanticDupBoardShare {
+		t.Fatalf("default SemanticDupBoardShare = %d, want %d", got, DefaultSemanticDupBoardShare)
+	}
+	for _, okShare := range []int{0, MinSemanticDupBoardShare, 50, MaxSemanticDupBoardShare} {
+		c := valid()
+		c.Semantic.DupBoardShare = okShare
+		if err := c.Validate(); err != nil {
+			t.Errorf("dup_board_share=%d unexpectedly failed validation: %v", okShare, err)
+		}
+		want := okShare
+		if want == 0 {
+			want = DefaultSemanticDupBoardShare
+		}
+		if got := c.SemanticDupBoardShare(); got != want {
+			t.Errorf("dup_board_share=%d: SemanticDupBoardShare() = %d, want %d", okShare, got, want)
+		}
+	}
+	for _, badShare := range []int{-1, 1, MinSemanticDupBoardShare - 1, MaxSemanticDupBoardShare + 1, 100} {
+		c := valid()
+		c.Semantic.DupBoardShare = badShare
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "semantic.dup_board_share") {
+			t.Errorf("dup_board_share=%d: got err=%v, want semantic.dup_board_share validation error", badShare, err)
+		}
+	}
+}
+
 // TestDailyUSDCeilingIsHundred: the owner runs both caps at $100 a day
 // (2026-11-17), so exactly 100 must validate for each and the ceiling must
 // not drift back below it.

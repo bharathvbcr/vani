@@ -391,12 +391,12 @@ func (w *wired) nearDupSemantic(ctx context.Context) (
 	}
 }
 
-// dupWarmDocs selects the postings whose KindSimilarity DupText vectors feed
-// same-country near-duplicate semantic candidate lookup: digested job-board
-// postings (e.g. Dice) and open employer postings, newest first, skipping
-// evicted bodies.
-func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
-	var digestedBoard, openEmployer []ledger.Record
+// dupWarmPools selects the postings whose KindSimilarity DupText vectors feed
+// same-country near-duplicate semantic candidate lookup, returning open
+// employer postings and digested job-board postings as separate slices ordered
+// newest first by FirstSeen (with key tiebreaker), skipping evicted bodies.
+func dupWarmPools(recs []ledger.Record) (openEmployer, digestedBoard []semantic.Doc) {
+	var empRecs, boardRecs []ledger.Record
 	for _, r := range recs {
 		if r.BodyEvicted || r.Posting.Company == "" || r.Posting.Title == "" {
 			continue
@@ -406,10 +406,10 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 		}
 		if posting.SourceOf(r.Key).Name != "" {
 			if r.Status == posting.Digested {
-				digestedBoard = append(digestedBoard, r)
+				boardRecs = append(boardRecs, r)
 			}
 		} else {
-			openEmployer = append(openEmployer, r)
+			empRecs = append(empRecs, r)
 		}
 	}
 	byNewest := func(a, b ledger.Record) int {
@@ -418,17 +418,29 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 		}
 		return cmp.Compare(a.Key, b.Key)
 	}
-	slices.SortFunc(openEmployer, byNewest)
-	slices.SortFunc(digestedBoard, byNewest)
+	slices.SortFunc(empRecs, byNewest)
+	slices.SortFunc(boardRecs, byNewest)
+	toDocs := func(rs []ledger.Record) []semantic.Doc {
+		out := make([]semantic.Doc, len(rs))
+		for i, r := range rs {
+			out[i] = semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)}
+		}
+		return out
+	}
+	return toDocs(empRecs), toDocs(boardRecs)
+}
+
+// dupWarmDocs returns dupWarmPools interleaved newest-first for callers that
+// walk a single combined sequence (such as idle warm's working-set scan).
+func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
+	openEmployer, digestedBoard := dupWarmPools(recs)
 	out := make([]semantic.Doc, 0, len(openEmployer)+len(digestedBoard))
 	for i := 0; i < len(digestedBoard) || i < len(openEmployer); i++ {
 		if i < len(digestedBoard) {
-			r := digestedBoard[i]
-			out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+			out = append(out, digestedBoard[i])
 		}
 		if i < len(openEmployer) {
-			r := openEmployer[i]
-			out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+			out = append(out, openEmployer[i])
 		}
 	}
 	return out
@@ -436,8 +448,15 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 
 // warmDupVectors pre-populates <stateDir>/semantic/semantic-vectors.json with
 // KindSimilarity vectors for open employer postings and digested job-board
-// postings outside the 2-second near-duplicate stage deadline.
+// postings outside the 2-second near-duplicate stage deadline, using the
+// configured board quota share.
 func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, recs []ledger.Record, max int) (rep semanticReport) {
+	return warmDupVectorsWithShare(ctx, cfg, stateDir, recs, max, cfg.SemanticDupBoardShare())
+}
+
+// warmDupVectorsWithShare is warmDupVectors with an explicit board quota share
+// percentage (10..90; 0 uses semantic.DefaultDupBoardShare).
+func warmDupVectorsWithShare(ctx context.Context, cfg config.Config, stateDir string, recs []ledger.Record, max, boardShare int) (rep semanticReport) {
 	if strings.TrimSpace(cfg.Semantic.Snapshot) == "" {
 		return notRun(rep, "semantic.snapshot is not set", nil)
 	}
@@ -466,7 +485,8 @@ func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, rec
 		return notRun(rep, "the vector cache could not be opened", err)
 	}
 	rep.Ran = true
-	wrep, werr := semantic.WarmDupVectors(wctx, emb, cache, dupWarmDocs(recs), max)
+	openEmployer, digestedBoard := dupWarmPools(recs)
+	wrep, werr := semantic.WarmDupPools(wctx, emb, cache, openEmployer, digestedBoard, max, boardShare)
 	rep.fromWarm(wrep)
 	if werr != nil {
 		rep.Note = oneLine(werr.Error(), 200)
@@ -569,6 +589,10 @@ type semanticReport struct {
 	ScoresEvicted     int `json:"scores_evicted,omitempty"`
 	ScoresEvictedLive int `json:"scores_evicted_live,omitempty"`
 
+	// Per-pool duplicate-vector warm counts (populated by --dup-vectors).
+	EmployerPool *semantic.DupPoolReport `json:"employer_pool,omitempty"`
+	BoardPool    *semantic.DupPoolReport `json:"board_pool,omitempty"`
+
 	Note string `json:"note,omitempty"`
 }
 
@@ -580,12 +604,30 @@ func (s *semanticReport) fromWarm(r semantic.Report) {
 	s.VectorsAppended, s.VectorsRefused, s.VectorsEvicted, s.VectorsCompacted = r.VectorsAppended, r.VectorsRefused, r.VectorsEvicted, r.VectorsCompacted
 	s.VectorsCount, s.VectorsBytes, s.VectorsErr = r.VectorsCount, r.VectorsBytes, oneLine(r.VectorsErr, 200)
 	s.ScoresEvicted, s.ScoresEvictedLive = r.ScoresEvicted, r.ScoresEvictedLive
+	if r.EmployerPool != nil {
+		p := *r.EmployerPool
+		s.EmployerPool = &p
+	}
+	if r.BoardPool != nil {
+		p := *r.BoardPool
+		s.BoardPool = &p
+	}
 }
 
 // countsLine is the warm's counts as one line. Rescored is shown only when
 // there was one: a zero says nothing a reader needs.
 func (s *semanticReport) countsLine() string {
 	line := fmt.Sprintf("scored %d, cached %d, failed %d, skipped %d", s.Scored, s.Cached, s.Failed, s.Skipped)
+	if s.EmployerPool != nil || s.BoardPool != nil {
+		var parts []string
+		if s.EmployerPool != nil {
+			parts = append(parts, fmt.Sprintf("employer: scored %d, cached %d, failed %d, skipped %d", s.EmployerPool.Scored, s.EmployerPool.Cached, s.EmployerPool.Failed, s.EmployerPool.Skipped))
+		}
+		if s.BoardPool != nil {
+			parts = append(parts, fmt.Sprintf("board: scored %d, cached %d, failed %d, skipped %d", s.BoardPool.Scored, s.BoardPool.Cached, s.BoardPool.Failed, s.BoardPool.Skipped))
+		}
+		line += " (" + strings.Join(parts, "; ") + ")"
+	}
 	if s.Rescored > 0 {
 		line += fmt.Sprintf(", rescored %d from stored vectors", s.Rescored)
 	}
