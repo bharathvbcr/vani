@@ -102,10 +102,14 @@ const (
 	// FamilyPaceEvery is the gap a family starts the run with: one host's
 	// egress pace (egress.Config.PerHostInterval's default), shared.
 	FamilyPaceEvery = time.Second
-	// maxFamilyPaceEvery bounds AIMD multiplicative backoff: each 429 doubles
-	// the inter-request gap (1s -> 2s -> 4s -> 8s -> 16s) before the family
-	// throttle and retry budget end the family's boards as rate limited.
-	maxFamilyPaceEvery = 16 * time.Second
+	// maxFamilyPaceEvery bounds the slowing. Its value is a judgement, not a
+	// measured limit: at two seconds a run's ~1150 Workday requests would
+	// take about 38 minutes, the most a run should spend on one family. A
+	// family still limited at this pace is left to the per-host throttle and
+	// the family's retry budget, which end its boards as rate limited (and
+	// stop sending, so a refused family costs far less than the bound).
+	// Consecutive 200s step the gap back down (familyAnswered).
+	maxFamilyPaceEvery = 2 * time.Second
 	// familyPaceRecoverThreshold is the number of consecutive HTTP 200
 	// responses required before AIMD reduces the inter-request gap by
 	// familyPaceRecoverStep.

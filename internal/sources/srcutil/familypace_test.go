@@ -89,19 +89,15 @@ func TestFamilyPaceSlowsOnA429UpToItsBound(t *testing.T) {
 	if p.Every() != time.Second {
 		t.Fatalf("a 429 outside the family slowed it to %s", p.Every())
 	}
-	wantSteps := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
-	for i, want := range wantSteps {
-		familyLimited(ctx, "a.wd5.myworkdayjobs.com")
-		if p.Every() != want || p.Slowed() != i+1 {
-			t.Fatalf("after %d 429(s): every %s slowed %d; want %s and %d", i+1, p.Every(), p.Slowed(), want, i+1)
-		}
+	familyLimited(ctx, "a.wd5.myworkdayjobs.com")
+	if p.Every() != 2*time.Second || p.Slowed() != 1 {
+		t.Fatalf("after one 429: every %s slowed %d", p.Every(), p.Slowed())
 	}
-	// Further 429s stay clamped at maxFamilyPaceEvery (16s) without incrementing Slowed.
 	for range 5 {
 		familyLimited(ctx, "b.wd1.myworkdayjobs.com")
 	}
-	if p.Every() != maxFamilyPaceEvery || p.Slowed() != len(wantSteps) {
-		t.Fatalf("past the bound: every %s slowed %d; want %s and %d", p.Every(), p.Slowed(), maxFamilyPaceEvery, len(wantSteps))
+	if p.Every() != maxFamilyPaceEvery || p.Slowed() != 1 {
+		t.Fatalf("past the bound: every %s slowed %d; want %s and 1", p.Every(), p.Slowed(), maxFamilyPaceEvery)
 	}
 	// A zero or negative start cannot turn the pace off.
 	if q := NewFamilyPace("Workday", 0); q.Every() <= 0 {
@@ -117,12 +113,10 @@ func TestFamilyPaceAIMDRecoveryAndRobotsExclusion(t *testing.T) {
 	p := NewFamilyPace("Workday", FamilyPaceEvery)
 	ctx := p.With(context.Background())
 
-	// Double up to 16s.
-	for range 4 {
-		familyLimited(ctx, "a.wd5.myworkdayjobs.com")
-	}
-	if p.Every() != 16*time.Second {
-		t.Fatalf("every %s, want 16s", p.Every())
+	// A 429 doubles the gap to its bound.
+	familyLimited(ctx, "a.wd5.myworkdayjobs.com")
+	if p.Every() != maxFamilyPaceEvery {
+		t.Fatalf("every %s, want %s", p.Every(), maxFamilyPaceEvery)
 	}
 
 	// Fewer than familyPaceRecoverThreshold consecutive 200s do not step down yet.
@@ -133,7 +127,7 @@ func TestFamilyPaceAIMDRecoveryAndRobotsExclusion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if p.Every() != 16*time.Second {
+	if p.Every() != maxFamilyPaceEvery {
 		t.Fatalf("stepped down early to %s after %d 200s", p.Every(), familyPaceRecoverThreshold-1)
 	}
 
@@ -143,36 +137,29 @@ func TestFamilyPaceAIMDRecoveryAndRobotsExclusion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if p.Every() != 16*time.Second {
-		t.Fatalf("/robots.txt 200s triggered AIMD recovery to %s", p.Every())
+	if p.Every() != maxFamilyPaceEvery {
+		t.Fatalf("/robots.txt 200s triggered recovery to %s", p.Every())
 	}
 
-	// One more real API 200 completes the streak and reduces additively to 15s.
+	// A 429 resets the streak: the next threshold-1 200s still do not recover.
+	familyLimited(ctx, "b.wd1.myworkdayjobs.com")
+	for range familyPaceRecoverThreshold - 1 {
+		if err := DoJSON(ctx, d, "GET", "https://b.wd1.myworkdayjobs.com/wday/cxs/b/c/jobs", nil, nil, &v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.Every() != maxFamilyPaceEvery {
+		t.Fatalf("a 429 did not reset the recovery streak: every %s", p.Every())
+	}
+
+	// One more API 200 completes the streak and steps back to the floor.
 	if err := DoJSON(ctx, d, "GET", "https://b.wd1.myworkdayjobs.com/wday/cxs/b/c/jobs", nil, nil, &v); err != nil {
 		t.Fatal(err)
 	}
-	if p.Every() != 15*time.Second {
-		t.Fatalf("after %d consecutive 200s: every %s, want 15s", familyPaceRecoverThreshold, p.Every())
+	if p.Every() != FamilyPaceEvery {
+		t.Fatalf("after %d consecutive 200s: every %s, want %s", familyPaceRecoverThreshold, p.Every(), FamilyPaceEvery)
 	}
 
-	// A 429 resets the streak and doubles back toward the 16s ceiling.
-	familyAnswered(ctx, "a.wd5.myworkdayjobs.com")
-	familyLimited(ctx, "a.wd5.myworkdayjobs.com")
-	if p.Every() != 16*time.Second {
-		t.Fatalf("after 429 at 15s: every %s, want 16s", p.Every())
-	}
-
-	// Sustained 200s step down additively all the way back to FamilyPaceEvery (1s) and stop there.
-	for want := 15 * time.Second; want >= FamilyPaceEvery; want -= familyPaceRecoverStep {
-		for range familyPaceRecoverThreshold {
-			if err := DoJSON(ctx, d, "GET", "https://a.wd5.myworkdayjobs.com/wday/cxs/a/b/jobs", nil, nil, &v); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if p.Every() != want {
-			t.Fatalf("every %s, want %s", p.Every(), want)
-		}
-	}
 	// Extra 200s never drop below FamilyPaceEvery.
 	for range familyPaceRecoverThreshold * 2 {
 		if err := DoJSON(ctx, d, "GET", "https://a.wd5.myworkdayjobs.com/wday/cxs/a/b/jobs", nil, nil, &v); err != nil {
