@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import VaniApplyKit
@@ -2417,10 +2418,25 @@ private struct CompanyAvatar: View {
     var logo: String? = nil
     var size: CGFloat = 34
 
+    @State private var loaded: (path: String, image: NSImage)? = nil
+
+    @MainActor
+    private var displayImage: NSImage? {
+        guard let path = logo else { return nil }
+        switch CompanyLogoImages.cachedImage(for: path) {
+        case .hit(let image):
+            return image
+        case .missing:
+            return nil
+        case .uncached:
+            return loaded?.path == path ? loaded?.image : nil
+        }
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
         Group {
-            if let image = logo.flatMap(CompanyLogoImages.image) {
+            if let image = displayImage {
                 shape.fill(Color.white)
                     .overlay {
                         Image(nsImage: image)
@@ -2443,24 +2459,209 @@ private struct CompanyAvatar: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+        .task(id: logo) {
+            guard let path = logo else {
+                loaded = nil
+                return
+            }
+            switch CompanyLogoImages.cachedImage(for: path) {
+            case .hit(let image):
+                loaded = (path, image)
+                return
+            case .missing:
+                loaded = nil
+                return
+            case .uncached:
+                break
+            }
+            let image = await CompanyLogoImages.load(path)
+            guard !Task.isCancelled else { return }
+            loaded = image.map { (path, $0) }
+        }
     }
 }
 
 /// Decoded company icons by file path, so a list of a thousand rows reads each
-/// file once. A file that does not decode is remembered as absent. Icons are
-/// refetched monthly at the same path; a running app keeps the one it read.
+/// file once off the main actor. A file that does not decode is remembered as
+/// absent. Icons are refetched monthly at the same path; a running app keeps
+/// the one it read in a bounded LRU cache.
 @MainActor
-private enum CompanyLogoImages {
-    private static var cache: [String: NSImage?] = [:]
-    private static let maxEntries = 512
+enum CompanyLogoImages {
+    enum Lookup {
+        case hit(NSImage)
+        case missing
+        case uncached
+    }
 
-    static func image(_ path: String) -> NSImage? {
-        if let hit = cache[path] { return hit }
-        var image = NSImage(contentsOf: URL(fileURLWithPath: path))
-        if let i = image, !i.isValid || i.size.width <= 0 || i.size.height <= 0 { image = nil }
-        if cache.count >= maxEntries { cache.removeAll() }
-        cache[path] = image
-        return image
+    typealias Decoder = @Sendable (String) -> CGImage?
+
+    static let defaultMaxEntries = 1024
+    static var maxEntries = defaultMaxEntries
+
+    private final class Node {
+        let key: String
+        var value: NSImage?
+        var prev: Node?
+        var next: Node?
+
+        init(key: String, value: NSImage?) {
+            self.key = key
+            self.value = value
+        }
+    }
+
+    private final class InFlight {
+        var task: Task<Void, Never>!
+        var result: NSImage?
+    }
+
+    private static var entries: [String: Node] = [:]
+    private static var head: Node?
+    private static var tail: Node?
+    private static var inFlight: [String: InFlight] = [:]
+    private static var generation: UInt64 = 0
+    private static var decoder: Decoder = { CompanyLogoImages.decodeCGImage(at: $0) }
+
+    static var count: Int { entries.count }
+
+    static func cachedImage(for path: String) -> Lookup {
+        guard let node = entries[path] else { return .uncached }
+        moveToHead(node)
+        if let image = node.value {
+            return .hit(image)
+        }
+        return .missing
+    }
+
+    static func load(_ path: String) async -> NSImage? {
+        switch cachedImage(for: path) {
+        case .hit(let image):
+            return image
+        case .missing:
+            return nil
+        case .uncached:
+            break
+        }
+        if let existing = inFlight[path] {
+            await existing.task.value
+            return existing.result
+        }
+        let gen = generation
+        let decode = decoder
+        let flight = InFlight()
+        flight.task = Task<Void, Never> { @MainActor in
+            let cgImage = await BlockingWork.value { decode(path) }
+            let image = cgImage.map {
+                NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height))
+            }
+            flight.result = image
+            if generation == gen {
+                inFlight.removeValue(forKey: path)
+                store(image, for: path)
+            }
+        }
+        inFlight[path] = flight
+        await flight.task.value
+        return flight.result
+    }
+
+    nonisolated static func decodeCGImage(at path: String) -> CGImage? {
+        let url = URL(fileURLWithPath: path)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        let count = CGImageSourceGetCount(source)
+        guard count > 0 else { return nil }
+        var bestIndex = 0
+        if count > 1 {
+            var bestArea = 0
+            for index in 0..<count {
+                if let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                   let w = props[kCGImagePropertyPixelWidth] as? Int,
+                   let h = props[kCGImagePropertyPixelHeight] as? Int,
+                   w * h > bestArea {
+                    bestArea = w * h
+                    bestIndex = index
+                }
+            }
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        let cgImage = CGImageSourceCreateImageAtIndex(source, bestIndex, options as CFDictionary)
+            ?? (bestIndex != 0 ? CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) : nil)
+        guard let cgImage, cgImage.width > 0, cgImage.height > 0 else {
+            return nil
+        }
+        return cgImage
+    }
+
+    static func reset(
+        maxEntries: Int = defaultMaxEntries,
+        decoder: @escaping Decoder = { CompanyLogoImages.decodeCGImage(at: $0) }
+    ) {
+        var cur = head
+        while let node = cur {
+            let next = node.next
+            node.prev = nil
+            node.next = nil
+            cur = next
+        }
+        head = nil
+        tail = nil
+        entries.removeAll()
+        inFlight.removeAll()
+        generation &+= 1
+        self.maxEntries = maxEntries
+        self.decoder = decoder
+    }
+
+    private static func store(_ image: NSImage?, for path: String) {
+        guard maxEntries > 0 else { return }
+        if let existing = entries[path] {
+            existing.value = image
+            moveToHead(existing)
+            return
+        }
+        let node = Node(key: path, value: image)
+        insertAtHead(node)
+        entries[path] = node
+        while entries.count > maxEntries {
+            removeTail()
+        }
+    }
+
+    private static func insertAtHead(_ node: Node) {
+        node.prev = nil
+        node.next = head
+        head?.prev = node
+        head = node
+        if tail == nil {
+            tail = node
+        }
+    }
+
+    private static func moveToHead(_ node: Node) {
+        guard head !== node else { return }
+        node.prev?.next = node.next
+        node.next?.prev = node.prev
+        if tail === node {
+            tail = node.prev
+        }
+        insertAtHead(node)
+    }
+
+    private static func removeTail() {
+        guard let victim = tail else { return }
+        entries.removeValue(forKey: victim.key)
+        tail = victim.prev
+        tail?.next = nil
+        if head === victim {
+            head = nil
+        }
+        victim.prev = nil
+        victim.next = nil
     }
 }
 
