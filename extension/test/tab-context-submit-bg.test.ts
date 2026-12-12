@@ -17,6 +17,7 @@ let clearSubmit: (tabId: number) => Promise<void> = async () => undefined;
 let sessionData: Record<string, unknown> = {};
 let nativeSent: Array<Record<string, unknown>> = [];
 let nativeReply: (m: Record<string, unknown>) => unknown = () => ({ found: false });
+let nativeDelayMs = 0;
 let tabSent: Array<{ tabId: number; msg: unknown; frameId: number | undefined }> = [];
 let injectCalls = 0;
 let tabReply: (tabId: number, msg: unknown, frameId: number) => unknown = () => undefined;
@@ -46,8 +47,14 @@ beforeAll(async () => {
       onMessage: { addListener(cb: Listener) { listener = cb; } },
       sendNativeMessage(_app: string, m: Record<string, unknown>, cb: (r: unknown) => void) {
         nativeSent.push(m);
-        (g.chrome as { runtime: { lastError?: unknown } }).runtime.lastError = undefined;
-        cb(JSON.parse(JSON.stringify(nativeReply(m))));
+        const respond = () => {
+          (g.chrome as { runtime: { lastError?: unknown } }).runtime.lastError = undefined;
+          cb(JSON.parse(JSON.stringify(nativeReply(m))));
+        };
+        if (nativeDelayMs > 0) {
+          const t = setTimeout(respond, nativeDelayMs);
+          (t as { unref?: () => void }).unref?.();
+        } else respond();
       },
       connectNative() { throw new Error("no host"); },
       getURL: (p: string) => EXT + p,
@@ -103,6 +110,7 @@ beforeEach(async () => {
   tabsById = [];
   activeTabs = [];
   nativeReply = () => ({ found: false });
+  nativeDelayMs = 0;
   tabReply = () => undefined;
   clearFindCache();
   await clearSubmit(7);
@@ -276,6 +284,110 @@ describe("redirect-aware submit tracking", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const afterExpiry = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
     expect(afterExpiry.ok).toBe(true);
+  });
+
+  test("slow notifyAppliedAfterConfirm does not delay submitConfirm and runTabSubmit returns { sent: true }", async () => {
+    nativeDelayMs = 10_000;
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender)
+          .then(() => ask({ type: "submitConfirm", url: APPLY_URL }, frameSender))
+          .then(confirmReply => {
+            expect(confirmReply).toEqual({ ok: true });
+            return { sent: true };
+          });
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const t0 = performance.now();
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    const elapsed = performance.now() - t0;
+    expect(res).toEqual({ sent: true });
+    expect(elapsed).toBeLessThan(1_000);
+    // The pending lock was cleared immediately on submitConfirm.
+    const nextBegin = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
+    expect(nextBegin.ok).toBe(true);
+  });
+
+  test("runTabSubmit returns { sent: true } if toFrames loses its channel after submitConfirm already confirmed the tab", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender)
+          .then(() => ask({ type: "submitConfirm", url: APPLY_URL }, frameSender))
+          .then(() => {
+            throw new Error("The message port closed before a response was received.");
+          });
+      }
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toEqual({ sent: true });
+  });
+
+  test("pre-redirect complete event does not wake pendingSubmitWaiters early; only complete after loading triggers checkPostRedirectConfirm", async () => {
+    tabsById = [{ id: 7, url: CONFIRM_URL }];
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    let checkConfirmCalls = 0;
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") {
+        checkConfirmCalls++;
+        return { confirmed: true };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+
+    // A stray pre-redirect "complete" without a preceding "loading" must NOT wake the waiter.
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+    await new Promise(r => setTimeout(r, 30));
+    expect(checkConfirmCalls).toBe(0);
+
+    // Now simulate the actual post-submit navigation: loading -> complete.
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    await new Promise(r => setTimeout(r, 10));
+    expect(checkConfirmCalls).toBe(0);
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ sent: true });
+    expect(checkConfirmCalls).toBe(1);
+  });
+
+  test("submitClear with abort: true releases a pending lock while plain submitClear keeps it", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    expect(await ask({ type: "submitBegin", url: APPLY_URL }, frameSender)).toEqual({ ok: true });
+
+    await ask({ type: "submitClear" }, frameSender);
+    const stillPending = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean; code?: string };
+    expect(stillPending.ok).toBe(false);
+    expect(stillPending.code).toBe("pending");
+
+    await ask({ type: "submitClear", abort: true }, frameSender);
+    expect(await ask({ type: "submitBegin", url: APPLY_URL }, frameSender)).toEqual({ ok: true });
   });
 
   test("cross-origin ATS iframe reload wakes pendingSubmitWaiters via frameReady, prioritizes submitting frame, and confirms", async () => {
