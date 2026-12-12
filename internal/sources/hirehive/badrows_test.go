@@ -18,7 +18,7 @@ func goodItem(i int) string {
 }
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			return New(one(payload)).List(ctx, board())
 		},
@@ -33,9 +33,10 @@ func TestBadRows(t *testing.T) {
 			return wrap(n, strings.Join(items, ","))
 		},
 		BadRows: map[string]string{
-			"empty title": `{"id":"bad","title":"  ","hosted_url":"https://amcsgroup.hirehive.com/b"}`,
-			"bad date":    `{"id":"bad","title":"Role","hosted_url":"https://amcsgroup.hirehive.com/b","published_date":"Tuesday"}`,
-			"off host":    `{"id":"bad","title":"Role","hosted_url":"https://other.hirehive.com/b"}`,
+			"empty title":       `{"id":"bad","title":"  ","hosted_url":"https://amcsgroup.hirehive.com/b"}`,
+			"bad date":          `{"id":"bad","title":"Role","hosted_url":"https://amcsgroup.hirehive.com/b","published_date":"Tuesday"}`,
+			"off host":          `{"id":"bad","title":"Role","hosted_url":"https://other.hirehive.com/b"}`,
+			"tier min a string": `{"id":"bad","title":"Role","hosted_url":"https://amcsgroup.hirehive.com/b","compensation_tiers":[{"min_value":"lots"}]}`,
 		},
 	})
 }

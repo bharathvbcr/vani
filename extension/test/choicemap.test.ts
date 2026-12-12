@@ -231,4 +231,52 @@ describe("polarityOf: conditional, modal and negated tails are not a polarity", 
     expect(polarityOf("Yes, I am authorized to work")).toEqual({ polarity: "yes", verbose: true });
     expect(polarityOf("No, I do not need visa sponsorship")).toEqual({ polarity: "no", verbose: true });
   });
+  test("question-aware polarity rejects leading 'no' tails that affirmatively repeat a core question verb", () => {
+    expect(polarityOf("No, I do require sponsorship", "Do you require visa sponsorship?")).toBeNull();
+    expect(polarityOf("No, I need sponsorship", "Do you require visa sponsorship?")).toBeNull();
+    expect(polarityOf("No, I am authorized to work", "Are you legally authorized to work in the United States?")).toBeNull();
+    expect(polarityOf("No, I will relocate", "Are you willing to relocate?")).toBeNull();
+
+    // Negated tails and non-contradictory explanations still keep their polarity.
+    expect(polarityOf("No, I will not require sponsorship", "Do you require visa sponsorship?"))
+      .toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I do not need sponsorship", "Do you require visa sponsorship?"))
+      .toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I am a US citizen", "Do you require visa sponsorship?"))
+      .toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("No, I am authorized to work in the US", "Will you now or in the future require sponsorship to work in the United States?"))
+      .toEqual({ polarity: "no", verbose: true });
+  });
+});
+
+describe("mapChoiceFor and matchField: legal review gates on yes/no questions", () => {
+  test("non-literal yes/no mapping on work authorization or sponsorship questions is marked inferred and review: true", () => {
+    const q = "Will you now or in the future require visa sponsorship?";
+    const opts = ["Yes, I will require sponsorship", "No, I will not require sponsorship"];
+    expect(mapChoiceFor("No", opts, q)).toEqual({ option: "No, I will not require sponsorship", inferred: true });
+
+    const bank = emptyBank();
+    bank.answers["visa sponsorship"] = answer("visa sponsorship", ["No"]);
+    const m = matchField(field({ label: q, options: opts }), bank, "jobs.lever.co");
+    expect(m?.value).toEqual(["No, I will not require sponsorship"]);
+    expect(m?.review).toBe(true);
+
+    const authQ = "Are you legally authorized to work in the United States?";
+    const authOpts = ["Yes, I am authorized to work in the US", "No, I am not authorized to work in the US"];
+    bank.answers["authorized to work"] = answer("authorized to work", ["Yes"]);
+    const authM = matchField(field({ label: authQ, options: authOpts }), bank, "jobs.lever.co");
+    expect(authM?.value).toEqual(["Yes, I am authorized to work in the US"]);
+    expect(authM?.review).toBe(true);
+  });
+
+  test("mapChoiceFor returns null when multiple options share the target polarity or only a caveated/contradictory option exists", () => {
+    const q = "Do you require visa sponsorship?";
+    // Multiple same-polarity options (even for plain short "No"/"Yes").
+    expect(mapChoiceFor("No", ["No, I am a US citizen", "No, I have a green card", "Yes"], q)).toBeNull();
+    expect(mapChoiceFor("Yes", ["Yes, now", "Yes, in the future", "No"], q)).toBeNull();
+    // Only a caveated option for the target polarity.
+    expect(mapChoiceFor("No", ["Yes", "No, but I will require it after OPT"], q)).toBeNull();
+    // Only a contradictory option for the target polarity.
+    expect(mapChoiceFor("No", ["Yes", "No, I do require sponsorship"], q)).toBeNull();
+  });
 });

@@ -79,6 +79,9 @@ var errDetailGone = errors.New("detail is gone (HTTP 404)")
 // without it every position is fetched).
 type Stats struct {
 	Listed int `json:"listed"`
+	// Short is the jobs the searches counted but did not list: cross-page
+	// repeats whose shifted tail rows were not present on the next page.
+	Short int `json:"short,omitempty"`
 	// Gone positions' details page answered 404: closed since listing.
 	Gone int `json:"gone,omitempty"`
 	// Reused positions were returned as stored, with no details request.
@@ -162,11 +165,13 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	limit := s.limit()
 	var rows []row
 	positions := map[string]bool{}
+	short := 0
 	for _, term := range terms {
-		got, err := s.search(ctx, term, b.Filters, limit)
+		got, gap, err := s.search(ctx, term, b.Filters, limit)
 		if err != nil {
 			return nil, fmt.Errorf("apple %q: search %q: %w", b.Token, term, err)
 		}
+		short += gap
 		for _, r := range got {
 			if !positions[r.position] {
 				positions[r.position] = true
@@ -183,7 +188,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, err
 	}
-	st := Stats{Listed: len(rows), Deferred: pl.Deferred}
+	st := Stats{Listed: len(rows), Short: short, Deferred: pl.Deferred}
 	if s.opt != nil && s.opt.Report != nil {
 		defer func() { s.opt.Report(b, st) }()
 	}
@@ -288,26 +293,31 @@ func pageURL(term string, filters map[string][]string, page int) string {
 // job numbers reach that count. Apple also repeats a job on the next page and
 // counts the repeat (checked on "human factors", 2026-10-28): the per-page
 // row slots then cover the count while the distinct job numbers stay short by
-// those repeats. A page that adds nothing, or a shortfall larger than one
-// duplicate per page already read, is still a layout change.
-func (s *source) search(ctx context.Context, term string, filters map[string][]string, limit int) ([]row, error) {
+// those repeats. When the page is full (pageSize rows), search probes page+1
+// to recover shifted tail rows; a short page, empty probe page, or probe page
+// with no new rows ends the term and returns the remaining shortfall (at most
+// one duplicate per page read). A page that adds nothing before slots cover
+// the count, or a shortfall larger than the duplicate allowance, is still a
+// layout change.
+func (s *source) search(ctx context.Context, term string, filters map[string][]string, limit int) ([]row, int, error) {
 	var rows []row
 	jobNumbers := map[string]bool{}
 	count := -1
 	slots := 0
 	for page := 1; ; page++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		body, err := srcutil.GetBody(ctx, s.d, pageURL(term, filters, page))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if count < 0 {
 			if count, err = resultCount(body, limit); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 		}
+		before := len(jobNumbers)
 		onPage := map[string]bool{}
 		for _, r := range parseRows(body) {
 			if onPage[r.jobNumber] {
@@ -320,22 +330,31 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 			jobNumbers[r.jobNumber] = true
 			rows = append(rows, r)
 		}
+		added := len(jobNumbers) - before
 		if page == 1 {
 			// A page cannot list more jobs than the search counts.
 			if err := srcutil.TotalCoversRows(count, len(jobNumbers)); err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrShape, err)
+				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 			}
 		}
 		slots += len(onPage)
-		if len(jobNumbers) >= count || (slots >= count && slots-len(jobNumbers) <= page) {
-			return rows, nil
+		if len(jobNumbers) >= count {
+			return rows, 0, nil
 		}
-		if len(onPage) == 0 {
-			return nil, fmt.Errorf("%w: page %d added no rows with %d of %d read; the listing shifted or changed layout",
+		if slots >= count && (len(onPage) < pageSize || added == 0) {
+			short := max(0, count-len(jobNumbers))
+			if short <= page {
+				return rows, short, nil
+			}
+			return nil, 0, fmt.Errorf("%w: listed %d of %d jobs across %d pages; shortfall exceeds duplicate allowance",
+				ErrShape, len(jobNumbers), count, page)
+		}
+		if len(onPage) == 0 || added == 0 {
+			return nil, 0, fmt.Errorf("%w: page %d added no rows with %d of %d read; the listing shifted or changed layout",
 				ErrShape, page, len(jobNumbers), count)
 		}
 		if page > count/pageSize+2 {
-			return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, page)
+			return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, page)
 		}
 	}
 }

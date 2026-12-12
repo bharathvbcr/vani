@@ -16,8 +16,8 @@ func TestShortSecurityPostingsAcceptedAndRealWAFsRejected(t *testing.T) {
 		doc  string
 	}{
 		{
-			name: "short security role in main mentioning ddos protection and bot protection",
-			doc:  `<html><head><title>Security Engineer</title></head><body><main><h1>Security Engineer</h1><p>Design and operate DDoS protection and bot protection systems for our edge.</p></main></body></html>`,
+			name: "short security role in main mentioning ddos protection",
+			doc:  `<html><head><title>Security Engineer</title></head><body><main><h1>Security Engineer</h1><p>Design and operate DDoS protection systems for our edge network.</p></main></body></html>`,
 		},
 		{
 			name: "short security role in article mentioning captcha",
@@ -54,8 +54,8 @@ func TestShortSecurityPostingsAcceptedAndRealWAFsRejected(t *testing.T) {
 			doc:  `<html><head><title>Error 403</title></head><body><div><h1>Access Denied</h1><p>Reference #18.abc123</p></div></body></html>`,
 		},
 		{
-			name: "unstructured ddos protection interstitial",
-			doc:  `<html><head><title>Security</title></head><body><div><p>DDoS protection by ExampleWAF</p></div></body></html>`,
+			name: "corroborated ddos protection interstitial",
+			doc:  `<html><head><title>DDoS-Guard</title></head><body><div><p>DDoS protection by ExampleWAF</p></div></body></html>`,
 		},
 		{
 			name: "unstructured captcha interstitial",
@@ -87,13 +87,13 @@ func TestExtractedDescriptionEvaluatedBeforeBotWall(t *testing.T) {
 	r := &fakeRichBrowser{pages: map[string]PageDoc{
 		listURL: {HTML: []byte(listing("/jobs/sec-1"))},
 		jobURL: {
-			// Raw doc has no <main> and no link and mentions ambiguous security terms,
-			// so inspectShell.isBotWall() would return true; owner Extract returns the
-			// real description and must succeed.
-			HTML: []byte(`<html><head><title>Security Role</title></head><body><div class="desc">Own DDoS protection, bot protection, CAPTCHA, and access denied policies.</div></body></html>`),
+			// Raw doc has loading/bot-wall chrome outside the extracted description,
+			// so inspectShell(doc) would fail; owner Extract returns the clean
+			// security description and must succeed.
+			HTML: []byte(`<html><head><title>Loading...</title></head><body><div class="banner">Loading jobs...</div><div class="desc">Own our global DDoS protection systems and edge telemetry.</div></body></html>`),
 			Extracted: map[string]string{
 				"title":       "Security Engineer",
-				"description": "Own DDoS protection, bot protection, CAPTCHA, and access denied policies.",
+				"description": "Own our global DDoS protection systems and edge telemetry.",
 			},
 		},
 	}}

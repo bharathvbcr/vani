@@ -110,6 +110,26 @@ func TestDetailStepDefaultIsBadRow(t *testing.T) {
 		}
 	})
 
+	t.Run("concurrent run with sink isolates marked bad rows without terminal cut", func(t *testing.T) {
+		var sinkCalls []int
+		ctx := WithBadRowSink(context.Background(), func(_ sources.Board, skipped int, _ string) {
+			sinkCalls = append(sinkCalls, skipped)
+		})
+		// MaxGone(20) == 2
+		d, _ := stepOf(20, 20, 0, map[int]error{1: errBad, 9: errBad})
+		d.Concurrency = 4
+		res, err := d.Run(ctx)
+		if err != nil {
+			t.Fatalf("concurrent within bound: %v", err)
+		}
+		if res.Bad != 2 || res.Fetched != 18 || len(Postings(res.Slots)) != 18 {
+			t.Fatalf("concurrent within bound: %+v", res)
+		}
+		if len(sinkCalls) != 1 || sinkCalls[0] != 2 {
+			t.Fatalf("sink got %v, want [2]", sinkCalls)
+		}
+	})
+
 	t.Run("custom BadRow hook overrides default IsBadRow", func(t *testing.T) {
 		errCustom := errors.New("custom bad row")
 		var sinkCalls []int
