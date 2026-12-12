@@ -72,11 +72,25 @@ func rtGrades(adj []float64, age []int, h float64) []int {
 	return g
 }
 
+// setObservedAge sets AgeKnown/AgeDays, SeenKnown/SeenDays, and UndatedBoard
+// from the synthetic company's dated flag and crawlAge.
+func setObservedAge(in *jobinsight.Inputs, w *world, p *posting, a int) {
+	co := w.companies[p.company]
+	in.UndatedBoard = !co.dated
+	obs := observedAge(w, p, a)
+	setAge(in, obs)
+	if obs < 0 {
+		in.SeenKnown, in.SeenDays = true, co.crawlAge
+	} else {
+		in.SeenKnown, in.SeenDays = false, 0
+	}
+}
+
 // cloneAt appends a copy of posting i with true age a to rw.
 func cloneAt(w *world, rw *rtWorld, i, a int, adjScale float64) {
 	in := rw.in[i]
 	in.Penalties = append([]jobinsight.Penalty(nil), in.Penalties...)
-	setAge(&in, observedAge(w, &w.postings[i], a))
+	setObservedAge(&in, w, &w.postings[i], a)
 	rw.in = append(rw.in, in)
 	rw.adj = append(rw.adj, rw.adj[i]*adjScale)
 	rw.age = append(rw.age, a)
@@ -118,7 +132,7 @@ var rtVariants = []rtVariant{
 				a = r.IntN(15)
 			}
 			rw.age[i] = a
-			setAge(&rw.in[i], observedAge(w, &w.postings[i], a))
+			setObservedAge(&rw.in[i], w, &w.postings[i], a)
 		}
 		return rw
 	}},
@@ -174,9 +188,21 @@ var rtVariants = []rtVariant{
 				pu = 0.8 // the best matches are the undated ones
 			}
 			if r.Float64() < pu {
-				setAge(&rw.in[i], -1)
+				co := w.companies[w.postings[i].company]
+				if rw.age[i] <= co.crawlAge {
+					// Post-initial-crawl sighting on an undated board: FreshAge
+					// anchors freshness to FirstSeen (AgeKnown = true).
+					setAge(&rw.in[i], rw.age[i])
+					rw.in[i].SeenKnown, rw.in[i].SeenDays = false, 0
+				} else {
+					setAge(&rw.in[i], -1)
+					rw.in[i].SeenKnown, rw.in[i].SeenDays = true, co.crawlAge
+				}
+				rw.in[i].UndatedBoard = true
 			} else {
 				setAge(&rw.in[i], rw.age[i])
+				rw.in[i].SeenKnown, rw.in[i].SeenDays = false, 0
+				rw.in[i].UndatedBoard = false
 			}
 		}
 		return rw
