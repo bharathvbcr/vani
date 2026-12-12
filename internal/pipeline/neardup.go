@@ -270,20 +270,47 @@ func roleTitle(s string) string {
 	return strings.Join(textsim.Words(s, maxLooseTitleBytes), " ")
 }
 
+// remoteScopeKey normalizes a Location.RemoteScope string into a canonical
+// comma-joined key so equivalent scopes in different orders compare equal.
+func remoteScopeKey(scope string) string {
+	if scope == "" {
+		return ""
+	}
+	var parts []string
+	for _, s := range strings.Split(scope, ",") {
+		if norm := location.NormArea(s); norm != "" {
+			parts = append(parts, norm)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	slices.Sort(parts)
+	return strings.Join(slices.Compact(parts), ",")
+}
+
 // looseLocation is a posting's places folded the way internal/location
-// compares them, marked "remote" when the role is remote; text that names no
-// place compares as written. A remote role keeps its places ("Remote - Texas"
+// compares them, marked "remote" (with its normalized remote scope, when
+// stated) when the role is remote; text that names no place and no remote
+// scope compares as written. A remote role keeps its places ("Remote - Texas"
 // is not "Remote - Georgia"). Only equality is meaningful.
 func looseLocation(p posting.Posting) string {
 	loc := location.Parse(p.Location, p.Remote)
+	scope := remoteScopeKey(loc.RemoteScope)
 	var out string
 	if parts := placeKeys(loc); len(parts) == 0 {
-		out = "text:" + location.NormArea(p.Location)
+		if !loc.Remote || scope == "" {
+			out = "text:" + location.NormArea(p.Location)
+		}
 	} else {
 		out = strings.Join(parts, ";")
 	}
 	if loc.Remote {
-		out = "remote:" + out
+		if scope != "" {
+			out = "remote(" + scope + "):" + out
+		} else {
+			out = "remote:" + out
+		}
 	}
 	return out
 }
