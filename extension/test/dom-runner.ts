@@ -2461,7 +2461,8 @@ async function ariaPressedGrouping(): Promise<void> {
     const refs = scanForm(box).refs;
     const groups = refs.filter(r => r.widget === "aria-radio");
     check("aria-pressed grouping: a fieldset holding two question rows is two choice fields, not one",
-      groups.length === 2 && groups.every(g => g.els.length === 2) && groups.some(g => g.info.value.join("|") === "Yes") && groups.some(g => g.info.value.length === 0),
+      groups.length === 2 && groups.every(g => g.els.length === 2) && groups.some(g => g.info.value.join("|") === "Yes") && groups.some(g => g.info.value.length === 0) &&
+        JSON.stringify(groups.map(g => g.info.label)) === JSON.stringify(["Open to on-call?", "Open to travel?"]),
       refs.map(r => `${r.widget}:${r.info.label}:${r.info.options.join("/")}=${r.info.value.join("/")}`).join(" | "));
     const form = q(box, "#apg-form");
     check("aria-pressed grouping: a type-less <button aria-pressed> in a form (a submit button) is never a choice field",
