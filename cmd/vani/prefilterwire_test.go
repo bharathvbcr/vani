@@ -408,7 +408,8 @@ func TestReadBoardsGatesLocationPrefilterByAdapter(t *testing.T) {
 	}
 
 	// Verify PrefilterSample recorded the 4 title drops with their listed
-	// locations intact, plus the SmartRecruiters location drop.
+	// locations intact (BambooHR's listedPosting omits Location because
+	// /careers/list omits country), plus the SmartRecruiters location drop.
 	s, err := pipeline.LoadPrefilterSample(filepath.Join(state, "audit", "prefilter-sample.json"), 50)
 	if err != nil {
 		t.Fatal(err)
@@ -422,7 +423,7 @@ func TestReadBoardsGatesLocationPrefilterByAdapter(t *testing.T) {
 		gotSample[string(r.ATS)+"|"+r.Rule] = r.Location
 	}
 	wantSample := map[string]string{
-		"bh|exclude_title":    "Smallville",
+		"bh|exclude_title":    "",
 		"tb|exclude_title":    "Smallville",
 		"wd|exclude_title":    "London, United Kingdom",
 		"wk|exclude_title":    "London, United Kingdom",
