@@ -131,6 +131,8 @@ func NewWith(d egress.Doer, opt Options) sources.Source {
 
 func (*source) ATS() posting.ATS { return posting.BambooHR }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 type listResponse struct {
 	Meta struct {
 		TotalCount *int `json:"totalCount"`

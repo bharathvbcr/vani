@@ -709,12 +709,14 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 		rd := app.RunReport()
 		adv, stats, boards = rd.Advance, rd.BackendStats, rd.Boards
 	}
-	if boards != nil && boards.stalePrefixes != nil {
-		opts.StaleBoards = boards.stalePrefixes
+	if boards != nil && boards.boardState.Present {
+		opts.StaleBoards = boards.boardState.Stale
+		opts.GoneBoards = boards.boardState.Gone404
 	}
 	vis := pipeline.VisibilityOptions{
 		Now:                 date,
 		StaleBoards:         opts.StaleBoards,
+		GoneBoards:          opts.GoneBoards,
 		WatchedBoards:       opts.WatchedBoards,
 		PartialFreshnessTTL: opts.PartialFreshnessTTL,
 	}

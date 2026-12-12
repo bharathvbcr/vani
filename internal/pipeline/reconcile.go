@@ -492,6 +492,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	if !full {
 		return s, nil
 	}
+	bp := rc.BoardPolicyFor(b)
+	if bp.Windowed && short == shortNone {
+		short = shortWindow
+	}
 	// Pending reopens of this board that the listing left out for
 	// PendingReopenExpiry, or whose record is no longer dropped, are cleared
 	// (pendingreopen.go). Dropped records are closed: the absence pass below
@@ -506,7 +510,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			open = append(open, k)
 		}
 	}
-	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short)
+	a, err := ageAbsent(ctx, l, rc.live, bp, open, seen, clock, now, short)
 	s.addAbsence(a)
 	return s, err
 }

@@ -53,3 +53,51 @@ func TestDefaultConfigValidatesWithLiveness(t *testing.T) {
 		t.Fatalf("Validate did not reach liveness: %v", err)
 	}
 }
+
+func TestLivenessGone404AndBoardPoliciesValidation(t *testing.T) {
+	var l Liveness
+	if l.Gone404Span() != DefaultGone404Days*24*time.Hour {
+		t.Fatalf("Gone404Span default = %s, want %dd", l.Gone404Span(), DefaultGone404Days)
+	}
+	if l.Gone404Runs() != DefaultGone404MinRuns {
+		t.Fatalf("Gone404Runs default = %d, want %d", l.Gone404Runs(), DefaultGone404MinRuns)
+	}
+	if l.Gone404AutoClose {
+		t.Fatal("Gone404AutoClose default = true, want false")
+	}
+
+	for _, tc := range []struct {
+		name string
+		l    Liveness
+		want string
+	}{
+		{"negative gone_404_days", Liveness{Gone404Days: -1}, "gone_404_days"},
+		{"huge gone_404_days", Liveness{Gone404Days: MaxGone404Days + 1}, "gone_404_days"},
+		{"negative gone_404_min_runs", Liveness{Gone404MinRuns: -1}, "gone_404_min_runs"},
+		{"huge gone_404_min_runs", Liveness{Gone404MinRuns: MaxGone404MinRuns + 1}, "gone_404_min_runs"},
+		{"empty board policy key", Liveness{BoardPolicies: map[string]BoardLivenessPolicy{"": {Windowed: true}}}, "board_policies"},
+		{"board policy ordinary hold too small", Liveness{BoardPolicies: map[string]BoardLivenessPolicy{"dc:dice": {OrdinaryHoldHours: MinMassHoldHours - 1}}}, "ordinary_hold_hours"},
+		{"board policy ordinary hold too large", Liveness{BoardPolicies: map[string]BoardLivenessPolicy{"dc:dice": {OrdinaryHoldHours: MaxMassHoldHours + 1}}}, "ordinary_hold_hours"},
+		{"board policy mass hold too small", Liveness{BoardPolicies: map[string]BoardLivenessPolicy{"dc:dice": {MassHoldHours: MinMassHoldHours - 1}}}, "mass_hold_hours"},
+		{"board policy mass hold too large", Liveness{BoardPolicies: map[string]BoardLivenessPolicy{"dc:dice": {MassHoldHours: MaxMassHoldHours + 1}}}, "mass_hold_hours"},
+	} {
+		var got []string
+		tc.l.validate(func(format string, a ...any) { got = append(got, format) })
+		if len(got) != 1 || !strings.Contains(got[0], tc.want) {
+			t.Errorf("%s: got %v, want substring %q", tc.name, got, tc.want)
+		}
+	}
+
+	var valid []string
+	Liveness{
+		Gone404Days:      7,
+		Gone404MinRuns:   3,
+		Gone404AutoClose: true,
+		BoardPolicies: map[string]BoardLivenessPolicy{
+			"dc:dice": {Windowed: true, OrdinaryHoldHours: 48, MassHoldHours: 168},
+		},
+	}.validate(func(format string, a ...any) { valid = append(valid, format) })
+	if len(valid) != 0 {
+		t.Fatalf("valid liveness config rejected: %v", valid)
+	}
+}

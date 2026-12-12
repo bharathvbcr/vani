@@ -77,6 +77,8 @@ func New(run Browser, proxy ProxyInfo) sources.Source {
 
 func (*source) ATS() posting.ATS { return posting.Page }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 // List reads every currently listed posting on the board. Any page that cannot
 // be loaded fails the whole board: a partial listing would make the
 // reconciler mark healthy postings dead. For the same reason a listing with no

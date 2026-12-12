@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 // When a posting dies. Reconcile is the one owner of this rule; board health
@@ -193,6 +194,20 @@ const (
 	DefaultMassHold = 14 * 24 * time.Hour
 )
 
+// BoardPolicy tunes liveness rules for a specific board key prefix
+// (e.g. "dc:go:") or ATS code (e.g. "dc"), allowing high-churn search boards
+// like Dice to use windowed reconciliation or longer holds without editing
+// engine internals.
+type BoardPolicy struct {
+	// Windowed treats full listings of this board as windowed (ReconcileWindow)
+	// even when the adapter did not mark the listing windowed.
+	Windowed bool
+	// OrdinaryHold overrides OrdinaryHold for this board when > 0.
+	OrdinaryHold time.Duration
+	// MassHold overrides Liveness.MassHold for this board when > 0.
+	MassHold time.Duration
+}
+
 // Liveness tunes the mass-absence rule. A zero field means its default.
 type Liveness struct {
 	MassShare   float64
@@ -221,6 +236,57 @@ func (lv Liveness) Validate() error {
 		errs = append(errs, fmt.Errorf("mass hold %s must be within %s..%s", lv.MassHold, OrdinaryHold, MaxMassHold))
 	}
 	return errors.Join(errs...)
+}
+
+// ValidateBoardPolicies rejects any invalid per-board liveness override.
+func ValidateBoardPolicies(policies map[string]BoardPolicy) error {
+	var errs []error
+	for k, bp := range policies {
+		if strings.TrimSpace(k) == "" {
+			errs = append(errs, fmt.Errorf("board policy key must not be empty"))
+		}
+		if bp.OrdinaryHold != 0 && (bp.OrdinaryHold < OrdinaryHold || bp.OrdinaryHold > MaxMassHold) {
+			errs = append(errs, fmt.Errorf("board policy %q ordinary hold %s must be within %s..%s", k, bp.OrdinaryHold, OrdinaryHold, MaxMassHold))
+		}
+		if bp.MassHold != 0 && (bp.MassHold < OrdinaryHold || bp.MassHold > MaxMassHold) {
+			errs = append(errs, fmt.Errorf("board policy %q mass hold %s must be within %s..%s", k, bp.MassHold, OrdinaryHold, MaxMassHold))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// SetBoardPolicies installs per-board liveness overrides on r after validation.
+func (r *Reconciler) SetBoardPolicies(policies map[string]BoardPolicy) error {
+	if err := ValidateBoardPolicies(policies); err != nil {
+		return fmt.Errorf("liveness: %w", err)
+	}
+	if len(policies) == 0 {
+		r.boardPolicies = nil
+		return nil
+	}
+	cp := make(map[string]BoardPolicy, len(policies))
+	for k, v := range policies {
+		cp[k] = v
+	}
+	r.boardPolicies = cp
+	return nil
+}
+
+// BoardPolicyFor returns the per-board liveness policy matching b (exact
+// KeyPrefix first, then ATS code), or the zero BoardPolicy when none matches.
+func (r *Reconciler) BoardPolicyFor(b sources.Board) BoardPolicy {
+	if len(r.boardPolicies) == 0 {
+		return BoardPolicy{}
+	}
+	if p := b.KeyPrefix(); p != "" {
+		if bp, ok := r.boardPolicies[p]; ok {
+			return bp
+		}
+	}
+	if bp, ok := r.boardPolicies[string(b.ATS)]; ok {
+		return bp
+	}
+	return BoardPolicy{}
 }
 
 // resolved fills the zero fields with the defaults. Validate has already
@@ -376,8 +442,15 @@ type absence struct {
 // keys before the listing, seen the keys it listed, clock what the ledger says
 // about now. It writes the miss, hold and death events in one batched append;
 // its counts say what was written, so a pass that failed reports none of them.
-func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting.Key, seen map[posting.Key]bool, clock clockEvidence, now time.Time, kind shortKind) (absence, error) {
+func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, bp BoardPolicy, open []posting.Key, seen map[posting.Key]bool, clock clockEvidence, now time.Time, kind shortKind) (absence, error) {
 	lv = lv.resolved()
+	if bp.MassHold > 0 {
+		lv.MassHold = bp.MassHold
+	}
+	ordinaryHold := OrdinaryHold
+	if bp.OrdinaryHold > 0 {
+		ordinaryHold = bp.OrdinaryHold
+	}
 	var a absence
 	a.open = len(open)
 	var absent []posting.Key
@@ -416,7 +489,7 @@ func ageAbsent(ctx context.Context, l ledger.Ledger, lv Liveness, open []posting
 		if !ok || closed(cur.Status) {
 			continue
 		}
-		e, o := absenceEvent(lv, cur, mass, trueMass, unreadable, now)
+		e, o := absenceEvent(lv, ordinaryHold, cur, mass, trueMass, unreadable, kind == shortWindow, now)
 		switch o.outcome {
 		case absentDead:
 			w.dead++
@@ -482,7 +555,7 @@ type absenceResult struct {
 // unreadable that the listing skipped rows it could not read, which may be
 // the posting itself: such a listing kills nothing (the posting is held), and
 // what it marked dies only on a later listing that skipped nothing.
-func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreadable bool, now time.Time) (ledger.Event, absenceResult) {
+func absenceEvent(lv Liveness, ordinaryHold time.Duration, cur ledger.Record, massListing, trueMass, unreadable, windowed bool, now time.Time) (ledger.Event, absenceResult) {
 	misses := cur.MissedRuns + 1
 	ongoing := cur.MissedRuns > 0
 	first, ok := readStamp(cur, MissedSinceKey, now)
@@ -499,6 +572,14 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 		unread = cur.Annotations[MassShortKey] == massUnreadableValue
 		if _, ok := readStamp(cur, MassMissedSinceKey, now); !ok {
 			massSince = stampOf(now)
+		}
+		// A windowed listing (ReconcileWindow) downgrades legacy true-mass
+		// marks (MassShortKey == "", e.g. Remote OK marks created before the
+		// window rule) to shortOnly so they close as expected ShortDead rather
+		// than failing the run as MassDead. Unreadable-row marks keep their
+		// failing cause.
+		if windowed && !unread && !shortOnly {
+			shortOnly = true
 		}
 	}
 	if massListing && massSince == "" {
@@ -517,7 +598,10 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 	case massSince != "" && unread:
 		short = massUnreadableValue
 	}
-	hold := OrdinaryHold
+	if ordinaryHold <= 0 {
+		ordinaryHold = OrdinaryHold
+	}
+	hold := ordinaryHold
 	if massSince != "" {
 		hold = lv.MassHold
 	}
@@ -553,7 +637,7 @@ func absenceEvent(lv Liveness, cur ledger.Record, massListing, trueMass, unreada
 		if massSince != "" {
 			e.Reason = fmt.Sprintf("absent from board %d times over %s, mass absence", misses, hold)
 		} else {
-			e.Reason = fmt.Sprintf("absent from board %d times over %s", misses, OrdinaryHold)
+			e.Reason = fmt.Sprintf("absent from board %d times over %s", misses, hold)
 		}
 		res.outcome = absentDead
 	case unreadableHeld:

@@ -186,7 +186,7 @@ func TestWindowThenOtherListings(t *testing.T) {
 			t.Fatalf("%d missed, %v", r.MissedRuns, r.Annotations)
 		}
 	})
-	t.Run("window then a true mass absence", func(t *testing.T) {
+	t.Run("window downgrades legacy true mass absence to shortOnly", func(t *testing.T) {
 		l := openLedger(t)
 		b := probeBoard("wmass")
 		reviewRead(t, l, b, t0, idRange(0, 20))
@@ -196,14 +196,15 @@ func TestWindowThenOtherListings(t *testing.T) {
 		}
 		var total Summary
 		for d := 3; d <= 17; d++ {
-			s := windowRead(t, l, b, day(d), nil) // a later window does not downgrade the cause
+			s := windowRead(t, l, b, day(d), nil) // ReconcileWindow downgrades legacy mass marks to shortOnly
 			total.Dead += s.Dead
 			total.ShortDead += s.ShortDead
 			total.MassDead += s.MassDead
 		}
-		// 0 and 1 (window-marked day 1) and 2..19 (true-mass-marked day 2): all
-		// carry the true mass cause now.
-		if total.Dead != 20 || total.MassDead != 20 || total.ShortDead != 0 {
+		// 0 and 1 (window-marked day 1) and 2..19 (true-mass-marked day 2):
+		// ReconcileWindow downgrades legacy true-mass marks to shortOnly so
+		// they close as expected ShortDead instead of false MassDead.
+		if total.Dead != 20 || total.ShortDead != 20 || total.MassDead != 0 {
 			t.Fatalf("deaths %+v", total)
 		}
 	})

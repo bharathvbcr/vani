@@ -175,6 +175,9 @@ type Options struct {
 	// (sources.Board.KeyPrefix, no display truncation). Postings on stale
 	// boards are paused from New, Top open, and Explore and annotated in Saved.
 	StaleBoards map[string]bool
+	// GoneBoards is the complete set of gone_404 board key prefixes whose ATS
+	// returned sustained HTTP 404s.
+	GoneBoards map[string]bool
 	// WatchedBoards is the set of watched board key prefixes so watched pg:
 	// boards are not expired by PartialFreshnessTTL.
 	WatchedBoards map[string]bool
@@ -204,6 +207,7 @@ func (o Options) visibility(now time.Time) pipeline.VisibilityOptions {
 	return pipeline.VisibilityOptions{
 		Now:                 now,
 		StaleBoards:         o.StaleBoards,
+		GoneBoards:          o.GoneBoards,
 		WatchedBoards:       o.WatchedBoards,
 		PartialFreshnessTTL: o.PartialFreshnessTTL,
 	}
@@ -739,6 +743,8 @@ func unverifiedLabel(reason pipeline.VisibilityReason) string {
 		return "absent"
 	case pipeline.VisibilityBoardStale:
 		return "board stale"
+	case pipeline.VisibilityBoardGone:
+		return "board gone"
 	case pipeline.VisibilityPartialStale:
 		return "unrefreshed"
 	default:
@@ -747,10 +753,10 @@ func unverifiedLabel(reason pipeline.VisibilityReason) string {
 }
 
 // pausedFooterLine summarizes open roles currently paused from New, Top open,
-// and Explore due to absence, holds, stale boards, or unrefreshed partial
+// and Explore due to absence, holds, stale/gone boards, or unrefreshed partial
 // ingests. Returns "" when no open role is paused.
 func pausedFooterLine(recs []ledger.Record, vis pipeline.VisibilityOptions) string {
-	var total, absent, held, stale, partial int
+	var total, absent, held, stale, gone, partial int
 	for _, r := range recs {
 		switch r.Status {
 		case posting.Dead, posting.Dropped, posting.Duplicate:
@@ -766,6 +772,9 @@ func pausedFooterLine(recs []ledger.Record, vis pipeline.VisibilityOptions) stri
 		case pipeline.VisibilityBoardStale:
 			total++
 			stale++
+		case pipeline.VisibilityBoardGone:
+			total++
+			gone++
 		case pipeline.VisibilityPartialStale:
 			total++
 			partial++
@@ -783,6 +792,9 @@ func pausedFooterLine(recs []ledger.Record, vis pipeline.VisibilityOptions) stri
 	}
 	if stale > 0 {
 		parts = append(parts, fmt.Sprintf("%d on stale boards", stale))
+	}
+	if gone > 0 {
+		parts = append(parts, fmt.Sprintf("%d on gone boards", gone))
 	}
 	if partial > 0 {
 		parts = append(parts, fmt.Sprintf("%d unrefreshed", partial))

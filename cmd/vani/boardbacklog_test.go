@@ -77,7 +77,7 @@ func TestBacklogStreakSurvivesFileAndClockAhead(t *testing.T) {
 		t.Fatalf("streaks not reloaded: %+v", r)
 	}
 	r := boardHealthRec{DeferredSince: bhNow.Add(30 * 24 * time.Hour), ShortSince: bhNow.Add(2 * time.Hour)}
-	if got := r.sane(bhNow); !got.DeferredSince.Equal(bhNow) || !got.ShortSince.Equal(bhNow) {
+	if got := r.Sane(bhNow); !got.DeferredSince.Equal(bhNow) || !got.ShortSince.Equal(bhNow) {
 		t.Fatalf("a start ahead of the clock was not restarted: %+v", got)
 	}
 }

@@ -260,6 +260,9 @@ type Reconciler struct {
 	protected func(posting.Key) bool
 	// live tunes the mass-absence rule (liveness.go); zero is the defaults.
 	live Liveness
+	// boardPolicies holds optional per-board (key prefix or ATS) liveness
+	// overrides such as windowed mode or custom holds for high-churn sources.
+	boardPolicies map[string]BoardPolicy
 	// reopen, when set, applies pending reopens as full listings show their
 	// postings again.
 	reopen *SightingReopen

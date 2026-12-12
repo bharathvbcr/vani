@@ -40,6 +40,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (*source) ATS() posting.ATS { return posting.Feed }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 type feedDoc struct {
 	XMLName xml.Name  `xml:"source"`
 	Jobs    []feedJob `xml:"job"`

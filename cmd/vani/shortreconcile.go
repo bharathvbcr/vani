@@ -48,7 +48,7 @@ func (w *wired) boardFetchOf(b sources.Board) boardFetch {
 // death (a failure) of postings that only left the window.
 func (w *wired) reconcileBoard(ctx context.Context, rec *pipeline.Reconciler, b sources.Board, listed []posting.Posting, now time.Time) (pipeline.Summary, error) {
 	f := w.boardFetchOf(b)
-	if f.Windowed {
+	if f.Windowed || rec.BoardPolicyFor(b).Windowed {
 		if f.BadRows > 0 {
 			w.warnf("board %s/%s: %d row(s) could not be read; the board's listing is a window, so what it leaves out is held and then closes as any posting that leaves the window does", b.ATS, b.Token, f.BadRows)
 		}

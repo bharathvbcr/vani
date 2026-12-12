@@ -114,6 +114,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now, wai
 
 func (*source) ATS() posting.ATS { return posting.TikTok }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 // searchBody is the request the site's search page sends; every list is
 // present and empty unless a filter fills it.
 type searchBody struct {
