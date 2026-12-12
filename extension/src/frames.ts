@@ -107,8 +107,10 @@ export interface FanOut<T> {
   timedOut: number[];
 }
 
-/** Chrome's error when a listener accepted the message and its port/channel closed mid-flight (the listener existed, so do not re-inject). */
-const PORT_CLOSED = /The message port closed before a response was received|message channel closed/i;
+/** Mid-flight port/channel disconnects (Chrome <102 and Chrome 102+): a listener existed, so never re-inject. */
+const PORT_CLOSED = /message (?:port|channel) closed before a response was received|message channel closed/i;
+/** Explicit missing-listener errors where no content script received the message; anything else fails closed. */
+const NO_LISTENER = /Receiving end does not exist|has no content script/i;
 
 /** Thrown only by `bounded` when a frame's reply budget elapses, separating timeouts from browser transport rejections. */
 class FrameTimeoutError extends Error {
@@ -160,11 +162,11 @@ export async function fanOut<T>(frameIds: number[], send: (frameId: number) => P
     } else if (s.kind === "reply") {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.replyFailed.push(s.frameId);
-    } else if (PORT_CLOSED.test(s.error)) {
+    } else if (!PORT_CLOSED.test(s.error) && NO_LISTENER.test(s.error)) {
+      out.gone.push(s.frameId);
+    } else {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.transportFailed.push(s.frameId);
-    } else {
-      out.gone.push(s.frameId);
     }
   }
   out.asked = out.answered.length + out.failed.length;

@@ -165,3 +165,84 @@ describe("a host that answers contacts unsupported is asked once", () => {
     expect(contactCalls() - before).toBe(1);
   });
 });
+
+describe("contacts timeout budgets", () => {
+  test("background passes 15,000 ms for short contacts ops (get, put, list, import), 55,000 ms for choose, and honors Fill budgetMs", async () => {
+    const seenMs: Array<{ op: string; ms: number | undefined }> = [];
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    let activeOp = "";
+    let freshListener: Listener | undefined;
+    g.browser = undefined;
+    g.chrome = {
+      runtime: {
+        onMessage: { addListener(cb: Listener) { freshListener = cb; } },
+        sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
+          const req = (m as { request?: { op?: string } }).request;
+          activeOp = req?.op ?? "";
+          cb({ status: "ok" });
+        },
+        connectNative() { throw new Error("no host"); },
+        lastError: undefined,
+      },
+      storage: { local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined }, session: undefined },
+      tabs: { onUpdated: { addListener() {} }, onRemoved: { addListener() {} }, query: async () => [], get: async (id: number) => ({ id }), sendMessage: async () => undefined },
+      action: undefined,
+      scripting: { executeScript: async () => [] },
+      commands: { onCommand: { addListener() {} } },
+    };
+    const bg = await import("../src/background.ts?contacts-timeouts");
+    expect(bg.CONTACTS_SHORT_MS).toBe(15_000);
+    expect(bg.CONTACTS_CHOOSE_MS).toBe(55_000);
+
+    const askFresh = async (msg: unknown, sender: object): Promise<unknown> => {
+      let out: unknown;
+      let done: () => void = () => undefined;
+      const answered = new Promise<void>(r => { done = r; });
+      freshListener!(msg, sender, r => { out = r; done(); });
+      await answered;
+      return out;
+    };
+
+    const recordedDelays: number[] = [];
+    globalThis.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (typeof ms === "number") recordedDelays.push(ms);
+      return origSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout;
+    try {
+      for (const tc of [
+        { msg: { type: "contacts", op: "get", key: "email" }, sender: page, expectedMs: 15_000 },
+        { msg: { type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, sender: popup, expectedMs: 15_000 },
+        { msg: { type: "contacts", op: "list" }, sender: popup, expectedMs: 15_000 },
+        { msg: { type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] }, sender: popup, expectedMs: 15_000 },
+        { msg: { type: "contacts", op: "choose", label: "Hobby", kind: "text" }, sender: page, expectedMs: 55_000 },
+      ]) {
+        recordedDelays.length = 0;
+        await askFresh(tc.msg, tc.sender);
+        seenMs.push({ op: activeOp, ms: recordedDelays[0] });
+        expect(recordedDelays[0], tc.msg.op).toBe(tc.expectedMs);
+      }
+
+      // Fill budgetMs clamps both get and choose below their default IPC budgets.
+      recordedDelays.length = 0;
+      await askFresh({ type: "contacts", op: "get", key: "email", budgetMs: 3_000 }, page);
+      expect(recordedDelays.every(d => d <= 3_000)).toBe(true);
+      expect(recordedDelays.length).toBeGreaterThan(0);
+
+      recordedDelays.length = 0;
+      await askFresh({ type: "contacts", op: "choose", label: "Hobby", kind: "text", budgetMs: 4_000 }, page);
+      expect(recordedDelays.every(d => d <= 4_000)).toBe(true);
+      expect(recordedDelays.length).toBeGreaterThan(0);
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
+    expect(seenMs.map(s => [s.op, s.ms])).toEqual([
+      ["get", 15_000],
+      ["put", 15_000],
+      ["list", 15_000],
+      ["import", 15_000],
+      ["choose", 55_000],
+    ]);
+  });
+});

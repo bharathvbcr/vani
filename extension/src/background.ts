@@ -92,6 +92,14 @@ const INGEST_CALL_MS = 40_000;
  *  hop at 9 s, so this outlasts both and the host's own "did not run" reply arrives instead of a false "unreachable". */
 export const SIMILAR_MS = 10_000;
 
+/** contacts short ops (get, put, list, import) run `vani contacts` (8 s host, 13 s over Safari XPC);
+ *  this outlasts both so the host's own timeout reply arrives instead of a false "unreachable". */
+export const CONTACTS_SHORT_MS = 15_000;
+
+/** contacts choose runs `vani contacts` with the decision model (45 s host, 50 s over Safari XPC);
+ *  this outlasts both so the host's own timeout reply arrives instead of a false "unreachable". */
+export const CONTACTS_CHOOSE_MS = 55_000;
+
 const SIMILAR_KEY = "vani.similarCache";
 /** Replies of the meaning check, kept in memory only (simcache.ts). Exported for the tests to clear. */
 export const similarCache = createSimilarCache(Date.now);
@@ -1185,7 +1193,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // import clears the cached reply (Jarvis may have been configured since).
       const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
       if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
-      const ms = msg.op === "choose" ? 45_000 : 8_000;
+      const ms = msg.op === "choose" ? CONTACTS_CHOOSE_MS : CONTACTS_SHORT_MS;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
         : msg.op === "list" ? { op: "list" }

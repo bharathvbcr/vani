@@ -261,11 +261,11 @@ describe("dead content script, tab still open", () => {
     expect(await ask({ type: "frameReady" }, { tab: { id: 10 }, frameId: 5, url: "https://embed.example/" })).toEqual([{ ok: true }]);
     sent.length = 0;
     const first = await ask({ type: "fillRun", tabId: 10 }, {});
-    expect(first[0]).toMatchObject({ asked: 1, gone: [5] });
+    expect(first[0]).toMatchObject({ asked: 2, transportFailed: [5], gone: [] });
     // Frame 5 was settled by the transport rejection; settling frame 0 releases the gate.
     expect(await ask({ type: "fillSettled" }, { tab: { id: 10 }, frameId: 0, url: "https://a.example/" })).toEqual([{ ok: true }]);
     const second = await ask({ type: "fillRun", tabId: 10 }, {});
-    expect(second[0]).toMatchObject({ asked: 1, gone: [5] });
+    expect(second[0]).toMatchObject({ asked: 2, transportFailed: [5], gone: [] });
     for (const cb of removed) cb(10);
   });
 
