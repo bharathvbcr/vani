@@ -6,7 +6,7 @@ import {
   boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
-import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
+import { DARK_TOKENS, LIGHT_TOKENS, renderTokenCss } from "../src/tokens";
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -90,21 +90,22 @@ function blockAfter(css: string, from: number, sel: string): string {
 
 describe("design tokens match the popup", () => {
   const popup = readFileSync(join(import.meta.dir, "../static/popup.html"), "utf8");
+  const sharedTokens = renderTokenCss(":root");
   const dark = (css: string, sel: string): Map<string, string> => {
     const at = css.indexOf("prefers-color-scheme: dark");
     return tokens(blockAfter(css, at, sel));
   };
 
-  test("every light token the page kit declares has the popup's value, and the kit declares them all", () => {
-    const p = tokens(blockAfter(popup, 0, ":root"));
+  test("every light token the page kit declares has the shared tokens.css value, and the kit declares them all", () => {
+    const p = tokens(blockAfter(sharedTokens, 0, ":root"));
     const k = tokens(blockAfter(PAGE_CSS, 0, ":host"));
     expect(k.size).toBeGreaterThan(35);
     for (const [name, value] of k) expect({ name, value: p.get(name) }).toEqual({ name, value });
     for (const name of p.keys()) expect(k.has(name)).toBe(true);
   });
 
-  test("every dark token has the popup's value, and the kit declares them all", () => {
-    const p = dark(popup, ":root");
+  test("every dark token has the shared tokens.css value, and the kit declares them all", () => {
+    const p = dark(sharedTokens, ":root");
     const k = dark(PAGE_CSS, ":host");
     expect(k.size).toBeGreaterThan(15);
     for (const [name, value] of k) expect({ name, value: p.get(name) }).toEqual({ name, value });
@@ -124,8 +125,10 @@ describe("design tokens match the popup", () => {
     expect(PAGE_CSS).toContain("color-scheme: light dark");
   });
 
-  test("popup.html token block stays synced with extension/src/tokens.ts", () => {
-    expect(injectPopupTokens(popup)).toBe(popup);
+  test("popup.html links tokens.css and has no inline :root block or @vani-tokens markers", () => {
+    expect(popup).toContain('<link rel="stylesheet" href="tokens.css">');
+    expect(popup).not.toMatch(/:root\s*\{/);
+    expect(popup).not.toContain("@vani-tokens");
   });
 
   test("WCAG 2.2 contrast: all text pairings reach >= 4.5:1 and focus indicators reach >= 3:1 in light and dark modes", () => {

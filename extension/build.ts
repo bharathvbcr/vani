@@ -6,7 +6,7 @@
 // Safari web extension converter / Xcode project) and dist-test/ (DOM test page).
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { injectPopupTokens } from "./src/tokens";
+import { renderTokenCss } from "./src/tokens";
 
 const root = import.meta.dir;
 const unminified = process.argv.includes("--unminified") || process.env.VANI_UNMINIFIED === "1";
@@ -71,14 +71,13 @@ async function readJson<T>(rel: string): Promise<T> {
   return (await Bun.file(join(root, rel)).json()) as T;
 }
 
-/** Bundle the scripts, copy static/ (minus the key file) and write this target's manifest. */
+/** Bundle the scripts, copy static/ (minus the key file), emit tokens.css and write this target's manifest. */
 async function buildTarget(outdir: string, manifest: Manifest): Promise<void> {
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
   await bundle(["src/content.ts", "src/content-boot.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified);
   await cp(join(root, "static"), outdir, { recursive: true });
-  const popupPath = join(outdir, "popup.html");
-  await Bun.write(popupPath, injectPopupTokens(await Bun.file(popupPath).text()));
+  await Bun.write(join(outdir, "tokens.css"), renderTokenCss(":root"));
   await rm(join(outdir, "chrome-key.json"), { force: true });
   await Bun.write(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 }

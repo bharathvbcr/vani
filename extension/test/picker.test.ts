@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { buildPickerPath, formatJobContext, initPicker, parsePickerParams } from "../src/picker";
 import { MAX_RESUME_BYTES } from "../src/resume";
 import { MAX_BANK_BYTES, exportBank } from "../src/bank";
+import { LIGHT_TOKENS } from "../src/tokens";
 import { type Answer, type Bank, emptyBank } from "../src/types";
 import type { ExtensionToBackground } from "../src/messages";
 
@@ -287,6 +288,31 @@ describe("picker.html static checks", () => {
   test("uses status live regions for upload and import banners", () => {
     expect(html).toContain('id="resume-banner" class="banner" role="status" aria-live="polite"');
     expect(html).toContain('id="import-banner" class="banner" role="status" aria-live="polite"');
+  });
+
+  test("picker.html has no bespoke or retired token references", () => {
+    expect(html).not.toContain("--danger-hover");
+    expect(html).not.toContain("--surface-low");
+    expect(html).not.toContain("--border-subtle");
+  });
+
+  test("every static HTML page links tokens.css, declares no local :root tokens, and uses only LIGHT_TOKENS", () => {
+    const staticDir = join(import.meta.dir, "../static");
+    const htmlFiles = readdirSync(staticDir).filter(f => f.endsWith(".html")).sort();
+    expect(htmlFiles).toEqual(expect.arrayContaining(["picker.html", "popup.html"]));
+    const defined = new Set(Object.keys(LIGHT_TOKENS));
+
+    for (const file of htmlFiles) {
+      const src = readFileSync(join(staticDir, file), "utf8");
+      expect({ file, hasLink: src.includes('<link rel="stylesheet" href="tokens.css">') }).toEqual({ file, hasLink: true });
+      expect({ file, hasRoot: /:root\s*\{/.test(src) }).toEqual({ file, hasRoot: false });
+      expect({ file, hasMarkers: src.includes("@vani-tokens") }).toEqual({ file, hasMarkers: false });
+
+      const used = [...src.matchAll(/var\((--[a-z0-9-]+)/g)].map(m => m[1]!);
+      expect(used.length).toBeGreaterThan(0);
+      const unknown = [...new Set(used.filter(name => !defined.has(name)))];
+      expect({ file, unknown }).toEqual({ file, unknown: [] });
+    }
   });
 });
 
