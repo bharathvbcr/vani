@@ -108,7 +108,7 @@ function naiveMatchField(field: FieldInfo, bank: Bank, host: string, now: number
     const dx = direct(x), dy = direct(y);
     if (dx !== dy) return dx ? -1 : 1;
     if (!dx && x.score !== y.score) return y.score - x.score;
-    return stamp(y.a) - stamp(x.a) || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0) || y.score - x.score;
+    return stamp(y.a) - stamp(x.a) || y.score - x.score || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0);
   });
   for (const c of candidates) {
     const value = valueFor(field, c.a);

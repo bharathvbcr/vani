@@ -20,6 +20,7 @@ type suggestLLM struct {
 	kinds    map[string]string // label substring -> kind
 	classify []string          // user messages of classification turns
 	drafts   []string          // user messages of draft turns
+	all      []string          // every system prompt and message text seen across all turns
 }
 
 func (p *suggestLLM) Name() string { return "fake" }
@@ -30,6 +31,12 @@ func (p *suggestLLM) Stream(_ context.Context, req llm.Request) (llm.Stream, err
 	msg := req.Messages[0].Text()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if req.System != "" {
+		p.all = append(p.all, req.System)
+	}
+	for _, m := range req.Messages {
+		p.all = append(p.all, m.Text())
+	}
 	if strings.HasPrefix(req.System, "You classify text") {
 		p.classify = append(p.classify, msg)
 		kind := "other"
