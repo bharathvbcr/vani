@@ -94,6 +94,7 @@ export function hasValue(ref: FieldRef): boolean {
       e =>
         (e as HTMLInputElement).checked === true ||
         e.getAttribute("aria-checked") === "true" ||
+        e.getAttribute("aria-pressed") === "true" ||
         e.getAttribute("data-checked") === "true" ||
         e.classList?.contains("checked") ||
         e.classList?.contains("is-checked")
@@ -105,6 +106,7 @@ export function hasValue(ref: FieldRef): boolean {
       e =>
         (e as HTMLInputElement).checked === true ||
         e.getAttribute("aria-checked") === "true" ||
+        e.getAttribute("aria-pressed") === "true" ||
         e.getAttribute("data-checked") === "true"
     );
   }

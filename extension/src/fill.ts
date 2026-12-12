@@ -1206,18 +1206,28 @@ export function isoFor(type: "date" | "month", saved: string): string | null {
   return p.d ? `${p.y}-${p.m}-${p.d}` : null; // a month with no day is not a date
 }
 
+function ariaStateAttr(el: Element): "aria-pressed" | "aria-checked" {
+  return el.getAttribute("aria-pressed") !== null ? "aria-pressed" : "aria-checked";
+}
+
+function isAriaOn(el: Element): boolean {
+  return el.getAttribute(ariaStateAttr(el)) === "true";
+}
+
 async function fillAriaRadio(ref: FieldRef, values: string[]): Promise<boolean> {
   const want = new Set(values.map(normalizeLabel));
   const i = ref.info.options.findIndex(o => want.has(normalizeLabel(o)));
   const el = ref.els[i];
   if (!el) return false;
-  if (el.getAttribute("aria-checked") !== "true") realClick(el);
-  return waitFor(() => el.getAttribute("aria-checked") === "true", 400, widgetRoots(el));
+  const attr = ariaStateAttr(el);
+  if (el.getAttribute(attr) !== "true") realClick(el);
+  return waitFor(() => el.getAttribute(attr) === "true", 400, widgetRoots(el));
 }
 
 async function fillAriaCheckbox(el: HTMLElement, values: string[]): Promise<boolean> {
   const want = values[0] === "yes";
-  const is = () => el.getAttribute("aria-checked") === "true";
+  const attr = ariaStateAttr(el);
+  const is = () => el.getAttribute(attr) === "true";
   if (is() !== want) realClick(el);
   return waitFor(() => is() === want, 400, widgetRoots(el));
 }
@@ -1679,8 +1689,8 @@ function hasValue(ref: FieldRef): boolean {
     case "split-phone": return (ref.els[1] as HTMLInputElement).value !== "";
     // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
     case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
-    case "aria-radio": return ref.els.some(e => e.getAttribute("aria-checked") === "true");
-    case "aria-checkbox": return first.getAttribute("aria-checked") === "true";
+    case "aria-radio": return ref.els.some(isAriaOn);
+    case "aria-checkbox": return isAriaOn(first);
     case "contenteditable": return (first.innerText || first.textContent || "").trim() !== "";
     default: break;
   }
@@ -2015,8 +2025,9 @@ function restoreFor(ref: FieldRef): Restore | null {
     }
     case "aria-radio": return null;
     case "aria-checkbox": {
-      const was = el.getAttribute("aria-checked") === "true";
-      return () => { if ((el.getAttribute("aria-checked") === "true") !== was) realClick(el); };
+      const attr = ariaStateAttr(el);
+      const was = el.getAttribute(attr) === "true";
+      return () => { if ((el.getAttribute(attr) === "true") !== was) realClick(el); };
     }
     case "contenteditable": {
       const was = el.textContent ?? "";
