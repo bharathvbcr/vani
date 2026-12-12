@@ -1167,8 +1167,9 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // first maxBytes of a's description. Past the first textsim.DefaultMaxBytes
 // window, fingerprints are sampled from every window (agencyQueryFingerprints),
 // so a long varied wrapper cannot supply all of them. Candidates in skip (ones
-// a caller already scored) and same- or related-company postings are left
-// out before the nearDupAgencyMaxCandidates cap.
+// a caller already scored), same- or related-company postings, and
+// conflicting-location postings are left out before the
+// nearDupAgencyMaxCandidates cap.
 func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool) []dupMatch {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil
@@ -1225,6 +1226,9 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		// Once per candidate, not per shared shingle.
 		b := recs[j]
 		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
+			continue
+		}
+		if placeFitOf(pl, b.place()) == placeConflict {
 			continue
 		}
 		if !boardIsStaffing {
