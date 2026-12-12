@@ -21,12 +21,14 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // lane then bring the integrated build to content.js 490.9 KB, popup.js 171.9 KB, background.js 120.2 KB
   // (782.9 KB total), so each ceiling keeps ~10 KB headroom. Subsequent background hardening (fill gate
   // recovery, submit confirmation, Jarvis draft/suggest guards, and bounded nativeport fallback queueing)
-  // brings background.js to 130.2 KB.
+  // brings background.js to 130.2 KB. The ext-session lane (#341 posting-scoped tab job context and the shared
+  // session map store, #354 port and contacts-lane budgets, #279 live contacts, #296 pinned resume preview) brings
+  // background.js to 138.4 KB and the total to 813.7 KB, so the background and total ceilings move with ~6 KB headroom.
   "content.js": 501 * KB,
   "popup.js": 182 * KB,
-  "background.js": 135 * KB,
+  "background.js": 145 * KB,
 };
-const TOTAL_BUDGET_BYTES = 813 * KB;
+const TOTAL_BUDGET_BYTES = 825 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [
