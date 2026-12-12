@@ -13,6 +13,7 @@ import {
 } from "./relevance";
 import { ID_PARAMS, isWorkdaySharedHost, postingKey } from "./applied";
 import { excerpt, isPagerText, sameListing } from "./crawler";
+import { normalizeCapturedLocation } from "./detail";
 import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
 import { scorePillText } from "./joblist";
 import { unreadSite, unreadSiteText } from "./jobsites";
@@ -1373,7 +1374,8 @@ export function scrapePageJobs(
     const key = dedupeKey(j);
     if (!seen.has(key)) {
       seen.add(key);
-      deduped.push(j);
+      const location = normalizeCapturedLocation(j.location);
+      deduped.push(location === j.location ? j : { ...j, location });
     }
   }
 
