@@ -30,7 +30,7 @@ struct BrowsersView: View {
                 }
                 LabeledContent("Extension ID") {
                     HStack {
-                        TextField("", text: $idDraft).font(.body.monospaced()).frame(width: 300)
+                        TextField("", text: $idDraft).font(.body.monospaced()).frame(minWidth: 160, idealWidth: 300, maxWidth: 340)
                         Button("Use") { model.extensionID = idDraft }
                             .disabled(!ChromeConnector.isValidExtensionID(idDraft) || idDraft == model.extensionID)
                         Button("Default") { idDraft = ChromeConnector.defaultExtensionID; model.extensionID = idDraft }

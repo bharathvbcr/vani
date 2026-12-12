@@ -16,7 +16,7 @@ struct VaniApplyApp: App {
                 .environment(delegate.pipeline)
                 .environment(delegate.doctor)
                 .environment(delegate.exclusions)
-                .frame(minWidth: 820, minHeight: 520)
+                .frame(minWidth: 960, minHeight: 640)
                 .modifier(CaptureMainWindowOpener(delegate: delegate))
         }
         .defaultSize(width: 1180, height: 760)

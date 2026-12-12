@@ -40,17 +40,17 @@ struct AuditView: View {
         .navigationTitle("Audit")
         .toolbar {
             ToolbarItem {
-                Stepper("Disagreement picks: \(model.disagree)", value: $model.disagree, in: 0...model.maxDisagree)
+                Stepper("Disagree: \(model.disagree)", value: $model.disagree, in: 0...model.maxDisagree)
                     .help("Postings a teacher model wants that the engine dropped or ranked low, added to the next draw. Vani skips them, and says why, until the teacher has read the postings. Their answers stay out of every estimate.")
                     .disabled(model.loading)
             }
             ToolbarItem {
-                Stepper("Near your yeses: \(model.neighbours)", value: $model.neighbours, in: 0...model.maxNeighbours)
+                Stepper("Near yeses: \(model.neighbours)", value: $model.neighbours, in: 0...model.maxNeighbours)
                     .help("Postings nearest the ones you answered yes, added to the next draw. Vani skips them, and says why, until nearness orders your answers better than titles do. With the disagreement picks, at most \(AuditClient.maxDisagree). Their answers stay out of every estimate.")
                     .disabled(model.loading)
             }
             ToolbarItem {
-                Stepper("Engineering picks: \(model.engineering)", value: $model.engineering, in: 0...AuditClient.maxEngineering)
+                Stepper("Engineering: \(model.engineering)", value: $model.engineering, in: 0...AuditClient.maxEngineering)
                     .help("Random engineering-titled postings, kept and dropped, added to the next draw. Their answers score the auditor but stay out of the ranking estimates and the weight fit.")
                     .disabled(model.loading)
             }
@@ -182,12 +182,12 @@ private struct ReasonRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("\(verdict.title): what kept it from a yes?").font(.subheadline).fontWeight(.medium)
-            HStack(spacing: 8) {
+            WrapLayout(spacing: 8) {
                 ForEach(AuditReason.allCases, id: \.self) { r in
                     Button {
                         Task { await model.giveReason(r) }
                     } label: {
-                        Text("\(r.title)  \(String(r.shortcut))").frame(maxWidth: .infinity)
+                        Text("\(r.title)  \(String(r.shortcut))")
                     }
                     .keyboardShortcut(KeyEquivalent(r.shortcut), modifiers: [])
                 }

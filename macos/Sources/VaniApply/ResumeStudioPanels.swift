@@ -442,12 +442,12 @@ struct RedraftSheet: View {
     var body: some View {
         Group {
             if let pending = jobs.resume.confirmingInStudio(editor.key) {
-                ResumeConfirmContent(key: pending.key, dry: pending.dry)
+                ResumeConfirmContent(key: pending.key, dry: pending.dry, width: nil)
             } else {
                 RedraftFormView(editor: editor)
             }
         }
-        .frame(width: 520)
+        .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 540)
     }
 }
 
@@ -459,21 +459,28 @@ struct RedraftFormView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Redraft v\(editor.shownVersion ?? 0)").font(.headline)
-            if let name = editor.jobName { Text(verbatim: name).foregroundStyle(.secondary).lineLimit(2) }
-            Text("\(ResumeWords.modelName) picks the bullets again, starting from this version as saved. The cost is shown next; nothing is spent until you confirm it.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Redraft v\(editor.shownVersion ?? 0)").font(.headline)
+                    if let name = editor.jobName { Text(verbatim: name).foregroundStyle(.secondary).lineLimit(2) }
+                    Text("\(ResumeWords.modelName) picks the bullets again, starting from this version as saved. The cost is shown next; nothing is spent until you confirm it.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                    if let targets = editor.redraftTargets {
+                        scopePicker(targets)
+                        locks(targets)
+                    }
+                    instruction
+                    refusal
+                    ForEach(editor.redraftProblems, id: \.self) { p in
+                        Label(p, systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
+                            .accessibilityIdentifier("redraft.problem")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 4)
+            }
             Divider()
-            if let targets = editor.redraftTargets {
-                scopePicker(targets)
-                locks(targets)
-            }
-            instruction
-            refusal
-            ForEach(editor.redraftProblems, id: \.self) { p in
-                Label(p, systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
-                    .accessibilityIdentifier("redraft.problem")
-            }
             HStack {
                 if case .estimating = phase {
                     ProgressView().controlSize(.small)

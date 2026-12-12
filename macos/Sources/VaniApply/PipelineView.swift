@@ -325,17 +325,17 @@ private struct RunNowSheet: View {
             .padding(.bottom, 16)
             .background(.background)
         }
-        .frame(width: 580, height: sheetHeight)
+        .frame(minWidth: 520, idealWidth: 580, minHeight: 460, idealHeight: sheetHeight)
         .task { await loadBoards() }
     }
 
-    /// Tall enough for the descriptions. The form scrolls once a banner or the
+    /// Fits within the minimum window height. The form scrolls once a banner or the
     /// board list needs more, and the buttons stay below that scroll.
     private var sheetHeight: CGFloat {
-        let base: CGFloat = 800
-        let withBanner = presentation.banner == nil ? base : base + 100
-        let withBoards = allBoards ? withBanner : withBanner + 180
-        return min(withBoards, 900)
+        let base: CGFloat = 500
+        let withBanner = presentation.banner == nil ? base : base + 40
+        let withBoards = allBoards ? withBanner : withBanner + 80
+        return min(max(withBoards, 460), 580)
     }
 
     private var options: ManualRunOptions {
