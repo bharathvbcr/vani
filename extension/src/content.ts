@@ -15,7 +15,7 @@ import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefVa
 import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
-import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
+import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, loadReviewContacts, readChoice, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
@@ -1485,6 +1485,9 @@ async function readProvider(): Promise<Provider> {
 }
 
 
+/** Bounded budget for reading Jarvis contact basics before AI Review builds its request. */
+const REVIEW_CONTACTS_BUDGET_MS = 15_000;
+
 async function reviewAll(): Promise<void> {
   if (reviewing) { toast("Review is already running on this page."); return; }
   if (suggesting || helpBusy) { toast("Finish Suggest or the open draft first, then Review."); return; }
@@ -1500,6 +1503,16 @@ async function reviewAll(): Promise<void> {
   reviewing = true;
   if (button) button.disabled = true;
   try {
+    // Load Jarvis contact basics locally before building the request so Jarvis-only PII is scrubbed.
+    // Fails closed if Jarvis is configured and unreachable; succeeds with {} if Jarvis is absent.
+    const contactsUntil = Date.now() + REVIEW_CONTACTS_BUDGET_MS;
+    const loadedContacts = await loadReviewContacts(key =>
+      askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })).then(readGet),
+    );
+    if (!loadedContacts.ok) {
+      toast(`Review cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
+      return;
+    }
     // A dropdown that loads its choices only when opened is read first, so the provider picks one of them
     // instead of guessing words no option has (it is closed again with nothing chosen).
     const peeked = await peekLazyOptions(refs);
@@ -1513,7 +1526,7 @@ async function reviewAll(): Promise<void> {
         match: matchField(info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
       };
     });
-    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page });
+    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page, contacts: loadedContacts.contacts });
     if (!made.ok) { toast(`Review: ${made.error}.`); return; }
     const built = made.built;
     const count = built.request.fields.length;

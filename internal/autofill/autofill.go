@@ -288,11 +288,13 @@ type Result struct {
 type Asker func(ctx context.Context, system, user string, schema json.RawMessage) (string, error)
 
 // Run asks the model about req and validates what it proposes.
-func Run(ctx context.Context, req Request, ask Asker) (Result, error) {
+// extra holds local-only personal answers (such as Jarvis contacts) used only
+// for PII containment and never added to saved_answers.
+func Run(ctx context.Context, req Request, ask Asker, extra ...Answer) (Result, error) {
 	if err := req.Validate(); err != nil {
 		return Result{}, err
 	}
-	user, err := UserPrompt(req)
+	user, err := UserPrompt(req, extra...)
 	if err != nil {
 		return Result{}, err
 	}
@@ -300,11 +302,11 @@ func Run(ctx context.Context, req Request, ask Asker) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	res, err := Check(req, text)
+	res, err := Check(req, text, extra...)
 	if err != nil {
 		return Result{}, err
 	}
-	res.Withheld = Withheld(req)
+	res.Withheld = Withheld(req, extra...)
 	return res, nil
 }
 
@@ -324,7 +326,7 @@ type raw struct {
 }
 
 // Check parses a reply and validates each proposal against req.
-func Check(req Request, text string) (Result, error) {
+func Check(req Request, text string, extra ...Answer) (Result, error) {
 	body, ok := jsonObject(text, "fields")
 	if !ok {
 		return Result{}, ErrNotJSON
@@ -343,7 +345,7 @@ func Check(req Request, text string) (Result, error) {
 	for _, f := range req.Fields {
 		fields[f.ID] = f
 	}
-	held := withheldIn(req)
+	held := withheldIn(req, extra...)
 	bank := make(map[string]Answer, len(req.Bank))
 	for _, a := range req.Bank {
 		if !held.leftOut[a.Key] { // the model was never shown it, so it cannot name it
@@ -640,7 +642,7 @@ Rules:
 - Reply with the JSON object only.`
 
 // UserPrompt is the page as the model reads it.
-func UserPrompt(req Request) (string, error) {
+func UserPrompt(req Request, extra ...Answer) (string, error) {
 	// Options go as a list in page order, each with its index: a map would be
 	// written with its keys sorted as text (0, 1, 10, 11, ..., 2).
 	type option struct {
@@ -672,7 +674,7 @@ func UserPrompt(req Request) (string, error) {
 		UpdatedAt string   `json:"updated_at,omitempty"`
 		Review    bool     `json:"review,omitempty"`
 	}
-	held := withheldIn(req)
+	held := withheldIn(req, extra...)
 	fs := make([]field, 0, len(req.Fields))
 	for _, f := range req.Fields {
 		if slices.Contains(untouchable, f.Kind) || held.omitted[f.ID] {
