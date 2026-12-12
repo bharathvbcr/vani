@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/letterstore"
@@ -1012,4 +1013,222 @@ func TestWorkedOnProtectsDigestedEmployerPostings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Duplicate employer posting folded onto a non-terminal, unprotected
+// job-board record is reopened by RepairWrongWayFolds before readWorkedOn runs
+// in annotateNearDups, so its current manual-triage reading is loaded into
+// openRecs, triage, survTriage, and readings during the same Stage 7 run.
+func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
+	t0 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	t2 := t1.Add(time.Hour)
+	jd := ndWords("duty", 100)
+
+	const (
+		jbKey    posting.Key = "pg:www-linkedin-com-scrape:1"
+		empOld   posting.Key = "gh:acme:1"
+		empRep   posting.Key = "gh:acme:8"
+	)
+	empRepPost := posting.Posting{Key: empRep, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}
+	empOldPost := posting.Posting{Key: empOld, ATS: posting.Greenhouse, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}
+	jbPost := posting.Posting{Key: jbKey, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer", Location: "Remote", Description: jd}
+
+	t.Run("reopened employer keeps manual triage protection in the same run", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = led.Close() })
+
+		// Older Digested employer posting (no manual-triage reading), an
+		// unprotected Live job-board copy, and a newer employer posting wrong-way
+		// folded onto the job-board copy with DuplicateFromKey=Digested.
+		for _, ev := range []ledger.Event{
+			{V: ledger.SchemaVersion, At: t0, Key: empOld, Status: posting.Digested, Posting: &empOldPost},
+			{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Posting: &jbPost},
+			{V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Live, Posting: &empRepPost},
+			{
+				V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Duplicate,
+				Annotations: map[string]string{
+					pipeline.DuplicateOfKey:   string(jbKey),
+					pipeline.DuplicateFromKey: string(posting.Digested),
+					pipeline.AnnDupMethod:     pipeline.DupMethodShingle,
+					pipeline.AnnDupScore:      "1.00",
+				},
+				Reason: "historical wrong-way fold",
+			},
+		} {
+			if err := led.Append(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Current manual-triage reading on the wrong-way folded employer posting.
+		rd := manualtriage.Reading{
+			Key:    empRep,
+			Model:  rtSonnet,
+			At:     jobsT0,
+			Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(empRepPost),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+
+		// Before repair, readWorkedOn does not see empRep because it is Duplicate.
+		before := readWorkedOn(state, led.All(), nil)
+		if _, ok := before.openRecs[empRep]; ok || before.triage[empRep] || before.survTriage[empRep] {
+			t.Fatalf("before repair: empRep unexpectedly present in workedOn")
+		}
+
+		w := &wired{cfg: config.Default(), stateDir: state, led: led, warn: &bytes.Buffer{}}
+		rep, err := w.annotateNearDups(context.Background(), nil, t2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.WrongWayRepaired != 1 {
+			t.Fatalf("WrongWayRepaired = %d, want 1 (report %+v)", rep.WrongWayRepaired, rep)
+		}
+		// Because readWorkedOn ran after RepairWrongWayFolds, empRep's current
+		// manual-triage reading was loaded into openRecs, triage, survTriage, and
+		// readings and carried over to empOld rather than being silently lost.
+		readings, err := manualtriage.Read(manualtriage.Dir(state))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readings[empOld]; !ok {
+			t.Fatalf("empOld missing carried-over manual triage reading; readings keys=%v", readings)
+		}
+		gotJB, ok := led.Get(jbKey)
+		if !ok || gotJB.Status != posting.Duplicate {
+			t.Fatalf("jbKey = %v (%v), want Duplicate", gotJB.Status, ok)
+		}
+	})
+
+	t.Run("reopened employer stays Digested when carryover cannot run and appears in all workedOn maps", func(t *testing.T) {
+		state := t.TempDir()
+		led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = led.Close() })
+
+		// Older Digested employer posting (with no manual-triage reading) and
+		// newer employer posting wrong-way folded onto an unprotected Live
+		// job-board copy.
+		for _, ev := range []ledger.Event{
+			{V: ledger.SchemaVersion, At: t0, Key: empOld, Status: posting.Digested, Posting: &empOldPost},
+			{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: posting.Live, Posting: &jbPost},
+			{V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Live, Posting: &empRepPost},
+			{
+				V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Duplicate,
+				Annotations: map[string]string{
+					pipeline.DuplicateOfKey:   string(jbKey),
+					pipeline.DuplicateFromKey: string(posting.Digested),
+					pipeline.AnnDupMethod:     pipeline.DupMethodShingle,
+					pipeline.AnnDupScore:      "1.00",
+				},
+				Reason: "historical wrong-way fold",
+			},
+		} {
+			if err := led.Append(context.Background(), ev); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		rd := manualtriage.Reading{
+			Key:    empRep,
+			Model:  rtSonnet,
+			At:     jobsT0,
+			Slots:  map[string]string{"role_fit": "partial_fit", "seniority": "mid", "sponsorship": "not_stated", "work_mode": "remote"},
+			Text:   manualtriage.TextSHA256(empRepPost),
+			Prompt: manualtriage.PromptSHA256("p"),
+		}
+		if err := manualtriage.Set(manualtriage.Dir(state), rd); err != nil {
+			t.Fatal(err)
+		}
+
+		n, err := pipeline.RepairWrongWayFolds(context.Background(), led, t2, nil)
+		if err != nil || n != 1 {
+			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
+		}
+
+		after := readWorkedOn(state, led.All(), nil)
+		if _, ok := after.openRecs[empRep]; !ok {
+			t.Fatalf("empRep missing from openRecs")
+		}
+		if !after.triage[empRep] || !after.survTriage[empRep] {
+			t.Fatalf("empRep missing from triage/survTriage: triage=%v survTriage=%v", after.triage[empRep], after.survTriage[empRep])
+		}
+		if _, ok := after.readings[empRep]; !ok {
+			t.Fatalf("empRep missing from readings")
+		}
+
+		// With CarryOver disabled, WorkedOn protects empRep so it stays Digested.
+		rep, err := pipeline.AnnotateNearDuplicates(context.Background(), led, t2, pipeline.NearDupOptions{
+			WorkedOn:   after.protects,
+			SkipRepair: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.WrongWayRepaired != 0 || rep.DigestedEmployerKept != 1 || rep.DigestedEmployerDuplicates != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 DigestedEmployerKept=1 DigestedEmployerDuplicates=0", rep)
+		}
+		gotRep, ok := led.Get(empRep)
+		if !ok || gotRep.Status != posting.Digested {
+			t.Fatalf("empRep = %v (%v), want Digested", gotRep.Status, ok)
+		}
+	})
+
+	t.Run("digested or protected job-board survivor is not reopened by annotateNearDups", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			status  posting.Status
+			protect bool
+		}{
+			{"digested", posting.Digested, false},
+			{"protected", posting.Live, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				state := t.TempDir()
+				led, err := ledger.Open(filepath.Join(state, "ledger.jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = led.Close() })
+				for _, ev := range []ledger.Event{
+					{V: ledger.SchemaVersion, At: t0, Key: jbKey, Status: tc.status, Posting: &jbPost},
+					{V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Live, Posting: &empRepPost},
+					{
+						V: ledger.SchemaVersion, At: t1, Key: empRep, Status: posting.Duplicate,
+						Annotations: map[string]string{pipeline.DuplicateOfKey: string(jbKey)},
+					},
+				} {
+					if err := led.Append(context.Background(), ev); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var protect func(posting.Key) bool
+				if tc.protect {
+					protect = func(k posting.Key) bool { return k == jbKey }
+				}
+				w := &wired{cfg: config.Default(), stateDir: state, led: led, warn: &bytes.Buffer{}}
+				rep, err := w.annotateNearDups(context.Background(), protect, t2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+					t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+				}
+				gotRep, _ := led.Get(empRep)
+				if gotRep.Status != posting.Duplicate || gotRep.Annotations[pipeline.DuplicateOfKey] != string(jbKey) {
+					t.Fatalf("empRep = %s %v, want Duplicate of %s", gotRep.Status, gotRep.Annotations, jbKey)
+				}
+			})
+		}
+	})
 }

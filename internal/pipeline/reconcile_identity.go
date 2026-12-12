@@ -26,12 +26,13 @@ const minIDDigits = 3
 // identityURL reduces a posting link to the form identity is compared on: the
 // joburl form (tracking parameters, fragment and default port gone, Greenhouse
 // hosts folded) with http read as https, application sub-page tails stripped
-// (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting). ok is
-// false for a link that does not parse, and for one that names no posting: a
-// careers homepage is shared by every job a company lists, so only a
-// Workday-folded posting URL, a link whose path holds an id segment (at least
-// minIDDigits digits or a structured short alphanumeric posting id), or one
-// that keeps a job-naming parameter counts.
+// (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting) when
+// the normalized URL carries no job-naming query parameter that WorkdayPosting
+// would drop and the folded URL itself carries a posting id. ok is false for a
+// link that does not parse, and for one that names no posting: a careers
+// homepage is shared by every job a company lists, so only a link whose path
+// holds an id segment (at least minIDDigits digits or a structured short
+// alphanumeric posting id) or one that keeps a job-naming parameter counts.
 func identityURL(raw string) (string, bool) {
 	n, err := joburl.Normalize(raw)
 	if err != nil {
@@ -41,8 +42,10 @@ func identityURL(raw string) (string, bool) {
 	if base, ok := joburl.ApplyBase(n); ok {
 		n = base
 	}
-	if wd, ok := joburl.WorkdayPosting(n); ok {
-		return wd, true
+	if !strings.Contains(n, "?") {
+		if wd, ok := joburl.WorkdayPosting(n); ok && carriesID(wd) {
+			return wd, true
+		}
 	}
 	if !carriesID(n) {
 		return "", false
@@ -278,12 +281,14 @@ func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now t
 	if !ok || r.Status.Terminal() || protected != nil && protected(claim) {
 		return 0, nil
 	}
-	ev := ledger.Event{
+	evs := []ledger.Event{{
 		V: ledger.SchemaVersion, At: now, Key: claim, Status: posting.Duplicate,
 		Annotations: map[string]string{DuplicateOfKey: string(p.Key)},
 		Reason:      "duplicate of " + string(p.Key) + " (same url)",
-	}
-	return appendBatched(ctx, l, []ledger.Event{ev})
+	}}
+	evs = append(evs, reparentEvents(l, idx, claim, p.Key, now, nil)...)
+	n, err := appendBatched(ctx, l, evs)
+	return min(n, 1), err
 }
 
 // crossCandidates are the live records under a different ATS with p's tuple
