@@ -23,6 +23,7 @@ import {
 } from "./messages";
 import type { FillOutcome } from "./fill";
 import { checkResumeFile, checkResumeName } from "./resume";
+import { createSessionMapStore } from "./sessionstore";
 
 /** Reply when a fill is already writing. Not an empty outcome list: that would look like a successful fill of nothing. */
 export const FILL_BUSY = "a fill is already running";
@@ -322,52 +323,36 @@ const isFrameId = (x: unknown): x is number => typeof x === "number" && Number.i
 
 export function createFrameRegistry(d: { store?: FrameStore; now?: () => number } = {}): FrameRegistry {
   const now = d.now ?? Date.now;
-  let memory: Record<string, TabFrames> = {};
-  const store: FrameStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
-  let cache: Record<string, TabFrames> = {};
-  let chain: Promise<unknown> = Promise.resolve();
   // Every read-modify-write runs alone: frames of one page register at once and must not lose one another.
-  const locked = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn, fn);
-    chain = next.catch(() => undefined);
-    return next;
-  };
-
-  async function read(): Promise<Record<string, TabFrames>> {
-    let m: unknown;
-    try { m = await store.load(); } catch { m = cache; } // storage failing must not lose what this worker holds
-    const out: Record<string, TabFrames> = {};
-    if (typeof m !== "object" || m === null) return out;
-    for (const [k, v] of Object.entries(m)) {
-      const e = v as Partial<TabFrames> | null;
-      if (e && Array.isArray(e.frames) && typeof e.at === "number") {
-        const frames = e.frames.filter(isFrameId);
-        const origins: Record<string, string> = {};
-        if (typeof e.origins === "object" && e.origins !== null) {
-          for (const [f, o] of Object.entries(e.origins)) if (typeof o === "string" && frames.includes(Number(f))) origins[f] = o;
+  const table = createSessionMapStore<TabFrames>({
+    store: d.store,
+    maxEntries: MAX_TABS,
+    sanitize: raw => {
+      const e = raw as Partial<TabFrames> | null;
+      if (!e || !Array.isArray(e.frames) || typeof e.at !== "number") return null;
+      const frames = e.frames.filter(isFrameId);
+      const origins: Record<string, string> = {};
+      if (typeof e.origins === "object" && e.origins !== null) {
+        for (const [f, o] of Object.entries(e.origins)) {
+          if (typeof o === "string" && frames.includes(Number(f))) origins[f] = o;
         }
-        const urls: Record<string, string> = {};
-        if (typeof e.urls === "object" && e.urls !== null) {
-          for (const [f, u] of Object.entries(e.urls)) {
-            const page = typeof u === "string" ? keptPage(u) : undefined;
-            if (page && frames.includes(Number(f))) urls[f] = page;
-          }
-        }
-        out[k] = { frames, at: e.at, origins, urls };
       }
-    }
-    return out;
-  }
-
-  async function write(m: Record<string, TabFrames>): Promise<void> {
-    cache = Object.fromEntries(Object.entries(m).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_TABS));
-    try { await store.save(cache); } catch { /* the in-memory copy still serves this worker */ }
-  }
+      const urls: Record<string, string> = {};
+      if (typeof e.urls === "object" && e.urls !== null) {
+        for (const [f, u] of Object.entries(e.urls)) {
+          const page = typeof u === "string" ? keptPage(u) : undefined;
+          if (page && frames.includes(Number(f))) urls[f] = page;
+        }
+      }
+      return { frames, at: e.at, origins, urls };
+    },
+    sortKey: e => e.at,
+  });
 
   const slot = (tabId: number): string | null => (Number.isInteger(tabId) && tabId >= 0 ? String(tabId) : null);
 
   return {
-    add: (tabId, frameId, origin, pageURL) => locked(async () => {
+    add: (tabId, frameId, origin, pageURL) => table.withLock(async ({ read, write }) => {
       const k = slot(tabId);
       if (k === null || !isFrameId(frameId)) return;
       const m = await read();
@@ -387,17 +372,17 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
       m[k] = { frames, at: now(), origins, urls };
       await write(m);
     }),
-    list: (tabId, origin) => locked(async () => {
+    list: async (tabId, origin) => {
       const k = slot(tabId);
       if (k === null) return [];
-      const e = (await read())[k];
+      const e = await table.get(k);
       if (!e) return [];
       return origin === undefined ? [...e.frames] : e.frames.filter(f => e.origins?.[String(f)] === origin);
-    }),
-    pages: tabId => locked(async () => {
+    },
+    pages: async tabId => {
       const k = slot(tabId);
       if (k === null) return [];
-      const e = (await read())[k];
+      const e = await table.get(k);
       if (!e) return [];
       const out: string[] = [];
       for (const f of e.frames) {
@@ -405,8 +390,8 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
         if (typeof u === "string") out.push(u);
       }
       return out;
-    }),
-    forget: tabId => locked(async () => {
+    },
+    forget: tabId => table.withLock(async ({ read, write }) => {
       const k = slot(tabId);
       if (k === null) return;
       const m = await read();

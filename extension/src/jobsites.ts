@@ -18,8 +18,9 @@
 // path (`/data-engineer-jobs-in-hyderabad`), with `k` repeating the keyword.
 
 import { DEFAULT_PROFILE, type UserTargetProfile } from "./relevance";
+import { JOB_SITE_HOSTS, type JobSite, isUnsupportedSaveHost } from "./jobsitehosts";
 
-export type JobSite = "linkedin" | "glassdoor" | "naukri";
+export { type JobSite, isUnsupportedSaveHost };
 
 export interface JobSiteInfo {
   id: JobSite;
@@ -41,38 +42,11 @@ export const MAX_SEARCH_CHARS = 200;
 export const MAX_LOCATION_CHARS = 100;
 const MAX_SLUG_CHARS = 100;
 
-// A site's own domain and its subdomains, never a lookalike (`notlinkedin.com`, `linkedin.com.evil.io`).
-const HOSTS: Record<JobSite, RegExp> = {
-  linkedin: /(^|\.)linkedin\.com$/,
-  // Glassdoor runs country sites: glassdoor.com, .co.in, .co.uk, .ca, .com.au, .sg, .de, …
-  glassdoor: /(^|\.)glassdoor\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/,
-  naukri: /(^|\.)naukri\.com$/,
-};
-
-// Job aggregators Vani's daemon does not poll daily (matches cmd/vani/jobsingest.go).
-const UNSUPPORTED_SAVE_HOSTS: readonly RegExp[] = [
-  HOSTS.linkedin,
-  HOSTS.glassdoor,
-  HOSTS.naukri,
-  /(^|\.)indeed\.com$/,
-  /(^|\.)ziprecruiter\.com$/,
-  /(^|\.)wellfound\.com$/,
-  /(^|\.)dice\.com$/,
-  /(^|\.)monster\.com$/,
-  /(^|\.)simplyhired\.com$/,
-];
-
-/** True when Vani refuses `save_search` for `host` (third-party aggregators where only saved jobs are ingested). */
-export function isUnsupportedSaveHost(host: string): boolean {
-  const h = host.trim().toLowerCase().replace(/\.$/, "");
-  return h !== "" && UNSUPPORTED_SAVE_HOSTS.some(re => re.test(h));
-}
-
 /** The job site a page's host belongs to, or null. */
 export function jobSiteOf(host: string): JobSiteInfo | null {
   const h = host.trim().toLowerCase().replace(/\.$/, "");
   if (!h) return null;
-  return JOB_SITES.find(s => HOSTS[s.id].test(h)) ?? null;
+  return JOB_SITES.find(s => JOB_SITE_HOSTS[s.id].test(h)) ?? null;
 }
 
 /** The job site on `host` whose pages the extension must not read, or null when it may. */
