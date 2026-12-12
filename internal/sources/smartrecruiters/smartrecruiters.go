@@ -576,6 +576,7 @@ func (s *source) details(ctx context.Context, pace *srcutil.Pacer, b sources.Boa
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d posting details are gone (HTTP 404); the detail endpoint is not answering", gone, fetch)
 		},
+		BadRow:   srcutil.IsBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
 	}.Run(ctx)
 	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
@@ -621,25 +622,25 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, company string
 	}
 	key, err := posting.SmartRecruitersKey(b.Token, r.ID)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	title := line(d.Name)
 	if title == "" {
 		title = line(r.Name)
 	}
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty name", ErrShape)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: empty name", ErrShape))
 	}
 	owner := strings.TrimSpace(d.Company.Identifier)
 	if owner == "" {
 		owner = b.Token
 	}
 	if err := postingPage("postingUrl", d.PostingURL, owner, r.ID); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	if d.ApplyURL != "" {
 		if err := postingPage("applyUrl", d.ApplyURL, owner, r.ID); err != nil {
-			return posting.Posting{}, err
+			return posting.Posting{}, srcutil.BadRow(err)
 		}
 	}
 	// Detail and listing carry the same stamp; the detail's is read, the row's
@@ -650,7 +651,7 @@ func (s *source) detail(ctx context.Context, pace *srcutil.Pacer, company string
 	}
 	posted, err := parseStamp(stampText)
 	if err != nil {
-		return posting.Posting{}, fmt.Errorf("%w: %v", ErrShape, err)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: %v", ErrShape, err))
 	}
 	loc := d.Location
 	if placeOf(loc) == "" {

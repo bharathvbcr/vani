@@ -436,6 +436,7 @@ func (s *source) details(ctx context.Context, b sources.Board, t target, rows []
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("%d of %d posting details are gone; the detail endpoint is not answering", gone, fetch)
 		},
+		BadRow:   srcutil.IsBadRow,
 		FetchErr: func(i int, err error) error { return fmt.Errorf("posting %s: %w", rows[i].ID, err) },
 	}.Run(ctx)
 	st.Gone, st.Reused, st.Fetched, st.Refreshed, st.Unanswered = res.Gone, res.Reused, res.Fetched, res.Refreshed, res.Unanswered
@@ -470,18 +471,18 @@ func (s *source) detail(ctx context.Context, b sources.Board, t target, r row, s
 	}
 	key, err := posting.OracleHCMKey(t.tenant, t.site, id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	title := srcutil.Title(d.Title)
 	if title == "" {
 		title = srcutil.Title(r.Title)
 	}
 	if title == "" {
-		return posting.Posting{}, errors.New("empty title")
+		return posting.Posting{}, srcutil.BadRow(errors.New("empty title"))
 	}
 	pub := publicURL(t, id)
 	if err := srcutil.CheckURL("job url", pub); err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	location := rowLocation(r)
 	if location == "" {

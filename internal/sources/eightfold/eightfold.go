@@ -376,6 +376,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("eightfold %q: %d of %d position details are gone (HTTP 404); the detail endpoint is not answering", b.Token, gone, fetch)
 		},
+		BadRow: srcutil.IsBadRow,
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("eightfold %q: position %s: %w", b.Token, ids[i].id, err)
 		},
@@ -666,16 +667,16 @@ func (s *source) detail(ctx context.Context, a api, host, domain string, l listi
 	}
 	key, err := posting.EightfoldKey(domain, id)
 	if err != nil {
-		return posting.Posting{}, err
+		return posting.Posting{}, srcutil.BadRow(err)
 	}
 	title := srcutil.Title(d.Name)
 	if title == "" {
-		return posting.Posting{}, fmt.Errorf("%w: empty name", ErrShape)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: empty name", ErrShape))
 	}
 	// The posting URL must be the careers site's own page for this position.
 	u := "https://" + host + "/careers/job/" + id
 	if d.PublicURL != "" && d.PublicURL != u {
-		return posting.Posting{}, fmt.Errorf("%w: publicUrl %q is not %s", ErrShape, d.PublicURL, u)
+		return posting.Posting{}, srcutil.BadRow(fmt.Errorf("%w: publicUrl %q is not %s", ErrShape, d.PublicURL, u))
 	}
 	company := b.Company
 	if company == "" {
