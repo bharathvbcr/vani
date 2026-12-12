@@ -2,11 +2,12 @@
 // The background worker is the only writer to storage.
 import { isRecord } from "./guards";
 import { scrubContactTokens } from "./legal";
+import { holdsIdentifying, isPersonalOption, isPersonalQuestion, leaksNamed, scrubJobInfo } from "./privacy";
 import type { Bank, FieldInfo, Settings } from "./types";
 import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
 import type { Coverage } from "./coverage";
-import { MAX_ATTEMPT, type DraftReply, type JobInfo } from "./draft";
+import { MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo } from "./draft";
 
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
@@ -25,7 +26,8 @@ type ContactsMessage =
   | { type: "contacts"; op: "get"; key: string; budgetMs?: number }
   | { type: "contacts"; op: "list" }
   | { type: "contacts"; op: "choose"; label: string; kind: string; budgetMs?: number }
-  | { type: "contacts"; op: "import"; items: { key: string; text: string }[] };
+  | { type: "contacts"; op: "import"; items: { key: string; text: string }[] }
+  | { type: "contacts"; op: "idents"; fresh?: boolean; budgetMs?: number };
 
 /**
  * What a content script sends. A page message names no tab, and no URL except PAGE_URL_TYPES (appliedSignal, jobRow,
@@ -44,7 +46,7 @@ export type PageToBackground =
   | { type: "fillReport"; report: FillReport }
   /** Only the question label and the posting as shown on the page: never field values or bank content. */
   | { type: "draft"; question: string; job: JobInfo; maxWords?: number; attempt?: number }
-  | Extract<ContactsMessage, { op: "get" | "choose" }>
+  | Extract<ContactsMessage, { op: "get" | "choose" | "idents" }>
   /**
    * A job in the Vani Apply agent: a request built by buildSuggestRequest or buildDraftRequest (labels and the posting only), a
    * resume build, or Review's buildAutofillRequest, which also carries field values and saved answers (autofilljob.ts says which).
@@ -224,6 +226,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   replaceBank: m => typeof m.json === "string" && utf8Within(m.json, MAX_BANK_BYTES),
   draft: m => typeof m.question === "string" && optAttempt(m.attempt),
   contacts: m => (m.op === "list")
+    || (m.op === "idents" && optBool(m.fresh) && optBudget(m.budgetMs))
     || (m.op === "get" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && optBudget(m.budgetMs))
     || (m.op === "put" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 64 && typeof m.text === "string" && m.text.length > 0 && m.text.length <= 10_000)
     || (m.op === "choose" && typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && typeof m.kind === "string" && m.kind.length <= 32 && optBudget(m.budgetMs))
@@ -377,9 +380,10 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   editAnswer: POPUP,
   replaceBank: POPUP,
   draft: PAGE,
-  // A page reads one contact and asks the owner to choose one; only the popup writes, lists or imports the catalog.
+  // A page reads one contact, asks the owner to choose one, or reads the normalized identifying-word snapshot; only the popup writes, lists or imports the catalog.
   "contacts.get": ANY,
   "contacts.choose": PAGE,
+  "contacts.idents": ANY,
   "contacts.put": POPUP,
   "contacts.list": POPUP,
   "contacts.import": POPUP,
@@ -546,40 +550,127 @@ const SANITIZE_SKIP_KEYS: ReadonlySet<string> = new Set([
   "id", "kind", "provider", "state", "via", "updated_at", "url", "key",
 ]);
 
-function sanitizeValue(v: unknown, skipKeys: ReadonlySet<string>): unknown {
-  if (typeof v === "string") return scrubContactTokens(v);
-  if (Array.isArray(v)) return v.map(item => sanitizeValue(item, skipKeys));
+function sanitizeValue(v: unknown, skipKeys: ReadonlySet<string>, idents: readonly string[] = []): unknown {
+  if (typeof v === "string") {
+    if (idents.length > 0 && holdsIdentifying(v, idents)) return "";
+    return scrubContactTokens(v);
+  }
+  if (Array.isArray(v)) return v.map(item => sanitizeValue(item, skipKeys, idents));
   if (isRecord(v)) {
     const out: Record<string, unknown> = {};
     for (const [k, val] of Object.entries(v)) {
-      out[k] = skipKeys.has(k) ? val : sanitizeValue(val, skipKeys);
+      out[k] = skipKeys.has(k) ? val : sanitizeValue(val, skipKeys, idents);
     }
     return out;
   }
   return v;
 }
 
+function scrubWireJob(rawJob: unknown, idents: readonly string[]): unknown {
+  if (!isRecord(rawJob)) return rawJob;
+  const company = typeof rawJob.company === "string" ? rawJob.company : "";
+  const title = typeof rawJob.title === "string" ? rawJob.title : "";
+  const description = typeof rawJob.description === "string" ? rawJob.description : "";
+  const scrubbed = idents.length > 0
+    ? scrubJobInfo({ company, title, description }, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS)
+    : { company, title, description };
+  return {
+    ...rawJob,
+    company: scrubContactTokens(scrubbed.company),
+    title: scrubContactTokens(scrubbed.title),
+    description: scrubContactTokens(scrubbed.description),
+  };
+}
+
 /**
  * Request-boundary sanitizer for direct `draft` messages: strips contact-shaped tokens
- * (emails and phone numbers) from the question and posting before leaving the browser.
+ * (emails and phone numbers) and identifying words from the question and posting before leaving the browser.
  */
-export function sanitizeDraftPayload(question: string, job: JobInfo): { question: string; job: JobInfo } {
+export function sanitizeDraftPayload(question: string, job: JobInfo, idents: readonly string[] = []): { question: string; job: JobInfo } {
+  const scrubbedJob = idents.length > 0
+    ? scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS)
+    : job;
   return {
-    question: scrubContactTokens(question),
+    question: idents.length > 0 && holdsIdentifying(question, idents) ? "" : scrubContactTokens(question),
     job: {
-      company: scrubContactTokens(job.company),
-      title: scrubContactTokens(job.title),
-      description: scrubContactTokens(job.description),
+      company: scrubContactTokens(scrubbedJob.company),
+      title: scrubContactTokens(scrubbedJob.title),
+      description: scrubContactTokens(scrubbedJob.description),
     },
   };
 }
 
 /**
- * Request-boundary sanitizer for `jobStart` payloads: strips contact-shaped tokens from
- * outbound request strings before leaving the browser. `resumeJob` carries only a tracked
- * posting key (no page text) and is left intact.
+ * Request-boundary sanitizer for `jobStart` payloads: strips contact-shaped tokens and
+ * identifying words from outbound request strings before leaving the browser. `resumeJob`
+ * carries only a tracked posting key (no page text) and is left intact.
  */
-export function sanitizeJobStartPayload(kind: JobKind, request: object): object {
+export function sanitizeJobStartPayload(kind: JobKind, request: object, idents: readonly string[] = []): object {
   if (kind === "resumeJob") return request;
-  return sanitizeValue(request, SANITIZE_SKIP_KEYS) as object;
+  if (!isRecord(request)) return sanitizeValue(request, SANITIZE_SKIP_KEYS, idents) as object;
+  if (idents.length === 0) return sanitizeValue(request, SANITIZE_SKIP_KEYS) as object;
+
+  if (kind === "draft") {
+    const out: Record<string, unknown> = { ...request };
+    if ("job" in out) out.job = scrubWireJob(out.job, idents);
+    if (typeof out.question === "string") {
+      out.question = holdsIdentifying(out.question, idents) ? "" : scrubContactTokens(out.question);
+    }
+    return sanitizeValue(out, new Set([...SANITIZE_SKIP_KEYS, "job"]), idents) as object;
+  }
+
+  if (kind === "suggest") {
+    const out: Record<string, unknown> = { ...request };
+    if ("job" in out) out.job = scrubWireJob(out.job, idents);
+    if (Array.isArray(out.fields)) {
+      out.fields = out.fields.filter(f => {
+        if (!isRecord(f)) return true;
+        if (typeof f.label === "string" && isPersonalQuestion(f.label, idents)) return false;
+        if (Array.isArray(f.options) && f.options.some(o => typeof o === "string" && isPersonalOption(o, idents))) return false;
+        return true;
+      });
+    }
+    return sanitizeValue(out, new Set([...SANITIZE_SKIP_KEYS, "job"]), idents) as object;
+  }
+
+  if (kind === "autofill") {
+    const out: Record<string, unknown> = { ...request };
+    if ("job" in out) out.job = scrubWireJob(out.job, idents);
+    if (Array.isArray(out.fields)) {
+      const keptFields: unknown[] = [];
+      for (const f of out.fields) {
+        if (!isRecord(f)) { keptFields.push(f); continue; }
+        const textToCheck: unknown[] = [f.label, f.name, f.autocomplete, ...(Array.isArray(f.options) ? f.options : [])];
+        if (textToCheck.some(t => typeof t === "string" && holdsIdentifying(t, idents))) continue;
+        const next: Record<string, unknown> = { ...f };
+        if (Array.isArray(next.value) && next.value.some(v => typeof v === "string" && holdsIdentifying(v, idents))) {
+          next.value = [];
+        }
+        keptFields.push(next);
+      }
+      out.fields = keptFields;
+    }
+    if (Array.isArray(out.bank)) {
+      const keptBank: unknown[] = [];
+      for (const a of out.bank) {
+        if (!isRecord(a)) { keptBank.push(a); continue; }
+        if (typeof a.key === "string" && leaksNamed(a.key, idents)) continue;
+        const next: Record<string, unknown> = { ...a };
+        if (Array.isArray(next.labels)) {
+          const cleanLabels = next.labels.filter(l => typeof l === "string" && !leaksNamed(l, idents));
+          if (cleanLabels.length > 0) next.labels = cleanLabels;
+          else delete next.labels;
+        }
+        if (Array.isArray(next.value) && next.value.some(v => typeof v === "string" && holdsIdentifying(v, idents))) {
+          delete next.value;
+          next.value_withheld = true;
+        }
+        keptBank.push(next);
+      }
+      out.bank = keptBank;
+    }
+    return sanitizeValue(out, new Set([...SANITIZE_SKIP_KEYS, "job"]), idents) as object;
+  }
+
+  return sanitizeValue(request, SANITIZE_SKIP_KEYS, idents) as object;
 }

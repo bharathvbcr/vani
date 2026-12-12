@@ -3,19 +3,24 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
+	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
@@ -125,9 +130,79 @@ func (e *env) cmdContacts(args []string) error {
 	case "choose":
 		res := e.chooseContact(ctx, contacts.Field{Label: req.Label, Kind: req.Kind})
 		return e.writeReply(contactChoice{Status: string(res.Status), Key: res.Key, Text: res.Text, Review: res.Review, Detail: res.Detail, Note: res.Note}, nil)
+	case "idents":
+		words, rev, err := e.contactIdents(ctx)
+		if err != nil {
+			body, code := identsFailReply(err)
+			return e.writeReply(body, contactsReported(code))
+		}
+		return e.writeReply(struct {
+			Words []string `json:"words"`
+			Rev   string   `json:"rev"`
+		}{words, rev}, nil)
 	default:
 		return e.writeReply(codeReply("unknown contacts op", jarvisio.CodeBadRequest), errAlreadyReported)
 	}
+}
+
+// contactIdents loads Jarvis contact values and identifying-words.txt terms
+// locally, normalizes them into identifying words, and returns the word list
+// with a deterministic revision token. Never logs or leaks raw contact values.
+func (e *env) contactIdents(ctx context.Context) ([]string, string, error) {
+	cat := openCatalog()
+	keys, err := cat.List(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	values := make(map[string]string, len(keys))
+	for _, key := range keys {
+		text, err := cat.Get(ctx, key)
+		if err != nil {
+			if jarvisio.NotStored(err) {
+				continue
+			}
+			return nil, "", err
+		}
+		values[key] = text
+	}
+	tracksDir := filepath.Join(e.stateDir, "tracks")
+	if e.configPath != "" {
+		cfg, err := e.loadConfigUnchecked()
+		if err == nil {
+			tracksDir = track.Dir(cfg, e.stateDir)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, "", err
+		}
+	}
+	trackWords, err := track.LoadWords(tracksDir)
+	if err != nil {
+		return nil, "", err
+	}
+	words := autofill.IdentifyingWords(autofill.ContactAnswers(values), trackWords.OwnerTerms()...)
+	if words == nil {
+		words = []string{}
+	}
+	return words, identsRevision(words), nil
+}
+
+// identsRevision computes a deterministic one-way digest of the normalized
+// identifying-word list so callers can detect changes without raw secrets.
+func identsRevision(words []string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte("v1\x00"))
+	for _, w := range words {
+		_, _ = h.Write([]byte(w))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func identsFailReply(err error) (map[string]string, string) {
+	msg := contacts.NotRunNote
+	if jarvisio.BankMissing(err) {
+		msg = "inputs read failed: bank executable is missing"
+	}
+	return codeReply(msg, jarvisio.CodeUnavailable), jarvisio.CodeUnavailable
 }
 
 func (e *env) importContacts(ctx context.Context, items []contactItem) any {

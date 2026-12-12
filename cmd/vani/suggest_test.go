@@ -10,6 +10,8 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/contacts"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 )
 
 // suggestLLM answers classification turns (llmbackend's system prompt) from a
@@ -140,5 +142,58 @@ func TestSuggestNeedsAProvider(t *testing.T) {
 	stdout, _ := mustCode(t, 1, "suggest")
 	if r := suggestOut(t, stdout); r.Code != "config" {
 		t.Errorf("reply = %+v", r)
+	}
+}
+
+func TestSuggestLoadsJarvisContactsWithoutIdentifyingWordsFile(t *testing.T) {
+	cat := &fakeCatalog{
+		keys: []string{"given_name", "github"},
+		text: map[string]string{
+			"given_name": "ZqJarvisSuggest",
+			"github":     "zqsuggestHandle",
+		},
+	}
+	prev := autofillJarvisStore
+	autofillJarvisStore = func() (contacts.Store, bool) { return cat, true }
+	t.Cleanup(func() { autofillJarvisStore = prev })
+
+	req := `{"job":{"company":"Modal","title":"Engineer","description":"Build the fastest serverless GPU platform.\nWelcome ZqJarvisSuggest (zqsuggestHandle).\nWork on distributed systems."},"fields":[
+		{"id":"q1","label":"Why Modal?","kind":"textarea"},
+		{"id":"q2","label":"Hello ZqJarvisSuggest, confirm your role?","kind":"text"}
+	]}`
+	p := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay"}}
+	suggestSetup(t, req, p)
+	stdout, _ := mustCode(t, 0, "suggest")
+	r := suggestOut(t, stdout)
+	if r.Error != "" || len(r.Fields) != 2 {
+		t.Fatalf("reply = %+v", r)
+	}
+	if r.Fields[1].Status != "manual" {
+		t.Errorf("expected identifying question q2 to be manual, got %+v", r.Fields[1])
+	}
+	for _, m := range append(append([]string{}, p.classify...), p.drafts...) {
+		low := strings.ToLower(m)
+		if strings.Contains(low, "zqjarvissuggest") || strings.Contains(low, "zqsuggesthandle") {
+			t.Fatalf("Jarvis contact value leaked into suggest prompt: %q", m)
+		}
+	}
+}
+
+func TestSuggestFailsClosedWhenJarvisUnavailable(t *testing.T) {
+	prev := autofillJarvisStore
+	autofillJarvisStore = func() (contacts.Store, bool) {
+		return &fakeCatalog{err: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis unreachable"}}, true
+	}
+	t.Cleanup(func() { autofillJarvisStore = prev })
+
+	p := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay"}}
+	suggestSetup(t, goodSuggestReq, p)
+	stdout, _ := mustCode(t, 1, "suggest")
+	r := suggestOut(t, stdout)
+	if r.Code != jarvisio.CodeUnavailable {
+		t.Fatalf("code = %q, want %q (reply=%+v)", r.Code, jarvisio.CodeUnavailable, r)
+	}
+	if len(p.classify)+len(p.drafts) != 0 {
+		t.Fatalf("LLM was called despite Jarvis error")
 	}
 }

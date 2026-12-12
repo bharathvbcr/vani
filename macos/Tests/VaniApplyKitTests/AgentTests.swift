@@ -285,6 +285,7 @@ final class AgentTests: XCTestCase {
         XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "get", "key": "email"]), ContactsOp.shortXPCSeconds)
         XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "put", "key": "email", "text": "a@example.test"]), ContactsOp.shortXPCSeconds)
         XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "list"]), ContactsOp.shortXPCSeconds)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "idents"]), ContactsOp.shortXPCSeconds)
         XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "import", "items": []]), ContactsOp.shortXPCSeconds)
         XCTAssertEqual(ContactsOp.xpcTimeout(for: ["op": "choose", "label": "Hobby", "kind": "text"]), ContactsOp.chooseXPCSeconds)
 
@@ -333,6 +334,10 @@ final class AgentTests: XCTestCase {
 
         let goodList = try XCTUnwrap(ContactsOp.validatedRequest(from: Data(#"{"op":"list"}"#.utf8)))
         XCTAssertEqual(goodList["op"] as? String, "list")
+
+        let goodIdents = try XCTUnwrap(ContactsOp.validatedRequest(from: Data(#"{"op":"idents","extra":"ignored"}"#.utf8)))
+        XCTAssertEqual(goodIdents["op"] as? String, "idents")
+        XCTAssertNil(goodIdents["extra"])
 
         // Unconfigured Jarvis returns code "unsupported" without invoking the runner.
         let dir = try tempDir(self)

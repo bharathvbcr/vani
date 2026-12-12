@@ -58,11 +58,11 @@ var autofillJarvisStore = func() (contacts.Store, bool) {
 	}, true
 }
 
-// loadAutofillContacts reads stored Jarvis contact values for local PII
+// loadJarvisContactValues reads stored Jarvis contact values for local PII
 // containment when Jarvis is configured. Returns (nil, nil) when Jarvis is not
 // configured. Fails closed on any List or Get error other than a missing key
 // (jarvisio.NotStored). Contact values are never logged or included in errors.
-func loadAutofillContacts(ctx context.Context) ([]autofill.Answer, error) {
+func loadJarvisContactValues(ctx context.Context, op string) (map[string]string, error) {
 	store, configured := autofillJarvisStore()
 	if !configured || store == nil {
 		return nil, nil
@@ -71,7 +71,7 @@ func loadAutofillContacts(ctx context.Context) ([]autofill.Answer, error) {
 	defer cancel()
 	keys, err := store.List(jctx)
 	if err != nil {
-		return nil, fmt.Errorf("autofill: jarvis contacts unavailable: %w", err)
+		return nil, fmt.Errorf("%s: jarvis contacts unavailable: %w", op, err)
 	}
 	values := make(map[string]string, len(keys))
 	for _, key := range keys {
@@ -80,9 +80,21 @@ func loadAutofillContacts(ctx context.Context) ([]autofill.Answer, error) {
 			if jarvisio.NotStored(err) {
 				continue
 			}
-			return nil, fmt.Errorf("autofill: jarvis contacts unavailable: %w", err)
+			return nil, fmt.Errorf("%s: jarvis contacts unavailable: %w", op, err)
 		}
 		values[key] = text
+	}
+	return values, nil
+}
+
+// loadAutofillContacts reads stored Jarvis contact values for local PII
+// containment when Jarvis is configured. Returns (nil, nil) when Jarvis is not
+// configured. Fails closed on any List or Get error other than a missing key
+// (jarvisio.NotStored). Contact values are never logged or included in errors.
+func loadAutofillContacts(ctx context.Context) ([]autofill.Answer, error) {
+	values, err := loadJarvisContactValues(ctx, "autofill")
+	if err != nil {
+		return nil, err
 	}
 	return autofill.ContactAnswers(values), nil
 }

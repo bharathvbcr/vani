@@ -133,7 +133,7 @@ public struct ContactsClient: ContactsRunning {
 public enum ContactsOp {
     /// Ceiling on an XPC contacts request (covers an import of catalog items).
     public static let maxRequestBytes = 128 * 1024
-    public static let allowedOps: Set<String> = ["get", "put", "list", "choose", "import"]
+    public static let allowedOps: Set<String> = ["get", "put", "list", "choose", "import", "idents"]
 
     /// Subprocess budgets in `DraftRunner.contacts`.
     public static let shortTimeout: TimeInterval = 8
@@ -165,6 +165,8 @@ public enum ContactsOp {
         switch op {
         case "list":
             return ["op": "list"]
+        case "idents":
+            return ["op": "idents"]
         case "get":
             guard let key = obj["key"] as? String, !key.isEmpty, key.utf8.count <= 256 else { return nil }
             return ["op": "get", "key": key]

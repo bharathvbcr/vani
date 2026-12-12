@@ -15,7 +15,7 @@ import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefVa
 import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
-import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, loadReviewContacts, readChoice, readGet } from "./contacts";
+import { type ContactGet, type IdentsSnapshot, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, readChoice, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
@@ -26,7 +26,7 @@ import {
 } from "./suggest";
 import { isReadableJob, navigationHref, postingKey, readJobInfo } from "./jobinfo";
 import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, DRAFT_HELP, MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
-import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import { bankIdentifyingWords, isPersonalQuestion, mergeIdentifyingWords, scrubJobInfo } from "./privacy";
 import { classify } from "./classify";
 import { BANK_FULL, hostDisabled } from "./bank";
 import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, pageKey, postingKey as applicationKey } from "./applied";
@@ -1201,9 +1201,46 @@ function jobInfo(): JobInfo {
   return jobCache.job;
 }
 
+/** Last host identifying-word snapshot fetched from background, kept in memory for synchronous draftOffer rendering. */
+let lastHostIdents: string[] = [];
+
+function currentIdents(b: Pick<Bank, "answers"> | null = lastBank): string[] {
+  return mergeIdentifyingWords(bankIdentifyingWords(b), lastHostIdents);
+}
+
+/**
+ * Fetch the cached identifying-word snapshot from the background privacy gate and merge it with bank identifying words.
+ * Fails closed if the host reports Jarvis unavailable.
+ */
+async function loadMergedIdents(
+  b: Pick<Bank, "answers"> | null,
+  budgetMs = REVIEW_CONTACTS_BUDGET_MS,
+): Promise<{ ok: true; hostWords: string[]; idents: string[] } | { ok: false; note: string }> {
+  let reply: unknown;
+  try {
+    const until = Date.now() + budgetMs;
+    reply = await askWithin(until, left => send<IdentsSnapshot>({ type: "contacts", op: "idents", ...budgetField(left) }));
+  } catch {
+    return { ok: false, note: NOT_RUN_NOTE };
+  }
+  if (typeof reply === "object" && reply !== null && (reply as { ok?: unknown }).ok === true && Array.isArray((reply as { words?: unknown }).words)) {
+    const hostWords = ((reply as { words: unknown[] }).words).filter((w): w is string => typeof w === "string");
+    lastHostIdents = hostWords;
+    return { ok: true, hostWords, idents: mergeIdentifyingWords(bankIdentifyingWords(b), hostWords) };
+  }
+  const note = typeof reply === "object" && reply !== null && typeof (reply as { note?: unknown }).note === "string"
+    ? (reply as { note: string }).note
+    : NOT_RUN_NOTE;
+  return { ok: false, note };
+}
+
 /** One draft. The request is the question and the posting; the field's text never leaves the page. */
 async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
-  const idents = bankIdentifyingWords(lastBank);
+  const loaded = await loadMergedIdents(lastBank);
+  if (!loaded.ok) {
+    return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loaded.note}).` };
+  }
+  const idents = loaded.idents;
   if (isPersonalQuestion(question, idents)) return { ok: false, code: "not_drafted", error: DRAFT_HELP.not_drafted };
   const scrubbedJob = scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
   let r: DraftResponse;
@@ -1214,7 +1251,7 @@ async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: 
   }
   if (!r || typeof r !== "object" || !("ok" in r)) r = { ok: false, code: "bad_reply", error: "No reply from the extension." };
   // Safari's extension cannot start vani: the same draft runs as a job in the agent.
-  if (!r.ok && r.code === "unsupported") r = await draftJob(question, scrubbedJob, attempt, maxWords);
+  if (!r.ok && r.code === "unsupported") r = await draftJob(question, scrubbedJob, attempt, maxWords, loaded.hostWords);
   return r;
 }
 
@@ -1351,10 +1388,18 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
 }
 
 /** One draft through the agent (Safari's path). Never throws. */
-async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
+async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number, hostWords?: readonly string[]): Promise<DraftReply> {
+  let extra = hostWords;
+  if (extra === undefined) {
+    const loaded = await loadMergedIdents(lastBank);
+    if (!loaded.ok) {
+      return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loaded.note}).` };
+    }
+    extra = loaded.hostWords;
+  }
   let request: object;
   try {
-    request = buildDraftRequest(question, job, maxWords, attempt, lastBank).request;
+    request = buildDraftRequest(question, job, maxWords, attempt, lastBank, extra).request;
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
@@ -1386,7 +1431,12 @@ async function suggestAll(): Promise<void> {
   if (helpBusy) { toast("Finish or close the open draft in the list first, then Suggest."); return; }
   if (reviewing || reviewOpen) { toast("Close Review's list first, then Suggest."); return; }
   const job = jobInfo();
-  const idents = bankIdentifyingWords(lastBank);
+  const loaded = await loadMergedIdents(lastBank);
+  if (!loaded.ok) {
+    toast(`Suggest cancelled: could not read your Jarvis contacts (${loaded.note}).`);
+    return;
+  }
+  const idents = loaded.idents;
   // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
   // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
   const split = splitUnknown(lastUnknown, idents);
@@ -1406,7 +1456,7 @@ async function suggestAll(): Promise<void> {
   ];
   let request: SuggestRequest;
   try {
-    request = buildSuggestRequest(fields, job, lastBank);
+    request = buildSuggestRequest(fields, job, lastBank, loaded.hostWords);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     // Counts only, never labels or values: enough to tell which filter emptied the list.
@@ -1530,14 +1580,11 @@ async function reviewAll(): Promise<void> {
   reviewing = true;
   if (button) button.disabled = true;
   try {
-    // Load Jarvis contact basics locally before building the request so Jarvis-only PII is scrubbed.
-    // Fails closed if Jarvis is configured and unreachable; succeeds with {} if Jarvis is absent.
-    const contactsUntil = Date.now() + REVIEW_CONTACTS_BUDGET_MS;
-    const loadedContacts = await loadReviewContacts(key =>
-      askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })).then(readGet),
-    );
-    if (!loadedContacts.ok) {
-      toast(`Review cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
+    // Load the cached host identifying-word snapshot (Jarvis contacts + identifying-words.txt) in one IPC call.
+    // Fails closed if Jarvis is configured and unreachable; succeeds with [] if Jarvis is absent.
+    const loadedIdents = await loadMergedIdents(b, REVIEW_CONTACTS_BUDGET_MS);
+    if (!loadedIdents.ok) {
+      toast(`Review cancelled: could not read your Jarvis contacts (${loadedIdents.note}).`);
       return;
     }
     // A dropdown that loads its choices only when opened is read first, so the provider picks one of them
@@ -1553,7 +1600,7 @@ async function reviewAll(): Promise<void> {
         match: matchField(info, b, location.hostname, Date.now(), page), reason: lastFillReasons.get(ref.info.label),
       };
     });
-    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page, contacts: loadedContacts.contacts });
+    const made = buildAutofillRequest(sources, { provider, job: jobInfo(), href: location.href, bank: b, pageKey: page, extraIdents: loadedIdents.hostWords });
     if (!made.ok) { toast(`Review: ${made.error}.`); return; }
     const built = made.built;
     const count = built.request.fields.length;
@@ -1840,7 +1887,7 @@ function beginDraft(label: string, ordinal?: number): { ok: true } | { ok: false
   const ref = lastRefs[picked];
   if (!ref) return { ok: false, error: DRAFT_FIELD_ABSENT };
   const job = jobInfo();
-  const o = draftOffer(ref.info, ref.manual, job.description.trim().length, bankIdentifyingWords(lastBank));
+  const o = draftOffer(ref.info, ref.manual, job.description.trim().length, currentIdents(lastBank));
   if (!draftEnabled(o.offer)) return { ok: false, error: o.note };
   ensurePanel(true); // the popup asked for this draft: it reopens a panel the owner closed
   if (!listEl) return { ok: false, error: "This frame has no panel to show the draft in." };
@@ -1886,7 +1933,7 @@ function renderUnknown(c: Coverage): void {
     listEl.append(li);
     return;
   }
-  const idents = bankIdentifyingWords(lastBank);
+  const idents = currentIdents(lastBank);
   for (const ref of lastUnknown.slice(0, PANEL_LIST)) {
     const label = labelOf(ref);
     const o = draftOffer(ref.info, ref.manual, posting, idents);

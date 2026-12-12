@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,5 +196,116 @@ func TestContactsEmptyCatalogDoesNotStartAModel(t *testing.T) {
 	code, out, _ := runContacts(t, `{"op":"choose","label":"Hobby","kind":"text"}`)
 	if code != 0 || models != 0 || !strings.Contains(out, `"empty"`) || strings.Contains(out, `"filled"`) {
 		t.Fatalf("code %d models %d out %s", code, models, out)
+	}
+}
+
+func TestContactsIdentsMergesJarvisAndIdentifyingWordsAndBumpsRev(t *testing.T) {
+	stateDir := t.TempDir()
+	tracksDir := filepath.Join(stateDir, "tracks")
+	if err := os.MkdirAll(tracksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wordsFile := filepath.Join(tracksDir, "identifying-words.txt")
+	if err := os.WriteFile(wordsFile, []byte("# comment\nZqEmployerCorp\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat := &fakeCatalog{
+		keys: []string{"given_name", "family_name", "github", "missing_key"},
+		text: map[string]string{
+			"given_name":  "ZqAda",
+			"family_name": "ZqLovelace",
+			"github":      "ZqAdaHandle",
+		},
+	}
+	prev := openCatalog
+	openCatalog = func() catalog { return cat }
+	t.Cleanup(func() { openCatalog = prev })
+
+	run := func() (int, string, string) {
+		var out, errb bytes.Buffer
+		e := &env{stdout: &out, stderr: &errb, stateDir: stateDir}
+		old := contactsInput
+		contactsInput = strings.NewReader(`{"op":"idents"}`)
+		t.Cleanup(func() { contactsInput = old })
+		err := e.cmdContacts(nil)
+		return exitCode("contacts", err), out.String(), errb.String()
+	}
+
+	code, out, errb := run()
+	if code != 0 {
+		t.Fatalf("code %d out %s err %s", code, out, errb)
+	}
+	if errb != "" {
+		t.Fatalf("unexpected stderr: %q", errb)
+	}
+	var first struct {
+		Words []string `json:"words"`
+		Rev   string   `json:"rev"`
+	}
+	if err := json.Unmarshal([]byte(out), &first); err != nil {
+		t.Fatalf("decode %q: %v", out, err)
+	}
+	if first.Rev == "" {
+		t.Fatalf("expected non-empty rev: %s", out)
+	}
+	for _, want := range []string{"zqada", "zqlovelace", "zqadahandle", "zqemployercorp"} {
+		if !slices.Contains(first.Words, want) {
+			t.Errorf("words %v missing %q", first.Words, want)
+		}
+	}
+	// Raw unnormalized casing must not appear in the snapshot.
+	for _, raw := range []string{"ZqAda", "ZqLovelace", "ZqAdaHandle", "ZqEmployerCorp"} {
+		if strings.Contains(out, raw) {
+			t.Errorf("raw unnormalized secret %q leaked in %s", raw, out)
+		}
+	}
+
+	// Updating a contact value changes the revision token.
+	cat.text["github"] = "ZqNewHandle"
+	code2, out2, _ := run()
+	if code2 != 0 {
+		t.Fatalf("second run failed: %d %s", code2, out2)
+	}
+	var second struct {
+		Words []string `json:"words"`
+		Rev   string   `json:"rev"`
+	}
+	if err := json.Unmarshal([]byte(out2), &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.Rev == "" || second.Rev == first.Rev {
+		t.Fatalf("rev did not change after contact update: %q vs %q", first.Rev, second.Rev)
+	}
+	if !slices.Contains(second.Words, "zqnewhandle") {
+		t.Errorf("words %v missing updated handle", second.Words)
+	}
+}
+
+func TestContactsIdentsFailsClosedWhenJarvisUnavailable(t *testing.T) {
+	prev := openCatalog
+	openCatalog = func() catalog {
+		return &fakeCatalog{err: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis down: " + contactSecret}}
+	}
+	t.Cleanup(func() { openCatalog = prev })
+	code, out, errb := runContacts(t, `{"op":"idents"}`)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit, got 0: %s", out)
+	}
+	var reply struct {
+		Error string   `json:"error"`
+		Code  string   `json:"code"`
+		Words []string `json:"words"`
+	}
+	if err := json.Unmarshal([]byte(out), &reply); err != nil {
+		t.Fatalf("decode %q: %v", out, err)
+	}
+	if reply.Code != jarvisio.CodeUnavailable {
+		t.Fatalf("code = %q, want %q (out=%s)", reply.Code, jarvisio.CodeUnavailable, out)
+	}
+	if len(reply.Words) != 0 {
+		t.Fatalf("expected no words on failure: %v", reply.Words)
+	}
+	if strings.Contains(out, contactSecret) || strings.Contains(errb, contactSecret) {
+		t.Fatalf("raw secret leaked in error reply/stderr: out=%q err=%q", out, errb)
 	}
 }

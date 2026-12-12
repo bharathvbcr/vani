@@ -336,6 +336,7 @@ describe("sender policy", () => {
   const bankJson = JSON.stringify({ version: 1, answers: {}, settings: { captureSelfId: true, disabledHosts: ["x.example"] } });
   const contactsBody: Record<string, Record<string, unknown>> = {
     "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
+    "contacts.idents": { op: "idents" },
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
   };
@@ -517,7 +518,7 @@ describe("autofill job", () => {
   const last = () => nativeSent.at(-1) as Record<string, unknown> | undefined;
 
   test("a page's Review request reaches the host as a jobStart of kind autofill", async () => {
-    nativeReply = () => ({ job: "j1" });
+    nativeReply = (m: object) => (m as { op?: string }).op === "contacts" ? { words: [], rev: "r0" } : { job: "j1" };
     try {
       const request = { v: 1, job: { company: "Acme", title: "Engineer", description: "", url: "" }, fields: [], bank: [] };
       const r = await ask({ type: "jobStart", kind: "autofill", request }, content);
@@ -1333,6 +1334,7 @@ describe("sender context: no page message steers a native call", () => {
     getBank: {}, capture: { fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, setSettings: { settings: { captureSelfId: true } },
     deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] }, replaceBank: { json: "{}" }, draft: { question: "Why?" },
     "contacts.get": { op: "get", key: "email" }, "contacts.choose": { op: "choose", label: "Email", kind: "email" },
+    "contacts.idents": { op: "idents" },
     "contacts.put": { op: "put", key: "email", text: "synthetic@example.test" }, "contacts.list": { op: "list" },
     "contacts.import": { op: "import", items: [{ key: "email", text: "synthetic@example.test" }] },
     contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },

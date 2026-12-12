@@ -16,7 +16,9 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/rkbexec"
 )
 
@@ -393,5 +395,53 @@ func TestDraftWithNoEligibleBulletsSaysSo(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "0 eligible") {
 		t.Errorf("stderr = %q", stderr)
+	}
+}
+
+func TestDraftLoadsJarvisContactsWithoutIdentifyingWordsFile(t *testing.T) {
+	cat := &fakeCatalog{
+		keys: []string{"given_name", "github"},
+		text: map[string]string{
+			"given_name": "ZqJarvisDraft",
+			"github":     "zqjarvishandle",
+		},
+	}
+	prev := autofillJarvisStore
+	autofillJarvisStore = func() (contacts.Store, bool) { return cat, true }
+	t.Cleanup(func() { autofillJarvisStore = prev })
+
+	// Posting contains a line with the Jarvis-only handle and no identifying-words.txt exists.
+	req := `{"question":"Why do you want to work at Modal?","job":{"company":"Modal","title":"Engineer","description":"Build reliable serverless GPU systems.\nPrepared for ZqJarvisDraft (zqjarvishandle).\nDistributed systems experience valued."}}`
+	p := &draftLLM{text: "I want to build reliable serverless GPU systems at Modal."}
+	draftSetup(t, req, p, false)
+	stdout, _ := mustCode(t, 0, "draft")
+	if r := draftOut(t, stdout); r.Error != "" {
+		t.Fatalf("unexpected error: %+v", r)
+	}
+	if len(p.reqs) != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", len(p.reqs))
+	}
+	prompt := p.reqs[0].Messages[0].Text()
+	if strings.Contains(strings.ToLower(prompt), "zqjarvisdraft") || strings.Contains(strings.ToLower(prompt), "zqjarvishandle") {
+		t.Fatalf("Jarvis contact value leaked into draft prompt: %q", prompt)
+	}
+}
+
+func TestDraftFailsClosedWhenJarvisUnavailable(t *testing.T) {
+	prev := autofillJarvisStore
+	autofillJarvisStore = func() (contacts.Store, bool) {
+		return &fakeCatalog{err: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis unreachable"}}, true
+	}
+	t.Cleanup(func() { autofillJarvisStore = prev })
+
+	p := &draftLLM{text: "Should not be called."}
+	draftSetup(t, latencyReq, p, false)
+	stdout, _ := mustCode(t, 1, "draft")
+	r := draftOut(t, stdout)
+	if r.Code != jarvisio.CodeUnavailable {
+		t.Fatalf("code = %q, want %q (reply=%+v)", r.Code, jarvisio.CodeUnavailable, r)
+	}
+	if len(p.reqs) != 0 {
+		t.Fatalf("LLM was called despite Jarvis error")
 	}
 }

@@ -202,6 +202,12 @@ type Words struct {
 	Missing bool
 }
 
+// OwnerTerms returns a copy of the owner's identifying terms loaded from
+// WordsFile, in file order. Callers normalize them before matching or caching.
+func (w Words) OwnerTerms() []string {
+	return slices.Clone(w.owner)
+}
+
 // compiled is the scan-ready form of w, built once by LoadWords and
 // BuiltinWords. A Words made any other way compiles on each call.
 func (w Words) compiled() *compiled {

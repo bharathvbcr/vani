@@ -44,7 +44,7 @@ const MAX_IDENT = 2000;
  * Stands alone in identifyingWords' list when the bank held more identifying words than MAX_IDENT: nothing can then be
  * checked against all of them, so every non-empty text holds one (holdsIdentifying fails closed). vani's identOverflow.
  */
-const IDENT_OVERFLOW = "\u0000overflow";
+export const IDENT_OVERFLOW = "\u0000overflow";
 const MAX_IDENT_CHARS = 200;
 const MIN_IDENT_CHARS = 3;
 
@@ -146,6 +146,57 @@ export function holdsIdentifying(text: string, idents: readonly string[]): boole
 export function bankIdentifyingWords(bank?: Pick<Bank, "answers"> | null): string[] {
   if (!bank || typeof bank.answers !== "object" || bank.answers === null) return [];
   return identifyingWords(Object.values(bank.answers));
+}
+
+const JARVIS_ANSWER_KEYS: Readonly<Record<string, string>> = {
+  given_name: "first name",
+  family_name: "last name",
+  email: "email",
+  phone: "phone",
+  city: "city",
+  country: "country",
+  linkedin: "linkedin",
+  github: "github",
+  website: "website",
+};
+
+const JARVIS_CONTACT_KINDS: Readonly<Record<string, Answer["kind"]>> = {
+  email: "email",
+  phone: "tel",
+  linkedin: "url",
+  github: "url",
+  website: "url",
+};
+
+/** Identifying words normalized from a Jarvis catalog key->value map. */
+export function contactIdentifyingWords(contacts?: Readonly<Record<string, string>>): string[] {
+  if (!contacts) return [];
+  const answers: Answer[] = [];
+  for (const [jarvisKey, raw] of Object.entries(contacts)) {
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    const key = JARVIS_ANSWER_KEYS[jarvisKey] ?? jarvisKey;
+    const kind = JARVIS_CONTACT_KINDS[jarvisKey] ?? "text";
+    answers.push({ key, labels: [key], kind, value: [raw], sensitivity: "standard", signatures: [], uses: 0, fills: 0, updatedAt: "", review: false });
+  }
+  return identifyingWords(answers);
+}
+
+/** Merge two normalized identifying-word lists, preserving fail-closed overflow semantics. */
+export function mergeIdentifyingWords(a: readonly string[], b: readonly string[]): string[] {
+  if (a.length === 0 && b.length === 0) return [];
+  if (a.includes(IDENT_OVERFLOW) || b.includes(IDENT_OVERFLOW)) return [IDENT_OVERFLOW];
+  const out = new Set<string>();
+  for (const w of a) {
+    if (typeof w !== "string" || w === "") continue;
+    if (out.size >= MAX_IDENT && !out.has(w)) return [IDENT_OVERFLOW];
+    out.add(w);
+  }
+  for (const w of b) {
+    if (typeof w !== "string" || w === "") continue;
+    if (out.size >= MAX_IDENT && !out.has(w)) return [IDENT_OVERFLOW];
+    out.add(w);
+  }
+  return [...out].sort((x, y) => y.length - x.length || (x < y ? -1 : x > y ? 1 : 0));
 }
 
 /** Whether a key or wording leaks: it has the shape of a contact value or holds an identifying word (vani's PersonalShape and holds). */

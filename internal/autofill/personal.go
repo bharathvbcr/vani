@@ -338,6 +338,16 @@ func personalValueText(v string) bool {
 // each value, and each word of a name of three letters or more, so "ada" is
 // found in "Thanks, Ada" when "Ada Lovelace" is saved under a name.
 func identWords(bank []Answer) []string {
+	return IdentifyingWords(bank)
+}
+
+// IdentifyingWords normalizes identifying answers (such as ContactAnswers from
+// Jarvis) plus any extra raw terms (such as owner terms from identifying-words.txt)
+// into deduplicated whole-word identifying strings, sorted longest first with
+// lexicographic tie-breaking for deterministic revision hashing. Fails closed
+// with a single overflow sentinel when the cap is exceeded or a term has no
+// word break within maxIdentLen.
+func IdentifyingWords(bank []Answer, extraTerms ...string) []string {
 	seen := map[string]bool{}
 	var out []string
 	overflow := false
@@ -395,24 +405,38 @@ func identWords(bank []Answer) []string {
 			}
 		}
 	}
+	for _, term := range extraTerms {
+		add(term)
+	}
 	if overflow {
 		return []string{identOverflow}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	sort.SliceStable(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) > len(out[j])
+		}
+		return out[i] < out[j]
+	})
 	return out
+}
+
+// HoldsIdentifying reports whether text holds any identifying word in idents
+// as a whole word, in any case. Fails closed on the overflow sentinel.
+func HoldsIdentifying(text string, idents []string) bool {
+	if len(idents) == 0 {
+		return false
+	}
+	if len(idents) == 1 && idents[0] == identOverflow {
+		return strings.TrimSpace(text) != ""
+	}
+	t := " " + words(text) + " "
+	return slices.ContainsFunc(idents, func(id string) bool { return strings.Contains(t, " "+id+" ") })
 }
 
 // holds reports whether text holds one of the identifying words as a whole
 // word, in any case.
 func (w withholding) holds(text string) bool {
-	if len(w.idents) == 0 {
-		return false
-	}
-	if len(w.idents) == 1 && w.idents[0] == identOverflow {
-		return strings.TrimSpace(text) != ""
-	}
-	t := " " + words(text) + " "
-	return slices.ContainsFunc(w.idents, func(id string) bool { return strings.Contains(t, " "+id+" ") })
+	return HoldsIdentifying(text, w.idents)
 }
 
 func withheldIn(req Request, extra ...Answer) withholding {

@@ -19,7 +19,9 @@ import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, sim
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
-import { createDrafter, draftHelp } from "./draft";
+import { createDrafter, DRAFT_HELP, draftHelp } from "./draft";
+import { type IdentsSnapshot, loadIdentifyingWords, noJarvisHere, readGet } from "./contacts";
+import { bankIdentifyingWords, isPersonalQuestion, mergeIdentifyingWords } from "./privacy";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
@@ -110,6 +112,59 @@ function frameKey(ctx: SenderContext): string | null {
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
 /** The reply of a host that cannot answer contacts (`code === "unsupported"`, preserving `jarvis_owns_contacts`), kept for this worker's life; undefined until one answered so. */
 let contactsUnsupported: unknown;
+
+/** Memory-only TTL for the host identifying-word snapshot (never written to chrome.storage). */
+const IDENTS_TTL_MS = 30_000;
+let identsCache: { words: string[]; rev: string; absent?: boolean; expiresAt: number } | null = null;
+let identsInFlight: { epoch: number; promise: Promise<IdentsSnapshot> } | null = null;
+let identsEpoch = 0;
+
+/** Drop the in-memory identifying-word snapshot cache (called on contact writes and in tests). */
+export function clearIdentsCache(): void {
+  identsEpoch++;
+  identsCache = null;
+  identsInFlight = null;
+}
+
+/**
+ * Fetch or reuse the host identifying-word snapshot (Jarvis contacts + identifying-words.txt).
+ * Memory-only with short TTL, coalesces concurrent requests, falls back to per-key contacts.get
+ * on older hosts, and fails closed when Jarvis is configured and unreachable.
+ */
+async function getIdentifyingWords(opts?: { fresh?: boolean; budgetMs?: number }): Promise<IdentsSnapshot> {
+  if (!opts?.fresh && identsCache && Date.now() < identsCache.expiresAt) {
+    return {
+      ok: true,
+      words: identsCache.words,
+      rev: identsCache.rev,
+      ...(identsCache.absent ? { absent: true } : {}),
+    };
+  }
+  if (!opts?.fresh && identsInFlight && identsInFlight.epoch === identsEpoch) {
+    return identsInFlight.promise;
+  }
+  const epoch = identsEpoch;
+  const call = budgeted(native, opts?.budgetMs);
+  const promise = loadIdentifyingWords(
+    () => (contactsUnsupported && noJarvisHere(contactsUnsupported)
+      ? Promise.resolve(contactsUnsupported)
+      : call({ op: "contacts", request: { op: "idents" } }, 8_000)),
+    key => call({ op: "contacts", request: { op: "get", key } }, 8_000).then(readGet),
+  ).then(res => {
+    if (identsInFlight?.promise === promise) identsInFlight = null;
+    if (res.ok && epoch === identsEpoch) {
+      identsCache = {
+        words: res.words,
+        rev: res.rev,
+        ...(res.absent ? { absent: true } : {}),
+        expiresAt: Date.now() + IDENTS_TTL_MS,
+      };
+    }
+    return res;
+  });
+  identsInFlight = { epoch, promise };
+  return promise;
+}
 
 function isContactsUnsupported(reply: unknown): boolean {
   const r = replyRecord(reply);
@@ -1063,11 +1118,16 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       void logActivity({ event: "edit" });
       return { ok: true };
     case "contacts": {
+      if (msg.op === "idents") {
+        return getIdentifyingWords({ fresh: msg.fresh, budgetMs: msg.budgetMs });
+      }
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
       // A host that answers "unsupported" (with or without jarvis_owns_contacts) answers every list, get, put and choose the
       // same way: once it has, they are answered here with the same reply. An import still reaches the host, and a successful
       // import clears the cached reply (Jarvis may have been configured since).
+      const isWrite = msg.op === "put" || msg.op === "import";
+      if (isWrite) clearIdentsCache();
       const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
       if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
       const ms = msg.op === "choose" ? 45_000 : 8_000;
@@ -1079,6 +1139,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
       const reply = await call({ op: "contacts", request }, ms);
+      if (isWrite) clearIdentsCache();
       if (cacheUnsupported && isContactsUnsupported(reply)) contactsUnsupported = reply;
       else if (msg.op === "import" && contactsImported(reply)) contactsUnsupported = undefined;
       return reply;
@@ -1095,14 +1156,25 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       }
     }
     case "draft": {
-      // Messages cross a trust boundary (a compromised page can't send these,
-      // but a buggy content script can): re-check the shape here and scrub
-      // contact-shaped tokens before leaving the browser.
+      // Centralized privacy gate: fetch the cached identifying-word snapshot (failing closed if Jarvis is unavailable),
+      // merge with bank identifying words, refuse personal questions, and scrub before calling native.
+      const snap = await getIdentifyingWords();
+      if (!snap.ok) {
+        return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${snap.note}).` };
+      }
+      const heldBank = await loadBank().catch(() => null);
+      const idents = mergeIdentifyingWords(bankIdentifyingWords(heldBank), snap.words);
+      const question = str(msg.question);
+      if (isPersonalQuestion(question, idents)) {
+        return { ok: false, code: "not_drafted", error: DRAFT_HELP.not_drafted };
+      }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
-      const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
+      const safe = sanitizeDraftPayload(question, { company: str(job.company), title: str(job.title), description: str(job.description) }, idents);
       const r = await draft(safe.question, safe.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
-        typeof msg.attempt === "number" ? msg.attempt : 0);
+        typeof msg.attempt === "number" ? msg.attempt : 0,
+        heldBank,
+        idents);
       // The user sees our explanation; the host's own text is kept only where it adds detail.
       if (!r.ok && r.code !== "provider" && r.code !== "bad_request") return { ...r, error: draftHelp(r) };
       return r;
@@ -1110,6 +1182,27 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
+      if (msg.kind === "draft" || msg.kind === "suggest" || msg.kind === "autofill") {
+        const snap = await getIdentifyingWords();
+        if (!snap.ok) {
+          return { error: `Could not read your Jarvis contacts (${snap.note}).`, code: "unavailable" };
+        }
+        const heldBank = await loadBank().catch(() => null);
+        const idents = mergeIdentifyingWords(bankIdentifyingWords(heldBank), snap.words);
+        const reqObj = msg.request as Record<string, unknown>;
+        if (msg.kind === "draft" && typeof reqObj.question === "string" && isPersonalQuestion(reqObj.question, idents)) {
+          return { error: DRAFT_HELP.not_drafted, code: "not_drafted" };
+        }
+        const sanitized = sanitizeJobStartPayload(msg.kind, msg.request, idents);
+        if (msg.kind === "suggest") {
+          const origFields = Array.isArray(reqObj.fields) ? reqObj.fields : [];
+          const nextFields = Array.isArray((sanitized as Record<string, unknown>).fields) ? (sanitized as Record<string, unknown>).fields as unknown[] : [];
+          if (origFields.length > 0 && nextFields.length === 0) {
+            return { error: "no new free-text questions on this page to suggest answers for", code: "bad_request" };
+          }
+        }
+        return native({ op: "jobStart", kind: msg.kind, request: sanitized });
+      }
       return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
     }
     case "jobPoll":

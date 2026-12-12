@@ -7,6 +7,7 @@ import { classify } from "./classify";
 import { genericFollowUp, intentOf } from "./intents";
 import { autocompleteKey, contactOf, normalizeLabel } from "./normalize";
 import { bankIndexFor } from "./bankindex";
+import { contactIdentifyingWords } from "./privacy";
 
 /** How many unmatched fields on one page may ask the model. */
 export const MAX_CONTACT_ASKS = 8;
@@ -345,4 +346,61 @@ export async function loadReviewContacts(
     }
   }
   return { ok: true, contacts };
+}
+
+export type IdentsSnapshot =
+  | { ok: true; words: string[]; rev: string; absent?: boolean }
+  | { ok: false; note: string; code?: string };
+
+export type IdentsRead =
+  | IdentsSnapshot
+  | { ok: false; fallback: true; note: string };
+
+/**
+ * Parse a host reply for `contacts.idents`.
+ * - Returns `{ ok: true, words, rev }` on a valid snapshot.
+ * - Returns `{ ok: true, words: [], rev: "", absent: true }` when Jarvis is not configured (`unsupported` + `jarvis_owns_contacts: false`).
+ * - Returns `{ ok: false, fallback: true }` when an older host rejects `idents` with `bad_request`, `E_BAD_REQUEST`, `unsupported`, or `"not a contacts request"`.
+ * - Fails closed with `{ ok: false, note, code }` on any other error or malformed reply.
+ */
+export function readIdents(reply: unknown): IdentsRead {
+  const r = record(reply);
+  if (!r) return { ok: false, note: NOT_RUN_NOTE, code: "unavailable" };
+  if (noJarvisBehindHost(reply)) return { ok: true, words: [], rev: "", absent: true };
+  if (Array.isArray(r.words) && r.words.every((w): w is string => typeof w === "string") && typeof r.rev === "string") {
+    return { ok: true, words: r.words, rev: r.rev };
+  }
+  const code = typeof r.code === "string" ? r.code : "";
+  const err = typeof r.error === "string" ? r.error : "";
+  if (code === "bad_request" || code === "E_BAD_REQUEST" || code === "unsupported" || err === "not a contacts request") {
+    return { ok: false, fallback: true, note: NOT_RUN_NOTE };
+  }
+  const note = err.includes("bank executable is missing")
+    ? `${NOT_RUN_NOTE}: bank executable is missing`
+    : (typeof r.note === "string" && r.note.includes(NOT_RUN_NOTE) ? r.note : NOT_RUN_NOTE);
+  return { ok: false, note, code: code || "unavailable" };
+}
+
+/**
+ * Load normalized identifying words via one `contacts.idents` snapshot call, falling back to
+ * per-key `loadReviewContacts` when an older macOS host does not implement `idents`.
+ * Fails closed when Jarvis is configured and unreachable.
+ */
+export async function loadIdentifyingWords(
+  fetchIdents: () => Promise<unknown>,
+  getContact: (key: string) => Promise<ContactGet>,
+): Promise<IdentsSnapshot> {
+  let reply: unknown;
+  try {
+    reply = await fetchIdents();
+  } catch {
+    return { ok: false, note: NOT_RUN_NOTE, code: "unavailable" };
+  }
+  const parsed = readIdents(reply);
+  if ("fallback" in parsed) {
+    const loaded = await loadReviewContacts(getContact);
+    if (!loaded.ok) return { ok: false, note: loaded.note, code: "unavailable" };
+    return { ok: true, words: contactIdentifyingWords(loaded.contacts), rev: "fallback" };
+  }
+  return parsed;
 }

@@ -18,7 +18,7 @@ import { personalShape, personalValueText, personalWording } from "./legal";
 import { mapChoiceFor, reviewHeld } from "./match";
 import { autocompleteKey, normalizeLabel } from "./normalize";
 import {
-  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, leaks, leaksNamed, ownNameWording,
+  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, leaks, leaksNamed, mergeIdentifyingWords, ownNameWording,
   residenceWording, scrub, scrubPostingLines,
 } from "./privacy";
 export { camelWords, holdsIdentifying, identifyingWording, identifyingWords, ownNameWording, residenceWording };
@@ -348,6 +348,8 @@ export interface BuildOptions {
   pageKey?: string | null;
   /** Jarvis-stored contact values keyed by Jarvis catalog key; used only for local PII containment and never emitted on the wire. */
   contacts?: Readonly<Record<string, string>>;
+  /** Normalized host identifying words (Jarvis contacts + identifying-words.txt) merged into local PII containment. */
+  extraIdents?: readonly string[];
 }
 
 const JARVIS_CONTACT_KINDS: Readonly<Record<string, FieldKind>> = {
@@ -398,8 +400,8 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const all = Object.values(o.bank.answers ?? {}).filter((a): a is Answer => typeof a === "object" && a !== null);
   trimmed.excludedAnswers += Object.values(o.bank.answers ?? {}).length - all.length;
   const jarvisAnswers = jarvisContactAnswers(o.contacts);
-  // A name or contact detail is looked for inside every other value, question and option, wherever it is saved (bank or Jarvis).
-  const idents = identifyingWords([...all, ...jarvisAnswers].filter(a => personalAnswer(a)));
+  // A name or contact detail is looked for inside every other value, question and option, wherever it is saved (bank, Jarvis, or identifying-words.txt).
+  const idents = mergeIdentifyingWords(identifyingWords([...all, ...jarvisAnswers].filter(a => personalAnswer(a))), o.extraIdents ?? []);
   for (const a of jarvisAnswers) {
     personalKeys.add(a.key);
     for (const v of a.value) {
