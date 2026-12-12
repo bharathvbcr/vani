@@ -22,6 +22,8 @@ const CAVEAT_WORDS: ReadonlySet<string> = new Set([
   "depends", "depending", "conditional",
   "maybe", "perhaps", "possibly", "probably", "potentially",
   "unsure", "uncertain", "unknown", "undecided", "unclear",
+  // Conditional or modal wording: "Yes, if relocation is provided", "Yes, I may require sponsorship".
+  "if", "provided", "providing", "assuming", "may", "might", "could", "when", "once", "until", "pending",
   "decline", "declined", "declines", "na",
 ]);
 
@@ -43,7 +45,11 @@ const CAVEAT_PHRASES: readonly string[] = [
 ];
 
 /** Opposite-polarity words that contradict a leading "yes " or "no " prefix. */
-const OPPOSITE_FOR_YES: ReadonlySet<string> = new Set(["no", "false", "disagree", "unchecked", "refuse", "reject"]);
+const OPPOSITE_FOR_YES: ReadonlySet<string> = new Set([
+  "no", "false", "disagree", "unchecked", "refuse", "reject",
+  // A negated tail contradicts a leading "yes" ("Yes, I do not agree"). A leading "no" may be negated ("No, I will not ...").
+  "not", "never", "dont", "cannot", "cant", "wont", "doesnt", "didnt", "isnt", "arent",
+]);
 const OPPOSITE_FOR_NO: ReadonlySet<string> = new Set(["yes", "true", "agree", "checked"]);
 
 /** normalizeLabel caps output at 200 chars; reject verbose strings that hit the cap so a trailing caveat cannot be truncated off. */

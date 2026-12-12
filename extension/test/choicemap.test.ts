@@ -1,3 +1,4 @@
+import { polarityOf } from "../src/polarity";
 import { describe, expect, test } from "bun:test";
 import { mapChoice, mapChoiceFor, matchField, valueChoice } from "../src/match";
 import { type Answer, type FieldInfo, emptyBank, TYPEAHEAD_KEY, TYPE_CITY_KEY, parseTypeCity, parseTypeahead } from "../src/types";
@@ -207,5 +208,27 @@ describe("mapChoiceFor and valueChoice: verbose polarity matching", () => {
       ["Yes, I require sponsorship now", "Yes, I will require sponsorship in the future", "No"],
       "Do you require visa sponsorship?",
     )).toBe(null);
+  });
+});
+
+describe("polarityOf: conditional, modal and negated tails are not a polarity", () => {
+  test("conditional or modal wording after a leading yes/no is rejected", () => {
+    for (const v of [
+      "Yes, if relocation assistance is provided",
+      "Yes, provided relocation assistance",
+      "Yes, I may require sponsorship",
+      "Yes, I might need a visa later",
+      "No, not until next year",
+      "Yes, once my visa is approved",
+    ]) expect(polarityOf(v), v).toBeNull();
+  });
+  test("a negated tail contradicts a leading yes", () => {
+    for (const v of ["Yes, I do not agree", "Yes, I don't agree", "Yes, I cannot relocate", "Yes, never"]) expect(polarityOf(v), v).toBeNull();
+    expect(mapChoiceFor("Yes, I do not agree", ["Yes", "No"])).toBeNull();
+  });
+  test("plain verbose answers keep their polarity", () => {
+    expect(polarityOf("No, I will not require sponsorship")).toEqual({ polarity: "no", verbose: true });
+    expect(polarityOf("Yes, I am authorized to work")).toEqual({ polarity: "yes", verbose: true });
+    expect(polarityOf("No, I do not need visa sponsorship")).toEqual({ polarity: "no", verbose: true });
   });
 });
