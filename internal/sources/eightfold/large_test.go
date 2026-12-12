@@ -209,7 +209,7 @@ func TestCrossPageDuplicateOverlapAdvancesRawCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("overlap failed: %v", err)
 	}
-	wantStarts := []string{"0", "10", "20"}
+	wantStarts := []string{"0", "10", "20", "25"}
 	if len(starts) != len(wantStarts) {
 		t.Fatalf("search starts %v, want %v", starts, wantStarts)
 	}
@@ -221,6 +221,46 @@ func TestCrossPageDuplicateOverlapAdvancesRawCursor(t *testing.T) {
 	st := (*stats)[0]
 	if len(ps) != 24 || st.Listed != 24 || st.Short != 1 {
 		t.Fatalf("got %d postings, stats %+v; want 24 listed and Short 1", len(ps), st)
+	}
+	if !accounted(st) {
+		t.Errorf("unaccounted: %+v", st)
+	}
+}
+
+// Duplicate rows on shifted pages advance the raw cursor without satisfying
+// termination: when raw cursor reaches count while distinct rows are still
+// short, Eightfold keeps paging until distinct rows reach the count floor.
+func TestDuplicateRowsDoNotTriggerEarlyTermination(t *testing.T) {
+	all := ids(20)
+	// Insert a duplicate of row 9 at index 10, shifting row 19 onto page 2 (start=20).
+	rows := make([]string, 0, 21)
+	rows = append(rows, all[:10]...)
+	rows = append(rows, all[9])
+	rows = append(rows, all[10:]...)
+	s, f, stats := sized(t, rows, 20, nil)
+	var starts []string
+	s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+			starts = append(starts, u.Query().Get("start"))
+		}
+		return f.handle(r)
+	})
+	ps, err := s.List(context.Background(), board("t"))
+	if err != nil {
+		t.Fatalf("shifted duplicate walk failed: %v", err)
+	}
+	wantStarts := []string{"0", "10", "20"}
+	if len(starts) != len(wantStarts) {
+		t.Fatalf("search starts %v, want %v", starts, wantStarts)
+	}
+	for i := range wantStarts {
+		if starts[i] != wantStarts[i] {
+			t.Fatalf("search starts %v, want %v", starts, wantStarts)
+		}
+	}
+	st := (*stats)[0]
+	if len(ps) != 20 || st.Listed != 20 || st.Short != 0 {
+		t.Fatalf("got %d postings, stats %+v; want 20 listed and Short 0", len(ps), st)
 	}
 	if !accounted(st) {
 		t.Errorf("unaccounted: %+v", st)
