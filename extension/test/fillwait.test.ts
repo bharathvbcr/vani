@@ -4,7 +4,7 @@ import { emptyBank } from "../src/types";
 import { type FieldRef, filledBy, readRefValue } from "../src/extract";
 import { KEPT_NOT, beginFill, clearMarks, fillAll, fillRef, insertDraft, undoCount, undoFill, waitFor, widgetRoots } from "../src/fill";
 import { coverageOf } from "../src/coverage";
-import { evaluateWrites, noteDraftUserEdit } from "../src/readback";
+import { DRAFT_VALUE_ATTR, evaluateWrites, noteDraftUserEdit } from "../src/readback";
 import { FEvent, FakeDoc, FakeEl, FakeInput, FakeMO, later, mutate } from "./fakedom";
 
 // bun test has no DOM. These tests drive fill.ts against a small fake just big enough for it: elements
@@ -1188,6 +1188,183 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     noteDraftUserEdit(a.el as unknown as Element);
     expect(evaluateWrites([a.r])).toEqual([{ label: "Why us", held: true }]);
     expect(undoCount()).toBe(1); // Undo puts back Colour only, never the draft
+  });
+
+  // Review of 16f50958: an overwrite Fill writes, and a draft lands while the write settles. When what the draft leaves reads as
+  // a revert (here it reads the same as the field held before), Fill used to retry its write over the draft; the guard in
+  // remember() then left the retry unrecorded, so the field held Fill's value, its draft tags expected the draft (readback
+  // failed) and Undo did not know the write. Fill now stops before the retry: the draft keeps the field.
+  test("a draft inserted while an overwrite Fill settles is never written over by the retry", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) return;
+      drafted = true;
+      setTimeout(() => { expect(insertDraft(r, "Original", { overwrite: true })).toMatchObject({ filled: true }); }, 5);
+    });
+    const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
+    expect(out).toMatchObject({ filled: false, reason: "has_value" });
+    expect(el.value).toBe("Original");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(el.attrs["data-vani-draft-text"]).toBe("Original");
+    expect(el.attrs["data-vani-fill"]).toBe("review"); // the draft's outline, not Fill's
+    expect(held(r)).toBeUndefined();
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(0);
+  });
+
+  // Review of c5947500 (CodeRabbit): a page may keep a draft in its own form (here trimmed). The write is accepted, but ownership
+  // compared the field with the requested text, so Fill took the accepted draft for a revert, wrote over it and put it in Undo.
+  // Ownership now compares against the value the page accepted; a later change from it still drops the draft.
+  test("a draft the page normalizes while an overwrite Fill settles keeps the field; a later revert still drops it", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) { el.value = el.value.trim(); return; } // the page's own normalizing of what it is given
+      drafted = true;
+      setTimeout(() => { expect(insertDraft(r, "  A draft.  ", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+    });
+    await fillRef(r, match("why us", ["Saved"]), { overwrite: true }); // Fill's write reads as kept (the field left "Original")
+    expect(el.value).toBe("A draft.");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(el.attrs["data-vani-draft-text"]).toBe("  A draft.  ");
+    expect(held(r)).toBeUndefined();
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(0);
+    el.value = "Original"; // the page puts its old value back
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: false }]);
+  });
+
+  test("a draft the page normalizes to the field's old value still stops the retry: the draft keeps the field", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) { el.value = el.value.trim(); return; }
+      drafted = true;
+      setTimeout(() => { expect(insertDraft(r, " Original ", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+    });
+    const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
+    expect(out).toMatchObject({ filled: false, reason: "has_value" });
+    expect(el.value).toBe("Original");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(held(r)).toBeUndefined();
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(0);
+  });
+
+  test("a draft kept as written stores no expected value; one the page normalizes stores the accepted value", () => {
+    fresh();
+    const a = textRef("Why us");
+    expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+    expect(a.el.attrs[DRAFT_VALUE_ATTR]).toBeUndefined();
+    const b = textRef("Why now");
+    b.el.on("input", () => { b.el.value = b.el.value.trim(); });
+    expect(insertDraft(b.r, " Now. ", { overwrite: true })).toMatchObject({ filled: true });
+    expect(b.el.attrs[DRAFT_VALUE_ATTR]).toBe(JSON.stringify(["Now."]));
+    expect(evaluateWrites([b.r])).toEqual([{ label: "Why now", held: true }]);
+    b.el.value = "Now. Changed";
+    expect(evaluateWrites([b.r])).toEqual([{ label: "Why now", held: false }]);
+  });
+
+  // Review of 6072bf15: a draft lands while an overwrite Fill settles, and the page then puts its old value back over the draft. The
+  // draft is gone, yet Fill used to stop as if it owned the field ("drafted"), leaving draft tags that made readback reject the field
+  // and block Submit. Only a draft still in the field (readback's draftHeld) stops the retry; a reverted one loses its tags.
+  test("a draft the page reverts while an overwrite Fill settles no longer stops the retry: Fill records, no draft tags remain", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) return;
+      drafted = true;
+      setTimeout(() => {
+        expect(insertDraft(r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+        setTimeout(() => { el.value = "Original"; }, 3); // the page puts its own state back over the draft
+      }, 3);
+    });
+    const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
+    expect(out).toMatchObject({ filled: true, key: "why us" });
+    expect(el.value).toBe("Saved");
+    expect(el.attrs["data-vani-draft"]).toBeUndefined();
+    expect(el.attrs["data-vani-draft-text"]).toBeUndefined();
+    expect(held(r)).toEqual({ key: "why us", review: false });
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(1);
+  });
+
+  test("a draft inserted while the pass holds, then reverted by the page, leaves the field to Fill's record", async () => {
+    fresh();
+    beginFill();
+    const a = textRef("Why us"), b = textRef("Colour");
+    const matches = new Map<FieldRef, Match | null>([[a.r, match("why us", ["Saved answer"])], [b.r, match("colour", ["Blue"])]]);
+    await fillAll([a.r, b.r], emptyBank(), "x.example", {
+      matches, early: r => r === a.r,
+      hold: async () => {
+        expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+        a.el.value = "Saved answer"; // the page puts Fill's value back: the draft is gone
+      },
+    });
+    expect(a.el.attrs["data-vani-draft"]).toBeUndefined();
+    expect(held(a.r)).toEqual({ key: "why us", review: false });
+    expect(evaluateWrites([a.r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(2);
+  });
+
+  // Review of 0fe706b6 (CodeRabbit): a reverted draft only hands the field back to Fill when the page restored what Fill wrote. A page
+  // that puts some other value over the draft (its own state, an earlier answer) leaves a value Fill never wrote: recording it would
+  // make it Fill's answer, and Undo would then clear it as Fill's. The field is left alone: no record, no Undo entry, no draft tags.
+  test("a draft inserted while the pass holds, then replaced by the page with another value, is not recorded as Fill's", async () => {
+    fresh();
+    beginFill();
+    const a = textRef("Why us"), b = textRef("Colour");
+    const matches = new Map<FieldRef, Match | null>([[a.r, match("why us", ["Saved answer"])], [b.r, match("colour", ["Blue"])]]);
+    await fillAll([a.r, b.r], emptyBank(), "x.example", {
+      matches, early: r => r === a.r,
+      hold: async () => {
+        expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+        a.el.value = "The page's own"; // the page reverts the draft, but not to Fill's value
+      },
+    });
+    expect(a.el.value).toBe("The page's own");
+    expect(a.el.attrs["data-vani-draft"]).toBeUndefined();
+    expect(a.el.attrs["data-vani-draft-text"]).toBeUndefined();
+    expect(a.el.attrs[DRAFT_VALUE_ATTR]).toBeUndefined();
+    expect(held(a.r)).toBeUndefined();
+    expect(held(b.r)).toEqual({ key: "colour", review: false });
+    expect(undoCount()).toBe(1); // only the colour
+    expect(a.el.attrs["data-vani-fill"]).toBeUndefined(); // no stale draft outline on a field neither Fill nor the draft holds
+    const report = await undoFill();
+    expect(report.restored).toBe(1);
+    expect(a.el.value).toBe("The page's own"); // Undo never clears the page's value
+  });
+
+  test("a page that puts the old value back while an overwrite Fill settles, with no draft, is still retried and recorded", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    const kinds: Array<string | undefined> = [];
+    el.on("input", e => {
+      kinds.push(e.inputType);
+      if (kinds.length === 1) setTimeout(() => { el.value = "Original"; }, 5);
+    });
+    const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
+    expect(out).toMatchObject({ filled: true, key: "why us" });
+    expect(kinds).toEqual([undefined, "insertText"]); // the plain write, then the retry as typing
+    expect(el.value).toBe("Saved");
+    expect(el.attrs["data-vani-draft"]).toBeUndefined();
+    expect(held(r)).toEqual({ key: "why us", review: false });
+    expect(undoCount()).toBe(1);
   });
 
   test("a field with no record, or a record for another control, is never claimed", () => {

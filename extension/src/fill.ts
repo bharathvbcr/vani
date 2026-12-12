@@ -25,7 +25,7 @@ import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
-import { DRAFT_VALUE_ATTR, clearDraftUserEdit } from "./readback";
+import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -289,24 +289,33 @@ function settle(el: Element): Promise<void> {
  * can take the write and put its own state back a moment later, and the field then looks empty
  * while Fill reports it filled. `kept` says whether what the field holds now is a value the page
  * accepted. A reverted write is retried once the other way (setTextAsTyped); a second revert is
- * "lost", never "kept". "empty": the control itself refused the text (a number box given letters).
+ * "lost", never "kept". "empty": the control itself refused the text (a number box given letters). "drafted": a draft
+ * (insertDraft) took the field before the retry and still holds it (draftSince), so the retry is never written.
  *
  * In a hidden tab the check after a write is one turn of the event loop (see settle), too short for a page that
  * reverts in a timer or a frame. A "kept" there is only provisional: `recheck` reads the field again, and the
  * caller calls it once the whole pass is done (confirmLate), after one bounded wait shared by every field, so a
  * revert that lands later is reported "manual", never "filled".
  */
-interface WriteResult { verdict: "kept" | "empty" | "lost"; recheck?: () => boolean }
+interface WriteResult { verdict: "kept" | "empty" | "lost" | "drafted"; recheck?: () => boolean }
 
 async function writeKept(
   el: HTMLInputElement | HTMLTextAreaElement, v: string, kept: (now: string, wrote: string, before: string) => boolean,
 ): Promise<WriteResult> {
   const before = el.value;
+  const draft0 = draftSeq;
   let wrote = setText(el, v);
   if (wrote === "") return { verdict: "empty" };
   await settle(el);
   let ok = kept(el.value, wrote, before);
   if (!ok) {
+    // A draft inserted while the write settled, and still in the field, owns it now: retrying would write over it. Fill stops and
+    // leaves the draft as insertDraft left it (no fill record, tags and outline kept), as remember() does for a draft that comes
+    // later. A draft the page has since put its old value over is gone: its tags go too (or readback would judge Fill's value as
+    // that draft), and Fill retries as it would for any revert.
+    const d = draftSince([el], draft0);
+    if (d?.owns === true) return { verdict: "drafted" };
+    if (d) dropDraft(d.ref);
     wrote = setTextAsTyped(el, v);
     if (wrote === "") return { verdict: "empty" };
     await settle(el);
@@ -1824,9 +1833,11 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
 
 type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; retryable?: boolean; recheck?: () => boolean };
 
-/** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it. */
+/** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it; one a draft took over is "has_value". */
 function keptResult(w: WriteResult): Result {
   if (w.verdict === "kept") return { ok: true, ...(w.recheck ? { recheck: w.recheck } : {}) };
+  // A draft took the field while Fill waited to retry: the field holds a value that is not Fill's, as one that already held one.
+  if (w.verdict === "drafted") return { ok: false, reason: "has_value" };
   return w.verdict === "lost" ? { ok: false, reason: "manual", detail: KEPT_NOT } : { ok: false, reason: "no_option" };
 }
 
@@ -2185,12 +2196,28 @@ interface Written {
   recheck?: () => boolean;
 }
 
-/** Drafts inserted so far, and the count at each element's latest one (insertDraft): remember's test for a draft newer than Fill's write. */
+/** Drafts inserted so far, and the count and field at each element's latest one (insertDraft): the test for a draft newer than Fill's write. */
 let draftSeq = 0;
-const draftAt = new WeakMap<Element, number>();
-/** Whether insertDraft wrote into `ref` after the draft count was `seq`. */
-function draftedSince(ref: FieldRef, seq: number): boolean {
-  return ref.els.some(e => (draftAt.get(e) ?? 0) > seq);
+const draftAt = new WeakMap<Element, { seq: number; ref: FieldRef }>();
+/**
+ * The draft insertDraft wrote into one of `els` after the draft count was `seq`, if any. `owns`: it still holds the field by
+ * readback's own rule (draftHeld: the field reads the draft's text, or the person edited it). A draft that does not own it was put
+ * back by the page and is gone. The one ownership rule for writeKept (retry or stop) and remember (record or leave).
+ */
+function draftSince(els: readonly Element[], seq: number): { ref: FieldRef; owns: boolean } | undefined {
+  for (const e of els) {
+    const d = draftAt.get(e);
+    if (d !== undefined && d.seq > seq) return { ref: d.ref, owns: draftHeld(d.ref) === true };
+  }
+  return undefined;
+}
+/** A draft the page reverted: its draft tags, its person-edit mark and its draft count go, so readback judges the field as Fill's. */
+function dropDraft(ref: FieldRef): void {
+  for (const e of ref.els) {
+    for (const a of ["data-vani-draft", "data-vani-draft-text", DRAFT_VALUE_ATTR]) e.removeAttribute(a);
+    draftAt.delete(e);
+  }
+  clearDraftUserEdit(ref);
 }
 
 /** The last fill's writes, so "Undo fill" can put them back. Bounded to one fill (beginFill) and to the scan's field cap. */
@@ -2308,9 +2335,19 @@ function remember(ws: Written[]): void {
   for (const w of ws) {
     // The person typed in it while Fill wrote it: it is theirs. Not recorded as Fill's, not Undo's to put back, and unoutlined.
     if (w.during) { const target = markTarget(w.ref); unmark(target); marked.delete(target); continue; }
-    // A draft inserted after Fill began writing (Draft while the pass held on another field) replaced Fill's value: the field is
-    // the draft's, as insertDraft left it (tags, outline, no fill record). Not recorded as Fill's, and not Undo's to put back.
-    if (w.draft0 !== undefined && draftedSince(w.ref, w.draft0)) continue;
+    // A draft inserted after Fill began writing (Draft while the pass held on another field) that still holds the field replaced
+    // Fill's value: the field is the draft's, as insertDraft left it (tags, outline, no fill record). Not recorded as Fill's, and
+    // not Undo's to put back. One the page reverted is gone (draftSince): its tags go. The field is Fill's again only if the page put
+    // back what Fill wrote (w.wrote); any other value is the page's, never recorded as Fill's (Undo would clear it as Fill's) and
+    // unoutlined. A write whose value was never read (no w.wrote) cannot show that, so it is left too.
+    const d = w.draft0 !== undefined ? draftSince(w.ref.els, w.draft0) : undefined;
+    if (d?.owns === true) continue;
+    if (d) {
+      dropDraft(d.ref);
+      let fills = false;
+      try { fills = w.wrote !== undefined && sameValues(readRefValue(w.ref), w.wrote.value); } catch { /* unreadable: not Fill's */ }
+      if (!fills) { const target = markTarget(w.ref); unmark(target); marked.delete(target); continue; }
+    }
     try {
       const now = readRefValue(w.ref);
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);
@@ -2497,10 +2534,10 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
   // The draft replaced whatever an earlier Fill wrote: its record goes, so the draft alone decides readback and capture.
   forgetFill(ref);
   clearDraftUserEdit(ref);
-  draftAt.set(el, ++draftSeq);
+  draftAt.set(el, { seq: ++draftSeq, ref });
   el.setAttribute("data-vani-draft", "1");
   el.setAttribute("data-vani-draft-text", text);
-  el.removeAttribute(DRAFT_VALUE_ATTR);
+  pinDraftValue(ref, text); // the value the page accepted, when it is not `text` as written: draftHeld compares against it
   mark(ref, true, "draft: review before you submit");
   return { label, filled: true, review: true };
 }

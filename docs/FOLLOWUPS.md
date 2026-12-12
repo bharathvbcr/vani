@@ -108,6 +108,7 @@ Privacy
 - #286's extension half (a second scrubbing layer plus a 15 s Jarvis read before every draft and job start) was not landed; owner decision.
 
 Extension
+- Bulk Fill rounds (#387, CodeRabbit architecture note): when a newer draft takes over a field during Fill's settle wait, Fill reports `has_value` and the rounds controller can treat the round as quiet. If that field was the round's only success, a field revealed by the write's or the draft's events is not attempted until a fresh Fill run. The controller should tell "Fill owns a completed write" apart from "the page may have changed".
 - Bundle size: ceilings raised to content 527 KB, popup 186 KB, background 154 KB, total 846 KB (content.js 516.6 KB measured; four lanes added about 20 KB). A size review is due.
 - #296 picker: `resumeInfo` no longer sends `tabId` and the picker no longer adopts `info.key`, so a resume bound only under an embedded ATS iframe's key shows "not found" and Put/Delete target the top key.
 - Submit: no attempt tokens (#338's idea would need the local guard kept); `submitClear {abort:true}` clears whatever record the tab holds. An ancestor attribute change makes `confirmationFromMutations` read the ancestor's whole text (baseline covers pre-existing phrases). The confirmation poll reads every scoped document every 200 ms for up to 8 s (not profiled). `confirmedInDocuments` is deprecated and test-only.
