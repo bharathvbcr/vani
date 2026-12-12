@@ -1,6 +1,7 @@
 // Realm-safe helpers for same-origin iframes owned by the parent content script:
 // viewport coordinate translation for top-level overlays, multi-root submit
 // control discovery, and confirmation text checks across frame documents.
+import { hasConfirmationInDom } from "./submit";
 
 const MAX_FRAME_DEPTH = 16;
 export const SUBMIT_CONTROL_SELECTOR = "button, input[type='submit'], [role='button']";
@@ -74,28 +75,42 @@ export function findSubmitTarget(
   return null;
 }
 
-/** Check whether confirmation text appears in the top document or any same-origin iframe document body. */
+/** Check whether rendered confirmation text or ARIA live regions appear in the top document or any same-origin iframe document. */
 export function confirmedInDocuments(
   topDoc: Document,
   roots: readonly ParentNode[],
   isConfirmed: (text: string) => boolean,
 ): boolean {
   const checked = new Set<Document>();
-  const checkDoc = (doc: Document | null | undefined): boolean => {
-    if (!doc || checked.has(doc)) return false;
+  const checkDoc = (doc: Document | null | undefined, depth: number): boolean => {
+    if (!doc || checked.has(doc) || depth > MAX_FRAME_DEPTH) return false;
     checked.add(doc);
-    const body = doc.body;
-    const text = body?.innerText || body?.textContent || "";
-    return isConfirmed(text);
-  };
-  if (checkDoc(topDoc)) return true;
-  for (const r of roots) {
-    if (r.nodeType === 9 && checkDoc(r as Document)) return true;
-  }
-  for (const r of [topDoc, ...roots]) {
+    if (hasConfirmationInDom(doc, isConfirmed)) return true;
     let frames: Element[];
     try {
-      frames = Array.from(r.querySelectorAll("iframe, frame"));
+      frames = Array.from(doc.querySelectorAll?.("iframe, frame") ?? []);
+    } catch {
+      return false;
+    }
+    for (const frame of frames) {
+      let childDoc: Document | null = null;
+      try {
+        childDoc = (frame as HTMLIFrameElement).contentDocument;
+      } catch {
+        continue;
+      }
+      if (checkDoc(childDoc, depth + 1)) return true;
+    }
+    return false;
+  };
+  if (checkDoc(topDoc, 0)) return true;
+  for (const r of roots) {
+    if (r.nodeType === 9 && checkDoc(r as Document, 0)) return true;
+  }
+  for (const r of roots) {
+    let frames: Element[];
+    try {
+      frames = Array.from(r.querySelectorAll?.("iframe, frame") ?? []);
     } catch {
       continue;
     }
@@ -106,7 +121,7 @@ export function confirmedInDocuments(
       } catch {
         continue;
       }
-      if (checkDoc(childDoc)) return true;
+      if (checkDoc(childDoc, 1)) return true;
     }
   }
   return false;

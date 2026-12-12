@@ -73,6 +73,18 @@ declare namespace chrome {
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };
   }
+  /** Frame-level navigation lifecycle events (Chrome MV3). May be absent in Safari or minimal test mocks. */
+  const webNavigation: {
+    onCompleted: { addListener(cb: (details: { tabId: number; frameId: number; url: string }) => void): void };
+    onHistoryStateUpdated: { addListener(cb: (details: { tabId: number; frameId: number; url: string }) => void): void };
+    onErrorOccurred: { addListener(cb: (details: { tabId: number; frameId: number; url: string; error?: string }) => void): void };
+  } | undefined;
+  /** Worker-resilient timers (Chrome MV3 minimum granularity 30 s). May be absent in Safari or minimal test mocks. */
+  const alarms: {
+    create(name: string, alarmInfo: { when?: number; delayInMinutes?: number }): Promise<void> | void;
+    clear(name: string): Promise<boolean> | void;
+    onAlarm: { addListener(cb: (alarm: { name: string; scheduledTime?: number }) => void): void };
+  } | undefined;
 }
 
 /** Present in Safari (and Firefox); absent in Chrome. Promise-based. */

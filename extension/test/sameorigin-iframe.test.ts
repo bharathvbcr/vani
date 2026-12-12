@@ -148,6 +148,58 @@ describe("same-origin iframe submission and confirmation", () => {
     const unconfirmedTop = fakeRoot([], "Company Careers Shell", [crossOriginFrame]);
     expect(confirmedInDocuments(unconfirmedTop as unknown as Document, [unconfirmedTop, unconfirmedIframe], looksConfirmed)).toBe(false);
   });
+
+  test("confirmedInDocuments ignores hidden body.textContent templates and inspects rendered ARIA live regions in child iframes", () => {
+    const hiddenTemplateIframe = {
+      nodeType: 9,
+      body: { innerText: "", textContent: "Thank you for your application!" },
+      querySelectorAll: () => [],
+    } as unknown as ParentNode;
+    const topWithHidden = {
+      nodeType: 9,
+      body: { innerText: "", textContent: "Your application has been submitted" },
+      querySelectorAll: (sel: string) => (sel.includes("iframe") ? [{ contentDocument: hiddenTemplateIframe }] : []),
+    } as unknown as Document;
+    expect(confirmedInDocuments(topWithHidden, [topWithHidden, hiddenTemplateIframe], looksConfirmed)).toBe(false);
+
+    const hiddenStatus = {
+      innerText: "Thank you for your application",
+      textContent: "Thank you for your application",
+      hasAttribute: (k: string) => k === "hidden",
+      getAttribute: () => null,
+      parentElement: null,
+    };
+    const visibleStatus = {
+      innerText: "Application received",
+      textContent: "Application received",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      parentElement: null,
+    };
+    const iframeHiddenLive = {
+      nodeType: 9,
+      body: { innerText: "Form" },
+      querySelectorAll: (sel: string) => (sel.includes("role=") ? [hiddenStatus] : []),
+    };
+    const topHiddenLive = {
+      nodeType: 9,
+      body: { innerText: "Shell" },
+      querySelectorAll: (sel: string) => (sel.includes("iframe") ? [{ contentDocument: iframeHiddenLive }] : []),
+    } as unknown as Document;
+    expect(confirmedInDocuments(topHiddenLive, [], looksConfirmed)).toBe(false);
+
+    const iframeVisibleLive = {
+      nodeType: 9,
+      body: { innerText: "Form" },
+      querySelectorAll: (sel: string) => (sel.includes("role=") ? [visibleStatus] : []),
+    };
+    const topVisibleLive = {
+      nodeType: 9,
+      body: { innerText: "Shell" },
+      querySelectorAll: (sel: string) => (sel.includes("iframe") ? [{ contentDocument: iframeVisibleLive }] : []),
+    } as unknown as Document;
+    expect(confirmedInDocuments(topVisibleLive, [], looksConfirmed)).toBe(true);
+  });
 });
 
 describe("content.ts same-origin iframe wiring pins", () => {

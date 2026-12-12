@@ -5,6 +5,8 @@ import {
   MAX_SUBMIT_RECORDS,
   SUBMIT_CONFIRM_TIMEOUT_MS,
   SUBMIT_PENDING_TTL_MS,
+  SUBMIT_REDIRECT_WAIT_MS,
+  SUBMIT_UNCONFIRMED_TTL_MS,
   type SubmitRecord,
   type SubmitStore,
   createSubmitTracker,
@@ -17,7 +19,8 @@ import {
   waitForSubmitConfirmation,
 } from "../src/submit";
 import { isFinalSubmit } from "../src/applied";
-import { FRAME_REPLY_MS } from "../src/frames";
+import { FRAME_REPLY_MS, releaseFillClaim, tryClaimFill } from "../src/frames";
+import { byFill } from "../src/extract";
 import { emptyBank } from "../src/types";
 import { createFakePage } from "./fakepage";
 
@@ -173,6 +176,42 @@ describe("createSubmitTracker review fixes (#195)", () => {
     await t.markUnconfirmed(3);
     expect(persisted["3"]?.status).toBe("unconfirmed");
   });
+
+  test("records tabId and frameId and separates redirect wait deadline from unconfirmed lock TTL", async () => {
+    let clock = 5_000_000;
+    let persisted: Record<string, SubmitRecord> = {};
+    const store: SubmitStore = {
+      load: async () => structuredClone(persisted),
+      save: async v => { persisted = structuredClone(v); },
+    };
+    const t1 = createSubmitTracker({ now: () => clock, store });
+
+    expect(SUBMIT_UNCONFIRMED_TTL_MS).toBeGreaterThan(30_000);
+    expect(SUBMIT_REDIRECT_WAIT_MS).toBeLessThan(SUBMIT_UNCONFIRMED_TTL_MS);
+
+    expect(await t1.begin(11, "https://boards.greenhouse.io/acme/jobs/1", "https://acme.example/careers", 4)).toEqual({ ok: true });
+    const rec = await t1.get(11);
+    expect(rec?.tabId).toBe(11);
+    expect(rec?.frameId).toBe(4);
+    expect(rec?.waitUntil).toBe(clock + SUBMIT_REDIRECT_WAIT_MS);
+    expect(rec?.expires).toBe(clock + SUBMIT_UNCONFIRMED_TTL_MS);
+
+    // After 35 s (past the 15 s redirect wait and Chrome's 30 s alarm minimum), a restarted worker
+    // still sees the pending record so the alarm handler can transition it to unconfirmed.
+    clock += 35_000;
+    const t2 = createSubmitTracker({ now: () => clock, store });
+    const afterRestart = await t2.get(11);
+    expect(afterRestart?.status).toBe("pending");
+    expect(afterRestart?.tabId).toBe(11);
+    expect(afterRestart?.frameId).toBe(4);
+
+    await t2.markUnconfirmed(11);
+    const unconfirmed = await t2.get(11);
+    expect(unconfirmed?.status).toBe("unconfirmed");
+    expect(unconfirmed?.tabId).toBe(11);
+    expect(unconfirmed?.frameId).toBe(4);
+    expect(unconfirmed?.waitUntil).toBeUndefined();
+  });
 });
 
 describe("waitForConfirmation", () => {
@@ -209,6 +248,15 @@ describe("waitForConfirmation", () => {
   test("resolves false when timeout elapses without confirmation text", async () => {
     const doc = { body: { innerText: "Still on the form" } } as unknown as Document;
     expect(await waitForConfirmation(doc, 30, { pollMs: 10 })).toBe(false);
+  });
+
+  test("ignores unrendered body.textContent templates when body.innerText is empty", async () => {
+    const hiddenTemplateDoc = {
+      body: { innerText: "", textContent: "Thank you for your application! Your application has been submitted." },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    expect(hasConfirmationInDom(hiddenTemplateDoc)).toBe(false);
+    expect(await waitForConfirmation(hiddenTemplateDoc, 30, { pollMs: 10 })).toBe(false);
   });
 });
 
@@ -505,8 +553,35 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(blocked.code).toBe("unconfirmed");
     expect(clickCount).toBe(1);
 
-    // Editing a field clears submitUnconfirmed and allows retry.
+    // Untrusted/synthetic input and change events must NOT clear submitUnconfirmed.
     for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {} });
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {}, isTrusted: false });
+    for (const fn of page.docListeners.change ?? []) fn({ type: "change", target: {}, isTrusted: false });
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(0);
+    const stillBlockedAfterSynthetic = await callSubmitPage();
+    expect(stillBlockedAfterSynthetic.sent).toBe(false);
+    expect(stillBlockedAfterSynthetic.code).toBe("unconfirmed");
+    expect(clickCount).toBe(1);
+
+    // Trusted events while fillClaimHeld() or fillActing() is active must NOT clear submitUnconfirmed.
+    expect(tryClaimFill()).toBe(true);
+    try {
+      for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {}, isTrusted: true, composedPath: () => [] });
+    } finally {
+      releaseFillClaim();
+    }
+    byFill(() => {
+      for (const fn of page.docListeners.change ?? []) fn({ type: "change", target: {}, isTrusted: true, composedPath: () => [] });
+    });
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(0);
+    const stillBlockedAfterFill = await callSubmitPage();
+    expect(stillBlockedAfterFill.sent).toBe(false);
+    expect(stillBlockedAfterFill.code).toBe("unconfirmed");
+    expect(clickCount).toBe(1);
+
+    // Trusted user edit outside fill clears submitUnconfirmed and allows retry.
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {}, isTrusted: true, composedPath: () => [] });
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(1);
     onButtonClick = () => {
       setTimeout(() => {
         bodyText = "Your application has been submitted";

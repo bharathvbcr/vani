@@ -4,8 +4,12 @@
 import { isFinalSubmit } from "./applied";
 import { createLock } from "./guards";
 
-/** How long a pending or unconfirmed submit record stays live before expiring automatically. */
-export const SUBMIT_PENDING_TTL_MS = 15_000;
+/** How long the background waits in-memory for a post-submit redirect before checking confirmation. */
+export const SUBMIT_REDIRECT_WAIT_MS = 15_000;
+/** How long an unconfirmed submit lock stays live before expiring automatically (outlasts MV3's 30 s alarm minimum). */
+export const SUBMIT_UNCONFIRMED_TTL_MS = 120_000;
+/** Outer TTL for persisted submit records so a restarted MV3 worker can still transition pending -> unconfirmed and never leaves a tab locked forever. */
+export const SUBMIT_PENDING_TTL_MS = SUBMIT_UNCONFIRMED_TTL_MS;
 /** Bounded number of tabs kept in the submit tracker's session table. */
 export const MAX_SUBMIT_RECORDS = 32;
 /** How long submitThisPage waits on the same document for async XHR confirmation text. */
@@ -17,10 +21,16 @@ export type SubmitStatus = "pending" | "unconfirmed";
 
 export interface SubmitRecord {
   status: SubmitStatus;
+  /** The tab where the submit click was initiated. */
+  tabId?: number;
+  /** The frame where the submit click was initiated (0 for top frame, >0 for embedded iframe). */
+  frameId?: number;
   /** The frame or page URL where the submit click was initiated. */
   url: string;
   /** The tab's top-level URL when the submit click was initiated, if known. */
   tabURL?: string;
+  /** Epoch ms when the redirect wait window ends (pending records only), separate from the outer lock TTL. */
+  waitUntil?: number;
   /** Epoch ms when this record expires so a restarted MV3 worker never leaves a tab locked. */
   expires: number;
 }
@@ -32,7 +42,10 @@ export interface SubmitStore {
 
 export interface SubmitTrackerDeps {
   now?(): number;
+  /** Outer lock TTL (used for `expires` on both pending and unconfirmed records). */
   ttlMs?: number;
+  /** Redirect wait deadline window (used for `waitUntil` on pending records). */
+  waitMs?: number;
   store?: SubmitStore;
 }
 
@@ -42,11 +55,11 @@ export type SubmitBeginReply =
 
 export interface SubmitTracker {
   /** Record a pending submit for `tabId` before clicking the submit control; refuses duplicate clicks while live. */
-  begin(tabId: number | undefined, url: string, tabURL?: string): Promise<SubmitBeginReply>;
+  begin(tabId: number | undefined, url: string, tabURL?: string, frameId?: number): Promise<SubmitBeginReply>;
   /** Current live record for `tabId`, or null when absent or expired. */
   get(tabId: number | undefined): Promise<SubmitRecord | null>;
   /** Transition the tab's record to unconfirmed with a bounded TTL so duplicate clicks remain blocked until cleared or expired. */
-  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string): Promise<void>;
+  markUnconfirmed(tabId: number | undefined, url?: string, tabURL?: string, frameId?: number): Promise<void>;
   /** Atomically clear and return the tab's live record once confirmation is detected. */
   confirm(tabId: number | undefined): Promise<SubmitRecord | null>;
   /** Clear any record for `tabId` (navigated to another posting, or closed the tab). With `onlyUnconfirmed`
@@ -61,7 +74,8 @@ export interface SubmitTracker {
  */
 export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   const now = d.now ?? Date.now;
-  const ttlMs = d.ttlMs ?? SUBMIT_PENDING_TTL_MS;
+  const ttlMs = d.ttlMs ?? SUBMIT_UNCONFIRMED_TTL_MS;
+  const waitMs = d.waitMs ?? Math.min(SUBMIT_REDIRECT_WAIT_MS, ttlMs);
   let memory: Record<string, SubmitRecord> = {};
   const store: SubmitStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
   let cache: Record<string, SubmitRecord> = {};
@@ -71,6 +85,8 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
 
   const slot = (tabId: number | undefined): string | null =>
     tabId === undefined || !Number.isInteger(tabId) || tabId < 0 ? null : String(tabId);
+  const validFrame = (frameId: number | undefined): number | undefined =>
+    frameId !== undefined && Number.isInteger(frameId) && frameId >= 0 ? frameId : undefined;
 
   async function read(): Promise<Record<string, SubmitRecord>> {
     let m: Record<string, SubmitRecord>;
@@ -106,7 +122,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   }
 
   return {
-    async begin(tabId, url, tabURL) {
+    async begin(tabId, url, tabURL, frameId) {
       const k = slot(tabId);
       if (k === null) return { ok: false, code: "bad_request", detail: "No tab for submit." };
       return locked(async () => {
@@ -121,11 +137,16 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
               : "The last submit was not confirmed, so it will not be clicked again.",
           };
         }
+        const t = now();
+        const fid = validFrame(frameId);
         m[k] = {
           status: "pending",
+          tabId: tabId!,
+          ...(fid !== undefined ? { frameId: fid } : {}),
           url,
           ...(tabURL ? { tabURL } : {}),
-          expires: now() + ttlMs,
+          waitUntil: t + waitMs,
+          expires: t + ttlMs,
         };
         await write(m);
         return { ok: true as const };
@@ -136,14 +157,17 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
       if (k === null) return null;
       return locked(async () => (await read())[k] ?? null);
     },
-    async markUnconfirmed(tabId, url, tabURL) {
+    async markUnconfirmed(tabId, url, tabURL, frameId) {
       const k = slot(tabId);
       if (k === null) return;
       await locked(async () => {
         const m = await read();
         const prev = m[k];
+        const fid = validFrame(frameId) ?? validFrame(prev?.frameId);
         m[k] = {
           status: "unconfirmed",
+          tabId: tabId!,
+          ...(fid !== undefined ? { frameId: fid } : {}),
           url: url ?? prev?.url ?? "",
           ...(tabURL ?? prev?.tabURL ? { tabURL: tabURL ?? prev?.tabURL } : {}),
           expires: now() + ttlMs,
@@ -178,22 +202,23 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   };
 }
 
-/** Visible body text of a document, safely read even in minimal fake DOMs. */
-function documentText(doc: Document): string {
-  const b = doc.body as { innerText?: string; textContent?: string | null } | null | undefined;
-  return b?.innerText || b?.textContent || "";
+/** Visible body text of a document. Never falls back to unrendered `body.textContent`. */
+export function visibleBodyText(doc: Document | null | undefined): string {
+  const b = doc?.body as { innerText?: unknown } | null | undefined;
+  return typeof b?.innerText === "string" ? b.innerText : "";
 }
 
 /**
  * Check immediately and then observe DOM mutations for up to `timeoutMs` for visible
- * confirmation text (handles both synchronous updates and async XHR responses).
+ * confirmation text or rendered ARIA live regions (and optional multi-document check).
  */
 export function waitForConfirmation(
   doc: Document,
   timeoutMs = CONFIRM_WAIT_MS,
-  opts?: { pollMs?: number },
+  opts?: { pollMs?: number; check?: () => boolean },
 ): Promise<boolean> {
-  if (looksConfirmed(documentText(doc))) return Promise.resolve(true);
+  const isConfirmedNow = (): boolean => (opts?.check ? opts.check() : false) || hasConfirmationInDom(doc);
+  if (isConfirmedNow()) return Promise.resolve(true);
   if (timeoutMs <= 0) return Promise.resolve(false);
   return new Promise<boolean>(resolve => {
     let settled = false;
@@ -208,20 +233,26 @@ export function waitForConfirmation(
       resolve(confirmed);
     };
     const check = (): void => {
-      if (looksConfirmed(documentText(doc))) finish(true);
+      if (isConfirmedNow()) finish(true);
     };
     const timer = setTimeout(() => { check(); finish(false); }, timeoutMs);
     const root = doc.documentElement ?? doc.body;
     if (typeof MutationObserver === "function" && root) {
       try {
         observer = new MutationObserver(check);
-        observer.observe(root, { childList: true, subtree: true, characterData: true });
+        observer.observe(root, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ["role", "aria-live", "hidden", "style", "class"],
+        });
       } catch {
         observer = undefined;
       }
     }
-    if (!observer) {
-      const step = Math.max(10, Math.min(opts?.pollMs ?? 50, timeoutMs));
+    if (!observer || opts?.check) {
+      const step = Math.max(10, Math.min(opts?.pollMs ?? (observer ? 150 : 50), timeoutMs));
       poll = setInterval(check, step);
     }
   });
@@ -282,7 +313,7 @@ export function looksConfirmedUrl(href: string): boolean {
 }
 
 /** Whether an element and its ancestors are rendered: no hidden / aria-hidden attribute, no display:none or visibility:hidden. */
-function rendered(el: Element): boolean {
+export function isElementRendered(el: Element): boolean {
   const view = el.ownerDocument?.defaultView;
   for (let n: Element | null = el; n; n = n.parentElement ?? null) {
     if (typeof n.hasAttribute === "function" && n.hasAttribute("hidden")) return false;
@@ -293,18 +324,18 @@ function rendered(el: Element): boolean {
   return true;
 }
 
-/** Checks document text and ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
-export function hasConfirmationInDom(doc: Document): boolean {
-  const bodyText = doc.body?.innerText || doc.body?.textContent || "";
-  if (looksConfirmed(bodyText)) return true;
+/** Checks rendered document body text and rendered ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
+export function hasConfirmationInDom(doc: Document, isConfirmed: (text: string) => boolean = looksConfirmed): boolean {
+  if (isConfirmed(visibleBodyText(doc))) return true;
   const live = doc.querySelectorAll?.('[role="status"], [role="alert"]');
   if (live) {
     for (const el of live) {
       // A hidden success template ("<div role=status hidden>Thank you…") is not a confirmation: innerText of an
       // unrendered element still returns its text, so the region's rendered state is checked first.
-      if (!rendered(el)) continue;
-      const text = (el as HTMLElement).innerText || el.textContent || "";
-      if (looksConfirmed(text)) return true;
+      if (!isElementRendered(el)) continue;
+      const htmlEl = el as { innerText?: unknown; textContent?: string | null };
+      const text = typeof htmlEl.innerText === "string" ? htmlEl.innerText : (htmlEl.textContent ?? "");
+      if (isConfirmed(text)) return true;
     }
   }
   return false;

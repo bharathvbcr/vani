@@ -99,4 +99,30 @@ describe("decoupled repeatApply and formNote on /apply and iframes", () => {
       g.MutationObserver = prevMO;
     }
   });
+
+  test("checkConfirm inspects same-origin child iframes and rejects hidden body.textContent templates", async () => {
+    const doc = document as unknown as {
+      body: { innerText: string; textContent?: string } | null;
+      querySelectorAll: (sel: string) => unknown[];
+    };
+    const prevBody = doc.body;
+    const prevQsa = doc.querySelectorAll;
+    const childDoc = {
+      nodeType: 9,
+      body: { innerText: "Thank you for your application!" },
+      querySelectorAll: () => [],
+    };
+    doc.body = { innerText: "Application shell", textContent: "Application shell" };
+    doc.querySelectorAll = (sel: string) => {
+      if (sel.includes("iframe")) return [{ contentDocument: childDoc }];
+      return [];
+    };
+    try {
+      const fromIframe = await sendToContent<{ confirmed: boolean }>({ type: "checkConfirm" });
+      expect(fromIframe).toEqual({ confirmed: true });
+    } finally {
+      doc.body = prevBody;
+      doc.querySelectorAll = prevQsa;
+    }
+  });
 });
