@@ -84,8 +84,8 @@ export function confirmedInDocuments(
   const checkDoc = (doc: Document | null | undefined): boolean => {
     if (!doc || checked.has(doc)) return false;
     checked.add(doc);
-    const body = doc.body;
-    const text = body?.innerText || body?.textContent || "";
+    const body = doc.body as { innerText?: unknown; textContent?: string | null } | null | undefined;
+    const text = body ? (typeof body.innerText === "string" ? body.innerText : (body.textContent ?? "")) : "";
     return isConfirmed(text);
   };
   if (checkDoc(topDoc)) return true;

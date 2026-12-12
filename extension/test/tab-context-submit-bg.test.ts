@@ -270,4 +270,118 @@ describe("redirect-aware submit tracking", () => {
     const afterExpiry = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
     expect(afterExpiry.ok).toBe(true);
   });
+
+  test("cross-origin iframe frameReady wakes runTabSubmit and queries all registered frames for checkConfirm", async () => {
+    const IFRAME_URL = "https://boards.greenhouse.io/embed/job_app?token=42";
+    const IFRAME_CONFIRM = "https://boards.greenhouse.io/embed/job_app/confirmation";
+    tabsById = [{ id: 7, url: APPLY_URL }];
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+
+    const topSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    const iframeSender = { tab: { id: 7, url: APPLY_URL }, frameId: 4, url: IFRAME_URL, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "frameReady" }, topSender);
+    await ask({ type: "frameReady" }, iframeSender);
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        if (frameId === 4) {
+          return ask({ type: "submitBegin", url: IFRAME_URL }, iframeSender).then(() => {
+            throw new Error("The message port closed before a response was received.");
+          });
+        }
+        return { sent: false, code: "controls", detail: "Expected one submit control, found none." };
+      }
+      if (m.type === "checkConfirm") {
+        return { confirmed: frameId === 4 };
+      }
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+
+    // Embedded cross-origin ATS iframe reloads (no top-level tabs.onUpdated) and sends frameReady.
+    await ask({ type: "frameReady" }, { ...iframeSender, url: IFRAME_CONFIRM });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ sent: true });
+    const confirmFrames = tabSent
+      .filter(s => (s.msg as { type?: string }).type === "checkConfirm")
+      .map(s => s.frameId)
+      .sort((a, b) => (a ?? -1) - (b ?? -1));
+    expect(confirmFrames).toEqual([0, 4]);
+    expect(tabSent.some(s => (s.msg as { type?: string }).type === "appliedShow")).toBe(true);
+    expect(jobMarks().length).toBe(0);
+  });
+
+  test("cross-origin iframe frameReady without an active waiter still triggers checkPostRedirectConfirm across frames", async () => {
+    const IFRAME_URL = "https://boards.greenhouse.io/embed/job_app?token=42";
+    tabsById = [{ id: 7, url: APPLY_URL }];
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+
+    const iframeSender = { tab: { id: 7, url: APPLY_URL }, frameId: 5, url: IFRAME_URL, origin: "https://boards.greenhouse.io" };
+    await ask({ type: "submitBegin", url: IFRAME_URL }, iframeSender);
+
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "checkConfirm") return { confirmed: frameId === 5 };
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    await ask({ type: "frameReady" }, iframeSender);
+    await new Promise(r => setTimeout(r, 30));
+
+    const confirmFrames = tabSent.filter(s => (s.msg as { type?: string }).type === "checkConfirm").map(s => s.frameId);
+    expect(confirmFrames).toContain(5);
+    const pending = await ask({ type: "appliedPending", tabId: 7 }, {}) as { offer?: { key: string } | null };
+    expect(pending.offer?.key).toBe("gh:acme:42");
+  });
+
+  test("slow redirect wakes 2 seconds before pending.expires and transitions live record to unconfirmed", async () => {
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          throw new Error("The message port closed before a response was received.");
+        });
+      }
+      if (m.type === "checkConfirm") return { confirmed: false };
+      return undefined;
+    };
+
+    // Intercept the 13-second wait timer so the test runs immediately while asserting the exact 2s margin.
+    const origSetTimeout = globalThis.setTimeout;
+    const waitDelays: number[] = [];
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (typeof ms === "number" && ms >= SUBMIT_PENDING_TTL_MS - 3_000 && ms <= SUBMIT_PENDING_TTL_MS) {
+        waitDelays.push(ms);
+        clock += ms;
+        return origSetTimeout(fn, 1, ...args);
+      }
+      return origSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout;
+
+    try {
+      const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {}) as { sent: boolean; code?: string };
+      expect(waitDelays).toEqual([SUBMIT_PENDING_TTL_MS - 2_000]);
+      expect(res.sent).toBe(false);
+      expect(res.code).toBe("unconfirmed");
+      expect(tabSent.some(s => (s.msg as { type?: string }).type === "checkConfirm")).toBe(true);
+
+      // The record transitioned to unconfirmed (still blocking duplicate clicks).
+      tabSent = [];
+      const dup = await ask({ type: "submitPage", armed: true, tabId: 7 }, {}) as { sent: boolean; code?: string };
+      expect(dup.sent).toBe(false);
+      expect(dup.code).toBe("unconfirmed");
+      expect(tabSent.length).toBe(0);
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+    }
+  });
 });

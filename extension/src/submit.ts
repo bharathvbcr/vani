@@ -178,10 +178,16 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   };
 }
 
+/** Visible text of an element: uses innerText when present (even if empty), falling back to textContent only in minimal fake DOMs. */
+function visibleText(el: { innerText?: unknown; textContent?: string | null } | null | undefined): string {
+  if (!el) return "";
+  if (typeof el.innerText === "string") return el.innerText;
+  return typeof el.textContent === "string" ? el.textContent : "";
+}
+
 /** Visible body text of a document, safely read even in minimal fake DOMs. */
 function documentText(doc: Document): string {
-  const b = doc.body as { innerText?: string; textContent?: string | null } | null | undefined;
-  return b?.innerText || b?.textContent || "";
+  return visibleText(doc.body as { innerText?: unknown; textContent?: string | null } | null | undefined);
 }
 
 /**
@@ -295,7 +301,7 @@ function rendered(el: Element): boolean {
 
 /** Checks document text and ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
 export function hasConfirmationInDom(doc: Document): boolean {
-  const bodyText = doc.body?.innerText || doc.body?.textContent || "";
+  const bodyText = visibleText(doc.body as { innerText?: unknown; textContent?: string | null } | null | undefined);
   if (looksConfirmed(bodyText)) return true;
   const live = doc.querySelectorAll?.('[role="status"], [role="alert"]');
   if (live) {
@@ -303,7 +309,7 @@ export function hasConfirmationInDom(doc: Document): boolean {
       // A hidden success template ("<div role=status hidden>Thank you…") is not a confirmation: innerText of an
       // unrendered element still returns its text, so the region's rendered state is checked first.
       if (!rendered(el)) continue;
-      const text = (el as HTMLElement).innerText || el.textContent || "";
+      const text = visibleText(el as unknown as { innerText?: unknown; textContent?: string | null });
       if (looksConfirmed(text)) return true;
     }
   }

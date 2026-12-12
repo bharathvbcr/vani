@@ -533,6 +533,9 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
   return { shownInTop: false };
 }
 
+/** Margin before pending.expires to wake runTabSubmit so submitTracker.get(tabId) still sees the live record. */
+const SUBMIT_WAIT_MARGIN_MS = 2_000;
+
 /** Check the loaded post-redirect document for visible confirmation text and resolve pending submit state. */
 async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
   const rec = await submitTracker.get(tabId);
@@ -541,7 +544,7 @@ async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean;
   try {
     const r = await toFrames<{ confirmed: boolean }>(
       { type: "checkConfirm" },
-      { registered: async () => [0], tabId, frameId: 0, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
+      { registered: async id => [0, ...(await frameRegistry.list(id))], tabId, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
     );
     confirmed = r.answered.some(a => a.reply.confirmed === true);
   } catch {
@@ -593,7 +596,7 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
     const pending = await submitTracker.get(tabId);
     if (pending?.status === "pending") {
       // The frame clicked Submit and unloaded during a full-page HTTP POST redirect.
-      const remaining = Math.max(250, pending.expires - Date.now());
+      const remaining = Math.max(250, pending.expires - Date.now() - SUBMIT_WAIT_MARGIN_MS);
       if (!loadCompleted) {
         await new Promise<void>(resolve => {
           const timer = setTimeout(resolve, remaining);
@@ -1198,6 +1201,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
+      const pending = await submitTracker.get(ctx.tabId);
+      if (pending?.status === "pending") {
+        const waiter = pendingSubmitWaiters.get(ctx.tabId);
+        if (waiter) waiter();
+        else void checkPostRedirectConfirm(ctx.tabId).catch(() => undefined);
+      }
       return { ok: true };
     }
     case "frames": {

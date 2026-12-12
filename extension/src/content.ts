@@ -11,7 +11,7 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
@@ -2379,7 +2379,7 @@ function onLiveInput(ev?: Event): void {
   // Typing in Vani's own panel is not an edit of the application (#159).
   const target = ev?.target;
   const fromPanel = typeof Node !== "undefined" && target instanceof Node && !!panelH?.el?.contains?.(target);
-  if (submitUnconfirmed && !fromPanel) {
+  if (submitUnconfirmed && !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillActing()) {
     clearSubmitUnconfirmed();
     void send({ type: "submitClear" }).catch(() => undefined);
   }
@@ -2772,7 +2772,11 @@ if (!window.__vaniApply && !coveredByParent()) {
     scan,
     fill,
     submitPage: () => submitThisPage(),
-    checkConfirm: async () => ({ confirmed: await waitForConfirmation(document, POST_REDIRECT_CONFIRM_WAIT_MS) }),
+    checkConfirm: async () => ({
+      confirmed: confirmedInDocuments(document, [], looksConfirmed)
+        || await waitForConfirmation(document, POST_REDIRECT_CONFIRM_WAIT_MS)
+        || confirmedInDocuments(document, [], looksConfirmed),
+    }),
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
     noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },

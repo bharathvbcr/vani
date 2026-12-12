@@ -17,7 +17,9 @@ import {
   waitForSubmitConfirmation,
 } from "../src/submit";
 import { isFinalSubmit } from "../src/applied";
-import { FRAME_REPLY_MS } from "../src/frames";
+import { byFill } from "../src/extract";
+import { FRAME_REPLY_MS, releaseFillClaim, tryClaimFill } from "../src/frames";
+import { confirmedInDocuments } from "../src/iframes";
 import { emptyBank } from "../src/types";
 import { createFakePage } from "./fakepage";
 
@@ -209,6 +211,29 @@ describe("waitForConfirmation", () => {
   test("resolves false when timeout elapses without confirmation text", async () => {
     const doc = { body: { innerText: "Still on the form" } } as unknown as Document;
     expect(await waitForConfirmation(doc, 30, { pollMs: 10 })).toBe(false);
+  });
+
+  test("ignores hidden confirmation templates when innerText is empty", async () => {
+    const hiddenDoc = {
+      body: { innerText: "", textContent: "Thank you for your application! Your application has been submitted." },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    expect(await waitForConfirmation(hiddenDoc, 0)).toBe(false);
+    expect(hasConfirmationInDom(hiddenDoc)).toBe(false);
+    expect(confirmedInDocuments(hiddenDoc, [], looksConfirmed)).toBe(false);
+
+    const hiddenLiveRegionDoc = {
+      body: { innerText: "", textContent: "" },
+      querySelectorAll: () => [{
+        innerText: "",
+        textContent: "Thank you for your application!",
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        parentElement: null,
+        ownerDocument: { defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) } },
+      }],
+    } as unknown as Document;
+    expect(hasConfirmationInDom(hiddenLiveRegionDoc)).toBe(false);
   });
 });
 
@@ -505,8 +530,27 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(blocked.code).toBe("unconfirmed");
     expect(clickCount).toBe(1);
 
-    // Editing a field clears submitUnconfirmed and allows retry.
-    for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {} });
+    // Synthetic/untrusted events and Fill-scoped events (byFill / fillClaimHeld) must NOT clear submitUnconfirmed.
+    const trustedInput = () => ({ type: "input", target: {}, isTrusted: true, composedPath: () => [] });
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {}, isTrusted: false, composedPath: () => [] });
+    for (const fn of page.docListeners.change ?? []) fn({ type: "change", target: {}, composedPath: () => [] });
+    byFill(() => {
+      for (const fn of page.docListeners.input ?? []) fn(trustedInput());
+    });
+    expect(tryClaimFill()).toBe(true);
+    try {
+      for (const fn of page.docListeners.input ?? []) fn(trustedInput());
+    } finally {
+      releaseFillClaim();
+    }
+    const stillBlocked = await callSubmitPage();
+    expect(stillBlocked.sent).toBe(false);
+    expect(stillBlocked.code).toBe("unconfirmed");
+    expect(clickCount).toBe(1);
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(0);
+
+    // Trusted user edit outside Fill clears submitUnconfirmed and allows retry.
+    for (const fn of page.docListeners.input ?? []) fn(trustedInput());
     onButtonClick = () => {
       setTimeout(() => {
         bodyText = "Your application has been submitted";
@@ -539,4 +583,26 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(afterNav).toEqual({ sent: true });
     expect(clickCount).toBe(4);
   }, 25_000);
+
+  test("checkConfirm returns { confirmed: true } when a same-origin child iframe shows confirmation text", async () => {
+    bodyText = "Company Careers Shell";
+    const origQsa = page.doc.querySelectorAll;
+    const childDoc = {
+      nodeType: 9,
+      body: { innerText: "Thank you for your application!", textContent: "Thank you for your application!" },
+      querySelectorAll: () => [],
+    };
+    page.doc.querySelectorAll = (sel: string) => {
+      if (sel.includes("iframe")) return [{ contentDocument: childDoc }];
+      return origQsa(sel);
+    };
+    try {
+      const res = await new Promise<{ confirmed: boolean }>(resolve => {
+        listener!({ type: "checkConfirm" }, {}, r => resolve(r as { confirmed: boolean }));
+      });
+      expect(res).toEqual({ confirmed: true });
+    } finally {
+      page.doc.querySelectorAll = origQsa;
+    }
+  });
 });
