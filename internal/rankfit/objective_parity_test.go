@@ -13,7 +13,7 @@ import (
 // table: separate calls, weights recomputed per evaluation. It is the oracle
 // the fast objective must match bit for bit, because Fit's determinism is a
 // contract (same input and seed, identical FitResult).
-func oracleObjective(m *model, x, g []float64) float64 {
+func oracleObjective(m *model, weights []float64, x, g []float64) float64 {
 	for i := range g {
 		g[i] = 0
 	}
@@ -36,7 +36,7 @@ func oracleObjective(m *model, x, g []float64) float64 {
 	loss, dtau := 0.0, 0.0
 	for _, p := range m.pairs {
 		d := u[p.win] - u[p.lose]
-		pw := m.items[p.win].weight() * m.items[p.lose].weight()
+		pw := weights[p.win] * weights[p.lose]
 		loss += pw * softplus(-tau*d)
 		c := -sigmoid(-tau*d) * pw
 		coef[p.win] += c * tau
@@ -89,8 +89,16 @@ func TestObjectiveMatchesTheSeparateCallOracle(t *testing.T) {
 			by[it.Grade] = append(by[it.Grade], i)
 		}
 		pairs := by.sample(5000, seed) // sampled, so duplicate pairs occur
+		allIdx := make([]int, len(items))
+		for i := range allIdx {
+			allIdx[i] = i
+		}
+		weights, _ := computeItemWeights(items, allIdx, nil, DefaultMarkWeight, DefaultPassedWeight)
 		for _, diag := range []bool{false, true} {
-			m := newModel(items, pairs, b, hand, 1, float64(len(items)), diag)
+			m, err := newModel(items, pairs, weights, b, hand, 1, float64(len(items)), diag)
+			if err != nil {
+				t.Fatal(err)
+			}
 			rng := rand.New(rand.NewPCG(seed, 3))
 			for trial := 0; trial < 6; trial++ {
 				x := m.start()
@@ -98,7 +106,7 @@ func TestObjectiveMatchesTheSeparateCallOracle(t *testing.T) {
 					x[i] += rng.NormFloat64() * []float64{0.2, 2, 30}[trial%3] // tau large enough to saturate softplus
 				}
 				g1, g2 := make([]float64, len(x)), make([]float64, len(x))
-				f1, f2 := m.objective(x, g1), oracleObjective(m, x, g2)
+				f1, f2 := m.objective(x, g1), oracleObjective(m, weights, x, g2)
 				if math.Float64bits(f1) != math.Float64bits(f2) {
 					t.Fatalf("seed %d diag %v trial %d: loss %v != oracle %v", seed, diag, trial, f1, f2)
 				}

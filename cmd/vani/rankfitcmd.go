@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -41,6 +43,8 @@ func (e *env) cmdRankfit(args []string) error {
 	lambda := fs.Float64("lambda", rankfit.DefaultLambda, "L2 pull of each log-share toward the hand weights, in training items")
 	holdout := fs.Int("holdout", rankfit.DefaultHoldoutPct, "percent of audit judgments held out to evaluate the fit (1-90)")
 	maxPairs := fs.Int("max-pairs", rankfit.DefaultMaxPairs, "training pairs above which they are sampled")
+	markWeight := fs.Float64("mark-weight", rankfit.DefaultMarkWeight, "training item weight for explicit marks (saved, applied, hidden)")
+	passedWeight := fs.Float64("passed-weight", rankfit.DefaultPassedWeight, "training item weight for passed impressions (shown and left unmarked)")
 	dry := fs.Bool("dry-run", false, "print the label counts and what would run; fit and write nothing")
 	silverPrior := fs.Bool("silver-prior", false, "with the weight fit: pull it toward shares fitted to the would_apply auditor's answers instead of the hand weights; held out are only owner judgments made after the exemplar freeze, and the gold gate decides as before")
 	spare := fs.String("spare-seniority", "", "set the seniority readings (comma list, e.g. mid,senior) at which a mismatch_seniority role_fit is not a mismatch, in the weights file, and fit nothing; \"none\" clears it")
@@ -69,6 +73,12 @@ func (e *env) cmdRankfit(args []string) error {
 	}
 	if *maxPairs < 1 || *maxPairs > rankfit.MaxPairsLimit {
 		return usagef("rankfit: --max-pairs must be within 1..%d", rankfit.MaxPairsLimit)
+	}
+	if !(*markWeight > 0) || math.IsInf(*markWeight, 0) || *markWeight > 1e6 {
+		return usagef("rankfit: --mark-weight must be more than 0 and at most 1e6")
+	}
+	if !(*passedWeight > 0) || math.IsInf(*passedWeight, 0) || *passedWeight > 1e6 {
+		return usagef("rankfit: --passed-weight must be more than 0 and at most 1e6")
 	}
 	path := *out
 	if path == "" {
@@ -195,7 +205,15 @@ func (e *env) cmdRankfit(args []string) error {
 		base = f.Apply(base)
 	}
 	if doWeights {
-		opt := rankfit.Options{Lambda: *lambda, Seed: *seed, HoldoutPct: *holdout, MaxPairs: *maxPairs}
+		opt := rankfit.Options{
+			Lambda:       *lambda,
+			Seed:         *seed,
+			HoldoutPct:   *holdout,
+			MaxPairs:     *maxPairs,
+			PoolCounts:   rankfitPoolCounts(snap.Records, e.dropRules()),
+			MarkWeight:   *markWeight,
+			PassedWeight: *passedWeight,
+		}
 		if *silverPrior {
 			sp, err := e.rankfitSilverPrior(snap, me, lab, base, *lambda, w)
 			if sp != nil {
@@ -445,9 +463,12 @@ func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entr
 	if err != nil {
 		return res, fmt.Errorf("rankfit %w; nothing written", err)
 	}
-	fmt.Fprintf(w, "weight fit: %d training items, %d of %d pairs used; %d held-out items, %d pairs\n",
-		res.TrainItems, res.TrainPairs, res.TrainPairsTotal, res.HeldOutItems, res.HeldOutPairs)
-	fmt.Fprintf(w, "held-out pairwise accuracy: fitted %.4f, hand %.4f (pairs weighted by 1/p_select); n = %d held-out pairs\n",
+	fmt.Fprintf(w, "weight fit: %d training items (n_eff %.1f), %d of %d pairs used; %d held-out items (n_eff %.1f), %d pairs\n",
+		res.TrainItems, res.TrainNEff, res.TrainPairs, res.TrainPairsTotal, res.HeldOutItems, res.HeldOutNEff, res.HeldOutPairs)
+	if res.ZeroPoolSkipped > 0 {
+		fmt.Fprintf(w, "weight fit: %d sampled items in zero-pool strata excluded from weighting\n", res.ZeroPoolSkipped)
+	}
+	fmt.Fprintf(w, "held-out pairwise accuracy: fitted %.4f, hand %.4f (pairs weighted by post-stratified stratum weights); n = %d held-out pairs\n",
 		res.FitAccuracy, res.HandAccuracy, res.HeldOutPairs)
 	fmt.Fprintf(w, "gain interval (95%%, %d item resamples): [%+.4f, %+.4f]; a gain needs n >= %d and the lower end above 0\n",
 		res.Resamples, res.GainLo, res.GainHi, rankfit.MinHeldOutPairs)
@@ -474,4 +495,31 @@ func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entr
 		fmt.Fprintln(w, "warning: the diagnostic fit did not converge; ignore its exponents")
 	}
 	return res, nil
+}
+
+// rankfitPoolCounts counts the current ledger pool per audit cell using
+// eval.AuditCell, matching droprecall's cell model: kept postings group under
+// eval.CellKept and each dropped posting counts in its drop class cell.
+// Closed and untriaged postings are excluded. Returns nil when the ledger
+// holds no kept or dropped postings.
+func rankfitPoolCounts(recs []ledger.Record, rules []eval.DropRule) map[string]int {
+	counts := map[string]int{}
+	seen := make(map[posting.Key]bool, len(recs))
+	for _, r := range recs {
+		if r.Key == "" || seen[r.Key] {
+			continue
+		}
+		seen[r.Key] = true
+		switch {
+		case jobview.KeptStatus(r.Status):
+			counts[eval.AuditCell(eval.AuditCandidate{Key: r.Key})]++
+		case r.Status == posting.Dropped:
+			c, _ := closedOrDropped(r, rules)
+			counts[eval.AuditCell(c)]++
+		}
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	return counts
 }

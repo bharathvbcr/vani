@@ -170,11 +170,11 @@ func TestPSelectIsValidatedAtTheBoundary(t *testing.T) {
 	if _, err := Fit(w, jobinsight.DefaultWeights(), Options{Seed: 1}); err == nil {
 		t.Error("a p_select without a sampling stratum was accepted")
 	}
-	if it := (&Item{Source: "decile:1", PSelect: 0.25}); it.weight() != 4 {
-		t.Errorf("weight %v, want 4", it.weight())
+	if got := CellOf("decile:1"); got != eval.CellKept {
+		t.Errorf("CellOf(decile:1) = %q, want %q", got, eval.CellKept)
 	}
-	if it := (&Item{}); it.weight() != 1 {
-		t.Errorf("unsampled weight %v, want 1", it.weight())
+	if got := CellOf(""); got != "" {
+		t.Errorf("CellOf(\"\") = %q, want empty", got)
 	}
 }
 
@@ -202,7 +202,7 @@ func TestHeldOutAdversarialInputs(t *testing.T) {
 	}
 
 	// No held-out pairs at all.
-	if ev, err := evaluateHeldOut(nil, nil, nil, blendOf(base), [NumParts]float64{}, [NumParts]float64{}, 1); err != nil || ev.pairs != 0 || ev.bootstrapSamples != 0 {
+	if ev, err := evaluateHeldOut(nil, nil, nil, nil, blendOf(base), [NumParts]float64{}, [NumParts]float64{}, 1); err != nil || ev.pairs != 0 || ev.bootstrapSamples != 0 {
 		t.Errorf("empty held-out set: %+v", ev)
 	}
 
