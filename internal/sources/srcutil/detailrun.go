@@ -78,14 +78,15 @@ type DetailStep struct {
 	// Fetch is a malformed detail row (such as an empty title, invalid URL, or
 	// unparseable date) rather than a board or transport failure. Matching
 	// errors are passed to the step's Rows.Bad (requiring a BadRowSink and
-	// bounded by MaxGone); a rejection fails the board through FetchErr.
+	// bounded by MaxGone(len(Plan.Fetch))); a rejection, or every fetched row
+	// being bad with nothing reused, fails the board through FetchErr.
 	BadRow func(error) bool
 	// FetchErr words the error for a failed request of row i that fails the
 	// board. Nil leaves the error as it is. It receives, when the miss bound
 	// was what refused, an error wrapping ErrTooManyMisses.
 	FetchErr func(i int, err error) error
-	// DoneErr words the error of a step whose requests were all missed or
-	// gone, with nothing reused (ErrNothingAnswered). Nil leaves it as it is.
+	// DoneErr words the error of a step whose requests were all missed, gone,
+	// or bad, with nothing reused (ErrNothingAnswered). Nil leaves it as it is.
 	DoneErr func(err error) error
 	// LeftOut, when set, is asked before a missed new row is left out; an
 	// error fails the board. It is for a caller that knows the row may be one
@@ -166,7 +167,7 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		reuse(i)
 		res.Reused++
 	}
-	bad := NewRows(ctx, d.Board, d.Rows)
+	bad := NewRows(ctx, d.Board, len(d.Plan.Fetch))
 	if len(d.Plan.Held) > 0 && !bad.CanHold() {
 		return res, fmt.Errorf("%w (%d held)", ErrCannotHold, len(d.Plan.Held))
 	}
@@ -199,6 +200,9 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 				return false, d.fetchErr(i, ferr)
 			}
 			res.Bad++
+			if res.Bad == len(d.Plan.Fetch) && res.Reused == 0 {
+				return false, d.fetchErr(i, err)
+			}
 			return false, nil
 		case err != nil:
 			// A partial listing would age healthy postings as absent, so only a
@@ -265,6 +269,9 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		return res, d.fetchErr(d.Plan.Fetch[limitedAt], limited)
 	}
 	err := misses.Done(res.Fetched + res.Refreshed + res.Skipped)
+	if err == nil && res.Bad > 0 && res.Fetched+res.Refreshed+res.Skipped+res.Reused+cutStored == 0 {
+		err = fmt.Errorf("%w (%d bad)", ErrNothingAnswered, res.Bad)
+	}
 	if err != nil && d.DoneErr != nil {
 		err = d.DoneErr(err)
 	}
