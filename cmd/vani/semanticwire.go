@@ -328,6 +328,18 @@ var nearDupLoadTimeout = 2 * time.Minute
 // was. A load failure is a warning line, never a failed run. An unusable
 // vector cache is rebuilt, and failing that the cosine runs uncached.
 func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context, string, string) (float64, bool, error), finish func()) {
+	sim, _, finish = w.nearDupSemantic(ctx)
+	return sim, finish
+}
+
+// nearDupSemantic is nearDupSimilarity plus the cache-only vector lookup
+// (semantic.NewCachedDupVectorLookup) used for same-country semantic candidate
+// lookup on digested job-board postings.
+func (w *wired) nearDupSemantic(ctx context.Context) (
+	sim func(context.Context, string, string) (float64, bool, error),
+	cachedVec func(title, desc string) ([]float32, bool),
+	finish func(),
+) {
 	finish = func() {}
 	// A previous run's cosine line must not leak into this one. Semantic
 	// matching off is not a cosine that failed to load.
@@ -335,7 +347,7 @@ func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context
 	w.simOff, w.simNote = "", ""
 	w.mu.Unlock()
 	if !w.cfg.SemanticOn() || ctx.Err() != nil {
-		return nil, finish
+		return nil, nil, finish
 	}
 	lctx, cancel := context.WithTimeout(ctx, nearDupLoadTimeout)
 	emb, closeEmb, err := openJoinedEmbedder(lctx, w.cfg)
@@ -344,7 +356,7 @@ func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context
 		msg := "near-duplicate cosine off, shingles only: " + oneLine(err.Error(), 200)
 		w.warnf("%s", msg)
 		w.noteSimilarity(true, msg)
-		return nil, finish
+		return nil, nil, finish
 	}
 	dir := semanticDir(w.stateDir)
 	cache, err := semantic.OpenVectorCache(dir, 0)
@@ -361,7 +373,7 @@ func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context
 	}
 	titles := semantic.NewTitleIndex()
 	fillTitleIndex(titles, w.led.All(), w.warnf)
-	return semantic.NewTitledSimilarity(emb, cache, titles), func() {
+	return semantic.NewTitledSimilarity(emb, cache, titles), semantic.NewCachedDupVectorLookup(emb, cache), func() {
 		if cache != nil {
 			if err := cache.Save(); err != nil {
 				msg := "near-duplicate vector cache not saved: " + oneLine(err.Error(), 200)
@@ -373,6 +385,86 @@ func (w *wired) nearDupSimilarity(ctx context.Context) (sim func(context.Context
 			w.warnf("near-duplicate cosine: %s", closeNote(err))
 		}
 	}
+}
+
+// dupWarmDocs selects the postings whose KindSimilarity DupText vectors feed
+// same-country near-duplicate semantic candidate lookup: digested job-board
+// postings (e.g. Dice) and open employer postings, newest first, skipping
+// evicted bodies.
+func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
+	var digestedBoard, openEmployer []ledger.Record
+	for _, r := range recs {
+		if r.BodyEvicted || r.Posting.Company == "" || r.Posting.Title == "" {
+			continue
+		}
+		if r.Status == posting.Dead || r.Status == posting.Dropped || r.Status == posting.Duplicate {
+			continue
+		}
+		if posting.SourceOf(r.Key).Name != "" {
+			if r.Status == posting.Digested {
+				digestedBoard = append(digestedBoard, r)
+			}
+		} else {
+			openEmployer = append(openEmployer, r)
+		}
+	}
+	byNewest := func(xs []ledger.Record) {
+		for i := 1; i < len(xs); i++ {
+			for j := i; j > 0 && xs[j].FirstSeen.After(xs[j-1].FirstSeen); j-- {
+				xs[j], xs[j-1] = xs[j-1], xs[j]
+			}
+		}
+	}
+	byNewest(openEmployer)
+	byNewest(digestedBoard)
+	out := make([]semantic.Doc, 0, len(openEmployer)+len(digestedBoard))
+	for _, r := range openEmployer {
+		out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+	}
+	for _, r := range digestedBoard {
+		out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+	}
+	return out
+}
+
+// warmDupVectors pre-populates <stateDir>/semantic/semantic-vectors.json with
+// KindSimilarity vectors for open employer postings and digested job-board
+// postings outside the 2-second near-duplicate stage deadline.
+func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, recs []ledger.Record, max int) (rep semanticReport) {
+	if strings.TrimSpace(cfg.Semantic.Snapshot) == "" {
+		return notRun(rep, "semantic.snapshot is not set", nil)
+	}
+	wctx, cancel := context.WithTimeout(ctx, semanticWarmTimeout)
+	defer cancel()
+	emb, closeEmb, err := openJoinedEmbedder(wctx, cfg)
+	if err != nil {
+		return notRun(rep, "the embedding model could not be loaded", err)
+	}
+	defer func() {
+		if cerr := closeEmb(); cerr != nil && rep.Note == "" {
+			rep.Note = closeNote(cerr)
+		}
+	}()
+	dir := semanticDir(stateDir)
+	cache, err := semantic.OpenVectorCache(dir, 0)
+	if errors.Is(err, semantic.ErrCache) {
+		if rerr := semantic.ResetVectorCache(dir); rerr == nil {
+			cache, err = semantic.OpenVectorCache(dir, 0)
+			if err == nil {
+				rep.Rebuilt = true
+			}
+		}
+	}
+	if err != nil {
+		return notRun(rep, "the vector cache could not be opened", err)
+	}
+	rep.Ran = true
+	wrep, werr := semantic.WarmDupVectors(wctx, emb, cache, dupWarmDocs(recs), max)
+	rep.fromWarm(wrep)
+	if werr != nil {
+		rep.Note = oneLine(werr.Error(), 200)
+	}
+	return rep
 }
 
 // fillTitleIndex records each record's title under the description text the

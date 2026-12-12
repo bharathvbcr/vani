@@ -293,13 +293,31 @@ func (e *env) jobsShow(args []string) error {
 	}()
 	return e.reply(*asJSON, out, err, func() {
 		fmt.Fprintf(e.stdout, "%s at %s\n%s\n", out.Title, out.Company, out.URL)
-		for _, line := range []string{sourceLine(out.Key), out.ApplyFormNote, jobview.SponsorshipLine(out)} {
+		for _, line := range []string{sourceLine(out.Key), dupCandidateLine(out), out.ApplyFormNote, jobview.SponsorshipLine(out)} {
 			if line != "" {
 				fmt.Fprintln(e.stdout, line)
 			}
 		}
 		fmt.Fprintf(e.stdout, "\n%s\n", out.Description)
 	})
+}
+
+func dupCandidateLine(j jobview.Job) string {
+	if j.DupCandidateOf == "" {
+		return ""
+	}
+	line := "Possible duplicate of " + j.DupCandidateOf
+	var parts []string
+	if j.DupCosine != nil {
+		parts = append(parts, fmt.Sprintf("cosine %.3f", *j.DupCosine))
+	}
+	if j.DupVeto != "" {
+		parts = append(parts, "veto: "+j.DupVeto)
+	}
+	if len(parts) > 0 {
+		line += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return line
 }
 
 // sourceLine is "Source: Dice. <its note>" for a job board's posting

@@ -117,7 +117,15 @@ reads further. `NearDupSimilarityBreaker` (3) errors in a row stop the readings 
 the stage (`SimilarityBreakerOpen:true`); a reading resets the count, and a pair with no data
 (a blank description) neither trips nor resets it. A skipped pair forgets the `dup.cosine` an
 earlier run wrote, so a reading not taken this run never shows as one that was. A digested
-job-board posting (judged since 2026-12-05) takes no reading at all: it keeps a `dup.cosine` it
+job-board posting uses a two-tier similarity budget: untriaged open postings keep exclusive
+priority over the primary 1 s budget, and digested job-board postings consume remaining budget
+(or a dedicated budget) after open postings finish. When a digested job-board posting matches no
+lexical candidate under `titleMatches` or `relatedMatches`, a cache-only lookup over
+`semantic-vectors.json` (`vani semantic warm --dup-vectors` pre-populates it outside the 2 s
+stage deadline) searches same-country employer postings (`boardPlaceFit != placeConflict`) and
+records `dup.candidate_of`, `dup.cosine`, and any job-posting lexical contrast veto (`dup.veto`:
+`seniority`, `season`, `track`) without ever changing `Status` from `Digested` to `Duplicate`
+(Rule 7). When the digested budget is exhausted, a digested posting keeps a `dup.cosine` it
 already has while its candidate is the same, and forgets it when the candidate changes.
 
 `Partial` still means the stage's own deadline cut it, as before: the postings it did not reach

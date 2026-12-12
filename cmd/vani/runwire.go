@@ -609,9 +609,9 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 // digested job-board posting, and a store it could not read guards them all
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
-	sim, finish := w.nearDupSimilarity(ctx)
+	sim, cachedVec, finish := w.nearDupSemantic(ctx)
 	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, CarryOver: worked.carryOver, Similarity: sim})
+	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, CarryOver: worked.carryOver, Similarity: sim, CachedVector: cachedVec})
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)
