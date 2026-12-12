@@ -368,13 +368,15 @@ func triageAnnotations(a decide.Answer) map[string]string {
 		if b := slotBackend(a, sr); b != "" {
 			ann[ledger.AnnTriagePrefix+name+".backend"] = b
 		}
-		// Calibration and shadow keys are evidence for the eval report only;
-		// DropPolicy reads the answer, never these.
+		// Calibration keys are serialized at full float64 precision because
+		// DropPolicy reads them back through answerFromAnnotations (for
+		// ReadCache hits and policy re-evaluation). Shadow keys are never read
+		// by DropPolicy.
 		if sr.Jev != nil {
-			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixP] = strconv.FormatFloat(sr.Jev.Probability, 'f', 4, 64)
+			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixP] = strconv.FormatFloat(sr.Jev.Probability, 'g', -1, 64)
 		}
 		if sr.Lappi != nil {
-			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixLappiScore] = strconv.FormatFloat(sr.Lappi.Score, 'f', 4, 64)
+			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixLappiScore] = strconv.FormatFloat(sr.Lappi.Score, 'g', -1, 64)
 		}
 		// A NotAsked shadow reading (a slot-filtered shadow, or a slot the
 		// shadow never ran) is not a shadow reading: record nothing for it.

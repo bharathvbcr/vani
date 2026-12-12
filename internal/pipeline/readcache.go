@@ -83,9 +83,14 @@ func inheritable(rec ledger.Record, modelID string) bool {
 		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" && !Unread(rec)
 }
 
+// escalateShadowBackend is the shadow_backend name of the escalation tier
+// (matching jobinsight.ShadowEscalate). Only non-outage readings from this
+// tier are carried across ReadCache hits; evaluation shadows are never copied.
+const escalateShadowBackend = "escalate"
+
 // answerFromAnnotations rebuilds the answer a record's triage annotations
-// describe, with the calibration fields DropPolicy reads. Shadow readings are
-// left out: they are evidence about the asked posting, never about a copy.
+// describe, with the calibration fields DropPolicy reads and any non-outage
+// escalation shadow readings. Evaluation shadows and outages are left out.
 func answerFromAnnotations(a map[string]string) decide.Answer {
 	ans := decide.Answer{Backend: a[ledger.AnnTriagePrefix+"backend"], Slots: map[string]decide.SlotReading{}}
 	for k, v := range a {
@@ -109,6 +114,18 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 			sr.Lappi = &decide.LappiCalib{Score: s}
 		}
 		ans.Slots[slot] = sr
+		shBackend := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowBackend])
+		shReading := decide.Reading(strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowReading]))
+		if shBackend == escalateShadowBackend && shReading != "" && !outageReading(shReading) {
+			if ans.Shadow == nil {
+				ans.Shadow = map[string]decide.SlotReading{}
+			}
+			ans.Shadow[slot] = decide.SlotReading{
+				Reading: shReading,
+				Value:   a[pre+ledger.AnnTriageSuffixShadow],
+				Detail:  TagModel("backend="+shBackend, a[pre+ledger.AnnTriageSuffixShadowModel]),
+			}
+		}
 	}
 	return ans
 }
@@ -211,7 +228,16 @@ func (c *ReadCache) finish(key string, self posting.Key, ans decide.Answer, ok b
 	default:
 	}
 	if ok {
-		ans.Shadow = nil
+		var esc map[string]decide.SlotReading
+		for slot, sh := range ans.Shadow {
+			if slotBackend(decide.Answer{}, sh) == escalateShadowBackend && sh.Reading != "" && !outageReading(sh.Reading) {
+				if esc == nil {
+					esc = map[string]decide.SlotReading{}
+				}
+				esc[slot] = sh
+			}
+		}
+		ans.Shadow = esc
 		e.ok, e.ans, e.from = true, ans, self
 	} else {
 		delete(c.entries, key)
