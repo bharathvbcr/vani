@@ -61,7 +61,7 @@ export const MAX_SCAN_NODES = 40_000;
 const MAX_SCAN_MS = 1500;
 const MAX_DEPTH = 6;
 export const MAX_LABEL = 300;
-const CANDIDATE = "input, select, textarea, button[aria-haspopup=listbox], [contenteditable], [role=combobox], [role=listbox], [role=radio], [role=checkbox], [role=switch]";
+const CANDIDATE = "input, select, textarea, button[aria-haspopup=listbox], button[aria-pressed], [role=button][aria-pressed], [contenteditable], [role=combobox], [role=listbox], [role=radio], [role=checkbox], [role=switch]";
 const PLACEHOLDER_TEXT = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
 const SINGLE = "[class*=single-value i], [class*=singlevalue i]";
 // Chips of a multi-select: react-select's multi-value, MUI's chip label, or an element whose class is exactly chip/pill/tag/token.
@@ -498,8 +498,15 @@ function widgetLabel(el: HTMLElement): string {
     if (q && !PLACEHOLDER_TEXT.test(q)) return q;
     return idLabel(el);
   }
-  const text = el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "switch" ? ownText(el) : "";
+  const text = el.getAttribute("role") === "checkbox" || el.getAttribute("role") === "switch" || el.getAttribute("aria-pressed") !== null ? ownText(el) : "";
   return text || labelOf(el);
+}
+
+/** Whether an ARIA radio, checkbox, switch, or toggle button is currently selected/pressed. */
+function isAriaOn(el: Element): boolean {
+  return el.getAttribute("aria-pressed") !== null
+    ? el.getAttribute("aria-pressed") === "true"
+    : el.getAttribute("aria-checked") === "true";
 }
 
 /**
@@ -826,6 +833,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   const nativeGroups = new Map<string, FieldRef>();
   const panels = new Map<Element, WdEntry[]>(); // the entries of each Workday section met so far (wdsections.panelOf)
   const ariaGroups = new Map<Element, FieldRef>();
+  const pressedGroups = new Map<Element, FieldRef>();
   const finalize: Array<() => void> = [];
   let unread = 0;
   const full = (): boolean => { if (out.length < MAX_FIELDS) return false; unread++; return true; };
@@ -931,7 +939,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
             r.info.label = groupLabel(r.els);
             r.info.name = group.id || r.info.name;
             r.info.options = r.els.map(optionLabel);
-            r.info.value = r.els.filter(m => m.getAttribute("aria-checked") === "true").map(optionLabel);
+            r.info.value = r.els.filter(isAriaOn).map(optionLabel);
           });
         }
         ref.els.push(el);
@@ -942,8 +950,40 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         if (!visible(el)) continue;
         if (full()) continue;
         const info = base(el, "checkbox", widgetLabel(el));
-        info.value = [el.getAttribute("aria-checked") === "true" ? "yes" : "no"];
+        info.value = [isAriaOn(el) ? "yes" : "no"];
         out.push({ info, els: [el], widget: "aria-checkbox", manual: "" });
+        continue;
+      }
+
+      if ((t === "button" || role === "button") && el.getAttribute("aria-pressed") !== null) {
+        if (!visible(el)) continue;
+        const group = el.closest("fieldset, [role=radiogroup], [role=group]") ?? parentOf(el) ?? el;
+        let ref = pressedGroups.get(group);
+        if (!ref) {
+          if (full()) continue;
+          ref = { info: base(el, "radio", ""), els: [], widget: "aria-radio", manual: "" };
+          pressedGroups.set(group, ref);
+          out.push(ref);
+          const r = ref;
+          finalize.push(() => {
+            if (r.els.length === 1) {
+              const single = r.els[0]!;
+              r.widget = "aria-checkbox";
+              r.info.kind = "checkbox";
+              r.info.label = widgetLabel(single);
+              r.info.value = [isAriaOn(single) ? "yes" : "no"];
+              return;
+            }
+            r.info.label = groupLabel(r.els);
+            r.info.name = group.id || r.info.name;
+            r.info.options = r.els.map(optionLabel);
+            r.info.value = r.els.filter(isAriaOn).map(optionLabel);
+            if (group.getAttribute("aria-required") === "true" || r.els.some(m => m.getAttribute("aria-required") === "true")) {
+              r.info.required = true;
+            }
+          });
+        }
+        ref.els.push(el);
         continue;
       }
 
@@ -1378,8 +1418,8 @@ export function readRefValue(ref: FieldRef): string[] {
       return joined ? [joined] : [];
     }
     case "combobox": return readWidgetValue(first);
-    case "aria-radio": return els.filter(m => m.getAttribute("aria-checked") === "true").map(optionLabel);
-    case "aria-checkbox": return [first.getAttribute("aria-checked") === "true" ? "yes" : "no"];
+    case "aria-radio": return els.filter(isAriaOn).map(optionLabel);
+    case "aria-checkbox": return [isAriaOn(first) ? "yes" : "no"];
     case "contenteditable": {
       const text = (first.innerText || first.textContent || "").trim();
       return text ? [text] : [];

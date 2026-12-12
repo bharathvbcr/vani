@@ -445,3 +445,57 @@ describe("an upload the page took and then cleared", () => {
     expect(hasValue(required(emptied("flood-499")))).toBe(true);
   });
 });
+
+describe("form audit: aria-pressed toggle buttons", () => {
+  test("hasValue checks aria-pressed for radio groups and checkboxes", () => {
+    const yesBtn = document.createElement("button");
+    yesBtn.setAttribute("aria-pressed", "false");
+    const noBtn = document.createElement("button");
+    noBtn.setAttribute("aria-pressed", "false");
+    const radioRef: FieldRef = {
+      ...mockRef({ kind: "radio", label: "Need sponsorship?", options: ["Yes", "No"], required: true }, yesBtn),
+      els: [yesBtn, noBtn],
+      widget: "aria-radio",
+    };
+
+    expect(hasValue(radioRef)).toBe(false);
+    yesBtn.setAttribute("aria-pressed", "true");
+    expect(hasValue(radioRef)).toBe(true);
+
+    const toggle = document.createElement("button");
+    toggle.setAttribute("aria-pressed", "false");
+    const cbRef: FieldRef = {
+      ...mockRef({ kind: "checkbox", label: "Subscribe", required: true }, toggle),
+      els: [toggle],
+      widget: "aria-checkbox",
+    };
+    expect(hasValue(cbRef)).toBe(false);
+    toggle.setAttribute("aria-pressed", "true");
+    expect(hasValue(cbRef)).toBe(true);
+  });
+
+  test("auditForm counts required aria-pressed groups and flags unselected as empty_required", () => {
+    const yesBtn = document.createElement("button");
+    yesBtn.setAttribute("aria-pressed", "false");
+    const noBtn = document.createElement("button");
+    noBtn.setAttribute("aria-pressed", "false");
+    const radioRef: FieldRef = {
+      ...mockRef({ kind: "radio", label: "Authorized to work?", options: ["Yes", "No"], required: true }, yesBtn),
+      els: [yesBtn, noBtn],
+      widget: "aria-radio",
+    };
+
+    const before = auditForm([radioRef]);
+    expect(before.totalFields).toBe(1);
+    expect(before.missedCount).toBe(1);
+    expect(before.isReadyToSubmit).toBe(false);
+    expect(before.missed[0]?.reason).toBe("empty_required");
+
+    noBtn.setAttribute("aria-pressed", "true");
+    const after = auditForm([radioRef]);
+    expect(after.totalFields).toBe(1);
+    expect(after.missedCount).toBe(0);
+    expect(after.isReadyToSubmit).toBe(true);
+  });
+});
+
