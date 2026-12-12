@@ -22,6 +22,7 @@ const MAX_DESC_EXTRACT_CHARS = 200_000;
 
 export interface LinkedInDetail {
   jobId: string;
+  jobIdSource?: "dom" | "url";
   title: string;
   company: string;
   location: string;
@@ -409,13 +410,20 @@ export function readLinkedInDetail(doc: Document, pageUrl: string): LinkedInDeta
   const viewLinks = Array.from(root.querySelectorAll('a[href*="/jobs/view/"]')).filter(a => !isThirdPartyOverlay(a));
 
   let jobId = about ? linkedInJobId(attrOf(about, "id")) : null;
+  let jobIdSource: "dom" | "url" | undefined = jobId ? "dom" : undefined;
   if (!jobId) {
     for (const a of viewLinks) {
       jobId = linkedInJobId(attrOf(a, "href"));
-      if (jobId) break;
+      if (jobId) {
+        jobIdSource = "dom";
+        break;
+      }
     }
   }
-  if (!jobId) jobId = linkedInJobId(pageUrl);
+  if (!jobId) {
+    jobId = linkedInJobId(pageUrl);
+    if (jobId) jobIdSource = "url";
+  }
 
   // Title
   let title = "";
@@ -571,6 +579,7 @@ export function readLinkedInDetail(doc: Document, pageUrl: string): LinkedInDeta
   const url = jobId ? canonicalLinkedInJobUrl(jobId) : "";
   return {
     jobId: jobId ?? "",
+    ...(jobIdSource ? { jobIdSource } : {}),
     title,
     company,
     location,

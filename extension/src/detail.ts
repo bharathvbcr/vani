@@ -46,6 +46,22 @@ export function clipBytes(s: string, max: number): string {
   return `${out.trimEnd()}${mark}`;
 }
 
+/** Join unique places within `maxBytes` UTF-8 bytes, collapsing long lists to `<first> (+<N> more)`. */
+export function formatBoundedLocations(places: readonly string[], maxBytes = MAX_LOCATION_BYTES): string {
+  const unique: string[] = [];
+  for (const raw of places) {
+    const p = clean(raw);
+    if (p && !unique.includes(p)) unique.push(p);
+  }
+  if (unique.length === 0) return "";
+  let location = unique.join("; ");
+  if (bytes(location) > maxBytes) {
+    location = unique.length > 1 ? `${unique[0]} (+${unique.length - 1} more)` : unique[0]!;
+  }
+  if (bytes(location) > maxBytes) location = clipBytes(location, maxBytes);
+  return location;
+}
+
 // Where a description's substance starts; the company boilerplate before it is what gets dropped first.
 const SUBSTANCE = /(what you('|’)ll be doing|what you will do|responsibilities|what we need to see|requirements|qualifications|about the (role|team|job)|the role|job description|you will)\b/i;
 
@@ -197,13 +213,9 @@ function formatJsonLdLocation(jobLocation: unknown, jobLocationType?: unknown): 
   const places: string[] = [];
   for (const item of rawList.slice(0, 200)) {
     const formatted = formatSinglePlace(item);
-    if (formatted && !places.includes(formatted)) places.push(formatted);
+    if (formatted) places.push(formatted);
   }
-  let location = places.join("; ");
-  if (bytes(location) > MAX_LOCATION_BYTES) {
-    location = places.length > 1 ? `${places[0]} (+${places.length - 1} more)` : (places[0] ?? "");
-  }
-  if (bytes(location) > MAX_LOCATION_BYTES) location = clipBytes(location, MAX_LOCATION_BYTES);
+  const location = formatBoundedLocations(places, MAX_LOCATION_BYTES);
   if (location) return location;
   if (typeof jobLocationType === "string" && jobLocationType.trim().toUpperCase() === "TELECOMMUTE") {
     return "Remote";

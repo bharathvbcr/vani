@@ -13,6 +13,7 @@ import {
 } from "./relevance";
 import { ID_PARAMS, isWorkdaySharedHost, postingKey } from "./applied";
 import { excerpt, isPagerText, sameListing } from "./crawler";
+import { formatBoundedLocations } from "./detail";
 import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
 import { scorePillText } from "./joblist";
 import { unreadSite, unreadSiteText } from "./jobsites";
@@ -456,9 +457,10 @@ function formatJsonLdLocation(jobLocation: unknown, jobLocationType?: unknown): 
   const places: string[] = [];
   for (const item of rawList) {
     const formatted = formatSinglePlace(item);
-    if (formatted && !places.includes(formatted)) places.push(formatted);
+    if (formatted) places.push(formatted);
   }
-  if (places.length > 0) return places.join("; ");
+  const location = formatBoundedLocations(places);
+  if (location) return location;
   if (typeof jobLocationType === "string" && jobLocationType.trim().toUpperCase() === "TELECOMMUTE") {
     return "Remote";
   }
@@ -848,11 +850,11 @@ function scrapeAshbyAppData(
       for (const sec of p.secondaryLocations) {
         if (sec && typeof sec === "object") {
           const secLoc = clean(String((sec as Record<string, unknown>).locationName ?? ""));
-          if (secLoc && !locs.includes(secLoc)) locs.push(secLoc);
+          if (secLoc) locs.push(secLoc);
         }
       }
     }
-    const location = locs.join("; ");
+    const location = formatBoundedLocations(locs);
 
     const dept = typeof p.teamId === "string" ? (teamNames.get(p.teamId) ?? "") : "";
     const empRaw = typeof p.employmentType === "string" ? clean(p.employmentType) : "";

@@ -11,6 +11,7 @@ import {
   wireBytes,
   chooseSplit,
   clipBytes,
+  crawlLinkedIn,
   crawlPages,
   crawlWorkday,
   describeCrawl,
@@ -23,6 +24,8 @@ import {
   sameListing,
   sendCrawl,
 } from "../src/crawler";
+import { canonicalLinkedInJobUrl, readLinkedInDetail } from "../src/linkedin";
+import { scrapePageJobs } from "../src/scraper";
 
 const ORIGIN = "https://acme.wd5.myworkdayjobs.com";
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -996,5 +999,254 @@ describe("describeCrawl", () => {
     expect(describeCrawl({ ...base, listed: 2000, complete: false, notes: ["could not be split"] })).toBe(
       "Listed 2000 of 2752 jobs in 4 queries; 0 ready with descriptions (incomplete: could not be split).");
     expect(describeCrawl({ ...base, complete: false, notes: [] })).toContain("(incomplete: stopped early)");
+  });
+});
+
+describe("crawlLinkedIn split-pane poll race", () => {
+  interface MockEl {
+    tagName: string;
+    localName: string;
+    nodeType: number;
+    attrs: Record<string, string>;
+    children: MockEl[];
+    parentElement: MockEl | null;
+    rawText: string;
+    onClick?: () => void;
+    get textContent(): string;
+    get childNodes(): MockEl[];
+    getAttribute(n: string): string | null;
+    hasAttribute(n: string): boolean;
+    querySelector(sel: string): MockEl | null;
+    querySelectorAll(sel: string): MockEl[];
+    closest(sel: string): MockEl | null;
+    click(): void;
+    scrollIntoView(): void;
+    replaceChildren(...nodes: MockEl[]): void;
+  }
+
+  function matchSel(node: MockEl, sel: string): boolean {
+    for (const part of sel.split(",")) {
+      const s = part.trim();
+      if (!s) continue;
+      if (s === "p" && node.localName === "p") return true;
+      if (s === "span" && node.localName === "span") return true;
+      if (s === "h1" && node.localName === "h1") return true;
+      if (s === '[role="button"][componentkey]' && node.getAttribute("role") === "button" && node.hasAttribute("componentkey")) return true;
+      if (s === '[data-testid="expandable-text-box"]' && node.getAttribute("data-testid") === "expandable-text-box") return true;
+      if (s === '[data-sdui-screen*="SemanticJobDetails"]' && (node.getAttribute("data-sdui-screen") ?? "").includes("SemanticJobDetails")) return true;
+      if (s === '[componentkey*="SearchResultsMainContent"]' && (node.getAttribute("componentkey") ?? "").includes("SearchResultsMainContent")) return true;
+      if (s === '[data-testid="lazy-column"]' && node.getAttribute("data-testid") === "lazy-column") return true;
+      if (s === 'a[href*="/jobs/view/"]' && node.localName === "a" && (node.getAttribute("href") ?? "").includes("/jobs/view/")) return true;
+      if (s === 'a[href*="/company/"]' && node.localName === "a" && (node.getAttribute("href") ?? "").includes("/company/")) return true;
+      if (s === '[id^="JobDetails_AboutTheJob_"]' && (node.getAttribute("id") ?? "").startsWith("JobDetails_AboutTheJob_")) return true;
+      if (s === '[data-testid="pagination-controls-next-button-visible"]' && node.getAttribute("data-testid") === "pagination-controls-next-button-visible") return true;
+    }
+    return false;
+  }
+
+  function mk(tag: string, attrs: Record<string, string> = {}, text = "", children: MockEl[] = [], onClick?: () => void): MockEl {
+    const node: MockEl = {
+      tagName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      nodeType: 1,
+      attrs,
+      children: [],
+      parentElement: null,
+      rawText: text,
+      onClick,
+      get textContent() {
+        return this.rawText || this.children.map(c => c.textContent).join(" ");
+      },
+      get childNodes() {
+        return this.children;
+      },
+      getAttribute(n: string) { return this.attrs[n] ?? null; },
+      hasAttribute(n: string) { return Object.prototype.hasOwnProperty.call(this.attrs, n); },
+      querySelector(sel: string) { return this.querySelectorAll(sel)[0] ?? null; },
+      querySelectorAll(sel: string) {
+        const out: MockEl[] = [];
+        const walk = (cur: MockEl) => {
+          for (const c of cur.children) {
+            if (matchSel(c, sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      closest(sel: string) {
+        let p: MockEl | null = this;
+        while (p) {
+          if (matchSel(p, sel)) return p;
+          p = p.parentElement;
+        }
+        return null;
+      },
+      click() { this.onClick?.(); },
+      scrollIntoView() {},
+      replaceChildren(...nodes: MockEl[]) {
+        this.children = nodes;
+        for (const n of nodes) n.parentElement = this;
+      },
+    };
+    node.replaceChildren(...children);
+    return node;
+  }
+
+  test("keeps polling when ?currentJobId updates before the detail DOM refreshes and never assigns prevDesc to the second card", async () => {
+    const id1 = "4488000001";
+    const id2 = "4488000002";
+    const desc1 = "Role One: Design distributed storage engines in Go and Rust with strong consistency guarantees across global regions.";
+    const desc2 = "Role Two: Build low-latency ML inference pipelines in C++ and CUDA for real-time recommendation serving.";
+
+    let currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id1}`;
+    let pendingRefreshPolls = 0;
+    let pollSleepsAfterCard2Click = 0;
+    let card2Clicked = false;
+
+    const detailPane = mk("div", { "data-sdui-screen": "com.linkedin.sdui.flagshipnav.jobs.SemanticJobDetails" });
+    // Detail pane intentionally omits JobDetails_AboutTheJob_<id> and /jobs/view/ links so readLinkedInDetail falls back to pageUrl.
+    const renderDetailPane = (title: string, company: string, desc: string) => {
+      detailPane.replaceChildren(
+        mk("h1", {}, title),
+        mk("a", { href: `/company/${company.toLowerCase()}/` }, company),
+        mk("div", { "data-testid": "expandable-text-box" }, desc),
+      );
+    };
+    renderDetailPane("Staff Storage Engineer", "Acme", desc1);
+
+    const card1 = mk("div", { role: "button", componentkey: `job-card-component-ref-${id1}` }, "", [
+      mk("p", {}, "Staff Storage Engineer"),
+      mk("p", {}, "Acme"),
+      mk("p", {}, "San Francisco, CA"),
+    ], () => {
+      currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id1}`;
+      renderDetailPane("Staff Storage Engineer", "Acme", desc1);
+    });
+
+    const card2 = mk("div", { role: "button", componentkey: `job-card-component-ref-${id2}` }, "", [
+      mk("p", {}, "Staff ML Systems Engineer"),
+      mk("p", {}, "Beta"),
+      mk("p", {}, "New York, NY"),
+    ], () => {
+      // SPA updates URL immediately, while detail DOM still shows card 1's description for 3 poll ticks.
+      card2Clicked = true;
+      currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id2}`;
+      pendingRefreshPolls = 3;
+    });
+
+    const leftCol = mk("div", { "data-testid": "lazy-column", componentkey: "SearchResultsMainContent" }, "", [
+      mk("p", {}, "2 results"),
+      card1,
+      card2,
+      mk("button", { type: "button", "data-testid": "pagination-controls-next-button-visible", disabled: "true" }, "Next"),
+    ]);
+
+    const root = mk("div", {}, "", [leftCol, detailPane]);
+    const doc = {
+      title: "LinkedIn Jobs",
+      defaultView: { get location() { return { href: currentUrl }; } },
+      querySelector: (sel: string) => root.querySelector(sel),
+      querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+    } as unknown as Document;
+
+    // Verify readLinkedInDetail reports jobIdSource: "url" when DOM has no ID markers.
+    const initialDetail = readLinkedInDetail(doc, currentUrl);
+    expect(initialDetail?.jobId).toBe(id1);
+    expect(initialDetail?.jobIdSource).toBe("url");
+
+    const deps: PageDeps = {
+      scrape: (d, u) => {
+        const r = scrapePageJobs(d, "www.linkedin.com", undefined, u);
+        return {
+          jobs: r.jobs.map((j): PageJob => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: j.description || j.snippet, posted: j.posted })),
+          unread: r.unread,
+          ...(r.boardTotal !== undefined ? { boardTotal: r.boardTotal } : {}),
+        };
+      },
+      sleep: async () => {
+        if (card2Clicked && pendingRefreshPolls > 0) {
+          pollSleepsAfterCard2Click++;
+          pendingRefreshPolls--;
+          if (pendingRefreshPolls === 0) {
+            renderDetailPane("Staff ML Systems Engineer", "Beta", desc2);
+          }
+        }
+      },
+    };
+
+    const report = await crawlLinkedIn(doc, currentUrl, deps, { delayMs: 1, detailWaitMs: 1000 });
+    expect(card2Clicked).toBe(true);
+    expect(pollSleepsAfterCard2Click).toBe(3);
+    expect(report.complete).toBe(true);
+    const j1 = report.jobs.find(j => j.url === canonicalLinkedInJobUrl(id1));
+    const j2 = report.jobs.find(j => j.url === canonicalLinkedInJobUrl(id2));
+    expect(j1?.snippet).toBe(desc1);
+    expect(j2?.snippet).toBe(desc2);
+    expect(j2?.snippet).not.toBe(desc1);
+  });
+
+  test("pre-click shortcut does not reuse URL-fallback detail without clicking the card", async () => {
+    const id1 = "4488000011";
+    const id2 = "4488000012";
+    const desc1 = "Card One Description: Distributed systems engineering on global storage clusters.";
+    const desc2 = "Card Two Description: Frontend design systems and accessibility engineering.";
+
+    // URL already points at id2 before clicking, while detail DOM (without DOM ID markers) still holds desc1.
+    let currentUrl = `https://www.linkedin.com/jobs/search-results/?keywords=engineer&currentJobId=${id2}`;
+    let card2Clicks = 0;
+
+    const detailPane = mk("div", { "data-sdui-screen": "com.linkedin.sdui.flagshipnav.jobs.SemanticJobDetails" });
+    const renderDetailPane = (title: string, company: string, desc: string) => {
+      detailPane.replaceChildren(
+        mk("h1", {}, title),
+        mk("a", { href: `/company/${company.toLowerCase()}/` }, company),
+        mk("div", { "data-testid": "expandable-text-box" }, desc),
+      );
+    };
+    renderDetailPane("Storage Engineer", "Acme", desc1);
+
+    const card2 = mk("div", { role: "button", componentkey: `job-card-component-ref-${id2}` }, "", [
+      mk("p", {}, "Design Systems Engineer"),
+      mk("p", {}, "Beta"),
+      mk("p", {}, "Remote"),
+    ], () => {
+      card2Clicks++;
+      renderDetailPane("Design Systems Engineer", "Beta", desc2);
+    });
+
+    const leftCol = mk("div", { "data-testid": "lazy-column", componentkey: "SearchResultsMainContent" }, "", [
+      mk("p", {}, "1 results"),
+      card2,
+      mk("button", { type: "button", "data-testid": "pagination-controls-next-button-visible", disabled: "true" }, "Next"),
+    ]);
+
+    const root = mk("div", {}, "", [leftCol, detailPane]);
+    const doc = {
+      title: "LinkedIn Jobs",
+      defaultView: { get location() { return { href: currentUrl }; } },
+      querySelector: (sel: string) => root.querySelector(sel),
+      querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+    } as unknown as Document;
+
+    const deps: PageDeps = {
+      scrape: (d, u) => {
+        // Return thin card without pre-enriched description so crawlLinkedIn enters the detail loop for id2.
+        const r = scrapePageJobs(d, "www.linkedin.com", undefined, u);
+        return {
+          jobs: r.jobs.map((j): PageJob => ({ title: j.title, company: j.company, location: j.location, url: j.url, snippet: "thin" })),
+          unread: r.unread,
+          ...(r.boardTotal !== undefined ? { boardTotal: r.boardTotal } : {}),
+        };
+      },
+      sleep: async () => {},
+    };
+
+    const report = await crawlLinkedIn(doc, currentUrl, deps, { delayMs: 1, detailWaitMs: 500 });
+    expect(card2Clicks).toBe(1);
+    expect(report.complete).toBe(true);
+    const j2 = report.jobs.find(j => j.url === canonicalLinkedInJobUrl(id2));
+    expect(j2?.snippet).toBe(desc2);
+    expect(j2?.snippet).not.toBe(desc1);
   });
 });
