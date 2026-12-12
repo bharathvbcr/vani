@@ -63,15 +63,25 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	}
 	// An exclusion, or a title reading that a drop rule drops, ends triage
 	// before any backend is asked; every other title reading is discarded and
-	// the backends read the posting as before.
-	if ans, reason, dropped := r.Policy.EvaluatePostingProtected(key, p, r.Protect); dropped {
-		return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
-	}
+	// the backends read the posting as before. When the description is too
+	// short to read, exclusions and non-staff title drops still run, while a
+	// staff_plus title reading abstains so the posting fails open as Unsure.
+	// A protected posting (marked, or marks unreadable) skips exclusions.
 	if r.descriptionTooShort(p) {
+		if why, ok := r.Policy.excluded(p); ok && (r.Protect == nil || !r.Protect(key)) {
+			ans := decide.Answer{Backend: ExcludeBackend}
+			return readResult{ans: ans, status: posting.Dropped, reason: why, ann: triageAnnotations(ans)}, nil
+		}
+		if ans, reason, dropped := r.Policy.EvaluateTitle(p.Title, ""); dropped {
+			return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
+		}
 		r.FailOpen.Note(CauseEmptyDescription)
 		reason := "description empty or too short to read; triage skipped, kept unread"
 		return readResult{status: posting.Unsure, reason: reason,
 			ann: map[string]string{AnnTriageSkipped: CauseEmptyDescription}}, nil
+	}
+	if ans, reason, dropped := r.Policy.EvaluatePostingProtected(key, p, r.Protect); dropped {
+		return readResult{ans: ans, status: posting.Dropped, reason: reason, ann: triageAnnotations(ans)}, nil
 	}
 	pre := r.preScore(ctx, rec)
 
@@ -90,7 +100,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 		if hit {
 			// The drop rule runs again on the copied reading under today's
 			// policy; an answer it would now call unsure is asked afresh.
-			if st, reason := r.Policy.Evaluate(cached); st != posting.Unsure {
+			if st, reason := r.Policy.EvaluateForDescription(cached, p.Description); st != posting.Unsure {
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID
@@ -111,7 +121,7 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 	if noReading(ans) {
 		return readResult{}, fmt.Errorf("%w: %s", ErrTriageUnavailable, key)
 	}
-	st, reason := r.Policy.Evaluate(ans)
+	st, reason := r.Policy.EvaluateForDescription(ans, p.Description)
 	ok = st != posting.Unsure
 	ann := triageAnnotations(ans)
 	if r.ModelID != "" {

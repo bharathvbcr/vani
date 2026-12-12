@@ -332,7 +332,7 @@ func RetriagePolicyDrops(ctx context.Context, l ledger.Ledger, now time.Time, p 
 		class[r.Key] = c
 		switch c {
 		case dropModel:
-			return keepReadingEvent(r, p, now), true
+			return keepReadingEvent(l, r, p, now), true
 		default:
 			return reopenEvent(r, now, reasonOf(c)), true
 		}
@@ -403,8 +403,20 @@ func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenSco
 	default:
 		switch {
 		case sc.judged(p, r.Annotations):
-			if st, _ := p.Evaluate(answerFromAnnotations(r.Annotations)); st == posting.Dropped {
-				return dropStays
+			ans := answerFromAnnotations(r.Annotations)
+			if st, _ := p.Evaluate(ans); st == posting.Dropped {
+				if !answerReadsStaff(ans) {
+					return dropStays
+				}
+				tr := r
+				if r.BodyEvicted {
+					if tr = ledger.Full(l, r); tr.BodyEvicted {
+						return dropStays
+					}
+				}
+				if st, _ := p.EvaluateForDescription(ans, tr.Posting.Description); st == posting.Dropped {
+					return dropStays
+				}
 			}
 			c = dropModel
 		case sc.RefreshUnjudged && !p.namesAValueOf(answerFromAnnotations(r.Annotations)):
@@ -519,8 +531,13 @@ func (sc ReopenScope) judged(p DropPolicy, ann map[string]string) bool {
 // stored reading, keeping the reading, its calibration and the badges. The
 // reading is still the backend's word on this text (a changed description
 // would have reopened it already), so it is not asked again.
-func keepReadingEvent(r ledger.Record, p DropPolicy, now time.Time) ledger.Event {
-	st, why := p.Evaluate(answerFromAnnotations(r.Annotations))
+func keepReadingEvent(l ledger.Ledger, r ledger.Record, p DropPolicy, now time.Time) ledger.Event {
+	ans := answerFromAnnotations(r.Annotations)
+	desc := r.Posting.Description
+	if r.BodyEvicted && answerReadsStaff(ans) {
+		desc = ledger.Full(l, r).Posting.Description
+	}
+	st, why := p.EvaluateForDescription(ans, desc)
 	ann := map[string]string{}
 	if st == posting.Unsure {
 		ann[ledger.AnnTriageUnsure] = why
