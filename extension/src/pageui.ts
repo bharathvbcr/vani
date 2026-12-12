@@ -839,6 +839,44 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   return ui;
 }
 
+export interface TipRect { left: number; top: number; bottom: number }
+export interface TipSize { width: number; height: number }
+export interface TipViewport { width: number; height: number }
+
+export const TIP_MARGIN = 10;
+export const TIP_GAP = 6;
+export const TIP_DEFAULT_WIDTH = 260;
+export const TIP_DEFAULT_HEIGHT = 64;
+
+/**
+ * Place a fixed-position tooltip above `rect` (or below when space above is too small),
+ * clamped inside `viewport` with a 10px margin using the tooltip's measured bounds.
+ */
+export function computeTipPosition(
+  rect: TipRect,
+  tip: TipSize,
+  viewport: TipViewport,
+): { left: number; top: number } {
+  const tipWidth = Number.isFinite(tip.width) && tip.width > 0 ? tip.width : TIP_DEFAULT_WIDTH;
+  const tipHeight = Number.isFinite(tip.height) && tip.height > 0 ? tip.height : TIP_DEFAULT_HEIGHT;
+  const vw = Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 0;
+  const vh = Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 0;
+  const rectLeft = Number.isFinite(rect.left) ? rect.left : 0;
+  const rectTop = Number.isFinite(rect.top) ? rect.top : 0;
+  const rectBottom = Number.isFinite(rect.bottom) ? rect.bottom : rectTop;
+
+  let left = rectLeft;
+  if (vw > 0 && left + tipWidth > vw - TIP_MARGIN) left = vw - tipWidth - TIP_MARGIN;
+  if (left < TIP_MARGIN) left = TIP_MARGIN;
+
+  let top = rectTop - tipHeight - TIP_GAP;
+  if (top < TIP_MARGIN) top = rectBottom + TIP_GAP;
+  if (vh > 0 && top + tipHeight > vh - TIP_MARGIN) top = vh - tipHeight - TIP_MARGIN;
+  if (top < TIP_MARGIN) top = TIP_MARGIN;
+
+  return { left, top };
+}
+
 // ---- panel ----
 
 /** A Mac (or iPad) by the browser's own platform report: its keyboard says Option, not Alt. */
