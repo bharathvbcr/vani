@@ -314,6 +314,21 @@ final class ResumeStoreTests: XCTestCase {
         XCTAssertNil(ResumeStore.match(urls: [], listed: listed))
     }
 
+    /// A resume saved before Workday ID segments were kept in the posting key is bound under main's key
+    /// (no ID segment); the job's new URL still finds it, and a different title does not.
+    func testMatchReadsThePostingKeyBeforeWorkdayIDSegments() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let w = "https://acme.wd5.myworkdayjobs.com"
+        _ = try put("\(w)/careers/job/Engineer", pdf(), name: "Resume_Old.pdf", store)
+        let resumes = ResumeStore(directory: store.directory.appendingPathComponent("resumes"))
+        let listed = try resumes.catalog()
+        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply"], listed: listed)?.name, "Resume_Old.pdf")
+        XCTAssertNil(ResumeStore.match(urls: ["\(w)/careers/job/JR-2002/Designer"], listed: listed))
+        _ = try put("\(w)/careers/job/JR-1001/Engineer", pdf(fill: 0x43), name: "Resume_New.pdf", store)
+        let both = try resumes.catalog()
+        XCTAssertEqual(ResumeStore.match(urls: ["\(w)/careers/job/JR-1001/Engineer"], listed: both)?.name, "Resume_New.pdf")
+    }
+
     // MARK: - The most recent resume, offered for a job with none
 
     /// Bind `bytes` under `key` and make sure the next binding is strictly newer (pickedAt has millisecond resolution).

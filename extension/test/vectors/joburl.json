@@ -95,5 +95,23 @@
     { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior%2dSoftware%2DEngineer_JR123", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123" },
     { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/AUSTIN%2c-TX/Role%2fA_JR123", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Role%2FA_JR123" },
     { "in": "https://acme.wd5.myworkdayjobs.com/careers/login?req_id=1001", "out": "https://acme.wd5.myworkdayjobs.com/careers/login?req_id=1001" }
+  ],
+  "_legacy_posting_comment": "legacyPostingKey (applied.ts) and ResumePageKey.legacyPostingKey (Swift): the postingKey main had before #366 kept Workday ID segments and job-naming queries (5e6e8e0e). Resumes the Mac app saved before then are bound under it, so it is read as a fallback, never written. Outputs were computed by main's own applied.ts. out null means refused.",
+  "legacy_posting_cases": [
+    { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Engineer", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Engineer" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Engineer/apply/applyManually", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Engineer" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Designer", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Designer" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Engineer", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Engineer" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Software-Engineer?req_id=1001&utm_source=x", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Software-Engineer" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Software-Engineer_JR123", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer_JR123/apply", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123" },
+    { "in": "https://wd1.myworkdaysite.com/en-US/recruiting/snapchat/snap/job/Paris-France/JR-1001/Machine-Learning-Engineer/apply", "out": "https://wd1.myworkdaysite.com/recruiting/snapchat/snap/job/Machine-Learning-Engineer" },
+    { "in": "https://wd1.myworkdaysite.com/en-US/recruiting/snapchat/snap/job/Paris-France/Machine-Learning-Engineer_R0047006-1?jid=7&utm_source=x", "out": "https://wd1.myworkdaysite.com/recruiting/snapchat/snap/job/Machine-Learning-Engineer_R0047006-1" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/careers/login?req_id=1001", "out": "https://acme.wd5.myworkdayjobs.com/careers/login?req_id=1001" },
+    { "in": "https://boards.greenhouse.io/acme/jobs/1", "out": "https://boards.greenhouse.io/acme/jobs/1" },
+    { "in": "https://acme.wd5.myworkdayjobs.com:8443/careers/job/123456/Engineer", "out": "https://acme.wd5.myworkdayjobs.com:8443/careers/job/Engineer" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR%2D1001/Senior%2dSoftware%2DEngineer/apply", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior%2dSoftware%2DEngineer" },
+    { "in": "https://acme.wd5.myworkdayjobs.com/careers/job/AUSTIN%2c-TX/Role%2fA_JR123", "out": "https://acme.wd5.myworkdayjobs.com/careers/job/Role%2fA_JR123" },
+    { "in": "chrome://extensions", "out": null }
   ]
 }

@@ -17,7 +17,7 @@ import { ID_PARAMS, isWorkdaySharedHost, workdaySharedPath } from "./applied";
 import { clipBytes, excerpt, extractDetail, normalizeCapturedLocation, plainText } from "./detail";
 import { isRecord } from "./guards";
 import { type IngestOutcome, type IngestPage, type IngestSource, MAX_INGEST_JOBS, MAX_SNIPPET, buildIngestBatch, describeIngest, isIngestReply, leftOutText, prepareIngest, sendable } from "./ingest";
-import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { findLinkedInCardButton, findLinkedInNextButton, findLinkedInScrollContainer, isLinkedInHost, linkedInJobId, readLinkedInDetail } from "./linkedin";
 import { type UserTargetProfile, rankListing } from "./relevance";
 
 export { clipBytes, excerpt, plainText };
@@ -1420,7 +1420,6 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
           if (options.signal?.aborted) { notes.push("stopped"); break; }
           if (budgetHit(true)) break;
 
-          const prevMarker = linkedInPostingMarker(doc);
           const prevDesc = readLinkedInDetail(doc, liveUrl(), { allowUrlFallback: false })?.description ?? "";
           try { btn.scrollIntoView?.({ block: "nearest" }); } catch {}
           ops++;
@@ -1434,8 +1433,10 @@ export async function crawlLinkedIn(doc: Document, pageUrl: string, deps: PageDe
             if (options.signal?.aborted) break;
             if (budgetHit(false)) break;
             const d = readLinkedInDetail(doc, liveUrl(), { allowUrlFallback: false });
-            const marker = linkedInPostingMarker(doc);
-            if (d && d.description && (d.jobId === id || (d.jobId === "" && marker !== prevMarker && d.description !== prevDesc))) {
+            // An ID-less pane is the clicked card's once its whole description differs from the one shown before the click.
+            // linkedInPostingMarker is no gate here: it keys on length and the first 120 characters, so two postings that share
+            // an introduction collide on it and the refreshed one would be refused.
+            if (d && d.description && (d.jobId === id || (d.jobId === "" && d.description !== prevDesc))) {
               matched = d;
               break;
             }

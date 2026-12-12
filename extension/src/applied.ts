@@ -145,30 +145,54 @@ function canonicalSegment(seg: string): string {
 export function postingKey(raw: unknown): string | null {
   const page = pageKey(raw);
   if (page === null) return null;
+  const p = workdayPostingParts(page, true);
+  if (p === null) return page;
+  return `${p.base}/${[...p.posting.slice(0, -1).filter(workdaySegmentIsID), p.slug].join("/")}${p.search}`;
+}
+
+/**
+ * The postingKey main computed before Workday ID segments and job-naming queries were kept (5e6e8e0e):
+ * scheme://host/site/job/Title_ID, nothing else. Resumes the Mac app saved before then are bound under it,
+ * so resume.ts reads it as a fallback. It is never written: it folds same-title requisitions into one key.
+ * Off Workday it is pageKey, as main's was. Vectors: legacy_posting_cases in test/vectors/joburl.json.
+ */
+export function legacyPostingKey(raw: unknown): string | null {
+  const page = pageKey(raw);
+  if (page === null) return null;
+  const p = workdayPostingParts(page, false);
+  return p === null ? page : `${p.base}/${p.slug}`;
+}
+
+/**
+ * A Workday posting page's parts: `base` is scheme://host/site/job; null for any other page.
+ * `canonical` applies canonicalSegment to each path segment (postingKey); legacyPostingKey passes
+ * false so it reproduces main's key, which kept a segment's escapes as the page wrote them.
+ */
+function workdayPostingParts(page: string, canonical: boolean): { base: string; posting: string[]; slug: string; search: string } | null {
   const u = new URL(page);
   const shared = isWorkdaySharedHost(u.hostname);
-  if (!shared && !WORKDAY_HOST.test(u.hostname)) return page;
-  let segs = u.pathname.split("/").filter(Boolean).map(canonicalSegment);
+  if (!shared && !WORKDAY_HOST.test(u.hostname)) return null;
+  // Main's legacy key took the segments as the page spelled them; the current key canonicalizes their escapes.
+  let segs = u.pathname.split("/").filter(Boolean);
+  if (canonical) segs = segs.map(canonicalSegment);
   if (segs.length > 0 && WORKDAY_LOCALE.test(segs[0]!)) segs.shift();
   // On the shared host the site is recruiting/{tenant}/{site}; elsewhere it is the first segment.
   let site: string | undefined;
   if (shared) {
     const s = workdaySharedPath(segs);
-    if (s === null) return page;
+    if (s === null) return null;
     site = segs.slice(0, 3).join("/");
     segs = s.rest;
   } else {
     site = segs.shift();
   }
   const [kind, ...rest] = segs;
-  if (site === undefined || (kind !== "job" && kind !== "details")) return page;
+  if (site === undefined || (kind !== "job" && kind !== "details")) return null;
   const apply = rest.findIndex(s => s.toLowerCase() === "apply");
   const posting = apply < 0 ? rest : rest.slice(0, apply);
   const slug = posting.at(-1);
-  if (slug === undefined) return page;
-  const kept = posting.slice(0, -1).filter(workdaySegmentIsID);
-  kept.push(slug);
-  return `${u.protocol}//${u.host}/${site}/job/${kept.join("/")}${u.search}`;
+  if (slug === undefined) return null;
+  return { base: `${u.protocol}//${u.host}/${site}/job`, posting, slug, search: u.search };
 }
 
 /**
