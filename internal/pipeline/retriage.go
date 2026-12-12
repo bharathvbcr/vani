@@ -403,20 +403,26 @@ func planPolicyDrop(l ledger.Ledger, r ledger.Record, p DropPolicy, sc ReopenSco
 	default:
 		switch {
 		case sc.judged(p, r.Annotations):
+			// A staff_plus reading is judged on the description both ways, as
+			// keepReadingEvent judges it: the description can make a rule drop
+			// that the bare reading does not match, or spare one it does.
 			ans := answerFromAnnotations(r.Annotations)
-			if st, _ := p.Evaluate(ans); st == posting.Dropped {
-				if !answerReadsStaff(ans) {
-					return dropStays
-				}
+			st, _ := p.Evaluate(ans)
+			if answerReadsStaff(ans) {
 				tr := r
 				if r.BodyEvicted {
-					if tr = ledger.Full(l, r); tr.BodyEvicted {
-						return dropStays
-					}
+					tr = ledger.Full(l, r)
 				}
-				if st, _ := p.EvaluateForDescription(ans, tr.Posting.Description); st == posting.Dropped {
+				switch {
+				case tr.BodyEvicted && st == posting.Dropped:
+					// Its text cannot be read back: never judged on an empty one.
 					return dropStays
+				case !tr.BodyEvicted:
+					st, _ = p.EvaluateForDescription(ans, tr.Posting.Description)
 				}
+			}
+			if st == posting.Dropped {
+				return dropStays
 			}
 			c = dropModel
 		case sc.RefreshUnjudged && !p.namesAValueOf(answerFromAnnotations(r.Annotations)):

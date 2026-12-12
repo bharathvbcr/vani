@@ -413,3 +413,39 @@ func TestRetriagePolicyDropsModelStaffEvictedBody(t *testing.T) {
 		}
 	})
 }
+
+// A stored staff_plus reading that the raw rules keep but the description
+// turns into a dropped level (a senior/mid-only rule, a 4-year description)
+// is not selected for a reopen: planning and the reopen event must agree, so
+// RetriagePolicyDrops never reports a key it leaves Dropped.
+func TestRetriagePolicyDropsStaffDescriptionAwarePlanning(t *testing.T) {
+	l := openLedger(t)
+	p := ghPost(t, "lower", "Requires 4+ years of engineering experience.")
+	p.Title = "Member of Technical Staff"
+	if _, err := Reconcile(ctx, l, board, []posting.Posting{p}, t0); err != nil {
+		t.Fatal(err)
+	}
+	ann := triageAnnotations(staffAns(0.95))
+	ann[AnnTriageModel] = reviewModelID
+	if err := l.Append(ctx, ledger.Event{V: ledger.SchemaVersion, At: t0.Add(time.Minute), Key: p.Key,
+		Status: posting.Dropped, Annotations: ann, Reason: "model drop"}); err != nil {
+		t.Fatal(err)
+	}
+	lower := []DropRule{
+		{Slot: "seniority", Values: []string{"senior", "mid", "manager"}, MinOpenRouterProb: 0.9},
+		{Slot: "role_fit", Values: []string{"mismatch_domain"}, MinOpenRouterProb: 0.9},
+	}
+	if st, _ := pol(lower).EvaluateForDescription(staffAns(0.95), p.Description); st != posting.Dropped {
+		t.Fatalf("setup: description-aware verdict = %s, want dropped", st)
+	}
+	got, err := RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), pol(lower), reviewScope(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Returned() != 0 {
+		t.Fatalf("returned %+v, want nothing: the description-aware rule still drops it", got)
+	}
+	if s := rec(t, l, p.Key).Status; s != posting.Dropped {
+		t.Fatalf("status = %s, want dropped", s)
+	}
+}
