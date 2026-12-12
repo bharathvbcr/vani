@@ -173,4 +173,3 @@ func TestAdvancePlanBypassVisibilityByKind(t *testing.T) {
 		t.Errorf("drainNotesPlan: BypassVisibility=%v Visibility=%v, want false and non-nil", drain.BypassVisibility, drain.Visibility)
 	}
 }
-

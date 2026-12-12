@@ -333,4 +333,3 @@ func TestComputedHealthOverridesOutdatedDiskHealth(t *testing.T) {
 		})
 	}
 }
-

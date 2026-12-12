@@ -616,4 +616,3 @@ func TestNotesDrainSkipsUnverifiedPostingsAndSkipsAdvanceWhenNoneActive(t *testi
 		t.Fatal("expected pipeline.Advance to emit progress when an active deferred posting exists")
 	}
 }
-
