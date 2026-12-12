@@ -290,13 +290,15 @@ public enum ResumePageKey {
         var out: [String] = []
         for (i, part) in parts.enumerated() {
             if i == 0, part.isEmpty { continue }
-            let decoded = percentDecode(part)
-            if decoded == "." { continue }
-            if decoded == ".." {
+            // WHATWG keeps the escapes a page used (a%2Db stays a%2Db, a%2Fb stays one
+            // segment); only "." and ".." in any spelling are dot segments.
+            let dots = part.lowercased().replacingOccurrences(of: "%2e", with: ".")
+            if dots == "." { continue }
+            if dots == ".." {
                 if !out.isEmpty { out.removeLast() }
                 continue
             }
-            out.append(pathEncode(decoded))
+            out.append(pathEncode(part))
         }
         var path = "/" + out.joined(separator: "/")
         while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
