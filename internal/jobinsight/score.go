@@ -290,9 +290,14 @@ type Weights struct {
 	// ExcludedTitle and UnsureGate are the gates for an excluded title and
 	// an unsure triage.
 	ExcludedTitle, UnsureGate float64
-	// FreshFloor is the freshness of a very old posting and of one whose
-	// age is unknown; HalfLifeDays halves the rest.
+	// FreshFloor is the freshness of a very old posting; HalfLifeDays halves
+	// the rest.
 	FreshFloor, HalfLifeDays float64
+	// UnknownAgeFresh is the freshness prior of an undated posting with neither
+	// a posted date nor a first-seen timestamp (AgeKnown and SeenKnown both
+	// false). Outside (0, 1] means DefaultUnknownAgeFresh; clamped to
+	// [FreshFloor, 1].
+	UnknownAgeFresh float64
 	// UnknownAgeDays is the age an undated posting is assumed to have had when
 	// Vani first saw it; the days since then are added (Inputs.SeenDays). Zero or
 	// unusable means unknownAgeHalfLives half-lives, so it follows the half-life
@@ -359,6 +364,12 @@ const (
 	// the worst case; 21, the in-sample sweep's pick, collapsed for an owner
 	// who wants very recent postings.
 	DefaultScoreHalfLifeDays = 10.0
+	// DefaultUnknownAgeFresh is the freshness prior of an undated posting with
+	// no first-seen timestamp: strictly above FreshFloor (0.25) and below
+	// DefaultNeutralFresh (0.78), calibrated by rankeval's 12-variant red-team
+	// sweep to recover undated matches without letting un-dated stale listings
+	// crowd out fresh dated postings.
+	DefaultUnknownAgeFresh = 0.28
 	// DefaultNeutralFresh is the freshness an undated posting of an age-neutral
 	// employer holds: that of one about a week old at the default half-life (0.25
 	// floor + 0.75 x 2^-0.5 = 0.78), above the 0.34 the live ledger's dated
@@ -392,7 +403,7 @@ func DefaultWeights() Weights {
 		KBMatch:      0.15,
 		UnknownPrior: 0.40, AnsweredConf: 0.70, DisagreeConf: 0.50,
 		PenaltyStrength: 0.80, Mismatch: 0.60, ExcludedTitle: 0.25, UnsureGate: 0.85,
-		FreshFloor: 0.25, HalfLifeDays: DefaultScoreHalfLifeDays, NeutralFresh: DefaultNeutralFresh,
+		FreshFloor: 0.25, HalfLifeDays: DefaultScoreHalfLifeDays, UnknownAgeFresh: DefaultUnknownAgeFresh, NeutralFresh: DefaultNeutralFresh,
 		CompanyMinMarks: 0, CompanySmoothing: 8, CompanySpan: 0.10,
 		// Thin evidence shrinks toward the prior hard: a posting known only by its
 		// semantic score reads well below one with every part known at that value.
@@ -401,9 +412,9 @@ func DefaultWeights() Weights {
 }
 
 // unknownAgeHalfLives is the age, in half-lives, an undated posting is assumed
-// to have when first seen (Weights.UnknownAgeDays unset): 2^-1.5 puts its
-// freshness at 0.25 + 0.75*0.354 = 0.52 at the default floor.
-const unknownAgeHalfLives = 1.5
+// to have when first seen (Weights.UnknownAgeDays unset): 2^-1.0 puts its
+// day-zero freshness at 0.25 + 0.75*0.5 = 0.625 at the default floor.
+const unknownAgeHalfLives = 1.0
 
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

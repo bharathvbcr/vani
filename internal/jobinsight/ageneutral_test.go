@@ -75,12 +75,12 @@ func TestAgeNeutralStillUsesAGivenDate(t *testing.T) {
 
 func TestAgeNeutralWithNothingSeenKeepsTheFloorRule(t *testing.T) {
 	// No first sighting at all: nothing to be neutral about; Score keeps the
-	// floor it gave any posting whose age it cannot bound (the unknown-age
-	// invariant), so the policy never turns missing input into a bonus.
+	// unknown-age prior it gives any posting with no dates at all, so the
+	// policy never turns missing input into an age-neutral bonus.
 	in := neutralInputs(0)
 	in.SeenKnown = false
-	if got, want := Score(in).Fresh, DefaultWeights().FreshFloor; got != want {
-		t.Errorf("fresh %.3f, want the floor %.3f", got, want)
+	if got, want := Score(in).Fresh, DefaultWeights().UnknownAgeFresh; got != want {
+		t.Errorf("fresh %.3f, want UnknownAgeFresh %.3f", got, want)
 	}
 }
 
@@ -230,14 +230,14 @@ func TestClosingForAgeNeutralMultiDay(t *testing.T) {
 	}
 
 	// Zero-date posting (zero PostedAt and zero FirstSeen) leaves both AgeKnown
-	// and SeenKnown false and receives FreshFloor.
+	// and SeenKnown false and receives UnknownAgeFresh.
 	clZero := c.ClosingFor(zeroNeutral)
 	if clZero.AgeKnown || clZero.SeenKnown {
 		t.Fatalf("zero-date neutral closing = %+v, want AgeKnown=false SeenKnown=false", clZero)
 	}
 	resZero := c.ScoreOf(zeroNeutral)
-	if got, want := resZero.Fresh, w.FreshFloor; got != want {
-		t.Errorf("zero-date neutral fresh %.4f, want FreshFloor %.4f", got, want)
+	if got, want := resZero.Fresh, w.UnknownAgeFresh; got != want {
+		t.Errorf("zero-date neutral fresh %.4f, want UnknownAgeFresh %.4f", got, want)
 	}
 }
 

@@ -67,32 +67,51 @@ func TestUnknownAgeKeepsAgeingFromFirstSeen(t *testing.T) {
 	}
 }
 
-// Nothing known at all (no first-seen date either) keeps the floor, and the
-// zero value of Inputs is still not fresher than an unknown age.
+// Nothing known at all (no first-seen date either) takes UnknownAgeFresh
+// rather than FreshFloor, stays strictly below a same-day posting, and never
+// exceeds an unknown-age posting seen today.
 func TestUnknownAgeWithoutFirstSeenKeepsTheFloor(t *testing.T) {
 	w := DefaultWeights()
 	r := ScoreWith(Inputs{AgeDays: -1}, w)
-	if r.Fresh != w.FreshFloor {
-		t.Errorf("no dates: fresh %.3f, want the floor %.2f", r.Fresh, w.FreshFloor)
+	if r.Fresh != w.UnknownAgeFresh {
+		t.Errorf("no dates: fresh %.3f, want UnknownAgeFresh %.3f", r.Fresh, w.UnknownAgeFresh)
 	}
 	if z := Score(Inputs{}); z.Fresh > Score(googleShaped(0)).Fresh {
 		t.Errorf("zero Inputs fresh %.3f above an unknown age seen today %.3f", z.Fresh, Score(googleShaped(0)).Fresh)
 	}
+	if today := Score(Inputs{AgeKnown: true, AgeDays: 0}); r.Fresh >= today.Fresh {
+		t.Errorf("no dates fresh %.3f not below same-day fresh %.3f", r.Fresh, today.Fresh)
+	}
 }
 
-// UnknownAgeDays follows the half-life when unset, takes an explicit value,
-// and survives hostile ones.
+// UnknownAgeDays follows the half-life when unset, takes an explicit value
+// (subject to never falling below UnknownAgeFresh on day zero), and survives
+// hostile ones.
 func TestUnknownAgeDaysWeight(t *testing.T) {
 	in := googleShaped(0)
 	in.HalfLifeDays = 30
 	w := DefaultWeights()
-	want := w.FreshFloor + (1-w.FreshFloor)*math.Exp2(-unknownAgeHalfLives) // 1.5 resolved half-lives
+	want := max(w.FreshFloor+(1-w.FreshFloor)*math.Exp2(-unknownAgeHalfLives), w.UnknownAgeFresh)
 	if got := ScoreWith(in, w).Fresh; math.Abs(got-want) > 1e-9 {
-		t.Errorf("unset: fresh %.4f, want %.4f (1.5 half-lives of 30 days)", got, want)
+		t.Errorf("unset: fresh %.4f, want %.4f (%.2f half-lives of 30 days)", got, want, unknownAgeHalfLives)
 	}
+	// An explicit UnknownAgeDays younger than UnknownAgeFresh raises day-zero freshness.
+	w.UnknownAgeDays = 15
+	if got, want := ScoreWith(in, w).Fresh, w.FreshFloor+(1-w.FreshFloor)*math.Exp2(-0.5); math.Abs(got-want) > 1e-9 {
+		t.Errorf("15 days at half-life 30: fresh %.4f, want %.4f", got, want)
+	}
+	// An explicit UnknownAgeDays older than UnknownAgeFresh never pulls day-zero
+	// SeenKnown below UnknownAgeFresh, and still decays strictly as SeenDays grows.
 	w.UnknownAgeDays = 60
-	if got, want := ScoreWith(in, w).Fresh, w.FreshFloor+(1-w.FreshFloor)*0.25; math.Abs(got-want) > 1e-9 {
-		t.Errorf("60 days at half-life 30: fresh %.4f, want %.4f", got, want)
+	w.UnknownAgeFresh = 0.60
+	day0 := ScoreWith(in, w).Fresh
+	if math.Abs(day0-w.UnknownAgeFresh) > 1e-9 {
+		t.Errorf("60 days at half-life 30 with UnknownAgeFresh 0.60: day-0 fresh %.4f, want UnknownAgeFresh %.4f", day0, w.UnknownAgeFresh)
+	}
+	inLater := googleShaped(10)
+	inLater.HalfLifeDays = 30
+	if later := ScoreWith(inLater, w).Fresh; !(later < day0 && later > w.FreshFloor) {
+		t.Errorf("seen 10 days later: fresh %.4f not strictly between floor %.4f and day-0 %.4f", later, w.FreshFloor, day0)
 	}
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -5, 1e12} {
 		w.UnknownAgeDays = bad
@@ -101,6 +120,21 @@ func TestUnknownAgeDaysWeight(t *testing.T) {
 		if r.Fresh < w.FreshFloor || r.Fresh > 1 {
 			t.Errorf("UnknownAgeDays %v: fresh %.4f outside [%.2f, 1]", bad, r.Fresh, w.FreshFloor)
 		}
+	}
+	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1), math.Inf(-1), 1.5} {
+		hw := DefaultWeights()
+		hw.UnknownAgeFresh = bad
+		r := ScoreWith(Inputs{AgeDays: -1}, hw)
+		inRange(t, "hostile UnknownAgeFresh", r)
+		if r.Fresh != DefaultUnknownAgeFresh {
+			t.Errorf("UnknownAgeFresh %v: fresh %.4f, want default %.4f", bad, r.Fresh, DefaultUnknownAgeFresh)
+		}
+	}
+	// UnknownAgeFresh below FreshFloor clamps up to FreshFloor.
+	low := DefaultWeights()
+	low.UnknownAgeFresh = 0.10
+	if got := ScoreWith(Inputs{AgeDays: -1}, low).Fresh; got != low.FreshFloor {
+		t.Errorf("UnknownAgeFresh below FreshFloor: fresh %.4f, want floor %.4f", got, low.FreshFloor)
 	}
 	for _, seen := range []int{-3, math.MaxInt32, math.MaxInt} {
 		inRange(t, "hostile SeenDays", ScoreWith(googleShaped(seen), DefaultWeights()))

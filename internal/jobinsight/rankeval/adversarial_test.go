@@ -25,14 +25,18 @@ type advCase struct {
 
 var advNow = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
-// ageVia runs the pipeline's freshness rule, so the date cases exercise
-// FreshAge and Score together.
-func ageVia(posted, firstSeen, boardFirstCrawl time.Time) int {
+// setFreshAge runs the pipeline's freshness rule (matching RankContext.ClosingFor),
+// so the date cases exercise FreshAge and Score together.
+func setFreshAge(in *jobinsight.Inputs, posted, firstSeen, boardFirstCrawl time.Time) {
 	at, _, known := jobinsight.FreshAge(posted, firstSeen, boardFirstCrawl, advNow)
-	if !known {
-		return -1
+	if known {
+		in.AgeKnown, in.AgeDays = true, jobinsight.AgeDays(at, advNow)
+		return
 	}
-	return jobinsight.AgeDays(at, advNow)
+	in.AgeKnown, in.AgeDays = false, -1
+	if !at.IsZero() {
+		in.SeenKnown, in.SeenDays = true, jobinsight.AgeDays(at, advNow)
+	}
 }
 
 // setAge sets an observed age where a negative n is the harness's "unknown"
@@ -52,9 +56,9 @@ func days(n int) time.Time { return advNow.Add(-time.Duration(n) * 24 * time.Hou
 
 func advCases() []advCase {
 	boardFirst := days(120)
-	bogusFuture := with(func(in *jobinsight.Inputs) { setAge(in, ageVia(days(30).Add(5*24*time.Hour), days(30), boardFirst)) })
-	placeholder := with(func(in *jobinsight.Inputs) { setAge(in, ageVia(time.Unix(0, 0), days(40), boardFirst)) })
-	placeholderFirstCrawl := with(func(in *jobinsight.Inputs) { setAge(in, ageVia(time.Unix(0, 0), days(40), days(40))) })
+	bogusFuture := with(func(in *jobinsight.Inputs) { setFreshAge(in, days(30).Add(5*24*time.Hour), days(30), boardFirst) })
+	placeholder := with(func(in *jobinsight.Inputs) { setFreshAge(in, time.Unix(0, 0), days(40), boardFirst) })
+	placeholderFirstCrawl := with(func(in *jobinsight.Inputs) { setFreshAge(in, time.Unix(0, 0), days(40), days(40)) })
 	age := func(n int) jobinsight.Inputs { return with(func(in *jobinsight.Inputs) { setAge(in, n) }) }
 	strong := func(p float64) jobinsight.Inputs {
 		return with(func(in *jobinsight.Inputs) { in.RoleFit = fit("strong_fit", p) })

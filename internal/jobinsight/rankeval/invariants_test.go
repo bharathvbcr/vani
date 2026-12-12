@@ -44,16 +44,29 @@ func invariantViolations(w jobinsight.Weights) []string {
 	bad := func(format string, a ...any) { v = append(v, fmt.Sprintf(format, a...)) }
 	s := func(in jobinsight.Inputs) float64 { return jobinsight.ScoreWith(in, w).Score }
 
-	// A known age never scores below an unknown one, however old. This is the
-	// nothing-known case (no SeenKnown). Where InputsFor knows when Vani first
-	// saw an undated posting, Score deliberately scores it as that old plus
-	// UnknownAgeDays, so a known age older than that does lose to it
-	// (jobinsight/unknownage_test.go).
-	for _, age := range []int{0, 1, 10, 60, 180, 1000} {
-		k, u := good(), good()
-		k.AgeDays, u.AgeKnown, u.AgeDays = age, false, -1
-		if s(k) < s(u)-eps {
-			bad("known age %d scores %.4f below unknown age %.4f", age, s(k), s(u))
+	// A fresh dated posting younger than the assumed-age prior strictly beats
+	// an unknown-age posting of the same quality, and having a day-zero first
+	// sighting is never worse than having no date at all.
+	{
+		half := w.HalfLifeDays
+		if !(half > 0 && half <= jobinsight.MaxHalfLifeDays) {
+			half = jobinsight.DefaultScoreHalfLifeDays
+		}
+		for _, age := range []int{0, 1, 3, 7} {
+			if float64(age) >= 0.75*half {
+				continue
+			}
+			k, u := good(), good()
+			k.AgeDays, u.AgeKnown, u.AgeDays = age, false, -1
+			if !(s(k) > s(u)+eps) {
+				bad("fresh known age %d scores %.4f not above unknown age %.4f", age, s(k), s(u))
+			}
+		}
+		u, seen0 := good(), good()
+		u.AgeKnown, u.AgeDays = false, -1
+		seen0.AgeKnown, seen0.AgeDays, seen0.SeenKnown, seen0.SeenDays = false, -1, true, 0
+		if s(seen0) < s(u)-eps {
+			bad("SeenKnown day 0 scores %.4f below unknown age %.4f", s(seen0), s(u))
 		}
 	}
 	// Newer never scores below older.

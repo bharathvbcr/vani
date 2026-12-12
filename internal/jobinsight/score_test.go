@@ -100,11 +100,13 @@ func TestScoreOrderings(t *testing.T) {
 		}
 	})
 
-	t.Run("known age is no lower than unknown age", func(t *testing.T) {
-		known, unknown := baseIn(), baseIn()
-		known.AgeDays, unknown.AgeKnown, unknown.AgeDays = 400, false, -1
-		if score(known) < score(unknown) {
-			t.Errorf("known %v < unknown %v", score(known), score(unknown))
+	t.Run("fresh known age beats unknown age", func(t *testing.T) {
+		for _, age := range []int{0, 1, 3, 7} {
+			known, unknown := baseIn(), baseIn()
+			known.AgeDays, unknown.AgeKnown, unknown.AgeDays = age, false, -1
+			if score(known) <= score(unknown) {
+				t.Errorf("known age %d (%v) <= unknown (%v)", age, score(known), score(unknown))
+			}
 		}
 	})
 
@@ -259,7 +261,7 @@ func TestScoreHostileInputs(t *testing.T) {
 
 	hostile := Weights{Fit: nan, Coverage: -1, Semantic: inf, Keyword: 0, Title: 0, Employer: 0, UnknownPrior: nan,
 		AnsweredConf: 9, DisagreeConf: -2, PenaltyStrength: nan, ExcludedTitle: 9, UnsureGate: nan, FreshFloor: -3,
-		HalfLifeDays: nan, CompanyMinMarks: -1, CompanySmoothing: -9, CompanySpan: nan}
+		UnknownAgeFresh: nan, HalfLifeDays: nan, CompanyMinMarks: -1, CompanySmoothing: -9, CompanySpan: nan}
 	for name, in := range cases {
 		inRange(t, name+" hostile weights", ScoreWith(in, hostile))
 	}
