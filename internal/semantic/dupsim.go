@@ -208,7 +208,10 @@ func WarmDupVectors(ctx context.Context, e Embedder, c *VectorCache, docs []Doc,
 // a Save reloads and rewrites the whole file, so a caller warming many small
 // chunks in a row (the idle warm) saves c on its own interval and once more
 // before it lets go of c. A warm that ends with an error still saves what it
-// embedded, as WarmDupVectors does.
+// embedded, as WarmDupVectors does, but within ctx: its wait for the vector
+// lock ends with ctx (a canceled warm saves only when the lock is free), so the
+// caller's own budget bounds it, and what could not be saved stays in c's
+// memory for the caller's next Save.
 func WarmDupVectorsWith(ctx context.Context, e Embedder, c *VectorCache, docs []Doc, max int, opt WarmOptions) (Report, error) {
 	var rep Report
 	if e == nil {
@@ -256,7 +259,11 @@ func WarmDupVectorsWith(ctx context.Context, e Embedder, c *VectorCache, docs []
 	if opt.DeferSave && err == nil {
 		return rep, nil
 	}
-	if serr := c.Save(); serr != nil && rep.Err == "" {
+	save := c.Save
+	if opt.DeferSave {
+		save = func() error { return c.SaveContext(ctx) }
+	}
+	if serr := save(); serr != nil && rep.Err == "" {
 		rep.Err = serr.Error()
 		if err == nil {
 			err = serr

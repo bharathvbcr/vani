@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func dupDocs(from, to int) []Doc {
@@ -87,6 +88,56 @@ func TestWarmDupVectorsDeferSaveErrorSavesHeld(t *testing.T) {
 	}
 	if got := diskDupVectors(t, dir, e, held); got != 3 {
 		t.Fatalf("%d of 3 held vectors on disk after a failed deferred warm", got)
+	}
+}
+
+// A deferred warm that ends with an error does not wait out the vector lock on
+// its own clock: its save waits only as long as the caller's context, so a
+// canceled warm returns at once while another process holds the lock, and the
+// held vectors stay in memory for the caller's bounded final save.
+func TestWarmDupVectorsDeferSaveErrorSaveEndsWithContext(t *testing.T) {
+	dir := t.TempDir()
+	c, err := OpenVectorCache(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewFakeEmbedder(16, nil)
+	held := dupDocs(0, 3)
+	if _, err := WarmDupVectorsWith(context.Background(), e, c, held, 10, WarmOptions{DeferSave: true}); err != nil {
+		t.Fatal(err)
+	}
+	oldWait := vectorLockWait
+	vectorLockWait = 3 * time.Second
+	t.Cleanup(func() { vectorLockWait = oldWait })
+	unlock, err := lockVectorCache(context.Background(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	t0 := time.Now()
+	rep, werr := WarmDupVectorsWith(ctx, e, c, dupDocs(3, 5), 10, WarmOptions{DeferSave: true})
+	took := time.Since(t0)
+	unlock()
+	if werr == nil || !rep.Canceled {
+		t.Fatalf("canceled warm: rep=%+v err=%v", rep, werr)
+	}
+	if took >= vectorLockWait/2 {
+		t.Fatalf("a canceled deferred warm waited %v for the vector lock (lock wait %v): its save is not bounded by the caller", took, vectorLockWait)
+	}
+	for _, d := range held {
+		if _, ok := CachedDupVector(c, e.Model(), d.Title, d.Description); !ok {
+			t.Fatalf("held vector %q dropped from memory", d.Key)
+		}
+	}
+	if got := diskDupVectors(t, dir, e, held); got != 0 {
+		t.Fatalf("%d vectors on disk while the lock was held", got)
+	}
+	if err := c.SaveContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := diskDupVectors(t, dir, e, held); got != 3 {
+		t.Fatalf("%d of 3 held vectors on disk after the caller's save", got)
 	}
 }
 
