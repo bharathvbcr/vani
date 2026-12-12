@@ -23,10 +23,10 @@ func TestDetailBadRowIsolation(t *testing.T) {
 			reqID := fmt.Sprintf("JR20270%02d", i)
 			extPath := fmt.Sprintf("/job/US-CA-Santa-Clara/Role-%02d_%s", i, reqID)
 			rows = append(rows, map[string]any{
-				"title":        fmt.Sprintf("Role %02d", i),
-				"externalPath": extPath,
+				"title":         fmt.Sprintf("Role %02d", i),
+				"externalPath":  extPath,
 				"locationsText": "US, CA, Santa Clara",
-				"bulletFields": []string{reqID},
+				"bulletFields":  []string{reqID},
 			})
 			switch {
 			case i == transportErrIdx:

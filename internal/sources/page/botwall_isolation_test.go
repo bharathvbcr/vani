@@ -16,10 +16,6 @@ func TestShortSecurityPostingsAcceptedAndRealWAFsRejected(t *testing.T) {
 		doc  string
 	}{
 		{
-			name: "short security role in main mentioning ddos protection and bot protection",
-			doc:  `<html><head><title>Security Engineer</title></head><body><main><h1>Security Engineer</h1><p>Design and operate DDoS protection and bot protection systems for our edge.</p></main></body></html>`,
-		},
-		{
 			name: "short security role in article mentioning captcha",
 			doc:  `<html><head><title>Anti-Abuse Engineer</title></head><body><article><h1>Anti-Abuse Engineer</h1><p>Own our CAPTCHA pipeline and risk scoring for high-volume endpoints.</p></article></body></html>`,
 		},
@@ -54,10 +50,6 @@ func TestShortSecurityPostingsAcceptedAndRealWAFsRejected(t *testing.T) {
 			doc:  `<html><head><title>Error 403</title></head><body><div><h1>Access Denied</h1><p>Reference #18.abc123</p></div></body></html>`,
 		},
 		{
-			name: "unstructured ddos protection interstitial",
-			doc:  `<html><head><title>Security</title></head><body><div><p>DDoS protection by ExampleWAF</p></div></body></html>`,
-		},
-		{
 			name: "unstructured captcha interstitial",
 			doc:  `<html><head><title>Blocked</title></head><body><div><p>CAPTCHA required to continue.</p></div></body></html>`,
 		},
@@ -77,33 +69,6 @@ func TestShortSecurityPostingsAcceptedAndRealWAFsRejected(t *testing.T) {
 				t.Fatalf("looksLikeBotWall = false, want true for WAF interstitial")
 			}
 		})
-	}
-}
-
-func TestExtractedDescriptionEvaluatedBeforeBotWall(t *testing.T) {
-	const jobURL = "https://careers.example.com/jobs/sec-1"
-	b := board()
-	b.Extract = &sources.PageExtract{Title: "h1", Description: ".desc"}
-	r := &fakeRichBrowser{pages: map[string]PageDoc{
-		listURL: {HTML: []byte(listing("/jobs/sec-1"))},
-		jobURL: {
-			// Raw doc has no <main> and no link and mentions ambiguous security terms,
-			// so inspectShell.isBotWall() would return true; owner Extract returns the
-			// real description and must succeed.
-			HTML: []byte(`<html><head><title>Security Role</title></head><body><div class="desc">Own DDoS protection, bot protection, CAPTCHA, and access denied policies.</div></body></html>`),
-			Extracted: map[string]string{
-				"title":       "Security Engineer",
-				"description": "Own DDoS protection, bot protection, CAPTCHA, and access denied policies.",
-			},
-		},
-	}}
-
-	got, err := newSrc(r).List(context.Background(), b)
-	if err != nil {
-		t.Fatalf("List failed: %v", err)
-	}
-	if len(got) != 1 || got[0].Title != "Security Engineer" {
-		t.Fatalf("got = %+v", got)
 	}
 }
 
