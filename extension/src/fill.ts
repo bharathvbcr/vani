@@ -16,7 +16,7 @@ import { autocompleteKey, contactOf, dialCodeOnly, normalizeLabel } from "./norm
 import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./sections";
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
-import { noteVaniAttach } from "./formaudit";
+import { hasUploadedPreview, noteVaniAttach } from "./formaudit";
 import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
@@ -2470,11 +2470,15 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   const before = widget ? uploadSnapshot(widget) : null;
   fire(el, "input");
   fire(el, "change");
-  if (!widget || !before) return "taken";
+  const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
+  if (!widget || !before) {
+    await settle(el);
+    if (kept() === 0 && !hasUploadedPreview(el)) return "refused";
+    return "taken";
+  }
   noteUploadSent(el);
   const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
   if (await (opts.excluding ? opts.excluding(wait) : wait)) return "taken";
-  const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
   if (kept() === 0) { forgetUploadSent(el); return "refused"; }
   return "unconfirmed";
 }

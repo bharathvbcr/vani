@@ -49,7 +49,7 @@ import {
   fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
-import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
+import { auditForm, hasUploadedPreview, isTrackedUpload, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
@@ -2645,10 +2645,16 @@ function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
     const mark = el.getAttribute("data-vani-file");
     if (mark !== null && ref.info.kind === "file") {
       const [name, size] = mark.split("\t");
+      const files = (el as HTMLInputElement).files;
+      const f = files?.[0];
+      const matches = !!f && f.name === name && String(f.size) === size;
       // A Workday widget takes the file and may empty its input: it holds the file while the widget shows an item.
-      const f = (el as HTMLInputElement).files?.[0];
-      if (uploadRoot(el)) { out.push({ label: ref.info.label, held: uploadItems(el) > 0 || (!!f && f.name === name && String(f.size) === size) }); continue; }
-      out.push({ label: ref.info.label, held: !!f && f.name === name && String(f.size) === size });
+      if (uploadRoot(el)) { out.push({ label: ref.info.label, held: uploadItems(el) > 0 || matches }); continue; }
+      const cleared = !files || files.length === 0;
+      out.push({
+        label: ref.info.label,
+        held: matches || (cleared && (hasUploadedPreview(el) || isTrackedUpload(el, ref.info))),
+      });
       continue;
     }
     const status = writeStatus(el, readRefValue(ref));
@@ -2663,9 +2669,14 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
   if (required.length === 0) return "absent";
   const got = await coverForThisJob();
   if (!got.ok || !got.hasPDF) return "missing";
+  const expectedMark = `${got.name}\t${got.bytes.length}`;
   const ok = required.every(r => {
-    const f = (r.els[0] as HTMLInputElement | undefined)?.files?.[0];
-    return !!f && f.name === got.name && f.size === got.bytes.length;
+    const el = r.els[0] as HTMLInputElement | undefined;
+    if (!el) return false;
+    const f = el.files?.[0];
+    if (f) return f.name === got.name && f.size === got.bytes.length;
+    if (el.getAttribute("data-vani-file") !== expectedMark) return false;
+    return uploadItems(el) > 0 || hasUploadedPreview(el);
   });
   return ok ? "attached" : "missing";
 }
@@ -2757,6 +2768,7 @@ if (!window.__vaniApply && !coveredByParent()) {
         panelDismissed = false; // a new page: a panel the owner closed may come back
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
+        resetUploadedFields();
       }
       reportStep("step", reason === "route change");
     },
