@@ -1297,11 +1297,11 @@ private struct JobList: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let warning {
-                // The same yellow-triangle label Insights shows for this warning.
+                // The same orange-triangle label Insights shows for this warning.
                 Label {
                     Text(verbatim: warning)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
                 .font(.caption)
                 .lineLimit(2)
@@ -1326,7 +1326,7 @@ private struct JobList: View {
                             .help("The list is capped at \(page.shown) roles; \(page.total) match. Search or filter to see the rest.")
                     }
                     if page.torn == true {
-                        StatePill(symbol: "arrow.triangle.2.circlepath", text: "A run is writing: refresh soon", tint: .yellow)
+                        StatePill(symbol: "arrow.triangle.2.circlepath", text: "A run is writing: refresh soon", tint: .orange)
                     }
                 }
             }
@@ -1352,7 +1352,7 @@ private struct JobList: View {
                     Text(verbatim: String(err.prefix(180)))
                         .lineLimit(2)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
                 .help(err)
             }
@@ -2821,7 +2821,7 @@ private struct JobBadge: View {
 
     static func tint(for mark: JobMark) -> Color {
         switch mark {
-        case .saved: .yellow
+        case .saved: .orange
         case .applied: .green
         case .hidden: .gray
         }

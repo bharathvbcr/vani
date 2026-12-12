@@ -51,10 +51,8 @@ struct ApplyKitView: View {
                 row(step)
             }
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+        .cardStyle()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Apply kit for \(job.shareSubject)")
         .sheet(isPresented: $drafting) {

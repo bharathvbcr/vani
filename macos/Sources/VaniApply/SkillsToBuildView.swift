@@ -17,8 +17,7 @@ struct SkillsToBuildCard: View {
             content
                 .frame(width: Self.width, height: 150, alignment: .topLeading)
         }
-        .padding(8)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+        .cardStyle(padding: 8)
         .help("Skills the roles in this list ask for that you lack. DevPrism-found gaps come first, then skills your target summary does not name. Click a skill to see example roles; click a role to open it. This does not change the list.")
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Skills to build")
@@ -53,7 +52,7 @@ private struct GapsList: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 if let w = report.insight?.warning {
-                    note(w, symbol: "exclamationmark.triangle.fill", tint: .yellow)
+                    note(w, symbol: "exclamationmark.triangle.fill", tint: .orange)
                 }
                 if let t = report.targetNote {
                     note(t, symbol: "info.circle", tint: .secondary)

@@ -84,7 +84,7 @@ struct InsightsPanel: View {
                     Label {
                         Text(verbatim: w)
                     } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                     .lineLimit(1)
                     .help(w)
@@ -117,8 +117,7 @@ struct InsightsPanel: View {
             content()
                 .frame(width: 260, height: 150)
         }
-        .padding(8)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+        .cardStyle(padding: 8)
         .help(help)
     }
 }
