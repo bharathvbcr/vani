@@ -86,7 +86,9 @@ describe("closing the panel sticks", () => {
     expect(between("function dismissPanel(", "function syncBadge(")).toContain("destroyIdleUi()");
     expect(between("const notices = createNoticeStack", "function putNotice(")).toContain("if (!card) destroyIdleUi()");
     expect(between("function hideFieldTooltip(", "function wireTooltips(")).toContain("destroyIdleUi()");
-    expect(between("function closeResumeOverlay(", "/**\n * The PDF")).toContain("destroyIdleUi()");
+    // closeResumeOverlay closes the modal (#47); every close path (Close, Escape, backdrop) runs the modal's onClose, which tears down.
+    expect(between("function closeResumeOverlay(", "/**\n * The PDF")).toContain("resumeView.modal.close()");
+    expect(between("onClose: () => {\n      URL.revokeObjectURL(url);", "resumeView = { back, url, modal }")).toContain("destroyIdleUi()");
   });
 
   test("watchUploads(document) is gated behind !window.__vaniApply && !coveredByParent()", () => {
@@ -242,11 +244,13 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
   const wire = between("function wireTooltips(", "// --- build or choose a resume");
 
   test("wireTooltips listens for pointerover, pointerout, focusin, focusout, and capture-phase Escape", () => {
-    expect(wire).toContain('document.addEventListener("pointerover"');
-    expect(wire).toContain('document.addEventListener("pointerout"');
-    expect(wire).toContain('document.addEventListener("focusin"');
-    expect(wire).toContain('document.addEventListener("focusout"');
-    expect(wire).toContain('document.addEventListener("keydown"');
+    // Wired once per same-origin Document (#168 frames), so the listeners hang off the `doc` parameter.
+    expect(wire).toContain("function wireTooltips(doc: Document)");
+    expect(wire).toContain('doc.addEventListener("pointerover"');
+    expect(wire).toContain('doc.addEventListener("pointerout"');
+    expect(wire).toContain('doc.addEventListener("focusin"');
+    expect(wire).toContain('doc.addEventListener("focusout"');
+    expect(wire).toContain('doc.addEventListener("keydown"');
     expect(wire).toContain('e.key !== "Escape" || !tipEl');
     expect(wire).toContain("tipDismissedTarget = tipTarget");
   });

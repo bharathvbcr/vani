@@ -14,16 +14,19 @@ const KB = 1024;
 // dist-* could remove each other's output under `bun test --parallel`.
 const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // #149 measured 453.7 KB alone; the lane's merged features (#168 same-origin frames, #172, #195 submit
-  // context) bring content.js to 461 KB minified, so the ceiling keeps the same ~9 KB headroom.
-  "content.js": 470 * KB,
-  "popup.js": 162 * KB,
+  // context) bring content.js to 461 KB minified. The a11y/popup lane (#47 modal controller, #58/#61 tooltip
+  // focus and hover handling, #59 shared tokens, #191 picker) adds about 24 KB to content.js and 9 KB to
+  // popup.js in the integrated build (484.9 KB and 168.6 KB), so each ceiling keeps ~10 KB headroom.
+  "content.js": 495 * KB,
+  "popup.js": 178 * KB,
   "background.js": 111 * KB,
 };
-const TOTAL_BUDGET_BYTES = Math.floor(719.3 * KB);
+const TOTAL_BUDGET_BYTES = 784 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [
-  ":host { all: initial",
+  // pageui.ts builds its :host rule from tokens.ts (#59): renderTokenCss(":host", { extraRootDecls: ["all: initial;"] }).
+  "all: initial;",
   "--surface-card",
   ".stack[data-yield]",
   "data-vani-ui",
