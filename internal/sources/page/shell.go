@@ -398,6 +398,11 @@ func (m shellMetrics) isBotWall() bool {
 	if hasStrongBotWallPhrase(m.nonChromeText) || hasStrongBotWallPhrase(m.titleText) {
 		return true
 	}
+	// A short page titled exactly "Access Denied" (or another bare denial) is
+	// the denial itself; its body need not repeat an indicator.
+	if isExactDenialTitle(m.titleText) {
+		return true
+	}
 	bodyAmbig := countAmbiguousBotWallPhrases(m.nonChromeText)
 	if bodyAmbig >= 2 {
 		return true
@@ -412,6 +417,31 @@ func (m shellMetrics) isBotWall() bool {
 	}
 	if bodyAmbig == 0 && hasChallengeTitle(m.titleText) && countAmbiguousBotWallPhrases(m.titleText) >= 2 {
 		return true
+	}
+	return false
+}
+
+// exactDenialTitles are <title> texts that are a denial page and nothing else
+// (compared whole, after trimming trailing "." and "!"). A title that merely
+// contains one, such as a security role named after it, is not matched.
+var exactDenialTitles = []string{
+	"access denied",
+	"403 forbidden",
+	"forbidden",
+	"error 403",
+	"403",
+	"request blocked",
+	"access blocked",
+	"blocked",
+}
+
+// isExactDenialTitle reports whether s is, as a whole, a denial page title.
+func isExactDenialTitle(s string) bool {
+	lc := strings.TrimRight(strings.ToLower(strings.TrimSpace(s)), ".! ")
+	for _, t := range exactDenialTitles {
+		if lc == t {
+			return true
+		}
 	}
 	return false
 }

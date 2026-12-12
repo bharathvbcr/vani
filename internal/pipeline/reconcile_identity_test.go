@@ -336,7 +336,14 @@ func TestIdentityURL(t *testing.T) {
 		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7":                        "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer":                                     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/login":                                                                  "",
-		"https://acme.wd5.myworkdayjobs.com/careers/job/apply":                                                              "",
+		// A numeric Workday site names a board, not a posting: only the posting
+		// segments (location and slug) can carry the id.
+		"https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin/Software-Engineer":           "",
+		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/1234/details/Dallas/Software-Engineer": "",
+		"https://acme.wd5.myworkdayjobs.com/External1234/job/Austin/Software-Engineer":              "",
+		"https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin/Software-Engineer_JR123":     "https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Software-Engineer_JR123",
+		"https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin-78701/Software-Engineer":     "https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin-78701/Software-Engineer",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/apply":                                      "",
 		// Structured short alphanumeric posting IDs (< 3 digits).
 		"https://apply.workable.com/acme/j/A7BCDEFAFE":                   "https://apply.workable.com/acme/j/A7BCDEFAFE",
 		"https://apply.workable.com/acme/j/AB12CD":                       "https://apply.workable.com/acme/j/AB12CD",
@@ -522,6 +529,12 @@ func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
 			name:     "Workday ID-less generic slug across locations never folds",
 			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer",
 			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Seattle/Software-Engineer",
+			wantFold: false,
+		},
+		{
+			name:     "shared myworkdaysite numeric site with ID-less slugs never folds",
+			urlA:     "https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Austin/Software-Engineer",
+			urlB:     "https://wd5.myworkdaysite.com/recruiting/acme/1234/job/Dallas/Software-Engineer",
 			wantFold: false,
 		},
 		{

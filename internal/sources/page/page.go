@@ -273,7 +273,18 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 				nonChromeText:  extDesc,
 				nonChromeBytes: len(extDesc),
 			}
-			if em.isBotWall() || em.isPlaceholderShell() || (extTitle != "" && hasChallengeTitle(extTitle) && inspectShell(doc).isBotWall()) {
+			// Placeholder evidence is weighed where it comes from: the
+			// extracted fields against their own size, and the document's
+			// <title> against the document's size. A loading title on a page
+			// whose body rendered says nothing about a short extracted
+			// description.
+			xm := shellMetrics{titleText: extTitle, nonChromeText: extDesc, nonChromeBytes: len(extDesc)}
+			placeholder := xm.isPlaceholderShell()
+			if extTitle == "" && !placeholder {
+				dm := inspectShell(doc)
+				placeholder = shellMetrics{titleText: sc.title, nonChromeBytes: dm.nonChromeBytes}.isPlaceholderShell()
+			}
+			if em.isBotWall() || placeholder || (extTitle != "" && hasChallengeTitle(extTitle) && inspectShell(doc).isBotWall()) {
 				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
 		} else {
