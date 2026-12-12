@@ -428,18 +428,23 @@ func watchedIn(watchlist []sources.Board, mb freehire.MergedBoard) (as string, w
 // profileKeep is whether a result counts toward its board: its title passes
 // the owner's own title rules. With title_signals.include set the title must
 // match one of its words; a title_signals.exclude word, an exclusion (title,
-// company, location as the run applies it to a listing) or a drop rule read
-// from the title drops it. A result with no title passes only when include is
-// empty; one with no location is kept by the location rules, as in a run.
+// company, location) or a drop rule read from the title drops it. A result
+// with no title passes only when include is empty; one with no location is
+// kept by the location rules, as in a run.
 func profileKeep(cfg config.Config) func(freehire.Job) bool {
-	drops := dropPolicy(cfg, cfg.Decide.DecisionName()).ListedDrops()
+	pol := dropPolicy(cfg, cfg.Decide.DecisionName())
+	prefilters := pol.Prefilters()
 	sig := cfg.TitleSignals
 	return func(j freehire.Job) bool {
 		r := sig.Rank(j.Title)
 		if r < 0 || (len(sig.Include) > 0 && r == 0) {
 			return false
 		}
-		return drops == nil || !drops(posting.Posting{Title: j.Title, Company: j.Company, Location: j.Location})
+		if !prefilters {
+			return true
+		}
+		_, _, dropped := pol.EvaluatePosting(posting.Posting{Title: j.Title, Company: j.Company, Location: j.Location})
+		return !dropped
 	}
 }
 

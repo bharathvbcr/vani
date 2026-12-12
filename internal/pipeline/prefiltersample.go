@@ -154,14 +154,17 @@ func ruleToken(s string) string {
 }
 
 // ListedDropsRecorded is ListedDrops that also tells rec each row it drops,
-// with the rule that dropped it, before it answers. rec runs on the adapters'
-// goroutines and must be safe for concurrent use; nil records nothing.
+// with the rule that dropped it, before it answers. rec receives the original
+// listing posting (retaining its listed Location and Remote metadata for
+// sampling), while evaluation clears Location and Remote so location exclusions
+// are deferred to post-detail triage. rec runs on the adapters' goroutines and
+// must be safe for concurrent use; nil records nothing.
 func (p DropPolicy) ListedDropsRecorded(rec func(post posting.Posting, rule string)) func(posting.Posting) bool {
 	if !p.Prefilters() {
 		return nil
 	}
 	return func(post posting.Posting) bool {
-		_, reason, dropped := p.EvaluatePosting(post)
+		_, reason, dropped := p.EvaluatePosting(listedEvaluationPosting(post))
 		if dropped && rec != nil {
 			rec(post, PrefilterRule(reason))
 		}
