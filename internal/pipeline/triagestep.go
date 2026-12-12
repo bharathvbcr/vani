@@ -60,8 +60,24 @@ func (r *Runner) descriptionTooShort(p posting.Posting) bool {
 // (for dropped postings, errors, or panics) before Runner.read returns.
 type preScoreHandle struct {
 	cancel context.CancelFunc
-	done   <-chan map[string]string
+	done   <-chan preScoreResult
 	waited bool
+}
+
+// preScoreResult is what the background pre-score produced, or the value it
+// panicked with: the panic is re-raised on the goroutine that owns the handle,
+// where the advance phase's recovery can see it.
+type preScoreResult struct {
+	ann      map[string]string
+	panicked bool
+	value    any
+}
+
+func (res preScoreResult) get() map[string]string {
+	if res.panicked {
+		panic(res.value)
+	}
+	return res.ann
 }
 
 func (r *Runner) startPreScore(ctx context.Context, rec ledger.Record) *preScoreHandle {
@@ -69,9 +85,16 @@ func (r *Runner) startPreScore(ctx context.Context, rec ledger.Record) *preScore
 		return nil
 	}
 	preCtx, cancel := context.WithCancel(ctx)
-	done := make(chan map[string]string, 1)
+	done := make(chan preScoreResult, 1)
 	go func() {
-		done <- r.preScore(preCtx, rec)
+		var res preScoreResult
+		defer func() {
+			if v := recover(); v != nil {
+				res = preScoreResult{panicked: true, value: v}
+			}
+			done <- res
+		}()
+		res.ann = r.preScore(preCtx, rec)
 	}()
 	return &preScoreHandle{cancel: cancel, done: done}
 }
@@ -83,7 +106,7 @@ func (h *preScoreHandle) wait() map[string]string {
 	h.waited = true
 	res := <-h.done
 	h.cancel()
-	return res
+	return res.get()
 }
 
 func (h *preScoreHandle) abort() {
@@ -92,7 +115,7 @@ func (h *preScoreHandle) abort() {
 	}
 	h.waited = true
 	h.cancel()
-	<-h.done
+	(<-h.done).get()
 }
 
 // read decides what triage says about a live posting, in order: a title read

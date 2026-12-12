@@ -517,3 +517,46 @@ func BenchmarkAdvancePreScoreOverlap(b *testing.B) {
 		}
 	}
 }
+
+type panicScorer struct{}
+
+func (panicScorer) Gap(context.Context, string, string) (resume.Gap, error) { panic("scorer exploded") }
+func (panicScorer) Score(context.Context, string, string) (resume.Score, error) {
+	panic("scorer exploded")
+}
+
+// A scorer panic in the background pre-score goroutine reaches the goroutine
+// that runs Runner.Advance, as the synchronous pre-score did, so the advance
+// phase's recovery sees it instead of the runtime killing the daemon.
+func TestPreScoreOverlapPropagatesScorerPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ans  decide.Answer
+	}{
+		{"kept", okAns("remote", 0.99)},
+		{"dropped", okAns("onsite", 0.99)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := openLedger(t)
+			p := ghPost(t, "boom-"+tc.name, longDesc)
+			reconcileFunnel(t, l, p)
+			r := newRunner(l, &seqTriager{answers: []decide.Answer{tc.ans}}, Funnel{ScoreFirst: true})
+			r.Scorer = panicScorer{}
+			r.SkipExplain = true
+			got := func() (v any) {
+				defer func() { v = recover() }()
+				_ = r.Advance(context.Background(), p.Key)
+				return nil
+			}()
+			if got == nil {
+				if tc.name == "kept" {
+					t.Fatal("scorer panic did not reach the Advance caller")
+				}
+				return // a drop may cancel before the scorer runs
+			}
+			if !strings.Contains(fmt.Sprint(got), "scorer exploded") {
+				t.Fatalf("recovered %v, want the scorer's panic", got)
+			}
+		})
+	}
+}
