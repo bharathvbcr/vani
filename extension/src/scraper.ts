@@ -12,7 +12,7 @@ import {
   extractWorkplaceType,
 } from "./relevance";
 import { ID_PARAMS, isWorkdaySharedHost, postingKey } from "./applied";
-import { excerpt, isPagerText, sameListing } from "./crawler";
+import { excerpt, isPagerText, isWorkableShortcodePath, sameListing } from "./crawler";
 import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
 import { scorePillText } from "./joblist";
 import { unreadSite, unreadSiteText } from "./jobsites";
@@ -163,7 +163,11 @@ function isJobLink(a: HTMLAnchorElement): boolean {
   if (/\/(?:premium|talent\/job-posting-redirect|jobs-tracker|jobs\/preferences|explore-career-insights)(?:\/|$)/i.test(pathOnly)) return false;
   if (NON_JOB_HREF.test(pathOnly) && !/\/(jobs?|careers?|positions?|openings?)\//i.test(pathOnly)) return false;
 
-  const pathMatches = /\b(jobs?|careers?|positions?|openings?|apply|postings?|opportunities)\b/.test(pathOnly);
+  const pathname = (() => {
+    if (pathOnly.startsWith("/") && !pathOnly.startsWith("//")) return pathOnly;
+    try { return new URL(pathOnly, "https://example.com").pathname; } catch { return pathOnly; }
+  })();
+  const pathMatches = /\b(jobs?|careers?|positions?|openings?|apply|postings?|opportunities)\b/.test(pathOnly) || isWorkableShortcodePath(pathname);
   const textMatches = /\b(engineer|developer|designer|manager|specialist|lead|analyst|architect|consultant|director|scientist|fellow|intern|counsel|officer|associate|coordinator|head|vp)\b/.test(text);
 
   return pathMatches && (textMatches || text.length > 5);
@@ -1132,7 +1136,7 @@ export function namesPosting(url: string): boolean {
   }
   if (ID_PARAMS.some(p => (u.searchParams.get(p) ?? "").trim() !== "")) return true;
   if (/^\d+$/.test((u.searchParams.get("currentJobId") ?? "").trim())) return true;
-  return u.pathname.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || UUID.test(seg));
+  return isWorkableShortcodePath(u.pathname) || u.pathname.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || UUID.test(seg));
 }
 
 /** Links that name postings need at least this many, and more than half the page's job links, to mark the rest as navigation. */
