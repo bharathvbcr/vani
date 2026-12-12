@@ -94,6 +94,7 @@ func TestAdapterStatsReachTheBoardFetch(t *testing.T) {
 		"adzuna short":          {adzunaFetch(adzuna.Stats{Listed: 40, Short: 3}), boardFetch{Short: 3}},
 		"ziprecruiter":          {zipRecruiterFetch(ziprecruiter.Stats{Listed: 30, Matched: 900, Windowed: true}), boardFetch{Windowed: true}},
 		"remoteok":              {remoteOKFetch(remoteok.Stats{Listed: 98, Windowed: true}), boardFetch{Windowed: true}},
+		"himalayas whole":       {himalayasFetch(himalayas.Stats{Listed: 20}), boardFetch{}},
 		"rippling":              {ripplingFetch(rippling.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
 		"workable":              {workableFetch(workable.Stats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
 		"detail":                {detailFetch(srcutil.DetailStats{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1, Held: 5, Bad: 6}), boardFetch{Deferred: 2, Gone: 3, Prefiltered: 4, Unanswered: 1}},
