@@ -291,6 +291,81 @@ func TestExpireScrapesRejectsOutOfRangeMaxAge(t *testing.T) {
 	}
 }
 
+// On-demand aggregator postings (hm, dc, ad) folded through ReconcilePartial
+// expire predictably through ExpireScrapes rather than 20h OrdinaryHold churn,
+// while scheduled Remote OK and employer ATS boards remain untouched.
+func TestExpireScrapesExpiresOnDemandAggregatorsAndRefreshesSighting(t *testing.T) {
+	l := openLedger(t)
+	rc := NewReconciler(l)
+
+	dcBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
+	dcKey, err := posting.DiceKey("dice", "46f0d513-ff59-4049-b4ab-9b45d8002fbe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcPost := posting.Posting{
+		Key: dcKey, ATS: posting.Dice, Company: "Acme", Title: "Staff ML Engineer",
+		Location: "Remote", URL: "https://www.dice.com/job-detail/46f0d513-ff59-4049-b4ab-9b45d8002fbe",
+		Description: "Build systems",
+	}
+	hmBoard := sources.Board{ATS: posting.Himalayas, Token: "himalayas", Company: "Himalayas"}
+	hmKey, err := posting.HimalayasKey("himalayas", "acme", "ml-engineer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hmPost := posting.Posting{
+		Key: hmKey, ATS: posting.Himalayas, Company: "Acme", Title: "ML Engineer",
+		Location: "Worldwide", Remote: true, URL: "https://himalayas.app/companies/acme/jobs/ml-engineer",
+		ApplyURL: "https://himalayas.app/companies/acme/jobs/ml-engineer?utm_source=api", Description: "Build models",
+	}
+	roBoard := sources.Board{ATS: posting.RemoteOK, Token: "remoteok", Company: "Remote OK"}
+	roKey, err := posting.RemoteOKKey("remoteok", "12345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roPost := posting.Posting{
+		Key: roKey, ATS: posting.RemoteOK, Company: "Globex", Title: "Backend Engineer",
+		Location: "Worldwide", Remote: true, URL: "https://remoteok.com/remote-jobs/12345", Description: "Go services",
+	}
+
+	if _, err := rc.ReconcilePartial(ctx, dcBoard, []posting.Posting{dcPost}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rc.ReconcilePartial(ctx, hmBoard, []posting.Posting{hmPost}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rc.Reconcile(ctx, roBoard, []posting.Posting{roPost}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-fetching dc on day 20 refreshes its sighting without closing hm.
+	day20 := t0.Add(20 * 24 * time.Hour)
+	rc = NewReconciler(l)
+	sum, err := rc.ReconcilePartial(ctx, dcBoard, []posting.Posting{dcPost}, day20)
+	if err != nil || sum.Refreshed != 1 {
+		t.Fatalf("day 20 dc refresh: sum=%+v err=%v, want Refreshed=1", sum, err)
+	}
+
+	// Day 31: hm defers (unwitnessed gap); dc is still fresh (refreshed on day 20); ro untouched.
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+	if err != nil || rep.Open != 2 || rep.Deferred != 1 || rep.Expired != 0 {
+		t.Fatalf("day 31: rep=%+v err=%v, want Open=2 Deferred=1 Expired=0", rep, err)
+	}
+
+	// Day 32: hm expires to Dead; dc and ro remain Live.
+	day32 := day31.Add(24 * time.Hour)
+	rep, err = ExpireScrapes(ctx, l, day32, ScrapeExpiryOptions{})
+	if err != nil || rep.Expired != 1 {
+		t.Fatalf("day 32: rep=%+v err=%v, want Expired=1", rep, err)
+	}
+	if r := rec(t, l, hmKey); r.Status != posting.Dead {
+		t.Fatalf("hm status = %s, want Dead", r.Status)
+	}
+	wantLive(t, l, dcKey)
+	wantLive(t, l, roKey)
+}
+
 func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 	// Long neutral description suitable for KeepAcrossEdit (>= 0.90 5-word Jaccard, no sensitive edits).
 	baseDesc := words("duty", 110) + " analytics platform."

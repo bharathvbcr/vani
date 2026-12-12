@@ -102,6 +102,10 @@ commands:
                              edits the watchlist
   logos refresh [--force]    fetch the icons of boards with a domain now (the daily run does it
                              too); --force refetches cached and recently failed ones
+  boards fetch <hm|dc|ad> [--search S]... [--filter name=value]... [--country C] [--max-postings N] [--dry-run] [--json]
+                             fetch postings on demand from Himalayas (hm), Dice (dc), or Adzuna (ad)
+                             and spool them into the jobs ingest inbox (staleness-expired, no 20h
+                             hold churn); --dry-run checks payload/paging without writing anything
   daemon                     run the scheduler in the foreground
   run-once [--json] [--advance N] [--workers N] [--board ATS:TOKEN]... [--list-only] [--no-digest] [--us-first]
                              run the pipeline once and write the digest; the flags change this
@@ -686,6 +690,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdWatchlist(args[1:])
 	case "logos":
 		cmdErr = e.cmdLogos(args[1:])
+	case "boards":
+		cmdErr = e.cmdBoards(args[1:])
 	case "daemon":
 		cmdErr = e.cmdDaemon(args[1:])
 	case "run-once":
@@ -934,6 +940,9 @@ func (e *env) cmdConfig(args []string) error {
 	}
 	cfg, err := e.loadConfig()
 	if err == nil {
+		for _, w := range scheduledJobBoardWarnings(cfg.Watchlist) {
+			fmt.Fprintf(e.stderr, "vani: warning: %s\n", w)
+		}
 		if note := adzunaKeyNote(cfg.Watchlist, os.Getenv); note != "" {
 			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
 		}

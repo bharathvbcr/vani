@@ -14,12 +14,18 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
-// boardKinds is every board kind vani can read: one per API adapter, plus
-// careers pages, whose adapter is built per run.
+// boardKinds is every board kind vani accepts in config / watchlist add:
+// scheduled API adapters, careers pages, and on-demand/legacy job boards.
 func boardKinds(t *testing.T) []string {
 	t.Helper()
 	srcs := apiSources(srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) { return srctest.Reply{}, false }))
-	kinds := []string{string(posting.Page)}
+	kinds := []string{
+		string(posting.Page),
+		string(posting.Himalayas),
+		string(posting.Dice),
+		string(posting.Adzuna),
+		string(posting.ZipRecruiter),
+	}
 	for a := range srcs {
 		kinds = append(kinds, string(a))
 	}

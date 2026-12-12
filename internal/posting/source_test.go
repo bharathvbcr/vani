@@ -115,6 +115,23 @@ func TestAggregatorRegistryHelpers(t *testing.T) {
 			t.Errorf("IsScrapeKey(%q) = %v, want %v", k, got, want)
 		}
 	}
+	for k, want := range map[Key]bool{
+		"hm:himalayas:acme:role-1":     true,
+		"dc:dice:1234":                 true,
+		"ad:us:9999":                   true,
+		"zr:ziprecruiter:abc":          true,
+		"pg:www-linkedin-com-scrape:1": true,
+		"ro:remoteok:42":               false,
+		"gh:acme:1":                    false,
+		"pg:acme:1":                    false,
+	} {
+		if got := IsStalenessKey(k); got != want {
+			t.Errorf("IsStalenessKey(%q) = %v, want %v", k, got, want)
+		}
+	}
+	if got := SourceOf("zr:ziprecruiter:legacy-1"); got.Name != "ZipRecruiter" {
+		t.Errorf("SourceOf(legacy zr) = %+v, want ZipRecruiter", got)
+	}
 }
 
 func TestSourceOfAllAggregators(t *testing.T) {

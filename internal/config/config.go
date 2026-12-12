@@ -34,7 +34,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/ibm"
 	"github.com/bharathvbcr/Vani/internal/sources/page"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
-	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 )
 
 const (
@@ -1370,12 +1369,10 @@ func ValidBoard(b sources.Board) error {
 		return fmt.Errorf("board (%s) token %q must be %s", b.ATS, b.Token, remoteok.Token)
 	}
 	if b.ATS == posting.ZipRecruiter {
-		// One MCP server on a fixed host; the token only names the board.
-		if b.Token != ziprecruiter.Token {
-			return fmt.Errorf("board (%s) token %q must be %s", b.ATS, b.Token, ziprecruiter.Token)
-		}
-		if err := ziprecruiter.CheckFilters(b.Filters); err != nil {
-			return fmt.Errorf("ziprecruiter board: %w", err)
+		// ZipRecruiter's MCP client was removed; keep legacy watchlist entries
+		// loadable so `vani config check` can warn without breaking config load.
+		if b.Token != "ziprecruiter" {
+			return fmt.Errorf("board (%s) token %q must be ziprecruiter", b.ATS, b.Token)
 		}
 	}
 	if b.ATS == posting.Dice {

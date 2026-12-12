@@ -27,11 +27,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -41,9 +44,12 @@ import (
 
 const (
 	// Token is the one board token: the API is one site.
-	Token     = "himalayas"
-	site      = "https://himalayas.app"
-	searchURL = site + "/jobs/api/search"
+	Token = "himalayas"
+	// Host is the API's one host; the optional API key is sent nowhere else.
+	Host          = "himalayas.app"
+	site          = "https://" + Host
+	apiPathPrefix = "/jobs/api/"
+	searchURL     = site + "/jobs/api/search"
 	// MaxPostings is the default board limit when Board.MaxPostings is zero,
 	// the union of its terms. At 20 rows a page it is 50 requests a term; a
 	// board may raise or lower it up to sources.MaxPostingsCeiling.
@@ -58,6 +64,9 @@ const (
 	// limit observed live (2026-11-24: 38 calls at 1/s hit HTTP 429 Retry-After 36s).
 	paceEvery  = 2 * time.Second
 	paceBudget = 45 * time.Minute
+	// maxAPIKey bounds an optional bearer API key in bytes.
+	maxAPIKey = 128
+	redacted  = "REDACTED"
 )
 
 // capFor is the board's listing limit: its max_postings, or MaxPostings.
@@ -71,12 +80,19 @@ func capFor(b sources.Board) (int, error) {
 	return b.MaxPostings, nil
 }
 
-// shortfall is how many rows of a counted query may be missing when the API's
-// last page ends empty (jobs closed mid-walk): a hundredth, at least one.
-func shortfall(count int) int { return max(1, count/100) }
+// approxShortfall is how many rows of an approximate totalCount may be missing
+// when a trailing page (page > 1) ends empty: Himalayas documents totalCount as
+// approximate, so up to 20% or one page (pageSize) is accepted while severe
+// truncation still fails with ErrShape.
+func approxShortfall(count int) int { return max(pageSize, count/5) }
 
-// ErrShape is a response whose layout is not the one this source knows.
-var ErrShape = errors.New("himalayas: unexpected search response")
+var (
+	// ErrShape is a response whose layout is not the one this source knows.
+	ErrShape = errors.New("himalayas: unexpected search response")
+	// ErrBadAPIKey is an API key containing whitespace, control characters,
+	// invalid UTF-8, or exceeding maxAPIKey bytes. The value is never echoed.
+	ErrBadAPIKey = errors.New("himalayas: the API key is malformed")
+)
 
 // slug is one path segment of a job page: lower-case letters and digits,
 // with '-' and '_' inside (never first or last), at most 300 characters. A
@@ -91,34 +107,104 @@ const slug = `[a-z0-9](?:[a-z0-9_-]{0,298}[a-z0-9])?`
 // guidRE is a job's page, the guid every row carries.
 var guidRE = regexp.MustCompile(`^https://himalayas\.app/companies/(` + slug + `)/jobs/(` + slug + `)$`)
 
-type source struct {
-	d    egress.Doer
-	now  func() time.Time
-	wait func(ctx context.Context, d time.Duration) error
-	opt  Options
-}
-
 // Stats counts what one List of a board did.
 type Stats struct {
 	Listed int `json:"listed"`
 	// Short is the rows the board's searches counted and did not list, within
-	// the allowance that keeps a search (shortfall), summed over its searches.
+	// the allowance that keeps a search (approxShortfall), summed over its searches.
 	Short int `json:"short,omitempty"`
 }
 
-// Options are what NewWith adds to New.
+// Options configure the Himalayas source (NewWith).
 type Options struct {
+	// APIKey, when set, returns the optional Himalayas bearer token
+	// (Authorization: Bearer <key>). Nil or returning "" sends keyless requests.
+	APIKey func(ctx context.Context) (string, error)
+	// Wait spaces requests (paceEvery); nil is srcutil.Sleep.
+	Wait func(ctx context.Context, d time.Duration) error
 	// Report, when set, receives a listed board's counts; a board that fails
 	// is not reported.
 	Report func(sources.Board, Stats)
 }
 
-// New returns the Himalayas source, sending requests through d.
+type source struct {
+	d    egress.Doer
+	opt  Options
+	now  func() time.Time
+	wait func(ctx context.Context, d time.Duration) error
+}
+
+// New returns the keyless Himalayas source, sending requests through d.
 func New(d egress.Doer) sources.Source { return NewWith(d, Options{}) }
 
-// NewWith is New with Options.
+// NewWith returns the Himalayas source configured with o, sending requests through d.
 func NewWith(d egress.Doer, o Options) sources.Source {
-	return &source{d: d, now: time.Now, wait: srcutil.Sleep, opt: o}
+	wait := o.Wait
+	if wait == nil {
+		wait = srcutil.Sleep
+	}
+	return &source{d: d, opt: o, now: time.Now, wait: wait}
+}
+
+func validateAPIKey(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	switch {
+	case len(v) > maxAPIKey:
+		return "", fmt.Errorf("%w: over %d bytes", ErrBadAPIKey, maxAPIKey)
+	case !utf8.ValidString(v):
+		return "", fmt.Errorf("%w: not valid UTF-8", ErrBadAPIKey)
+	case strings.IndexFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
+		return "", fmt.Errorf("%w: holds whitespace or a control character", ErrBadAPIKey)
+	}
+	return v, nil
+}
+
+type keyDoer struct {
+	inner egress.Doer
+	key   string
+}
+
+func (k *keyDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil || req.URL.Scheme != "https" || req.URL.Host != Host || !strings.HasPrefix(req.URL.Path, apiPathPrefix) {
+		return nil, errors.New("himalayas: refusing to send API key to unexpected endpoint")
+	}
+	clone := req.Clone(ctx)
+	clone.Header.Set("Authorization", "Bearer "+k.key)
+	resp, err := k.inner.Do(ctx, clone)
+	if err != nil {
+		return nil, k.scrub(err)
+	}
+	if resp != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Header.Del("Location")
+	}
+	return resp, nil
+}
+
+func (k *keyDoer) scrub(err error) error {
+	if err == nil || k == nil || k.key == "" {
+		return err
+	}
+	msg := k.scrubString(err.Error())
+	if msg == err.Error() {
+		return err
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return &url.Error{Op: ue.Op, URL: k.scrubString(ue.URL), Err: k.scrub(ue.Err)}
+	}
+	return errors.New(msg)
+}
+
+func (k *keyDoer) scrubString(s string) string {
+	for _, needle := range []string{k.key, url.QueryEscape(k.key), url.PathEscape(k.key)} {
+		if needle != "" {
+			s = strings.ReplaceAll(s, needle, redacted)
+		}
+	}
+	return s
 }
 
 func (*source) ATS() posting.ATS { return posting.Himalayas }
@@ -168,6 +254,22 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, fmt.Errorf("himalayas %q: %w", b.Token, err)
 	}
+	doer := s.d
+	var kd *keyDoer
+	if s.opt.APIKey != nil {
+		raw, err := s.opt.APIKey(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("himalayas %q: reading API key: %w", b.Token, err)
+		}
+		key, err := validateAPIKey(raw)
+		if err != nil {
+			return nil, fmt.Errorf("himalayas %q: %w", b.Token, err)
+		}
+		if key != "" {
+			kd = &keyDoer{inner: s.d, key: key}
+			doer = kd
+		}
+	}
 	seen := s.now()
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
 	var out []posting.Posting
@@ -175,9 +277,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
-		jobs, missed, err := s.search(ctx, pace, term, b.Filters, limit)
+		jobs, missed, err := s.search(ctx, doer, pace, term, b.Filters, limit)
 		if err != nil {
-			return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err)
+			return nil, kd.scrub(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err))
 		}
 		short += missed
 		rows.Add(len(jobs))
@@ -239,14 +341,16 @@ func pageURL(term string, filters map[string][]string, page int) string {
 	return searchURL + "?" + q.Encode()
 }
 
-// search pages one term to its total. A total over limit fails before
-// any further page; terms that overlap are judged on their union by List.
-// Page 1's totalCount is a floor on the walk (target = max(want, total)), so a
-// later page with a lower totalCount cannot truncate the listing while a higher
-// totalCount still extends it: rows shifted onto a page already read are
-// dropped as repeats once their GUID validates, and a page that adds nothing
-// while target is still unmet is ErrShape.
-func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]srcutil.DecodedRow[job], int, error) {
+// search pages one term to its approximate total. A total over limit fails
+// before any further page; terms that overlap are judged on their union by
+// List. Page 1's totalCount is a floor on the walk (target = max(want, total)),
+// so a later page with a lower totalCount cannot truncate the listing while a
+// higher totalCount still extends it. Because Himalayas documents totalCount as
+// approximate, an empty trailing page (page > 1, len(jobs) == 0) within
+// approxShortfall of target ends the walk cleanly and reports the missed count;
+// a non-empty repeating page or a severely truncated listing still fails with
+// ErrShape.
+func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]srcutil.DecodedRow[job], int, error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
 	want := 0 // what page 1 promised
@@ -256,7 +360,7 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 			return nil, 0, err
 		}
 		var resp response
-		if err := srcutil.GetJSON(ctx, s.d, pageURL(term, filters, page), &resp); err != nil {
+		if err := srcutil.GetJSON(ctx, d, pageURL(term, filters, page), &resp); err != nil {
 			return nil, 0, err
 		}
 		if resp.TotalCount == nil || *resp.TotalCount < 0 || resp.Jobs == nil {
@@ -294,7 +398,7 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 		if len(out) >= target {
 			return out, 0, nil
 		}
-		if len(resp.Jobs) == 0 && target-len(out) <= shortfall(target) {
+		if page > 1 && len(resp.Jobs) == 0 && target-len(out) <= approxShortfall(target) {
 			return out, target - len(out), nil
 		}
 		if added == 0 {

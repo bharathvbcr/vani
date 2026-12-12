@@ -127,7 +127,8 @@ and work while a run holds the ledger.
 **Change setup:**
 
 - `vani init` writes a config and refuses to overwrite one.
-- `vani watchlist add|remove|domain|icon` edits the boards (job boards too: `hm`, `ro`, `zr`, `dc`, and `ad` with the owner's Adzuna key; Indeed has no board, see `skills/indeed-to-vani`) (`watchlist remove` writes a tombstone so the next run closes open postings unless `--keep-postings` is passed; `--close-postings` closes postings for an already-removed board).
+- `vani watchlist add|remove|domain|icon` edits the boards (company ATS boards plus Remote OK `ro`; multi-employer job boards `hm`, `dc`, and `ad` are fetched on demand via `vani boards fetch`, `zr` is retired from scheduled polling, and Indeed has no board, see `skills/indeed-to-vani`) (`watchlist remove` writes a tombstone so the next run closes open postings unless `--keep-postings` is passed; `--close-postings` closes postings for an already-removed board).
+- `vani boards fetch hm|dc|ad` fetches a multi-employer job board on demand through `egress.Doer` and ingests normalized postings into the `jobs ingest` inbox (using scrape staleness expiry instead of scheduled absence holds). Supports `--search`, `--filter`, `--country`, `--max-postings`, `--dry-run` (verifies Adzuna payload, pagination, `count`, and `redirect_url` stability without leaking credentials), and `--json`.
 - `vani watchlist discover` reads a third-party site and never edits the watchlist, except
   `--profile --add N`, which adds the top N corroborated new boards (ask the owner first).
 - `vani config motivation|exclude [--set]` reads or replaces those config fields. For `exclude`, prefer

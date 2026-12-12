@@ -10,8 +10,9 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
-// Every board kind the config accepts has an adapter, so a valid board is
-// never skipped with "no adapter". Careers pages get theirs per run.
+// Every scheduled board kind the config accepts has an adapter, while
+// on-demand/retired job boards (hm, dc, ad, zr) are excluded from scheduled
+// apiSources. Careers pages get theirs per run.
 func TestEveryAcceptedBoardKindHasAnAdapter(t *testing.T) {
 	srcs := apiSources(srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) { return srctest.Reply{}, false }))
 	for _, a := range []posting.ATS{posting.Greenhouse, posting.Lever, posting.Ashby, posting.Workday,
@@ -26,6 +27,10 @@ func TestEveryAcceptedBoardKindHasAnAdapter(t *testing.T) {
 		case a == posting.Page:
 			if !accepted || has {
 				t.Errorf("pg: accepted %v, api adapter %v; want accepted with a per-run adapter", accepted, has)
+			}
+		case a == posting.Himalayas || a == posting.Dice || a == posting.Adzuna || a == posting.ZipRecruiter:
+			if has {
+				t.Errorf("%s: must not be in scheduled apiSources (on-demand/retired)", a)
 			}
 		case accepted != has:
 			t.Errorf("%s: config accepts %v, adapter %v", a, accepted, has)

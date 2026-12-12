@@ -467,7 +467,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				return s, err
 			}
 			s.Refreshed++
-		case !full && !closed(rec.Status) && posting.IsScrapeKey(p.Key):
+		case !full && !closed(rec.Status) && posting.IsStalenessKey(p.Key):
 			// A re-scraped open posting with unchanged text and fields: record
 			// a fresh sighting once at least OrdinaryHold has passed since its
 			// last sighting, so re-scraping resets the staleness window while
@@ -512,9 +512,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 }
 
 // stampScrapeSighting sets ScrapeSeenAtKey to stampOf(now) on e when it is an
-// event for an open pg:*-scrape:* posting reconciled via ReconcilePartial.
+// event for an open staleness-managed posting (pg:*-scrape:* or on-demand
+// board) reconciled via ReconcilePartial.
 func stampScrapeSighting(e *ledger.Event, full bool, now time.Time) {
-	if full || closed(e.Status) || !posting.IsScrapeKey(e.Key) {
+	if full || closed(e.Status) || !posting.IsStalenessKey(e.Key) {
 		return
 	}
 	if e.Annotations == nil {

@@ -104,6 +104,25 @@ func IsScrapeKey(k Key) bool {
 	return len(parts) == 3 && strings.HasSuffix(strings.ToLower(parts[1]), ScrapeSuffix)
 }
 
+// IsOnDemandBoardKey reports whether k belongs to a multi-employer job board
+// that is fetched on demand (or retired from scheduled polling) rather than
+// polled on a schedule: Himalayas, Dice, Adzuna, or ZipRecruiter.
+func IsOnDemandBoardKey(k Key) bool {
+	switch k.ATS() {
+	case Himalayas, Dice, Adzuna, ZipRecruiter:
+		return true
+	}
+	return false
+}
+
+// IsStalenessKey reports whether k expires through staleness rules
+// (pipeline.ExpireScrapes) rather than scheduled board absence reconciliation:
+// browser scrapes (pg:*-scrape:*) and on-demand job board postings (hm, dc,
+// ad, zr).
+func IsStalenessKey(k Key) bool {
+	return IsScrapeKey(k) || IsOnDemandBoardKey(k)
+}
+
 // SourceOf is k's Source: the job board behind a job-board key (hm, ro, zr,
 // dc, ad) or a scraped aggregator key (pg:*-scrape:* matching aggregatorHosts),
 // else the zero Source.

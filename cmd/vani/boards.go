@@ -372,11 +372,16 @@ func launchBoardFetches(ctx context.Context, watchlist []sources.Board, srcs map
 	for i, b := range watchlist {
 		if _, ok := srcs[b.ATS]; !ok {
 			why := fmt.Sprintf("no adapter for %s", b.ATS)
-			if b.ATS == posting.Page {
+			switch b.ATS {
+			case posting.Page:
 				why = "careers-page source disabled this run"
 				if pageErr != nil {
 					why += ": " + pageErr.Error()
 				}
+			case posting.Himalayas, posting.Dice, posting.Adzuna:
+				why = fmt.Sprintf("on-demand board (not polled on a schedule; use vani boards fetch %s)", b.ATS)
+			case posting.ZipRecruiter:
+				why = "ZipRecruiter polling removed (use the browser extension with vani jobs ingest)"
 			}
 			warnf("board %s/%s: %s; skipped", b.ATS, b.Token, why)
 			results[i] <- listFetch{kind: fetchSkipped, why: why}
