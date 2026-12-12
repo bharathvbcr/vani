@@ -1275,7 +1275,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         if (frame !== 0 && top && isMissingResume(r) && resumeKey(top)) return open(top);
         return withoutResumeBytes(r);
       }
-      return popupResumePreview(claimed(msg, "key"), ctx.tabId);
+      const key = claimed(msg, "key");
+      if (ctx.kind === "extensionTab" && ctx.tabId === undefined && key && key.length > 0) {
+        return withoutResumeBytes(await runResume({ type: "resumeOpen", url: key }, native));
+      }
+      return popupResumePreview(key, ctx.tabId);
     }
     case "resumeShow": {
       // The page already holds this PDF (it just built or chose it). Check it before the host sees it.
