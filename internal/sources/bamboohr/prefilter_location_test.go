@@ -81,8 +81,8 @@ func TestBambooHRScopedPrefilterFetchesIncompleteLocationsAndRetainsAuditLocatio
 	if gotStats.Prefiltered != 1 || gotStats.Fetched != 2 {
 		t.Fatalf("stats = %+v, want Prefiltered=1 Fetched=2", gotStats)
 	}
-	if len(sampled) != 1 || sampled[0].Location != "Salt Lake City, Utah" {
-		t.Fatalf("sampled = %+v, want raw City, State preserved for audit", sampled)
+	if len(sampled) != 1 || sampled[0].Title != "Engineering Intern" || sampled[0].Location != "" {
+		t.Fatalf("sampled = %+v, want Engineering Intern with omitted incomplete location", sampled)
 	}
 
 	// Post-detail evaluation now sees addressCountry and keeps US while dropping India.

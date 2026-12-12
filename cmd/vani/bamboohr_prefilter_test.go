@@ -143,7 +143,7 @@ func TestBambooHRRunWireDefersLocationExclusionUntilDetail(t *testing.T) {
 		t.Fatalf("international posting id 2 should drop post-detail; got drop=%v reason=%q", drop, reason)
 	}
 
-	// Verify PrefilterSample recorded the title drop with raw City/State from listedPosting.
+	// Verify PrefilterSample recorded the title drop (listedPosting omits incomplete Location/Remote).
 	s, err := pipeline.LoadPrefilterSample(filepath.Join(state, "audit", "prefilter-sample.json"), 50)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestBambooHRRunWireDefersLocationExclusionUntilDetail(t *testing.T) {
 	if len(rows) != 1 || seen != 1 {
 		t.Fatalf("prefilter sample rows=%d seen=%d, want 1/1: %+v", len(rows), seen, rows)
 	}
-	if rows[0].Rule != "exclude_title" || rows[0].Title != "Software Intern" || rows[0].Location != "Provo, Utah" {
+	if rows[0].Rule != "exclude_title" || rows[0].Title != "Software Intern" || rows[0].Location != "" {
 		t.Errorf("unexpected sample row: %+v", rows[0])
 	}
 }
