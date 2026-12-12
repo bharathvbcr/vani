@@ -330,7 +330,7 @@ func (d DetailStep) isTerminalErr(err error) bool {
 	if d.Gone != nil && errors.Is(err, d.Gone) {
 		return false
 	}
-	if d.BadRow != nil && d.BadRow(err) {
+	if d.isBadRow(err) {
 		return false
 	}
 	return !Transient(err)
