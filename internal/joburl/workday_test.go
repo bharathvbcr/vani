@@ -36,16 +36,16 @@ func TestWorkdayPostingFoldsRoutes(t *testing.T) {
 func TestWorkdayPostingPreservesQueryAndIntermediateIDs(t *testing.T) {
 	const host = "https://acme.wd5.myworkdayjobs.com"
 	for in, want := range map[string]string{
-		host + "/careers/job/Austin/Engineer_JR1?jid=7":                                  host + "/careers/job/Engineer_JR1?jid=7",
-		host + "/en-US/careers/job/Austin-TX/Senior-Software-Engineer?req_id=1001":       host + "/careers/job/Senior-Software-Engineer?req_id=1001",
-		host + "/en-US/careers/job/Austin-TX/Senior-Software-Engineer?req_id=2002":       host + "/careers/job/Senior-Software-Engineer?req_id=2002",
-		host + "/careers/details/Senior-Software-Engineer?req_id=1001":                   host + "/careers/job/Senior-Software-Engineer?req_id=1001",
-		host + "/careers/job/JR-1001/Senior-Software-Engineer":                           host + "/careers/job/JR-1001/Senior-Software-Engineer",
-		host + "/careers/job/JR-2002/Senior-Software-Engineer":                           host + "/careers/job/JR-2002/Senior-Software-Engineer",
-		host + "/en-US/careers/job/Austin-TX/JR-1001/Senior-Software-Engineer/apply":     host + "/careers/job/JR-1001/Senior-Software-Engineer",
-		host + "/careers/job/Austin-78701/REQ_42/Senior-Software-Engineer":               host + "/careers/job/REQ_42/Senior-Software-Engineer",
-		host + "/careers/job/London-EC2A-2BA/R0047006-1/Senior-Software-Engineer":        host + "/careers/job/R0047006-1/Senior-Software-Engineer",
-		host + "/careers/job/123456/Senior-Software-Engineer":                            host + "/careers/job/123456/Senior-Software-Engineer",
+		host + "/careers/job/Austin/Engineer_JR1?jid=7":                                     host + "/careers/job/Engineer_JR1?jid=7",
+		host + "/en-US/careers/job/Austin-TX/Senior-Software-Engineer?req_id=1001":          host + "/careers/job/Senior-Software-Engineer?req_id=1001",
+		host + "/en-US/careers/job/Austin-TX/Senior-Software-Engineer?req_id=2002":          host + "/careers/job/Senior-Software-Engineer?req_id=2002",
+		host + "/careers/details/Senior-Software-Engineer?req_id=1001":                      host + "/careers/job/Senior-Software-Engineer?req_id=1001",
+		host + "/careers/job/JR-1001/Senior-Software-Engineer":                              host + "/careers/job/JR-1001/Senior-Software-Engineer",
+		host + "/careers/job/JR-2002/Senior-Software-Engineer":                              host + "/careers/job/JR-2002/Senior-Software-Engineer",
+		host + "/en-US/careers/job/Austin-TX/JR-1001/Senior-Software-Engineer/apply":        host + "/careers/job/JR-1001/Senior-Software-Engineer",
+		host + "/careers/job/Austin-78701/REQ_42/Senior-Software-Engineer":                  host + "/careers/job/REQ_42/Senior-Software-Engineer",
+		host + "/careers/job/London-EC2A-2BA/R0047006-1/Senior-Software-Engineer":           host + "/careers/job/R0047006-1/Senior-Software-Engineer",
+		host + "/careers/job/123456/Senior-Software-Engineer":                               host + "/careers/job/123456/Senior-Software-Engineer",
 		host + "/careers/job/942e0930-5641-4c9a-9f8e-0123456789ab/Senior-Software-Engineer": host + "/careers/job/942e0930-5641-4c9a-9f8e-0123456789ab/Senior-Software-Engineer",
 	} {
 		if got, ok := WorkdayPosting(in); !ok || got != want {
