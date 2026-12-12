@@ -831,6 +831,60 @@ func TestLooksLikeBotWallAndPlaceholderShell(t *testing.T) {
 			wantPlaceholder: false,
 		},
 		{
+			name:            "short security role mentioning ddos protection",
+			doc:             `<html><head><title>Security Engineer</title></head><body><main><h1>Security Engineer</h1><p>Own our global DDoS protection infrastructure and edge telemetry.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "short security role mentioning bot protection in title and body",
+			doc:             `<html><head><title>Staff Engineer - Bot Protection</title></head><body><main><h1>Staff Engineer - Bot Protection</h1><p>Build detection rules for our bot protection platform.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "short security role mentioning captcha",
+			doc:             `<html><head><title>Anti-Abuse Engineer</title></head><body><main><h1>Anti-Abuse Engineer</h1><p>Design privacy-preserving CAPTCHA alternatives for web and mobile.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "short web role mentioning without javascript",
+			doc:             `<html><head><title>Frontend Engineer</title></head><body><main><h1>Frontend Engineer</h1><p>Build progressive web experiences that work gracefully without JavaScript.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "short web role mentioning requires javascript",
+			doc:             `<html><head><title>Web Platform Engineer</title></head><body><main><h1>Web Platform Engineer</h1><p>Migrate legacy flows that currently requires JavaScript to server rendering.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "short operations role mentioning please wait in prose",
+			doc:             `<html><head><title>Operations Coordinator</title></head><body><main><h1>Operations Coordinator</h1><p>Manage onboarding schedules; please wait for IT signoff before shipping hardware.</p></main></body></html>`,
+			wantBotWall:     false,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "standalone please wait placeholder shell",
+			doc:             `<html><head><title>Please wait...</title></head><body><div id="root">Please wait...</div></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: true,
+		},
+		{
+			name:            "corroborated ambiguous bot wall with challenge title",
+			doc:             `<html><head><title>Access Denied</title></head><body><main><h1>Access Denied</h1><p>Unusual traffic detected from your network.</p></main></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: false,
+		},
+		{
+			name:            "corroborated ambiguous bot wall with two distinct indicators",
+			doc:             `<html><head><title>Careers</title></head><body><main><p>Unusual traffic detected. Complete human verification to continue.</p></main></body></html>`,
+			wantBotWall:     true,
+			wantPlaceholder: false,
+		},
+		{
 			name:            "unterminated title hostile input",
 			doc:             `<html><head><title>Just a moment` + strings.Repeat("!", 2000),
 			wantBotWall:     false,
@@ -978,6 +1032,79 @@ func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 		}
 		if len(got) != 1 || got[0].Title != "Staff Security Engineer" || !strings.Contains(got[0].Description, "DDoS protection") {
 			t.Fatalf("unexpected posting: %+v", got)
+		}
+	})
+
+	t.Run("short non-JSON-LD security and web postings succeed", func(t *testing.T) {
+		secURL := "https://careers.example.com/jobs/sec-1"
+		webURL := "https://careers.example.com/jobs/web-2"
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/sec-1", "/jobs/web-2"))},
+			secURL: {
+				HTML: []byte(`<html><head><title>Security Engineer</title></head><body><main><h1>Security Engineer</h1><p>Own our global DDoS protection infrastructure and telemetry.</p></main></body></html>`),
+			},
+			webURL: {
+				HTML: []byte(`<html><head><title>Frontend Engineer</title></head><body><main><h1>Frontend Engineer</h1><p>Build accessible web apps that work without JavaScript.</p></main></body></html>`),
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), board())
+		if err != nil {
+			t.Fatalf("short security/web postings failed: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("got %d postings, want 2: %+v", len(got), got)
+		}
+		if got[0].Title != "Security Engineer" || !strings.Contains(got[0].Description, "DDoS protection") {
+			t.Fatalf("unexpected security posting: %+v", got[0])
+		}
+		if got[1].Title != "Frontend Engineer" || !strings.Contains(got[1].Description, "without JavaScript") {
+			t.Fatalf("unexpected web posting: %+v", got[1])
+		}
+	})
+
+	t.Run("owner-extracted clean fields succeed even when surrounding page looks like a shell", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: ".job-title", Description: ".job-desc", Location: ".job-loc"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1"))},
+			goodURL: {
+				HTML: []byte(`<html><head><title>Loading...</title></head><body><div class="banner">Loading jobs...</div><main><h1 class="job-title">Security Engineer</h1><div class="job-desc">Own our CAPTCHA pipeline and edge rate limits.</div></main></body></html>`),
+				Extracted: map[string]string{
+					"title":       "Security Engineer",
+					"description": "Own our CAPTCHA pipeline and edge rate limits.",
+					"location":    "Remote",
+				},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if err != nil {
+			t.Fatalf("owner-extracted posting failed: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "Security Engineer" || got[0].Location != "Remote" || !strings.Contains(got[0].Description, "CAPTCHA") {
+			t.Fatalf("unexpected posting: %+v", got)
+		}
+	})
+
+	t.Run("corroborated bot wall with generic CSS extractors fails with ErrBotChallenge", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: "h1", Description: "p"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/wall-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			wallURL: {
+				HTML: []byte(`<html><head><title>Access Denied</title></head><body><main><h1>Access Denied</h1><p>You do not have permission to access this page.</p></main></body></html>`),
+				Extracted: map[string]string{
+					"title":       "Access Denied",
+					"description": "You do not have permission to access this page.",
+				},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if n := countRichCalls(r, wallURL); n != 1 {
+			t.Fatalf("bot wall posting fetched %d times, want 1 (must not retry)", n)
 		}
 	})
 }
