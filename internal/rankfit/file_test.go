@@ -53,6 +53,76 @@ func TestFileRoundTripAndApply(t *testing.T) {
 	}
 }
 
+func TestSlotCalibrationFileRoundTripAndApply(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "rank", "weights.json")
+	in := File{
+		V:        FileVersion,
+		FittedAt: t0,
+		SlotCalibration: map[string]map[string]jobinsight.Calibration{
+			"d1-ultra": {"role_fit": {A: 0.9, B: -0.1, UsesP: true}},
+		},
+	}
+	if err := Write(path, in); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := jobinsight.DefaultWeights()
+	w := f.Apply(base)
+	if got := w.SlotCalibration[jobinsight.CalibrationKey{Backend: "d1-ultra", Slot: "role_fit"}]; got != (jobinsight.Calibration{A: 0.9, B: -0.1, UsesP: true}) {
+		t.Errorf("slot calibration not applied: %+v", w.SlotCalibration)
+	}
+	if len(base.SlotCalibration) != 0 {
+		t.Errorf("Apply wrote into base's slot calibration map: %+v", base.SlotCalibration)
+	}
+	if w.Semantic != base.Semantic {
+		t.Errorf("slot-calibration-only file changed the shares")
+	}
+}
+
+// TestSlotCalibrationAndDomainFitKnobsRoundTrip guards the merge of the
+// rankfit lane (slot_calibration) and the triage lane (use_domain_fit,
+// neutralize_spared_fit): Write and Load must carry all of them together.
+func TestSlotCalibrationAndDomainFitKnobsRoundTrip(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "rank", "weights.json")
+	in := File{
+		V:        FileVersion,
+		FittedAt: t0,
+		SlotCalibration: map[string]map[string]jobinsight.Calibration{
+			"d1-ultra": {"role_fit": {A: 0.9, B: -0.1, UsesP: true}},
+		},
+		SpareSeniorityMismatch: []string{"senior"},
+		UseDomainFit:           true,
+		NeutralizeSparedFit:    true,
+	}
+	if err := Write(path, in); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.UseDomainFit || !f.NeutralizeSparedFit || len(f.SpareSeniorityMismatch) != 1 {
+		t.Errorf("domain-fit knobs lost in round trip: %+v", f)
+	}
+	w := f.Apply(jobinsight.DefaultWeights())
+	if !w.UseDomainFit || !w.NeutralizeSparedFit {
+		t.Errorf("domain-fit knobs not applied: UseDomainFit=%v NeutralizeSparedFit=%v", w.UseDomainFit, w.NeutralizeSparedFit)
+	}
+	if got := w.SlotCalibration[jobinsight.CalibrationKey{Backend: "d1-ultra", Slot: "role_fit"}]; got != (jobinsight.Calibration{A: 0.9, B: -0.1, UsesP: true}) {
+		t.Errorf("slot calibration lost beside the domain-fit knobs: %+v", w.SlotCalibration)
+	}
+	// A file carrying only use_domain_fit is still a valid file.
+	only := File{V: FileVersion, FittedAt: t0, UseDomainFit: true}
+	if err := only.Validate(); err != nil {
+		t.Errorf("use_domain_fit-only file refused: %v", err)
+	}
+}
+
 func TestLoadRefusesDefectiveFiles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -68,24 +138,30 @@ func TestLoadRefusesDefectiveFiles(t *testing.T) {
 		t.Fatalf("a good file: %v", err)
 	}
 	for name, body := range map[string]string{
-		"empty":           ``,
-		"not json":        `weights`,
-		"version 2":       strings.Replace(ok, `"v":1`, `"v":2`, 1),
-		"no version":      strings.Replace(ok, `"v":1,`, ``, 1),
-		"no fitted_at":    strings.Replace(ok, `"fitted_at":"2026-10-20T12:00:00Z",`, ``, 1),
-		"nothing fitted":  `{"v":1,"fitted_at":"2026-10-20T12:00:00Z"}`,
-		"negative share":  strings.Replace(ok, `"fit":0.3`, `"fit":-0.3`, 1),
-		"huge share":      strings.Replace(ok, `"fit":0.3`, `"fit":1e300`, 1),
-		"overflow share":  strings.Replace(ok, `"fit":0.3`, `"fit":1e400`, 1),
-		"string share":    strings.Replace(ok, `"fit":0.3`, `"fit":"NaN"`, 1),
-		"all zero":        `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","shares":{"fit":0,"coverage":0,"semantic":0,"keyword":0,"title":0,"employer":0,"kb_match":0}}`,
-		"unknown field":   strings.Replace(ok, `"v":1,`, `"v":1,"gate_exp":2,`, 1),
-		"trailing data":   ok + `{}`,
-		"two documents":   ok + "\n" + ok,
-		"runaway calib":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","calibration":{"d1-ultra":{"a":80,"b":0,"uses_p":true}}}`,
-		"empty backend":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","calibration":{" ":{"a":1,"b":0,"uses_p":true}}}`,
-		"control backend": "{\"v\":1,\"fitted_at\":\"2026-10-20T12:00:00Z\",\"calibration\":{\"d1\\u001b\":{\"a\":1,\"b\":0,\"uses_p\":true}}}",
-		"oversized":       ok[:len(ok)-1] + `,"report":{"labels":1,"platt_refused":{"` + strings.Repeat("x", MaxFileBytes) + `":1}}}`,
+		"empty":            ``,
+		"not json":         `weights`,
+		"version 2":        strings.Replace(ok, `"v":1`, `"v":2`, 1),
+		"no version":       strings.Replace(ok, `"v":1,`, ``, 1),
+		"no fitted_at":     strings.Replace(ok, `"fitted_at":"2026-10-20T12:00:00Z",`, ``, 1),
+		"nothing fitted":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z"}`,
+		"negative share":   strings.Replace(ok, `"fit":0.3`, `"fit":-0.3`, 1),
+		"huge share":       strings.Replace(ok, `"fit":0.3`, `"fit":1e300`, 1),
+		"overflow share":   strings.Replace(ok, `"fit":0.3`, `"fit":1e400`, 1),
+		"string share":     strings.Replace(ok, `"fit":0.3`, `"fit":"NaN"`, 1),
+		"all zero":         `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","shares":{"fit":0,"coverage":0,"semantic":0,"keyword":0,"title":0,"employer":0,"kb_match":0}}`,
+		"unknown field":    strings.Replace(ok, `"v":1,`, `"v":1,"gate_exp":2,`, 1),
+		"trailing data":    ok + `{}`,
+		"two documents":    ok + "\n" + ok,
+		"runaway calib":    `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","calibration":{"d1-ultra":{"a":80,"b":0,"uses_p":true}}}`,
+		"negative slope":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","calibration":{"d1-ultra":{"a":-0.5,"b":0,"uses_p":true}}}`,
+		"neg slot slope":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{"role_fit":{"a":-0.1,"b":0,"uses_p":true}}}}`,
+		"kb_match slot":    `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{"kb_match":{"a":0.5,"b":0,"uses_p":true}}}}`,
+		"unknown slot":     `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{"bogus":{"a":0.5,"b":0,"uses_p":true}}}}`,
+		"empty slot map":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{}}}`,
+		"unknown slot fld": `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{"role_fit":{"a":0.5,"b":0,"uses_p":true,"extra":1}}}}`,
+		"empty backend":    `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","calibration":{" ":{"a":1,"b":0,"uses_p":true}}}`,
+		"control backend":  "{\"v\":1,\"fitted_at\":\"2026-10-20T12:00:00Z\",\"calibration\":{\"d1\\u001b\":{\"a\":1,\"b\":0,\"uses_p\":true}}}",
+		"oversized":        ok[:len(ok)-1] + `,"report":{"labels":1,"platt_refused":{"` + strings.Repeat("x", MaxFileBytes) + `":1}}}`,
 	} {
 		if _, err := Load(write(strings.ReplaceAll(name, " ", "_")+".json", body)); err == nil {
 			t.Errorf("%s: accepted", name)

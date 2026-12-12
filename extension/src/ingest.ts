@@ -16,14 +16,14 @@ export interface IngestJob {
 export interface IngestPage { url: string; title: string }
 
 export const MAX_INGEST_JOBS = 200;
-const MAX_TITLE = 300;
-const MAX_COMPANY = 200;
-const MAX_LOCATION = 200;
-const MAX_URL = 2048;
+export const MAX_TITLE = 300;
+export const MAX_COMPANY = 200;
+export const MAX_LOCATION = 200;
+export const MAX_URL = 2048;
 /** The most text of a posting Vani takes (bytes); it becomes the daemon's `Posting.Description`. */
 export const MAX_SNIPPET = 4000;
-const MAX_POSTED = 64;
-const MAX_PAGE_TITLE = 300;
+export const MAX_POSTED = 64;
+export const MAX_PAGE_TITLE = 300;
 
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
 

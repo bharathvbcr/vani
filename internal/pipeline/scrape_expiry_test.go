@@ -291,7 +291,166 @@ func TestExpireScrapesRejectsOutOfRangeMaxAge(t *testing.T) {
 	}
 }
 
-func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
+// A 31-day-old scrape deferred by ExpireScrapes updates LastEvent to now for
+// ClockWindow tracking while keeping LastSeenAt at its original sighting, so
+// SurfaceVisibility keeps it in VisibilityPartialStale.
+func TestExpireScrapesDeferralKeepsVisibilityPartialStale(t *testing.T) {
+	l := openLedger(t)
+	rc := NewReconciler(l)
+	b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5001", "Staff Engineer")
+
+	if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+		t.Fatal(err)
+	}
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deferred != 1 || rep.Expired != 0 {
+		t.Fatalf("day 31: %+v, want Deferred=1 Expired=0", rep)
+	}
+	r := rec(t, l, p.Key)
+	if !r.LastEvent.Equal(day31) {
+		t.Fatalf("LastEvent = %v, want %v", r.LastEvent, day31)
+	}
+	if !r.LastSeenAt.Equal(t0) {
+		t.Fatalf("LastSeenAt = %v, want original sighting %v", r.LastSeenAt, t0)
+	}
+	if r.Annotations[ScrapeSeenAtKey] != "" {
+		t.Fatalf("deferral should not write %s annotation, got %q", ScrapeSeenAtKey, r.Annotations[ScrapeSeenAtKey])
+	}
+	if got := SurfaceVisibility(r, VisibilityOptions{Now: day31}); got != VisibilityPartialStale {
+		t.Fatalf("SurfaceVisibility after deferral = %q, want %q", got, VisibilityPartialStale)
+	}
+}
+
+// A future-dated or pre-FirstSeen LastSeenAt fails safe in ExpireScrapes (never expired or deferred).
+func TestExpireScrapesOutOfBoundsLastSeenAtFailsSafe(t *testing.T) {
+	t.Run("future", func(t *testing.T) {
+		l := openLedger(t)
+		_, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5002", "Future Seen Role")
+		day31 := t0.Add(31 * 24 * time.Hour)
+		future := day31.Add(MaxStampAhead + time.Hour)
+
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0, SeenAt: future, Key: p.Key, Status: posting.Live, Posting: &p,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("future LastSeenAt: %+v, want Expired=0 Deferred=0", rep)
+		}
+		wantLive(t, l, p.Key)
+	})
+
+	t.Run("pre_first_seen", func(t *testing.T) {
+		l := openLedger(t)
+		_, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5003", "Pre-FirstSeen Role")
+		// Record FirstSeen is yesterday, but SeenAt is 40 days old (clock setback).
+		yesterday := t0.Add(39 * 24 * time.Hour)
+		now := t0.Add(40 * 24 * time.Hour)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: yesterday, SeenAt: t0, Key: p.Key, Status: posting.Live, Posting: &p,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := ExpireScrapes(ctx, l, now, ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("pre-FirstSeen LastSeenAt: %+v, want Expired=0 Deferred=0", rep)
+		}
+		wantLive(t, l, p.Key)
+	})
+}
+
+// A malformed legacy scrape_seen_at keeps a record protected until a verified
+// modern re-scrape clears it and restores ordinary 30-day expiry.
+func TestExpireScrapesMalformedLegacyStampRepairedOnRescrape(t *testing.T) {
+	l := openLedger(t)
+	b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5004", "Malformed Legacy Role")
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p,
+		Annotations: map[string]string{DescHashKey: p.DescriptionHash(), ScrapeSeenAtKey: "not-a-timestamp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before re-scrape: malformed legacy stamp fails safe.
+	day35 := t0.Add(35 * 24 * time.Hour)
+	rep, err := ExpireScrapes(ctx, l, day35, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Expired != 0 || rep.Deferred != 0 {
+		t.Fatalf("before repair: %+v, want Expired=0 Deferred=0", rep)
+	}
+
+	// Verified re-scrape at day35 clears the malformed legacy annotation and sets LastSeenAt.
+	rc := NewReconciler(l)
+	if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, day35); err != nil {
+		t.Fatal(err)
+	}
+	r := rec(t, l, p.Key)
+	if r.Annotations[ScrapeSeenAtKey] != "" {
+		t.Fatalf("after re-scrape: ScrapeSeenAtKey = %q, want cleared", r.Annotations[ScrapeSeenAtKey])
+	}
+	if !r.LastSeenAt.Equal(day35) {
+		t.Fatalf("after re-scrape: LastSeenAt = %v, want %v", r.LastSeenAt, day35)
+	}
+
+	// 31 days after repair: deferred; 32 days after repair: expired.
+	day66 := day35.Add(31 * 24 * time.Hour)
+	if rep, err := ExpireScrapes(ctx, l, day66, ScrapeExpiryOptions{}); err != nil || rep.Deferred != 1 || rep.Expired != 0 {
+		t.Fatalf("day 66: %+v %v, want Deferred=1 Expired=0", rep, err)
+	}
+	if rep, err := ExpireScrapes(ctx, l, day66.Add(24*time.Hour), ScrapeExpiryOptions{}); err != nil || rep.Expired != 1 {
+		t.Fatalf("day 67: %+v %v, want Expired=1", rep, err)
+	}
+}
+
+// Repeated unchanged partial sightings of a non-scrape posting.Page key refresh
+// LastSeenAt once per OrdinaryHold so SurfaceVisibility keeps it VisibleOK.
+func TestReconcilePartialRefreshesNonScrapePageSighting(t *testing.T) {
+	l := openLedger(t)
+	b := sources.Board{ATS: posting.Page, Token: "acme-careers", Company: "Acme"}
+	key, err := posting.PageKey(b.Token, "https://careers.acme.com/jobs/9001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := posting.Posting{
+		Key: key, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer",
+		Location: "Remote", URL: "https://careers.acme.com/jobs/9001", Description: "Build Go services.",
+	}
+	if _, err := NewReconciler(l).ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+		t.Fatal(err)
+	}
+	day10 := t0.Add(10 * 24 * time.Hour)
+	s, err := NewReconciler(l).ReconcilePartial(ctx, b, []posting.Posting{p}, day10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Refreshed != 1 {
+		t.Fatalf("day 10 summary = %+v, want Refreshed=1", s)
+	}
+	r := rec(t, l, p.Key)
+	if !r.LastSeenAt.Equal(day10) {
+		t.Fatalf("LastSeenAt = %v, want %v", r.LastSeenAt, day10)
+	}
+	// On day 20 (10 days after day10 refresh, 20 days after t0), still VisibleOK.
+	day20 := t0.Add(20 * 24 * time.Hour)
+	if got := SurfaceVisibility(r, VisibilityOptions{Now: day20, PartialFreshnessTTL: DefaultPartialFreshnessTTL}); got != VisibleOK {
+		t.Fatalf("SurfaceVisibility day 20 = %q, want VisibleOK", got)
+	}
+}
+
+func TestReconcileSightingBranchesUpdateLastSeenAt(t *testing.T) {
 	// Long neutral description suitable for KeepAcrossEdit (>= 0.90 5-word Jaccard, no sensitive edits).
 	baseDesc := words("duty", 110) + " analytics platform."
 
@@ -303,10 +462,13 @@ func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 	assertFreshUntilDay50 := func(t *testing.T, l ledger.Ledger, key posting.Key) {
 		t.Helper()
 		r := rec(t, l, key)
-		if got := r.Annotations[ScrapeSeenAtKey]; got != stampOf(day20) {
-			t.Fatalf("ScrapeSeenAtKey = %q, want %q", got, stampOf(day20))
+		if !r.LastSeenAt.Equal(day20) {
+			t.Fatalf("LastSeenAt = %v, want %v", r.LastSeenAt, day20)
 		}
-		// Day 35 (15 days after day20 re-scrape, 35 days after t0): still fresh.
+		if got := SurfaceVisibility(r, VisibilityOptions{Now: day20.Add(5 * 24 * time.Hour), PartialFreshnessTTL: DefaultPartialFreshnessTTL}); got != VisibleOK {
+			t.Fatalf("SurfaceVisibility day 25 = %q, want VisibleOK", got)
+		}
+		// Day 35 (15 days after day20 re-scrape, 35 days after t0): still fresh for 30-day expiry.
 		rep, err := ExpireScrapes(ctx, l, day35, ScrapeExpiryOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -339,8 +501,8 @@ func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
 			t.Fatal(err)
 		}
-		if got := rec(t, l, p.Key).Annotations[ScrapeSeenAtKey]; got != stampOf(t0) {
-			t.Fatalf("initial ScrapeSeenAtKey = %q, want %q", got, stampOf(t0))
+		if got := rec(t, l, p.Key).LastSeenAt; !got.Equal(t0) {
+			t.Fatalf("initial LastSeenAt = %v, want %v", got, t0)
 		}
 		// Add derived triage annotations so keepAcrossEdit applies.
 		if err := l.Append(ctx, ledger.Event{
@@ -416,8 +578,7 @@ func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{openPost, dropPost}, t0); err != nil {
 			t.Fatal(err)
 		}
-		// Mark openPost Digested (still open, and eligible for body eviction on reopen)
-		// and dropPost Dropped.
+		// Mark openPost Digested (still open) and dropPost Dropped at distinct timestamps.
 		openAt := t0.Add(time.Hour)
 		if err := l.Append(ctx, ledger.Event{
 			V: ledger.SchemaVersion, At: openAt, Key: openPost.Key, Status: posting.Digested,
@@ -428,7 +589,7 @@ func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 		dropAt := t0.Add(2 * time.Hour)
 		if err := l.Append(ctx, ledger.Event{
 			V: ledger.SchemaVersion, At: dropAt, Key: dropPost.Key, Status: posting.Dropped,
-			Annotations: map[string]string{ScrapeSeenAtKey: ""}, Reason: "dropped",
+			Reason: "dropped",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -457,26 +618,22 @@ func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 			t.Fatalf("restore summary = %+v, want Refreshed=2", s)
 		}
 
-		// Open restored scrape preserves LastEvent == openAt and stamps ScrapeSeenAtKey == day20.
+		// Open restored scrape preserves LastEvent == openAt and updates LastSeenAt == day20.
 		openRec := rec(t, l, openPost.Key)
 		if !openRec.LastEvent.Equal(openAt) {
 			t.Fatalf("open restore LastEvent = %s, want %s", openRec.LastEvent, openAt)
 		}
-		if got := openRec.Annotations[ScrapeSeenAtKey]; got != stampOf(day20) {
-			t.Fatalf("open restore ScrapeSeenAtKey = %q, want %q", got, stampOf(day20))
-		}
-		// SurfaceVisibility sees the fresh ScrapeSeenAtKey even though LastEvent is t0.
-		if got := SurfaceVisibility(openRec, VisibilityOptions{Now: day20.Add(5 * 24 * time.Hour), PartialFreshnessTTL: DefaultPartialFreshnessTTL}); got != VisibleOK {
-			t.Fatalf("open restore SurfaceVisibility = %q, want VisibleOK", got)
+		if !openRec.LastSeenAt.Equal(day20) {
+			t.Fatalf("open restore LastSeenAt = %s, want %s", openRec.LastSeenAt, day20)
 		}
 
-		// Dropped restored scrape preserves LastEvent == dropAt and does NOT stamp ScrapeSeenAtKey.
+		// Dropped restored scrape preserves BOTH LastEvent == dropAt AND original LastSeenAt == t0.
 		dropRec := rec(t, l, dropPost.Key)
 		if !dropRec.LastEvent.Equal(dropAt) {
 			t.Fatalf("dropped restore LastEvent = %s, want %s", dropRec.LastEvent, dropAt)
 		}
-		if got := dropRec.Annotations[ScrapeSeenAtKey]; got != "" {
-			t.Fatalf("dropped restore ScrapeSeenAtKey = %q, want empty", got)
+		if !dropRec.LastSeenAt.Equal(t0) {
+			t.Fatalf("dropped restore LastSeenAt = %s, want original sighting %s", dropRec.LastSeenAt, t0)
 		}
 
 		assertFreshUntilDay50(t, l, openPost.Key)
@@ -501,8 +658,8 @@ func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 		if s.Changed != 1 {
 			t.Fatalf("changed summary = %+v, want Changed=1", s)
 		}
-		if got := rec(t, l, p.Key).Annotations[ScrapeSeenAtKey]; got != stampOf(day10) {
-			t.Fatalf("changed ScrapeSeenAtKey = %q, want %q", got, stampOf(day10))
+		if got := rec(t, l, p.Key).LastSeenAt; !got.Equal(day10) {
+			t.Fatalf("changed LastSeenAt = %v, want %v", got, day10)
 		}
 		// Display field refresh on day 20.
 		refreshed := changed
@@ -535,8 +692,8 @@ func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 			t.Fatalf("within OrdinaryHold summary = %+v, want Unchanged=1 Refreshed=0", s)
 		}
 		r := rec(t, l, p.Key)
-		if !r.LastEvent.Equal(t0) || r.Annotations[ScrapeSeenAtKey] != stampOf(t0) {
-			t.Fatalf("within OrdinaryHold mutated record: LastEvent=%s ScrapeSeenAtKey=%q", r.LastEvent, r.Annotations[ScrapeSeenAtKey])
+		if !r.LastEvent.Equal(t0) || !r.LastSeenAt.Equal(t0) {
+			t.Fatalf("within OrdinaryHold mutated record: LastEvent=%s LastSeenAt=%s", r.LastEvent, r.LastSeenAt)
 		}
 	})
 }

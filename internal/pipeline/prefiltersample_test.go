@@ -303,3 +303,90 @@ func TestListedDropsRecordedTellsRecWhatItDropsAndJudgesAsListedDropsDoes(t *tes
 		t.Error("a nil recorder must still drop")
 	}
 }
+
+func TestListedDropsForPreservesAuditRulesAndPostDetailMatch(t *testing.T) {
+	pol := DropPolicy{
+		Rules: []DropRule{{Slot: "seniority", Values: []string{"director"}}},
+		ReadTitle: func(title string) []TitleReading {
+			if strings.Contains(strings.ToLower(title), "director") {
+				return []TitleReading{{Slot: "seniority", Value: "director", Matched: "director"}}
+			}
+			return nil
+		},
+		Exclude: func(p posting.Posting) (string, bool) {
+			if p.Location == "Smalltown" {
+				return "location is outside only_locations (" + LocationUnrecognisedMark + ")", true
+			}
+			if p.Location == "London" {
+				return "location is outside only_locations", true
+			}
+			return "", false
+		},
+		ExcludeListed: func(p posting.Posting, caps ListedLocationCaps) (string, bool) {
+			if strings.Contains(strings.ToLower(p.Title), "intern") {
+				return `title matches "intern"`, true
+			}
+			if caps.MayHaveExtraLocations || caps.MayBeRemote {
+				return "", false
+			}
+			if p.Location == "Smalltown" {
+				if caps.MissingCountry {
+					return "", false
+				}
+				return "location is outside only_locations (" + LocationUnrecognisedMark + ")", true
+			}
+			if p.Location == "London" {
+				return "location is outside only_locations", true
+			}
+			return "", false
+		},
+	}
+
+	recorded := map[string]string{}
+	rec := func(p posting.Posting, rule string) { recorded[p.Title+"|"+p.Location] = rule }
+
+	// MissingCountry abstains on Smalltown, drops London and records exclude_location.
+	missingCountry := pol.ListedDropsFor(ListedLocationCaps{MissingCountry: true}, rec)
+	if missingCountry(posting.Posting{Title: "Engineer", Location: "Smalltown"}) {
+		t.Error("MissingCountry must abstain on unrecognised Smalltown")
+	}
+	if !missingCountry(posting.Posting{Title: "Engineer", Location: "London"}) {
+		t.Error("MissingCountry must drop known foreign London")
+	}
+	if got := recorded["Engineer|London"]; got != "exclude_location" {
+		t.Errorf("rule for London = %q, want exclude_location", got)
+	}
+
+	// MayHaveExtraLocations abstains on London, but still drops title exclusions and ReadTitle.
+	multiLoc := pol.ListedDropsFor(ListedLocationCaps{MayHaveExtraLocations: true, MayBeRemote: true}, rec)
+	if multiLoc(posting.Posting{Title: "Engineer", Location: "London"}) {
+		t.Error("MayHaveExtraLocations must abstain on London")
+	}
+	if !multiLoc(posting.Posting{Title: "Software Intern", Location: "London"}) {
+		t.Error("MayHaveExtraLocations must still drop excluded title")
+	}
+	if !multiLoc(posting.Posting{Title: "Director of Engineering", Location: "London"}) {
+		t.Error("MayHaveExtraLocations must still drop ReadTitle match")
+	}
+	if got := recorded["Software Intern|London"]; got != "exclude_title" {
+		t.Errorf("rule for intern = %q, want exclude_title", got)
+	}
+	if got := recorded["Director of Engineering|London"]; got != "read_seniority" {
+		t.Errorf("rule for director = %q, want read_seniority", got)
+	}
+
+	// Zero caps still records exclude_location_unrecognised.
+	zeroCaps := pol.ListedDropsFor(ListedLocationCaps{}, rec)
+	if !zeroCaps(posting.Posting{Title: "Engineer", Location: "Smalltown"}) {
+		t.Error("zero caps must drop Smalltown")
+	}
+	if got := recorded["Engineer|Smalltown"]; got != "exclude_location_unrecognised" {
+		t.Errorf("rule for Smalltown under zero caps = %q, want exclude_location_unrecognised", got)
+	}
+
+	// Post-detail EvaluatePosting still uses full Exclude.
+	_, reason, dropped := pol.EvaluatePosting(posting.Posting{Title: "Engineer", Location: "Smalltown"})
+	if !dropped || !UnrecognisedLocationReason(reason) {
+		t.Errorf("post-detail EvaluatePosting(Smalltown) = (%q, %v), want unrecognised drop", reason, dropped)
+	}
+}

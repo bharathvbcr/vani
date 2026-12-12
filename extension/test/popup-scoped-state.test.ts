@@ -316,9 +316,9 @@ describe("busy() disabled-state preservation", () => {
 
 describe("modal accessibility and keyboard management", () => {
   test("#modal-edit, #modal-add, and #toast declare required ARIA attributes in popup.html", () => {
-    expect(popupHtml).toContain('<dialog id="modal-edit" class="modal-overlay" aria-labelledby="modal-edit-title"');
+    expect(popupHtml).toContain('<dialog id="modal-edit" class="modal-overlay" aria-modal="true" aria-labelledby="modal-edit-title"');
     expect(popupHtml).toContain('id="modal-edit-title"');
-    expect(popupHtml).toContain('<dialog id="modal-add" class="modal-overlay" aria-labelledby="modal-add-title"');
+    expect(popupHtml).toContain('<dialog id="modal-add" class="modal-overlay" aria-modal="true" aria-labelledby="modal-add-title"');
     expect(popupHtml).toContain('id="modal-add-title"');
     expect(popupHtml).toContain('id="toast" class="toast" role="status" aria-live="polite"');
   });

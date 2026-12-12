@@ -292,9 +292,13 @@ func TestSmallShortfallOnEmptyTrailingPage(t *testing.T) {
 	if _, err := withDoer(serve(205, 202, false)).List(context.Background(), board); !errors.Is(err, ErrShape) {
 		t.Fatalf("3 missing of 205: err = %v, want ErrShape", err)
 	}
-	// Duplicate non-empty trailing page even when within shortfall: ErrShape.
-	if _, err := withDoer(serve(205, 203, true)).List(context.Background(), board); !errors.Is(err, ErrShape) {
-		t.Fatalf("repeating trailing page: err = %v, want ErrShape", err)
+	// Zero-growth duplicate trailing page within shortfall(205)=2: kept (totalCount is approximate).
+	if got, err := withDoer(serve(205, 203, true)).List(context.Background(), board); err != nil || len(got) != 203 {
+		t.Fatalf("repeating trailing page within shortfall: got %d postings, err %v; want 203", len(got), err)
+	}
+	// Duplicate trailing page past shortfall(205)=2: still ErrShape.
+	if _, err := withDoer(serve(205, 202, true)).List(context.Background(), board); !errors.Is(err, ErrShape) {
+		t.Fatalf("repeating trailing page past shortfall: err = %v, want ErrShape", err)
 	}
 }
 

@@ -48,20 +48,6 @@ const MaxDetails = 300
 // under a board list that answered: the posting closed after it was listed.
 var errDetailGone = errors.New("detail is gone")
 
-// badRowError marks a malformed detail row that DetailStep may skip via
-// Rows.Bad when a BadRowSink is installed.
-type badRowError struct{ err error }
-
-func (e badRowError) Error() string { return e.err.Error() }
-func (e badRowError) Unwrap() error { return e.err }
-
-func badRow(err error) error { return badRowError{err: err} }
-
-func isBadRow(err error) bool {
-	var br badRowError
-	return errors.As(err, &br)
-}
-
 func isGoneStatus(err error) bool {
 	if errors.Is(err, srcutil.ErrBoardNotFound) {
 		return true
@@ -448,7 +434,6 @@ func (s *source) listJobBoard(ctx context.Context, b sources.Board) ([]posting.P
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("ashby %q: %d of %d job details are not on the board; the detail endpoint is not answering", b.Token, gone, fetch)
 		},
-		BadRow: isBadRow,
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("ashby %q: job %d: %w", b.Token, i, err)
 		},
@@ -548,18 +533,18 @@ func (p postingPayload) posting(b sources.Board, list boardJob, teams map[string
 	}
 	key, err := posting.AshbyKey(b.Token, id)
 	if err != nil {
-		return posting.Posting{}, false, badRow(err)
+		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	title := strings.TrimSpace(j.Title)
 	if title == "" {
 		title = strings.TrimSpace(list.Title)
 	}
 	if title == "" {
-		return posting.Posting{}, false, badRow(errors.New("empty title"))
+		return posting.Posting{}, false, srcutil.MarkBadRow(errors.New("empty title"))
 	}
 	page, apply, err := jobPage(b.APIName(), id)
 	if err != nil {
-		return posting.Posting{}, false, badRow(err)
+		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	loc := strings.TrimSpace(j.LocationName)
 	if loc == "" {

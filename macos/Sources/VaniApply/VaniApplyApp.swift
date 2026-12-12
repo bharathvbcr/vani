@@ -16,6 +16,7 @@ struct VaniApplyApp: App {
                 .environment(delegate.pipeline)
                 .environment(delegate.doctor)
                 .environment(delegate.exclusions)
+                .environment(delegate.feedback)
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(CaptureMainWindowOpener(delegate: delegate))
         }
@@ -80,6 +81,7 @@ enum Pane: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(PipelineModel.self) private var pipeline
+    @Environment(FeedbackCoordinator.self) private var feedback
 
     var body: some View {
         @Bindable var model = model
@@ -90,6 +92,7 @@ struct ContentView: View {
                     if s == .pipeline, let badge = pipelineBadge {
                         Spacer()
                         Image(systemName: badge.symbol).foregroundStyle(badge.color)
+                            .accessibilityLabel(badge.help)
                             .help(badge.help)
                     }
                 }
@@ -117,6 +120,7 @@ struct ContentView: View {
             // content and centred, so the layout jumps when switching panes or tabs.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .feedbackHost(feedback)
         .alert("Vani Apply", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -134,31 +138,21 @@ extension ContentView {
     /// The sidebar mark for the Pipeline row: nothing while healthy or unread.
     fileprivate var pipelineBadge: (symbol: String, color: Color, help: String)? {
         switch pipeline.health {
-        case .problem?: ("xmark.circle.fill", .red, "The pipeline needs attention")
-        case .warning?: ("exclamationmark.triangle.fill", .orange, "The pipeline needs a look")
+        case .problem?: ("xmark.circle.fill", .problem, "The pipeline needs attention")
+        case .warning?: ("exclamationmark.triangle.fill", .warning, "The pipeline needs a look")
         case .healthy?, nil: nil
         }
     }
 }
 
-extension View {
-    /// The content column of a scrolling pane (Home, Pipeline). One width and inset
-    /// for all of them, held to the leading edge like the grouped forms, so the
-    /// content does not move or resize when switching between panes.
-    func paneColumn() -> some View {
-        padding(20)
-            .frame(maxWidth: 1000, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 struct StoreErrorBanner: View {
     @Environment(AppModel.self) private var model
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     let message: String
 
     var body: some View {
         HStack(alignment: .top) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
             VStack(alignment: .leading, spacing: 4) {
                 Text(message).textSelection(.enabled)
                 Text("Editing is paused so nothing overwrites your answers.").foregroundStyle(.secondary)
@@ -166,10 +160,23 @@ struct StoreErrorBanner: View {
             Spacer()
             if model.store != nil {
                 Button("Retry") { model.reload() }
-                Button("Move Aside and Start Empty") { model.quarantineCorruptBank() }
+                Button("Move Aside and Start Empty") {
+                    let request = DestructiveActionRequest(
+                        title: "Move aside the answer bank and start empty?",
+                        message: "The unreadable bank file will be renamed in the store folder and Vani Apply will open an empty answer bank.",
+                        confirmLabel: "Move Aside and Start Empty"
+                    ) {
+                        model.quarantineCorruptBank()
+                    }
+                    if let feedback {
+                        feedback.confirm(request)
+                    } else {
+                        model.quarantineCorruptBank()
+                    }
+                }
             }
         }
         .padding(10)
-        .background(.yellow.opacity(0.12))
+        .background(Color.warning.opacity(0.12))
     }
 }

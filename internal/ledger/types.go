@@ -12,8 +12,12 @@ import (
 
 // Event is one immutable ledger line.
 type Event struct {
-	V      int            `json:"v"` // schema version, currently 1
-	At     time.Time      `json:"at"`
+	V  int       `json:"v"` // schema version, currently 1
+	At time.Time `json:"at"`
+	// SeenAt is set when the event records an external sighting of the posting
+	// on a board or scraped page. Non-sighting pipeline mutations leave it zero
+	// so fold advances LastEvent without moving LastSeenAt.
+	SeenAt time.Time      `json:"seen_at,omitzero"`
 	Key    posting.Key    `json:"key"`
 	Status posting.Status `json:"status"`
 	// Posting is set when the event carries a new or changed posting version.
@@ -38,6 +42,9 @@ type Record struct {
 	Annotations map[string]string `json:"annotations"`
 	FirstSeen   time.Time         `json:"first_seen"`
 	LastEvent   time.Time         `json:"last_event"`
+	// LastSeenAt is the latest external sighting timestamp of this posting,
+	// updated from Event.SeenAt (or seeded from legacy events on replay).
+	LastSeenAt time.Time `json:"last_seen_at,omitzero"`
 	// MissedRuns counts consecutive board listings this posting was absent
 	// from; two in a row marks it dead.
 	MissedRuns int `json:"missed_runs"`

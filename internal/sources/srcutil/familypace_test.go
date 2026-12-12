@@ -108,6 +108,69 @@ func TestFamilyPaceSlowsOnA429UpToItsBound(t *testing.T) {
 	}
 }
 
+func TestFamilyPaceAIMDRecoveryAndRobotsExclusion(t *testing.T) {
+	recordWaits(t)
+	p := NewFamilyPace("Workday", FamilyPaceEvery)
+	ctx := p.With(context.Background())
+
+	// A 429 doubles the gap to its bound.
+	familyLimited(ctx, "a.wd5.myworkdayjobs.com")
+	if p.Every() != maxFamilyPaceEvery {
+		t.Fatalf("every %s, want %s", p.Every(), maxFamilyPaceEvery)
+	}
+
+	// Fewer than familyPaceRecoverThreshold consecutive 200s do not step down yet.
+	d := statusSeq(200)
+	var v struct{}
+	for range familyPaceRecoverThreshold - 1 {
+		if err := DoJSON(ctx, d, "GET", "https://a.wd5.myworkdayjobs.com/wday/cxs/a/b/jobs", nil, nil, &v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.Every() != maxFamilyPaceEvery {
+		t.Fatalf("stepped down early to %s after %d 200s", p.Every(), familyPaceRecoverThreshold-1)
+	}
+
+	// A /robots.txt 200 must NOT advance the recovery streak or reduce the gap.
+	for range familyPaceRecoverThreshold * 2 {
+		if _, err := GetBody(ctx, d, "https://a.wd5.myworkdayjobs.com/robots.txt"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.Every() != maxFamilyPaceEvery {
+		t.Fatalf("/robots.txt 200s triggered recovery to %s", p.Every())
+	}
+
+	// A 429 resets the streak: the next threshold-1 200s still do not recover.
+	familyLimited(ctx, "b.wd1.myworkdayjobs.com")
+	for range familyPaceRecoverThreshold - 1 {
+		if err := DoJSON(ctx, d, "GET", "https://b.wd1.myworkdayjobs.com/wday/cxs/b/c/jobs", nil, nil, &v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.Every() != maxFamilyPaceEvery {
+		t.Fatalf("a 429 did not reset the recovery streak: every %s", p.Every())
+	}
+
+	// One more API 200 completes the streak and steps back to the floor.
+	if err := DoJSON(ctx, d, "GET", "https://b.wd1.myworkdayjobs.com/wday/cxs/b/c/jobs", nil, nil, &v); err != nil {
+		t.Fatal(err)
+	}
+	if p.Every() != FamilyPaceEvery {
+		t.Fatalf("after %d consecutive 200s: every %s, want %s", familyPaceRecoverThreshold, p.Every(), FamilyPaceEvery)
+	}
+
+	// Extra 200s never drop below FamilyPaceEvery.
+	for range familyPaceRecoverThreshold * 2 {
+		if err := DoJSON(ctx, d, "GET", "https://a.wd5.myworkdayjobs.com/wday/cxs/a/b/jobs", nil, nil, &v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.Every() != FamilyPaceEvery {
+		t.Fatalf("every %s dropped below floor %s", p.Every(), FamilyPaceEvery)
+	}
+}
+
 func TestFamilyPaceWaitEndsWithTheContext(t *testing.T) {
 	oldSleep := sleep
 	sleep = Sleep // the real wait, so a cancelled context ends it

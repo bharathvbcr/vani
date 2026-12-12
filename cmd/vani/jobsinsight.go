@@ -519,50 +519,62 @@ func newInsightWith(cfg config.Config, err error, stateDir string, halfLife floa
 	} else {
 		in.same = newSameCompany(cfg, err, snap, m, in.now)
 	}
-	in.rc = jobinsight.NewRankContext(snap.Records, marked, in.now)
-	in.rc.HalfLifeDays, in.rc.Target, in.rc.Hits = halfLife, in.target != nil, in.targetHits
-	in.rc.BelowStaff = in.belowStaffOf
-	in.info.Weights = rankWeightsHand
 	// kb identifies the kbmatch reads for the kept Blends; kbOK is false when
 	// the store changed while it was read.
 	kb, kbOK := "", true
-	if err == nil {
-		// One knowledge-base profile (one rkb run) for both lookups that read it.
-		profile := onceProfile(cfg)
-		in.attachSemantic(cfg, stateDir, profile)
-		in.rc.DropRules, in.rc.TitleRank = rankRules(cfg)
-		if in.rc.TitleRank != nil && in.memo != nil {
-			in.rc.TitleRank = in.memo.titleRank(cfg.TitleSignals)
+	var titleWrap func(func(string) int) func(string) int
+	if in.memo != nil {
+		titleWrap = func(func(string) int) func(string) int {
+			return in.memo.titleRank(cfg.TitleSignals)
 		}
-		in.rc.EscalateBelowP = rankEscalateBelowP(cfg)
+	}
+	built := newRankContext(cfg, stateDir, snap.Records, marked, rankContextOpts{
+		Now:           in.now,
+		HalfLifeDays:  halfLife,
+		ConfigErr:     err,
+		Target:        in.target != nil,
+		Hits:          in.targetHits,
+		BelowStaff:    in.belowStaffOf,
+		TitleRankWrap: titleWrap,
+		SemanticLookup: func(cfg config.Config, stateDir string, profile profileFunc) (func(ledger.Record) (float64, bool), string) {
+			return in.attachSemanticLookup(cfg, stateDir, profile)
+		},
+		KBMatchLookup: func(cfg config.Config, stateDir string, profile profileFunc) (func(ledger.Record) (jobinsight.Slot, bool), string) {
+			before := ""
+			if res != nil {
+				before = kbStat(stateDir)
+			}
+			fn, warn, key := kbmatchLookupKeyed(cfg, stateDir, in.kbHashOf, profile)
+			if res != nil {
+				kbOK = before == kbStat(stateDir)
+				key = before + " " + key
+			}
+			kb = key
+			return fn, warn
+		},
+		ManualLookup: func(stateDir string) (func(ledger.Record, string) (string, bool), string) {
+			var fn func(ledger.Record, string) (string, bool)
+			var warn string
+			if res != nil {
+				in.manual, fn, warn = res.reads.manualReadings(stateDir)
+			} else {
+				in.manual, fn, warn = manualReadings(stateDir)
+			}
+			if in.manual != nil {
+				in.manual.facts = in.storedFacts
+			}
+			return fn, warn
+		},
+	})
+	in.rc = built.rc
+	in.info.Weights = built.weightsUsed
+	for _, w := range built.warnings {
+		in.warn(w)
+	}
+	if err == nil {
 		if p := dropPolicy(cfg, cfg.Decide.DecisionName()); p.Prefilters() {
 			in.drop, in.dropReadsText = &p, cfg.Exclude.ReadsDescriptions()
 		}
-		in.rc.AgeNeutral = jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies)
-		var warn string
-		before := ""
-		if res != nil {
-			before = kbStat(stateDir)
-		}
-		in.rc.KBMatch, warn, kb = kbmatchLookupKeyed(cfg, stateDir, in.kbHashOf, profile)
-		if res != nil {
-			kbOK = before == kbStat(stateDir)
-			kb = before + " " + kb
-		}
-		in.warn(warn)
-		in.rc.Weights, in.info.Weights, warn = rankWeights(cfg)
-		in.warn(warn)
-	}
-	// The owner's manual readings need no config: the store is beside the ledger.
-	var warn string
-	if res != nil {
-		in.manual, in.rc.Manual, warn = res.reads.manualReadings(stateDir)
-	} else {
-		in.manual, in.rc.Manual, warn = manualReadings(stateDir)
-	}
-	in.warn(warn)
-	if in.manual != nil {
-		in.manual.facts = in.storedFacts
 	}
 	// A find (learn set) enriches its one row at index -1, which reads no kept
 	// Blend: it keeps none, so it neither allocates nor replaces a view's.

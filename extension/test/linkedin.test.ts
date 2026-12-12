@@ -1280,3 +1280,31 @@ describe("crawlLinkedIn live-DOM virtualized scroll + split-pane capture + pagin
     }
   });
 });
+
+describe("LinkedIn description hides hidden text (visibility.ts)", () => {
+  test("drops statically hidden spans from the About the job box and keeps visible prose", () => {
+    const detail = el(
+      "div",
+      { "data-sdui-screen": "com.linkedin.sdui.flagshipnav.jobs.SemanticJobDetails" },
+      el("p", {}, el("a", { href: "https://www.linkedin.com/jobs/view/4455667790/" }, "Storage Engineer")),
+      el(
+        "div",
+        { id: "JobDetails_AboutTheJob_4455667790" },
+        el(
+          "div",
+          { "data-testid": "expandable-text-box" },
+          el("p", { style: "backface-visibility: hidden" }, "Design replicated storage engines in Go and Rust."),
+          el("span", { style: "display: none" }, "LI_TRAP_DISPLAY"),
+          el("span", { style: "opacity: 0" }, "LI_TRAP_OPACITY"),
+          el("span", { class: "sr-only" }, "LI_TRAP_SR"),
+          el("span", { hidden: "" }, "LI_TRAP_HIDDEN"),
+        ),
+      ),
+    );
+    const doc = makeDoc([detail], { url: "https://www.linkedin.com/jobs/view/4455667790/" });
+    const d = readLinkedInDetail(doc, "https://www.linkedin.com/jobs/view/4455667790/");
+    expect(d).not.toBeNull();
+    expect(d?.description ?? "").toContain("Design replicated storage engines in Go and Rust.");
+    expect(d?.description ?? "").not.toContain("LI_TRAP_");
+  });
+});

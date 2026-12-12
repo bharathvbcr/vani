@@ -111,10 +111,14 @@ func (e *chargingExplainer) Explain(ctx context.Context, _ ledger.Record) (strin
 
 func seedDeferredBudget(t *testing.T, l *ledger.File, n int) []posting.Key {
 	t.Helper()
-	keys := make([]posting.Key, 0, n)
+	ps := make([]posting.Posting, n)
+	keys := make([]posting.Key, n)
 	for i := 0; i < n; i++ {
-		p := dupPost(t, fmt.Sprintf("%d", i+1), "Remote", longDesc+fmt.Sprintf(" #%d", i+1))
-		reconcileFunnel(t, l, p)
+		ps[i] = dupPost(t, fmt.Sprintf("%d", i+1), "Remote", longDesc+fmt.Sprintf(" #%d", i+1))
+		keys[i] = ps[i].Key
+	}
+	reconcileFunnel(t, l, ps...)
+	for _, p := range ps {
 		err := l.Append(ctx, ledger.Event{
 			V:      ledger.SchemaVersion,
 			At:     t0,
@@ -130,7 +134,6 @@ func seedDeferredBudget(t *testing.T, l *ledger.File, n int) []posting.Key {
 		if err != nil {
 			t.Fatal(err)
 		}
-		keys = append(keys, p.Key)
 	}
 	return keys
 }
@@ -195,21 +198,24 @@ func TestAdvanceStopEarlyHaltsOnNotesGateExhausted(t *testing.T) {
 }
 
 type failingExplainer struct {
-	err error
+	err   error
+	calls atomic.Int32
 }
 
-func (f failingExplainer) Explain(context.Context, ledger.Record) (string, error) {
+func (f *failingExplainer) Explain(context.Context, ledger.Record) (string, error) {
+	f.calls.Add(1)
 	return "", f.err
 }
 
-func TestDrainFailStreakAndNoneAdvancedAbortRun(t *testing.T) {
-	t.Run("fail_streak", func(t *testing.T) {
+func TestDrainFailureIsolatedAndContinuesRun(t *testing.T) {
+	t.Run("fail_streak_continues", func(t *testing.T) {
 		l := openLedger(t)
 		seedDeferredBudget(t, l, MaxConsecutiveFailed+5)
 		g := &NotesGate{MinRelevance: 10, Relevance: fromRank, Spend: fakeSpend{}, SpendKey: "notes"}
+		ex := &failingExplainer{err: errors.New("explainer down")}
 		r := &Runner{
 			Ledger:    l,
-			Explainer: failingExplainer{err: errors.New("explainer down")},
+			Explainer: ex,
 			Now:       func() time.Time { return t0 },
 			Funnel:    Funnel{Notes: g},
 		}
@@ -226,7 +232,7 @@ func TestDrainFailStreakAndNoneAdvancedAbortRun(t *testing.T) {
 					Workers:   1,
 					Select:    NotesDeferredByBudget,
 					QuietCap:  true,
-					StopEarly: g.Exhausted,
+					StopEarly: func() bool { return g.Exhausted() || g.Paused() },
 				}, AdvanceDeps{Records: l.All(), Advance: r.Advance, Runner: r})
 			},
 			Deps: func() AdvanceDeps {
@@ -236,38 +242,235 @@ func TestDrainFailStreakAndNoneAdvancedAbortRun(t *testing.T) {
 			Advanced: func(rep AdvanceReport) { gotRep = rep },
 			Backfill: func(context.Context) { backfillRan = true },
 		})
-		if !errors.Is(err, ErrAdvanceFailing) {
-			t.Fatalf("err = %v, want ErrAdvanceFailing", err)
+		if err != nil {
+			t.Fatalf("err = %v, want nil (non-cancellation drain error must not abort run)", err)
 		}
-		if mainRan || backfillRan {
-			t.Fatalf("mainRan=%v backfillRan=%v, want both false on drain failure", mainRan, backfillRan)
+		if !mainRan || !backfillRan {
+			t.Fatalf("mainRan=%v backfillRan=%v, want both true after non-cancellation drain failure", mainRan, backfillRan)
 		}
-		if gotRep.Stopped != StopFailStreak || gotRep.Failed != MaxConsecutiveFailed {
-			t.Fatalf("report = %+v", gotRep)
+		if !g.Paused() {
+			t.Fatal("expected NotesGate to pause after consecutive explainer failures")
+		}
+		if gotRep.Failed != MaxConsecutiveNotesFailed || gotRep.Attempted != MaxConsecutiveNotesFailed {
+			t.Fatalf("merged report = %+v, want Failed=%d Attempted=%d", gotRep, MaxConsecutiveNotesFailed, MaxConsecutiveNotesFailed)
 		}
 	})
 
-	t.Run("none_advanced", func(t *testing.T) {
+	t.Run("none_advanced_continues", func(t *testing.T) {
 		l := openLedger(t)
-		seedDeferredBudget(t, l, 3)
+		seedDeferredBudget(t, l, 2)
 		g := &NotesGate{MinRelevance: 10, Relevance: fromRank, Spend: fakeSpend{}, SpendKey: "notes"}
+		ex := &failingExplainer{err: errors.New("explainer down")}
 		r := &Runner{
 			Ledger:    l,
-			Explainer: failingExplainer{err: errors.New("explainer down")},
+			Explainer: ex,
 			Now:       func() time.Time { return t0 },
 			Funnel:    Funnel{Notes: g},
 		}
-		rep, err := Advance(ctx, AdvancePlan{
-			Limit:     100,
-			Workers:   1,
-			Select:    NotesDeferredByBudget,
-			QuietCap:  true,
-			StopEarly: g.Exhausted,
-		}, AdvanceDeps{Records: l.All(), Advance: r.Advance, Runner: r})
-		if !errors.Is(err, ErrAdvanceFailing) || rep.Stopped != StopNoneAdvanced || rep.Failed != 3 {
-			t.Fatalf("err=%v rep=%+v", err, rep)
+		var mainRan, backfillRan bool
+		var gotRep AdvanceReport
+		err := Run(ctx, RunStages{
+			Start:    func(context.Context) (func(), error) { return nil, nil },
+			Boards:   func(context.Context) (BoardCounts, error) { return BoardCounts{Configured: 1, Read: 1}, nil },
+			NearDups: func(context.Context) error { return nil },
+			Plan:     func() AdvancePlan { return AdvancePlan{Limit: 10, Workers: 1} },
+			DrainNotes: func(ctx context.Context) (AdvanceReport, error) {
+				rep, derr := Advance(ctx, AdvancePlan{
+					Limit:     100,
+					Workers:   1,
+					Select:    NotesDeferredByBudget,
+					QuietCap:  true,
+					StopEarly: func() bool { return g.Exhausted() || g.Paused() },
+				}, AdvanceDeps{Records: l.All(), Advance: r.Advance, Runner: r})
+				if !errors.Is(derr, ErrAdvanceFailing) || rep.Stopped != StopNoneAdvanced || rep.Failed != 2 {
+					t.Fatalf("drain err=%v rep=%+v", derr, rep)
+				}
+				return rep, derr
+			},
+			Deps: func() AdvanceDeps {
+				mainRan = true
+				return AdvanceDeps{Advance: r.Advance, Runner: r}
+			},
+			Advanced: func(rep AdvanceReport) { gotRep = rep },
+			Backfill: func(context.Context) { backfillRan = true },
+		})
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		if !mainRan || !backfillRan {
+			t.Fatalf("mainRan=%v backfillRan=%v, want both true", mainRan, backfillRan)
+		}
+		if gotRep.Failed != 2 || gotRep.Attempted != 2 {
+			t.Fatalf("merged report = %+v, want Failed=2 Attempted=2", gotRep)
 		}
 	})
+
+	t.Run("context_cancelled_aborts", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(context.Background())
+		var mainRan, backfillRan bool
+		var gotRep AdvanceReport
+		err := Run(cctx, RunStages{
+			Start:    func(context.Context) (func(), error) { return nil, nil },
+			Boards:   func(context.Context) (BoardCounts, error) { return BoardCounts{Configured: 1, Read: 1}, nil },
+			NearDups: func(context.Context) error { return nil },
+			Plan:     func() AdvancePlan { return AdvancePlan{Limit: 10, Workers: 1} },
+			DrainNotes: func(ctx context.Context) (AdvanceReport, error) {
+				cancel()
+				return AdvanceReport{Attempted: 1, Stopped: StopCancelled}, ctx.Err()
+			},
+			Deps: func() AdvanceDeps {
+				mainRan = true
+				return AdvanceDeps{}
+			},
+			Advanced: func(rep AdvanceReport) { gotRep = rep },
+			Backfill: func(context.Context) { backfillRan = true },
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if mainRan || backfillRan {
+			t.Fatalf("mainRan=%v backfillRan=%v, want both false on cancellation", mainRan, backfillRan)
+		}
+		if gotRep.Stopped != StopCancelled || gotRep.Attempted != 1 {
+			t.Fatalf("report = %+v, want Stopped=cancelled Attempted=1", gotRep)
+		}
+	})
+}
+
+func TestNotesGatePausedState(t *testing.T) {
+	var nilGate *NotesGate
+	if nilGate.Paused() || nilGate.PauseReason() != "" || nilGate.Pause("x") || nilGate.RecordFailure(errors.New("boom")) {
+		t.Fatal("nil NotesGate should be a no-op")
+	}
+	nilGate.RecordSuccess()
+
+	var pauseCalls int
+	var pauseReason string
+	g := &NotesGate{
+		MinRelevance: 40,
+		Relevance:    fromRank,
+		Spend:        fakeSpend{},
+		SpendKey:     "notes",
+		OnPause: func(reason string) {
+			pauseCalls++
+			pauseReason = reason
+		},
+	}
+	if g.Paused() {
+		t.Fatal("fresh NotesGate reported paused")
+	}
+	// Cancellation is the caller's call (the run's context, read by Runner):
+	// TestExplainerErrorAfterRunCancelDoesNotPauseNotes. A per-call timeout is
+	// a failure: TestMainAdvanceExplainerTimeoutsPauseNotes.
+	// Non-consecutive failures reset by RecordSuccess do not pause.
+	for range MaxConsecutiveNotesFailed - 1 {
+		if g.RecordFailure(errors.New("503")) {
+			t.Fatal("paused before MaxConsecutiveNotesFailed")
+		}
+	}
+	g.RecordSuccess()
+	for range MaxConsecutiveNotesFailed - 1 {
+		if g.RecordFailure(errors.New("503")) {
+			t.Fatal("paused after RecordSuccess reset")
+		}
+	}
+	if g.Paused() {
+		t.Fatal("NotesGate should not be paused yet")
+	}
+
+	if !g.Pause("notes paused: openrouter 503") {
+		t.Fatal("first Pause should return true")
+	}
+	if g.Pause("second reason") {
+		t.Fatal("second Pause should return false")
+	}
+	if !g.Paused() || g.PauseReason() != "notes paused: openrouter 503" || pauseCalls != 1 || pauseReason != "notes paused: openrouter 503" {
+		t.Fatalf("paused=%v reason=%q calls=%d onPause=%q", g.Paused(), g.PauseReason(), pauseCalls, pauseReason)
+	}
+
+	// Above-floor scored record is deferred with DeferPaused without calling Explainer.
+	r, ex, l, k := scoredRunner(t, 80, g)
+	if err := r.Advance(ctx, k); err != nil {
+		t.Fatal(err)
+	}
+	got := rec(t, l, k)
+	if ex.calls != 0 || got.Status != posting.Scored || got.Annotations[AnnNotesDeferred] != DeferPaused || !NotesDeferred(got) {
+		t.Fatalf("above-floor while paused: calls=%d status=%s defer=%q", ex.calls, got.Status, got.Annotations[AnnNotesDeferred])
+	}
+	if g.Counts().Paused != 1 {
+		t.Fatalf("Counts().Paused = %d, want 1", g.Counts().Paused)
+	}
+
+	// Below-floor scored record is still explained without a note.
+	rLow, exLow, lLow, kLow := scoredRunner(t, 20, g)
+	if err := rLow.Advance(ctx, kLow); err != nil {
+		t.Fatal(err)
+	}
+	gotLow := rec(t, lLow, kLow)
+	if exLow.calls != 0 || gotLow.Status != posting.Explained || gotLow.Annotations[AnnNotesSkipped] == "" {
+		t.Fatalf("below-floor while paused: calls=%d status=%s skipped=%q", exLow.calls, gotLow.Status, gotLow.Annotations[AnnNotesSkipped])
+	}
+}
+
+func TestMainAdvanceConsecutiveExplainerFailuresPauseNotes(t *testing.T) {
+	l := openLedger(t)
+	total := MaxConsecutiveFailed + 5
+	posts := make([]posting.Posting, 0, total)
+	keys := make([]posting.Key, 0, total)
+	for i := range total {
+		p := dupPost(t, fmt.Sprintf("live-%d", i+1), "Remote", longDesc+fmt.Sprintf(" #%d", i+1))
+		posts = append(posts, p)
+		keys = append(keys, p.Key)
+	}
+	reconcileFunnel(t, l, posts...)
+	var pauseCalls int
+	g := &NotesGate{
+		MinRelevance: 10,
+		Relevance:    fromRank,
+		Spend:        fakeSpend{},
+		SpendKey:     "notes",
+		OnPause:      func(string) { pauseCalls++ },
+	}
+	ex := &failingExplainer{err: errors.New("openrouter 503")}
+	r := &Runner{
+		Ledger:    l,
+		Triager:   &fakeTriager{ans: okAns("remote", 0.99)},
+		Scorer:    fakeScorer{},
+		Explainer: ex,
+		Now:       func() time.Time { return t0 },
+		Funnel:    Funnel{Notes: g},
+	}
+
+	rep, err := Advance(ctx, AdvancePlan{
+		Limit:      total,
+		Workers:    1,
+		FillFunnel: true,
+	}, AdvanceDeps{Records: l.All(), Advance: r.Advance, Runner: r})
+	if err != nil {
+		t.Fatalf("Advance returned error %v, want nil (explainer failures should pause notes instead of StopFailStreak)", err)
+	}
+	if !g.Paused() || pauseCalls != 1 {
+		t.Fatalf("paused=%v pauseCalls=%d, want true and 1", g.Paused(), pauseCalls)
+	}
+	if ex.calls.Load() != MaxConsecutiveNotesFailed {
+		t.Fatalf("explainer calls = %d, want %d", ex.calls.Load(), MaxConsecutiveNotesFailed)
+	}
+	if rep.Attempted != total || rep.Failed != MaxConsecutiveNotesFailed || rep.Notes.Paused != total-MaxConsecutiveNotesFailed {
+		t.Fatalf("rep = %+v", rep)
+	}
+	var deferredPaused int
+	for _, k := range keys {
+		got := rec(t, l, k)
+		if got.Status != posting.Scored {
+			t.Fatalf("%s status = %s, want scored (never explained with empty note)", k, got.Status)
+		}
+		if got.Annotations[AnnNotesDeferred] == DeferPaused {
+			deferredPaused++
+		}
+	}
+	if deferredPaused != total-MaxConsecutiveNotesFailed {
+		t.Fatalf("deferredPaused = %d, want %d", deferredPaused, total-MaxConsecutiveNotesFailed)
+	}
 }
 
 func TestMergeAdvanceReports(t *testing.T) {
@@ -280,7 +483,7 @@ func TestMergeAdvanceReports(t *testing.T) {
 		Failed:    2,
 		Deferred:  60,
 		Stopped:   StopCap,
-		Notes:     NotesCounts{Below: 3, BudgetSpent: 1},
+		Notes:     NotesCounts{Below: 3, BudgetSpent: 1, Paused: 2},
 	}
 	// Empty drain is a no-op.
 	if got := MergeAdvanceReports(AdvanceReport{}, main); got != main {
@@ -294,14 +497,14 @@ func TestMergeAdvanceReports(t *testing.T) {
 		Failed:    1,
 		Deferred:  10,
 		Stopped:   StopEarly,
-		Notes:     NotesCounts{Below: 2, UnknownRelevance: 1, BudgetSpent: 4},
+		Notes:     NotesCounts{Below: 2, UnknownRelevance: 1, BudgetSpent: 4, Paused: 1},
 	}
 	got := MergeAdvanceReports(drain, main)
 	if got.Attempted != 55 || got.Failed != 3 || got.Unread != 1 || got.Eligible != 115 ||
 		got.Deferred != 60 || got.Limit != 40 || got.Stopped != StopCap {
 		t.Fatalf("merged counts wrong: %+v", got)
 	}
-	if got.Notes != (NotesCounts{Below: 5, UnknownRelevance: 1, BudgetSpent: 5}) {
+	if got.Notes != (NotesCounts{Below: 5, UnknownRelevance: 1, BudgetSpent: 5, Paused: 3}) {
 		t.Fatalf("merged notes wrong: %+v", got.Notes)
 	}
 }
@@ -338,4 +541,73 @@ func TestRunStageOrderWithDrainNotes(t *testing.T) {
 	if drainCalled {
 		t.Fatal("DrainNotes ran when plan.Skip was true")
 	}
+}
+
+// A per-call timeout (http.Client.Timeout, which errors.Is
+// context.DeadlineExceeded) while the run's own context is live is an explainer
+// outage like a 503: it must pause paid notes, not run into StopFailStreak and
+// fail the whole run. Only the run's context ending is cancellation.
+func TestMainAdvanceExplainerTimeoutsPauseNotes(t *testing.T) {
+	l := openLedger(t)
+	total := MaxConsecutiveFailed + 5
+	posts := make([]posting.Posting, 0, total)
+	for i := range total {
+		posts = append(posts, dupPost(t, fmt.Sprintf("live-%d", i+1), "Remote", longDesc+fmt.Sprintf(" #%d", i+1)))
+	}
+	reconcileFunnel(t, l, posts...)
+	g := &NotesGate{MinRelevance: 10, Relevance: fromRank, Spend: fakeSpend{}, SpendKey: "notes"}
+	ex := &failingExplainer{err: fmt.Errorf("openrouter: Post \"https://example.invalid\": %w (Client.Timeout exceeded while awaiting headers)", context.DeadlineExceeded)}
+	r := &Runner{
+		Ledger:    l,
+		Triager:   &fakeTriager{ans: okAns("remote", 0.99)},
+		Scorer:    fakeScorer{},
+		Explainer: ex,
+		Now:       func() time.Time { return t0 },
+		Funnel:    Funnel{Notes: g},
+	}
+	rep, err := Advance(ctx, AdvancePlan{Limit: total, Workers: 1, FillFunnel: true},
+		AdvanceDeps{Records: l.All(), Advance: r.Advance, Runner: r})
+	if err != nil {
+		t.Fatalf("Advance returned %v, want nil (explainer timeouts should pause notes)", err)
+	}
+	if !g.Paused() || ex.calls.Load() != MaxConsecutiveNotesFailed {
+		t.Fatalf("paused=%v explainer calls=%d, want true and %d", g.Paused(), ex.calls.Load(), MaxConsecutiveNotesFailed)
+	}
+	if rep.Notes.Paused != total-MaxConsecutiveNotesFailed {
+		t.Fatalf("rep.Notes.Paused = %d, want %d", rep.Notes.Paused, total-MaxConsecutiveNotesFailed)
+	}
+}
+
+// The run's own context ending is never an explainer failure: the gate stays
+// unpaused however many in-flight calls return the context's error.
+func TestExplainerErrorAfterRunCancelDoesNotPauseNotes(t *testing.T) {
+	l := openLedger(t)
+	p := dupPost(t, "live-1", "Remote", longDesc)
+	reconcileFunnel(t, l, p)
+	g := &NotesGate{MinRelevance: 10, Relevance: fromRank, Spend: fakeSpend{}, SpendKey: "notes"}
+	cctx, cancel := context.WithCancel(ctx)
+	ex := &cancelingExplainer{cancel: cancel}
+	r := &Runner{
+		Ledger:    l,
+		Triager:   &fakeTriager{ans: okAns("remote", 0.99)},
+		Scorer:    fakeScorer{},
+		Explainer: ex,
+		Now:       func() time.Time { return t0 },
+		Funnel:    Funnel{Notes: g},
+	}
+	for range MaxConsecutiveNotesFailed + 1 {
+		_ = r.Advance(cctx, p.Key)
+	}
+	if g.Paused() {
+		t.Fatal("NotesGate paused on the run's own cancellation")
+	}
+}
+
+// cancelingExplainer ends the run's context and answers with its error, as an
+// in-flight call does when the run is stopped.
+type cancelingExplainer struct{ cancel context.CancelFunc }
+
+func (e *cancelingExplainer) Explain(ctx context.Context, _ ledger.Record) (string, error) {
+	e.cancel()
+	return "", ctx.Err()
 }

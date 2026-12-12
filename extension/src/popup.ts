@@ -11,6 +11,7 @@ import { intentOf } from "./intents";
 import { boardTotalText, exportJobsAsCSV, exportJobsAsJSON, scrubPageUrl, type ScrapedJob, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { type IngestSource, sendable } from "./ingest";
 import { sendScrape } from "./crawler";
+import { type CrawlSendStatus, isCrawlSendOk } from "./crawlrun";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin";
@@ -609,6 +610,11 @@ $("#modal-edit-save").onclick = async () => {
   const val = kind === "checkbox" || kind === "select" || kind === "radio"
     ? next.split(",").map(s => s.trim()).filter(Boolean)
     : [next];
+  if (!next || val.length === 0) {
+    showModalError("#modal-edit-error", { line: "Answer value is required.", detail: "" });
+    ($("#edit-value") as HTMLTextAreaElement).focus();
+    return;
+  }
   const done = busy(saveBtn, "Saving…");
   try {
     const res = await bgMutate(
@@ -662,7 +668,11 @@ $("#modal-add-save").onclick = async () => {
   const val = ($("#add-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#add-review") as HTMLInputElement).checked;
   if (!label || !val) {
-    toast("Question label and answer value are required.");
+    showModalError("#modal-add-error", { line: "Question label and answer value are required.", detail: "" });
+    const target = !label
+      ? ($("#add-label") as HTMLInputElement)
+      : ($("#add-value") as HTMLTextAreaElement);
+    target.focus();
     return;
   }
   const f: FieldInfo = {
@@ -1823,7 +1833,7 @@ function jobCard(j: ScrapedJob): HTMLElement {
     try {
       let r: { ok: boolean; text: string };
       if (isLinkedInHost(scrapedHost || host) && !j.description && isHttpUrl(j.url)) {
-        const reply = await sendToTopFrame<{ ok?: boolean; text?: string; error?: string; jobs?: IngestSource[] }>({
+        const reply = await sendToTopFrame<{ ok?: boolean; sendStatus?: CrawlSendStatus; sentCount?: number; text?: string; error?: string; jobs?: IngestSource[] }>({
           type: "crawlToVani",
           saveSearch: false,
           mode: "page",
@@ -1833,7 +1843,7 @@ function jobCard(j: ScrapedJob): HTMLElement {
           r = { ok: false, text: "This page did not answer. Reload it, then try again." };
         } else {
           if (Array.isArray(reply.jobs)) mergeScrapedDescriptions(scrapedJobs, reply.jobs);
-          r = { ok: reply.ok === true, text: reply.text ?? reply.error ?? "No answer from Vani." };
+          r = { ok: isCrawlSendOk(reply), text: reply.text ?? reply.error ?? "No answer from Vani." };
         }
       } else {
         r = await sendToVani({ pageUrl: scrapedPage.pageUrl, pageTitle: scrapedPage.pageTitle, jobs: [j] }, false);
@@ -1981,14 +1991,14 @@ function initScraper(): void {
           if (out) out.textContent = `Reading full JDs for ${jobs.length} LinkedIn job${jobs.length === 1 ? "" : "s"}… (keeps running even if popup closes)`;
           syncCrawlButtons(true);
           try {
-            const reply = await sendToTopFrame<{ ok?: boolean; text?: string; error?: string; jobs?: IngestSource[] }>({
+            const reply = await sendToTopFrame<{ ok?: boolean; sendStatus?: CrawlSendStatus; sentCount?: number; text?: string; error?: string; jobs?: IngestSource[] }>({
               type: "crawlToVani",
               saveSearch: again,
               mode: "page",
               urls: jobs.map(j => j.url),
             });
             if (gen !== scrapeGen) return;
-            const ok = reply?.ok === true;
+            const ok = isCrawlSendOk(reply);
             const text = reply?.text ?? reply?.error ?? "This page did not answer. Reload it, then try again.";
             if (Array.isArray(reply?.jobs)) mergeScrapedDescriptions(scrapedJobs, reply.jobs);
             if (out) out.textContent = text;

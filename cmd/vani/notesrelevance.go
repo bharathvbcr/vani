@@ -6,7 +6,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
-	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/decide"
 )
@@ -43,15 +42,9 @@ func notesRelevance(cfg config.Config, stateDir string, all func() []ledger.Reco
 	)
 	return func(r ledger.Record) (float64, bool) {
 		once.Do(func() {
-			mk, merr := marks.Read(marks.Dir(stateDir))
-			if merr != nil {
-				if warnf != nil {
-					warnf("notes relevance: marks unreadable, continuing without marks: %v", merr)
-				}
-				mk = nil
-			}
 			var err error
-			in, err = newInsightFor(cfg, nil, stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all()}, mk)
+			m := readMarkEntriesForRanking(stateDir, warnf)
+			in, err = newInsightFor(cfg, nil, stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all()}, m)
 			if err != nil {
 				if warnf != nil {
 					warnf("notes relevance unavailable, notes deferred: %v", err)

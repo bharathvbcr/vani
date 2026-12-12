@@ -29,6 +29,7 @@ func inputsForOracle(r ledger.Record, c RankContext) Inputs {
 		HalfLifeDays: c.HalfLifeDays,
 		AgeDays:      -1,
 		AgeNeutral:   c.AgeNeutral[companyKey(r.Posting.Company)],
+		UndatedBoard: c.UndatedBoard[BoardOf(string(r.Key))],
 	}
 
 	rank, hasRank := parseFloat(ann[ledger.AnnRank])
@@ -130,9 +131,10 @@ func randomRankCase(rng *rand.Rand) ([]ledger.Record, RankContext) {
 		if rng.IntN(4) == 0 {
 			ann[ledger.AnnTriagePrefix+"unsure"] = "true"
 		}
-		k := posting.Key(fmt.Sprintf("gh:%s:%02d", pick([]string{"acme", "globex"}), i))
+		board := pick([]string{"acme", "globex", "undated"})
+		k := posting.Key(fmt.Sprintf("gh:%s:%02d", board, i))
 		p := posting.Posting{Key: k, Company: pick(companies), Title: pick([]string{"ML Engineer", "Sales", "Go Platform"})}
-		if rng.IntN(2) == 0 {
+		if board != "undated" && rng.IntN(2) == 0 {
 			p.PostedAt = now.Add(-time.Duration(rng.IntN(90*24)) * time.Hour)
 		}
 		recs = append(recs, ledger.Record{Key: k, Status: statuses[rng.IntN(len(statuses))], Annotations: ann, Posting: p,

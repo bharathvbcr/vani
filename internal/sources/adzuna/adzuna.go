@@ -99,14 +99,10 @@ const (
 	MinGap = 3 * time.Second
 	// pageSize is results_per_page, sent on every request.
 	pageSize = 50
-	// maxCredential bounds an app id or key in bytes.
-	maxCredential = 128
 	// maxFilterText bounds a free-text filter value in bytes.
 	maxFilterText = 100
 	// maxErrBody is how much of a non-2xx answer is read for its exception.
 	maxErrBody = 16 << 10
-	// redacted replaces an app id or key in error text.
-	redacted = "REDACTED"
 )
 
 // currencies maps each country the API serves to the ISO currency its salary
@@ -232,6 +228,10 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.Adzuna }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{Windowed: true}
+}
+
 func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -262,9 +262,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, fmt.Errorf("adzuna %q: %w", country, err)
 	}
-	sec := newSecrets(id, key)
+	sec := srcutil.NewSecrets(id, key)
 	st := Stats{Windowed: windowed}
-	kd := &keyDoer{inner: s.d, src: s, id: id, key: key, sec: sec, st: &st}
+	kd := newKeyDoer(s, id, key, sec, &st)
 	if s.opt.Report != nil {
 		defer func() {
 			if st.Requests > 0 {
@@ -274,7 +274,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	}
 	out, err := s.list(ctx, kd, b, terms, params, limit, &st)
 	if err != nil {
-		return nil, sec.scrub(err)
+		return nil, sec.Scrub(err)
 	}
 	if s.opt.Stored != nil {
 		keep := map[posting.Key]posting.Posting{}
@@ -312,7 +312,7 @@ func (s *source) list(ctx context.Context, kd *keyDoer, b sources.Board, terms [
 				continue
 			}
 			if err != nil {
-				if ferr := rows.Bad(kd.sec.scrub(err)); ferr != nil {
+				if ferr := rows.Bad(kd.sec.Scrub(err)); ferr != nil {
 					return nil, fmt.Errorf("adzuna %q: search %q: %w", b.Token, term, ferr)
 				}
 				continue
@@ -353,16 +353,12 @@ func (s *source) credentials(ctx context.Context) (id, key string, err error) {
 }
 
 func credential(name, v string) (string, error) {
-	v = strings.TrimSpace(v)
-	switch {
-	case v == "":
+	v, err := srcutil.CheckCredential(name, v)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrBadCredentials, err)
+	}
+	if v == "" {
 		return "", ErrNoCredentials
-	case len(v) > maxCredential:
-		return "", fmt.Errorf("%w: the %s is over %d bytes", ErrBadCredentials, name, maxCredential)
-	case !utf8.ValidString(v):
-		return "", fmt.Errorf("%w: the %s is not valid UTF-8", ErrBadCredentials, name)
-	case strings.IndexFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
-		return "", fmt.Errorf("%w: the %s holds whitespace or a control character", ErrBadCredentials, name)
 	}
 	return v, nil
 }
@@ -555,25 +551,18 @@ type row struct {
 	err error
 }
 
-// search pages one term to its count and returns its rows and its first
-// page's count. A count over limit fails before any further page. Each page's
-// count is the latest word on a listing that changes while it is read: rows
-// shifted onto a page already read are dropped as repeats, and a page that
-// adds nothing while the count is unmet is ErrShape.
-// shortfall is how many of a search's counted adverts may be missing when its
-// pages end: a hundredth, at least one (an advert withdrawn mid-walk).
-func shortfall(count int) int { return max(1, count/100) }
-
+// search pages one term to its approximate count using srcutil.ApproxPager and
+// returns its rows, its first page's count, and any tolerated shortfall. A
+// count over limit fails before any further page.
 func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, int, error) {
 	var out []row
 	ids := map[string]bool{}
 	matched := 0
 	// Paging under sort_by=date shifts while it is read: an advert posted
-	// mid-walk repeats a row on the next page, one withdrawn skips one. A
-	// later page may raise the count but never lower what page 1 promised
-	// (a page answering a smaller count, or none, must not end the walk with
-	// the rest unread, which would be a truncated listing returned whole).
-	// The walk ends at the count, or at an empty page within shortfall of it.
+	// mid-walk repeats a row on the next page, one withdrawn skips one.
+	// srcutil.ApproxPager floors the target at page 1's count and handles
+	// zero-growth final pages and drifting totals uniformly.
+	pager := srcutil.ApproxPager{Limit: limit, AllowMidWalkRepeatPages: true}
 	maxPages := limit/pageSize + 3
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
@@ -609,23 +598,20 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 			out = append(out, r)
 			added++
 		}
-		if page == 1 {
-			if err := srcutil.TotalCoversRows(count, len(out)); err != nil {
-				return nil, matched, 0, fmt.Errorf("%w: %w", ErrShape, err)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:    page,
+			Total:   count,
+			RawRows: len(resp.Results),
+			Added:   added,
+		})
+		if err != nil {
+			if errors.Is(err, srcutil.ErrTooManyPostings) {
+				return nil, matched, 0, fmt.Errorf("%w; narrow it with where, max_days_old or category", err)
 			}
+			return nil, matched, 0, fmt.Errorf("%w: %w", ErrShape, err)
 		}
-		target := max(matched, count)
-		if len(out) >= target {
-			return out, matched, 0, nil
-		}
-		if len(resp.Results) == 0 {
-			if target-len(out) <= shortfall(target) {
-				return out, matched, target - len(out), nil
-			}
-			return nil, matched, 0, fmt.Errorf("%w: the search counts %d postings and its pages ended after %d", ErrShape, target, len(out))
-		}
-		if added == 0 {
-			continue // a page of repeats only: the listing shifted under the walk
+		if dec == srcutil.PageDone {
+			return out, matched, pager.Tolerated(), nil
 		}
 	}
 	return nil, matched, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
@@ -671,7 +657,7 @@ func exceptionName(ex string) string {
 	return "(unrecognised)"
 }
 
-func (r row) posting(b sources.Board, seen time.Time, sec secrets) (posting.Posting, error) {
+func (r row) posting(b sources.Board, seen time.Time, sec srcutil.Secrets) (posting.Posting, error) {
 	if r.err != nil {
 		return posting.Posting{}, r.err
 	}
@@ -763,7 +749,7 @@ func adzunaHost(h string) bool {
 // Adzuna host, without utm_* parameters (and any parameter carrying the app id
 // or key, which Adzuna's utm_source has been seen to resemble), the others
 // kept in their order.
-func stableLink(raw string, sec secrets) (string, error) {
+func stableLink(raw string, sec srcutil.Secrets) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", fmt.Errorf("%w: redirect_url is empty", ErrShape)
@@ -788,7 +774,7 @@ func stableLink(raw string, sec secrets) (string, error) {
 			if n, err := url.QueryUnescape(name); err == nil {
 				name = n
 			}
-			if strings.HasPrefix(strings.ToLower(name), "utm_") || sec.inURL(part) {
+			if strings.HasPrefix(strings.ToLower(name), "utm_") || sec.InURL(part) {
 				continue
 			}
 			kept = append(kept, part)
@@ -797,7 +783,7 @@ func stableLink(raw string, sec secrets) (string, error) {
 	}
 	u.ForceQuery = false
 	out := u.String()
-	if sec.inURL(out) {
+	if sec.InURL(out) {
 		return "", fmt.Errorf("%w: redirect_url carries the app id or key outside its query", ErrShape)
 	}
 	if len(out) > srcutil.MaxURL {
@@ -806,94 +792,70 @@ func stableLink(raw string, sec secrets) (string, error) {
 	return out, nil
 }
 
-// keyDoer adds the credentials to each request, spaces requests, counts them,
-// and keeps the credentials out of everything it returns.
+// keyDoer wraps srcutil.KeyDoer with Adzuna's request budget, pacing, query
+// parameter credentials, and non-2xx exception decoding.
 type keyDoer struct {
-	inner   egress.Doer
-	src     *source
-	id, key string
-	sec     secrets
-	st      *Stats
+	doer *srcutil.KeyDoer
+	sec  srcutil.Secrets
 
 	status    int    // the last non-2xx status answered
 	exception string // that answer's exception, when it named one
 }
 
+func newKeyDoer(s *source, id, key string, sec srcutil.Secrets, st *Stats) *keyDoer {
+	kd := &keyDoer{sec: sec}
+	kd.doer = srcutil.NewKeyDoer(srcutil.KeyDoerConfig{
+		Inner:       s.d,
+		Name:        "adzuna",
+		Host:        Host,
+		PathPrefix:  searchPath,
+		Secrets:     sec,
+		RedirectErr: ErrRedirected,
+		Before: func(ctx context.Context) error {
+			if st.Requests >= MaxRequests {
+				return fmt.Errorf("%w: %d requests sent", ErrRequestBudget, st.Requests)
+			}
+			if err := s.space(ctx); err != nil {
+				return err
+			}
+			st.Requests++
+			return nil
+		},
+		Apply: func(r *http.Request) error {
+			if q := r.URL.Query(); q.Has("app_id") || q.Has("app_key") {
+				return errors.New("adzuna: a request URL already names app_id or app_key")
+			}
+			sep := "&"
+			if r.URL.RawQuery == "" {
+				sep = ""
+			}
+			r.URL.RawQuery += sep + "app_id=" + url.QueryEscape(id) + "&app_key=" + url.QueryEscape(key)
+			return nil
+		},
+		OnNon2xx: func(resp *http.Response) {
+			kd.status, kd.exception = resp.StatusCode, ""
+			if resp.Body != nil {
+				buf, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
+				resp.Body.Close()
+				var e struct {
+					Exception string `json:"exception"`
+				}
+				if json.Unmarshal(buf, &e) == nil {
+					kd.exception = e.Exception
+				}
+				resp.Body = io.NopCloser(bytes.NewReader(buf))
+			}
+		},
+	})
+	return kd
+}
+
 func (k *keyDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
-	if req == nil || req.URL == nil {
-		return nil, errors.New("adzuna: nil request")
-	}
-	u := req.URL
-	if u.Scheme != "https" || u.Host != Host || u.User != nil || !strings.HasPrefix(u.Path, searchPath) {
-		return nil, fmt.Errorf("adzuna: refusing to send the app key to %s", u.Redacted())
-	}
-	if q := u.Query(); q.Has("app_id") || q.Has("app_key") {
-		return nil, errors.New("adzuna: a request URL already names app_id or app_key")
-	}
-	if k.st.Requests >= MaxRequests {
-		return nil, fmt.Errorf("%w: %d requests sent", ErrRequestBudget, k.st.Requests)
-	}
-	if err := k.src.space(ctx); err != nil {
-		return nil, err
-	}
-	k.st.Requests++
-	keyed := *u
-	sep := "&"
-	if keyed.RawQuery == "" {
-		sep = ""
-	}
-	keyed.RawQuery += sep + "app_id=" + url.QueryEscape(k.id) + "&app_key=" + url.QueryEscape(k.key)
-	r := req.Clone(ctx)
-	r.URL = &keyed
-	// A redirect the transport follows would otherwise carry the keyed URL
-	// to its target as the Referer (net/http's refererForURL uses an explicit
-	// Referer in its place). The key itself never travels there: the
-	// redirected request's URL is the Location's.
-	r.Header.Set("Referer", "https://"+Host+"/")
-	resp, err := k.inner.Do(ctx, r)
-	if err != nil {
-		if resp != nil && resp.Body != nil {
-			resp.Body.Close()
-		}
-		return nil, k.sec.scrub(err)
-	}
-	if resp == nil {
-		return nil, nil
-	}
-	// The answer must come from the address asked: a redirect the transport
-	// followed to another host or path is refused, so no other host's body
-	// can stand in for Adzuna's listing (an empty one would age the board).
-	if fin := resp.Request; fin != nil && fin.URL != nil && (fin.URL.Scheme != "https" || fin.URL.Host != Host || fin.URL.Path != keyed.Path) {
-		if resp.Body != nil {
-			_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
-			resp.Body.Close()
-		}
-		return nil, ErrRedirected
-	}
-	resp.Request = req // the keyless request
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	resp, err := k.doer.Do(ctx, req)
+	if err == nil && resp != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		k.status, k.exception = 0, ""
-		if resp.Body != nil {
-			resp.Body = &scrubBody{rc: resp.Body, sec: k.sec}
-		}
-		return resp, nil
 	}
-	// A redirect is not followed here, and its target is not kept.
-	resp.Header.Del("Location")
-	resp.Header.Del("Content-Location")
-	k.status, k.exception = resp.StatusCode, ""
-	if resp.Body != nil {
-		buf, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
-		resp.Body.Close()
-		var e struct {
-			Exception string `json:"exception"`
-		}
-		if json.Unmarshal(buf, &e) == nil {
-			k.exception = e.Exception
-		}
-		resp.Body = io.NopCloser(bytes.NewReader(buf))
-	}
-	return resp, nil
+	return resp, err
 }
 
 // explain turns an Adzuna refusal of the credentials into ErrAuth, and names a
@@ -939,153 +901,4 @@ func (s *source) space(ctx context.Context) error {
 	}
 	s.last = s.now()
 	return nil
-}
-
-// scrubBody scrubs a read error of a 2xx body.
-type scrubBody struct {
-	rc  io.ReadCloser
-	sec secrets
-}
-
-func (b *scrubBody) Read(p []byte) (int, error) {
-	n, err := b.rc.Read(p)
-	if err != nil && err != io.EOF {
-		err = b.sec.scrub(err)
-	}
-	return n, err
-}
-
-func (b *scrubBody) Close() error { return b.sec.scrub(b.rc.Close()) }
-
-// secrets are the forms the app id and key can take in error text, longest
-// first.
-type secrets struct {
-	forms []string
-}
-
-var pctRE = regexp.MustCompile(`%[0-9A-F]{2}`)
-
-func newSecrets(vals ...string) secrets {
-	set := map[string]bool{}
-	var s secrets
-	for _, v := range vals {
-		if v == "" {
-			continue
-		}
-		q := strconv.Quote(v)
-		js, _ := json.Marshal(v)
-		for _, f := range []string{
-			v,
-			url.QueryEscape(v), url.PathEscape(v),
-			pctRE.ReplaceAllStringFunc(url.QueryEscape(v), strings.ToLower),
-			pctRE.ReplaceAllStringFunc(url.PathEscape(v), strings.ToLower),
-			q[1 : len(q)-1], string(js[1 : len(js)-1]),
-		} {
-			if f != "" && !set[f] {
-				set[f] = true
-				s.forms = append(s.forms, f)
-			}
-		}
-	}
-	slices.SortFunc(s.forms, func(a, b string) int { return len(b) - len(a) })
-	return s
-}
-
-func (s secrets) in(str string) bool {
-	for _, f := range s.forms {
-		if strings.Contains(str, f) {
-			return true
-		}
-	}
-	return false
-}
-
-// inURL is in for a stored link: only values long enough that a match is not
-// chance (an app id is 8 hex digits, a key 32).
-func (s secrets) inURL(str string) bool {
-	for _, f := range s.forms {
-		if len(f) >= 4 && strings.Contains(str, f) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s secrets) clean(str string) string {
-	for _, f := range s.forms {
-		str = strings.ReplaceAll(str, f, redacted)
-	}
-	return str
-}
-
-// scrub returns err with every form of the secrets replaced in its text. An
-// error that holds none is returned as it is, so its identity is kept. A
-// *url.Error is rebuilt around its scrubbed cause; anything else becomes a
-// scrubbedError, whose chain is the scrubbed chain of the original and whose
-// Is and Timeout answer for the original.
-func (s secrets) scrub(err error) error {
-	if err == nil || len(s.forms) == 0 || !s.in(err.Error()) {
-		return err
-	}
-	if ue, ok := err.(*url.Error); ok {
-		out := &url.Error{Op: s.clean(ue.Op), URL: s.clean(ue.URL), Err: s.scrub(ue.Err)}
-		if !s.in(out.Error()) {
-			return out
-		}
-	}
-	return &scrubbedError{msg: s.clean(err.Error()), orig: err, sec: s}
-}
-
-type scrubbedError struct {
-	msg  string
-	orig error
-	sec  secrets
-}
-
-func (e *scrubbedError) Error() string { return e.msg }
-
-func (e *scrubbedError) Unwrap() []error {
-	var inner []error
-	switch u := e.orig.(type) {
-	case interface{ Unwrap() error }:
-		if w := u.Unwrap(); w != nil {
-			inner = []error{w}
-		}
-	case interface{ Unwrap() []error }:
-		inner = u.Unwrap()
-	}
-	out := make([]error, 0, len(inner))
-	for _, w := range inner {
-		if w != nil {
-			out = append(out, e.sec.scrub(w))
-		}
-	}
-	return out
-}
-
-// Is answers for the original chain: a sentinel comparison leaks nothing.
-func (e *scrubbedError) Is(target error) bool { return errors.Is(e.orig, target) }
-
-// Timeout answers for the original chain, so a timed-out request still reads
-// as one (srcutil.Transient).
-func (e *scrubbedError) Timeout() bool { return timedOut(e.orig, 0) }
-
-func timedOut(err error, depth int) bool {
-	if err == nil || depth > 32 {
-		return false
-	}
-	if t, ok := err.(interface{ Timeout() bool }); ok && t.Timeout() {
-		return true
-	}
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
-		return timedOut(u.Unwrap(), depth+1)
-	case interface{ Unwrap() []error }:
-		for _, c := range u.Unwrap() {
-			if timedOut(c, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
 }

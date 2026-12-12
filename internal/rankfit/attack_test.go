@@ -16,7 +16,7 @@ import (
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 
 func resultFinite(r FitResult) bool {
-	ok := finite(r.FitAccuracy) && finite(r.HandAccuracy) && finite(r.GainLo) && finite(r.GainHi)
+	ok := finite(r.FitAccuracy) && finite(r.HandAccuracy) && finite(r.GainLo) && finite(r.GainHi) && finite(r.ScoredGainLo) && finite(r.ScoredGainHi)
 	for _, s := range r.Strata {
 		ok = ok && finite(s.FitAccuracy) && finite(s.HandAccuracy)
 	}
@@ -69,7 +69,7 @@ func TestAttackZeroGainEverywhereNeverBeats(t *testing.T) {
 		}
 	}
 	test := by.sample(1<<30, 0)
-	ev, err := evaluateHeldOut(items, testItems, test, blendOf(base), hand, hand, 1)
+	ev, err := evaluateHeldOut(items, testItems, test, nil, blendOf(base), hand, hand, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestAttackBootstrapAtMaxPairsTime(t *testing.T) {
 	var ms0, ms1 runtime.MemStats
 	runtime.ReadMemStats(&ms0)
 	start := time.Now()
-	ev, err := evaluateHeldOut(items, testItems, test, blendOf(base), fitted, SharesOf(base).Array(), 1)
+	ev, err := evaluateHeldOut(items, testItems, test, nil, blendOf(base), fitted, SharesOf(base).Array(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestAttackAllTiedPairs(t *testing.T) {
 	h := SharesOf(base).Array()
 	f := h
 	f[PartFit] *= 2
-	ev, err := evaluateHeldOut(items, testItems, test, blendOf(base), f, h, 1)
+	ev, err := evaluateHeldOut(items, testItems, test, nil, blendOf(base), f, h, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,9 +11,10 @@ import (
 // cmd/vani's TestLivenessDefaultsAgree pins the two sets equal, since this
 // package cannot import pipeline.
 const (
-	DefaultMassShare     = 0.25
-	DefaultMassMinOpen   = 10
-	DefaultMassHoldHours = 14 * 24
+	DefaultMassShare            = 0.25
+	DefaultMassMinOpen          = 10
+	DefaultMassHoldHours        = 14 * 24
+	DefaultSearchBoardHoldHours = 7 * 24
 	// MinMassHoldHours is the ordinary absence hold (pipeline.OrdinaryHold): a
 	// mass hold shorter than it would let a mass mark shorten a posting's life.
 	MinMassHoldHours = 20
@@ -50,6 +51,11 @@ type Liveness struct {
 	// from its own first miss, before it can die. 0 means DefaultMassHoldHours;
 	// at least MinMassHoldHours, at most MaxMassHoldHours.
 	MassHoldHours int `json:"mass_hold_hours,omitempty"`
+	// SearchBoardHoldHours is how long a posting absent from a non-windowed
+	// multi-employer search board (Dice, Himalayas, Adzuna) is kept, from its
+	// first miss, before it can die. 0 means DefaultSearchBoardHoldHours (7d);
+	// at least MinMassHoldHours, at most MaxMassHoldHours.
+	SearchBoardHoldHours int `json:"search_board_hold_hours,omitempty"`
 	// ScrapeExpiryDays is how many days an open, unmarked, unrefreshed
 	// browser-scraped posting (pg:*-scrape:*) stays open before being marked
 	// Dead. 0 means DefaultScrapeExpiryDays; at least MinScrapeExpiryDays, at
@@ -81,6 +87,14 @@ func (l Liveness) Hold() time.Duration {
 	return time.Duration(l.MassHoldHours) * time.Hour
 }
 
+// SearchBoardHold is SearchBoardHoldHours with zero read as the default.
+func (l Liveness) SearchBoardHold() time.Duration {
+	if l.SearchBoardHoldHours == 0 {
+		return DefaultSearchBoardHoldHours * time.Hour
+	}
+	return time.Duration(l.SearchBoardHoldHours) * time.Hour
+}
+
 // ScrapeExpiry is ScrapeExpiryDays with zero read as the default.
 func (l Liveness) ScrapeExpiry() time.Duration {
 	if l.ScrapeExpiryDays == 0 {
@@ -101,6 +115,10 @@ func (l Liveness) validate(add func(string, ...any)) {
 	if l.MassHoldHours != 0 && (l.MassHoldHours < MinMassHoldHours || l.MassHoldHours > MaxMassHoldHours) {
 		add("liveness.mass_hold_hours %d must be within %d..%d (0 is the default %d)",
 			l.MassHoldHours, MinMassHoldHours, MaxMassHoldHours, DefaultMassHoldHours)
+	}
+	if l.SearchBoardHoldHours != 0 && (l.SearchBoardHoldHours < MinMassHoldHours || l.SearchBoardHoldHours > MaxMassHoldHours) {
+		add("liveness.search_board_hold_hours %d must be within %d..%d (0 is the default %d)",
+			l.SearchBoardHoldHours, MinMassHoldHours, MaxMassHoldHours, DefaultSearchBoardHoldHours)
 	}
 	if l.ScrapeExpiryDays != 0 && (l.ScrapeExpiryDays < MinScrapeExpiryDays || l.ScrapeExpiryDays > MaxScrapeExpiryDays) {
 		add("liveness.scrape_expiry_days %d must be within %d..%d (0 is the default %d)",

@@ -2,6 +2,8 @@ package llmbackend
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"regexp"
 	"sort"
 	"strings"
@@ -12,7 +14,13 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/textfold"
 )
+
+// ErrScrubberOverflow is returned by ScrubbingProvider.Stream when the owner
+// scrubber exceeded maxOwnerScrubItems and a message contains an untrusted
+// frame, refusing to forward either unscrubbed or silently blanked content.
+var ErrScrubberOverflow = errors.New("llmbackend: owner scrubber pattern limit exceeded; refusing to send untrusted frame")
 
 // RedactedMask replaces contact shapes and owner header strings inside
 // untrusted message frames before outbound LLM requests leave the process.
@@ -67,12 +75,16 @@ func isASCIILetter(b byte) bool {
 }
 
 // NewScrubber compiles a Scrubber that redacts contact shapes and any of
-// ownerStrings (longest first, case-insensitive). Strings shorter than 3 runes
-// or longer than 300 runes are ignored so ordinary short tokens are not mangled.
-// Pipe/bullet-separated header lines are also split into segments so individual
-// header values (e.g. a name or phone segment) are matched independently.
-// If the distinct owner terms exceed maxOwnerScrubItems, NewScrubber fails
-// closed (Overflow() == true) so non-empty text is always redacted/matched.
+// ownerStrings (longest first, case-insensitive, compatibility- and
+// accent-folded). Strings shorter than 3 runes or longer than 300 runes are
+// ignored so ordinary short tokens are not mangled. Pipe/bullet-separated
+// header lines are split into segments, each matched on its own. A segment is
+// never split into its words: a location ("New York, NY") or a country would
+// then redact every "new" or "united" in a posting. Name parts are listed by
+// the caller that knows a value is a name (cmd/vani jarvisContactStrings).
+// If the distinct owner terms exceed
+// maxOwnerScrubItems, NewScrubber fails closed (Overflow() == true) so
+// non-empty text is always redacted/matched.
 func NewScrubber(ownerStrings []string) *Scrubber {
 	seen := map[string]bool{}
 	var keep []string
@@ -81,10 +93,10 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 		if overflow {
 			return
 		}
-		s := strings.TrimSpace(raw)
-		if !utf8.ValidString(s) {
+		if !utf8.ValidString(raw) {
 			return
 		}
+		s := strings.TrimSpace(textfold.Fold(raw))
 		if n := utf8.RuneCountInString(s); n < minOwnerScrubRunes || n > maxOwnerScrubRunes {
 			return
 		}
@@ -101,12 +113,10 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 	}
 	for _, raw := range ownerStrings {
 		add(raw)
-		for _, sep := range []string{"|", "•", "·"} {
-			if strings.Contains(raw, sep) {
-				for _, seg := range strings.Split(raw, sep) {
-					add(seg)
-				}
-			}
+		for _, seg := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == '|' || r == '•' || r == '·'
+		}) {
+			add(seg)
 		}
 	}
 	if overflow {
@@ -170,16 +180,44 @@ func (s *Scrubber) MatchesOwner(text string) bool {
 	return s.ownerRE != nil && len(s.ownerMatches(text)) > 0
 }
 
-// ownerMatches returns the owner-string matches in text that are not inside
-// a longer ASCII word: a match is skipped only when an ASCII letter touches a
-// letter at its edge ("Ada" in "adapt"). Digits, '_' and every other byte are
-// boundaries, so owner text glued to an identifier ("ada_dev", "ada2026") is
-// still a match: the scrubber errs toward redacting. When the leftmost
-// (longest) match is rejected, the shorter owner strings that match at the same
-// start are tried before the search resumes one rune later, so "Ada" in
-// "Ada Lovelacey" is still found when "Ada Lovelace" is rejected, and an
-// overlapping owner string later in the text is still found.
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// ownerMatches returns the owner-string matches in text (as byte spans in the
+// original text) that are not inside a longer ASCII word: a match is skipped
+// only when an ASCII letter touches a letter at its edge ("Ada" in "adapt").
+// Digits, '_' and every other byte are boundaries, so owner text glued to an
+// identifier ("ada_dev", "ada2026") is still a match: the scrubber errs toward
+// redacting. Non-ASCII text is compatibility-, accent-, and format-folded via
+// textfold.FoldWithOffsets and mapped back to original byte spans. When the
+// leftmost (longest) match is rejected, the shorter owner strings that match
+// at the same start are tried before the search resumes one rune later.
 func (s *Scrubber) ownerMatches(text string) [][2]int {
+	if isASCIIString(text) {
+		return s.ownerMatchesFolded(text)
+	}
+	folded, starts, ends := textfold.FoldWithOffsets(text)
+	if folded == "" {
+		return nil
+	}
+	fMatches := s.ownerMatchesFolded(folded)
+	if len(fMatches) == 0 {
+		return nil
+	}
+	out := make([][2]int, 0, len(fMatches))
+	for _, m := range fMatches {
+		out = append(out, [2]int{starts[m[0]], ends[m[1]-1]})
+	}
+	return out
+}
+
+func (s *Scrubber) ownerMatchesFolded(text string) [][2]int {
 	var out [][2]int
 	for pos := 0; pos < len(text); {
 		loc := s.ownerRE.FindStringIndex(text[pos:])
@@ -352,10 +390,127 @@ func (s *Scrubber) ScrubFrames(text string) string {
 			break
 		}
 		frameEnd := beginEnd + relEnd
-		out.WriteString(s.Scrub(text[beginEnd:frameEnd]))
+		out.WriteString(s.scrubFrame(text[beginEnd:frameEnd]))
 		// Preserve EndMarker byte-for-byte.
 		out.WriteString(EndMarker)
 		pos = frameEnd + len(EndMarker)
+	}
+	return out.String()
+}
+
+// scrubFrame scrubs one closed untrusted frame. When the frame wraps a valid
+// <page> JSON object (as autofill.UserPrompt emits), only JSON string values
+// are scrubbed — preserving JSON member names and structural field identifiers
+// while decoding JSON \uXXXX escapes before matching. All other frames and
+// overflow/invalid-UTF-8 inputs fall through to plain Scrub.
+func (s *Scrubber) scrubFrame(frame string) string {
+	if frame == "" {
+		return frame
+	}
+	if !utf8.ValidString(frame) || (s != nil && s.overflow) {
+		return s.Scrub(frame)
+	}
+	const openTag, closeTag = "<page>", "</page>"
+	trimmed := strings.TrimSpace(frame)
+	if !strings.HasPrefix(trimmed, openTag) || !strings.HasSuffix(trimmed, closeTag) {
+		return s.Scrub(frame)
+	}
+	openIdx := strings.Index(frame, openTag)
+	closeIdx := strings.LastIndex(frame, closeTag)
+	if openIdx < 0 || closeIdx <= openIdx+len(openTag) {
+		return s.Scrub(frame)
+	}
+	jsonStart := openIdx + len(openTag)
+	jsonBody := frame[jsonStart:closeIdx]
+	if !strings.HasPrefix(strings.TrimSpace(jsonBody), "{") || !json.Valid([]byte(jsonBody)) {
+		return s.Scrub(frame)
+	}
+	return frame[:jsonStart] + s.scrubPageJSON(jsonBody) + frame[closeIdx:]
+}
+
+// isStructuralPageKey reports whether a JSON member name in an autofill <page>
+// object carries a protocol identifier or enum (such as field ID, kind, state,
+// or ISO date) that must remain verbatim for the caller to validate the reply.
+func isStructuralPageKey(k string) bool {
+	switch k {
+	case "id", "kind", "state", "today", "updated_at":
+		return true
+	}
+	return false
+}
+
+// scrubPageJSON walks valid JSON text and scrubs non-structural string values
+// via s.Scrub after JSON-unquoting (so \uXXXX escapes are decoded before
+// matching), while preserving all JSON member names, structural IDs, and
+// surrounding formatting verbatim.
+func (s *Scrubber) scrubPageJSON(src string) string {
+	var out strings.Builder
+	out.Grow(len(src))
+	lastKey := ""
+	i := 0
+	for i < len(src) {
+		c := src[i]
+		if c == '{' {
+			lastKey = ""
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		if c != '"' {
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		// Scan JSON string literal src[start:end].
+		start := i
+		i++
+		for i < len(src) {
+			if src[i] == '\\' {
+				i += 2
+				continue
+			}
+			if src[i] == '"' {
+				i++
+				break
+			}
+			i++
+		}
+		raw := src[start:i]
+		// Look ahead past JSON whitespace to distinguish member names from values.
+		j := i
+		for j < len(src) && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+			j++
+		}
+		if j < len(src) && src[j] == ':' {
+			var k string
+			if json.Unmarshal([]byte(raw), &k) == nil {
+				lastKey = k
+			} else {
+				lastKey = ""
+			}
+			out.WriteString(raw)
+			continue
+		}
+		if isStructuralPageKey(lastKey) {
+			out.WriteString(raw)
+			continue
+		}
+		var val string
+		if json.Unmarshal([]byte(raw), &val) != nil {
+			out.WriteString(raw)
+			continue
+		}
+		scrubbed := s.Scrub(val)
+		if scrubbed == val {
+			out.WriteString(raw)
+			continue
+		}
+		enc, err := json.Marshal(scrubbed)
+		if err != nil {
+			out.WriteString(raw)
+			continue
+		}
+		out.Write(enc)
 	}
 	return out.String()
 }
@@ -398,7 +553,10 @@ func (p *ScrubbingProvider) Capability(model string) (llm.Capability, bool) {
 }
 
 // Stream scrubs untrusted frames inside req.Messages without mutating the
-// caller's slices, then delegates streaming to the inner provider.
+// caller's slices, then delegates streaming to the inner provider. When the
+// scrubber is in overflow mode and a message contains an untrusted frame,
+// Stream fails closed with ErrScrubberOverflow instead of silently forwarding
+// a blanked prompt.
 func (p *ScrubbingProvider) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
 	if len(req.Messages) > 0 {
 		var copiedMsgs []llm.Message
@@ -408,6 +566,9 @@ func (p *ScrubbingProvider) Stream(ctx context.Context, req llm.Request) (llm.St
 				tb, ok := blk.(llm.TextBlock)
 				if !ok {
 					continue
+				}
+				if p.scrubber.Overflow() && strings.Contains(tb.Text, BeginMarker) {
+					return nil, ErrScrubberOverflow
 				}
 				scrubbed := p.scrubber.ScrubFrames(tb.Text)
 				if scrubbed == tb.Text {

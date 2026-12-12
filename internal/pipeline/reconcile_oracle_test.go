@@ -456,6 +456,9 @@ func oracleMarkWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting
 		if !ok || r.Status.Terminal() {
 			continue
 		}
+		if tierOfPosting(k, r.Posting.SourceHost) < tierOfPosting(p.Key, p.SourceHost) {
+			continue
+		}
 		if !bruteShares(p, r.Posting, k) {
 			continue
 		}

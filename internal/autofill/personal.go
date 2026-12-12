@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
+	"github.com/bharathvbcr/Vani/internal/textfold"
 )
 
 // Personal data under the repository rule (CLAUDE.md: name, contact and work
@@ -178,11 +179,11 @@ const (
 // them, so every non-empty text holds one (holds fails closed).
 const identOverflow = "\x00overflow"
 
-// words lowercases s (after compatFold and foldAccents, so a lookalike or
+// words lowercases s (after textfold.CompatFold and textfold.FoldAccents, so a lookalike or
 // accented spelling reads as the extension's NFKD reads it) and keeps its letters and digits, one space
 // between runs: what a whole-word comparison reads ("ada" is not in "adapt").
 func words(s string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToLower(foldAccents(compatFold(s))), func(r rune) bool {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(textfold.Fold(s)), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
 	}), " ")
 }

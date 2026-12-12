@@ -79,6 +79,13 @@ type ReaderRow struct {
 	// seniority gate: a mismatch the owner still wants, at a level the owner
 	// applies to, is the rubric's early-career anchor showing.
 	SeniorityOfMismatch []ReaderCell `json:"seniority_of_mismatch,omitempty"`
+	// SparedMismatchSeniority, UnsparedMismatchSeniority, and MismatchDomain
+	// separate spared mismatch_seniority rows from unspared mismatch_seniority
+	// and mismatch_domain rows in downstream reports without inflating
+	// PositiveReadings.
+	SparedMismatchSeniority   *ReaderCell `json:"spared_mismatch_seniority,omitempty"`
+	UnsparedMismatchSeniority *ReaderCell `json:"unspared_mismatch_seniority,omitempty"`
+	MismatchDomain            *ReaderCell `json:"mismatch_domain,omitempty"`
 }
 
 // ReaderAgreement is every reader against the owner's would_apply.
@@ -193,7 +200,7 @@ func (t *readerTally) note(k posting.Key, slot, value, v string) {
 }
 
 // finish fills the NoReading rows and bounds each table.
-func (t *readerTally) finish(owner map[posting.Key]string) ReaderRow {
+func (t *readerTally) finish(owner map[posting.Key]string, sparedLevels []string) ReaderRow {
 	t.row.Read, t.row.Prompts = len(t.read), len(t.prompts)
 	for _, slot := range ReaderSlots {
 		none := ReaderCell{Value: NoReading}
@@ -209,23 +216,43 @@ func (t *readerTally) finish(owner map[posting.Key]string) ReaderRow {
 		t.row.Slots = append(t.row.Slots, ReaderSlotTable{Slot: slot, Rows: cells})
 	}
 	mis := map[string]*ReaderCell{}
+	var sparedCell, unsparedCell, domainCell ReaderCell
+	sparedCell.Value = "spared_mismatch_seniority"
+	unsparedCell.Value = "unspared_mismatch_seniority"
+	domainCell.Value = "mismatch_domain"
 	for k, v := range t.values["role_fit"] {
-		if v != "mismatch_seniority" {
-			continue
+		switch v {
+		case "mismatch_seniority":
+			s, ok := t.values["seniority"][k]
+			if !ok {
+				s = NoReading
+			}
+			c := mis[s]
+			if c == nil {
+				c = &ReaderCell{Value: s}
+				mis[s] = c
+			}
+			c.add(owner[k])
+			if ok && sparedLevel(sparedLevels, s) {
+				sparedCell.add(owner[k])
+			} else {
+				unsparedCell.add(owner[k])
+			}
+		case "mismatch_domain":
+			domainCell.add(owner[k])
 		}
-		s, ok := t.values["seniority"][k]
-		if !ok {
-			s = NoReading
-		}
-		c := mis[s]
-		if c == nil {
-			c = &ReaderCell{Value: s}
-			mis[s] = c
-		}
-		c.add(owner[k])
 	}
 	if len(mis) > 0 {
 		t.row.SeniorityOfMismatch = boundCells(mis)
+	}
+	if sparedCell.Yes+sparedCell.Maybe+sparedCell.No > 0 {
+		t.row.SparedMismatchSeniority = &sparedCell
+	}
+	if unsparedCell.Yes+unsparedCell.Maybe+unsparedCell.No > 0 {
+		t.row.UnsparedMismatchSeniority = &unsparedCell
+	}
+	if domainCell.Yes+domainCell.Maybe+domainCell.No > 0 {
+		t.row.MismatchDomain = &domainCell
 	}
 	return t.row
 }
@@ -334,7 +361,7 @@ func BuildReaderAgreement(labels map[posting.Key]Entry, recs []ledger.Record, te
 		if len(t.read) == 0 {
 			continue
 		}
-		out.Readers = append(out.Readers, t.finish(owner))
+		out.Readers = append(out.Readers, t.finish(owner, names.SparedSeniority))
 	}
 	slices.SortFunc(out.Readers, func(a, b ReaderRow) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Reader, b.Reader))
@@ -385,6 +412,14 @@ func (a ReaderAgreement) Markdown() string {
 			b.WriteString("\nread mismatch_seniority, by its seniority reading | yes | maybe | no\n---|---|---|---\n")
 			for _, c := range r.SeniorityOfMismatch {
 				fmt.Fprintf(&b, "%s | %d | %d | %d\n", c.Value, c.Yes, c.Maybe, c.No)
+			}
+		}
+		if r.SparedMismatchSeniority != nil || r.UnsparedMismatchSeniority != nil || r.MismatchDomain != nil {
+			b.WriteString("\nmismatch separation | yes | maybe | no\n---|---|---|---\n")
+			for _, c := range []*ReaderCell{r.SparedMismatchSeniority, r.UnsparedMismatchSeniority, r.MismatchDomain} {
+				if c != nil {
+					fmt.Fprintf(&b, "%s | %d | %d | %d\n", c.Value, c.Yes, c.Maybe, c.No)
+				}
 			}
 		}
 	}

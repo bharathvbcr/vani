@@ -117,13 +117,14 @@ func isPartialIngest(r ledger.Record, watched map[string]bool) bool {
 }
 
 // lastSightingOf returns the best available trusted sighting timestamp for r
-// at now. It shares scrapeSighting's validation rules so ScrapeSeenAtKey takes
-// precedence over r.LastEvent and unreadable or future stamps fail safe.
+// at now. It shares scrapeSighting's validation rules so r.LastSeenAt (and
+// legacy ScrapeSeenAtKey) take precedence over r.LastEvent and unreadable,
+// pre-FirstSeen, or future stamps fail safe.
 func lastSightingOf(r ledger.Record, now time.Time) (time.Time, bool) {
 	if seen, ok := scrapeSighting(r, now); ok {
 		return seen, true
 	}
-	if r.Annotations[ScrapeSeenAtKey] != "" || !r.LastEvent.IsZero() || !r.FirstSeen.IsZero() {
+	if !r.LastSeenAt.IsZero() || r.Annotations[ScrapeSeenAtKey] != "" || !r.LastEvent.IsZero() || !r.FirstSeen.IsZero() {
 		return time.Time{}, false
 	}
 	if t := r.Posting.SeenAt; !t.IsZero() && !t.After(now.Add(MaxStampAhead)) {

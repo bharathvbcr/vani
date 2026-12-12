@@ -17,48 +17,12 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/localserver"
-	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
-	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
-	"github.com/bharathvbcr/Vani/internal/sources/amazon"
-	"github.com/bharathvbcr/Vani/internal/sources/apple"
 	"github.com/bharathvbcr/Vani/internal/sources/ashby"
-	"github.com/bharathvbcr/Vani/internal/sources/atlassian"
-	"github.com/bharathvbcr/Vani/internal/sources/avature"
-	"github.com/bharathvbcr/Vani/internal/sources/bamboohr"
-	"github.com/bharathvbcr/Vani/internal/sources/breezy"
-	"github.com/bharathvbcr/Vani/internal/sources/deshaw"
-	"github.com/bharathvbcr/Vani/internal/sources/dice"
-	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
-	"github.com/bharathvbcr/Vani/internal/sources/feed"
-	"github.com/bharathvbcr/Vani/internal/sources/gem"
-	"github.com/bharathvbcr/Vani/internal/sources/google"
 	"github.com/bharathvbcr/Vani/internal/sources/greenhouse"
-	"github.com/bharathvbcr/Vani/internal/sources/hibob"
-	"github.com/bharathvbcr/Vani/internal/sources/himalayas"
-	"github.com/bharathvbcr/Vani/internal/sources/hirehive"
-	"github.com/bharathvbcr/Vani/internal/sources/ibm"
-	"github.com/bharathvbcr/Vani/internal/sources/jibe"
-	"github.com/bharathvbcr/Vani/internal/sources/jobvite"
-	"github.com/bharathvbcr/Vani/internal/sources/lever"
-	"github.com/bharathvbcr/Vani/internal/sources/manatal"
-	"github.com/bharathvbcr/Vani/internal/sources/meta"
-	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
-	"github.com/bharathvbcr/Vani/internal/sources/personio"
-	"github.com/bharathvbcr/Vani/internal/sources/pinpoint"
-	"github.com/bharathvbcr/Vani/internal/sources/recruitee"
-	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
-	"github.com/bharathvbcr/Vani/internal/sources/rippling"
-	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
-	"github.com/bharathvbcr/Vani/internal/sources/talentbrew"
-	"github.com/bharathvbcr/Vani/internal/sources/teamtailor"
-	"github.com/bharathvbcr/Vani/internal/sources/tiktok"
-	"github.com/bharathvbcr/Vani/internal/sources/workable"
-	"github.com/bharathvbcr/Vani/internal/sources/workday"
-	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -92,9 +56,9 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 	case kindRun, kindInbox:
 		p.FillFunnel = true
 	case kindRescore:
-		p.Select, p.QuietCap = rescorable, true
+		p.Select, p.QuietCap, p.BypassVisibility = rescorable, true, true
 	case kindRescoreCoverage:
-		p.Select, p.QuietCap = pipeline.CoverageRescorable, true
+		p.Select, p.QuietCap, p.BypassVisibility = pipeline.CoverageRescorable, true, true
 	}
 	return p
 }
@@ -186,16 +150,18 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	}
 	var stopEarly func() bool
 	if runner != nil && runner.Notes != nil {
-		stopEarly = runner.Notes.Exhausted
+		stopEarly = func() bool { return runner.Notes.Exhausted() || runner.Notes.Paused() }
 	}
+	vis := w.visibilityOptions(now())
 	p := pipeline.AdvancePlan{
-		Limit:     notesDrainLimit,
-		Workers:   workers,
-		Select:    sel,
-		Order:     w.orderNotesDrain,
-		QuietCap:  true,
-		Warn:      w.warnf,
-		StopEarly: stopEarly,
+		Limit:      notesDrainLimit,
+		Workers:    workers,
+		Select:     sel,
+		Visibility: &vis,
+		Order:      w.orderNotesDrain,
+		QuietCap:   true,
+		Warn:       w.warnf,
+		StopEarly:  stopEarly,
 	}
 	p.Progress = func(attempted, limit, eligible int) {
 		var activeWorkers int
@@ -213,33 +179,16 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if len(todo) <= 1 {
 		return
 	}
-	mk, merr := marks.Read(marks.Dir(w.stateDir))
-	if merr != nil {
-		if w.warn != nil {
-			w.warnf("notes drain: marks unreadable, continuing without marks: %v", merr)
-		}
-		mk = nil
-	}
+	m := readMarkEntriesForRanking(w.stateDir, w.warnf)
 	var rc jobinsight.RankContext
-	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, mk); err == nil && in != nil {
+	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, m); err == nil && in != nil {
 		rc = in.rc
 	} else {
-		var marked map[posting.Key]marks.Mark
-		if len(mk) > 0 {
-			marked = make(map[posting.Key]marks.Mark, len(mk))
-			for k, e := range mk {
-				marked[k] = e.Mark
-			}
-		}
-		rc = jobinsight.NewRankContext(all, marked, now())
-		rc.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
-		rc.DropRules, rc.TitleRank = rankRules(w.cfg)
-		rc.EscalateBelowP = rankEscalateBelowP(w.cfg)
-		weights, _, warn := rankWeights(w.cfg)
-		rc.Weights = weights
-		if warn != "" && w.warn != nil {
+		built := newRankContext(w.cfg, w.stateDir, all, marksOnly(m), rankContextOpts{IncludeSemantic: true})
+		if warn := built.warningString(); warn != "" {
 			w.warnf("notes drain: %s", warn)
 		}
+		rc = built.rc
 	}
 	type rankKey struct {
 		known bool
@@ -278,17 +227,27 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	if runner == nil || runner.SkipExplain || runner.Notes == nil || runner.Notes.Spend == nil {
 		return pipeline.AdvanceReport{}, nil
 	}
+	if runner.Notes.Paused() {
+		return pipeline.AdvanceReport{}, nil
+	}
 	if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return pipeline.AdvanceReport{}, err
+		}
 		if !errors.Is(err, decide.ErrBudget) {
 			w.warnf("notes drain skipped: budget unreadable: %v", err)
 		}
 		return pipeline.AdvanceReport{}, nil
 	}
 	plan := w.drainNotesPlan(runner)
+	var vis pipeline.VisibilityOptions
+	if plan.Visibility != nil {
+		vis = *plan.Visibility
+	}
 	recs := w.led.All()
 	hasDeferred := false
 	for _, r := range recs {
-		if plan.Select(r) {
+		if plan.Select(r) && (plan.BypassVisibility || pipeline.IsActiveForSurface(r, vis)) {
 			hasDeferred = true
 			break
 		}
@@ -298,10 +257,32 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 	}
 	rep, err := pipeline.Advance(ctx, plan, pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
 	if err != nil {
-		if plan.Workers > 1 {
-			rep.Workers = plan.Workers
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if plan.Workers > 1 {
+				rep.Workers = plan.Workers
+			}
+			pipeline.FillFunnelReport(&rep, runner, w.warnf)
+			return rep, err
 		}
-		pipeline.FillFunnelReport(&rep, runner, w.warnf)
+		if errors.Is(err, pipeline.ErrAdvanceFailing) {
+			msg := fmt.Sprintf("notes paused: notes drain failed (%v); continuing without paid notes for this run", err)
+			runner.Notes.Pause(msg)
+			if runner.Notes.OnPause == nil {
+				reason := runner.Notes.PauseReason()
+				if reason == "" {
+					reason = msg
+				}
+				w.warnf("%s", reason)
+				w.noteExplain(explainPaused, reason)
+			}
+		}
+	} else if runner.Notes.Paused() && runner.Notes.OnPause == nil {
+		reason := runner.Notes.PauseReason()
+		if reason == "" {
+			reason = pipeline.DeferPaused
+		}
+		w.warnf("%s", reason)
+		w.noteExplain(explainPaused, reason)
 	}
 	return rep, err
 }
@@ -313,13 +294,15 @@ func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
 	w.mu.Lock()
 	ttl := w.cfg.PartialFreshnessTTL()
 	var stale map[string]bool
-	if w.boards != nil && w.boards.stalePrefixes != nil {
+	computed := false
+	if w.boards != nil && w.boards.stalePrefixesComputed {
 		stale = w.boards.stalePrefixes
+		computed = true
 	}
 	stateDir := w.stateDir
 	w.mu.Unlock()
 	watched := w.wholeWatchlist()
-	if stale == nil {
+	if !computed {
 		stale = readStaleBoardPrefixes(stateDir, watched, at)
 	}
 	return pipeline.VisibilityOptions{
@@ -365,7 +348,11 @@ func (w *wired) runOnce(ctx context.Context) error {
 		Boards: func(ctx context.Context) (pipeline.BoardCounts, error) {
 			protect = w.markProtector()
 			runner.Protect = protect
-			return w.readBoards(ctx, d, runner.Policy, protect)
+			deps, err := w.defaultSourceDeps(d)
+			if err != nil {
+				return pipeline.BoardCounts{}, err
+			}
+			return w.readBoards(ctx, deps, runner.Policy, protect)
 		},
 		NearDups: func(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressNearDup})
@@ -404,10 +391,31 @@ func (w *wired) runOnce(ctx context.Context) error {
 	})
 }
 
-// readBoards assembles the board sources of a run and lists and reconciles every
-// configured board through them. The careers-page browser and its proxy live
-// for this listing only. The board report is kept for the run record.
-func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
+// defaultSourceDeps builds the production SourceDeps from the run's egress
+// client, the slower-timeout Apple egress client, and the per-run careers-page
+// factory.
+func (w *wired) defaultSourceDeps(d *egress.Client) (SourceDeps, error) {
+	// Apple renders its details pages slowly (appleTimeout): its source gets a
+	// client of its own with a longer timeout, under the same allowlist, so
+	// every other host keeps egress's default.
+	ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
+	if err != nil {
+		return SourceDeps{}, fmt.Errorf("egress for apple: %w", err)
+	}
+	return SourceDeps{
+		Doer:      d,
+		AppleDoer: ad,
+		PageFactory: func(ctx context.Context) (sources.Source, func(), error) {
+			return w.pageSource(ctx, d)
+		},
+	}, nil
+}
+
+// readBoards assembles the board sources of a run from SourceRegistry and lists
+// and reconciles every configured board through them. The careers-page browser
+// and its proxy live for this listing only. The board report is kept for the
+// run record.
+func (w *wired) readBoards(ctx context.Context, deps SourceDeps, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
 	// A board taken off the watchlist is never listed again, so its open
 	// postings close here, before the ledger is snapshotted for the listing.
 	removed, err := w.closeRemovedBoards(ctx, now())
@@ -447,261 +455,20 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return out
 	}
 
-	srcs := apiSources(d)
-	gh, err := w.greenhouseSource(d)
+	srcs, stopSources, pageErr, err := assembleSources(ctx, w, deps, policy, storedFor, unusable.has)
 	if err != nil {
 		return pipeline.BoardCounts{}, err
 	}
-	srcs[posting.Greenhouse] = gh
-	ab, err := w.ashbySourceWith(d, policy, storedFor, unusable.has)
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Ashby] = ab
-	// Workday costs a detail request per posting: stored postings are reused
-	// and new ones the title rule drops are never fetched, so a large board
-	// spends at most workday.MaxDetails requests a run.
-	wd, err := workday.NewWith(d, workday.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st workday.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, workdayFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Workday] = wd
-	// SmartRecruiters is the same shape: a detail request per posting, so the
-	// same bounds (stored postings reused, listed rows prefiltered, at most
-	// smartrecruiters.MaxDetails requests a board a run).
-	sr, err := smartrecruiters.NewWith(d, smartrecruiters.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st smartrecruiters.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, smartRecruitersFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.SmartRecruiters] = sr
-	// ZipRecruiter's search serves at most 30 rows, so its listing is a window
-	// (ziprecruiter.Stats.Windowed): the report carries that to reconcileBoard.
-	zr, err := ziprecruiter.NewWith(d, ziprecruiter.Options{
-		Report: func(b sources.Board, st ziprecruiter.Stats) { w.noteBoardFetch(b, zipRecruiterFetch(st)) },
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.ZipRecruiter] = zr
-	// Remote OK's one page of recent jobs is a window (remoteok.Stats.Windowed),
-	// carried to reconcileBoard the same way.
-	ro, err := remoteok.NewWith(d, remoteok.Options{
-		Report: func(b sources.Board, st remoteok.Stats) { w.noteBoardFetch(b, remoteOKFetch(st)) },
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.RemoteOK] = ro
-	// Dice is SmartRecruiters' shape over MCP: a get_job_details call per new
-	// posting, bounded the same way (stored postings reused, listed rows
-	// prefiltered, at most dice.MaxDetails calls a board a run), and a window
-	// when the board limits it by age (dice.Stats.Windowed).
-	dc, err := dice.NewWith(d, dice.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st dice.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			if line := diceShortLine(b, st); line != "" {
-				w.warnf("%s", line)
+	defer stopSources()
+	// Quarantined multi-employer boards (such as ZipRecruiter until verified
+	// via `vani source verify`) are skipped cleanly so they do not fail a
+	// healthy run.
+	for _, r := range loadBoardReadiness(w.stateDir) {
+		if r.Tier == sources.ReadinessQuarantined {
+			srcs[r.ATS] = skippedSource{
+				ats: r.ATS,
+				why: fmt.Sprintf("%s adapter is quarantined; run 'vani source verify %s' to verify and enable it", r.ATS, r.ATS),
 			}
-			w.noteBoardFetch(b, diceFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Dice] = dc
-	// Adzuna is read with the owner's own app id and key (adzunaCredentials:
-	// environment, else the login Keychain), and its listing is a window when
-	// the board limits it by age (adzuna.Stats.Windowed).
-	adz, err := adzuna.NewWith(d, adzuna.Options{
-		Credentials: w.adzunaCredentials,
-		Stored:      storedFor,
-		Report:      func(b sources.Board, st adzuna.Stats) { w.noteBoardFetch(b, adzunaFetch(st)) },
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Adzuna] = adz
-	// Oracle HCM costs a detail request per posting too, bounded the same way.
-	oc, err := oraclehcm.NewWith(d, oraclehcm.Options{
-		Stored:   storedFor,
-		Unusable: unusable.has,
-		Report: func(b sources.Board, st oraclehcm.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, oracleFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.OracleHCM] = oc
-	// IBM lists in one step; its report carries only the rows its searches
-	// counted and did not list.
-	srcs[posting.IBM] = ibm.NewWith(d, ibm.Options{
-		Report: func(b sources.Board, st ibm.Stats) { w.noteBoardFetch(b, ibmFetch(st)) },
-	})
-	// Himalayas lists in one step; its report carries only the rows its
-	// searches counted and did not list.
-	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
-		Report: func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
-	})
-	// Rippling's list has no description either: the same bounds as
-	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
-	// rippling.MaxDetails requests a board a run).
-	rp, err := rippling.NewWith(d, rippling.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st rippling.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, ripplingFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Rippling] = rp
-	// Workable's widget has no description either: the same bounds again (stored
-	// postings reused, listed rows prefiltered, at most workable.MaxDetails
-	// requests a board a run).
-	wk, err := workable.NewWith(d, workable.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st workable.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, workableFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Workable] = wk
-	// A TalentBrew job page is up to 700 KB and the sitemap names nothing else,
-	// so every posting costs one: bounded as Rippling's is, at
-	// talentbrew.MaxDetails pages a board a run.
-	tb, err := talentbrew.NewWith(d, talentbrew.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st talentbrew.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, talentBrewFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.TalentBrew] = tb
-	// Meta's sitemap names only job pages of about 560 KB each: bounded the
-	// same way, at meta.MaxDetails pages a run. A listed row has no title, so
-	// there is no DropListed.
-	mt, err := meta.NewWith(d, meta.Options{
-		Stored:   storedFor,
-		Unusable: unusable.has,
-		Report: func(b sources.Board, st meta.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, metaFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Meta] = mt
-	// A Jobvite list names title and place but no text: a page per new job,
-	// the title rule first, at most jobvite.MaxDetails a run.
-	jv, err := jobvite.NewWith(d, jobvite.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st jobvite.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, jobviteFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Jobvite] = jv
-	// Eightfold costs a detail request per position too: stored postings are
-	// reused (re-read on their turn) and new ones the title rule drops are
-	// never fetched, so a run asks for its search pages and the new details.
-	srcs[posting.Eightfold] = eightfold.NewWith(d, eightfold.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st eightfold.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, eightfoldFetch(st))
-		},
-	})
-	// Avature: a detail page per posting, bounded like Workday's (stored
-	// postings reused, listed rows prefiltered, at most avature.MaxDetails
-	// requests a board a run).
-	srcs[posting.Avature] = avature.NewWith(d, avature.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st avature.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, avatureFetch(st))
-		},
-	})
-	// BambooHR's careers list has no description: stored postings are reused
-	// (re-read on their turn), new ones DropListed drops are never fetched, and
-	// at most bamboohr.MaxDetails detail requests go out per board per run.
-	srcs[posting.BambooHR] = bamboohr.NewWith(d, bamboohr.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st srcutil.DetailStats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, detailFetch(st))
-		},
-	})
-	// Apple renders its details pages slowly (appleTimeout): its source gets a
-	// client of its own with a longer timeout, under the same allowlist, so
-	// every other host keeps egress's default.
-	ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
-	if err != nil {
-		return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
-	}
-	srcs[posting.Apple] = apple.NewWith(ad, apple.Options{
-		Stored:   storedFor,
-		Unusable: unusable.has,
-		Report: func(b sources.Board, st apple.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, appleFetch(st))
-		},
-	})
-	var pageErr error
-	if w.hasPageBoard() {
-		src, stop, err := w.pageSource(ctx, d)
-		if err != nil {
-			// Page boards are skipped with a warning below; API boards still run.
-			w.warnf("careers-page boards disabled: %v", err)
-			pageErr = err
-		} else {
-			defer stop()
-			srcs[posting.Page] = src
 		}
 	}
 
@@ -743,17 +510,19 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	if health != nil {
 		health.fetches = w.fetchSnapshot()
 	}
-	boards.Stale, boards.StaleCount, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
+	recs := w.led.All()
+	_, _, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
 	if health != nil {
-		boards.stalePrefixes = stalePrefixesOf(health.doc, w.watchedBoards(), at)
+		eval := evaluateBoardHealth(health.doc, w.watchedBoards(), recs, true, at)
+		boards.Stale, boards.StaleCount, boards.stalePrefixes = eval.Stale, eval.StaleCount, eval.StalePrefixes
+		boards.stalePrefixesComputed = true
+		boards.Empty, boards.EmptyCount = eval.Empty, eval.EmptyCount
+	} else {
+		boards.Empty, boards.EmptyCount = emptyBoardsOf(recs, boards.all)
 	}
 	for _, s := range boards.Stale {
 		w.warnf("stale board: %s", staleBoardLine(s, at))
 	}
-	// A board that listed nothing though the ledger holds postings of its that
-	// died or wait out a mass hold: named from the ledger, not from health.
-	recs := w.led.All()
-	boards.Empty, boards.EmptyCount = emptyBoardsOf(recs, boards.all)
 	for _, b := range boards.Empty {
 		w.warnf("empty board: %s", emptyBoardLine(b))
 	}
@@ -814,11 +583,13 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
 	sim, cachedVec, finish := w.nearDupSemantic(ctx)
-	repairedN, err := pipeline.RepairWrongWayFolds(ctx, w.led, now, protect)
+	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+	repairedN, err := pipeline.RepairWrongWayFolds(ctx, w.led, now, protect, worked.protects)
 	var nd pipeline.NearDupReport
-	var worked *workedOn
 	if err == nil {
-		worked = readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+		if repairedN > 0 {
+			worked = readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+		}
 		nd, err = pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{
 			Protected:    protect,
 			WorkedOn:     worked.protects,
@@ -1270,48 +1041,4 @@ func (w *wired) titleRank() func(posting.Posting) int {
 		return nil
 	}
 	return func(p posting.Posting) int { return s.Rank(p.Title) }
-}
-
-// apiSources are the adapters for every board kind but careers pages, which
-// need a per-run proxy and browser.
-func apiSources(d egress.Doer) map[posting.ATS]sources.Source {
-	return map[posting.ATS]sources.Source{
-		posting.Greenhouse:      greenhouse.New(d),
-		posting.Lever:           lever.New(d),
-		posting.Ashby:           ashby.New(d),
-		posting.Workday:         workday.New(d),
-		posting.Amazon:          amazon.New(d),
-		posting.Google:          google.New(d),
-		posting.Apple:           apple.New(d),
-		posting.Eightfold:       eightfold.New(d),
-		posting.Jibe:            jibe.New(d),
-		posting.Gem:             gem.New(d),
-		posting.SmartRecruiters: smartrecruiters.New(d),
-		posting.IBM:             ibm.New(d),
-		posting.Avature:         avature.New(d),
-		posting.DEShaw:          deshaw.New(d),
-		posting.Atlassian:       atlassian.New(d),
-		posting.Meta:            meta.New(d),
-		posting.Jobvite:         jobvite.New(d),
-		posting.OracleHCM:       oraclehcm.New(d),
-		posting.Rippling:        rippling.New(d),
-		posting.Workable:        workable.New(d),
-		posting.Recruitee:       recruitee.New(d),
-		posting.Pinpoint:        pinpoint.New(d),
-		posting.BambooHR:        bamboohr.New(d),
-		posting.Personio:        personio.New(d),
-		posting.Breezy:          breezy.New(d),
-		posting.Teamtailor:      teamtailor.New(d),
-		posting.HireHive:        hirehive.New(d),
-		posting.HiBob:           hibob.New(d),
-		posting.Manatal:         manatal.New(d),
-		posting.TikTok:          tiktok.New(d),
-		posting.TalentBrew:      talentbrew.New(d),
-		posting.Himalayas:       himalayas.New(d),
-		posting.RemoteOK:        remoteok.New(d),
-		posting.ZipRecruiter:    ziprecruiter.New(d),
-		posting.Adzuna:          adzuna.New(d),
-		posting.Dice:            dice.New(d),
-		posting.Feed:            feed.New(d),
-	}
 }

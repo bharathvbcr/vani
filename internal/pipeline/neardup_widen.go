@@ -8,8 +8,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bharathvbcr/Vani/internal/joburl"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 	"github.com/bharathvbcr/Vani/internal/textsim"
 )
@@ -247,23 +249,34 @@ func buildRelIndex(recs []*dupRec) relIndex {
 // its per-entry work: a's keys, at most NearDupRelatedMaxNames names a key,
 // one relatedCompany per name.
 func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMatch, capped, skipped bool) {
+	out, capped, skipped, _ = relatedMatchesBounded(a, i, recs, ix, nil)
+	return out, capped, skipped
+}
+
+// relatedMatchesBounded is relatedMatches bounded by stop(): when stop returns
+// true, scanning aborts immediately and ok is false so callers do not decide
+// from a partial candidate scan.
+func relatedMatchesBounded(a *dupRec, i int, recs []*dupRec, ix relIndex, stop func() bool) (out []dupMatch, capped, skipped, ok bool) {
 	if a.tier != tierJobBoard || a.company == "" || a.role == "" {
-		return nil, false, false
+		return nil, false, false, true
 	}
-	type rankedMatch struct {
-		j    int
-		tier uint8
-	}
-	var matches []rankedMatch
+	col := newCandidateCollector(a, recs, NearDupMaxCandidates, stop, true, false)
 	var relNames, nonRelNames []string
-	scan := func(keys []relKey) bool {
+	// scan returns (tooManyNames, stopped).
+	scan := func(keys []relKey) (bool, bool) {
 		var passNames []string
 		for _, k := range keys {
+			if stop != nil && stop() {
+				return false, true
+			}
 			if ix.wide[k] {
 				skipped = true
 				continue
 			}
 			for _, g := range ix.groups[k] {
+				if stop != nil && stop() {
+					return false, true
+				}
 				if slices.Contains(passNames, g.name) {
 					continue
 				}
@@ -277,7 +290,7 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 						continue
 					}
 					if len(relNames) >= NearDupRelatedMaxNames {
-						return true
+						return true, false
 					}
 					relNames = append(relNames, g.name)
 				}
@@ -285,52 +298,40 @@ func relatedMatches(a *dupRec, i int, recs []*dupRec, ix relIndex) (out []dupMat
 					if j >= i {
 						break
 					}
-					b := recs[j]
-					if b.rec.Key == a.rec.Key {
+					if recs[j].rec.Key == a.rec.Key {
 						continue // never its own survivor (a key listed twice)
 					}
-					// decide never folds or annotates a related-company pair
-					// whose places conflict, so such a posting takes no slot.
-					tier := uint8(0)
-					if a.loc != b.loc {
-						if placeFitOf(a.place(), b.place()) == placeConflict {
-							continue
-						}
-						tier = 1
+					if !col.add(dupMatch{j: j}) {
+						return false, true
 					}
-					matches = append(matches, rankedMatch{j: j, tier: tier})
 				}
 			}
 		}
-		return false
+		return false, false
 	}
-	if scan(relKeys(a.role, a.company, false)) {
-		return nil, false, true
+	tooMany, stopped := scan(relKeys(a.role, a.company, false))
+	if stopped {
+		return nil, false, false, false
+	}
+	if tooMany {
+		return nil, false, true, true
 	}
 	if a.cutOK {
-		if key := foldTitleText(a.rec.Posting.Title); key != "" && scan(relKeys(key, a.company, true)) {
-			return nil, false, true
+		if key := foldTitleText(a.rec.Posting.Title); key != "" {
+			tooMany, stopped = scan(relKeys(key, a.company, true))
+			if stopped {
+				return nil, false, false, false
+			}
+			if tooMany {
+				return nil, false, true, true
+			}
 		}
 	}
-	slices.SortFunc(matches, func(x, y rankedMatch) int {
-		return cmp.Or(cmp.Compare(x.j, y.j), cmp.Compare(x.tier, y.tier))
-	})
-	matches = slices.CompactFunc(matches, func(x, y rankedMatch) bool { return x.j == y.j })
-	slices.SortStableFunc(matches, func(x, y rankedMatch) int {
-		return cmp.Or(cmp.Compare(x.tier, y.tier), cmp.Compare(x.j, y.j))
-	})
-	if len(matches) > NearDupMaxCandidates {
-		matches = matches[:NearDupMaxCandidates]
-		capped = true
+	out, capped, ok = col.finish()
+	if !ok {
+		return nil, false, false, false
 	}
-	if len(matches) == 0 {
-		return nil, capped, skipped
-	}
-	out = make([]dupMatch, len(matches))
-	for k, m := range matches {
-		out[k] = dupMatch{j: m.j}
-	}
-	return out, capped, skipped
+	return out, capped, skipped, true
 }
 
 // titleCutRunes is where a job board cuts the titles it serves, in runes,
@@ -424,7 +425,7 @@ func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 		}
 	}
 	for _, r := range closedRecs {
-		if tierOf(r.Key) != tierEmployer && titleCutRunes[r.Key.ATS()] != 0 {
+		if tierOfPosting(r.Key, r.Posting.SourceHost) != tierEmployer && titleCutRunes[r.Key.ATS()] != 0 {
 			continue
 		}
 		if co := looseCompany(r.Posting.Company); need[co] != nil {
@@ -1145,6 +1146,14 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 					continue
 				}
 				bs := part.buckets[h]
+				// A shingle shared by more than one distinct employer company in
+				// a (role, country) partition is cross-employer template text and
+				// cannot trigger terminal agency folding, even below the bucket cap.
+				if len(bs) > 0 && (b.company == "" || recs[bs[0]].company != b.company) {
+					part.wide[h] = true
+					delete(part.buckets, h)
+					continue
+				}
 				if len(bs) >= nearDupAgencyMaxBucket {
 					part.wide[h] = true
 					delete(part.buckets, h)
@@ -1167,15 +1176,23 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // first maxBytes of a's description. Past the first textsim.DefaultMaxBytes
 // window, fingerprints are sampled from every window (agencyQueryFingerprints),
 // so a long varied wrapper cannot supply all of them. Candidates in skip (ones
-// a caller already scored) and same- or related-company postings are left
-// out before the nearDupAgencyMaxCandidates cap.
-func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool) []dupMatch {
+// a caller already scored), same- or related-company postings, and
+// conflicting-location postings are left out before the
+// nearDupAgencyMaxCandidates cap. When more candidates remain than the cap
+// and prefer is set, the ones prefer accepts (positive repost evidence) take
+// the slots first, so candidates that only share a's preamble cannot crowd
+// out an evidenced employer; the rest of the cap still goes to evidence-less
+// candidates, in hit order, for candidate annotations. The evidence pass can
+// read up to NearDupFullTextMaxBytes of a candidate's text per prefer call, so
+// it asks stop (nil: never) before each call; ok is false when stop ended it,
+// and the caller cuts the comparison as at its own deadline.
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec) bool, stop func() bool) (out []dupMatch, ok bool) {
 	if a.tier != tierJobBoard || a.role == "" {
-		return nil
+		return nil, true
 	}
 	pl := a.place()
 	if pl.side.unknownCountry {
-		return nil
+		return nil, true
 	}
 	var countries []string
 	if pl.side.nothing() {
@@ -1191,11 +1208,11 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		}
 	}
 	if len(parts) == 0 {
-		return nil
+		return nil, true
 	}
 	fps := agencyQueryFingerprints(a.rec.Posting.Description, maxBytes)
 	if len(fps) == 0 {
-		return nil
+		return nil, true
 	}
 	var hits map[int]int
 	for _, h := range fps {
@@ -1212,14 +1229,11 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		}
 	}
 	if len(hits) == 0 {
-		return nil
+		return nil, true
 	}
 	type candHit struct {
 		j, n int
 	}
-	boardIsStaffing := isStaffingCompany(a.company)
-	var boardTitleWords, boardDescWords []string
-	var boardWordsReady bool
 	list := make([]candHit, 0, len(hits))
 	for j, n := range hits {
 		// Once per candidate, not per shared shingle.
@@ -1227,32 +1241,44 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 		if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
 			continue
 		}
-		if !boardIsStaffing {
-			if !boardWordsReady {
-				boardTitleWords = textsim.Words(a.rec.Posting.Title, maxLooseTitleBytes)
-				boardDescWords = textsim.Words(a.sourceDesc(), NearDupFullTextMaxBytes)
-				boardWordsReady = true
-			}
-			if !mentionsEmployerWords(boardTitleWords, b.company) && !mentionsEmployerWords(boardDescWords, b.company) {
-				continue
-			}
+		if placeFitOf(pl, b.place()) == placeConflict {
+			continue
 		}
 		list = append(list, candHit{j: j, n: n})
 	}
 	if len(list) == 0 {
-		return nil
+		return nil, true
 	}
 	slices.SortFunc(list, func(x, y candHit) int {
 		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))
 	})
+	if len(list) > nearDupAgencyMaxCandidates && prefer != nil {
+		// Stable partition: evidenced candidates first, each group in hit
+		// order. list is bounded by the query fingerprints times
+		// nearDupAgencyMaxBucket, so prefer runs a bounded number of times,
+		// and stop is asked before each.
+		evidenced := make([]candHit, 0, len(list))
+		var rest []candHit
+		for _, ch := range list {
+			if stop != nil && stop() {
+				return nil, false
+			}
+			if prefer(recs[ch.j]) {
+				evidenced = append(evidenced, ch)
+			} else {
+				rest = append(rest, ch)
+			}
+		}
+		list = append(evidenced, rest...)
+	}
 	if len(list) > nearDupAgencyMaxCandidates {
 		list = list[:nearDupAgencyMaxCandidates]
 	}
-	out := make([]dupMatch, len(list))
+	out = make([]dupMatch, len(list))
 	for k, ch := range list {
 		out[k] = dupMatch{j: ch.j}
 	}
-	return out
+	return out, true
 }
 
 // staffingBrands are well-known staffing/recruiting agency names (in
@@ -1398,4 +1424,313 @@ func mentionsEmployerWords(hay []string, empCompany string) bool {
 		}
 	}
 	return false
+}
+
+type atsBoard struct {
+	ats   posting.ATS
+	token string
+}
+
+// agencyEvidenceCheck lazily evaluates deterministic repost evidence for a
+// job-board posting a against candidate employer postings that already passed
+// the text, role, and place gates. Terminal agency folding is allowed only
+// when at least one positive signal holds:
+//
+//  1. a's company name matches a curated staffing/recruiting agency indicator
+//     (and agencyPart already ensured every matched shingle belongs to a
+//     single employer company in the (role, country) partition);
+//  2. a's ApplyURL or URL targets the matched employer's ATS host and board
+//     token;
+//  3. a's title or description explicitly cites the matched employer company
+//     name, or a and b share a non-generic requisition identifier.
+type agencyEvidenceCheck struct {
+	a          *dupRec
+	staffing   bool
+	staffReady bool
+	boards     []atsBoard
+	boardReady bool
+	titleWords []string
+	descWords  []string
+	wordsReady bool
+	reqs       []string
+	reqsReady  bool
+}
+
+func newAgencyEvidenceCheck(a *dupRec) *agencyEvidenceCheck {
+	return &agencyEvidenceCheck{a: a}
+}
+
+func (e *agencyEvidenceCheck) matches(b *dupRec) bool {
+	if !e.staffReady {
+		e.staffing = isStaffingCompany(e.a.company)
+		e.staffReady = true
+	}
+	if e.staffing {
+		return true
+	}
+	if e.matchesEmployerATS(b) {
+		return true
+	}
+	if !e.wordsReady {
+		e.titleWords = textsim.Words(e.a.rec.Posting.Title, maxLooseTitleBytes)
+		e.descWords = textsim.Words(e.a.sourceDesc(), NearDupFullTextMaxBytes)
+		e.wordsReady = true
+	}
+	if mentionsEmployerWords(e.titleWords, b.company) || mentionsEmployerWords(e.descWords, b.company) {
+		return true
+	}
+	if !e.reqsReady {
+		e.reqs = agencyRequisitionIDs(e.a)
+		e.reqsReady = true
+	}
+	if len(e.reqs) > 0 && sharesRequisition(e.reqs, agencyRequisitionIDs(b)) {
+		return true
+	}
+	return false
+}
+
+func (e *agencyEvidenceCheck) matchesEmployerATS(b *dupRec) bool {
+	if !e.boardReady {
+		for _, raw := range []string{e.a.rec.Posting.ApplyURL, e.a.rec.Posting.URL} {
+			if ab, ok := atsBoardFromURL(raw); ok && !slices.Contains(e.boards, ab) {
+				e.boards = append(e.boards, ab)
+			}
+		}
+		e.boardReady = true
+	}
+	if len(e.boards) == 0 {
+		return false
+	}
+	if ab, ok := atsBoardFromKey(b.rec.Key); ok && slices.Contains(e.boards, ab) {
+		return true
+	}
+	for _, raw := range []string{b.rec.Posting.ApplyURL, b.rec.Posting.URL} {
+		if ab, ok := atsBoardFromURL(raw); ok && slices.Contains(e.boards, ab) {
+			return true
+		}
+	}
+	return false
+}
+
+func atsBoardFromKey(k posting.Key) (atsBoard, bool) {
+	ats := k.ATS()
+	if ats == "" || ats == posting.Page || ats == posting.Other || ats == posting.Feed {
+		return atsBoard{}, false
+	}
+	parts := strings.Split(string(k), ":")
+	if len(parts) < 3 || parts[1] == "" {
+		return atsBoard{}, false
+	}
+	if ats == posting.Workday {
+		// wd:{tenant}:{site}:{id}: a Workday board is the tenant and site.
+		if len(parts) < 4 || parts[2] == "" {
+			return atsBoard{}, false
+		}
+		return atsBoard{ats: ats, token: strings.ToLower(parts[1] + "/" + parts[2])}, true
+	}
+	return atsBoard{ats: ats, token: strings.ToLower(parts[1])}, true
+}
+
+// atsBoardFromURL extracts the ATS system and board token targeted by raw, if
+// raw is a recognized employer ATS URL.
+func atsBoardFromURL(raw string) (atsBoard, bool) {
+	norm, err := joburl.Normalize(raw)
+	if err != nil {
+		return atsBoard{}, false
+	}
+	rest, _, _ := strings.Cut(norm, "?")
+	_, afterScheme, ok := strings.Cut(rest, "://")
+	if !ok {
+		return atsBoard{}, false
+	}
+	hostPort, p, _ := strings.Cut(afterScheme, "/")
+	host, _, _ := strings.Cut(hostPort, ":")
+	var segs []string
+	for _, s := range strings.Split(p, "/") {
+		if s != "" {
+			segs = append(segs, strings.ToLower(s))
+		}
+	}
+	firstSeg := ""
+	if len(segs) > 0 {
+		firstSeg = segs[0]
+	}
+	switch host {
+	case "boards.greenhouse.io", "boards.eu.greenhouse.io":
+		if firstSeg != "" && firstSeg != "embed" {
+			return atsBoard{ats: posting.Greenhouse, token: firstSeg}, true
+		}
+	case "jobs.lever.co", "jobs.eu.lever.co":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Lever, token: firstSeg}, true
+		}
+	case "jobs.ashbyhq.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Ashby, token: firstSeg}, true
+		}
+	case "jobs.smartrecruiters.com", "careers.smartrecruiters.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.SmartRecruiters, token: firstSeg}, true
+		}
+	case "apply.workable.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Workable, token: firstSeg}, true
+		}
+	case "jobs.gem.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Gem, token: firstSeg}, true
+		}
+	case "ats.rippling.com":
+		if firstSeg != "" {
+			if len(segs) > 1 && len(firstSeg) == 5 && firstSeg[2] == '-' {
+				return atsBoard{ats: posting.Rippling, token: segs[1]}, true
+			}
+			return atsBoard{ats: posting.Rippling, token: firstSeg}, true
+		}
+	case "jobs.jobvite.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Jobvite, token: firstSeg}, true
+		}
+	case "www.careers-page.com", "careers-page.com":
+		if firstSeg != "" {
+			return atsBoard{ats: posting.Manatal, token: firstSeg}, true
+		}
+	}
+	// A Workday board is tenant/site (the config token), so both routes name
+	// the site too: {tenant}.wdN.myworkdayjobs.com/[xx-xx/]{site}/... and
+	// wdN.myworkdaysite.com/[xx-xx/]recruiting/{tenant}/{site}/... A route
+	// that names no site is no board evidence.
+	if shared := sources.WorkdaySiteHost(host); shared || strings.HasSuffix(host, ".myworkdayjobs.com") {
+		wd := segs
+		if len(wd) > 0 && workdayLocaleSeg.MatchString(wd[0]) {
+			wd = wd[1:]
+		}
+		tenant, site := "", ""
+		if shared {
+			if len(wd) >= 3 && wd[0] == "recruiting" {
+				tenant, site = wd[1], wd[2]
+			}
+		} else if len(wd) >= 1 {
+			tenant, _, _ = strings.Cut(host, ".")
+			site = wd[0]
+		}
+		if tenant == "" || site == "" {
+			return atsBoard{}, false
+		}
+		return atsBoard{ats: posting.Workday, token: tenant + "/" + site}, true
+	}
+	for _, sd := range []struct {
+		suffix string
+		ats    posting.ATS
+	}{
+		{".recruitee.com", posting.Recruitee},
+		{".pinpointhq.com", posting.Pinpoint},
+		{".bamboohr.com", posting.BambooHR},
+		{".jobs.personio.de", posting.Personio},
+		{".jobs.personio.com", posting.Personio},
+		{".breezy.hr", posting.Breezy},
+		{".teamtailor.com", posting.Teamtailor},
+		{".hirehive.com", posting.HireHive},
+		{".careers.hibob.com", posting.HiBob},
+	} {
+		if strings.HasSuffix(host, sd.suffix) {
+			sub := strings.TrimSuffix(host, sd.suffix)
+			if sub != "" && !strings.Contains(sub, ".") {
+				return atsBoard{ats: sd.ats, token: sub}, true
+			}
+		}
+	}
+	return atsBoard{}, false
+}
+
+var (
+	// agencyLabeledReqRe reads the identifier after a requisition label. The
+	// label is consumed whole ("Requisition ID:", "Job Requisition Number"),
+	// and "req" must end at a word boundary, so the rest of the word
+	// "requisition" is never read as the identifier.
+	agencyLabeledReqRe  = regexp.MustCompile(`(?i)\b(?:(?:job\s*)?(?:requisition|req\b\.?)(?:\s*(?:id|#|no\.?|number))?|job\s*(?:id|#|code|number))\s*[:#-]?\s*([a-z0-9][a-z0-9_-]{2,24})\b`)
+	agencyPrefixedReqRe = regexp.MustCompile(`(?i)\b([a-z]{1,4})[-_]?(\d{4,10})\b`)
+	// workdayLocaleSeg is a lowercased Workday locale path segment ("en-us").
+	workdayLocaleSeg = regexp.MustCompile(`^[a-z]{2}-[a-z]{2}$`)
+)
+
+// agencyTightReqPrefixes are the short prefixes that denote a requisition id
+// in unlabeled text, with or without a separator ("R20431", "JR-12345",
+// "REQ_12345"). Any other prefix ("TCP-8080", "ISO-27001", "USD-5000") is
+// template or technical text, not repost evidence; an explicitly labeled id
+// ("Job Code: ABC-1234") is read by agencyLabeledReqRe instead.
+var agencyTightReqPrefixes = map[string]bool{
+	"r": true, "jr": true, "req": true, "job": true, "id": true, "ref": true,
+	"pos": true, "br": true, "ir": true, "tr": true, "cr": true,
+}
+
+func isGenericReqID(id string) bool {
+	if len(id) == 4 && id[0] >= '1' && id[0] <= '2' && isAllDigits(id) {
+		// Reject 4-digit years like 2025, 2026.
+		if (id[0] == '1' && id[1] == '9') || (id[0] == '2' && id[1] == '0') {
+			return true
+		}
+	}
+	if isAllDigits(id) {
+		if len(id) < 4 {
+			return true
+		}
+		same := true
+		for i := 1; i < len(id); i++ {
+			if id[i] != id[0] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// agencyRequisitionIDs extracts sorted, folded non-generic requisition
+// identifiers from r's key, URLs, title, and bounded description.
+func agencyRequisitionIDs(r *dupRec) []string {
+	var out []string
+	add := func(raw string) {
+		id := foldReq(raw)
+		if id == "" || isGenericReqID(id) || slices.Contains(out, id) {
+			return
+		}
+		out = append(out, id)
+	}
+	for _, id := range requisitionIDs(r.rec.Key, r.rec.Posting) {
+		if !isGenericReqID(id) && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	scan := func(text string) {
+		if text == "" {
+			return
+		}
+		for _, m := range agencyLabeledReqRe.FindAllStringSubmatch(text, -1) {
+			add(m[1])
+		}
+		for _, m := range agencyPrefixedReqRe.FindAllStringSubmatch(text, -1) {
+			prefix := strings.ToLower(m[1])
+			if !agencyTightReqPrefixes[prefix] {
+				continue
+			}
+			add(prefix + m[2])
+		}
+	}
+	scan(truncateBytes(r.rec.Posting.Title, maxLooseTitleBytes))
+	scan(truncateBytes(r.sourceDesc(), NearDupFullTextMaxBytes))
+	slices.Sort(out)
+	return out
 }
