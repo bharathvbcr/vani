@@ -28,9 +28,19 @@ const (
 const ScrapeSuffix = "-scrape"
 
 type aggregatorHost struct {
-	domain string // lowercase registrable host, e.g. "linkedin.com"
-	slug   string // host with '.' replaced by '-', matching scrapeToken
-	name   string // display Source.Name, e.g. "LinkedIn"
+	domain  string // lowercase registrable host, e.g. "linkedin.com"
+	slug    string // legacy host with '.' replaced by '-'
+	dotSlug string // dot-boundary host with '.' replaced by '--', matching scrapeToken
+	name    string // display Source.Name, e.g. "LinkedIn"
+}
+
+func aggHost(domain, name string) aggregatorHost {
+	return aggregatorHost{
+		domain:  domain,
+		slug:    strings.ReplaceAll(domain, ".", "-"),
+		dotSlug: strings.ReplaceAll(domain, ".", "--"),
+		name:    name,
+	}
 }
 
 // aggregatorHosts is the single registry of multi-employer job sites whose
@@ -38,23 +48,101 @@ type aggregatorHost struct {
 // employer, and whose pages Vani does not fetch on a schedule. Subdomains of
 // each domain match too (extension/src/jobsites.ts names the same sites).
 var aggregatorHosts = []aggregatorHost{
-	{domain: "linkedin.com", slug: "linkedin-com", name: "LinkedIn"},
-	{domain: "indeed.com", slug: "indeed-com", name: "Indeed"},
-	{domain: "glassdoor.com", slug: "glassdoor-com", name: "Glassdoor"},
-	{domain: "ziprecruiter.com", slug: "ziprecruiter-com", name: "ZipRecruiter"},
-	{domain: "wellfound.com", slug: "wellfound-com", name: "Wellfound"},
-	{domain: "dice.com", slug: "dice-com", name: "Dice"},
-	{domain: "monster.com", slug: "monster-com", name: "Monster"},
-	{domain: "simplyhired.com", slug: "simplyhired-com", name: "SimplyHired"},
-	{domain: "naukri.com", slug: "naukri-com", name: "Naukri"},
-	{domain: "glassdoor.co.in", slug: "glassdoor-co-in", name: "Glassdoor"},
-	{domain: "glassdoor.co.uk", slug: "glassdoor-co-uk", name: "Glassdoor"},
-	{domain: "glassdoor.ca", slug: "glassdoor-ca", name: "Glassdoor"},
-	{domain: "glassdoor.com.au", slug: "glassdoor-com-au", name: "Glassdoor"},
-	{domain: "glassdoor.sg", slug: "glassdoor-sg", name: "Glassdoor"},
-	{domain: "glassdoor.de", slug: "glassdoor-de", name: "Glassdoor"},
-	{domain: "glassdoor.fr", slug: "glassdoor-fr", name: "Glassdoor"},
-	{domain: "glassdoor.ie", slug: "glassdoor-ie", name: "Glassdoor"},
+	aggHost("linkedin.com", "LinkedIn"),
+	aggHost("wellfound.com", "Wellfound"),
+	aggHost("dice.com", "Dice"),
+	aggHost("naukri.com", "Naukri"),
+	aggHost("naukrigulf.com", "Naukri"),
+	// Indeed (.com + regional ccTLDs)
+	aggHost("indeed.com", "Indeed"),
+	aggHost("indeed.co.uk", "Indeed"),
+	aggHost("indeed.ca", "Indeed"),
+	aggHost("indeed.co.in", "Indeed"),
+	aggHost("indeed.com.au", "Indeed"),
+	aggHost("indeed.de", "Indeed"),
+	aggHost("indeed.fr", "Indeed"),
+	aggHost("indeed.ie", "Indeed"),
+	aggHost("indeed.nl", "Indeed"),
+	aggHost("indeed.es", "Indeed"),
+	aggHost("indeed.it", "Indeed"),
+	aggHost("indeed.co.jp", "Indeed"),
+	aggHost("indeed.com.sg", "Indeed"),
+	aggHost("indeed.com.br", "Indeed"),
+	aggHost("indeed.com.mx", "Indeed"),
+	aggHost("indeed.ch", "Indeed"),
+	aggHost("indeed.be", "Indeed"),
+	aggHost("indeed.at", "Indeed"),
+	aggHost("indeed.pl", "Indeed"),
+	aggHost("indeed.se", "Indeed"),
+	// Glassdoor (.com + regional ccTLDs)
+	aggHost("glassdoor.com", "Glassdoor"),
+	aggHost("glassdoor.co.in", "Glassdoor"),
+	aggHost("glassdoor.co.uk", "Glassdoor"),
+	aggHost("glassdoor.ca", "Glassdoor"),
+	aggHost("glassdoor.com.au", "Glassdoor"),
+	aggHost("glassdoor.sg", "Glassdoor"),
+	aggHost("glassdoor.de", "Glassdoor"),
+	aggHost("glassdoor.fr", "Glassdoor"),
+	aggHost("glassdoor.ie", "Glassdoor"),
+	// ZipRecruiter (.com + regional ccTLDs)
+	aggHost("ziprecruiter.com", "ZipRecruiter"),
+	aggHost("ziprecruiter.co.uk", "ZipRecruiter"),
+	aggHost("ziprecruiter.ca", "ZipRecruiter"),
+	aggHost("ziprecruiter.com.au", "ZipRecruiter"),
+	aggHost("ziprecruiter.co.nz", "ZipRecruiter"),
+	// Monster (.com + regional ccTLDs)
+	aggHost("monster.com", "Monster"),
+	aggHost("monster.co.uk", "Monster"),
+	aggHost("monster.ca", "Monster"),
+	aggHost("monster.co.in", "Monster"),
+	aggHost("monster.de", "Monster"),
+	aggHost("monster.fr", "Monster"),
+	aggHost("monster.nl", "Monster"),
+	aggHost("monster.ie", "Monster"),
+	aggHost("monster.es", "Monster"),
+	aggHost("monster.it", "Monster"),
+	aggHost("monster.be", "Monster"),
+	aggHost("monster.ch", "Monster"),
+	aggHost("monster.at", "Monster"),
+	aggHost("monster.se", "Monster"),
+	aggHost("monster.com.sg", "Monster"),
+	aggHost("monster.com.hk", "Monster"),
+	aggHost("monster.com.my", "Monster"),
+	aggHost("monster.com.ph", "Monster"),
+	// SimplyHired (.com + regional ccTLDs)
+	aggHost("simplyhired.com", "SimplyHired"),
+	aggHost("simplyhired.co.uk", "SimplyHired"),
+	aggHost("simplyhired.ca", "SimplyHired"),
+	aggHost("simplyhired.co.in", "SimplyHired"),
+	aggHost("simplyhired.com.au", "SimplyHired"),
+	aggHost("simplyhired.de", "SimplyHired"),
+	aggHost("simplyhired.fr", "SimplyHired"),
+	aggHost("simplyhired.ie", "SimplyHired"),
+	aggHost("simplyhired.nl", "SimplyHired"),
+	aggHost("simplyhired.es", "SimplyHired"),
+	aggHost("simplyhired.it", "SimplyHired"),
+	aggHost("simplyhired.co.jp", "SimplyHired"),
+	aggHost("simplyhired.com.br", "SimplyHired"),
+	aggHost("simplyhired.com.mx", "SimplyHired"),
+	aggHost("simplyhired.se", "SimplyHired"),
+	aggHost("simplyhired.ch", "SimplyHired"),
+	aggHost("simplyhired.be", "SimplyHired"),
+	aggHost("simplyhired.at", "SimplyHired"),
+	aggHost("simplyhired.pl", "SimplyHired"),
+}
+
+// legacySafeSubdomainPrefixes are subdomain labels recognized on legacy
+// single-hyphen scrape keys (before scrapeToken encoded DNS dots as "--").
+// Ambiguous words like "my" (e.g. my-dice.com) are intentionally excluded.
+var legacySafeSubdomainPrefixes = map[string]bool{
+	"www": true, "jobs": true, "m": true, "mobile": true,
+	"uk": true, "in": true, "ca": true, "au": true,
+	"de": true, "fr": true, "es": true, "it": true,
+	"nl": true, "sg": true, "ie": true, "jp": true,
+	"br": true, "mx": true, "ch": true, "be": true,
+	"at": true, "pl": true, "se": true, "nz": true,
+	"us": true, "hk": true, "ph": true, "za": true,
+	"kr": true, "ae": true,
 }
 
 // IsAggregatorHost reports whether host is one of the known multi-employer job
@@ -80,8 +168,19 @@ func aggregatorScrapeSource(slug string) Source {
 	if slug == "" {
 		return Source{}
 	}
+	if strings.Contains(slug, "--") {
+		for _, a := range aggregatorHosts {
+			if slug == a.dotSlug || strings.HasSuffix(slug, "--"+a.dotSlug) {
+				return Source{Name: a.name}
+			}
+		}
+		return Source{}
+	}
 	for _, a := range aggregatorHosts {
-		if slug == a.slug || strings.HasSuffix(slug, "-"+a.slug) {
+		if slug == a.slug {
+			return Source{Name: a.name}
+		}
+		if prefix, ok := strings.CutSuffix(slug, "-"+a.slug); ok && legacySafeSubdomainPrefixes[prefix] {
 			return Source{Name: a.name}
 		}
 	}

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { runCrawlToVani } from "../src/crawlrun";
-import { JOB_SITES, MAX_SEARCH_CHARS, jobSiteOf, searchDefaults, searchUrl, unreadSite } from "../src/jobsites";
+import { JOB_SITES, MAX_SEARCH_CHARS, isUnsupportedSaveHost, jobSiteOf, searchDefaults, searchUrl, unreadSite } from "../src/jobsites";
 import { detectPortal } from "../src/portal";
 import { DEFAULT_PROFILE } from "../src/relevance";
 import { scrapePageJobs } from "../src/scraper";
@@ -19,6 +19,7 @@ describe("jobSiteOf", () => {
       ["www.glassdoor.com", "glassdoor"], ["www.glassdoor.co.in", "glassdoor"], ["www.glassdoor.co.uk", "glassdoor"],
       ["www.glassdoor.ca", "glassdoor"], ["www.glassdoor.com.au", "glassdoor"], ["glassdoor.sg", "glassdoor"],
       ["www.naukri.com", "naukri"], ["naukri.com.", "naukri"],
+      ["naukrigulf.com", "naukri"], ["www.naukrigulf.com", "naukri"],
     ] as const) {
       expect(jobSiteOf(host)?.id).toBe(id);
     }
@@ -27,7 +28,7 @@ describe("jobSiteOf", () => {
   test("never a lookalike, a suffix trick or another site", () => {
     for (const host of [
       "", "  ", "notlinkedin.com", "linkedin.com.evil.io", "linkedin.co", "glassdoor-jobs.com",
-      "glassdoor.com.evil.io", "myglassdoor.com", "naukri.co", "naukrigulf.com", "evilnaukri.com",
+      "glassdoor.com.evil.io", "myglassdoor.com", "naukri.co", "naukrigulf.com.evil.io", "evilnaukri.com",
       "boards.greenhouse.io", "indeed.com",
     ]) {
       expect(jobSiteOf(host)).toBeNull();
@@ -37,8 +38,27 @@ describe("jobSiteOf", () => {
   test("only Glassdoor and Naukri are unread; LinkedIn's reader stays at the owner's choice", () => {
     expect(unreadSite("www.glassdoor.com")?.id).toBe("glassdoor");
     expect(unreadSite("www.naukri.com")?.id).toBe("naukri");
+    expect(unreadSite("www.naukrigulf.com")?.id).toBe("naukri");
     expect(unreadSite("www.linkedin.com")).toBeNull();
     expect(unreadSite("jobs.lever.co")).toBeNull();
+  });
+
+  test("isUnsupportedSaveHost matches regional aggregators and rejects hyphenated employer hosts", () => {
+    for (const host of [
+      "www.indeed.co.uk", "indeed.de", "ca.indeed.com", "www.indeed.com.au",
+      "www.monster.co.uk", "monster.de", "www.monster.com.sg",
+      "www.ziprecruiter.co.uk", "ziprecruiter.ca",
+      "www.simplyhired.co.uk", "simplyhired.ca", "www.simplyhired.co.in",
+      "www.naukrigulf.com", "naukrigulf.com",
+    ]) {
+      expect(isUnsupportedSaveHost(host)).toBe(true);
+    }
+    for (const host of [
+      "my-dice.com", "www.my-dice.com", "notindeed.co.uk", "indeed.co.uk.evil.io",
+      "monster.com.evil.io", "careers.acme.com",
+    ]) {
+      expect(isUnsupportedSaveHost(host)).toBe(false);
+    }
   });
 });
 

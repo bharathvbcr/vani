@@ -75,9 +75,11 @@ type ingestJSON struct {
 
 // scrapeToken is the token of a batch that is not a saved pg board's own page.
 // config.ValidBoard refuses its suffix, so no board's absence pass can reach
-// those records.
+// those records. Each DNS label is sanitized with single '-' (collapsing any
+// '--' inside a label, including punycode xn--) and labels are joined with
+// '--' so DNS dot boundaries stay distinguishable from hyphenated labels.
 func scrapeToken(host string) string {
-	return hostSlugN(host, inbox.MaxTokenLen-len(config.ScrapeSuffix)) + config.ScrapeSuffix
+	return scrapeHostSlugN(host, inbox.MaxTokenLen-len(config.ScrapeSuffix)) + config.ScrapeSuffix
 }
 
 func (e *env) jobsIngest(args []string) error {
@@ -343,13 +345,12 @@ func pageRefusal(b sources.Board) string {
 // reads through their own search servers (Dice, ZipRecruiter), the Indeed
 // skill for Indeed.
 func aggregatorReason(host string) string {
-	under := func(d string) bool { return host == d || strings.HasSuffix(host, "."+d) }
-	switch {
-	case under("dice.com"):
+	switch posting.SourceOf(posting.Key("pg:" + scrapeToken(host) + ":x")).Name {
+	case "Dice":
 		return host + "'s pages are not read on a schedule; Vani searches Dice through its job-search server instead: vani watchlist add --ats dc --token dice --company Dice --search TERM --allow-host"
-	case under("ziprecruiter.com"):
+	case "ZipRecruiter":
 		return host + "'s pages are not read on a schedule; Vani searches ZipRecruiter through its job-search server instead: vani watchlist add --ats zr --token ziprecruiter --company ZipRecruiter --search TERM --allow-host"
-	case under("indeed.com"):
+	case "Indeed":
 		return host + " needs a signed-in browser; Vani cannot search it on its own. Indeed's Claude connector can, through skills/indeed-to-vani"
 	}
 	return host + " needs a signed-in browser; Vani cannot search it on its own"
@@ -641,6 +642,38 @@ func hostSlugN(host string, limit int) string {
 		}
 	}
 	s := strings.Trim(sb.String(), "-")
+	if len(s) > limit {
+		s = strings.Trim(s[:limit], "-")
+	}
+	if s == "" {
+		return "page"
+	}
+	return s
+}
+
+// scrapeHostSlugN turns a DNS host into a scrape-token prefix where each DNS
+// label is sanitized with single '-' (collapsing any internal '--', including
+// punycode xn--) and labels are joined with '--' to preserve dot boundaries.
+func scrapeHostSlugN(host string, limit int) string {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), ".")
+	var labels []string
+	for _, raw := range strings.Split(h, ".") {
+		var sb strings.Builder
+		dash := true
+		for _, r := range raw {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				sb.WriteRune(r)
+				dash = false
+			} else if !dash {
+				sb.WriteByte('-')
+				dash = true
+			}
+		}
+		if label := strings.Trim(sb.String(), "-"); label != "" {
+			labels = append(labels, label)
+		}
+	}
+	s := strings.Join(labels, "--")
 	if len(s) > limit {
 		s = strings.Trim(s[:limit], "-")
 	}

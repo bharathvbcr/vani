@@ -145,7 +145,7 @@ func TestIngestFoldsWhenLedgerIsFree(t *testing.T) {
 		t.Fatalf("%d records, want 3", len(recs))
 	}
 	for _, r := range recs {
-		if r.Status != posting.Live || !strings.HasPrefix(string(r.Key), "pg:careers-acme-com-scrape:") || r.Posting.Company != "Acme" {
+		if r.Status != posting.Live || !strings.HasPrefix(string(r.Key), "pg:careers--acme--com-scrape:") || r.Posting.Company != "Acme" {
 			t.Errorf("record %s %s %+v", r.Key, r.Status, r.Posting)
 		}
 	}
@@ -286,7 +286,7 @@ func TestIngestSaveSearch(t *testing.T) {
 	}
 	// Jobs of a non-pg board fold under the host slug, not the ATS.
 	for _, r := range ledgerRecords(t, stateDir) {
-		if !strings.HasPrefix(string(r.Key), "pg:boards-greenhouse-io-scrape:") {
+		if !strings.HasPrefix(string(r.Key), "pg:boards--greenhouse--io-scrape:") {
 			t.Errorf("key %s", r.Key)
 		}
 	}

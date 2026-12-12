@@ -101,3 +101,40 @@ func TestPerTenantBoardHostRefusesNonLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonioRegionalHostAndValidation(t *testing.T) {
+	de := sources.Board{ATS: posting.Personio, Token: "deskbird", Company: "deskbird", Region: "de"}
+	if err := ValidBoard(de); err != nil {
+		t.Fatalf("personio de board refused: %v", err)
+	}
+	if h, ok := BoardHost(de); !ok || h != "deskbird.jobs.personio.de" {
+		t.Fatalf("BoardHost(personio de) = %q, %v; want deskbird.jobs.personio.de, true", h, ok)
+	}
+	c := valid()
+	c.Watchlist = []sources.Board{de}
+	c.AllowedHosts = []string{"openrouter.ai", "deskbird.jobs.personio.de"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("config with personio de failed: %v", err)
+	}
+	if !slices.Contains(c.RequiredHosts(), "deskbird.jobs.personio.de") {
+		t.Errorf("RequiredHosts lacks deskbird.jobs.personio.de: %v", c.RequiredHosts())
+	}
+
+	// Unknown or mismatched regions fail closed in both ValidBoard and BoardHost.
+	for name, b := range map[string]sources.Board{
+		"personio unknown region": {ATS: posting.Personio, Token: "deskbird", Region: "fr"},
+		"personio eu region":      {ATS: posting.Personio, Token: "deskbird", Region: "eu"},
+		"personio upper DE":       {ATS: posting.Personio, Token: "deskbird", Region: "DE"},
+		"recruitee de region":     {ATS: posting.Recruitee, Token: "syrve", Region: "de"},
+		"greenhouse de region":    {ATS: posting.Greenhouse, Token: "acme", Region: "de"},
+	} {
+		if err := ValidBoard(b); err == nil {
+			t.Errorf("%s: ValidBoard accepted %+v", name, b)
+		}
+		if b.ATS != posting.Greenhouse {
+			if h, ok := BoardHost(b); ok || h != "" {
+				t.Errorf("%s: BoardHost(%+v) = %q, %v; want empty, false", name, b, h, ok)
+			}
+		}
+	}
+}

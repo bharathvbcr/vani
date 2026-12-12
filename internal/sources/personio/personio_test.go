@@ -368,3 +368,36 @@ func TestStatusAndGone(t *testing.T) {
 		}
 	}
 }
+
+func TestRegionalDEHostAndUnknownRegionFailClosed(t *testing.T) {
+	const deEndpoint = "https://deskbird.jobs.personio.de/xml?language=en"
+	d := srctest.New(map[string]srctest.Reply{
+		deEndpoint: {Status: 200, Body: []byte(feed(positionXML("42", "")))},
+	})
+	s := &source{d: d, now: func() time.Time { return fixedNow }}
+	deBoard := sources.Board{ATS: posting.Personio, Token: "deskbird", Company: "deskbird", Region: "de"}
+	got, err := s.List(context.Background(), deBoard)
+	if err != nil {
+		t.Fatalf("personio de List failed: %v", err)
+	}
+	if len(got) != 1 || got[0].URL != "https://deskbird.jobs.personio.de/job/42" {
+		t.Fatalf("got %+v, want URL https://deskbird.jobs.personio.de/job/42", got)
+	}
+	reqs := d.Requests()
+	if len(reqs) != 1 || reqs[0].URL != deEndpoint {
+		t.Fatalf("requests %+v, want GET %s", reqs, deEndpoint)
+	}
+
+	// Unknown region fails closed with zero network requests.
+	dBad := srctest.New(nil)
+	sBad := &source{d: dBad, now: func() time.Time { return fixedNow }}
+	for _, badRegion := range []string{"eu", "fr", "DE"} {
+		badBoard := sources.Board{ATS: posting.Personio, Token: "deskbird", Company: "deskbird", Region: badRegion}
+		if got, err := sBad.List(context.Background(), badBoard); err == nil || got != nil {
+			t.Errorf("region %q: got %+v, %v; want error", badRegion, got, err)
+		}
+	}
+	if len(dBad.Requests()) != 0 {
+		t.Errorf("unknown regions made %d requests, want 0", len(dBad.Requests()))
+	}
+}
