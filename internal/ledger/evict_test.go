@@ -348,9 +348,13 @@ func refFold(recs map[posting.Key]*Record, e Event) {
 	r.LastEvent = e.At
 	r.Status = e.Status
 	if !e.SeenAt.IsZero() {
-		r.LastSeenAt = e.SeenAt
-	} else if e.Posting != nil {
-		r.LastSeenAt = e.At
+		if r.LastSeenAt.IsZero() || e.SeenAt.After(r.LastSeenAt) {
+			r.LastSeenAt = e.SeenAt
+		}
+	} else if e.Posting != nil && e.Status != posting.Dropped {
+		if r.LastSeenAt.IsZero() || e.At.After(r.LastSeenAt) {
+			r.LastSeenAt = e.At
+		}
 	}
 	if e.Posting != nil {
 		r.Posting = *e.Posting
@@ -366,7 +370,7 @@ func refFold(recs map[posting.Key]*Record, e Event) {
 			continue
 		}
 		if k == AnnScrapeSeenAt && e.SeenAt.IsZero() {
-			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && (r.LastSeenAt.IsZero() || t.After(r.LastSeenAt)) {
 				r.LastSeenAt = t
 			}
 		}

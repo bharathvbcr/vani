@@ -179,6 +179,15 @@ func TestSurfaceVisibilityAdversarial(t *testing.T) {
 		t.Fatal("future LastSeenAt (clock skew) must fail safe as active")
 	}
 
+	// Pre-FirstSeen LastSeenAt (clock setback: fails safe as active).
+	pgPreFirstSeen := ledger.Record{
+		Key: "pg:ext:pre-first-seen", Status: posting.Live,
+		FirstSeen: now.Add(-5 * 24 * time.Hour), LastEvent: now.Add(-5 * 24 * time.Hour), LastSeenAt: now.Add(-20 * 24 * time.Hour),
+	}
+	if !IsActiveForSurface(pgPreFirstSeen, VisibilityOptions{Now: now}) {
+		t.Fatal("pre-FirstSeen LastSeenAt must fail safe as active")
+	}
+
 	// Negative TTL disables partial-ingest expiration.
 	if !IsActiveForSurface(pgOld, VisibilityOptions{Now: now, PartialFreshnessTTL: -time.Second}) {
 		t.Fatal("negative PartialFreshnessTTL should disable partial expiration")
@@ -287,5 +296,177 @@ func TestReconcileRecoveryClearsVisibilityPause(t *testing.T) {
 	}
 	if rep.Eligible != 2 || rep.Paused != 0 || len(got) != 2 {
 		t.Fatalf("after recovery: eligible=%d paused=%d advanced=%v", rep.Eligible, rep.Paused, got)
+	}
+}
+
+func TestSurfaceVisibilityScrapeSeenAt(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	opts := VisibilityOptions{
+		Now:                 now,
+		PartialFreshnessTTL: 14 * 24 * time.Hour,
+	}
+
+	cases := []struct {
+		name string
+		rec  ledger.Record
+		want VisibilityReason
+	}{
+		{
+			name: "stale scrape_seen_at overrides fresh LastEvent after deferral",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:deferred",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour),
+				LastEvent: now,
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: stampOf(now.Add(-31 * 24 * time.Hour)),
+				},
+			},
+			want: VisibilityPartialStale,
+		},
+		{
+			name: "fresh scrape_seen_at overrides old LastEvent after restore",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:restored",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-25 * 24 * time.Hour),
+				LastEvent: now.Add(-25 * 24 * time.Hour),
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: stampOf(now.Add(-5 * 24 * time.Hour)),
+				},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "malformed scrape_seen_at fails safe instead of falling back to stale LastEvent",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:malformed",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour),
+				LastEvent: now.Add(-31 * 24 * time.Hour),
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: "not-a-timestamp",
+				},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "future scrape_seen_at fails safe",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:future",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour),
+				LastEvent: now.Add(-31 * 24 * time.Hour),
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: stampOf(now.Add(MaxStampAhead + time.Hour)),
+				},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "pre-FirstSeen scrape_seen_at fails safe",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:prefirstseen",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-5 * 24 * time.Hour),
+				LastEvent: now.Add(-5 * 24 * time.Hour),
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: stampOf(now.Add(-20 * 24 * time.Hour)),
+				},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "legacy record without scrape_seen_at falls back to LastEvent",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:legacy-last",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour),
+				LastEvent: now.Add(-20 * 24 * time.Hour),
+			},
+			want: VisibilityPartialStale,
+		},
+		{
+			name: "legacy record without scrape_seen_at or LastEvent falls back to FirstSeen",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:legacy-first",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-20 * 24 * time.Hour),
+			},
+			want: VisibilityPartialStale,
+		},
+		{
+			name: "legacy record with only Posting.SeenAt falls back to Posting.SeenAt",
+			rec: ledger.Record{
+				Key:     "pg:www-linkedin-com-scrape:legacy-seenat",
+				Status:  posting.Live,
+				Posting: posting.Posting{SeenAt: now.Add(-20 * 24 * time.Hour)},
+			},
+			want: VisibilityPartialStale,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SurfaceVisibility(tc.rec, opts); got != tc.want {
+				t.Fatalf("SurfaceVisibility = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExpireScrapesDeferralStaysPartialStaleInVisibilityAndAdvance(t *testing.T) {
+	ctx := context.Background()
+	l := openLedger(t)
+	rc := NewReconciler(l)
+
+	liBoard, liPost := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5001", "Staff Engineer")
+	ghPost := ghJob(t, "5002", "Fresh ATS Role", "Remote", "https://boards.greenhouse.io/acme/jobs/5002")
+
+	if _, err := rc.ReconcilePartial(ctx, liBoard, []posting.Posting{liPost}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rc.Reconcile(ctx, board, []posting.Posting{ghPost}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deferred != 1 || rep.Expired != 0 {
+		t.Fatalf("day 31 ExpireScrapes = %+v, want Deferred=1 Expired=0", rep)
+	}
+
+	liRec := rec(t, l, liPost.Key)
+	if !liRec.LastEvent.Equal(day31) {
+		t.Fatalf("deferred LastEvent = %s, want %s", liRec.LastEvent, day31)
+	}
+	vis := VisibilityOptions{Now: day31, PartialFreshnessTTL: DefaultPartialFreshnessTTL}
+	if got := SurfaceVisibility(liRec, vis); got != VisibilityPartialStale {
+		t.Fatalf("SurfaceVisibility after deferral = %q, want %q", got, VisibilityPartialStale)
+	}
+
+	var advanced []posting.Key
+	advRep, err := Advance(ctx, AdvancePlan{
+		Limit:      10,
+		Workers:    1,
+		Visibility: &vis,
+	}, AdvanceDeps{
+		Records: l.All(),
+		Advance: func(_ context.Context, k posting.Key) error {
+			advanced = append(advanced, k)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if len(advanced) != 1 || advanced[0] != ghPost.Key {
+		t.Fatalf("advanced = %v, want [%s]", advanced, ghPost.Key)
+	}
+	if advRep.Paused != 1 || advRep.PausedLive != 1 {
+		t.Fatalf("Advance paused = %d (live %d), want 1 (live 1)", advRep.Paused, advRep.PausedLive)
 	}
 }

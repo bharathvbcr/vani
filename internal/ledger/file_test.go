@@ -379,14 +379,51 @@ func TestLastSeenAtFoldAndLegacyReplay(t *testing.T) {
 		if err := f.Append(ctx, e3); err != nil {
 			t.Fatal(err)
 		}
+		// An older sighting must not move LastSeenAt backward.
+		eOld := ev("pg:ext-scrape:1", posting.Triaged, t2.Add(time.Hour))
+		eOld.SeenAt = t0
+		if err := f.Append(ctx, eOld); err != nil {
+			t.Fatal(err)
+		}
 		if err := f.Close(); err != nil {
 			t.Fatal(err)
 		}
 		g := mustOpen(t, dir)
 		defer g.Close()
 		r, _ = g.Get("pg:ext-scrape:1")
-		if !r.LastSeenAt.Equal(t2) || !r.LastEvent.Equal(t2) {
-			t.Fatalf("after reopen: LastEvent=%v LastSeenAt=%v, want %v", r.LastEvent, r.LastSeenAt, t2)
+		if !r.LastSeenAt.Equal(t2) || !r.LastEvent.Equal(t2.Add(time.Hour)) {
+			t.Fatalf("after reopen: LastEvent=%v LastSeenAt=%v, want %v and %v", r.LastEvent, r.LastSeenAt, t2.Add(time.Hour), t2)
+		}
+	})
+
+	t.Run("dropped_restore_preserves_last_seen_at", func(t *testing.T) {
+		dir := t.TempDir()
+		f := mustOpen(t, dir)
+		defer f.Close()
+		ctx := context.Background()
+
+		p := posting.Posting{Key: "pg:ext-scrape:drop", Title: "Dropped Role"}
+		e1 := ev("pg:ext-scrape:drop", posting.Live, t0)
+		e1.SeenAt = t0
+		e1.Posting = &p
+		dropAt := t0.Add(2 * time.Hour)
+		eDrop := ev("pg:ext-scrape:drop", posting.Dropped, dropAt)
+		// Body restore on a dropped record carries Posting with At=dropAt and zero SeenAt.
+		eRestore := ev("pg:ext-scrape:drop", posting.Dropped, dropAt)
+		eRestore.Posting = &p
+		eRestore.Reason = "refreshed"
+
+		for _, e := range []Event{e1, eDrop, eRestore} {
+			if err := f.Append(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r, ok := f.Get("pg:ext-scrape:drop")
+		if !ok {
+			t.Fatal("missing dropped record")
+		}
+		if !r.LastEvent.Equal(dropAt) || !r.LastSeenAt.Equal(t0) {
+			t.Fatalf("dropped restore: LastEvent=%v LastSeenAt=%v, want %v and %v", r.LastEvent, r.LastSeenAt, dropAt, t0)
 		}
 	})
 

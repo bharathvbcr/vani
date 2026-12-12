@@ -1612,3 +1612,127 @@ func TestIdleWarmBackoffEndsWhenTheSnapshotChanges(t *testing.T) {
 		t.Fatalf("an unnamed backoff held back the configured model (%d opens, %+v, %d scored)", f.opens.Load(), st, f.scored())
 	}
 }
+
+func (f *idleFixture) addDupPosting(key string, status posting.Status, company, title, desc string) {
+	r := semRec(key, title, desc)
+	r.Status = status
+	r.Posting.Company = company
+	f.led.recs[r.Key] = &r
+}
+
+// idleWarmer warms uncached KindSimilarity vectors automatically on AC power
+// in chunks of idleChunkDocs, skips on battery power without loading the model,
+// and reports idleNothing once cached.
+func TestIdleWarmDupVectorsOnACAndBattery(t *testing.T) {
+	f := newIdleFixture(t, 0)
+	idleChunkDocs = 3
+	ctx := context.Background()
+
+	// Add 4 digested board postings and 3 open employer postings (with Company set
+	// so dupWarmDocs includes them).
+	for i := 0; i < 4; i++ {
+		f.addDupPosting(fmt.Sprintf("dc:acme:b%d", i), posting.Digested, "Acme", fmt.Sprintf("Platform Eng %d", i), fmt.Sprintf("Build k8s services board %d", i))
+	}
+	for i := 0; i < 3; i++ {
+		f.addDupPosting(fmt.Sprintf("gh:acme:e%d", i), posting.Live, "Acme", fmt.Sprintf("Platform Eng Emp %d", i), fmt.Sprintf("Build k8s services emp %d", i))
+	}
+
+	// On battery power: neither scores nor dup vectors warm, and model is never loaded.
+	f.power.Store(int32(powerBattery))
+	f.w.step(ctx)
+	if st := f.state_(t); st.Kind != idleBattery || st.DupBacklog != 7 || f.opens.Load() != 0 {
+		t.Fatalf("on battery: state=%+v opens=%d", st, f.opens.Load())
+	}
+
+	// On AC power: warms all 7 KindSimilarity vectors in chunks of 3 (3 chunks).
+	f.power.Store(int32(powerAC))
+	f.w.step(ctx)
+	st := f.state_(t)
+	if st.Kind != idleDone || st.Last.DupWarmed != 7 || st.Total.DupWarmed != 7 {
+		t.Fatalf("on AC: state=%+v\n%s", st, f.log.String())
+	}
+	if f.opens.Load() != 1 || f.closes.Load() != 1 {
+		t.Fatalf("opens=%d closes=%d, want 1 each", f.opens.Load(), f.closes.Load())
+	}
+
+	// Verify all 7 vectors are persisted in semantic-vectors.json.
+	vc, err := semantic.OpenVectorCache(semanticDir(f.state), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := semantic.NewCachedDupVectorLookup(f.emb, vc)
+	for _, r := range f.led.All() {
+		if _, ok := lookup(r.Posting.Title, r.Posting.Description); !ok {
+			t.Errorf("dup vector for %s was not cached by idleWarmer", r.Key)
+		}
+	}
+
+	// Next step sees nothing to warm and does not load the model.
+	f.w.step(ctx)
+	if st := f.state_(t); st.Kind != idleNothing || st.DupBacklog != 0 || f.opens.Load() != 1 {
+		t.Fatalf("second step: state=%+v opens=%d", st, f.opens.Load())
+	}
+}
+
+// idleWarmer yields cleanly when idleGate.Pause is called mid-dup-vector warming.
+func TestIdleWarmDupVectorsYieldsToPause(t *testing.T) {
+	f := newIdleFixture(t, 0)
+	idleChunkDocs = 2
+	ctx := context.Background()
+
+	// Pre-score nothing (only digested board postings so score backlog is 0 and
+	// only dupDocs runs).
+	for i := 0; i < 6; i++ {
+		f.addDupPosting(fmt.Sprintf("dc:acme:b%d", i), posting.Digested, "Acme", fmt.Sprintf("Role %d", i), fmt.Sprintf("Unique description %d for pause test", i))
+	}
+	// Pre-warm scores so score backlog is empty and the window goes straight to dupDocs.
+	if rep := warmSemantic(ctx, f.cfg, f.state, f.led.All(), nil, 20); rep.Note != "" {
+		t.Fatalf("setup warmSemantic: %+v", rep)
+	}
+
+	inChunk := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	f.emb.hook = func(_ context.Context, _ []string) ([][]float32, error, bool) {
+		if calls.Add(1) == 2 {
+			close(inChunk)
+			<-release
+		}
+		return nil, nil, false
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.w.step(ctx)
+	}()
+
+	<-inChunk
+	var resume func()
+	var yielded bool
+	pauseDone := make(chan struct{})
+	go func() {
+		defer close(pauseDone)
+		resume, yielded = f.w.gate.Pause(ctx, 5*time.Second)
+	}()
+	// Give Pause a moment to cancel wctx, then let the in-flight chunk finish.
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	<-pauseDone
+	defer resume()
+	<-done
+
+	if !yielded {
+		t.Fatal("idleGate.Pause did not yield cleanly during dup vector warming")
+	}
+	st := f.state_(t)
+	if st.Kind != idlePaused {
+		t.Fatalf("state = %+v, want idlePaused", st)
+	}
+	if st.Last.DupWarmed == 0 || st.Last.DupWarmed >= 6 {
+		t.Fatalf("expected partial dup warming before pause, got DupWarmed=%d", st.Last.DupWarmed)
+	}
+	if f.closes.Load() != f.opens.Load() {
+		t.Fatalf("embedder not closed on pause: opens=%d closes=%d", f.opens.Load(), f.closes.Load())
+	}
+}

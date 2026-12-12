@@ -399,10 +399,14 @@ func fold(r *Record, e Event, in interner) {
 	r.LastEvent = e.At
 	r.Status = e.Status
 	if !e.SeenAt.IsZero() {
-		r.LastSeenAt = e.SeenAt
-	} else if e.Posting != nil {
-		// Legacy events without SeenAt still carried Posting on sightings.
-		r.LastSeenAt = e.At
+		if r.LastSeenAt.IsZero() || e.SeenAt.After(r.LastSeenAt) {
+			r.LastSeenAt = e.SeenAt
+		}
+	} else if e.Posting != nil && e.Status != posting.Dropped {
+		// Legacy events without SeenAt still carried Posting on non-dropped sightings.
+		if r.LastSeenAt.IsZero() || e.At.After(r.LastSeenAt) {
+			r.LastSeenAt = e.At
+		}
 	}
 	if e.Posting != nil {
 		r.Posting = *e.Posting
@@ -420,7 +424,7 @@ func fold(r *Record, e Event, in interner) {
 			continue
 		}
 		if k == AnnScrapeSeenAt && e.SeenAt.IsZero() {
-			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && (r.LastSeenAt.IsZero() || t.After(r.LastSeenAt)) {
 				r.LastSeenAt = t
 			}
 		}

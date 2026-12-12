@@ -1,0 +1,78 @@
+# Hosted CI browser gate for the Vani Apply browser extension.
+# Runs on ubuntu-latest without macOS signing identities, native messaging, or live network calls
+# to external ATS domains: typecheck, Bun unit/guardrail tests, and headless Chromium fixture tests
+# (extension/test/live.ts) across all six target ATS portals.
+name: extension-ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "extension/**"
+      - ".github/workflows/extension-ci.yml"
+  pull_request:
+    paths:
+      - "extension/**"
+      - ".github/workflows/extension-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  extension-browser-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Locate or install Chromium
+        id: chrome
+        run: |
+          CHROME_BIN=""
+          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              CHROME_BIN="$candidate"
+              break
+            fi
+          done
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get update
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+            CHROME_BIN="$(command -v chromium-browser || command -v chromium)"
+          fi
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "No Chromium/Chrome binary available" >&2
+            exit 1
+          fi
+          "$CHROME_BIN" --version
+          echo "path=$CHROME_BIN" >> "$GITHUB_OUTPUT"
+
+      - name: Extension typecheck
+        run: sh extension/scripts/typecheck.sh
+
+      - name: Extension Bun unit and fixture guardrail tests
+        working-directory: extension
+        run: bun test --parallel
+
+      - name: Headless Chromium browser fixture gate (all 6 ATS portals)
+        run: |
+          set -o pipefail
+          bun run extension/test/live.ts --chrome "${{ steps.chrome.outputs.path }}" 2>&1 | tee /tmp/vani-live.log
+
+      - name: Upload live.ts failure log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-live-browser-log
+          path: /tmp/vani-live.log
+          if-no-files-found: ignore
+          retention-days: 14
