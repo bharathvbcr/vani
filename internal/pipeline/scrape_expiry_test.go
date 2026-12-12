@@ -291,6 +291,209 @@ func TestExpireScrapesRejectsOutOfRangeMaxAge(t *testing.T) {
 	}
 }
 
+// Day-30 deferral advances LastEvent to now while preserving ScrapeSeenAtKey at
+// t0: SurfaceVisibility must keep the record VisibilityPartialStale and Advance
+// must skip it in the same run, then Day 32 expires it to Dead and clears
+// ScrapeSeenAtKey.
+func TestExpireScrapesDeferralStaysPartialStaleInSameRun(t *testing.T) {
+	l := openLedger(t)
+	rc := NewReconciler(l)
+	b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5001", "Staff Engineer")
+
+	if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+		t.Fatal(err)
+	}
+	r := rec(t, l, p.Key)
+	if got := r.Annotations[ScrapeSeenAtKey]; got != stampOf(t0) {
+		t.Fatalf("initial ScrapeSeenAtKey = %q, want %q", got, stampOf(t0))
+	}
+
+	day15 := t0.Add(15 * 24 * time.Hour)
+	if got := SurfaceVisibility(r, VisibilityOptions{Now: day15}); got != VisibilityPartialStale {
+		t.Fatalf("day 15 SurfaceVisibility = %q, want %q", got, VisibilityPartialStale)
+	}
+
+	// Day 31: ExpireScrapes writes deferral event with At: day31.
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deferred != 1 || rep.Expired != 0 {
+		t.Fatalf("day 31: %+v, want Deferred=1 Expired=0", rep)
+	}
+	r = rec(t, l, p.Key)
+	if !r.LastEvent.Equal(day31) {
+		t.Fatalf("deferred LastEvent = %s, want %s", r.LastEvent, day31)
+	}
+	if got := r.Annotations[ScrapeSeenAtKey]; got != stampOf(t0) {
+		t.Fatalf("deferred ScrapeSeenAtKey = %q, want %q", got, stampOf(t0))
+	}
+	// Immediately after deferral in the same run: still VisibilityPartialStale.
+	vis := VisibilityOptions{Now: day31}
+	if got := SurfaceVisibility(r, vis); got != VisibilityPartialStale {
+		t.Fatalf("day 31 after deferral SurfaceVisibility = %q, want %q", got, VisibilityPartialStale)
+	}
+	var advanced []posting.Key
+	advRep, err := Advance(ctx, AdvancePlan{Limit: 10, Workers: 1, Visibility: &vis}, AdvanceDeps{
+		Records: l.All(),
+		Advance: func(_ context.Context, k posting.Key) error {
+			advanced = append(advanced, k)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(advanced) != 0 || advRep.Paused != 1 {
+		t.Fatalf("day 31 Advance: advanced=%v paused=%d, want none and paused=1", advanced, advRep.Paused)
+	}
+
+	// Day 32: confirmed and expired to Dead with ScrapeSeenAtKey cleared.
+	day32 := day31.Add(24 * time.Hour)
+	rep, err = ExpireScrapes(ctx, l, day32, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Expired != 1 || rep.Deferred != 0 {
+		t.Fatalf("day 32: %+v, want Expired=1 Deferred=0", rep)
+	}
+	r = rec(t, l, p.Key)
+	if r.Status != posting.Dead || r.Annotations[ScrapeSeenAtKey] != "" {
+		t.Fatalf("expired record = %s scrape_seen_at=%q, want Dead with cleared ScrapeSeenAtKey", r.Status, r.Annotations[ScrapeSeenAtKey])
+	}
+}
+
+// Appending a non-sighting near-duplicate annotationEvent on Day 10 advances
+// LastEvent but leaves ScrapeSeenAtKey at t0, so visibility pauses at Day 15
+// and expiry defers at Day 31.
+func TestNearDupAnnotationDoesNotResetScrapeFreshnessOrExpiry(t *testing.T) {
+	l := openLedger(t)
+	rc := NewReconciler(l)
+	b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5002", "Platform Engineer")
+
+	if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+		t.Fatal(err)
+	}
+	day10 := t0.Add(10 * 24 * time.Hour)
+	ev := annotationEvent(day10, &dupRec{rec: rec(t, l, p.Key)}, map[string]string{
+		AnnDupCandidateOf: "gh:acme:123",
+		AnnDupScore:       "0.85",
+	})
+	if ev == nil {
+		t.Fatal("expected non-nil annotationEvent")
+	}
+	if err := l.Append(ctx, *ev); err != nil {
+		t.Fatal(err)
+	}
+	r := rec(t, l, p.Key)
+	if !r.LastEvent.Equal(day10) {
+		t.Fatalf("LastEvent = %s, want %s", r.LastEvent, day10)
+	}
+	if got := r.Annotations[ScrapeSeenAtKey]; got != stampOf(t0) {
+		t.Fatalf("ScrapeSeenAtKey after annotation = %q, want %q", got, stampOf(t0))
+	}
+
+	// Day 15: paused as VisibilityPartialStale despite Day-10 annotation.
+	day15 := t0.Add(15 * 24 * time.Hour)
+	if got := SurfaceVisibility(r, VisibilityOptions{Now: day15}); got != VisibilityPartialStale {
+		t.Fatalf("day 15 SurfaceVisibility = %q, want %q", got, VisibilityPartialStale)
+	}
+
+	// Day 31: triggers deferral (LastEvent was Day 10, gap 21d > ClockWindow).
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deferred != 1 || rep.Expired != 0 {
+		t.Fatalf("day 31: %+v, want Deferred=1 Expired=0", rep)
+	}
+	// Day 32: expires to Dead.
+	rep, err = ExpireScrapes(ctx, l, day31.Add(24*time.Hour), ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Expired != 1 {
+		t.Fatalf("day 32: %+v, want Expired=1", rep)
+	}
+}
+
+// Adversarial ScrapeSeenAtKey values (pre-FirstSeen, future) fail safe and
+// legacy records without ScrapeSeenAtKey fall back to LastEvent.
+func TestExpireScrapesAdversarialStampsAndLegacyFallback(t *testing.T) {
+	t.Run("pre_first_seen_stamp_skips_expiry", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5003", "PreFirstSeen Role")
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: p.Key, Status: posting.Live,
+			Annotations: map[string]string{ScrapeSeenAtKey: stampOf(t0.Add(-MaxStampAhead - time.Hour))},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := ExpireScrapes(ctx, l, t0.Add(40*24*time.Hour), ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("pre-FirstSeen stamp: %+v, want Expired=0 Deferred=0", rep)
+		}
+	})
+
+	t.Run("future_stamp_skips_expiry", func(t *testing.T) {
+		l := openLedger(t)
+		rc := NewReconciler(l)
+		b, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5004", "Future Stamp Role")
+		if _, err := rc.ReconcilePartial(ctx, b, []posting.Posting{p}, t0); err != nil {
+			t.Fatal(err)
+		}
+		day40 := t0.Add(40 * 24 * time.Hour)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: p.Key, Status: posting.Live,
+			Annotations: map[string]string{ScrapeSeenAtKey: stampOf(day40.Add(MaxStampAhead + time.Hour))},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := ExpireScrapes(ctx, l, day40, ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Expired != 0 || rep.Deferred != 0 {
+			t.Fatalf("future stamp: %+v, want Expired=0 Deferred=0", rep)
+		}
+	})
+
+	t.Run("legacy_record_without_scrape_seen_at_expires_via_last_event", func(t *testing.T) {
+		l := openLedger(t)
+		_, p := scrapePosting(t, "www-linkedin-com-scrape", "https://www.linkedin.com/jobs/view/5005", "Legacy Role")
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t0, Key: p.Key, Status: posting.Live, Posting: &p,
+			Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "new",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		day31 := t0.Add(31 * 24 * time.Hour)
+		rep, err := ExpireScrapes(ctx, l, day31, ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Deferred != 1 || rep.Expired != 0 {
+			t.Fatalf("legacy day 31: %+v, want Deferred=1 Expired=0", rep)
+		}
+		rep, err = ExpireScrapes(ctx, l, day31.Add(24*time.Hour), ScrapeExpiryOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Expired != 1 {
+			t.Fatalf("legacy day 32: %+v, want Expired=1", rep)
+		}
+	})
+}
+
 func TestReconcilePartialStampsScrapeSeenAtAcrossBranches(t *testing.T) {
 	// Long neutral description suitable for KeepAcrossEdit (>= 0.90 5-word Jaccard, no sensitive edits).
 	baseDesc := words("duty", 110) + " analytics platform."

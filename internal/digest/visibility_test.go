@@ -247,6 +247,81 @@ func TestDigestRecoveryAfterCleanReconcile(t *testing.T) {
 	}
 }
 
+func TestDeferredStaleScrapeDoesNotAdvanceOrSurfaceInDigest(t *testing.T) {
+	ctx := context.Background()
+	l, err := ledger.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open ledger: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+
+	t0 := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	b := sources.Board{ATS: posting.Page, Token: "www-linkedin-com-scrape", Company: "Acme"}
+	kLive, err := posting.PageKey(b.Token, "https://www.linkedin.com/jobs/view/7001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kExplained, err := posting.PageKey(b.Token, "https://www.linkedin.com/jobs/view/7002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pLive := posting.Posting{Key: kLive, ATS: posting.Page, Company: "Acme", Title: "Staff Engineer", Location: "Remote", URL: "https://www.linkedin.com/jobs/view/7001", Description: "Build Go systems"}
+	pExplained := posting.Posting{Key: kExplained, ATS: posting.Page, Company: "Acme", Title: "Platform Engineer", Location: "Remote", URL: "https://www.linkedin.com/jobs/view/7002", Description: "Build distributed systems"}
+
+	if _, err := pipeline.NewReconciler(l).ReconcilePartial(ctx, b, []posting.Posting{pLive, pExplained}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: kExplained, Status: posting.Explained,
+		Annotations: map[string]string{ledger.AnnRank: "85", ledger.AnnCoverage: "85", "triage.role_fit": "strong_fit"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Day 31: ExpireScrapes defers both stale scrapes (LastEvent advances to day31).
+	day31 := t0.Add(31 * 24 * time.Hour)
+	rep, err := pipeline.ExpireScrapes(ctx, l, day31, pipeline.ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Deferred != 2 || rep.Expired != 0 {
+		t.Fatalf("day 31 ExpireScrapes = %+v, want Deferred=2 Expired=0", rep)
+	}
+
+	// Same run on Day 31: Advance must skip the Live stale scrape.
+	vis := pipeline.VisibilityOptions{Now: day31}
+	var advanced []posting.Key
+	advRep, err := pipeline.Advance(ctx, pipeline.AdvancePlan{Limit: 10, Workers: 1, Visibility: &vis}, pipeline.AdvanceDeps{
+		Records: l.All(),
+		Advance: func(_ context.Context, k posting.Key) error {
+			advanced = append(advanced, k)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(advanced) != 0 || advRep.Paused != 1 {
+		t.Fatalf("day 31 Advance: advanced=%v paused=%d, want none and paused=1", advanced, advRep.Paused)
+	}
+
+	// Same run on Day 31: Digest must not surface the Explained stale scrape.
+	_, keys, shown := RenderShown(l.All(), nil, day31, Counts{}, Options{TopOpen: 10})
+	if len(keys) != 0 || len(shown) != 0 {
+		t.Fatalf("day 31 Digest: keys=%v shown=%v, want empty", keys, shown)
+	}
+
+	// Day 32: ExpireScrapes marks both Dead.
+	day32 := day31.Add(24 * time.Hour)
+	rep, err = pipeline.ExpireScrapes(ctx, l, day32, pipeline.ScrapeExpiryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Expired != 2 || rep.Deferred != 0 {
+		t.Fatalf("day 32 ExpireScrapes = %+v, want Expired=2 Deferred=0", rep)
+	}
+}
+
 func TestDigestSuppressesDeferredScrapes(t *testing.T) {
 	ctx := context.Background()
 	l, err := ledger.Open(t.TempDir())
