@@ -481,7 +481,11 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   const observers: MutationObserver[] = [];
   const observerDocs = new Map<MutationObserver, Document>();
-  const unobservedDocs: Document[] = [];
+  // Every scoped document is also polled: a rendered confirmation can appear without a mutation under the observed
+  // root (a class on <html>, a stylesheet rule, a CSSOM change), so the observers alone can miss it. The poll counts only
+  // a rise over the pre-click baseline (isNew), so it is a delta check like the observers.
+  const polledDocs: Document[] = [];
+  const domConfirmed = (): boolean => polledDocs.some(d => hasConfirmationInDom(d) && isNew(d));
   const cleanups: Array<() => void> = [];
   // Rendered confirmation phrases each document already shows before the click. A page that says "once your
   // application has been submitted" on the form itself must not confirm when a click re-renders or restyles that
@@ -520,10 +524,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
 
   const onPoll = (): void => {
     if (stopped) return;
-    if (checkUrl()) { resolveConfirmed(); return; }
-    for (const doc of unobservedDocs) {
-      if (hasConfirmationInDom(doc) && isNew(doc)) { resolveConfirmed(); return; }
-    }
+    if (checkUrl() || domConfirmed()) resolveConfirmed();
   };
 
   const drainObservers = (): boolean => {
@@ -541,13 +542,13 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
 
   for (const doc of opts.docs) {
     if (!doc) continue;
+    polledDocs.push(doc);
     const docWin = doc.defaultView as (Window & { MutationObserver?: typeof MutationObserver }) | null | undefined;
     const MO = opts.MutationObserver
       ?? docWin?.MutationObserver
       ?? (win as unknown as { MutationObserver?: typeof MutationObserver } | undefined)?.MutationObserver
       ?? (typeof MutationObserver !== "undefined" ? MutationObserver : undefined);
     const root = doc.body ?? doc.documentElement ?? doc;
-    let attached = false;
     if (MO && root) {
       try {
         const obs = new MO((records?: MutationRecord[]) => {
@@ -568,12 +569,10 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
         });
         observers.push(obs);
         observerDocs.set(obs, doc);
-        attached = true;
       } catch {
-        attached = false;
+        /* the poll (domConfirmed) still reads this document */
       }
     }
-    if (!attached) unobservedDocs.push(doc);
   }
 
   if (win?.addEventListener) {
@@ -591,7 +590,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
   return {
     stop,
     wait(): Promise<boolean> {
-      if (confirmed || checkUrl() || drainObservers()) {
+      if (confirmed || checkUrl() || drainObservers() || domConfirmed()) {
         stop();
         return Promise.resolve(true);
       }
@@ -614,7 +613,7 @@ export function observeSubmitConfirmation(opts: ObserveSubmitConfirmationOptions
         }
 
         timer = setTimeout(() => {
-          const ok = confirmed || checkUrl() || drainObservers() || unobservedDocs.some(d => hasConfirmationInDom(d) && isNew(d));
+          const ok = confirmed || checkUrl() || drainObservers() || domConfirmed();
           finish(ok);
         }, timeoutMs);
       });

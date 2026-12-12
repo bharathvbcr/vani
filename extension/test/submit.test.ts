@@ -688,6 +688,42 @@ describe("async submit confirmation observer", () => {
     reviewHref = "https://jobs.example/acme/apply/confirmation?error=missing_phone";
     expect(await obs2.wait()).toBe(false);
   });
+
+  test("observeSubmitConfirmation detects false-to-true rendered DOM transitions across click even without MutationObserver records", async () => {
+    class NoopMO {
+      observe(): void {}
+      disconnect(): void {}
+    }
+
+    // Document has no confirmation text before click, then renders confirmation text during/after click.
+    let bodyText = "Application form";
+    const doc = {
+      body: { get innerText() { return bodyText; } },
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const obs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 100,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    bodyText = "Thank you for your application! We have received your application.";
+    expect(await obs.wait()).toBe(true);
+
+    // Pre-existing confirmation text before click must still NOT confirm with a no-op observer.
+    const preExistingObs = observeSubmitConfirmation({
+      docs: [doc],
+      startHref: "https://jobs.example/acme/apply",
+      href: () => "https://jobs.example/acme/apply",
+      timeoutMs: 40,
+      pollMs: 15,
+      MutationObserver: NoopMO as unknown as typeof MutationObserver,
+    });
+    expect(await preExistingObs.wait()).toBe(false);
+  });
 });
 
 describe("submitThisPage async confirmation and unconfirmed recovery", () => {
@@ -1286,5 +1322,41 @@ describe("shared readback verifier (readback.ts)", () => {
     expect(evaluateWrites([textRef])).toEqual([{ label: "Short Answer", held: true }]);
     (textInput as unknown as { value: string }).value = "";
     expect(evaluateWrites([textRef])).toEqual([{ label: "Short Answer", held: false }]);
+  });
+});
+
+describe("observeSubmitConfirmation polls every scoped document against its baseline (integ3/ext3)", () => {
+  class NoopMO {
+    observe(): void {}
+    disconnect(): void {}
+  }
+  const docWith = (get: () => string): Document => ({ body: { get innerText() { return get(); } }, querySelectorAll: () => [] }) as unknown as Document;
+  const opts = (doc: Document, timeoutMs: number) => ({
+    docs: [doc],
+    startHref: "https://jobs.example/acme/apply",
+    href: () => "https://jobs.example/acme/apply",
+    timeoutMs,
+    pollMs: 10,
+    MutationObserver: NoopMO as unknown as typeof MutationObserver,
+  });
+
+  test("a form that already shows one phrase confirms when a second appears with no mutation record", async () => {
+    let text = "Once your application has been submitted we will email you.";
+    const obs = observeSubmitConfirmation(opts(docWith(() => text), 200));
+    text += " Thank you for your application!";
+    expect(await obs.wait()).toBe(true);
+  });
+
+  test("the same pre-existing phrase re-rendered never confirms", async () => {
+    let text = "Once your application has been submitted we will email you.";
+    const obs = observeSubmitConfirmation(opts(docWith(() => text), 60));
+    text = "Once your application has been submitted we will email you. Please check the phone field.";
+    expect(await obs.wait()).toBe(false);
+  });
+
+  test("an empty or bodiless document never confirms", async () => {
+    const bare = { body: null, querySelectorAll: () => [] } as unknown as Document;
+    expect(await observeSubmitConfirmation(opts(bare, 40)).wait()).toBe(false);
+    expect(await observeSubmitConfirmation(opts(docWith(() => ""), 40)).wait()).toBe(false);
   });
 });
