@@ -2,7 +2,7 @@
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
 import { isFinalSubmit } from "./applied";
-import { createLock } from "./guards";
+import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
 
 /** How long runTabSubmit waits for a post-redirect load before checking confirmation. Strictly shorter than SUBMIT_PENDING_TTL_MS. */
@@ -73,56 +73,35 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
   const waitMs = d.waitMs !== undefined
     ? Math.max(0, Math.min(d.waitMs, ttlMs))
     : Math.min(SUBMIT_REDIRECT_WAIT_MS, Math.floor((ttlMs * 2) / 3));
-  let memory: Record<string, SubmitRecord> = {};
-  const store: SubmitStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
-  let cache: Record<string, SubmitRecord> = {};
-  /** True while the last save failed: the store then lags this worker's state, so reads serve the cache. */
-  let unsaved = false;
-  const locked = createLock();
+  const table = createSessionMapStore<SubmitRecord>({
+    store: d.store,
+    maxEntries: MAX_SUBMIT_RECORDS,
+    sanitize: raw => {
+      const e = raw as Partial<SubmitRecord> | null;
+      if (
+        e &&
+        (e.status === "pending" || e.status === "unconfirmed") &&
+        typeof e.url === "string" &&
+        typeof e.expires === "number" &&
+        e.expires > now()
+      ) {
+        return e as SubmitRecord;
+      }
+      return null;
+    },
+    sortKey: e => e.expires,
+  });
 
   const slot = (tabId: number | undefined): string | null =>
     tabId === undefined || !Number.isInteger(tabId) || tabId < 0 ? null : String(tabId);
   const validFrameId = (frameId: number | undefined): number | undefined =>
     frameId !== undefined && Number.isInteger(frameId) && frameId >= 0 ? frameId : undefined;
 
-  async function read(): Promise<Record<string, SubmitRecord>> {
-    let m: Record<string, SubmitRecord>;
-    if (unsaved) m = cache;
-    else {
-      try { m = await store.load(); } catch { m = cache; }
-    }
-    const live: Record<string, SubmitRecord> = {};
-    const t = now();
-    for (const [k, e] of Object.entries(m ?? {})) {
-      if (
-        e &&
-        (e.status === "pending" || e.status === "unconfirmed") &&
-        typeof e.url === "string" &&
-        typeof e.expires === "number" &&
-        e.expires > t
-      ) {
-        live[k] = e;
-      }
-    }
-    return live;
-  }
-
-  async function write(m: Record<string, SubmitRecord>): Promise<void> {
-    const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_SUBMIT_RECORDS);
-    cache = Object.fromEntries(keep);
-    try {
-      await store.save(cache);
-      unsaved = false;
-    } catch {
-      unsaved = true; // the in-memory copy serves this worker's reads until a save succeeds
-    }
-  }
-
   return {
     async begin(tabId, url, tabURL, frameId) {
       const k = slot(tabId);
       if (k === null) return { ok: false, code: "bad_request", detail: "No tab for submit." };
-      return locked(async () => {
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
         const existing = m[k];
         if (existing) {
@@ -151,12 +130,12 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
     async get(tabId) {
       const k = slot(tabId);
       if (k === null) return null;
-      return locked(async () => (await read())[k] ?? null);
+      return table.get(k);
     },
     async markUnconfirmed(tabId, url, tabURL, frameId) {
       const k = slot(tabId);
       if (k === null) return;
-      await locked(async () => {
+      await table.withLock(async ({ read, write }) => {
         const m = await read();
         const prev = m[k];
         const fid = validFrameId(frameId) ?? validFrameId(prev?.frameId);
@@ -173,7 +152,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
     async confirm(tabId) {
       const k = slot(tabId);
       if (k === null) return null;
-      return locked(async () => {
+      return table.withLock(async ({ read, write }) => {
         const m = await read();
         const prev = m[k] ?? null;
         if (prev) {
@@ -186,7 +165,7 @@ export function createSubmitTracker(d: SubmitTrackerDeps = {}): SubmitTracker {
     async clear(tabId, opts) {
       const k = slot(tabId);
       if (k === null) return;
-      await locked(async () => {
+      await table.withLock(async ({ read, write }) => {
         const m = await read();
         if (k in m && !(opts?.onlyUnconfirmed && m[k]!.status === "pending")) {
           delete m[k];
