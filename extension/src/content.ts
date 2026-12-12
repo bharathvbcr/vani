@@ -2740,7 +2740,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       clearSubmitUnconfirmed();
     }
     const startHref = location.href;
-    const scan = scanForm(document);
+    let scan = scanForm(document);
     const refs = scan.refs;
     const audit = auditForm(refs);
     const cover = await coverGate(refs);
@@ -2780,13 +2780,13 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       await releasePending();
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
     }
-    const freshScan = scanForm(document);
-    const freshAudit = auditForm(freshScan.refs);
+    scan = scanForm(document);
+    const freshAudit = auditForm(scan.refs);
     const freshDecision = decideSubmit({
       armed: true,
       missed: freshAudit.missedCount,
-      finals: finalLabels(freshScan.roots),
-      writes: writesOf(freshScan.refs),
+      finals: finalLabels(scan.roots),
+      writes: writesOf(scan.refs),
       cover,
       unconfirmed: submitUnconfirmed,
     });
@@ -2794,7 +2794,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       await releasePending();
       return { sent: false, code: freshDecision.code, detail: freshDecision.detail };
     }
-    const freshTarget = findSubmitTarget(freshScan.roots, freshDecision.label, appliedFinal, controlText);
+    const freshTarget = findSubmitTarget(scan.roots, freshDecision.label, appliedFinal, controlText);
     if (!freshTarget || !freshTarget.isConnected) {
       await releasePending();
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
@@ -2809,9 +2809,9 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     // A same-origin child frame can show the confirmation (#168). The top document can show it after an async
     // render, an ARIA live region or an SPA route change (#159), bounded by CONFIRM_WAIT_MS so the background's
     // submitPage wait (#195, CONFIRM_WAIT_MS + 3 s) outlasts it.
-    const confirmed = confirmedInDocuments(document, freshScan.roots, looksConfirmed)
-      || await waitForSubmitConfirmation({ doc: document, win: window, roots: freshScan.roots, startHref, timeoutMs: CONFIRM_WAIT_MS })
-      || confirmedInDocuments(document, freshScan.roots, looksConfirmed);
+    const confirmed = confirmedInDocuments(document, scan.roots, looksConfirmed)
+      || await waitForSubmitConfirmation({ doc: document, win: window, roots: scan.roots, startHref, timeoutMs: CONFIRM_WAIT_MS })
+      || confirmedInDocuments(document, scan.roots, looksConfirmed);
     if (confirmed) {
       clearSubmitUnconfirmed();
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
