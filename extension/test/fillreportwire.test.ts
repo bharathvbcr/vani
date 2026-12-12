@@ -46,4 +46,16 @@ describe("fill report validation", () => {
     expect(cleanText("abc 123 4567", 50)).toBe("abc [number]");
     expect(cleanText("ab  cd", 3)).toBe("ab");
   });
+  test("button-group widget is accepted in rows and slow entries", () => {
+    const r = {
+      v: 1, trigger: "fill", exit: "done", portal: "ashby",
+      scan: { fields: 1, capped: false, nodesCapped: false, unread: 0 },
+      filled: 0, rowsDropped: 0,
+      rows: [{ reason: "no_option", kind: "radio", widget: "button-group", cls: "standard", label: "Work authorization?", name: "", automationId: "", autocomplete: "", required: true, options: 2 }],
+      slow: [{ widget: "button-group", kind: "radio", ms: 42, reason: "filled" }],
+    };
+    const out = validateFillReport(r);
+    expect(out?.rows[0]?.widget).toBe("button-group");
+    expect(out?.slow?.[0]?.widget).toBe("button-group");
+  });
 });

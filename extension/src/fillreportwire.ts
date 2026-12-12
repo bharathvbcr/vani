@@ -83,7 +83,7 @@ export const DETAILS = [
   // a combobox search the Fill's combobox budget or deadline cut short (the row says it was stopped, not that nothing matched)
   "search_slow",
 ] as const;
-export const WIDGETS = ["native", "combobox", "aria-radio", "aria-checkbox", "contenteditable", "split-date", "split-phone", ""] as const;
+export const WIDGETS = ["native", "combobox", "aria-radio", "aria-checkbox", "contenteditable", "split-date", "split-phone", "button-group", ""] as const;
 export const CLASSES = ["standard", "self_id", "secret"] as const;
 export const BANDS = ["high", "mid", "low"] as const;
 export const MEANING_STATES = ["none", "ran", "down", "timeout"] as const;

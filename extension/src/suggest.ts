@@ -209,7 +209,7 @@ export function askableChoice(r: FieldRef, idents: readonly string[] = []): stri
   if (r.manual !== "" || i.multi === true || classify(i) !== "standard" || isPersonalQuestion(i.label, idents, i.autocomplete)) return null;
   if (i.value.some(v => v.trim() !== "")) return null;
   const select = i.kind === "select" && r.widget === "native";
-  const radio = i.kind === "radio" && (r.widget === "native" || r.widget === "aria-radio");
+  const radio = i.kind === "radio" && (r.widget === "native" || r.widget === "aria-radio" || r.widget === "button-group");
   if (!select && !radio) return null;
   let labels = i.options;
   const live = select ? (r.els[0] as Partial<HTMLSelectElement> | undefined)?.options : undefined;

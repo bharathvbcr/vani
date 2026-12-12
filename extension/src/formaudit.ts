@@ -1,6 +1,6 @@
 // Audit form fields for missed fillings, unattached required files, and invalid inputs.
 // Allows applicants to immediately spot what is missing before submitting and jump to it.
-import type { FieldRef } from "./extract";
+import { type FieldRef, selectedButton } from "./extract";
 import { overLimit } from "./guards";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
@@ -100,11 +100,16 @@ export function hasValue(ref: FieldRef): boolean {
     );
   }
 
+  if (ref.widget === "button-group") {
+    return selectedButton(ref.els) !== null;
+  }
+
   if (ref.info.kind === "radio") {
     return ref.els.some(
       e =>
         (e as HTMLInputElement).checked === true ||
         e.getAttribute("aria-checked") === "true" ||
+        e.getAttribute("aria-pressed") === "true" ||
         e.getAttribute("data-checked") === "true"
     );
   }

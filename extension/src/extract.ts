@@ -15,7 +15,7 @@ import {
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 import { hasHiddenOrDisabledAncestor, readsAsApplicationDoc, uploadRoot, uploadSeen, uploadWidget } from "./wdupload";
 
-export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone";
+export type Widget = "native" | "combobox" | "aria-radio" | "aria-checkbox" | "contenteditable" | "split-date" | "split-phone" | "button-group";
 
 export interface FieldRef {
   info: FieldInfo;
@@ -61,7 +61,15 @@ export const MAX_SCAN_NODES = 40_000;
 const MAX_SCAN_MS = 1500;
 const MAX_DEPTH = 6;
 export const MAX_LABEL = 300;
-const CANDIDATE = "input, select, textarea, button[aria-haspopup=listbox], [contenteditable], [role=combobox], [role=listbox], [role=radio], [role=checkbox], [role=switch]";
+const CANDIDATE = "input, select, textarea, button[aria-haspopup=listbox], button[aria-pressed], button[type=button], [contenteditable], [role=combobox], [role=listbox], [role=radio], [role=checkbox], [role=switch]";
+const MAX_BUTTON_GROUP_SIZE = 6;
+const MAX_BUTTON_OPTION_LABEL = 60;
+const EXCLUDED_BUTTON_ROLES = new Set(["tab", "menuitem", "menuitemradio", "menuitemcheckbox", "option", "link", "treeitem", "gridcell", "combobox", "listbox", "radio", "checkbox", "switch"]);
+const EXCLUDED_BUTTON_ANCESTOR = "[role=toolbar], [role=tablist], [role=menubar], [role=menu], nav, header, footer";
+const NON_CHOICE_BUTTON_LABEL = /^(submit|apply(\s+now)?|send(\s+application)?|next|continue|back|previous|prev|cancel|close|dismiss|done|ok|save(\s+and\s+continue|\s+draft)?|skip|review|attach(\s+.*)?|upload(\s+.*)?|choose\s+file|browse|import(\s+.*)?|autofill(\s+.*)?|add(\s+.*)?|remove(\s+.*)?|delete(\s+.*)?|edit|clear|reset|search|sign\s+in|log\s+in|sign\s+out|log\s+out|learn\s+more|show\s+more|show\s+less|view\s+more)$/i;
+const ACTIVE_CLASS_TOKEN = /(?:^|[-_])(active|selected|checked|pressed|current)(?:[-_]|$)|(?:^|[^a-z])(Active|Selected|Checked|Pressed)$/;
+const REQUIRED_LABEL_MARK = /\*\s*$|\(\s*required\s*\)|\brequired\s*$/i;
+const REQUIRED_CLASS_TOKEN = /(?:^|[-_\s])required(?:$|[-_\s])/i;
 const PLACEHOLDER_TEXT = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
 const SINGLE = "[class*=single-value i], [class*=singlevalue i]";
 // Chips of a multi-select: react-select's multi-value, MUI's chip label, or an element whose class is exactly chip/pill/tag/token.
@@ -777,6 +785,123 @@ function isMultiWidget(el: HTMLElement): boolean {
   return valueScope(el)?.querySelector(MULTI) != null;
 }
 
+// --- button groups -----------------------------------------------------------------
+
+function classTokens(el: Element): string[] {
+  const raw = typeof el.className === "string" ? el.className : (el.getAttribute?.("class") ?? "");
+  if (raw.trim()) return raw.trim().split(/\s+/);
+  if (el.classList && typeof (el.classList as unknown as Iterable<string>)[Symbol.iterator] === "function") {
+    return Array.from(el.classList);
+  }
+  return [];
+}
+
+/**
+ * The selected button in a button-group, or null when none is selected.
+ * Checks aria-pressed="true", aria-current, data-selected="true", data-state="on",
+ * data-active="true", and finally a single sibling carrying an active/selected class token
+ * that no other sibling carries.
+ */
+export function selectedButton(els: readonly HTMLElement[]): HTMLElement | null {
+  if (els.length === 0) return null;
+  for (const e of els) if (e.getAttribute("aria-pressed") === "true") return e;
+  for (const e of els) {
+    const cur = e.getAttribute("aria-current");
+    if (cur !== null && cur !== "" && cur !== "false") return e;
+  }
+  for (const e of els) if (e.getAttribute("data-selected") === "true") return e;
+  for (const e of els) if (e.getAttribute("data-state") === "on") return e;
+  for (const e of els) if (e.getAttribute("data-active") === "true") return e;
+  if (els.length < 2) return null;
+  const tokenSets = els.map(e => new Set(classTokens(e)));
+  let hit: HTMLElement | null = null;
+  for (let i = 0; i < els.length; i++) {
+    let hasUniqueActive = false;
+    for (const tok of tokenSets[i]!) {
+      if (!ACTIVE_CLASS_TOKEN.test(tok)) continue;
+      if (tokenSets.every((s, j) => j === i || !s.has(tok))) { hasUniqueActive = true; break; }
+    }
+    if (!hasUniqueActive) continue;
+    if (hit !== null) return null; // ambiguous: more than one sibling carries a unique active token
+    hit = els[i]!;
+  }
+  return hit;
+}
+
+function isQuestionContainerNode(node: Element): boolean {
+  if (node.localName === "fieldset") return true;
+  const role = node.getAttribute("role") ?? "";
+  if (role === "group" || role === "radiogroup") return true;
+  const cls = `${typeof node.className === "string" ? node.className : ""} ${node.id} ${node.getAttribute("data-automation-id") ?? ""} ${node.getAttribute("data-qa") ?? ""} ${node.getAttribute("data-testid") ?? ""}`;
+  return QUESTION_CONTAINER.test(cls);
+}
+
+function hasQuestionContainer(el: HTMLElement): boolean {
+  let node: HTMLElement | null = parentOf(el);
+  for (let depth = 0; node && depth < 5; depth++, node = parentOf(node)) {
+    if (CONTAINER_STOP.has(node.localName)) break;
+    if (isQuestionContainerNode(node)) return true;
+  }
+  return false;
+}
+
+/** Group-level required state when individual buttons lack aria-required="true". */
+function groupRequired(els: readonly HTMLElement[], label: string): boolean {
+  if (els.some(e => e.getAttribute("aria-required") === "true")) return true;
+  if (REQUIRED_LABEL_MARK.test(label)) return true;
+  const first = els[0];
+  if (!first) return false;
+  let node: HTMLElement | null = parentOf(first);
+  for (let depth = 0; node && depth < 5; depth++, node = parentOf(node)) {
+    if (CONTAINER_STOP.has(node.localName)) break;
+    if (node.getAttribute("aria-required") === "true" || node.hasAttribute("required") || node.getAttribute("data-required") === "true") return true;
+    if (isQuestionContainerNode(node)) {
+      for (const cand of Array.from(node.querySelectorAll("legend, label, .label, [class*=label], [class*=Label], .required, [class*=required], [aria-required=true], abbr"))) {
+        if (cand.contains(first)) continue;
+        if (cand.getAttribute("aria-required") === "true") return true;
+        const c = typeof cand.className === "string" ? cand.className : "";
+        if (REQUIRED_CLASS_TOKEN.test(c) && (cand.localName === "span" || cand.localName === "abbr" || cand.localName === "sup" || ownText(cand) === "*")) return true;
+        if (REQUIRED_LABEL_MARK.test(ownText(cand))) return true;
+      }
+      break;
+    }
+  }
+  return false;
+}
+
+function isChoiceButton(el: HTMLElement): boolean {
+  if (el.localName !== "button") return false;
+  const rawType = (el.getAttribute("type") ?? "").toLowerCase();
+  if (rawType === "submit" || rawType === "reset") return false;
+  const role = (el.getAttribute("role") ?? "").toLowerCase();
+  if (role && EXCLUDED_BUTTON_ROLES.has(role)) return false;
+  if (el.hasAttribute("aria-haspopup")) return false;
+  if (el.closest(EXCLUDED_BUTTON_ANCESTOR)) return false;
+  const text = optionLabel(el);
+  if (!text || NON_CHOICE_BUTTON_LABEL.test(text)) return false;
+  return true;
+}
+
+/** Shared question prompt from group/fieldset/question container (never a bare fallback button id). */
+function buttonGroupPrompt(els: HTMLElement[], avoid: string[]): string {
+  const first = els[0]!;
+  const group = first.closest("fieldset, [role=radiogroup], [role=group]");
+  if (group) {
+    const lb = group.getAttribute("aria-labelledby");
+    if (lb) { const t = labelByIds(lb, group, withoutAnnouncement); if (t) return t; }
+    const al = withoutAnnouncement(group.getAttribute("aria-label") ?? "");
+    if (al) return al;
+    const legend = group.querySelector(":scope > legend");
+    if (legend) { const t = withoutAnnouncement(ownText(legend)); if (t) return t; }
+    for (const cand of Array.from(group.querySelectorAll("legend, label, .label, [class*=label], [class*=Label], h3, h4, p"))) {
+      if (cand.contains(first)) continue;
+      const t = withoutAnnouncement(ownText(cand));
+      if (t && !avoid.includes(normalizeLabel(t))) return t;
+    }
+  }
+  return containerQuestion(first, avoid, withoutAnnouncement);
+}
+
 // --- the walk ----------------------------------------------------------------------
 
 interface Walk { cands: HTMLElement[]; roots: ParentNode[]; scanned: number; capped: boolean; t0: number }
@@ -820,15 +945,20 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
   const owned = new Set<string>();
   for (const el of w.cands) if (isCombo(el)) for (const a of ["aria-controls", "aria-owns"]) for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id) owned.add(id);
 
-  const out: FieldRef[] = [];
+  interface ButtonGroupCand { parent: HTMLElement; tier1: HTMLElement[]; tier2: HTMLElement[] }
+  type RawEntry = { kind: "ref"; ref: FieldRef } | { kind: "btn"; cand: ButtonGroupCand };
+  const rawOut: RawEntry[] = [];
+  let nonBtnCount = 0;
   const claimed = new Set<Element>();
   const scopeIds: Scopes = { ids: new WeakMap<object, number>(), next: 1 };
   const nativeGroups = new Map<string, FieldRef>();
   const panels = new Map<Element, WdEntry[]>(); // the entries of each Workday section met so far (wdsections.panelOf)
   const ariaGroups = new Map<Element, FieldRef>();
+  const btnGroups = new Map<HTMLElement, ButtonGroupCand>();
   const finalize: Array<() => void> = [];
   let unread = 0;
-  const full = (): boolean => { if (out.length < MAX_FIELDS) return false; unread++; return true; };
+  const full = (): boolean => { if (nonBtnCount < MAX_FIELDS) return false; unread++; return true; };
+  const pushRef = (ref: FieldRef): void => { nonBtnCount++; rawOut.push({ kind: "ref", ref }); };
 
   for (const el of w.cands) {
     try {
@@ -847,7 +977,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         const info = base(el, "select", labelOf(el));
         info.value = readWidgetValue(el);
         if (promptIsMulti(promptBox(el)!)) info.multi = true;
-        out.push({ info, els: [el], widget: "combobox", manual: "" });
+        pushRef({ info, els: [el], widget: "combobox", manual: "" });
         continue;
       }
 
@@ -867,7 +997,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
           if (full()) continue;
           const ref: FieldRef = { info: base(el, kind, ""), els: [el], widget: "native", manual: "" };
           nativeGroups.set(key, ref);
-          out.push(ref);
+          pushRef(ref);
           finalize.push(() => {
             const members = ref.els as HTMLInputElement[];
             if (kind === "checkbox" && members.length === 1) {
@@ -900,7 +1030,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
           else if (i.type === "week") manual = "week picker"; // no saved answer is a week
           else if (i.readOnly && kind !== "date") manual = "read-only field (picker)";
         }
-        out.push({ info, els: [el], widget: "native", manual });
+        pushRef({ info, els: [el], widget: "native", manual });
         continue;
       }
 
@@ -913,7 +1043,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         info.options = comboOptions(el);
         info.value = readWidgetValue(el);
         if (isMultiWidget(el)) info.multi = true;
-        out.push({ info, els: [el], widget: "combobox", manual: comboManual(el) });
+        pushRef({ info, els: [el], widget: "combobox", manual: comboManual(el) });
         continue;
       }
 
@@ -925,7 +1055,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
           if (full()) continue;
           ref = { info: base(el, "radio", ""), els: [], widget: "aria-radio", manual: "" };
           ariaGroups.set(group, ref);
-          out.push(ref);
+          pushRef(ref);
           const r = ref;
           finalize.push(() => {
             r.info.label = groupLabel(r.els);
@@ -943,7 +1073,7 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         if (full()) continue;
         const info = base(el, "checkbox", widgetLabel(el));
         info.value = [el.getAttribute("aria-checked") === "true" ? "yes" : "no"];
-        out.push({ info, els: [el], widget: "aria-checkbox", manual: "" });
+        pushRef({ info, els: [el], widget: "aria-checkbox", manual: "" });
         continue;
       }
 
@@ -957,7 +1087,26 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         info.options = comboOptions(el);
         info.value = readWidgetValue(el);
         if (isMultiWidget(el)) info.multi = true;
-        out.push({ info, els: [el], widget: "combobox", manual: "" });
+        pushRef({ info, els: [el], widget: "combobox", manual: "" });
+        continue;
+      }
+
+      if (t === "button") {
+        if (!visible(el)) continue;
+        const pressed = el.hasAttribute("aria-pressed");
+        const rawType = (el.getAttribute("type") ?? "").toLowerCase();
+        if (!pressed && rawType !== "button") continue;
+        if (!isChoiceButton(el)) continue;
+        const parent = parentOf(el);
+        if (!parent) continue;
+        let cand = btnGroups.get(parent);
+        if (!cand) {
+          cand = { parent, tier1: [], tier2: [] };
+          btnGroups.set(parent, cand);
+          rawOut.push({ kind: "btn", cand });
+        }
+        if (pressed) cand.tier1.push(el);
+        else cand.tier2.push(el);
         continue;
       }
 
@@ -972,13 +1121,56 @@ export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): F
         const info = base(el, multiline ? "textarea" : "text", labelOf(el));
         const text = ((el as HTMLElement).innerText || el.textContent || "").trim();
         info.value = text ? [text] : [];
-        out.push({ info, els: [el], widget: "contenteditable", manual: "" });
+        pushRef({ info, els: [el], widget: "contenteditable", manual: "" });
       }
     } catch {
       // A node removed or replaced mid-scan: skip it, keep the rest.
     }
   }
   for (const f of finalize) { try { f(); } catch { /* group member detached */ } }
+
+  const out: FieldRef[] = [];
+  for (const entry of rawOut) {
+    if (entry.kind === "ref") {
+      if (out.length < MAX_FIELDS) out.push(entry.ref);
+      else unread++;
+      continue;
+    }
+    try {
+      const { parent, tier1, tier2 } = entry.cand;
+      let els: HTMLElement[] | null = null;
+      let isTier1 = false;
+      if (tier1.length >= 2) {
+        els = tier1;
+        isTier1 = true;
+      } else if (tier1.length === 0 && tier2.length >= 2 && tier2.length <= MAX_BUTTON_GROUP_SIZE) {
+        // Tier 2: reject if the parent also contains non-choice sibling buttons (e.g. Back/Next or Submit/Cancel)
+        const siblingButtons = Array.from(parent.children).filter(c => c.localName === "button") as HTMLElement[];
+        if (siblingButtons.length === tier2.length && hasQuestionContainer(tier2[0]!)) {
+          els = tier2;
+        }
+      }
+      if (!els) continue;
+      const options = els.map(optionLabel);
+      if (options.some(o => !o || o.length > MAX_BUTTON_OPTION_LABEL || NON_CHOICE_BUTTON_LABEL.test(o))) continue;
+      const avoid = options.map(normalizeLabel).filter(Boolean);
+      if (new Set(avoid).size < 2) continue;
+      const label = isTier1 ? groupLabel(els, avoid) : buttonGroupPrompt(els, avoid);
+      if (!isTier1 && !label) continue;
+      if (out.length >= MAX_FIELDS) { unread++; continue; }
+      const first = els[0]!;
+      const info = base(first, "radio", label);
+      const group = first.closest("fieldset, [role=radiogroup], [role=group]");
+      info.name = group?.id || info.name;
+      info.options = options;
+      const sel = selectedButton(els);
+      info.value = sel ? [optionLabel(sel)] : [];
+      info.required = groupRequired(els, label);
+      out.push({ info, els, widget: "button-group", manual: "" });
+    } catch {
+      // A button group node removed mid-scan: skip it.
+    }
+  }
 
   const refs = mergeSplits(out);
   numberRefs(refs, panels);
@@ -1379,6 +1571,10 @@ export function readRefValue(ref: FieldRef): string[] {
     }
     case "combobox": return readWidgetValue(first);
     case "aria-radio": return els.filter(m => m.getAttribute("aria-checked") === "true").map(optionLabel);
+    case "button-group": {
+      const sel = selectedButton(els);
+      return sel ? [optionLabel(sel)] : [];
+    }
     case "aria-checkbox": return [first.getAttribute("aria-checked") === "true" ? "yes" : "no"];
     case "contenteditable": {
       const text = (first.innerText || first.textContent || "").trim();

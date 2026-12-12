@@ -2254,6 +2254,254 @@ async function platformAgnosticUploadWidgets(): Promise<void> {
   }
 }
 
+async function buttonGroups(): Promise<void> {
+  const box = document.createElement("div");
+  box.id = "button-group-fixture";
+  box.innerHTML = `
+    <div class="ashby-application-form-field-entry" id="bg-ashby-auth">
+      <label class="ashby-application-form-field-label">Are you legally authorized to work in the United States? *</label>
+      <div class="yesno-row" id="bg-ashby-auth-row">
+        <button type="button" class="ashby-btn" id="bg-auth-yes">Yes</button>
+        <button type="button" class="ashby-btn" id="bg-auth-no">No</button>
+      </div>
+    </div>
+    <fieldset id="bg-pressed-fs" aria-required="true">
+      <legend>Will you now or in the future require sponsorship?</legend>
+      <div class="toggle-row" id="bg-pressed-row">
+        <button type="button" aria-pressed="false" id="bg-spons-yes">Yes</button>
+        <button type="button" aria-pressed="false" id="bg-spons-no">No</button>
+      </div>
+    </fieldset>
+    <div role="group" aria-label="Preferred work model" id="bg-role-group">
+      <button type="button" data-state="off" id="bg-wm-remote">Remote</button>
+      <button type="button" data-state="on" id="bg-wm-hybrid">Hybrid</button>
+      <button type="button" data-state="off" id="bg-wm-onsite">On-site</button>
+    </div>
+    <div class="form-field" id="bg-broken-wrap">
+      <label>Broken widget question</label>
+      <div>
+        <button type="button" id="bg-broken-a">Alpha</button>
+        <button type="button" id="bg-broken-b">Beta</button>
+      </div>
+    </div>
+    <div class="form-field" id="bg-extra-signals">
+      <label>Start availability</label>
+      <div>
+        <button type="button" data-selected="true" id="bg-avail-now">Immediately</button>
+        <button type="button" id="bg-avail-2w">2 weeks</button>
+      </div>
+    </div>
+    <div class="form-field" id="bg-active-attr">
+      <label>Open to relocation</label>
+      <div>
+        <button type="button" id="bg-reloc-y">Yes</button>
+        <button type="button" data-active="true" id="bg-reloc-n">No</button>
+      </div>
+    </div>
+    <div class="form-field" id="bg-current-attr">
+      <label>Experience level</label>
+      <div>
+        <button type="button" aria-current="true" id="bg-exp-sr">Senior</button>
+        <button type="button" aria-current="false" id="bg-exp-jr">Junior</button>
+      </div>
+    </div>
+    <!-- Exclusions: must never be discovered as button-groups -->
+    <div class="form-field" id="bg-nav-actions">
+      <label>Step actions</label>
+      <div>
+        <button type="button" id="bg-act-back">Back</button>
+        <button type="button" id="bg-act-next">Next</button>
+      </div>
+    </div>
+    <div class="form-field" id="bg-modal-actions">
+      <label>Modal actions</label>
+      <div>
+        <button type="button">Cancel</button>
+        <button type="button">Continue</button>
+      </div>
+    </div>
+    <div class="form-field" id="bg-repeater-actions">
+      <label>Work history</label>
+      <div>
+        <button type="button">Add</button>
+        <button type="button">Remove</button>
+      </div>
+    </div>
+    <div class="form-field" id="bg-upload-actions">
+      <label>Resume</label>
+      <div>
+        <button type="button">Attach Resume</button>
+        <button type="button">Upload</button>
+      </div>
+    </div>
+    <div role="toolbar" aria-label="Formatting">
+      <button type="button" aria-pressed="false">Bold</button>
+      <button type="button" aria-pressed="false">Italic</button>
+    </div>
+    <div role="tablist" aria-label="Sections">
+      <button type="button" role="tab" aria-pressed="true">Overview</button>
+      <button type="button" role="tab" aria-pressed="false">Details</button>
+    </div>
+    <div class="form-field" id="bg-single-toggle">
+      <label>Notifications</label>
+      <div>
+        <button type="button" aria-pressed="false">Enable alerts</button>
+      </div>
+    </div>
+    <div class="form-field" id="bg-too-many">
+      <label>Pick a day</label>
+      <div>
+        <button type="button">Mon</button><button type="button">Tue</button><button type="button">Wed</button>
+        <button type="button">Thu</button><button type="button">Fri</button><button type="button">Sat</button>
+        <button type="button">Sun</button>
+      </div>
+    </div>
+    <button type="button" id="bg-submit-btn">Continue</button>
+  `;
+  document.body.append(box);
+
+  // Wire Ashby-style class toggle on #bg-ashby-auth-row
+  const ashbyBtns = Array.from(box.querySelectorAll<HTMLButtonElement>("#bg-ashby-auth-row button"));
+  for (const b of ashbyBtns) {
+    b.addEventListener("click", () => {
+      for (const other of ashbyBtns) other.classList.remove("_active_1a2b");
+      b.classList.add("_active_1a2b");
+    });
+  }
+  // Wire aria-pressed toggle on #bg-pressed-row (async to simulate React state commit)
+  const pressedBtns = Array.from(box.querySelectorAll<HTMLButtonElement>("#bg-pressed-row button"));
+  for (const b of pressedBtns) {
+    b.addEventListener("click", () => {
+      setTimeout(() => {
+        for (const other of pressedBtns) other.setAttribute("aria-pressed", other === b ? "true" : "false");
+      }, 10);
+    });
+  }
+
+  try {
+    const scanned = scanForm(box).refs;
+    const bgs = scanned.filter(r => r.widget === "button-group");
+    const bgLabels = bgs.map(r => r.info.label);
+
+    check("button-group: discovers Tier 1 (aria-pressed) and Tier 2 (Ashby/role=group/form-field) groups and excludes action/toolbar/tab/single/7+ buttons",
+      bgs.length === 7 &&
+      bgLabels.includes("Are you legally authorized to work in the United States? *") &&
+      bgLabels.includes("Will you now or in the future require sponsorship?") &&
+      bgLabels.includes("Preferred work model"),
+      `got ${bgs.length}: ${bgLabels.join(" | ")}`);
+
+    const ashbyRef = bgs.find(r => r.info.label.includes("legally authorized"))!;
+    const sponsRef = bgs.find(r => r.info.label.includes("require sponsorship"))!;
+    const wmRef = bgs.find(r => r.info.label === "Preferred work model")!;
+    const brokenRef = bgs.find(r => r.info.label === "Broken widget question")!;
+    const availRef = bgs.find(r => r.info.label === "Start availability")!;
+    const relocRef = bgs.find(r => r.info.label === "Open to relocation")!;
+    const expRef = bgs.find(r => r.info.label === "Experience level")!;
+
+    check("button-group: info.kind is radio and options match button labels",
+      ashbyRef?.info.kind === "radio" && ashbyRef.info.options.join("|") === "Yes|No" &&
+      sponsRef?.info.kind === "radio" && sponsRef.info.options.join("|") === "Yes|No");
+
+    check("button-group: group-level required read from label '*' and container aria-required",
+      ashbyRef.info.required === true && sponsRef.info.required === true && wmRef.info.required === false,
+      JSON.stringify([ashbyRef.info.required, sponsRef.info.required, wmRef.info.required]));
+
+    check("button-group: readRefValue reads empty when unselected and exact label across data-state, data-selected, data-active, aria-current",
+      readRefValue(ashbyRef).length === 0 &&
+      readRefValue(sponsRef).length === 0 &&
+      readRefValue(wmRef).join("|") === "Hybrid" &&
+      readRefValue(availRef).join("|") === "Immediately" &&
+      readRefValue(relocRef).join("|") === "No" &&
+      readRefValue(expRef).join("|") === "Senior",
+      JSON.stringify([readRefValue(ashbyRef), readRefValue(wmRef), readRefValue(availRef), readRefValue(relocRef), readRefValue(expRef)]));
+
+    // Pre-fill auditForm flags both empty required button groups
+    const preAudit = auditForm(bgs);
+    check("button-group: auditForm counts button groups and flags empty required groups",
+      preAudit.totalFields === 7 && preAudit.missedCount === 2 && !preAudit.isReadyToSubmit &&
+      preAudit.missed.every(m => m.reason === "empty_required"),
+      JSON.stringify(preAudit));
+
+    // Fill: Ashby class-toggle (Yes), aria-pressed async (No), broken widget (Alpha -> never activates -> not filled), mismatched option (Maybe -> no_option)
+    const bank = mergeCapture(emptyBank(), [
+      { kind: "radio", label: "Are you legally authorized to work in the United States?", name: "", autocomplete: "", automationId: "", options: ["Yes", "No"], required: true, value: ["Yes"] },
+      { kind: "radio", label: "Will you now or in the future require sponsorship?", name: "", autocomplete: "", automationId: "", options: ["Yes", "No"], required: true, value: ["No"] },
+      { kind: "radio", label: "Broken widget question", name: "", autocomplete: "", automationId: "", options: ["Alpha", "Beta"], required: false, value: ["Alpha"] },
+    ], "jobs.ashbyhq.com", NOW()).bank;
+
+    const outcomes = await fillAll([ashbyRef, sponsRef, brokenRef], bank, "jobs.ashbyhq.com");
+    const ashbyOut = outcomes.find(o => o.label.includes("legally authorized"));
+    const sponsOut = outcomes.find(o => o.label.includes("require sponsorship"));
+    const brokenOut = outcomes.find(o => o.label === "Broken widget question");
+
+    check("button-group: fillAll clicks matching button, confirms active state, and outlines container",
+      ashbyOut?.filled === true && sponsOut?.filled === true &&
+      readRefValue(ashbyRef).join("|") === "Yes" && readRefValue(sponsRef).join("|") === "No" &&
+      q(box, "#bg-ashby-auth-row").getAttribute("data-vani-fill") !== null &&
+      q(box, "#bg-pressed-fs").getAttribute("data-vani-fill") !== null,
+      JSON.stringify({ ashbyOut, sponsOut, v1: readRefValue(ashbyRef), v2: readRefValue(sponsRef) }));
+
+    check("button-group: fillButtonGroup refuses to claim success when target never becomes selected",
+      brokenOut?.filled === false && readRefValue(brokenRef).length === 0,
+      JSON.stringify(brokenOut));
+
+    // no_option when saved answer does not match any button
+    const noOpt = await fillRef(brokenRef, {
+      answer: { key: "broken widget question", labels: ["broken widget question"], kind: "radio", value: ["Gamma"], sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: NOW().toISOString() },
+      via: "label", score: 1, value: ["Gamma"], review: false,
+    });
+    check("button-group: reports no_option when saved value matches no button",
+      noOpt.filled === false && noOpt.reason === "no_option",
+      JSON.stringify(noOpt));
+
+    // Post-fill auditForm: all required button groups answered -> ready to submit
+    const postAudit = auditForm(scanForm(box).refs.filter(r => r.widget === "button-group"));
+    check("button-group: auditForm sets isReadyToSubmit true once required button groups are answered",
+      postAudit.missedCount === 0 && postAudit.isReadyToSubmit === true,
+      JSON.stringify(postAudit));
+
+    // Tracker captures manual clicks on button-group options and flushes on advance without capturing advance button
+    q<HTMLButtonElement>(box, "#bg-auth-yes").classList.remove("_active_1a2b");
+    q<HTMLButtonElement>(box, "#bg-spons-no").setAttribute("aria-pressed", "false");
+    const sentBatches: FieldInfo[][] = [];
+    const tr = createTracker({
+      doc: document,
+      host: "jobs.ashbyhq.com",
+      getBank: async () => emptyBank(),
+      send: async fields => { sentBatches.push(fields); return { added: fields.length, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, stored: fields.map((_, i) => i) }; },
+    });
+    try {
+      q<HTMLButtonElement>(box, "#bg-auth-no").click();
+      q<HTMLButtonElement>(box, "#bg-spons-yes").click();
+      await sleep(220);
+      q<HTMLButtonElement>(box, "#bg-submit-btn").click();
+      await sleep(80);
+      const flat = sentBatches.flat();
+      const capAuth = flat.find(f => f.label === "Are you legally authorized to work in the United States? *");
+      const capSpons = flat.find(f => f.label.includes("require sponsorship"));
+      const capAdv = flat.find(f => f.value.includes("Continue") || f.label === "Continue");
+      check("button-group: tracker captures clicked button-group answers and persists on advance without capturing Continue",
+        capAuth?.value.join("|") === "No" && capSpons?.value.join("|") === "Yes" && !capAdv,
+        JSON.stringify(flat.map(f => ({ label: f.label, value: f.value }))));
+    } finally {
+      tr.dispose();
+    }
+
+    // Open shadow root realm-safety check
+    const host = document.createElement("div");
+    const sr = host.attachShadow({ mode: "open" });
+    sr.innerHTML = `<fieldset><legend>Shadow question</legend><button type="button" aria-pressed="true">Yes</button><button type="button" aria-pressed="false">No</button></fieldset>`;
+    box.append(host);
+    const shadowRef = scanForm(host).refs.find(r => r.widget === "button-group");
+    check("button-group: open shadow root button-group discovered and read",
+      shadowRef?.info.label === "Shadow question" && readRefValue(shadowRef).join("|") === "Yes",
+      JSON.stringify(shadowRef?.info));
+  } finally {
+    clearMarks(box);
+    box.remove();
+  }
+}
+
 async function main(): Promise<void> {
   for (const [name, fn] of [
     ["resume attach", resumeAttach],
@@ -2294,6 +2542,7 @@ async function main(): Promise<void> {
     ["dependent fields", dependentFields],
     ["dependent fields in a shadow root", dependentFieldsInShadow],
     ["platform-agnostic upload widgets", platformAgnosticUploadWidgets],
+    ["button groups", buttonGroups],
   ] as const) {
     try { await fn(); } catch (e) { check(`${name} crashed`, false, e instanceof Error ? `${e.message}\n${e.stack}` : String(e)); }
   }

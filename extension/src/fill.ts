@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, isComboPart, isEditableDialogInput, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, isComboPart, isEditableDialogInput, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, selectedButton, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField, refusalOf } from "./match";
 import { searchWordsFor } from "./optionfamilies";
@@ -1215,6 +1215,16 @@ async function fillAriaRadio(ref: FieldRef, values: string[]): Promise<boolean> 
   return waitFor(() => el.getAttribute("aria-checked") === "true", 400, widgetRoots(el));
 }
 
+async function fillButtonGroup(ref: FieldRef, values: string[]): Promise<Result> {
+  const want = new Set(values.map(normalizeLabel));
+  const i = ref.info.options.findIndex(o => want.has(normalizeLabel(o)));
+  const el = ref.els[i];
+  if (!el) return { ok: false, reason: "no_option" };
+  if (selectedButton(ref.els) !== el) realClick(el);
+  const ok = await waitFor(() => selectedButton(ref.els) === el, 400, widgetRoots(el));
+  return ok ? { ok: true } : { ok: false, reason: "manual" };
+}
+
 async function fillAriaCheckbox(el: HTMLElement, values: string[]): Promise<boolean> {
   const want = values[0] === "yes";
   const is = () => el.getAttribute("aria-checked") === "true";
@@ -1680,6 +1690,7 @@ function hasValue(ref: FieldRef): boolean {
     // A multi Workday prompt with chips still takes the values it lacks: drivePrompt decides, one value at a time.
     case "combobox": return readWidgetValue(first).length > 0 && !(ref.info.multi === true && isPromptInput(first));
     case "aria-radio": return ref.els.some(e => e.getAttribute("aria-checked") === "true");
+    case "button-group": return selectedButton(ref.els) !== null;
     case "aria-checkbox": return first.getAttribute("aria-checked") === "true";
     case "contenteditable": return (first.innerText || first.textContent || "").trim() !== "";
     default: break;
@@ -1847,6 +1858,7 @@ async function fillOne(ref: FieldRef, m: Match, typeahead: boolean, pickOption: 
       return { ok: false, reason: "manual", ...(seen.emptyList ? { detail: TYPE_TO_SEARCH } : {}), ...(seen.why ? { code: seen.why } : {}), ...(retryable ? { retryable: true } : {}), ...options };
     }
     case "aria-radio": return (await fillAriaRadio(ref, m.value)) ? { ok: true } : { ok: false, reason: "no_option" };
+    case "button-group": return fillButtonGroup(ref, m.value);
     case "aria-checkbox": return (await fillAriaCheckbox(el, m.value)) ? { ok: true } : { ok: false, reason: "manual" };
     case "contenteditable": return setEditable(el, m.value[0] ?? "") ? { ok: true } : { ok: false, reason: "manual" };
     case "split-date": {
@@ -2014,6 +2026,7 @@ function restoreFor(ref: FieldRef): Restore | null {
       return null;
     }
     case "aria-radio": return null;
+    case "button-group": return null;
     case "aria-checkbox": {
       const was = el.getAttribute("aria-checked") === "true";
       return () => { if ((el.getAttribute("aria-checked") === "true") !== was) realClick(el); };
@@ -2480,7 +2493,7 @@ async function insertCoverBody(ref: FieldRef, get: () => Promise<CoverFetch>, op
 }
 
 /** Widgets that open a list or wait on the page: filled after the plain fields, which settle at once. */
-const driven = (ref: FieldRef): boolean => ref.widget === "combobox" || ref.widget === "aria-radio" || ref.widget === "aria-checkbox";
+const driven = (ref: FieldRef): boolean => ref.widget === "combobox" || ref.widget === "aria-radio" || ref.widget === "aria-checkbox" || ref.widget === "button-group";
 
 /** What a later entry ("(vani section 2)") and a Workday prompt ("State Select One Required") add to a label: not part of its wording. */
 const PLACE_NOISE = /(?: vani section \d{1,2})?(?: select one)?(?: required)?$/;

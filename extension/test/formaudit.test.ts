@@ -445,3 +445,56 @@ describe("an upload the page took and then cleared", () => {
     expect(hasValue(required(emptied("flood-499")))).toBe(true);
   });
 });
+
+describe("button-group form audit", () => {
+  function btnGroupRef(required = true, attrs: Array<Record<string, string>> = [{}, {}]): FieldRef {
+    const els = attrs.map((a, i) => {
+      const b = createMockEl("button");
+      b.textContent = i === 0 ? "Yes" : "No";
+      for (const [k, v] of Object.entries(a)) b.setAttribute(k, v);
+      return b as HTMLElement;
+    });
+    return {
+      info: {
+        kind: "radio",
+        label: "Are you authorized to work?",
+        name: "work_auth",
+        autocomplete: "",
+        automationId: "",
+        options: ["Yes", "No"],
+        required,
+        value: [],
+      },
+      els,
+      widget: "button-group",
+      manual: "",
+    };
+  }
+
+  test("hasValue checks aria-pressed, aria-current, data-* attributes, and unique active class token", () => {
+    expect(hasValue(btnGroupRef(true, [{ "aria-pressed": "false" }, { "aria-pressed": "false" }]))).toBe(false);
+    expect(hasValue(btnGroupRef(true, [{ "aria-pressed": "true" }, { "aria-pressed": "false" }]))).toBe(true);
+    expect(hasValue(btnGroupRef(true, [{ "aria-current": "true" }, {}]))).toBe(true);
+    expect(hasValue(btnGroupRef(true, [{ "aria-current": "false" }, {}]))).toBe(false);
+    expect(hasValue(btnGroupRef(true, [{ "data-selected": "true" }, {}]))).toBe(true);
+    expect(hasValue(btnGroupRef(true, [{ "data-state": "on" }, { "data-state": "off" }]))).toBe(true);
+    expect(hasValue(btnGroupRef(true, [{ "data-active": "true" }, {}]))).toBe(true);
+    expect(hasValue(btnGroupRef(true, [{ class: "btn is-selected" }, { class: "btn" }]))).toBe(true);
+    expect(hasValue(btnGroupRef(true, [{ class: "btn active" }, { class: "btn active" }]))).toBe(false);
+  });
+
+  test("auditForm counts button groups, flags empty required groups, and marks ready once answered", () => {
+    const empty = btnGroupRef(true, [{ "aria-pressed": "false" }, { "aria-pressed": "false" }]);
+    const before = auditForm([empty]);
+    expect(before.totalFields).toBe(1);
+    expect(before.missedCount).toBe(1);
+    expect(before.missed[0]?.reason).toBe("empty_required");
+    expect(before.isReadyToSubmit).toBe(false);
+
+    empty.els[0]!.setAttribute("aria-pressed", "true");
+    const after = auditForm([empty]);
+    expect(after.totalFields).toBe(1);
+    expect(after.missedCount).toBe(0);
+    expect(after.isReadyToSubmit).toBe(true);
+  });
+});

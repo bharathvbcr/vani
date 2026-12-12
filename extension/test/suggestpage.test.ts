@@ -209,6 +209,15 @@ describe("which choice questions Suggest may send", () => {
     expect(s.choiceAsk.map(r => r.info.label)).toEqual(["Notice period"]);
     expect({ choice: s.choice, byHand: s.byHand }).toEqual({ choice: 2, byHand: 1 });
   });
+
+  test("button-group radio choices are eligible for Suggest when unanswered and standard", () => {
+    const bg = ref({ kind: "radio", label: "Work arrangement", options: ["Remote", "Hybrid", "On-site"] }, { widget: "button-group" });
+    expect(askableChoice(bg)).toEqual(["Remote", "Hybrid", "On-site"]);
+    const answered = ref({ kind: "radio", label: "Work arrangement", options: ["Remote", "Hybrid"], value: ["Remote"] }, { widget: "button-group" });
+    expect(askableChoice(answered)).toBeNull();
+    const selfId = ref({ kind: "radio", label: "Veteran status", options: ["Yes", "No"] }, { widget: "button-group" });
+    expect(askableChoice(selfId)).toBeNull();
+  });
 });
 
 describe("the option Suggest picked", () => {
