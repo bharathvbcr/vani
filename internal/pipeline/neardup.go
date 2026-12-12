@@ -572,7 +572,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	if !opt.SkipRepair {
 		var repairedN int
 		var err error
-		repaired, repairedN, err = repairWrongWayFolds(ctx, led, all, now, opt.Protected)
+		repaired, repairedN, err = repairWrongWayFolds(ctx, led, all, now, opt)
 		rep.WrongWayRepaired = repairedN
 		rep.Written += repairedN
 		if err != nil {
@@ -730,7 +730,10 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 							continue
 						}
 						cands, capped := titleMatches(a, i, recs, index, roleIndex, normRoleIndex)
-						rels, relCapped, relSkipped := relatedMatches(a, i, recs, relIndex)
+						rels, relCapped, relSkipped, relCut := relatedMatches(a, i, recs, relIndex, func() bool { return wctx.Err() != nil })
+						if relCut {
+							continue
+						}
 						a.cands, a.capped, a.rels, a.relCapped, a.relSkipped, a.candsReady = cands, capped, rels, relCapped, relSkipped, true
 						if len(cands)+len(rels) == 0 || wctx.Err() != nil {
 							continue
@@ -1030,7 +1033,17 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	rolePass := false      // a pair onto an employer posting passed with a's own role
 	if a.company != "" && (len(a.title) > 0 || a.role != "") {
 		cands, c := d.candidates(i)
-		rels, rc, rs := d.related(i)
+		relStop := func() bool {
+			if newest {
+				return d.pctx.Err() != nil
+			}
+			return d.expired()
+		}
+		rels, rc, rs, relCut := d.related(i, relStop)
+		if relCut {
+			d.cut = true
+			return false
+		}
 		capped, relCapped, relSkipped = c, rc, rs
 		for n := range len(cands) + len(rels) {
 			tm, related := dupMatch{}, n >= len(cands)
@@ -1469,15 +1482,15 @@ func (d *nearDup) candidates(i int) (cands []dupMatch, capped bool) {
 
 // related is posting i's employer postings under a related company name
 // (relatedMatches), from the pre-warm when it ran.
-func (d *nearDup) related(i int) (rels []dupMatch, capped, skipped bool) {
+func (d *nearDup) related(i int, stop func() bool) (rels []dupMatch, capped, skipped, cut bool) {
 	a := d.recs[i]
 	if a.company == "" || (len(a.title) == 0 && a.role == "") {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	if a.candsReady {
-		return a.rels, a.relCapped, a.relSkipped
+		return a.rels, a.relCapped, a.relSkipped, false
 	}
-	return relatedMatches(a, i, d.recs, d.relIndex)
+	return relatedMatches(a, i, d.recs, d.relIndex, stop)
 }
 
 // decideLeaf decides posting j past the deadline when it has no title
@@ -1487,10 +1500,10 @@ func (d *nearDup) related(i int) (rels []dupMatch, capped, skipped bool) {
 // candidates or the caller's context is cancelled.
 func (d *nearDup) decideLeaf(j int) bool {
 	cands, _ := d.candidates(j)
-	rels, _, _ := d.related(j)
+	rels, _, _, relCut := d.related(j, func() bool { return d.pctx.Err() != nil })
 	a := d.recs[j]
 	hasAgency := a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0
-	if len(cands)+len(rels) > 0 || hasAgency || d.pctx.Err() != nil {
+	if relCut || len(cands)+len(rels) > 0 || hasAgency || d.pctx.Err() != nil {
 		return false
 	}
 	return d.decide(j, true)
@@ -1912,27 +1925,35 @@ func titleMatches(a *dupRec, i int, recs []*dupRec, index map[titleToken][]int, 
 	}
 	type rankedCand struct {
 		m        dupMatch
-		priority int // exactRole adds 4; exact place 2, boardPlaceFit 1, other 0
+		priority int // exactRole adds 8, normRole adds 4; exact place 2, widenPair placeFit 1, other 0
 	}
 	ranked := make([]rankedCand, len(out))
 	for idx, m := range out {
 		b := recs[m.j]
+		onto := a.tier == tierJobBoard && b.tier == tierEmployer
+		crossBoard := a.tier == tierJobBoard && b.tier == tierJobBoard && a.rec.Key.ATS() != b.rec.Key.ATS()
 		exactRole := a.role != "" && a.role == b.role
-		// Place: an exact looseLocation ranks ahead of a job board's
-		// non-conflicting boardPlaceFit onto an employer, which ranks ahead of
-		// any other place (PR #145's order), all under an exact role (PR #197).
+		normRole := onto && !exactRole && a.normRole != "" && a.normRole == b.normRole
+		// Place: an exact looseLocation ranks ahead of a non-conflicting
+		// place fit for job-board-onto-employer or cross-board pairs,
+		// which ranks ahead of any other place, all under exactRole
+		// then normRole.
 		pri := 0
 		switch {
 		case a.loc == b.loc:
 			pri = 2
-		case a.tier == tierJobBoard && b.tier == tierEmployer && placeFitOf(a.place(), b.place()) != placeConflict:
+		case onto && placeFitOf(a.place(), b.place()) != placeConflict:
+			pri = 1
+		case crossBoard && crossBoardPlaceFit(a.place(), b.place()) != placeConflict:
 			pri = 1
 		}
 		if exactRole {
-			pri += 4
+			pri += 8
 			if !legacyTop[m.j] {
 				m.exactRescue = true
 			}
+		} else if normRole {
+			pri += 4
 		}
 		ranked[idx] = rankedCand{m: m, priority: pri}
 	}

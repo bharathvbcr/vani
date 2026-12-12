@@ -470,26 +470,26 @@ func TestRelatedMatchesIndex(t *testing.T) {
 	}
 	idx := buildRelIndex(recs)
 	for i, want := range map[int][]int{5: {0}, 6: {1}} {
-		got, capped, _ := relatedMatches(recs[i], i, recs, idx)
+		got, capped, _, cut := relatedMatches(recs[i], i, recs, idx, nil)
 		var js []int
 		for _, m := range got {
 			js = append(js, m.j)
 		}
-		if !reflect.DeepEqual(js, want) || capped {
-			t.Errorf("relatedMatches(%d) = %v capped %v, want %v", i, js, capped, want)
+		if !reflect.DeepEqual(js, want) || capped || cut {
+			t.Errorf("relatedMatches(%d) = %v capped %v cut %v, want %v", i, js, capped, cut, want)
 		}
 	}
-	if got, _, _ := relatedMatches(recs[0], 0, recs, idx); got != nil {
-		t.Errorf("an employer posting has related matches: %v", got)
+	if got, _, _, cut := relatedMatches(recs[0], 0, recs, idx, nil); got != nil || cut {
+		t.Errorf("an employer posting has related matches: %v cut %v", got, cut)
 	}
 	var many []*dupRec
 	for i := range NearDupMaxCandidates + 5 {
 		many = append(many, mk(boardKey(t, "gh", fmt.Sprint(i)), "Acme", "Engineer"))
 	}
 	many = append(many, mk(boardKey(t, "dc", "x"), "Acme Systems", "Engineer"))
-	got, capped, skipped := relatedMatches(many[len(many)-1], len(many)-1, many, buildRelIndex(many))
-	if len(got) != NearDupMaxCandidates || !capped || skipped || got[0].j != 0 || got[len(got)-1].j != NearDupMaxCandidates-1 {
-		t.Fatalf("capped list: %d capped %v skipped %v", len(got), capped, skipped)
+	got, capped, skipped, cut := relatedMatches(many[len(many)-1], len(many)-1, many, buildRelIndex(many), nil)
+	if len(got) != NearDupMaxCandidates || !capped || skipped || cut || got[0].j != 0 || got[len(got)-1].j != NearDupMaxCandidates-1 {
+		t.Fatalf("capped list: %d capped %v skipped %v cut %v", len(got), capped, skipped, cut)
 	}
 }
 
@@ -514,14 +514,14 @@ func TestRelatedMatchesGuard(t *testing.T) {
 		t.Fatalf("a word %d names share is not wide", NearDupRelatedMaxNames+1)
 	}
 	n := len(recs)
-	if got, _, skipped := relatedMatches(agency, n-3, recs, idx); len(got) != 0 || !skipped {
-		t.Errorf("generic first word: %v skipped %v", got, skipped)
+	if got, _, skipped, cut := relatedMatches(agency, n-3, recs, idx, nil); len(got) != 0 || !skipped || cut {
+		t.Errorf("generic first word: %v skipped %v cut %v", got, skipped, cut)
 	}
-	if got, _, skipped := relatedMatches(acme, n-2, recs, idx); len(got) != 1 || recs[got[0].j].company != "acme" || skipped {
-		t.Errorf("one related name: %v skipped %v", got, skipped)
+	if got, _, skipped, cut := relatedMatches(acme, n-2, recs, idx, nil); len(got) != 1 || recs[got[0].j].company != "acme" || skipped || cut {
+		t.Errorf("one related name: %v skipped %v cut %v", got, skipped, cut)
 	}
-	if got, _, skipped := relatedMatches(generic, n-1, recs, idx); len(got) != 0 || !skipped {
-		t.Errorf("a name related to %d employer names: %v skipped %v", NearDupRelatedMaxNames+1, got, skipped)
+	if got, _, skipped, cut := relatedMatches(generic, n-1, recs, idx, nil); len(got) != 0 || !skipped || cut {
+		t.Errorf("a name related to %d employer names: %v skipped %v cut %v", NearDupRelatedMaxNames+1, got, skipped, cut)
 	}
 }
 
@@ -948,13 +948,13 @@ func TestRelatedMatchesCutTitleIndex(t *testing.T) {
 		t.Fatal("expected cutOK on Himalayas posting")
 	}
 	idx := buildRelIndex(recs)
-	got, capped, skipped := relatedMatches(recs[3], 3, recs, idx)
+	got, capped, skipped, relCut := relatedMatches(recs[3], 3, recs, idx, nil)
 	var js []int
 	for _, m := range got {
 		js = append(js, m.j)
 	}
-	if !reflect.DeepEqual(js, []int{0, 1, 2}) || capped || skipped {
-		t.Fatalf("relatedMatches = %v capped %v skipped %v, want [0 1 2] false false", js, capped, skipped)
+	if !reflect.DeepEqual(js, []int{0, 1, 2}) || capped || skipped || relCut {
+		t.Fatalf("relatedMatches = %v capped %v skipped %v cut %v, want [0 1 2] false false false", js, capped, skipped, relCut)
 	}
 
 	// Shared NearDupMaxCandidates across exact-role and cut-title groups.
@@ -967,9 +967,9 @@ func TestRelatedMatchesCutTitleIndex(t *testing.T) {
 	subj := mk(boardKey(t, "hm", "x"), "Acme Systems", cut)
 	many = append(many, subj)
 	markCutTitles(many, nil)
-	got, capped, skipped = relatedMatches(subj, len(many)-1, many, buildRelIndex(many))
-	if len(got) != NearDupMaxCandidates || !capped || skipped || got[0].j != 0 || got[len(got)-1].j != NearDupMaxCandidates-1 {
-		t.Fatalf("shared cap: len=%d capped=%v skipped=%v", len(got), capped, skipped)
+	got, capped, skipped, relCut = relatedMatches(subj, len(many)-1, many, buildRelIndex(many), nil)
+	if len(got) != NearDupMaxCandidates || !capped || skipped || relCut || got[0].j != 0 || got[len(got)-1].j != NearDupMaxCandidates-1 {
+		t.Fatalf("shared cap: len=%d capped=%v skipped=%v cut=%v", len(got), capped, skipped, relCut)
 	}
 }
 
@@ -1132,7 +1132,51 @@ func TestBuildRelIndexExcludesJobBoards(t *testing.T) {
 	if len(idx.groups) != 0 || len(idx.wide) != 0 {
 		t.Fatalf("buildRelIndex indexed job-board records: groups=%d wide=%d", len(idx.groups), len(idx.wide))
 	}
-	if got, capped, skipped := relatedMatches(recs[1], 1, recs, idx); len(got) != 0 || capped || skipped {
-		t.Fatalf("relatedMatches returned %v capped=%v skipped=%v for cross-board pair", got, capped, skipped)
+	if got, capped, skipped, cut := relatedMatches(recs[1], 1, recs, idx, nil); len(got) != 0 || capped || skipped || cut {
+		t.Fatalf("relatedMatches returned %v capped=%v skipped=%v cut=%v for cross-board pair", got, capped, skipped, cut)
 	}
+}
+
+func TestRelatedMatchesStopsPromptlyOnDeadline(t *testing.T) {
+	mk := func(k posting.Key, co, loc string) *dupRec {
+		p := posting.Posting{Key: k, ATS: k.ATS(), Company: co, Title: "Engineer", Location: loc}
+		pl := parsePlace(p)
+		return &dupRec{
+			rec:     ledger.Record{Key: k, Posting: p},
+			company: looseCompany(co),
+			role:    roleTitle("Engineer"),
+			loc:     pl.loose,
+			pl:      pl,
+			tier:    tierOf(k),
+		}
+	}
+	var recs []*dupRec
+	for i := range 200 {
+		recs = append(recs, mk(boardKey(t, "gh", fmt.Sprint(i)), "Acme", "Austin, TX"))
+	}
+	subj := mk(boardKey(t, "dc", "subj"), "Acme Systems", "Austin, TX")
+	recs = append(recs, subj)
+	idx := buildRelIndex(recs)
+
+	t.Run("stops mid-scan inside g.idx loop", func(t *testing.T) {
+		calls := 0
+		stop := func() bool {
+			calls++
+			return calls > 10
+		}
+		got, capped, skipped, cut := relatedMatches(subj, len(recs)-1, recs, idx, stop)
+		if !cut || len(got) != 0 || capped || skipped {
+			t.Fatalf("got=%v capped=%v skipped=%v cut=%v, want cut=true with empty results", got, capped, skipped, cut)
+		}
+		if calls > 12 {
+			t.Fatalf("stop called %d times, expected early halt around 11", calls)
+		}
+	})
+
+	t.Run("already expired stop exits immediately", func(t *testing.T) {
+		got, capped, skipped, cut := relatedMatches(subj, len(recs)-1, recs, idx, func() bool { return true })
+		if !cut || len(got) != 0 || capped || skipped {
+			t.Fatalf("got=%v capped=%v skipped=%v cut=%v, want cut=true", got, capped, skipped, cut)
+		}
+	})
 }

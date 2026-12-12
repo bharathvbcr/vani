@@ -81,6 +81,203 @@ func TestNearDupRepairsWrongWayFoldAndIsIdempotent(t *testing.T) {
 	wantDuplicate(t, l, liKey, empKey)
 }
 
+// An employer posting folded under a Digested job-board survivor stays folded:
+// repairWrongWayFolds matches identityTier's survivor boundary so settled
+// job-board copies do not end up alongside reopened active employer duplicates.
+func TestNearDupRepairSkipsDigestedBoardSurvivor(t *testing.T) {
+	jd := words("duty", 100)
+	l := openLedger(t)
+	liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Digested)
+	empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+		Annotations: map[string]string{DuplicateOfKey: string(liKey), AnnDupMethod: DupMethodShingle, AnnDupScore: "1.00"},
+		Reason:      "folded under digested job board",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	carryCalls := 0
+	t2 := t1.Add(time.Hour)
+	rep := annotate(t, l, t2, NearDupOptions{
+		CarryOver: func(posting.Key, posting.Key) bool { carryCalls++; return true },
+	})
+	if rep.WrongWayRepaired != 0 || rep.Written != 0 || rep.Duplicates != 0 {
+		t.Fatalf("report %+v, want zero repairs and zero writes", rep)
+	}
+	if carryCalls != 0 {
+		t.Fatalf("CarryOver called %d times for Digested survivor, want 0", carryCalls)
+	}
+	wantDuplicate(t, l, empKey, liKey)
+	wantStatus(t, l, liKey, posting.Digested)
+}
+
+// When the owner marked or worked on a job-board survivor (Live or Digested)
+// without successful carryover, repairWrongWayFolds leaves the employer
+// duplicate folded so no second active copy is created. When a Live job-board
+// survivor is WorkedOn (not Protected) and CarryOver succeeds, repair reopens
+// the employer posting and folds the job-board copy onto it.
+func TestNearDupRepairRespectsProtectionAndCarryOver(t *testing.T) {
+	jd := words("duty", 100)
+	t.Run("skips reopening when survivor is Protected or WorkedOn without carryover", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			survSt posting.Status
+			opt    func(li, emp posting.Key, carryCalls *int) NearDupOptions
+		}{
+			{
+				name:   "live-protected",
+				survSt: posting.Live,
+				opt: func(li, _ posting.Key, carryCalls *int) NearDupOptions {
+					return NearDupOptions{
+						Protected: func(k posting.Key) bool { return k == li },
+						CarryOver: func(posting.Key, posting.Key) bool { *carryCalls++; return true },
+					}
+				},
+			},
+			{
+				name:   "live-worked-on-nil-carryover",
+				survSt: posting.Live,
+				opt: func(li, emp posting.Key, _ *int) NearDupOptions {
+					return NearDupOptions{
+						WorkedOn: func(copyKey, survKey posting.Key) bool { return copyKey == li && survKey == emp },
+					}
+				},
+			},
+			{
+				name:   "live-worked-on-carryover-false",
+				survSt: posting.Live,
+				opt: func(li, emp posting.Key, carryCalls *int) NearDupOptions {
+					return NearDupOptions{
+						WorkedOn:  func(copyKey, survKey posting.Key) bool { return copyKey == li && survKey == emp },
+						CarryOver: func(copyKey, survKey posting.Key) bool { *carryCalls++; return false },
+					}
+				},
+			},
+			{
+				name:   "digested-protected",
+				survSt: posting.Digested,
+				opt: func(li, _ posting.Key, carryCalls *int) NearDupOptions {
+					return NearDupOptions{
+						Protected: func(k posting.Key) bool { return k == li },
+						CarryOver: func(posting.Key, posting.Key) bool { *carryCalls++; return true },
+					}
+				},
+			},
+			{
+				name:   "digested-worked-on",
+				survSt: posting.Digested,
+				opt: func(li, _ posting.Key, carryCalls *int) NearDupOptions {
+					return NearDupOptions{
+						WorkedOn:  func(copyKey, _ posting.Key) bool { return copyKey == li },
+						CarryOver: func(posting.Key, posting.Key) bool { *carryCalls++; return true },
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, tc.survSt)
+				empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+				if err := l.Append(ctx, ledger.Event{
+					V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+					Annotations: map[string]string{
+						DuplicateOfKey:   string(liKey),
+						DuplicateFromKey: string(posting.Live),
+						AnnDupMethod:     DupMethodShingle,
+						AnnDupScore:      "1.00",
+					},
+					Reason: "historical wrong-way fold",
+				}); err != nil {
+					t.Fatal(err)
+				}
+
+				carryCalls := 0
+				rep := annotate(t, l, t1.Add(time.Hour), tc.opt(liKey, empKey, &carryCalls))
+				if rep.WrongWayRepaired != 0 || rep.Written != 0 || rep.Duplicates != 0 {
+					t.Fatalf("report %+v, want zero repairs/writes", rep)
+				}
+				if tc.name == "live-worked-on-carryover-false" {
+					if carryCalls != 1 {
+						t.Fatalf("CarryOver calls = %d, want 1", carryCalls)
+					}
+				} else if carryCalls != 0 {
+					t.Fatalf("CarryOver calls = %d, want 0", carryCalls)
+				}
+				wantDuplicate(t, l, empKey, liKey)
+				wantStatus(t, l, liKey, tc.survSt)
+			})
+		}
+	})
+
+	t.Run("reopens when live survivor is WorkedOn and CarryOver succeeds", func(t *testing.T) {
+		l := openLedger(t)
+		liKey := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Live)
+		empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+		if err := l.Append(ctx, ledger.Event{
+			V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+			Annotations: map[string]string{DuplicateOfKey: string(liKey), AnnDupMethod: DupMethodShingle, AnnDupScore: "1.00"},
+			Reason:      "historical wrong-way fold",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		carryCalls := 0
+		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{
+			WorkedOn: func(copyKey, survKey posting.Key) bool { return copyKey == liKey && survKey == empKey },
+			CarryOver: func(copyKey, survKey posting.Key) bool {
+				carryCalls++
+				return copyKey == liKey && survKey == empKey
+			},
+		})
+		if rep.WrongWayRepaired != 1 || rep.Duplicates != 1 || carryCalls != 1 {
+			t.Fatalf("report %+v carryCalls=%d", rep, carryCalls)
+		}
+		wantStatus(t, l, empKey, posting.Live)
+		wantNoDupAnnotations(t, l, empKey)
+		wantDuplicate(t, l, liKey, empKey)
+	})
+
+	t.Run("skips chain ending in Digested or Protected job-board survivor", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			st   posting.Status
+			prot bool
+		}{
+			{"chain-to-digested", posting.Digested, false},
+			{"chain-to-protected-live", posting.Live, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				rootBoard := ndPut(t, l, posting.Key("pg:www-linkedin-com-scrape:1"), "Acme", "Staff Engineer", "Remote", jd, t0, tc.st)
+				midBoard := ndPut(t, l, posting.Key("pg:www-indeed-com-scrape:2"), "Acme", "Staff Engineer", "Remote", jd, t0, posting.Live)
+				if err := l.Append(ctx, ledger.Event{
+					V: ledger.SchemaVersion, At: t0, Key: midBoard, Status: posting.Duplicate,
+					Annotations: map[string]string{DuplicateOfKey: string(rootBoard)},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+				if err := l.Append(ctx, ledger.Event{
+					V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+					Annotations: map[string]string{DuplicateOfKey: string(midBoard)},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				opt := NearDupOptions{}
+				if tc.prot {
+					opt.Protected = func(k posting.Key) bool { return k == rootBoard }
+				}
+				rep := annotate(t, l, t1.Add(time.Hour), opt)
+				if rep.WrongWayRepaired != 0 {
+					t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
+				}
+				wantStatus(t, l, empKey, posting.Duplicate)
+			})
+		}
+	})
+}
+
 // An employer posting folded onto a Digested or Protected job-board survivor
 // (including via exact-identity urlTwin or crossSurvivor) stays Duplicate after
 // Stage 7 runs: repair uses the same identityTier precedence as exact-identity.

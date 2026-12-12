@@ -104,33 +104,40 @@ func RepairWrongWayFolds(ctx context.Context, led ledger.Ledger, now time.Time, 
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	_, n, err := repairWrongWayFolds(ctx, led, led.All(), now, protected)
+	_, n, err := repairWrongWayFolds(ctx, led, led.All(), now, NearDupOptions{Protected: protected})
 	return n, err
 }
 
 // repairWrongWayFolds finds closed Duplicate employer postings whose
-// duplicate_of points to a non-terminal, unprotected job-board survivor,
-// appends reopen events to led, and returns the updated records keyed by
-// posting.Key so the caller can index them in the same NearDupStage run.
+// duplicate_of points to a non-terminal, unprotected job-board survivor (and,
+// when WorkedOn is set, not worked on without successful CarryOver), appends
+// reopen events to led, and returns the updated records keyed by posting.Key
+// so the caller can index them in the same NearDupStage run.
 //
 // When no wrong-way fold exists, it allocates nothing and writes zero events.
-func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Record, now time.Time, protected func(posting.Key) bool) (map[posting.Key]ledger.Record, int, error) {
+func repairWrongWayFolds(ctx context.Context, led ledger.Ledger, all []ledger.Record, now time.Time, opt NearDupOptions) (map[posting.Key]ledger.Record, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	var evs []ledger.Event
 	var seen map[posting.Key]bool
 	for _, r := range all {
 		if r.Status != posting.Duplicate || tierOf(r.Key) != tierEmployer {
 			continue
 		}
+		if seen[r.Key] {
+			continue
+		}
 		of := posting.Key(r.Annotations[DuplicateOfKey])
 		surv, ok := wrongWayJobBoardSurvivor(led, of)
-		if !ok || identityTier(surv.Key, surv.Status, protected) != tierJobBoard {
+		if !ok || identityTier(surv.Key, surv.Status, opt.Protected) != tierJobBoard {
+			continue
+		}
+		if opt.WorkedOn != nil && opt.WorkedOn(surv.Key, r.Key) && (opt.CarryOver == nil || !opt.CarryOver(surv.Key, r.Key)) {
 			continue
 		}
 		if seen == nil {
 			seen = map[posting.Key]bool{}
-		}
-		if seen[r.Key] {
-			continue
 		}
 		seen[r.Key] = true
 		evs = append(evs, wrongWayRepairEvent(r, of, now))

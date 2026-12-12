@@ -262,3 +262,63 @@ func TestNearDupPrewarmDoesNotShingleUnrelatedTitlesOrStarveNewest(t *testing.T)
 		t.Fatalf("the newest duplicate was starved under a tight deadline: %+v", tight)
 	}
 }
+
+// When the stage deadline expires or ctx is cancelled during a large
+// related-company scan, relatedMatches halts promptly and AnnotateNearDuplicates
+// reports Partial (for deadline expiry) or returns the context error (for cancel).
+func TestNearDupRelatedMatchesRespectsDeadlineAndCancel(t *testing.T) {
+	jd := words("duty", 100)
+	buildLedger := func(n int) *slowLedger {
+		l := &slowLedger{}
+		for i := range n {
+			k, err := posting.GreenhouseKey("acme", fmt.Sprintf("e-%d", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.recs = append(l.recs, ledger.Record{
+				Key: k, Status: posting.Digested, Annotations: map[string]string{},
+				FirstSeen: t0.Add(time.Duration(i) * time.Second),
+				Posting:   posting.Posting{Key: k, ATS: k.ATS(), Company: "Acme", Title: "Staff Engineer", Location: "Austin, TX", Description: jd},
+			})
+		}
+		// Older job-board subject (not newest) that scans related-company employers.
+		olderBoard := boardKey(t, "dc", "older")
+		l.recs = append(l.recs, ledger.Record{
+			Key: olderBoard, Status: posting.Live, Annotations: map[string]string{},
+			FirstSeen: t1,
+			Posting:   posting.Posting{Key: olderBoard, ATS: olderBoard.ATS(), Company: "Acme Systems", Title: "Staff Engineer", Location: "Austin, TX", Description: jd},
+		})
+		// Newest posting at an unrelated company so olderBoard is non-newest and deadline-bound.
+		newest, err := posting.GreenhouseKey("globex", "newest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.recs = append(l.recs, ledger.Record{
+			Key: newest, Status: posting.Live, Annotations: map[string]string{},
+			FirstSeen: t1.Add(time.Hour),
+			Posting:   posting.Posting{Key: newest, ATS: newest.ATS(), Company: "Globex", Title: "Designer", Location: "Remote", Description: jd},
+		})
+		return l
+	}
+
+	t.Run("expired deadline reports partial completion", func(t *testing.T) {
+		l := buildLedger(200)
+		rep, err := AnnotateNearDuplicates(ctx, l, t1.Add(2*time.Hour), NearDupOptions{Deadline: -time.Second})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !rep.Partial {
+			t.Fatalf("expected Partial=true on expired deadline, got %+v", rep)
+		}
+	})
+
+	t.Run("cancelled context returns context.Canceled", func(t *testing.T) {
+		l := buildLedger(200)
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		_, err := AnnotateNearDuplicates(cctx, l, t1.Add(2*time.Hour), NearDupOptions{})
+		if err != context.Canceled {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
+}

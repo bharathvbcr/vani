@@ -489,3 +489,60 @@ func TestNearDupGuardsHoldForAllNewPaths(t *testing.T) {
 		})
 	}
 }
+
+// When a company has more than NearDupMaxCandidates (50) candidates,
+// titleMatches prioritizes normRole matches ahead of loose-title decoys and
+// prioritizes cross-board place-compatible matches ahead of conflicting-place
+// same-role decoys (respecting directional placeFitOf).
+func TestNearDupOverCapPrioritizesNormRoleAndCrossBoardPlaceFit(t *testing.T) {
+	jd := words("duty", 100)
+	const decoys = NearDupMaxCandidates + 15
+
+	t.Run("normRole beats >50 loose-title decoys with exact location", func(t *testing.T) {
+		l := openLedger(t)
+		for i := range decoys {
+			ndPut(t, l, boardKey(t, "gh", fmt.Sprintf("decoy-%d", i)), "BigCorp",
+				fmt.Sprintf("URGENT: Software Engineer Platform Team (%d)", i), "Austin, TX",
+				words(fmt.Sprintf("decoy%dw", i), 100), t0.Add(time.Duration(i)*time.Second), posting.Digested)
+		}
+		// Exact normRole match ("URGENT: Software Engineer Platform Team" ->
+		// "software engineer platform team") with lower title Jaccard (4/5=0.80)
+		// than the >50 decoys (5/5=1.00) and later rank.
+		twin := ndPut(t, l, boardKey(t, "gh", "twin"), "BigCorp",
+			"Software Engineer Platform Team", "Austin, TX", jd,
+			t0.Add(time.Hour), posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "BigCorp",
+			"URGENT: Software Engineer Platform Team", "Austin, TX", jd,
+			t1.Add(time.Hour), posting.Digested)
+
+		rep := annotate(t, l, t1.Add(2*time.Hour), NearDupOptions{})
+		if rep.Duplicates != 1 || rep.TitleWidened != 1 || rep.CandidatesCapped < 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantWidened(t, l, copyK, twin, "title")
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+
+	t.Run("cross-board place-compatible twin beats >50 conflicting-city same-role decoys", func(t *testing.T) {
+		l := openLedger(t)
+		for i := range decoys {
+			ndPut(t, l, boardKey(t, "hm", fmt.Sprintf("sea-%d", i)), "BigCorp",
+				"Senior Software Engineer", "Seattle, WA",
+				words(fmt.Sprintf("sea%dw", i), 100), t0.Add(time.Duration(i)*time.Second), posting.Digested)
+		}
+		// Multi-city survivor on Himalayas; single-city subject on Dice arrives later.
+		twin := ndPut(t, l, boardKey(t, "hm", "aus"), "BigCorp",
+			"Senior Software Engineer", "Austin, TX; Denver, CO", jd,
+			t0.Add(time.Hour), posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "BigCorp",
+			"Senior Software Engineer", "Austin, TX", jd,
+			t1.Add(time.Hour), posting.Digested)
+
+		rep := annotate(t, l, t1.Add(2*time.Hour), NearDupOptions{})
+		if rep.Duplicates != 1 || rep.CandidatesCapped < 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantDuplicate(t, l, copyK, twin)
+		rerunWritesNothing(t, l, NearDupOptions{})
+	})
+}

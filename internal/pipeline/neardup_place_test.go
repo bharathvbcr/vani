@@ -52,6 +52,10 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"same places, only the remote flag differs", "Austin, TX", "Austin, TX", true, false, placeRemoteFlag},
 		{"same city with conflicting country remote scopes", "Portland; Remote - US", "Portland; Remote - Canada", false, false, placeConflict},
 		{"same city with conflicting region remote scopes", "Portland; Remote - Europe", "Portland; Remote - APAC", false, false, placeConflict},
+		{"placeCountry path with conflicting country remote scopes", "Remote (US, Canada)", "Remote - US", false, false, placeConflict},
+		{"placeSubset path with conflicting remote scopes", "Austin, TX; Remote - US", "Austin, TX; Denver, CO; Remote (US, Canada)", false, false, placeConflict},
+		{"placeState path with conflicting remote scopes", "Washington, USA; Remote - US", "Seattle, WA; Remote (US, Canada)", false, false, placeConflict},
+		{"placeArea path with conflicting remote scopes", "United States, Washington, Redmond; Remote - US", "Redmond, Washington, USA; Remote (US, Canada)", false, false, placeConflict},
 		{"subset cities with conflicting country remote scopes", "Toronto, ON; Remote - Canada", "Toronto, ON; Austin, TX; Remote - US", false, false, placeConflict},
 		{"area fit with conflicting country remote scopes", "Mountain View, California (HQ); Remote - US", "Mountain View, CA; Remote (US, Canada)", false, false, placeConflict},
 		{"area fit with conflicting region remote scopes", "Portland; Remote - Europe", "Portland (HQ); Remote - APAC", false, false, placeConflict},
@@ -181,9 +185,11 @@ func TestNearDupWidenedPlaceTestIsOnlyBoardOntoEmployerOrCrossBoard(t *testing.T
 	})
 }
 
-// Same-company cross-board pairs fold non-conflicting places (city vs state in
-// either arrival order, city vs remote country, area written another way),
-// while conflicting cities, states, and countries stay siblings.
+// Same-company cross-board pairs fold non-conflicting directional places
+// (subject covered by survivor: single city onto multi-city, state onto city,
+// city vs remote country, area written another way), while a multi-city or
+// more-specific subject never folds onto a narrower survivor and conflicting
+// cities, states, remote scopes, and countries stay siblings.
 func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 	jd := words("duty", 100)
 	for _, tc := range []struct {
@@ -197,12 +203,17 @@ func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 		{"country then city", "hm", "Remote - US", "dc", "Denver, CO", true, DupMethodShingleBoard},
 		{"city then state", "dc", "Seattle, WA", "hm", "Washington, USA", true, DupMethodShingleBoard},
 		{"state then city", "hm", "Washington, USA", "dc", "Seattle, WA", true, DupMethodShingleBoard},
+		{"multi-city survivor then single-city subject folds", "hm", "Austin, TX; Seattle, WA", "dc", "Austin, TX", true, DupMethodShingleBoard},
+		{"single-city survivor then multi-city subject never folds", "hm", "Austin, TX", "dc", "Austin, TX; Seattle, WA", false, ""},
 		{"area written another way", "hm", "United States, Washington, Redmond", "dc", "Redmond, Washington, USA", true, DupMethodShingleBoard},
+		{"subset with conflicting remote scopes never folds", "hm", "Austin, TX; Denver, CO; Remote (US, Canada)", "dc", "Austin, TX; Remote - US", false, ""},
 		{"different cities same state", "hm", "Seattle, WA", "dc", "Bellevue, WA", false, ""},
 		{"different states", "hm", "Washington, USA", "dc", "Oregon, USA", false, ""},
 		{"same city name different states", "hm", "Springfield, IL", "dc", "Springfield, MO", false, ""},
 		{"different countries", "hm", "Germany", "dc", "Austin, TX", false, ""},
 		{"remote in different countries", "hm", "Remote - Canada", "dc", "Remote - US", false, ""},
+		{"malformed non-UTF-8 never folds", "hm", "Austin, TX", "dc", "Aus\xfftin, \xc3TX", false, ""},
+		{"empty subject folds onto city survivor", "hm", "Austin, TX", "dc", "", true, DupMethodShingleBoard},
 		{"single city then multi-city", "dc", "Seattle, WA", "hm", "Seattle, WA; Austin, TX; New York, NY", false, ""},
 		{"multi-city then single city", "hm", "Seattle, WA; Austin, TX; New York, NY", "dc", "Seattle, WA", true, DupMethodShingleBoard},
 		{"state then multi-state cities", "hm", "Washington, USA", "dc", "Seattle, WA; Austin, TX", false, ""},
