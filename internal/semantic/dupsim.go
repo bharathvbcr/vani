@@ -200,6 +200,16 @@ func NewCachedDupVectorLookup(e Embedder, c *VectorCache) func(title, descriptio
 // docs do not count against max. Finished batches are saved before returning so
 // an interrupted warm resumes from where it stopped.
 func WarmDupVectors(ctx context.Context, e Embedder, c *VectorCache, docs []Doc, max int) (Report, error) {
+	return WarmDupVectorsWith(ctx, e, c, docs, max, WarmOptions{})
+}
+
+// WarmDupVectorsWith is WarmDupVectors with options. With opt.DeferSave a warm
+// that ends cleanly leaves its new vectors in c's memory instead of saving c:
+// a Save reloads and rewrites the whole file, so a caller warming many small
+// chunks in a row (the idle warm) saves c on its own interval and once more
+// before it lets go of c. A warm that ends with an error still saves what it
+// embedded, as WarmDupVectors does.
+func WarmDupVectorsWith(ctx context.Context, e Embedder, c *VectorCache, docs []Doc, max int, opt WarmOptions) (Report, error) {
 	var rep Report
 	if e == nil {
 		rep.Unavailable = true
@@ -242,6 +252,9 @@ func WarmDupVectors(ctx context.Context, e Embedder, c *VectorCache, docs []Doc,
 	var err error
 	if len(toEmbed) > 0 {
 		_, err = embedDistinct(ctx, e, c, toEmbed, KindSimilarity, &rep)
+	}
+	if opt.DeferSave && err == nil {
+		return rep, nil
 	}
 	if serr := c.Save(); serr != nil && rep.Err == "" {
 		rep.Err = serr.Error()
