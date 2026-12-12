@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -97,7 +98,7 @@ func TestCanonicalLinesNeverFallBack(t *testing.T) {
 	}
 	st := &leanState{bodies: map[posting.Key]leanBody{}}
 	recs := map[posting.Key]*slot{}
-	if _, _, err := replayWith(strings.NewReader(sb.String()), recs, nil, st); err != nil {
+	if _, _, err := replayWith(strings.NewReader(sb.String()), recs, nil, st, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if st.whole != 0 {

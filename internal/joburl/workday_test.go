@@ -54,6 +54,38 @@ func TestWorkdayPostingPreservesQueryAndIntermediateIDs(t *testing.T) {
 	}
 }
 
+// Two routes of one posting may spell a segment with escapes (JR%2D1001) or
+// without (JR-1001): both are one segment. Escapes of reserved characters stay
+// escaped, upper-cased, and malformed escapes stay as they are.
+func TestCanonicalSegment(t *testing.T) {
+	for in, want := range map[string]string{
+		"":              "",
+		"JR-1001":       "JR-1001",
+		"JR%2D1001":     "JR-1001",
+		"JR%2d1001":     "JR-1001",
+		"%31%32%33":     "123",
+		"%7e%5F%2E":     "~_.",
+		"Role%2fA":      "Role%2FA",
+		"AUSTIN%2c-TX":  "AUSTIN%2C-TX",
+		"100%25":        "100%25",
+		"%2541":         "%2541",
+		"bad%":          "bad%",
+		"bad%4":         "bad%4",
+		"bad%G1":        "bad%G1",
+		"%C3%A9t%C3%A9": "%C3%A9t%C3%A9",
+	} {
+		if got := canonicalSegment(in); got != want {
+			t.Errorf("canonicalSegment(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// One posting's routes fold to one key whichever spelling each used.
+	a, _ := WorkdayPosting("https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer")
+	b, _ := WorkdayPosting("https://acme.wd5.myworkdayjobs.com/en-US/careers/job/JR%2D1001/Senior-Software-Engineer/apply")
+	if a != b || !strings.Contains(a, "/JR-1001/") {
+		t.Errorf("routes of one posting fold apart: %q vs %q", a, b)
+	}
+}
+
 func TestWorkdayPostingSharedVectors(t *testing.T) {
 	raw, err := os.ReadFile("../../extension/test/vectors/joburl.json")
 	if err != nil {

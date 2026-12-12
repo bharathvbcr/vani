@@ -44,7 +44,7 @@ func WorkdayPosting(norm string) (string, bool) {
 	var segs []string
 	for _, s := range strings.Split(p, "/") {
 		if s != "" {
-			segs = append(segs, s)
+			segs = append(segs, canonicalSegment(s))
 		}
 	}
 	if len(segs) > 0 && workdayLocale.MatchString(segs[0]) {
@@ -83,6 +83,56 @@ func WorkdayPosting(norm string) (string, bool) {
 		out += "?" + query
 	}
 	return out, true
+}
+
+// canonicalSegment decodes the percent-encoded unreserved characters of one
+// escaped path segment (RFC 3986 2.3: ALPHA, DIGIT, "-", ".", "_", "~") and
+// upper-cases the hex of every escape it keeps, so JR%2D1001 and JR-1001 are
+// one segment to the ID check and to the key, while an encoded "/", "," or "%"
+// stays encoded and cannot split or merge segments. Normalize keeps the escapes
+// a page used (url.EscapedPath), so two routes of one posting can spell the same
+// segment differently. canonicalSegment in extension/src/applied.ts and
+// ResumePageKey.canonicalSegment are the same rule.
+func canonicalSegment(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
+			c := unhex(s[i+1])<<4 | unhex(s[i+2])
+			if isUnreserved(c) {
+				b.WriteByte(c)
+			} else {
+				b.WriteByte('%')
+				b.WriteString(strings.ToUpper(s[i+1 : i+3]))
+			}
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func isHex(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func unhex(c byte) byte {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0'
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10
+	default:
+		return c - 'A' + 10
+	}
+}
+
+func isUnreserved(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~'
 }
 
 // workdayGeoPostalPrefixes are two-letter US state/DC and common 5-digit-postal

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/fileid"
@@ -134,7 +135,7 @@ func (r *Reader) reset() {
 func (r *Reader) foldTail() error {
 	from := r.good
 	src := io.NewSectionReader(r.ev, from, math.MaxInt64-from)
-	good, last, torn, err := replayFrom(src, r.recs, nil, r.lean, from)
+	good, last, torn, err := replayFrom(src, r.recs, nil, r.lean, from, time.Now())
 	if err != nil {
 		r.stale = true
 		return err
