@@ -54,29 +54,34 @@
 <div id="aria-src">
   <div class="select-container"><label id="rs1-l">Country of residence</label>
     <div class="select__control"><div class="select__single-value">United States of America</div>
-      <input id="rs1" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="rs1-list" aria-labelledby="rs1-l"></div></div>
+      <input id="rs1" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="rs1-list" aria-labelledby="rs1-l">
+      <button type="button" class="select__indicator select__clear-indicator" aria-label="Clear">×</button>
+      <button type="button" class="select__indicator select__dropdown-indicator" aria-label="Toggle flyout">▾</button></div></div>
   <div id="rs1-list" role="listbox" hidden></div>
   <div role="radiogroup" aria-labelledby="rg1-l"><div id="rg1-l">Are you willing to relocate?</div>
     <div role="radio" aria-checked="false" tabindex="0">Yes</div><div role="radio" aria-checked="true" tabindex="0">No</div></div>
   <div role="switch" aria-checked="true" aria-label="Email me about similar roles" tabindex="0"></div>
-  <div class="select-container"><label id="rs4s-l">Skills</label><div class="select__control"><div class="select__value-container select__value-container--is-multi"><div class="select__multi-value"><div class="select__multi-value__label">Go</div><div class="select__multi-value__remove" role="button" aria-label="Remove Go">×</div></div><div class="select__multi-value"><div class="select__multi-value__label">Rust</div><div class="select__multi-value__remove" role="button" aria-label="Remove Rust">×</div></div><input id="rs4s" role="combobox" aria-expanded="false" aria-controls="rs4s-list" aria-labelledby="rs4s-l"></div></div></div>
+  <div class="select-container"><label id="rs4s-l">Skills</label><div class="select__control"><div class="select__value-container select__value-container--is-multi"><div class="select__multi-value"><div class="select__multi-value__label">Go</div><div class="select__multi-value__remove" role="button" aria-label="Remove Go">×</div></div><div class="select__multi-value"><div class="select__multi-value__label">Rust</div><div class="select__multi-value__remove" role="button" aria-label="Remove Rust">×</div></div><input id="rs4s" role="combobox" aria-expanded="false" aria-controls="rs4s-list" aria-labelledby="rs4s-l"></div><button type="button" class="select__indicator select__clear-indicator" aria-label="Clear">×</button><button type="button" class="select__indicator select__dropdown-indicator" aria-label="Toggle flyout">▾</button></div></div>
   <div id="rs4s-list" role="listbox" aria-multiselectable="true" hidden></div>
   <div class="field"><div id="ce1-l">Notice period</div><div contenteditable="true" role="textbox" aria-labelledby="ce1-l" id="ce1">Two weeks</div></div>
 </div>
 <div id="aria-dst">
   <div class="select-container"><label id="rs2-l">Country of residence</label>
     <div class="select__control"><div class="select__single-value"></div>
-      <input id="rs2" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="rs2-list" aria-labelledby="rs2-l"></div></div>
+      <input id="rs2" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="rs2-list" aria-labelledby="rs2-l">
+      <button type="button" class="select__indicator select__dropdown-indicator" aria-label="Toggle flyout">▾</button></div></div>
   <div id="rs2-list" role="listbox" hidden></div>
   <div role="radiogroup" aria-labelledby="rg2-l"><div id="rg2-l">Are you willing to relocate for this role?</div>
     <div role="radio" aria-checked="false" tabindex="0">Yes</div><div role="radio" aria-checked="false" tabindex="0">No</div></div>
   <div role="switch" aria-checked="false" aria-label="Email me about similar roles" tabindex="0"></div>
-  <div class="select-container"><label id="rs4-l">Skills</label><div class="select__control"><div class="select__value-container select__value-container--is-multi"><input id="rs4" role="combobox" aria-expanded="false" aria-controls="rs4-list" aria-labelledby="rs4-l"></div></div></div>
+  <div class="select-container"><label id="rs4-l">Skills</label><div class="select__control"><div class="select__value-container select__value-container--is-multi"><input id="rs4" role="combobox" aria-expanded="false" aria-controls="rs4-list" aria-labelledby="rs4-l"></div><button type="button" class="select__indicator select__dropdown-indicator" aria-label="Toggle flyout">▾</button></div></div>
   <div id="rs4-list" role="listbox" aria-multiselectable="true" hidden></div>
   <div class="field"><div id="ce2-l">Notice period</div><div contenteditable="true" role="textbox" aria-labelledby="ce2-l" id="ce2"></div></div>
   <div class="select-container"><label id="rs3-l">Hear about us</label>
     <div class="select__control"><div class="select__single-value">LinkedIn</div>
-      <input id="rs3" role="combobox" aria-expanded="false" aria-controls="rs3-list" aria-labelledby="rs3-l"></div></div>
+      <input id="rs3" role="combobox" aria-expanded="false" aria-controls="rs3-list" aria-labelledby="rs3-l">
+      <button type="button" class="select__indicator select__clear-indicator" aria-label="Clear">×</button>
+      <button type="button" class="select__indicator select__dropdown-indicator" aria-label="Toggle flyout">▾</button></div></div>
   <div id="rs3-list" role="listbox" hidden></div>
   <form id="aria-form" action="#"><button type="submit" id="aria-submit">Submit application</button></form>
 </div>

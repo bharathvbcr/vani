@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, FieldInfo, Match } from "../src/types";
 import { emptyBank } from "../src/types";
-import type { FieldRef } from "../src/extract";
+import { type FieldRef, isMultiWidget, readWidgetValue, widgetValueIcon } from "../src/extract";
 import { COMBO_FILL_CAP_MS, PROMPT_FILL_CAP_MS, fillAll, fillRef, newPromptBudget, peekOptions } from "../src/fill";
 import { mapChoiceFor } from "../src/match";
 import { cityPlaces } from "../src/contacts";
@@ -545,4 +545,256 @@ describe("D: the clear waits for the option set to change, and needs a picker", 
       expect(inputs).toEqual(["option", ""]); // typed once, cleared once by the give-up
     });
   }
+});
+
+// --- valueScope and typeahead verification hardening ----------------------------------------------------
+
+describe("typeahead verification rejects uncommitted typed text", () => {
+  test("a typeahead combobox whose option click fails to commit returns kept_not and clears trigger.value", async () => {
+    const doc = new FakeDoc();
+    const trigger = doc.body.append(new FakeInput(doc, () => {})) as FakeInput;
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = "fail-click-list";
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set("fail-click-list", list);
+    let clicks = 0;
+    trigger.on("input", () => {
+      list.children = [];
+      if (!trigger.value) { mutate(); return; }
+      const opt = list.append(new FakeEl(doc, "div", "Gamma City"));
+      opt.attrs["role"] = "option";
+      // Option click handler fails to commit or close the listbox.
+      opt.on("click", () => { clicks++; });
+      mutate();
+    });
+    const out = await fillRef(refOf(trigger, "Location (City)"), match("city", ["Gamma City"]), { typeahead: true });
+    expect(clicks).toBe(1);
+    expect(out).toMatchObject({ filled: false, reason: "manual", code: "kept_not" });
+    expect(trigger.value).toBe("");
+  });
+
+  test("a typeahead combobox with a single-value display rejects raw typed text even if the listbox closes on a failed click", async () => {
+    const doc = new FakeDoc();
+    const wrap = doc.body.append(new FakeEl(doc, "div"));
+    wrap.attrs["class"] = "select__control";
+    const single = wrap.append(new FakeEl(doc, "div"));
+    single.attrs["class"] = "select__single-value";
+    const trigger = wrap.append(new FakeInput(doc, () => {})) as FakeInput;
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = "fail-sv-list";
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set("fail-sv-list", list);
+    trigger.on("input", () => {
+      list.children = [];
+      if (!trigger.value) { mutate(); return; }
+      const opt = list.append(new FakeEl(doc, "div", "Stanford University"));
+      opt.attrs["role"] = "option";
+      // Simulates blur closing the menu without updating .select__single-value.
+      opt.on("click", () => { list.children = []; mutate(); });
+      mutate();
+    });
+    const out = await fillRef(refOf(trigger, "School"), match("school", ["Stanford University"]), { typeahead: true });
+    expect(out).toMatchObject({ filled: false, reason: "manual", code: "kept_not" });
+    expect(trigger.value).toBe("");
+  });
+});
+
+describe("fillMulti verifies committed chip persistence", () => {
+  test("a multi-select combobox where clicks overwrite trigger.value instead of creating chips returns filled: false", async () => {
+    const doc = new FakeDoc();
+    const s = searchBox(doc, "ms-overwrite", {
+      onType: typed => [{ texts: ["Go", "Rust"].filter(o => o.toLowerCase().includes(typed.toLowerCase())), after: 0 }],
+    });
+    const out = await fillRef(refOf(s.trigger, "Skills", true), match("skills", ["Go", "Rust"]), { typeahead: true });
+    expect(out).toMatchObject({ filled: false, reason: "manual", code: "kept_not" });
+    expect(s.trigger.value).toBe("");
+  });
+
+  test("a multi-select wrapper where clicks fail to create chips returns filled: false", async () => {
+    const doc = new FakeDoc();
+    const control = doc.body.append(new FakeEl(doc, "div"));
+    control.attrs["class"] = "select__control";
+    const vc = control.append(new FakeEl(doc, "div"));
+    vc.attrs["class"] = "select__value-container select__value-container--is-multi";
+    const trigger = vc.append(new FakeInput(doc, () => {})) as FakeInput;
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = "ms-nochip";
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    list.attrs["aria-multiselectable"] = "true";
+    doc.ids.set("ms-nochip", list);
+    trigger.on("input", () => {
+      list.children = [];
+      for (const t of ["Go", "Rust"].filter(o => o.toLowerCase().includes(trigger.value.toLowerCase()))) {
+        const opt = list.append(new FakeEl(doc, "div", t));
+        opt.attrs["role"] = "option";
+        opt.on("click", () => { list.children = []; mutate(); });
+      }
+      mutate();
+    });
+    const out = await fillRef(refOf(trigger, "Skills", true), match("skills", ["Go", "Rust"]), { typeahead: true });
+    expect(out).toMatchObject({ filled: false, reason: "manual", code: "kept_not" });
+    expect(trigger.value).toBe("");
+  });
+
+  test("a multi-select combobox keeps every committed chip and flags partial selection for review", async () => {
+    const mkChipSelect = (doc: FakeDoc, id: string, failFor?: string) => {
+      const control = doc.body.append(new FakeEl(doc, "div"));
+      control.attrs["class"] = "select__control";
+      const vc = control.append(new FakeEl(doc, "div"));
+      vc.attrs["class"] = "select__value-container select__value-container--is-multi";
+      const trigger = vc.append(new FakeInput(doc, () => {})) as FakeInput;
+      trigger.attrs["role"] = "combobox";
+      trigger.attrs["aria-controls"] = id;
+      const toggle = control.append(new FakeEl(doc, "button", "▾"));
+      toggle.attrs["type"] = "button";
+      toggle.attrs["aria-label"] = "Toggle flyout";
+      const list = doc.body.append(new FakeEl(doc, "div"));
+      list.attrs["role"] = "listbox";
+      list.attrs["aria-multiselectable"] = "true";
+      doc.ids.set(id, list);
+      const render = (filter: string) => {
+        list.children = [];
+        for (const t of ["Go", "Rust"].filter(o => !filter || o.toLowerCase().includes(filter.toLowerCase()))) {
+          const opt = list.append(new FakeEl(doc, "div", t));
+          opt.attrs["role"] = "option";
+          opt.on("click", () => {
+            if (t !== failFor) {
+              const chip = vc.append(new FakeEl(doc, "div"));
+              chip.attrs["class"] = "select__multi-value";
+              const lbl = chip.append(new FakeEl(doc, "div", t));
+              lbl.attrs["class"] = "select__multi-value__label";
+              const rm = chip.append(new FakeEl(doc, "button", "×"));
+              rm.attrs["type"] = "button";
+              rm.attrs["aria-label"] = `Remove ${t}`;
+              trigger.value = "";
+            }
+            list.children = [];
+            mutate();
+          });
+        }
+        mutate();
+      };
+      trigger.on("click", () => render(trigger.value));
+      trigger.on("input", () => render(trigger.value));
+      return { trigger };
+    };
+
+    const full = mkChipSelect(new FakeDoc(), "ms-ok");
+    const outFull = await fillRef(refOf(full.trigger, "Skills", true), match("skills", ["Go", "Rust"]), { typeahead: true });
+    expect(outFull).toMatchObject({ filled: true, review: false });
+    expect(readWidgetValue(full.trigger as unknown as HTMLElement)).toEqual(["Go", "Rust"]);
+
+    const partial = mkChipSelect(new FakeDoc(), "ms-partial", "Rust");
+    const outPartial = await fillRef(refOf(partial.trigger, "Skills", true), match("skills", ["Go", "Rust"]), { typeahead: true });
+    expect(outPartial).toMatchObject({ filled: true, review: true });
+    expect(readWidgetValue(partial.trigger as unknown as HTMLElement)).toEqual(["Go"]);
+  });
+});
+
+describe("valueScope ignores sibling clear and toggle buttons while preserving isolation guardrails", () => {
+  test("single-select with sibling clear/toggle buttons reads value, icon, skips overwrite, and passes driveCombo", async () => {
+    const doc = new FakeDoc();
+    const control = doc.body.append(new FakeEl(doc, "div"));
+    control.attrs["class"] = "select__control";
+    const single = control.append(new FakeEl(doc, "div", "United States"));
+    single.attrs["class"] = "select__single-value";
+    const flag = single.append(new FakeEl(doc, "i"));
+    flag.attrs["class"] = "flag us";
+    const trigger = control.append(new FakeInput(doc, () => {})) as FakeInput;
+    trigger.attrs["role"] = "combobox";
+    trigger.attrs["aria-controls"] = "btn-sv-list";
+    const clearBtn = control.append(new FakeEl(doc, "button", "×"));
+    clearBtn.attrs["type"] = "button";
+    clearBtn.attrs["aria-label"] = "Clear";
+    const toggleBtn = control.append(new FakeEl(doc, "button", "▾"));
+    toggleBtn.attrs["type"] = "button";
+    toggleBtn.attrs["aria-label"] = "Toggle flyout";
+
+    // Reads committed display value even when typed query text is present in trigger.value.
+    trigger.value = "Can";
+    expect(readWidgetValue(trigger as unknown as HTMLElement)).toEqual(["United States"]);
+    expect(widgetValueIcon(trigger as unknown as HTMLElement)).toBe("flag us");
+
+    // Overwrite guard (hasValue) skips already-filled combobox when overwrite is false.
+    const bank = emptyBank();
+    bank.answers["country"] = answer("country", ["Canada"]);
+    const skipped = await fillAll([refOf(trigger, "Country")], bank, "boards.example.test");
+    expect(skipped[0]).toMatchObject({ filled: false, reason: "has_value" });
+
+    // Real option click passes verification in driveCombo without kept_not.
+    single.text = "";
+    single.children = [];
+    trigger.value = "";
+    const list = doc.body.append(new FakeEl(doc, "div"));
+    list.attrs["role"] = "listbox";
+    doc.ids.set("btn-sv-list", list);
+    trigger.on("click", () => {
+      list.children = [];
+      for (const t of ["Canada", "United States"]) {
+        const opt = list.append(new FakeEl(doc, "div", t));
+        opt.attrs["role"] = "option";
+        opt.on("click", () => {
+          single.text = t;
+          trigger.value = "";
+          list.children = [];
+          mutate();
+        });
+      }
+      mutate();
+    });
+    const filled = await fillRef(refOf(trigger, "Country"), match("country", ["Canada"]));
+    expect(filled).toMatchObject({ filled: true, review: false });
+    expect(readWidgetValue(trigger as unknown as HTMLElement)).toEqual(["Canada"]);
+  });
+
+  test("chip-only multi-select with sibling clear and toggle buttons reports values and isMultiWidget === true", () => {
+    const doc = new FakeDoc();
+    const control = doc.body.append(new FakeEl(doc, "div"));
+    control.attrs["class"] = "select__control";
+    const chip1 = control.append(new FakeEl(doc, "div"));
+    chip1.attrs["class"] = "select__multi-value";
+    const lbl1 = chip1.append(new FakeEl(doc, "div", "Go"));
+    lbl1.attrs["class"] = "select__multi-value__label";
+    const chip2 = control.append(new FakeEl(doc, "div"));
+    chip2.attrs["class"] = "select__multi-value";
+    const lbl2 = chip2.append(new FakeEl(doc, "div", "Rust"));
+    lbl2.attrs["class"] = "select__multi-value__label";
+    const trigger = control.append(new FakeInput(doc, () => {})) as FakeInput;
+    trigger.attrs["role"] = "combobox";
+    const clearBtn = control.append(new FakeEl(doc, "button", "×"));
+    clearBtn.attrs["type"] = "button";
+    clearBtn.attrs["aria-label"] = "Clear";
+    const toggleBtn = control.append(new FakeEl(doc, "button", "▾"));
+    toggleBtn.attrs["type"] = "button";
+    toggleBtn.attrs["aria-label"] = "Open";
+
+    expect(isMultiWidget(trigger as unknown as HTMLElement)).toBe(true);
+    expect(readWidgetValue(trigger as unknown as HTMLElement)).toEqual(["Go", "Rust"]);
+  });
+
+  test("valueScope still stops climbing at sibling inputs, selects, textareas, comboboxes, or submit buttons", () => {
+    for (const blocker of ["input", "select", "textarea", "combobox", "submit"] as const) {
+      const doc = new FakeDoc();
+      const form = doc.body.append(new FakeEl(doc, "form"));
+      const otherVal = form.append(new FakeEl(doc, "div", "Leaked Value"));
+      otherVal.attrs["class"] = "select__single-value";
+      if (blocker === "submit") {
+        const b = form.append(new FakeEl(doc, "button", "Submit"));
+        b.attrs["type"] = "submit";
+      } else if (blocker === "combobox") {
+        const c = form.append(new FakeEl(doc, "div"));
+        c.attrs["role"] = "combobox";
+      } else {
+        form.append(new FakeEl(doc, blocker));
+      }
+      const field = form.append(new FakeEl(doc, "div"));
+      const trigger = field.append(new FakeInput(doc, () => {})) as FakeInput;
+      trigger.attrs["role"] = "combobox";
+
+      expect(readWidgetValue(trigger as unknown as HTMLElement)).toEqual([]);
+    }
+  });
 });

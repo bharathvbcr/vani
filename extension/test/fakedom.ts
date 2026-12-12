@@ -73,22 +73,23 @@ export class FakeEl {
   blurCalls = 0;
   focus(options?: { preventScroll?: boolean }): void { this.focusCalls.push({ options }); this.ownerDocument.activeElement = this; }
   blur(): void { this.blurCalls++; if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null; }
-  matches(): boolean { return false; }
-  closest(): FakeEl | null { return null; }
+  get classList(): string[] { return (this.attrs["class"] ?? "").trim().split(/\s+/).filter(Boolean); }
+  contains(other: FakeEl | null): boolean {
+    for (let n: FakeEl | null = other; n; n = n.parent) if (n === this) return true;
+    return false;
+  }
+  matches(sel: string): boolean { return matchSelector(this, sel); }
+  closest(sel: string): FakeEl | null {
+    for (let n: FakeEl | null = this; n; n = n.parent) if (n.matches(sel)) return n;
+    return null;
+  }
   querySelector(sel: string): FakeEl | null { return this.querySelectorAll(sel)[0] ?? null; }
   querySelectorAll(sel: string): FakeEl[] {
     if (this.boom) throw new Error("page script threw");
-    // Only attribute selectors, alone or chained, in a comma list ("[role=option][aria-selected=true]", "[aria-controls],[aria-owns]"):
-    // anything else matches nothing, as before.
-    const groups = sel.split(",").map(g => g.trim());
-    const ATTR = /\[([a-z-]+)(?:=("?)([^\]"]*)\2)?\]/g;
-    const parsed = groups.map(g => (/^(\[[a-z-]+(=("[^"]*"|[^\]"]*))?\])+$/.test(g) ? [...g.matchAll(ATTR)].map(m => ({ name: m[1]!, value: m[3] })) : null));
-    if (parsed.some(p => p === null)) return [];
-    const matches = (el: FakeEl): boolean => parsed.some(p => p!.every(a => (a.value === undefined ? el.attrs[a.name] !== undefined : el.attrs[a.name] === a.value)));
     const out: FakeEl[] = [];
     const walk = (el: FakeEl): void => {
       for (const c of el.children) {
-        if (matches(c)) out.push(c);
+        if (matchSelector(c, sel)) out.push(c);
         walk(c);
       }
     };
@@ -110,3 +111,49 @@ export class FakeInput extends FakeEl {
 }
 
 export const later = (ms: number, fn: () => void): void => { if (ms <= 0) fn(); else setTimeout(fn, ms); };
+
+const ATTR_PART = /^\[([a-z-]+)(?:([*~]?=)(?:"([^"]*)"|([^\]\s]*))(?:\s+([iI]))?)?\]/;
+
+function matchAttr(el: FakeEl, name: string, op: string | undefined, value: string | undefined, ci: boolean): boolean {
+  const actual = el.attrs[name];
+  if (actual === undefined) return false;
+  if (op === undefined) return true;
+  const lhs = ci ? actual.toLowerCase() : actual;
+  const rhs = ci ? (value ?? "").toLowerCase() : (value ?? "");
+  if (op === "=") return lhs === rhs;
+  if (op === "*=") return rhs !== "" && lhs.includes(rhs);
+  if (op === "~=") return lhs.trim().split(/\s+/).includes(rhs);
+  return false;
+}
+
+function matchSimple(el: FakeEl, raw: string): boolean {
+  let s = raw.trim();
+  if (!s) return false;
+  if (s === "*") return true;
+  const tag = /^([a-z][a-z0-9-]*|\*)/i.exec(s);
+  if (tag) {
+    if (tag[1] !== "*" && el.localName !== tag[1]!.toLowerCase()) return false;
+    s = s.slice(tag[0].length);
+  }
+  while (s.length > 0) {
+    if (s.startsWith(":not(")) {
+      const end = s.indexOf(")");
+      if (end < 0) return false;
+      const inner = s.slice(5, end);
+      if (matchSimple(el, inner)) return false;
+      s = s.slice(end + 1);
+      continue;
+    }
+    const m = ATTR_PART.exec(s);
+    if (!m) return false;
+    const val = m[3] ?? m[4];
+    if (!matchAttr(el, m[1]!, m[2], val, Boolean(m[5]))) return false;
+    s = s.slice(m[0].length);
+  }
+  return true;
+}
+
+function matchSelector(el: FakeEl, sel: string): boolean {
+  return sel.split(",").some(g => matchSimple(el, g));
+}
+
