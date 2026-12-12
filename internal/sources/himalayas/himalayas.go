@@ -71,10 +71,6 @@ func capFor(b sources.Board) (int, error) {
 	return b.MaxPostings, nil
 }
 
-// shortfall is how many rows of a counted query may be missing when the API's
-// last page ends empty (jobs closed mid-walk): a hundredth, at least one.
-func shortfall(count int) int { return max(1, count/100) }
-
 // ErrShape is a response whose layout is not the one this source knows.
 var ErrShape = errors.New("himalayas: unexpected search response")
 
@@ -241,17 +237,27 @@ func pageURL(term string, filters map[string][]string, page int) string {
 
 // search pages one term to its total. A total over limit fails before
 // any further page; terms that overlap are judged on their union by List.
-// Page 1's totalCount is a floor on the walk (target = max(want, total)), so a
-// later page with a lower totalCount cannot truncate the listing while a higher
-// totalCount still extends it: rows shifted onto a page already read are
-// dropped as repeats once their GUID validates, and a page that adds nothing
-// while target is still unmet is ErrShape.
+// The highest totalCount seen is a monotonic floor on the walk, so a later
+// page with a lower totalCount cannot truncate the listing while a higher
+// totalCount still extends it. Only valid distinct GUIDs count toward
+// pagination progress; repeated invalid GUIDs are deduplicated before bad
+// rows are forwarded to List's srcutil.Rows.Bad. Because Himalayas documents
+// totalCount as approximate, an empty trailing page within ApproxShortfall
+// succeeds and returns the shortfall so List can report it to ReconcileShort.
 func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]srcutil.DecodedRow[job], int, error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
-	want := 0 // what page 1 promised
+	badGUIDs := map[string]bool{}
 	maxPages := limit/pageSize + 2
-	for page := 1; page <= maxPages; page++ {
+	p := srcutil.NewPager(srcutil.PagerConfig{
+		Limit:     limit,
+		MaxPages:  maxPages,
+		ErrShape:  ErrShape,
+		Shortfall: srcutil.ApproxShortfall,
+		LimitHint: "use a narrower term or the country, seniority and employment_type filters",
+	})
+	for p.More() {
+		page := p.Pages() + 1
 		if err := pace.Wait(ctx); err != nil {
 			return nil, 0, err
 		}
@@ -262,46 +268,39 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 		if resp.TotalCount == nil || *resp.TotalCount < 0 || resp.Jobs == nil {
 			return nil, 0, fmt.Errorf("%w: page %d has no totalCount or jobs list", ErrShape, page)
 		}
-		total := *resp.TotalCount
-		if page == 1 {
-			want = total
-		}
-		if total > limit {
-			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the country, seniority and employment_type filters",
-				srcutil.ErrTooManyPostings, total, limit)
+		if err := p.CheckTotal(*resp.TotalCount); err != nil {
+			return nil, 0, err
 		}
 		added := 0
 		for _, j := range resp.Jobs {
-			if j.Err == nil {
-				guid := strings.TrimSpace(j.Value.GUID)
-				if guidRE.MatchString(guid) {
-					if ids[guid] {
-						continue // paging shifted under a changing listing
-					}
-					ids[guid] = true
+			if j.Err != nil {
+				out = append(out, j)
+				continue
+			}
+			guid := strings.TrimSpace(j.Value.GUID)
+			if guidRE.MatchString(guid) {
+				if ids[guid] {
+					continue // paging shifted under a changing listing
 				}
+				ids[guid] = true
+				out = append(out, j)
+				added++
+				continue
 			}
+			if badGUIDs[guid] {
+				continue // deduplicate repeated invalid GUIDs before Rows.Bad
+			}
+			badGUIDs[guid] = true
 			out = append(out, j)
-			added++
 		}
-		if page == 1 {
-			// A page cannot list more jobs than the search matches.
-			if err := srcutil.TotalCoversRows(total, len(out)); err != nil {
-				return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
-			}
-		}
-		target := max(want, total)
-		if len(out) >= target {
-			return out, 0, nil
-		}
-		if len(resp.Jobs) == 0 && target-len(out) <= shortfall(target) {
-			return out, target - len(out), nil
-		}
-		if added == 0 {
-			return nil, 0, fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, len(out), target)
+		if err := p.RecordPage(len(resp.Jobs), added); err != nil {
+			return nil, 0, err
 		}
 	}
-	return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+	if err := p.Finish(); err != nil {
+		return nil, 0, err
+	}
+	return out, p.Short(), nil
 }
 
 // posting is the row as a posting. keep is false for a row whose expiryDate
