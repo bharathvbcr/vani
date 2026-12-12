@@ -292,7 +292,7 @@ func renderResume(c *Composed, cf *ClaimsFile, final bool) rendered {
 
 	for _, s := range c.Sections {
 		txt = append(txt, "", strings.ToUpper(s.Title))
-		body = append(body, fmt.Sprintf(`<section data-kind="%s"><h2>%s</h2>`, s.Kind, html.EscapeString(s.Title)))
+		body = append(body, fmt.Sprintf(`<section data-kind="%s"><h2>%s</h2>`, html.EscapeString(s.Kind), html.EscapeString(s.Title)))
 		if s.Lead != "" {
 			R.field = "section lead " + s.Title
 			txt = append(txt, R.text(s.Lead))
@@ -412,7 +412,11 @@ func renderResume(c *Composed, cf *ClaimsFile, final bool) rendered {
 	}
 	var sv strings.Builder
 	for _, k := range sortedKeys(c.Meta.Style) {
-		fmt.Fprintf(&sv, "  %s: %s;\n", k, c.Meta.Style[k])
+		v := c.Meta.Style[k]
+		if validateStyleVar(k, v) != nil {
+			continue
+		}
+		fmt.Fprintf(&sv, "  %s: %s;\n", k, v)
 	}
 	f := func(x float64) string { return fmt.Sprintf("%g", x) }
 	page := strings.NewReplacer(
