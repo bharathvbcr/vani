@@ -15,7 +15,7 @@ import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, filledBy, forgetFil
 import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
-import { type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, jarvisKeyOf, loadReviewContacts, readChoice, readGet } from "./contacts";
+import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { FillReport, FillReportRow, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
@@ -587,33 +587,16 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     fillPhase.set("writing");
     toast(`Filling… ${answered} of ${first.refs.length} fields have a saved answer` + (toRead > 0 ? `, checking up to ${toRead} questions by meaning` : ""));
     const similar = (req: SimilarRequest): Promise<unknown> => { tel.countSimilar(); return askSimilar(req); };
-    // Jarvis contact values: each key is asked once per fill, the answers are kept for every round, and once one ask did not run
-    // the rest are not asked (they would not run either). The keys the first scan will need are asked now, together with the
-    // meaning phase below, instead of one after another inside round 1.
-    const asked = new Map<string, Promise<ContactGet>>();
-    let down: ContactGet | undefined;
-    let sends = 0;
-    let sendMs = 0;
-    const getContact = (key: string): Promise<ContactGet> => {
-      if (down) return Promise.resolve(down);
-      let p = asked.get(key);
-      if (!p) {
-        p = (async () => {
-          const t0 = performance.now();
-          sends++;
-          try {
-            const got = readGet(await askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })));
-            if (got.status === "not_run") down ??= got;
-            if (got.status === "value" && got.text) tel.contactText(got.text);
-            return got;
-          } finally { sendMs += Math.max(0, performance.now() - t0); }
-        })();
-        asked.set(key, p);
-      }
-      return p;
-    };
+    // Jarvis contact values: each key is asked once per fill, the answers are kept for every round, and once one get or choose
+    // did not run the rest are not asked (they would not run either). The keys the first scan will need are probed and fetched
+    // now, together with the meaning phase below, instead of one after another inside round 1.
+    const fillContacts = createFillContacts(
+      key => askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })),
+      (label, kind) => askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "choose", label, kind, ...budgetField(budgetMs) })),
+      { onValue: text => tel.contactText(text) },
+    );
     const keys = [...new Set(first.refs.map(r => jarvisKeyOf(r.info)).filter(k => k !== ""))].slice(0, MAX_CONTACT_PREFETCH);
-    const prefetch = Promise.all(keys.map(k => getContact(k).catch(() => undefined)));
+    const prefetch = fillContacts.prefetch(keys);
     // Started now and not waited for: on-device embeddings (similar.ts) settle fields whose id and exact wording belong to different
     // saved answers, match fields with no saved answer, and pick options for saved choices a field does not list. Labels and
     // wordings only, values only in private requests. What it matches fills yellow; a check that did not run changes nothing and
@@ -666,8 +649,8 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
           pageKey: page,
           pickOption,
           contacts: {
-            get: getContact,
-            choose: async (label, kind) => readChoice(await askWithin(deadline.hard, budgetMs => send({ type: "contacts", op: "choose", label, kind, ...budgetField(budgetMs) }))),
+            get: fillContacts.get,
+            choose: fillContacts.choose,
           },
           chooseBudget,
           promptBudget,
@@ -707,8 +690,9 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     meaning = await meaningRun; // already over when a late field waited for it; a fill with none to wait for ends it here
     await prefetch;
     // The contacts asked for are the ones sent, not the lookups fillAll counted (most of them were answered from the kept ones).
-    tel.calls.get = sends;
-    tel.calls.getMs = sendMs;
+    const contactStats = fillContacts.stats();
+    tel.calls.get = contactStats.sends;
+    tel.calls.getMs = contactStats.sendMs;
     bankMemo.invalidate(); // the fill counts below change the bank's revision
     lastFillReasons = reasonsByLabel(outcomes); // Review tells the provider why Fill left a field
     const keysFilled = outcomes.filter(o => o.filled && o.key).map(o => o.key!);
@@ -2614,10 +2598,11 @@ function pickPdf(): Promise<PickedFile | null> {
 
 const resumeOffer = createResumeOffer({
   ui: resumeUi,
+  currentUrl: () => location.href,
   job: () => jobInfo(),
-  find: async () => {
+  find: async url => {
     try {
-      const r = await send<{ key: string | null; ambiguous?: boolean } | { error: string } | undefined>({ type: "jobKey", url: location.href });
+      const r = await send<{ key: string | null; ambiguous?: boolean } | { error: string } | undefined>({ type: "jobKey", url });
       if (r && typeof r === "object" && "error" in r && typeof r.error === "string") return { error: r.error };
       if (r && typeof r === "object" && "key" in r && (r.key === null || (typeof r.key === "string" && r.key !== ""))) {
         return r.ambiguous === true ? { key: null, ambiguous: true } : { key: r.key };
@@ -2639,15 +2624,15 @@ const resumeOffer = createResumeOffer({
   recent: async () => {
     try { return parseResumeRecent(await send<unknown>({ type: "resumeRecent" })); } catch { return null; }
   },
-  useRecent: async () => {
+  useRecent: async url => {
     try {
-      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent", url: location.href }));
+      return parseResumeGet(await send<unknown>({ type: "resumeUseRecent", url }));
     } catch {
       return parseResumeGet({ error: "the extension's background did not answer", code: "background" });
     }
   },
-  save: async (name, pdf) => {
-    const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", url: location.href, name, pdf });
+  save: async (url, name, pdf) => {
+    const r = await send<{ ok?: boolean; error?: string } | undefined>({ type: "resumePut", url, name, pdf });
     return r?.error ? { error: r.error } : {};
   },
   open: r => openHeldResume(
@@ -2891,6 +2876,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     onStep: reason => {
       if (reason === "route change") {
         panelDismissed = false; // a new page: a panel the owner closed may come back
+        resumeOffer.resetForRoute(location.href);
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
         resetUploadedFields();

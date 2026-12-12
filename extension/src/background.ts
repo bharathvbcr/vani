@@ -36,6 +36,15 @@ import {
   type SubmitStore,
   createSubmitTracker,
 } from "./submit";
+import { type SessionMapBacking, createSessionMapStore } from "./sessionstore";
+import {
+  type TabJobEntry,
+  createTabJobEntry,
+  matchesTabJobContext,
+  originOfURL,
+  sanitizeTabJobEntry,
+  shouldRetainTabJobContext,
+} from "./tabcontext";
 
 const draft = createDrafter();
 
@@ -92,6 +101,14 @@ const INGEST_CALL_MS = 40_000;
  *  hop at 9 s, so this outlasts both and the host's own "did not run" reply arrives instead of a false "unreachable". */
 export const SIMILAR_MS = 10_000;
 
+/** contacts short ops (get, put, list, import) run `vani contacts` (8 s host, 13 s over Safari XPC);
+ *  this outlasts both so the host's own timeout reply arrives instead of a false "unreachable". */
+export const CONTACTS_SHORT_MS = 15_000;
+
+/** contacts choose runs `vani contacts` with the decision model (45 s host, 50 s over Safari XPC);
+ *  this outlasts both so the host's own timeout reply arrives instead of a false "unreachable". */
+export const CONTACTS_CHOOSE_MS = 55_000;
+
 const SIMILAR_KEY = "vani.similarCache";
 /** Replies of the meaning check, kept in memory only (simcache.ts). Exported for the tests to clear. */
 export const similarCache = createSimilarCache(Date.now);
@@ -110,38 +127,20 @@ function frameKey(ctx: SenderContext): string | null {
 }
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
-/** The reply of a host that cannot answer contacts (`code === "unsupported"`, preserving `jarvis_owns_contacts`), kept for this worker's life; undefined until one answered so. */
-let contactsUnsupported: unknown;
-
-function isContactsUnsupported(reply: unknown): boolean {
-  const r = replyRecord(reply);
-  return r !== null && r.code === "unsupported";
-}
-
-/** An import reply that stored at least one value and carries no error code: the host has contacts now. */
-function contactsImported(reply: unknown): boolean {
-  const r = replyRecord(reply);
-  if (r === null || typeof r.code === "string" || typeof r.error === "string") return false;
-  return Array.isArray(r.stored) ? r.stored.length > 0 : r.stored === true;
-}
-
 const CONTAINMENT_CONTACTS_BUDGET_MS = 15_000;
 
 /**
  * Load Jarvis catalog contacts at the background trust boundary using only `contacts.get`.
- * Fails closed when Jarvis is configured and unreachable; returns `{ ok: true, contacts: {} }` when Jarvis is absent.
+ * Always asks the host live (no negative cache: Jarvis may have been configured since the last ask); the first key is a
+ * probe, so a host without Jarvis costs one call. Fails closed when Jarvis is configured and unreachable; returns
+ * `{ ok: true, contacts: {} }` when Jarvis is absent.
  */
 async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
   const until = Date.now() + CONTAINMENT_CONTACTS_BUDGET_MS;
-  return loadReviewContacts(async key => {
-    if (contactsUnsupported) return readGet(contactsUnsupported);
-    const reply = await askWithin(until, budgetMs => {
-      const call = budgeted(native, budgetMs);
-      return call({ op: "contacts", request: { op: "get", key } }, 8_000);
-    });
-    if (isContactsUnsupported(reply)) contactsUnsupported = reply;
-    return readGet(reply);
-  });
+  return loadReviewContacts(async key => readGet(await askWithin(until, budgetMs => {
+    const call = budgeted(native, budgetMs);
+    return call({ op: "contacts", request: { op: "get", key } }, CONTACTS_SHORT_MS);
+  })));
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -350,6 +349,17 @@ const offerStore: OfferStore | undefined = chrome.storage.session
 /** Every jobFind of this worker (the panel's row, the resume offer's key, the Submit signal) goes through one lookup per page. Exported for the tests to clear. */
 const rawFindCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
 
+function chromeSessionBacking<T>(key: string): SessionMapBacking<T> | undefined {
+  if (!chrome.storage.session) return undefined;
+  return {
+    load: async () => {
+      const r = (await chrome.storage.session!.get(key))[key];
+      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, T> : {};
+    },
+    save: entries => chrome.storage.session!.set({ [key]: entries }),
+  };
+}
+
 // Per-tab resolved jobRow context kept in chrome.storage.session so multi-step /apply
 // navigations without a posting ID retain repeat-apply and form-note visibility.
 const TAB_JOB_KEY = "vani.tabJobContext";
@@ -358,88 +368,56 @@ const MAX_TAB_JOBS = 64;
 /** Maximum fallback jobFind probes per tab on a jobRow miss (caps native process spawns). */
 const MAX_JOB_ROW_PROBES = 4;
 
-interface TabJobEntry {
-  result: FindRow | { error: string };
-  url: string;
-  origin: string;
-  tabOrigin: string | null;
-  expires: number;
-}
+type TabJobResult = FindRow | { error: string };
 
-const tabJobLock = createLock();
-let tabJobMemory: Record<string, TabJobEntry> = {};
+const tabJobStore = createSessionMapStore<TabJobEntry<TabJobResult>>({
+  store: chromeSessionBacking<TabJobEntry<TabJobResult>>(TAB_JOB_KEY),
+  maxEntries: MAX_TAB_JOBS,
+  sanitize: raw => sanitizeTabJobEntry<TabJobResult>(raw, Date.now()),
+  sortKey: e => e.expires,
+});
 
-function originOfURL(u: string | undefined): string | null {
-  try {
-    const o = new URL(u ?? "").origin;
-    return o && o !== "null" ? o : null;
-  } catch {
-    return null;
-  }
-}
-
-async function loadTabJobs(): Promise<Record<string, TabJobEntry>> {
-  let raw: unknown;
-  try {
-    raw = chrome.storage.session ? (await chrome.storage.session.get(TAB_JOB_KEY))[TAB_JOB_KEY] : tabJobMemory;
-  } catch {
-    raw = tabJobMemory;
-  }
-  const live: Record<string, TabJobEntry> = {};
-  const t = Date.now();
-  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      const e = v as Partial<TabJobEntry> | null;
-      if (e && typeof e.url === "string" && typeof e.origin === "string" && typeof e.expires === "number" && e.expires > t && e.result && typeof e.result === "object") {
-        live[k] = e as TabJobEntry;
-      }
-    }
-  }
-  return live;
-}
-
-async function saveTabJobs(m: Record<string, TabJobEntry>): Promise<void> {
-  const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_TAB_JOBS);
-  tabJobMemory = Object.fromEntries(keep);
-  if (chrome.storage.session) {
-    try { await chrome.storage.session.set({ [TAB_JOB_KEY]: tabJobMemory }); } catch { /* memory fallback */ }
-  }
-}
-
-async function saveTabJobContext(tabId: number | undefined, url: string, tabURL: string | undefined, result: FindRow | { error: string }): Promise<void> {
+async function saveTabJobContext(tabId: number | undefined, url: string, tabURL: string | undefined, result: TabJobResult): Promise<void> {
   if (tabId === undefined || !Number.isInteger(tabId) || tabId < 0) return;
-  const origin = originOfURL(url);
-  if (!origin) return;
-  const tabOrigin = originOfURL(tabURL);
-  await tabJobLock(async () => {
-    const m = await loadTabJobs();
-    m[String(tabId)] = { result, url, origin, tabOrigin, expires: Date.now() + TAB_JOB_TTL_MS };
-    await saveTabJobs(m);
+  const entry = createTabJobEntry(url, tabURL, result, Date.now() + TAB_JOB_TTL_MS);
+  if (!entry) return;
+  await tabJobStore.withLock(async ({ read, write }) => {
+    const m = await read();
+    m[String(tabId)] = entry;
+    await write(m);
   });
 }
 
-async function readTabJobContext(tabId: number | undefined, url: string, tabURL: string | undefined): Promise<FindRow | { error: string } | null> {
+async function readTabJobContext(tabId: number | undefined, url: string, tabURL: string | undefined): Promise<TabJobResult | null> {
   if (tabId === undefined || !Number.isInteger(tabId) || tabId < 0) return null;
-  const entry = await tabJobLock(async () => (await loadTabJobs())[String(tabId)] ?? null);
+  const entry = await tabJobStore.get(String(tabId));
   if (!entry) return null;
-  const origins = new Set([originOfURL(url), originOfURL(tabURL)].filter((x): x is string => x !== null));
-  if (origins.has(entry.origin) || (entry.tabOrigin !== null && origins.has(entry.tabOrigin))) {
-    return entry.result;
-  }
-  return null;
+  return matchesTabJobContext(entry, url, tabURL) ? entry.result : null;
+}
+
+async function invalidateTabJobContext(tabId: number, nextTabUrl: string): Promise<void> {
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  await tabJobStore.withLock(async ({ read, write }) => {
+    const m = await read();
+    const k = String(tabId);
+    const entry = m[k];
+    if (!entry || shouldRetainTabJobContext(entry, nextTabUrl)) return;
+    delete m[k];
+    await write(m);
+  });
 }
 
 export async function clearTabJobContext(tabId?: number): Promise<void> {
-  await tabJobLock(async () => {
-    if (tabId === undefined) {
-      await saveTabJobs({});
-      return;
-    }
-    const m = await loadTabJobs();
+  if (tabId === undefined) {
+    await tabJobStore.clear();
+    return;
+  }
+  await tabJobStore.withLock(async ({ read, write }) => {
+    const m = await read();
     const k = String(tabId);
     if (k in m) {
       delete m[k];
-      await saveTabJobs(m);
+      await write(m);
     }
   });
 }
@@ -448,7 +426,6 @@ export const findCache = {
   find: rawFindCache.find,
   clear() {
     rawFindCache.clear();
-    tabJobMemory = {};
     void clearTabJobContext();
   },
 };
@@ -1127,6 +1104,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       }
       return undefined;
     }, () => undefined);
+    void invalidateTabJobContext(tabId, info.url);
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
   if (info.status === "loading") {
@@ -1348,12 +1326,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      // A host that answers "unsupported" (with or without jarvis_owns_contacts) answers every list, get, put and choose the
-      // same way: once it has, they are answered here with the same reply. An import still reaches the host, and a successful
-      // import clears the cached reply (Jarvis may have been configured since).
-      const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
-      if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
-      const ms = msg.op === "choose" ? 45_000 : 8_000;
+      const ms = msg.op === "choose" ? CONTACTS_CHOOSE_MS : CONTACTS_SHORT_MS;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
         : msg.op === "list" ? { op: "list" }
@@ -1361,10 +1334,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         : { op: "import", items: msg.items };
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
-      const reply = await call({ op: "contacts", request }, ms);
-      if (cacheUnsupported && isContactsUnsupported(reply)) contactsUnsupported = reply;
-      else if (msg.op === "import" && contactsImported(reply)) contactsUnsupported = undefined;
-      return reply;
+      return call({ op: "contacts", request }, ms);
     }
     case "contactsCopied": {
       const store = chrome.storage?.local;
@@ -1601,7 +1571,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         if (frame !== 0 && top && isMissingResume(r) && resumeKey(top)) return open(top);
         return withoutResumeBytes(r);
       }
-      return popupResumePreview(claimed(msg, "key"), ctx.tabId);
+      const key = claimed(msg, "key");
+      if (ctx.kind === "extensionTab" && ctx.tabId === undefined && key && key.length > 0) {
+        return withoutResumeBytes(await runResume({ type: "resumeOpen", url: key }, native));
+      }
+      return popupResumePreview(key, ctx.tabId);
     }
     case "resumeShow": {
       // The page already holds this PDF (it just built or chose it). Check it before the host sees it.

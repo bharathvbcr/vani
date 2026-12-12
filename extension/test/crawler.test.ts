@@ -16,6 +16,9 @@ import {
   describeCrawl,
   excerpt,
   findNext,
+  isAllowedDetailUrl,
+  isAllowedPostingUrl,
+  isWorkableShortcodePath,
   parseWorkdayBoard,
   plainText,
   pool,
@@ -883,6 +886,192 @@ describe("crawlPages: same-origin detail fetching", () => {
     );
     expect(fetched).toBeLessThan(5);
     expect(r.jobs).toHaveLength(5);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+  });
+
+  test("clamps slow page load timer to deadlineMs without counting a board load failure", async () => {
+    const d1 = fakeDoc(() => [fel("a", { rel: "next", href: "/search?q=go&page=2" }, "Next")]);
+    let loadCalls = 0;
+    let loadAborted = false;
+    const started = Date.now();
+    const r = await crawlPages(
+      d1,
+      page,
+      {
+        scrape: () => [job(1)],
+        load: (_url, signal) => new Promise((_, reject) => {
+          loadCalls++;
+          signal.addEventListener("abort", () => {
+            loadAborted = true;
+            reject(new Error("aborted"));
+          });
+        }),
+        loadDetail: async () => { throw new Error("should not fetch details after deadline"); },
+        sleep: async () => {},
+      },
+      { delayMs: 0, timeoutMs: 5_000, deadlineMs: 30 },
+    );
+    const elapsed = Date.now() - started;
+    expect(loadCalls).toBe(1);
+    expect(loadAborted).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(r.jobs).toHaveLength(1);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+    expect(r.notes.join(" ")).not.toContain("could not be loaded");
+  });
+
+  test("clamps slow detail fetch timer to deadlineMs without counting detailFailed", async () => {
+    const items = [job(1), job(2)];
+    let detailCalls = 0;
+    let detailAborted = false;
+    const started = Date.now();
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      page,
+      {
+        scrape: () => items,
+        loadDetail: (_url, signal) => new Promise((_, reject) => {
+          detailCalls++;
+          signal.addEventListener("abort", () => {
+            detailAborted = true;
+            reject(new Error("aborted"));
+          });
+        }),
+        sleep: async () => {},
+      },
+      { delayMs: 0, timeoutMs: 5_000, deadlineMs: 30 },
+    );
+    const elapsed = Date.now() - started;
+    expect(detailCalls).toBe(1);
+    expect(detailAborted).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(r.jobs).toHaveLength(2);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+    expect(r.notes.join(" ")).not.toContain("could not be read");
+  });
+
+  test("stops before fetching when deadlineMs is already exhausted", async () => {
+    let detailCalls = 0;
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      page,
+      {
+        scrape: () => [job(1)],
+        loadDetail: async () => {
+          detailCalls++;
+          return detailDoc({ mainText: "should not run" });
+        },
+        sleep: async () => {},
+      },
+      { delayMs: 0, timeoutMs: 5_000, deadlineMs: 0 },
+    );
+    expect(detailCalls).toBe(0);
+    expect(r.requests).toBe(0);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+    expect(r.notes.join(" ")).not.toContain("could not be read");
+  });
+
+  test("fetches details for Workable shortcode postings on apply.workable.com", async () => {
+    const workablePage = "https://apply.workable.com/acme/";
+    const workableJob: PageJob = {
+      title: "Staff Software Engineer",
+      company: "Acme",
+      location: "Remote",
+      url: "https://apply.workable.com/acme/j/ABCDEFGH/",
+      snippet: "Short snippet",
+    };
+    let fetchedUrls: string[] = [];
+    const r = await crawlPages(
+      fakeDoc(() => []),
+      workablePage,
+      {
+        scrape: () => [workableJob],
+        loadDetail: async url => {
+          fetchedUrls.push(url);
+          return detailDoc({ mainText: "Full Workable job description for Staff Software Engineer." });
+        },
+        sleep: async () => {},
+      },
+      { delayMs: 0 },
+    );
+    expect(fetchedUrls).toEqual(["https://apply.workable.com/acme/j/ABCDEFGH/"]);
+    expect(r.jobs[0]!.snippet).toContain("Full Workable job description");
+    expect(r.complete).toBe(true);
+  });
+});
+
+describe("Workable shortcode URL allowlist", () => {
+  test("matches /j/<shortcode> and /<company>/j/<shortcode> paths including non-numeric shortcodes", () => {
+    for (const p of ["/j/ABCDEFGH", "/j/A1B2C3D4/", "/j/ABCDEFGH/apply", "/acme/j/ABCDEFGH/", "/acme-corp/j/A1B2/apply"]) {
+      expect(isWorkableShortcodePath(p)).toBe(true);
+    }
+    for (const p of ["/j/abc", "/j/", "/acme/sub/j/ABCDEFGH", "/acme/j/not-alnum", "/jobs/engineer"]) {
+      expect(isWorkableShortcodePath(p)).toBe(false);
+    }
+  });
+
+  test("allows Workable shortcode posting and detail URLs while keeping sensitive paths blocked", () => {
+    const base = "https://apply.workable.com/acme/";
+    for (const u of [
+      "https://apply.workable.com/acme/j/ABCDEFGH/",
+      "https://apply.workable.com/j/A1B2C3D4/apply",
+      "https://apply.workable.com/j/XYZ123",
+    ]) {
+      expect(isAllowedPostingUrl(u)).toBe(true);
+      expect(isAllowedDetailUrl(base, u)).toBe(true);
+    }
+    for (const blocked of [
+      "https://apply.workable.com/admin/j/ABCDEFGH/",
+      "https://apply.workable.com/api/j/ABCDEFGH/",
+      "https://apply.workable.com/%61dmin/j/ABCDEFGH/",
+      "https://apply.workable.com/settings/j/ABCDEFGH/",
+    ]) {
+      expect(isAllowedPostingUrl(blocked)).toBe(false);
+      expect(isAllowedDetailUrl(base, blocked)).toBe(false);
+    }
+  });
+});
+
+describe("crawlWorkday deadline clamping", () => {
+  test("aborts a slow requestJson fetch at deadlineMs without retrying or reporting listing failure", async () => {
+    const b = parseWorkdayBoard(`${ORIGIN}/External`)!;
+    let attempts = 0;
+    let aborted = false;
+    const http: Http = {
+      fetch: (_url, init) => new Promise((_, reject) => {
+        attempts++;
+        init.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new Error("aborted"));
+        });
+      }),
+      sleep: async () => {},
+    };
+    const started = Date.now();
+    const r = await crawlWorkday(b, { delayMs: 0, timeoutMs: 5_000, deadlineMs: 30 }, http);
+    const elapsed = Date.now() - started;
+    expect(attempts).toBe(1);
+    expect(aborted).toBe(true);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(r.complete).toBe(false);
+    expect(r.notes.join(" ")).toContain("time limit");
+    expect(r.notes.join(" ")).not.toContain("listing failed");
+  });
+
+  test("does not start a requestJson fetch when deadlineMs is already 0", async () => {
+    const b = parseWorkdayBoard(`${ORIGIN}/External`)!;
+    let attempts = 0;
+    const http: Http = {
+      fetch: async () => { attempts++; return new Response("{}"); },
+      sleep: async () => {},
+    };
+    const r = await crawlWorkday(b, { delayMs: 0, timeoutMs: 5_000, deadlineMs: 0 }, http);
+    expect(attempts).toBe(0);
+    expect(r.requests).toBe(0);
     expect(r.complete).toBe(false);
     expect(r.notes.join(" ")).toContain("time limit");
   });

@@ -23,6 +23,7 @@ import {
 } from "./messages";
 import type { FillOutcome } from "./fill";
 import { checkResumeFile, checkResumeName } from "./resume";
+import { createSessionMapStore } from "./sessionstore";
 
 /** Reply when a fill is already writing. Not an empty outcome list: that would look like a successful fill of nothing. */
 export const FILL_BUSY = "a fill is already running";
@@ -107,8 +108,10 @@ export interface FanOut<T> {
   timedOut: number[];
 }
 
-/** Chrome's error when a listener accepted the message and its port/channel closed mid-flight (the listener existed, so do not re-inject). */
-const PORT_CLOSED = /The message port closed before a response was received|message channel closed/i;
+/** Mid-flight port/channel disconnects (Chrome <102 and Chrome 102+): a listener existed, so never re-inject. */
+const PORT_CLOSED = /message (?:port|channel) closed before a response was received|message channel closed/i;
+/** Explicit missing-listener errors where no content script received the message; anything else fails closed. */
+const NO_LISTENER = /Receiving end does not exist|has no content script/i;
 
 /** Thrown only by `bounded` when a frame's reply budget elapses, separating timeouts from browser transport rejections. */
 class FrameTimeoutError extends Error {
@@ -160,11 +163,11 @@ export async function fanOut<T>(frameIds: number[], send: (frameId: number) => P
     } else if (s.kind === "reply") {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.replyFailed.push(s.frameId);
-    } else if (PORT_CLOSED.test(s.error)) {
+    } else if (!PORT_CLOSED.test(s.error) && NO_LISTENER.test(s.error)) {
+      out.gone.push(s.frameId);
+    } else {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.transportFailed.push(s.frameId);
-    } else {
-      out.gone.push(s.frameId);
     }
   }
   out.asked = out.answered.length + out.failed.length;
@@ -322,52 +325,36 @@ const isFrameId = (x: unknown): x is number => typeof x === "number" && Number.i
 
 export function createFrameRegistry(d: { store?: FrameStore; now?: () => number } = {}): FrameRegistry {
   const now = d.now ?? Date.now;
-  let memory: Record<string, TabFrames> = {};
-  const store: FrameStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
-  let cache: Record<string, TabFrames> = {};
-  let chain: Promise<unknown> = Promise.resolve();
   // Every read-modify-write runs alone: frames of one page register at once and must not lose one another.
-  const locked = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn, fn);
-    chain = next.catch(() => undefined);
-    return next;
-  };
-
-  async function read(): Promise<Record<string, TabFrames>> {
-    let m: unknown;
-    try { m = await store.load(); } catch { m = cache; } // storage failing must not lose what this worker holds
-    const out: Record<string, TabFrames> = {};
-    if (typeof m !== "object" || m === null) return out;
-    for (const [k, v] of Object.entries(m)) {
-      const e = v as Partial<TabFrames> | null;
-      if (e && Array.isArray(e.frames) && typeof e.at === "number") {
-        const frames = e.frames.filter(isFrameId);
-        const origins: Record<string, string> = {};
-        if (typeof e.origins === "object" && e.origins !== null) {
-          for (const [f, o] of Object.entries(e.origins)) if (typeof o === "string" && frames.includes(Number(f))) origins[f] = o;
+  const table = createSessionMapStore<TabFrames>({
+    store: d.store,
+    maxEntries: MAX_TABS,
+    sanitize: raw => {
+      const e = raw as Partial<TabFrames> | null;
+      if (!e || !Array.isArray(e.frames) || typeof e.at !== "number") return null;
+      const frames = e.frames.filter(isFrameId);
+      const origins: Record<string, string> = {};
+      if (typeof e.origins === "object" && e.origins !== null) {
+        for (const [f, o] of Object.entries(e.origins)) {
+          if (typeof o === "string" && frames.includes(Number(f))) origins[f] = o;
         }
-        const urls: Record<string, string> = {};
-        if (typeof e.urls === "object" && e.urls !== null) {
-          for (const [f, u] of Object.entries(e.urls)) {
-            const page = typeof u === "string" ? keptPage(u) : undefined;
-            if (page && frames.includes(Number(f))) urls[f] = page;
-          }
-        }
-        out[k] = { frames, at: e.at, origins, urls };
       }
-    }
-    return out;
-  }
-
-  async function write(m: Record<string, TabFrames>): Promise<void> {
-    cache = Object.fromEntries(Object.entries(m).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_TABS));
-    try { await store.save(cache); } catch { /* the in-memory copy still serves this worker */ }
-  }
+      const urls: Record<string, string> = {};
+      if (typeof e.urls === "object" && e.urls !== null) {
+        for (const [f, u] of Object.entries(e.urls)) {
+          const page = typeof u === "string" ? keptPage(u) : undefined;
+          if (page && frames.includes(Number(f))) urls[f] = page;
+        }
+      }
+      return { frames, at: e.at, origins, urls };
+    },
+    sortKey: e => e.at,
+  });
 
   const slot = (tabId: number): string | null => (Number.isInteger(tabId) && tabId >= 0 ? String(tabId) : null);
 
   return {
-    add: (tabId, frameId, origin, pageURL) => locked(async () => {
+    add: (tabId, frameId, origin, pageURL) => table.withLock(async ({ read, write }) => {
       const k = slot(tabId);
       if (k === null || !isFrameId(frameId)) return;
       const m = await read();
@@ -387,17 +374,17 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
       m[k] = { frames, at: now(), origins, urls };
       await write(m);
     }),
-    list: (tabId, origin) => locked(async () => {
+    list: async (tabId, origin) => {
       const k = slot(tabId);
       if (k === null) return [];
-      const e = (await read())[k];
+      const e = await table.get(k);
       if (!e) return [];
       return origin === undefined ? [...e.frames] : e.frames.filter(f => e.origins?.[String(f)] === origin);
-    }),
-    pages: tabId => locked(async () => {
+    },
+    pages: async tabId => {
       const k = slot(tabId);
       if (k === null) return [];
-      const e = (await read())[k];
+      const e = await table.get(k);
       if (!e) return [];
       const out: string[] = [];
       for (const f of e.frames) {
@@ -405,8 +392,8 @@ export function createFrameRegistry(d: { store?: FrameStore; now?: () => number 
         if (typeof u === "string") out.push(u);
       }
       return out;
-    }),
-    forget: tabId => locked(async () => {
+    },
+    forget: tabId => table.withLock(async ({ read, write }) => {
       const k = slot(tabId);
       if (k === null) return;
       const m = await read();

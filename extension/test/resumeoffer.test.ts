@@ -7,14 +7,19 @@ import { type ResumeFetch, toBase64 } from "../src/resume";
 
 const PDF = new TextEncoder().encode("%PDF-1.4\n%neutral test file\n%%EOF\n");
 const noResume: FillOutcome[] = [{ label: "Resume/CV", filled: false, reason: "no_resume", detail: "no resume chosen for this job" }];
+const JOB_A_URL = "https://boards.greenhouse.io/acme/jobs/1001";
+const JOB_B_URL = "https://boards.greenhouse.io/acme/jobs/2002";
 
 function harness(over: Partial<OfferDeps> = {}) {
   const log: string[] = [];
   const asked: OfferAction[][] = [];
-  const saves: { name: string; pdf: string }[] = [];
+  const saves: { url: string; name: string; pdf: string }[] = [];
+  const foundUrls: string[] = [];
+  const recentUrls: string[] = [];
   const attached: ResumeFetch[] = [];
   const requests: BuildJob[] = [];
   const labels: (string | undefined)[] = [];
+  let url = JOB_A_URL;
   const d: OfferDeps = {
     ui: {
       ask: (t, a, l) => { log.push(`ask: ${t}`); asked.push(a); labels.push(l); },
@@ -22,18 +27,19 @@ function harness(over: Partial<OfferDeps> = {}) {
       done: t => log.push(`done: ${t}`),
       hide: () => log.push("hide"),
     },
+    currentUrl: () => url,
     job: () => ({ company: "Acme AI", title: "Engineer", description: "Build research tools." }),
-    find: async () => ({ key: null }),
+    find: async u => { foundUrls.push(u); return { key: null }; },
     build: async (req, tick) => { requests.push(req); tick(3000); return { pdf: toBase64(PDF), name: "Resume_Acme_AI.pdf", bytes: PDF.length, pages: 2 }; },
     pick: async () => ({ name: "Resume_Chosen.pdf", size: PDF.length, bytes: PDF }),
-    save: async (name, pdf) => { saves.push({ name, pdf }); return {}; },
+    save: async (u, name, pdf) => { saves.push({ url: u, name, pdf }); return {}; },
     attach: async r => { attached.push(r); return [{ label: "Resume/CV", filled: true, review: true }]; },
     open: async () => ({}),
     recent: async () => null,
-    useRecent: async () => ({ ok: false, reason: "no_resume", detail: "no resume chosen for this job" }),
+    useRecent: async u => { recentUrls.push(u); return { ok: false, reason: "no_resume", detail: "no resume chosen for this job" }; },
     ...over,
   };
-  return { offer: createResumeOffer(d), log, asked, saves, attached, requests, labels };
+  return { offer: createResumeOffer(d), log, asked, saves, foundUrls, recentUrls, attached, requests, labels, setUrl: (next: string) => { url = next; } };
 }
 
 describe("the offer", () => {
@@ -63,7 +69,7 @@ describe("the offer", () => {
       request: { job: { company: "Acme AI", title: "Engineer", description: "Build research tools." } },
     }]);
     expect(JSON.stringify(h.requests)).not.toContain("header");
-    expect(h.saves).toEqual([{ name: "Resume_Acme_AI.pdf", pdf: toBase64(PDF) }]);
+    expect(h.saves).toEqual([{ url: JOB_A_URL, name: "Resume_Acme_AI.pdf", pdf: toBase64(PDF) }]);
     expect(h.attached.length === 1 && h.attached[0]!.ok && h.attached[0]!.name === "Resume_Acme_AI.pdf").toBe(true);
     expect(h.log.some(l => l.startsWith("busy: Building a resume for this job (not saved as a version)") && l.endsWith("3 s"))).toBe(true);
     expect(h.log.at(-1)).toMatch(/^ask: Attached Resume_Acme_AI\.pdf \(yellow\)\. Vani does not track this posting, so this resume was not saved as a version\. Open it/);
@@ -84,7 +90,7 @@ describe("the offer", () => {
     const h = harness({ find: async () => ({ key: "greenhouse:acme:4012" }), build: async (j, tick) => { h.requests.push(j); tick(3000); return keyed; } });
     await h.offer.build();
     expect(h.requests).toEqual([{ kind: "resumeJob", request: { key: "greenhouse:acme:4012" } }]);
-    expect(h.saves).toEqual([{ name: "Resume_Acme_AI.pdf", pdf: toBase64(PDF) }]);
+    expect(h.saves).toEqual([{ url: JOB_A_URL, name: "Resume_Acme_AI.pdf", pdf: toBase64(PDF) }]);
     expect(h.attached.length).toBe(1);
     expect(h.log.some(l => l.startsWith("busy: Building a version for this tracked job (saved in Vani)") && l.endsWith("3 s"))).toBe(true);
     expect(h.log.at(-1)).toMatch(/^ask: Attached Resume_Acme_AI\.pdf \(yellow\)\. Saved in Vani as v3 of this job's resume\. Open it/);
@@ -362,5 +368,136 @@ describe("the one-click recent resume", () => {
     release();
     await first;
     expect(calls).toBe(1);
+  });
+});
+
+describe("job pinning and SPA route reset", () => {
+  const recent = { name: "Resume_Earlier.pdf", pickedAt: "2026-12-01T10:00:00.000Z" };
+  const earlier: Extract<ResumeFetch, { ok: true }> = { ok: true, name: recent.name, bytes: PDF, pickedAt: recent.pickedAt };
+  const settle = () => new Promise<void>(r => setTimeout(r, 0));
+
+  test("build() saves to starting URL, skips attach, and reports safe skip when currentUrl changes mid-build", async () => {
+    let current = JOB_A_URL;
+    const h = harness({
+      currentUrl: () => current,
+      build: async (req, tick) => {
+        h.requests.push(req);
+        tick(3000);
+        current = JOB_B_URL;
+        return { pdf: toBase64(PDF), name: "Resume_JobA.pdf", bytes: PDF.length, pages: 1 };
+      },
+    });
+    await h.offer.build();
+    expect(h.foundUrls).toEqual([JOB_A_URL]);
+    expect(h.saves).toEqual([{ url: JOB_A_URL, name: "Resume_JobA.pdf", pdf: toBase64(PDF) }]);
+    expect(h.attached).toEqual([]);
+    expect(h.log.at(-1)).toContain("Saved Resume_JobA.pdf for the previous job without touching this page.");
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+  });
+
+  test("choose() saves to starting URL, skips attach, and reports safe skip when currentUrl changes while picking", async () => {
+    let current = JOB_A_URL;
+    const h = harness({
+      currentUrl: () => current,
+      pick: async () => {
+        current = JOB_B_URL;
+        return { name: "Resume_Chosen_A.pdf", size: PDF.length, bytes: PDF };
+      },
+    });
+    await h.offer.choose();
+    expect(h.saves).toEqual([{ url: JOB_A_URL, name: "Resume_Chosen_A.pdf", pdf: toBase64(PDF) }]);
+    expect(h.attached).toEqual([]);
+    expect(h.log.at(-1)).toContain("Saved Resume_Chosen_A.pdf for the previous job without touching this page.");
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+  });
+
+  test("useRecent() binds to starting URL, skips attach, and reports safe skip when currentUrl changes mid-request", async () => {
+    let current = JOB_A_URL;
+    const seenUrls: string[] = [];
+    const h = harness({
+      currentUrl: () => current,
+      useRecent: async u => {
+        seenUrls.push(u);
+        current = JOB_B_URL;
+        return earlier;
+      },
+    });
+    await h.offer.useRecent();
+    expect(seenUrls).toEqual([JOB_A_URL]);
+    expect(h.saves).toEqual([]);
+    expect(h.attached).toEqual([]);
+    expect(h.log.at(-1)).toContain("Saved Resume_Earlier.pdf for the previous job without touching this page.");
+    expect(h.asked.at(-1)).toEqual(["view", "dismiss"]);
+  });
+
+  test("resetForRoute() clears dismissed, hides an idle offer bar, cancels a late recent() reply, and allows offerAfterFill() on the next job", async () => {
+    let releaseRecent!: (r: typeof recent) => void;
+    const h = harness({
+      recent: () => new Promise<typeof recent>(r => { releaseRecent = r; }),
+    });
+
+    // Show offer on Job A, then dismiss it
+    expect(h.offer.offerAfterFill(noResume)).toBe(true);
+    h.offer.dismiss();
+    expect(h.offer.offerAfterFill(noResume)).toBe(false);
+
+    // Navigate to Job B: dismissed is cleared and idle bar is hidden
+    h.offer.resetForRoute(JOB_B_URL);
+    expect(h.log.at(-1)).toBe("hide");
+
+    // Late recent() reply from Job A must not re-show the bar
+    releaseRecent(recent);
+    await settle();
+    expect(h.asked).toEqual([["build", "choose", "dismiss"]]);
+
+    // Fill on Job B can now show the offer again
+    expect(h.offer.offerAfterFill(noResume)).toBe(true);
+    expect(h.asked.length).toBe(2);
+  });
+
+  test("resetForRoute() hides an idle visible bar without dismissing the next route and drops late recent() from prior route", async () => {
+    let releaseRecent!: (r: typeof recent) => void;
+    const h = harness({
+      recent: () => new Promise<typeof recent>(r => { releaseRecent = r; }),
+    });
+
+    expect(h.offer.offerAfterFill(noResume)).toBe(true);
+    expect(h.asked).toEqual([["build", "choose", "dismiss"]]);
+
+    h.offer.resetForRoute(JOB_B_URL);
+    expect(h.log.at(-1)).toBe("hide");
+
+    // Late recent() from Job A is ignored
+    releaseRecent(recent);
+    await settle();
+    expect(h.asked).toEqual([["build", "choose", "dismiss"]]);
+
+    // Offer works on Job B
+    expect(h.offer.offerAfterFill(noResume)).toBe(true);
+    expect(h.asked.length).toBe(2);
+  });
+
+  test("resetForRoute() during an active build does not hide the busy bar and still skips attach on the new route", async () => {
+    let current = JOB_A_URL;
+    let finishBuild!: () => void;
+    const h = harness({
+      currentUrl: () => current,
+      build: async () => {
+        await new Promise<void>(r => { finishBuild = r; });
+        return { pdf: toBase64(PDF), name: "Resume_JobA.pdf", bytes: PDF.length, pages: 1 };
+      },
+    });
+
+    const p = h.offer.build();
+    await settle();
+    current = JOB_B_URL;
+    h.offer.resetForRoute(JOB_B_URL);
+    expect(h.log.includes("hide")).toBe(false);
+
+    finishBuild();
+    await p;
+    expect(h.saves).toEqual([{ url: JOB_A_URL, name: "Resume_JobA.pdf", pdf: toBase64(PDF) }]);
+    expect(h.attached).toEqual([]);
+    expect(h.log.at(-1)).toContain("Saved Resume_JobA.pdf for the previous job without touching this page.");
   });
 });

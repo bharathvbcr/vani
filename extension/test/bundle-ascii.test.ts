@@ -31,9 +31,11 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // submit revalidation and lock lifecycle) brings content.js to 501.1 KB and background.js to 130.1 KB on its own.
   "content.js": 512 * KB,
   "popup.js": 182 * KB,
-  "background.js": 140 * KB,
+  // The ext-session lane (#341 posting-scoped tab job context and the shared session map store, #354 port and
+  // contacts-lane budgets, #279 live contacts, #296 pinned resume preview) brings background.js to 138.4 KB on its own.
+  "background.js": 145 * KB,
 };
-const TOTAL_BUDGET_BYTES = 813 * KB;
+const TOTAL_BUDGET_BYTES = 825 * KB;
 
 /** Distinctive rules and host markers from src/pageui.ts (PAGE_CSS and mountUi). */
 const PAGE_UI_MARKERS = [

@@ -186,6 +186,61 @@ describe("picker.ts resume mode", () => {
     });
     expect(sent).toEqual([]);
   });
+
+  test("pins resumeInfo, resumePut, resumePreview, and resumeDelete to validJobKey even with tabId and differing info.key", async () => {
+    const { doc, get } = makeFakeDoc();
+    const sent: ExtensionToBackground[] = [];
+    const OTHER_JOB_KEY = "https://boards.greenhouse.io/acme/jobs/99999";
+    const expectedKey = JOB_URL;
+
+    const ctrl = await initPicker({
+      doc,
+      search: `?mode=resume&url=${encodeURIComponent(JOB_URL)}&tabId=42&title=Job+A`,
+      send: async msg => {
+        sent.push(msg);
+        if (msg.type === "resumeInfo") {
+          return {
+            found: true,
+            name: "JobA_Resume.pdf",
+            bytes: PDF_BYTES.length,
+            pickedAt: "2026-12-09T00:00:00Z",
+            key: OTHER_JOB_KEY,
+          } as never;
+        }
+        if (msg.type === "resumePreview") {
+          return { ok: true, name: "JobA_Resume.pdf", bytes: PDF_BYTES.length } as never;
+        }
+        return { ok: true } as never;
+      },
+      confirmFn: () => true,
+      closeTab: () => {},
+    });
+
+    // refreshResume sends resumeInfo with url and NO tabId
+    expect(sent[0]).toEqual({ type: "resumeInfo", url: JOB_URL });
+    expect("tabId" in sent[0]!).toBe(false);
+
+    // Preview targets validJobKey without tabId, ignoring OTHER_JOB_KEY from info.key
+    await get("view-resume-btn").onclick!();
+    const previewMsg = sent.find(m => m.type === "resumePreview");
+    expect(previewMsg).toEqual({ type: "resumePreview", key: expectedKey });
+    expect("tabId" in previewMsg!).toBe(false);
+    expect(get("resume-banner").dataset.tone).toBe("ok");
+
+    // Upload targets validJobKey, ignoring OTHER_JOB_KEY
+    await ctrl.handleResumeFile({
+      name: "Updated_JobA.pdf",
+      size: PDF_BYTES.length,
+      arrayBuffer: async () => PDF_BYTES.buffer,
+    });
+    const putMsg = sent.find(m => m.type === "resumePut");
+    expect(putMsg).toMatchObject({ type: "resumePut", url: expectedKey, name: "Updated_JobA.pdf" });
+
+    // Delete targets validJobKey, ignoring OTHER_JOB_KEY
+    await get("remove-resume-btn").onclick!();
+    const deleteMsg = sent.find(m => m.type === "resumeDelete");
+    expect(deleteMsg).toEqual({ type: "resumeDelete", url: expectedKey });
+  });
 });
 
 describe("picker.ts import mode", () => {

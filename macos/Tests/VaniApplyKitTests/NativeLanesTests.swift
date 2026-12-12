@@ -5,7 +5,7 @@ import XCTest
 /// An agent whose calls can be held at a gate, as a `vani jobs find` under load holds the XPC hop. A held call
 /// waits at most `hold` seconds, so code that runs requests one after another fails here instead of hanging.
 private final class GatedAgent: AgentClient, JobsBackend, SimilarBackend, ContactsRunning, @unchecked Sendable {
-    enum Call: String { case find, mark, ingest, similar, start, result, contacts }
+    enum Call: String { case find, mark, ingest, similar, start, result, contacts, contactsChoose }
 
     let hold: TimeInterval
     private let lock = NSLock()
@@ -21,7 +21,7 @@ private final class GatedAgent: AgentClient, JobsBackend, SimilarBackend, Contac
     init(hold: TimeInterval = 10, holding: Set<Call> = []) {
         self.hold = hold
         held = holding
-        for c in [Call.find, .mark, .ingest, .similar, .start, .result, .contacts] { gates[c] = DispatchSemaphore(value: 0) }
+        for c in [Call.find, .mark, .ingest, .similar, .start, .result, .contacts, .contactsChoose] { gates[c] = DispatchSemaphore(value: 0) }
     }
 
     func release(_ c: Call, times: Int = 1) { for _ in 0..<times { gates[c]!.signal() } }
@@ -55,7 +55,10 @@ private final class GatedAgent: AgentClient, JobsBackend, SimilarBackend, Contac
     func similar(_ request: SimilarOp.Request) -> [String: Any] { run(.similar) { SimilarOp.unavailable("fake") } }
     func start(kind: String, request: Data) -> [String: Any] { run(.start) { ["job": "j1"] } }
     func result(job: String) -> [String: Any] { run(.result) { ["pending": true] } }
-    func run(_ request: [String: Any]) -> [String: Any] { run(.contacts) { ["key": "email", "text": "synthetic@example.test"] } }
+    func run(_ request: [String: Any]) -> [String: Any] {
+        let call: Call = (request["op"] as? String) == "choose" ? .contactsChoose : .contacts
+        return run(call) { ["key": "email", "text": "synthetic@example.test"] }
+    }
 }
 
 /// Every reply, by the caller's request number.
@@ -210,23 +213,55 @@ final class NativeLanesTests: XCTestCase {
 
     func testAHeldContactsOpDelaysNoStoreOrOtherLaneOp() throws {
         let store = BankStore(directory: try tempDir(self))
-        let agent = GatedAgent(holding: [.contacts])
+        let agent = GatedAgent(holding: [.contactsChoose])
         let l = lanes(store, agent)
         let replies = Replies()
         l.submit(contactsChoose) { replies.add(0, $0) }
         l.submit(["op": "get"]) { replies.add(1, $0) }
         l.submit(["op": "ping"]) { replies.add(2, $0) }
         l.submit(jobStart) { replies.add(3, $0) }
-        XCTAssertEqual(agent.finished(.contacts), 0, "the contacts op was still held when store ops ran")
+        XCTAssertEqual(agent.finished(.contactsChoose), 0, "the contacts choose op was still held when store ops ran")
         XCTAssertEqual(replies.count(1), 1, "get is answered inline before submit returns")
         XCTAssertEqual(replies.first(1)?["rev"] as? Int, 0)
         XCTAssertEqual(replies.first(2)?["ok"] as? Bool, true)
         XCTAssertEqual(replies.count(0), 0)
         XCTAssertTrue(eventually(agent.hold - 0.5) { replies.count(3) == 1 })
         XCTAssertEqual(replies.first(3)?["job"] as? String, "j1")
-        agent.release(.contacts)
+        agent.release(.contactsChoose)
         XCTAssertTrue(eventually { replies.count(0) == 1 })
         XCTAssertEqual(replies.first(0)?["text"] as? String, "synthetic@example.test")
+    }
+
+    func testShortContactsOpDoesNotWaitBehindChoose() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let agent = GatedAgent(holding: [.contactsChoose])
+        let l = lanes(store, agent)
+        let replies = Replies()
+        l.submit(contactsChoose) { replies.add(0, $0) }
+        l.submit(contactsGet) { replies.add(1, $0) }
+        XCTAssertTrue(eventually(agent.hold - 0.5) { replies.count(1) == 1 },
+                      "short contacts get answered while choose was still held")
+        XCTAssertEqual(agent.finished(.contactsChoose), 0)
+        XCTAssertEqual(replies.count(0), 0)
+        XCTAssertEqual(replies.first(1)?["text"] as? String, "synthetic@example.test")
+        agent.release(.contactsChoose)
+        XCTAssertTrue(eventually { replies.count(0) == 1 })
+    }
+
+    func testShortContactsOpPastItsShortWaitLimitIsAnsweredBusyAndNeverRuns() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let agent = GatedAgent(holding: [.contacts])
+        let l = lanes(store, agent, maxWaits: [.contacts: 0.2])
+        let replies = Replies()
+        l.submit(contactsGet) { replies.add(0, $0) }
+        l.submit(contactsGet) { replies.add(1, $0) }
+        Thread.sleep(forTimeInterval: 0.4)
+        agent.release(.contacts)
+        XCTAssertTrue(eventually { replies.count(0) == 1 && replies.count(1) == 1 })
+        XCTAssertEqual(replies.first(1)?["code"] as? String, "busy", "\(String(describing: replies.first(1)))")
+        XCTAssertEqual(agent.started(.contacts), 1, "a stale short contacts op never reached the agent")
+        XCTAssertEqual(NativeLanes.defaultMaxWaits[.contacts], 15)
+        XCTAssertEqual(NativeLanes.defaultMaxWaits[.contactsChoose], 45)
     }
 
     func testAContactsOpPastTheCapIsAnsweredBusyAndNeverRuns() throws {
@@ -510,6 +545,11 @@ final class NativeLanesTests: XCTestCase {
         for (lane, ops) in table {
             for op in ops { XCTAssertEqual(NativeLanes.lane(for: ["op": op]), lane, op) }
         }
+        XCTAssertEqual(NativeLanes.lane(for: contactsGet), .contacts)
+        XCTAssertEqual(NativeLanes.lane(for: ["op": "contacts", "request": ["op": "list"]]), .contacts)
+        XCTAssertEqual(NativeLanes.lane(for: ["op": "contacts", "request": ["op": "put", "key": "email", "text": "synthetic@example.test"]]), .contacts)
+        XCTAssertEqual(NativeLanes.lane(for: ["op": "contacts", "request": ["op": "import", "items": []]]), .contacts)
+        XCTAssertEqual(NativeLanes.lane(for: contactsChoose), .contactsChoose)
         for odd: Any in [42, NSNull(), [String: Any](), ["op": 7], ["jobFind"]] {
             XCTAssertEqual(NativeLanes.lane(for: odd), .store, "\(odd)")
         }

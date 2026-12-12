@@ -17,8 +17,10 @@ import Foundation
 //   similar  Fill's meaning check, `vani answers similar` in the agent (up to 9 s).
 //   ingest   jobsIngest, `vani jobs ingest` (up to 35 s). Its own lane: behind it a jobMark would
 //            outlive the extension's 10 s, and in front of it nothing it waits for is shared.
-//   contacts `vani contacts` in the agent (up to 8 s for get/put/list/import, up to 45 s for choose).
-//            Its own async lane so slow `choose` calls never block the inline `.store` lane.
+//   contacts `vani contacts` short ops (get/put/list/import, up to 8 s host / 13 s XPC).
+//            Its own async lane with a 15 s wait limit so short lookups never sit behind 45 s choose calls.
+//   contactsChoose `vani contacts` choose ops (up to 45 s host / 50 s XPC).
+//            Its own async lane so slow `choose` calls never block `.store` or short `.contacts` ops.
 //
 // Every lane except store runs on its own serial queue; its reply is handed to `replyQueue` when one
 // is given (the appex's main queue, where Safari's requests have always been completed), else sent
@@ -29,42 +31,45 @@ import Foundation
 // Every request gets exactly one reply.
 public final class NativeLanes: @unchecked Sendable {
     public enum Lane: String, CaseIterable, Sendable {
-        case store, lookup, jobs, similar, ingest, contacts
+        case store, lookup, jobs, similar, ingest, contacts, contactsChoose
     }
 
     /// The lane of a request. Anything that is not an object with a known op (malformed, unknown, an op
     /// this side does not have) is answered from the request alone, so it goes to the store lane.
     public static func lane(for request: Any) -> Lane {
-        guard let op = (request as? [String: Any])?["op"] as? String else { return .store }
+        guard let obj = request as? [String: Any], let op = obj["op"] as? String else { return .store }
         switch op {
         case "jobFind", "jobMark": return .lookup
         case "jobStart", "jobResult": return .jobs
         case "similar": return .similar
         case "jobsIngest": return .ingest
-        case "contacts": return .contacts
+        case "contacts":
+            let sub = (obj["request"] as? [String: Any])?["op"] as? String
+            return sub == "choose" ? .contactsChoose : .contacts
         default: return .store
         }
     }
 
     /// Requests a lane holds, running plus waiting. A request past these is refused at once; one that
     /// waited past maxWaits is refused when its turn comes, so a cap only has to cover a burst.
-    ///   lookup   4: a page and its frames each ask once (content.ts asks one at a time per frame), and
-    ///            a find is about 1 s; under load a hop takes up to 5 s and the 10 s wait refuses the rest.
-    ///   jobs     16: the hop is milliseconds once the agent is up (10 s cold), and a "busy" poll ends the
-    ///            job for the page, so this lane refuses only a runaway.
-    ///   similar  2: 10 s against up to 9 s, but 1 to 4 s is usual; a refusal reads as "did not run".
-    ///   ingest   2: a crawl sends one batch at a time and waits for it.
-    ///   contacts 16: a Fill asks several known keys plus up to 8 choose calls; refuses only a runaway.
-    ///   store    64: the extension's own bound on calls pending on one port (nativeport.ts maxQueued).
+    ///   lookup         4: a page and its frames each ask once (content.ts asks one at a time per frame), and
+    ///                  a find is about 1 s; under load a hop takes up to 5 s and the 10 s wait refuses the rest.
+    ///   jobs           16: the hop is milliseconds once the agent is up (10 s cold), and a "busy" poll ends the
+    ///                  job for the page, so this lane refuses only a runaway.
+    ///   similar        2: 10 s against up to 9 s, but 1 to 4 s is usual; a refusal reads as "did not run".
+    ///   ingest         2: a crawl sends one batch at a time and waits for it.
+    ///   contacts       16: a Fill asks several known keys; refuses only a runaway.
+    ///   contactsChoose 16: a Fill asks up to 8 choose calls; refuses only a runaway.
+    ///   store          64: the extension's own bound on calls pending on one port (nativeport.ts maxQueued).
     public static let defaultLimits: [Lane: Int] = [
-        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16,
+        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 16,
     ]
 
     /// How long a request may wait in its lane before it starts: the extension's deadline for the op
     /// (background.ts: JOB_CALL_MS 10 s for the Jobs and job ops, SIMILAR_MS 10 s, INGEST_CALL_MS 40 s,
-    /// contacts choose 45 s). The store lane runs inline and never waits in a queue of its own.
+    /// contacts short ops 15 s, contacts choose 45 s). The store lane runs inline and never waits in a queue of its own.
     public static let defaultMaxWaits: [Lane: TimeInterval] = [
-        .lookup: 10, .jobs: 10, .similar: 10, .ingest: 40, .contacts: 45,
+        .lookup: 10, .jobs: 10, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 45,
     ]
 
     private final class Queue: @unchecked Sendable {

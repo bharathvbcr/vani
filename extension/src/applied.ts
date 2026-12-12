@@ -17,7 +17,7 @@
 //                    the user sees the question), mark only the job that was offered,
 //                    only when asked
 //   createAppliedFlow the content script's side: ask, show, accept or dismiss
-import { createLock } from "./guards";
+import { createSessionMapStore } from "./sessionstore";
 import type { PageToBackground } from "./messages";
 
 /** internal/joburl.MaxBytes: a longer page URL is not sent, never cut. */
@@ -247,27 +247,19 @@ export interface Broker {
 
 export function createBroker(d: BrokerDeps): Broker {
   const now = d.now ?? Date.now;
-  let memory: Record<string, StoredOffer> = {};
-  const store: OfferStore = d.store ?? { load: async () => memory, save: async v => { memory = v; } };
-  let cache: Record<string, StoredOffer> = {};
   /** Reads and writes of the table run one at a time; a native call never holds the lock. */
-  const locked = createLock();
-
-  async function read(): Promise<Record<string, StoredOffer>> {
-    let m: Record<string, StoredOffer>;
-    try { m = await store.load(); } catch { m = cache; } // storage failing must not lose the offers this worker holds
-    const live: Record<string, StoredOffer> = {};
-    for (const [k, e] of Object.entries(m ?? {})) {
-      if (e && typeof e.expires === "number" && e.expires > now() && e.offer && typeof e.offer.key === "string") live[k] = e;
-    }
-    return live;
-  }
-
-  async function write(m: Record<string, StoredOffer>): Promise<void> {
-    const keep = Object.entries(m).sort((a, b) => b[1].expires - a[1].expires).slice(0, MAX_OFFERS);
-    cache = Object.fromEntries(keep);
-    try { await store.save(cache); } catch { /* the in-memory copy still serves this worker */ }
-  }
+  const table = createSessionMapStore<StoredOffer>({
+    store: d.store,
+    maxEntries: MAX_OFFERS,
+    sanitize: raw => {
+      const e = raw as Partial<StoredOffer> | null;
+      if (e && typeof e.expires === "number" && e.expires > now() && e.offer && typeof e.offer.key === "string") {
+        return e as StoredOffer;
+      }
+      return null;
+    },
+    sortKey: e => e.expires,
+  });
 
   const slot = (tabId: number | undefined): string | null => (tabId === undefined || !Number.isInteger(tabId) ? null : String(tabId));
 
@@ -282,7 +274,7 @@ export function createBroker(d: BrokerDeps): Broker {
         return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
       }
       if (!outcome.ok) return { error: outcome.error, code: outcome.code };
-      await locked(async () => {
+      await table.withLock(async ({ read, write }) => {
         const m = await read();
         delete m[k];
         if (outcome.ok && outcome.offer) m[k] = { offer: outcome.offer, expires: now() + OFFER_TTL_MS };
@@ -293,11 +285,11 @@ export function createBroker(d: BrokerDeps): Broker {
     async pending(tabId) {
       const k = slot(tabId);
       if (k === null) return null;
-      return locked(async () => (await read())[k]?.offer ?? null);
+      return (await table.get(k))?.offer ?? null;
     },
     async mark(tabId) {
       const k = slot(tabId);
-      const offer = k === null ? null : await locked(async () => (await read())[k]?.offer ?? null);
+      const offer = k === null ? null : (await table.get(k))?.offer ?? null;
       if (k === null || !offer) return { error: "there is nothing to mark", code: "no_offer" };
       let r: unknown;
       try { r = await d.native({ op: "jobMark", key: offer.key }); } catch {
@@ -305,7 +297,7 @@ export function createBroker(d: BrokerDeps): Broker {
       }
       const o = typeof r === "object" && r !== null ? r as Record<string, unknown> : {};
       if (o.ok === true && o.mark === "applied" && o.key === offer.key) {
-        await locked(async () => {
+        await table.withLock(async ({ read, write }) => {
           const m = await read();
           if (m[k]?.offer.key === offer.key) delete m[k]; // a newer offer for this tab stays
           await write(m);
@@ -318,7 +310,7 @@ export function createBroker(d: BrokerDeps): Broker {
     async dismiss(tabId) {
       const k = slot(tabId);
       if (k === null) return;
-      await locked(async () => {
+      await table.withLock(async ({ read, write }) => {
         const m = await read();
         delete m[k];
         await write(m);

@@ -392,20 +392,36 @@ export async function readBody(res: Response, max: number): Promise<string> {
   return new TextDecoder().decode(all);
 }
 
+/** Remaining request timeout clamped to `deadline`, or `null` when the crawl deadline has elapsed. */
+function clampTimeoutToDeadline(timeoutMs: number, deadline: number): { ms: number; clampedToDeadline: boolean } | null {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return null;
+  const bounded = Math.max(0, timeoutMs);
+  return remaining <= bounded
+    ? { ms: remaining, clampedToDeadline: true }
+    : { ms: bounded, clampedToDeadline: false };
+}
+
 /** One bounded request: paced, timed out, retried on 429/5xx, its body size checked, its JSON parsed. */
 async function requestJson(ctx: Ctx, url: string, init: RequestInit): Promise<unknown> {
+  const deadlineStop = () => new Stop(deadlineNote(ctx.opts.deadlineMs ?? DEFAULT_DEADLINE_MS));
   for (let attempt = 0; ; attempt++) {
     if (ctx.opts.signal?.aborted) throw new Stop("stopped");
     if (ctx.requests > 0) await ctx.http.sleep(attempt > 0 ? ctx.opts.delayMs * 4 * attempt : ctx.opts.delayMs);
     if (ctx.opts.signal?.aborted) throw new Stop("stopped");
-    if (Date.now() >= ctx.deadline) throw new Stop(`stopped at the crawl's time limit of ${Math.round((ctx.opts.deadlineMs ?? 0) / 60_000)} min`);
+    const timeout = clampTimeoutToDeadline(ctx.opts.timeoutMs, ctx.deadline);
+    if (!timeout) throw deadlineStop();
     // Checked after the pause and counted with no await in between, so parallel workers cannot overshoot it.
     if (ctx.requests >= ctx.opts.maxRequests) throw new Stop(`stopped at the limit of ${ctx.opts.maxRequests} requests`);
     ctx.requests++;
     const ac = new AbortController();
     const onAbort = () => ac.abort();
     ctx.opts.signal?.addEventListener("abort", onAbort);
-    const timer = setTimeout(() => ac.abort(), ctx.opts.timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ac.abort();
+    }, timeout.ms);
     let res: Response;
     let body: string;
     try {
@@ -413,6 +429,7 @@ async function requestJson(ctx: Ctx, url: string, init: RequestInit): Promise<un
       body = res.ok ? await readBody(res, MAX_BODY_BYTES) : "";
     } catch (e) {
       if (ctx.opts.signal?.aborted) throw new Stop("stopped");
+      if ((timedOut && timeout.clampedToDeadline) || Date.now() >= ctx.deadline) throw deadlineStop();
       if (e instanceof TooLarge) throw e; // the same answer again would be as large
       if (attempt < MAX_RETRIES) continue;
       throw new Error(ac.signal.aborted ? `timed out after ${ctx.opts.timeoutMs} ms` : `request failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -820,13 +837,19 @@ const fingerprint = (jobs: readonly PageJob[]): string => `${jobs.length}|${jobs
 
 const POSTING_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const POSTING_PATH_WORD = /\b(jobs?|careers?|positions?|openings?|apply|postings?|opportunities)\b/i;
+const WORKABLE_SHORTCODE_PATH = /^\/(?:[^/]+\/)?j\/[A-Za-z0-9]{4,}(?:\/|$)/i;
 const SENSITIVE_PATH_SEGMENT = /^(account|accounts|admin|api|auth|billing|graphql|login|logout|messages|oauth|profile|session|sessions|settings|signin|sign-in|signout|sign-out)$/i;
 const NON_POSTING_PATH = /\/(?:premium|talent\/job-posting-redirect|jobs-tracker|jobs\/preferences|explore-career-insights)(?:\/|$)/i;
 
+/** True when `path` matches a Workable shortcode posting path (`/j/<shortcode>` or `/<company>/j/<shortcode>`). */
+export function isWorkableShortcodePath(path: string): boolean {
+  return WORKABLE_SHORTCODE_PATH.test(path.replace(/\/{2,}/g, "/"));
+}
+
 /**
  * True when `rawUrl` is an http(s) URL without credentials whose path looks like a job posting
- * (matches `namesPosting` ID/UUID patterns or `isJobLink` path keywords) and avoids sensitive
- * account/API/auth/billing/admin/settings paths.
+ * (matches `namesPosting` ID/UUID/Workable-shortcode patterns or `isJobLink` path keywords) and
+ * avoids sensitive account/API/auth/billing/admin/settings paths.
  */
 export function isAllowedPostingUrl(rawUrl: string): boolean {
   let u: URL;
@@ -850,7 +873,8 @@ export function isAllowedPostingUrl(rawUrl: string): boolean {
   const hasPostingId =
     ID_PARAMS.some(p => (u.searchParams.get(p) ?? "").trim() !== "") ||
     /^\d+$/.test((u.searchParams.get("currentJobId") ?? "").trim()) ||
-    rawPath.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || POSTING_UUID.test(seg));
+    rawPath.split("/").some(seg => /^\d+$/.test(seg) || /\d{4,}/.test(seg) || POSTING_UUID.test(seg)) ||
+    isWorkableShortcodePath(rawPath);
   return hasPostingId || POSTING_PATH_WORD.test(rawPath);
 }
 
@@ -925,12 +949,15 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
   let unread = 0;
   /** The largest count of its jobs the board gave on any page walked. */
   let expected: number | undefined;
+  const recordDeadlineStop = (): void => {
+    stoppedByBudget = true;
+    complete = false;
+    const msg = deadlineNote(deadlineMs);
+    if (!notes.includes(msg)) notes.push(msg);
+  };
   const budgetHit = (needAction: boolean): boolean => {
     if (Date.now() >= deadline) {
-      stoppedByBudget = true;
-      complete = false;
-      const msg = deadlineNote(deadlineMs);
-      if (!notes.includes(msg)) notes.push(msg);
+      recordDeadlineStop();
       return true;
     }
     if (needAction && actions >= maxRequests) {
@@ -984,17 +1011,29 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
       if (budgetHit(true)) break;
       if (step.kind === "load") {
         if (!deps.load) { notes.push("this page's next page is a separate page, which cannot be read here"); break; }
+        const timeout = clampTimeoutToDeadline(options.timeoutMs ?? 15_000, deadline);
+        if (!timeout) { recordDeadlineStop(); break; }
         const ac = new AbortController();
         const onAbort = () => ac.abort();
         options.signal?.addEventListener("abort", onAbort);
-        const timer = setTimeout(() => ac.abort(), options.timeoutMs ?? 15_000);
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          ac.abort();
+        }, timeout.ms);
         try {
           actions++;
           requests++;
           cur = await deps.load(step.url, ac.signal);
           url = step.url;
         } catch (e) {
-          notes.push(options.signal?.aborted ? "stopped" : `page ${pages + 1} could not be loaded: ${e instanceof Error ? e.message : String(e)}`);
+          if (options.signal?.aborted) {
+            notes.push("stopped");
+          } else if ((timedOut && timeout.clampedToDeadline) || Date.now() >= deadline) {
+            recordDeadlineStop();
+          } else {
+            notes.push(`page ${pages + 1} could not be loaded: ${e instanceof Error ? e.message : String(e)}`);
+          }
           break;
         } finally {
           clearTimeout(timer);
@@ -1060,10 +1099,16 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
         break;
       }
       if (budgetHit(true)) break;
+      const timeout = clampTimeoutToDeadline(timeoutMs, deadline);
+      if (!timeout) { recordDeadlineStop(); break; }
       const ac = new AbortController();
       const onAbort = () => ac.abort();
       options.signal?.addEventListener("abort", onAbort);
-      const timer = setTimeout(() => ac.abort(), timeoutMs);
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        ac.abort();
+      }, timeout.ms);
       let detailDoc: Document | null = null;
       let fetchErr = false;
       try {
@@ -1079,6 +1124,10 @@ export async function crawlPages(doc: Document, pageUrl: string, deps: PageDeps,
       if (options.signal?.aborted) {
         if (!notes.includes("stopped")) notes.push("stopped");
         complete = false;
+        break;
+      }
+      if ((fetchErr || !detailDoc) && ((timedOut && timeout.clampedToDeadline) || Date.now() >= deadline)) {
+        recordDeadlineStop();
         break;
       }
       done++;
