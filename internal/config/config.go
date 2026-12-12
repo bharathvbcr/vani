@@ -255,6 +255,23 @@ func (c Config) AdvanceWorkers() int {
 	return c.AdvanceConcurrency
 }
 
+// DevPrismWorkers is the bounded DevPrism scorer pool ceiling:
+// devprism.max_workers when set, otherwise AdvanceWorkers(), capped at
+// MaxAdvanceConcurrency.
+func (c Config) DevPrismWorkers() int {
+	n := c.DevPrism.MaxWorkers
+	if n == 0 {
+		n = c.AdvanceWorkers()
+	}
+	if n < 1 {
+		return 1
+	}
+	if n > MaxAdvanceConcurrency {
+		return MaxAdvanceConcurrency
+	}
+	return n
+}
+
 // PageInterval is PageIntervalMS as a duration; zero means no wait.
 func (c Config) PageInterval() time.Duration {
 	return time.Duration(c.PageIntervalMS) * time.Millisecond
@@ -634,8 +651,9 @@ func (l LLM) Prices() (input, output int64, err error) {
 
 // DevPrism locates the deterministic resume tools.
 type DevPrism struct {
-	Binary    string `json:"binary"`
-	ToolsHash string `json:"tools_hash"`
+	Binary     string `json:"binary"`
+	ToolsHash  string `json:"tools_hash"`
+	MaxWorkers int    `json:"max_workers,omitempty"`
 }
 
 // RankPenalty demotes a kept posting whose triage slot reads one of Values.
@@ -1587,6 +1605,9 @@ func (c Config) Validate() error {
 	}
 	if c.AdvanceConcurrency < 0 || c.AdvanceConcurrency > MaxAdvanceConcurrency {
 		add("advance_concurrency %d must be within 0..%d (0 means %d)", c.AdvanceConcurrency, MaxAdvanceConcurrency, DefaultAdvanceConcurrency)
+	}
+	if c.DevPrism.MaxWorkers < 0 || c.DevPrism.MaxWorkers > MaxAdvanceConcurrency {
+		add("devprism.max_workers %d must be within 0..%d (0 means advance_concurrency)", c.DevPrism.MaxWorkers, MaxAdvanceConcurrency)
 	}
 	switch c.Decide.ShadowMode {
 	case "", ShadowModeSample:
