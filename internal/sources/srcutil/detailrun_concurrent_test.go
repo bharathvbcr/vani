@@ -1425,10 +1425,6 @@ func TestDetailStepAdaptiveConcurrencyThrottlesAndRampsUp(t *testing.T) {
 				w.WriteHeader(http.StatusTooManyRequests)
 				return
 			}
-		case idx >= 1 && idx <= 3:
-			if wave0PeersDone.Add(1) == 3 {
-				wave0Once.Do(func() { close(wave0Ready) })
-			}
 		case idx >= 4 && idx <= 6:
 			for {
 				prev := maxThrottled.Load()
@@ -1471,7 +1467,14 @@ func TestDetailStepAdaptiveConcurrencyThrottlesAndRampsUp(t *testing.T) {
 
 	client := srv.Client()
 	doer := doerFunc(func(ctx context.Context, req *http.Request) (*http.Response, error) {
-		return client.Do(req.WithContext(ctx))
+		resp, err := client.Do(req.WithContext(ctx))
+		var idx int
+		if _, serr := fmt.Sscanf(req.URL.Path, "/detail/%d", &idx); serr == nil && idx >= 1 && idx <= 3 {
+			// The peers' 200s reach the client late, as a loaded host may
+			// deliver them: row 0's 429s must still not land before them.
+			time.Sleep(30 * time.Millisecond)
+		}
+		return resp, err
 	})
 
 	d := DetailStep{
@@ -1482,6 +1485,13 @@ func TestDetailStepAdaptiveConcurrencyThrottlesAndRampsUp(t *testing.T) {
 			}
 			if err := GetJSON(ctx, doer, fmt.Sprintf("%s/detail/%d", srv.URL, i), &body); err != nil {
 				return nil, err
+			}
+			// Rows 1..3 signal once the client has processed their 200s
+			// (GetJSON has reported the status to the gate), not when their
+			// handlers ran: row 0's 429s must land after the peers' 200s.
+			// Not in Accepted: row 0 keeps rows 1..3 from committing.
+			if i >= 1 && i <= 3 && wave0PeersDone.Add(1) == 3 {
+				wave0Once.Do(func() { close(wave0Ready) })
 			}
 			return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", body.ID))}, nil
 		},
