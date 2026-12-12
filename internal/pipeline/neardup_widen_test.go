@@ -592,6 +592,12 @@ func dupRecWithText(t *testing.T, kind, desc string) *dupRec {
 func TestContainment(t *testing.T) {
 	jd := words("duty", 200)
 	long := words("duty", 1200) // past the window
+	repWord := strings.Repeat("apply ", NearDupContainMinWords+20)
+	repPhrase := strings.Repeat("alpha beta gamma delta epsilon zeta ", 25)
+	// A cycle of k >= NearDupShingleWords distinct words repeated 3 times has
+	// 3*k >= NearDupContainMinWords words and exactly k distinct shingles.
+	belowFloor := strings.Repeat(words("cyc", NearDupContainMinShingles-1), 3)
+	atFloor := strings.Repeat(words("cyc", NearDupContainMinShingles), 3)
 	pad := func(n int) string {
 		var b strings.Builder
 		for i := 0; b.Len() < n; i++ {
@@ -620,6 +626,20 @@ func TestContainment(t *testing.T) {
 		{"400-word board excerpt of a 900-word employer text", words("duty", 400), words("duty", 900), 1, 0},
 		{"windows under NearDupContainMinWords", words("wrapper", 40) + words("duty", NearDupContainMinWords-41), words("duty", NearDupContainMinWords-41), 0, 0.01},
 		{"employer text past the full-text bound", pad(NearDupFullTextMaxBytes+1024) + jd, jd, 0, 0.01},
+		// Distinct-shingle floor: low-entropy text cannot pass containment in either direction.
+		// In the asymmetric cases the high-entropy side still scores its small overlap
+		// against the low-entropy full text, so the score stays well under 0.5 instead of 1.00.
+		{"repeated single word in employer window", words("other", 200) + repWord, repWord, 0, 0.5},
+		{"repeated single word in board window", repWord, words("other", 150) + repWord, 0, 0.5},
+		{"repeated short phrase in employer window", words("other", 200) + repPhrase, repPhrase, 0, 0.5},
+		{"repeated short phrase in board window", repPhrase, words("other", 150) + repPhrase, 0, 0.5},
+		{"employer window one shingle under NearDupContainMinShingles", words("other", 200) + belowFloor, belowFloor, 0, 0.5},
+		{"board window one shingle under NearDupContainMinShingles", belowFloor, words("other", 150) + belowFloor, 0, 0.5},
+		{"both windows under NearDupContainMinShingles: repeated single word", repWord, repWord, 0, 0.01},
+		{"both windows under NearDupContainMinShingles: repeated short phrase", repPhrase, repPhrase, 0, 0.01},
+		{"both windows one shingle under NearDupContainMinShingles", belowFloor, belowFloor, 0, 0.01},
+		{"employer window at NearDupContainMinShingles", words("other", 200) + atFloor, atFloor, 1, 0},
+		{"board window at NearDupContainMinShingles", atFloor, words("other", 150) + atFloor, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := dupRecWithText(t, "dc", tc.a), dupRecWithText(t, "gh", tc.b)
@@ -637,6 +657,24 @@ func TestContainment(t *testing.T) {
 		if shareIn(dupRecWithText(t, "dc", jd).shingle, r.fullText()) != 0 || shareIn(nil, dupRecWithText(t, "dc", jd).fullText()) != 0 {
 			t.Fatal("a share against nothing is not 0")
 		}
+	}
+	// Defense in depth: shareIn enforces NearDupContainMinShingles directly,
+	// and containment skips fullText when a window has too few distinct shingles.
+	for _, desc := range []string{repWord, repPhrase, belowFloor} {
+		low := dupRecWithText(t, "dc", desc)
+		if len(low.shingle) >= NearDupContainMinShingles {
+			t.Fatalf("test fixture has %d shingles, want under %d", len(low.shingle), NearDupContainMinShingles)
+		}
+		if got := shareIn(low.shingle, low.fullText()); got != 0 {
+			t.Fatalf("shareIn(%d shingles) = %.3f, want 0", len(low.shingle), got)
+		}
+	}
+	boardLow, empLow := dupRecWithText(t, "dc", repWord), dupRecWithText(t, "gh", repPhrase)
+	if got := containment(boardLow, empLow); got != 0 {
+		t.Fatalf("containment(low, low) = %.3f, want 0", got)
+	}
+	if boardLow.fullDone || empLow.fullDone {
+		t.Fatalf("containment computed fullText despite failing distinct-shingle floor (board=%v emp=%v)", boardLow.fullDone, empLow.fullDone)
 	}
 }
 
