@@ -183,10 +183,13 @@ export function postingKey(doc: Document, href: string): string {
   const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
   const bodyText = body?.textContent ?? "";
   const meta = (p: string) => doc.querySelector(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
+  const liMarker = isLinkedInHost(hostFromHref(href)) || doc.querySelector('[data-sdui-screen*="SemanticJobDetails"]') !== null
+    ? linkedInPostingMarker(doc)
+    : "";
   // Length and opening together: two postings' bodies rarely agree on both.
   return [
     href, doc.title ?? "", clean(doc.querySelector(RENDERED_TITLE)?.textContent), clean(doc.querySelector(RENDERED_ID)?.textContent),
-    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, linkedInPostingMarker(doc),
+    bodyText.length, bodyText.slice(0, 200), ld, meta("og:title"), meta("og:description").length, liMarker,
   ].join("\n");
 }
 

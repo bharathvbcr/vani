@@ -820,6 +820,14 @@ function getUi(): Ui {
   return u;
 }
 
+/** Tear down the shadow host, timers, and observers once dock, notices, and overlay are all empty. */
+function destroyIdleUi(): void {
+  if (!ui) return;
+  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0) return;
+  ui.destroy();
+  ui = null;
+}
+
 function details(): HTMLDetailsElement {
   const d = document.createElement("details");
   d.className = "card";
@@ -913,6 +921,11 @@ function ensurePanel(reopen = false): void {
 
 /** The cards that hold an offer, a note or a result, stacked above the dock; each key keeps one card. */
 const notices = createNoticeStack(() => getUi().notices);
+const rawNoticePut = notices.put;
+notices.put = (key, card) => {
+  rawNoticePut(key, card);
+  if (!card) destroyIdleUi();
+};
 
 function putNotice(key: string, card: HTMLElement | null): void {
   notices.put(key, card);
@@ -1110,6 +1123,7 @@ function dismissPanel(): void {
   listEl = null;
   listBadge = null;
   panelDismissed = true; // scans leave it closed until the route changes or Vani is asked for
+  destroyIdleUi();
 }
 
 /** The panel's badge slot: the portal while nothing is open, "Draft open" while a draft or Suggest holds the list (a minimised panel still says so). */
@@ -2217,8 +2231,9 @@ function showFieldTooltip(target: HTMLElement): void {
   const fillType = target.getAttribute("data-vani-fill");
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
+  tipEl?.remove();
+  tipEl = null;
   const u = getUi();
-  hideFieldTooltip();
   tipEl = tooltip(document, fillType === "ok" ? "Confident" : "Review", why);
   u.overlay.append(tipEl);
   const rect = frameRectInWindow(target, window);
@@ -2232,8 +2247,10 @@ function showFieldTooltip(target: HTMLElement): void {
 }
 
 function hideFieldTooltip(): void {
-  tipEl?.remove();
+  if (!tipEl) return;
+  tipEl.remove();
   tipEl = null;
+  destroyIdleUi();
 }
 
 const tooltipDocs = new WeakSet<Document>();
@@ -2332,6 +2349,7 @@ function closeResumeOverlay(): void {
   URL.revokeObjectURL(resumeView.url);
   resumeView.back.remove();
   resumeView = null;
+  destroyIdleUi();
 }
 
 /**
@@ -2557,6 +2575,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
 
 if (!window.__vaniApply && !coveredByParent()) {
   window.__vaniApply = true;
+  watchUploads(document); // the owner's own uploads count as attached in the audit even when the page clears the input
   tracker = createTracker({
     doc: document,
     host: location.hostname,

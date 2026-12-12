@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanControls, section, tooltip, boardCard,
+  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 
@@ -877,5 +877,128 @@ describe("scanControls", () => {
       pg.lists.primary.push(back, sub);
       expect(scan(pg).map(c => c.weight)).toEqual([PRIMARY_WEIGHT, PRIMARY_WEIGHT]);
     } finally { pg.end(); }
+  });
+
+  test("skips BUTTON_SELECTOR and FIELD_SELECTOR queries when currentBox has zero primary overlap", () => {
+    const pg = livePage();
+    try {
+      const queried: string[] = [];
+      let secondaryRectReads = 0;
+      const d = pg.doc as unknown as Record<string, unknown>;
+      const origQsa = d["querySelectorAll"] as (s: string) => PageEl[];
+      const secBtn = btn("Cancel", 100, 100, 80, 30);
+      const origRect = secBtn.getBoundingClientRect.bind(secBtn);
+      secBtn.getBoundingClientRect = () => { secondaryRectReads++; return origRect(); };
+      pg.lists.primary.push(btn("Next", 30, 30, 120, 40, "BUTTON", { type: "submit" })); // top-left, clear of bottom-right dock
+      pg.lists.buttons.push(secBtn);
+      pg.lists.fields.push(btn("", 200, 200, 150, 30, "INPUT"));
+      d["querySelectorAll"] = (sel: string) => { queried.push(sel); return origQsa(sel); };
+
+      const host = new FakeNode("div") as unknown as Element;
+      const brBox: Box = { left: 884, top: 584, right: 1264, bottom: 784 };
+      const clear = scanControls(pg.doc, view, host, { currentBox: brBox });
+      expect(clear.map(c => c.weight)).toEqual([PRIMARY_WEIGHT]);
+      expect(queried).toEqual([PRIMARY_SELECTOR, WORDED_SELECTOR]);
+      expect(secondaryRectReads).toBe(0);
+
+      // When currentBox DOES overlap the primary action, secondary passes run for tie-breaking.
+      queried.length = 0;
+      const tlBox: Box = { left: 16, top: 16, right: 396, bottom: 216 };
+      const overlapped = scanControls(pg.doc, view, host, { currentBox: tlBox });
+      expect(queried).toEqual([PRIMARY_SELECTOR, WORDED_SELECTOR, BUTTON_SELECTOR, FIELD_SELECTOR]);
+      expect(secondaryRectReads).toBe(1);
+      expect(overlapped.length).toBe(3);
+    } finally { pg.end(); }
+  });
+});
+
+describe("scanBars and visibility lifecycle", () => {
+  test("scanBars calls getComputedStyle at most once per shared ancestor across all six hit-test points", () => {
+    const { doc } = fakeDoc();
+    const d = doc as unknown as Record<string, unknown>;
+    const sharedParent = new FakeNode("div");
+    const sharedGrandparent = new FakeNode("header");
+    sharedGrandparent.rect = rectAt(0, 0, 1280, 64);
+    sharedGrandparent.append(sharedParent);
+    const leafA = new FakeNode("span");
+    const leafB = new FakeNode("span");
+    sharedParent.append(leafA, leafB);
+    // Wire parentElement (FakeNode uses .parent)
+    const wireParents = (n: FakeNode) => {
+      for (const c of n.children) {
+        (c as unknown as { parentElement: FakeNode | null }).parentElement = n;
+        wireParents(c);
+      }
+    };
+    (sharedGrandparent as unknown as { parentElement: FakeNode | null }).parentElement = null;
+    wireParents(sharedGrandparent);
+
+    d["elementsFromPoint"] = (x: number) => (x < 640 ? [leafA] : [leafB]);
+    const styleCalls = new Map<unknown, number>();
+    const view = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      getComputedStyle: (el: unknown) => {
+        styleCalls.set(el, (styleCalls.get(el) ?? 0) + 1);
+        return { position: el === sharedGrandparent ? "fixed" : "static" };
+      },
+    } as unknown as Window;
+
+    const bars = scanBars(doc, view, new FakeNode("div") as unknown as Element);
+    expect(bars).toEqual([{ left: 0, top: 0, right: 1280, bottom: 64 }]);
+    expect(styleCalls.get(sharedParent)).toBe(1);
+    expect(styleCalls.get(sharedGrandparent)).toBe(1);
+    expect(styleCalls.get(leafA)).toBe(1);
+    expect(styleCalls.get(leafB)).toBe(1);
+  });
+
+  test("pauses placement scans while doc.hidden is true or dock is empty, resumes on visibilitychange, and destroy removes all observers and listeners", () => {
+    const pg = livePage();
+    const docListeners = new Map<string, Set<() => void>>();
+    const d = pg.doc as unknown as Record<string, unknown>;
+    d["addEventListener"] = (t: string, fn: () => void) => { (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn); };
+    d["removeEventListener"] = (t: string, fn: () => void) => { docListeners.get(t)?.delete(fn); };
+    let moDisconnected = 0;
+    let roDisconnected = 0;
+    const realMO = (globalThis as Record<string, unknown>)["MutationObserver"];
+    const realRO = (globalThis as Record<string, unknown>)["ResizeObserver"];
+    class TrackMO { constructor(_cb: () => void) {} observe(): void {} disconnect(): void { moDisconnected++; } }
+    class TrackRO { constructor(_cb: () => void) {} observe(): void {} disconnect(): void { roDisconnected++; } }
+    (globalThis as Record<string, unknown>)["MutationObserver"] = TrackMO;
+    (globalThis as Record<string, unknown>)["ResizeObserver"] = TrackRO;
+    try {
+      d["hidden"] = true;
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      pg.advance(3200);
+      expect(pg.queries.primary).toBe(0);
+
+      // Becoming visible resumes checks via visibilitychange.
+      d["hidden"] = false;
+      for (const fn of [...(docListeners.get("visibilitychange") ?? [])]) fn();
+      pg.advance(32);
+      expect(pg.queries.primary).toBe(1);
+
+      // Emptying the dock pauses safety-interval scans.
+      asNode(p.el).remove();
+      const beforeEmpty = pg.queries.primary;
+      pg.advance(3200);
+      expect(pg.queries.primary).toBe(beforeEmpty);
+
+      // destroy() cleans up timers, both MutationObservers, ResizeObserver, scroll, resize, and visibilitychange.
+      ui.destroy();
+      expect(pg.intervals.size).toBe(0);
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+      expect(pg.listeners.get("resize")?.size ?? 0).toBe(0);
+      expect(docListeners.get("visibilitychange")?.size ?? 0).toBe(0);
+      expect(moDisconnected).toBe(2);
+      expect(roDisconnected).toBe(1);
+    } finally {
+      (globalThis as Record<string, unknown>)["MutationObserver"] = realMO;
+      (globalThis as Record<string, unknown>)["ResizeObserver"] = realRO;
+      pg.end();
+    }
   });
 });

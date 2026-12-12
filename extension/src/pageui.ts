@@ -404,6 +404,7 @@ export const FIELD_SELECTOR = 'input:not([type="hidden"]), select, textarea';
 /** On-screen elements weighed per pass (the bound); the most elements one pass walks (a wording read each); and the rectangle reads one check makes in all, on screen or not. */
 const MAX_EXAMINED = 1500;
 const MAX_LOOKED_AT = 6000;
+const MAX_PRIMARY_RECT_READS = 400;
 const MAX_RECT_READS = 2000;
 /** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
 export const PERSON_EVENT = "vani-person";
@@ -425,24 +426,30 @@ function labelOf(el: Element): string {
 const isLink = (el: Element): boolean => el.tagName === "A" && el.getAttribute("role") !== "button";
 const primaryOf = (el: Element): boolean => !isLink(el) && isPrimaryLabel(labelOf(el), el.getAttribute("type") ?? "", el.getAttribute("data-automation-id") ?? "");
 
+export interface ScanControlsOptions {
+  /** Current dock rectangle; when supplied and no primary action overlaps it, secondary tie-breaker passes are skipped. */
+  currentBox?: Box | null;
+  /** Skip secondary tie-breaker passes unconditionally (e.g. a dragged dock, where decideDock only checks primary overlap). */
+  primaryOnly?: boolean;
+}
+
 /**
  * The controls in view, weighed. Primary actions first, in two passes of their own so one that comes late in a long page is
  * still found: the selector of submit buttons and Workday's footer ids, then every button whose wording reads as Next, Continue,
  * Submit... (looked at by wording before its rectangle is read). Then buttons and links styled as buttons, then fields, as
- * tie-breakers only. At most MAX_EXAMINED on-screen elements are weighed per pass, MAX_LOOKED_AT walked per pass, and
- * MAX_RECT_READS rectangles read in all (the primary passes read only the rectangles of what is worded or marked as primary, so
- * they come first and are never starved); an element off screen costs a read but is not counted against the bound on those weighed.
+ * tie-breakers only. When `opts.currentBox` is given and no primary action overlaps it (or `opts.primaryOnly` is true), the
+ * secondary passes are skipped because `decideDock` only moves on primary overlap.
  */
-export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element): AvoidControl[] {
+export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element, opts?: ScanControlsOptions): AvoidControl[] {
   const vw = doc.documentElement?.clientWidth || view.innerWidth;
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
   let reads = 0;
-  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean): void => {
+  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number): void => {
     let onScreen = 0;
     const n = Math.min(list.length, MAX_LOOKED_AT);
-    for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < MAX_RECT_READS && out.length < MAX_AVOID_CONTROLS; i++) {
+    for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < readCap && out.length < MAX_AVOID_CONTROLS; i++) {
       const el = list[i]!;
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
@@ -458,10 +465,16 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
       out.push({ box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, weight: primary ? PRIMARY_WEIGHT : base });
     }
   };
-  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false);
-  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true);
-  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false);
-  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false);
+  pass(Array.from(doc.querySelectorAll(PRIMARY_SELECTOR)), CONTROL_WEIGHT, false, MAX_PRIMARY_RECT_READS);
+  pass(Array.from(doc.querySelectorAll(WORDED_SELECTOR)), CONTROL_WEIGHT, true, MAX_PRIMARY_RECT_READS);
+  if (opts?.primaryOnly) return out;
+  if (opts?.currentBox) {
+    const maxArea = vw * vh * MAX_CONTROL_SHARE;
+    const primaries = boundControls(out).filter(c => (c.box.right - c.box.left) * (c.box.bottom - c.box.top) <= maxArea);
+    if (overlapOf(opts.currentBox, primaries).primary <= 0) return out;
+  }
+  pass(Array.from(doc.querySelectorAll(BUTTON_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS);
+  pass(Array.from(doc.querySelectorAll(FIELD_SELECTOR)), CONTROL_WEIGHT, false, MAX_RECT_READS);
   return out;
 }
 
@@ -471,19 +484,21 @@ export function scanBars(doc: Document, view: Window, host: Element): Box[] {
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const bars: Box[] = [];
   const seen = new Set<Element>();
+  const visited = new Set<Element>();
   for (const y of [3, vh - 4]) {
     for (const x of [vw * 0.25, vw * 0.5, vw * 0.75]) {
       for (const hit of doc.elementsFromPoint(x, y).slice(0, 6)) {
         if (hit === host || host.contains(hit)) continue;
         let el: Element | null = hit;
         for (let depth = 0; el && el !== doc.documentElement && el !== doc.body && depth < 12; depth++, el = el.parentElement) {
+          if (seen.has(el)) break;
+          if (visited.has(el)) continue;
+          visited.add(el);
           const pos = view.getComputedStyle(el).position;
           if (pos !== "fixed" && pos !== "sticky") continue;
-          if (!seen.has(el)) {
-            seen.add(el);
-            const r = el.getBoundingClientRect();
-            bars.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
-          }
+          seen.add(el);
+          const r = el.getBoundingClientRect();
+          bars.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
           break;
         }
       }
@@ -598,12 +613,30 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     if (!yielded && !folded) full = size;
     const stackWidth = stack.getBoundingClientRect().width;
     if (dragged) setSide(pos.right + stackWidth / 2 > vw / 2 ? "left" : "right");
+    const effectiveSize = yielded && full ? full : size;
+    const bars = scanBars(doc, view, host);
+    let scanOpts: ScanControlsOptions;
+    if (dragged) {
+      scanOpts = { primaryOnly: true };
+    } else if (positive(vw) && positive(vh)) {
+      const effStackWidth = positive(stackWidth) ? stackWidth : effectiveSize.width;
+      const lifts = barLifts(vw, vh, bars);
+      const roomX = vw - effStackWidth;
+      const roomY = vh - effectiveSize.height;
+      const curCorner: Corner = corner ?? CORNERS[0]!;
+      const curSide: Side = curCorner === "br" || curCorner === "tr" ? "right" : "left";
+      const curBottom = curCorner === "br" || curCorner === "bl" ? DOCK_MARGIN + lifts.bottom : roomY - DOCK_MARGIN - lifts.top;
+      const curRight = curSide === "right" ? DOCK_MARGIN : roomX - DOCK_MARGIN;
+      scanOpts = { currentBox: contentBox(vw, vh, clampInset(curRight, roomX), clampInset(curBottom, roomY), curSide, effectiveSize, effStackWidth) };
+    } else {
+      scanOpts = {};
+    }
     const input: AvoidInput = {
       viewport: { width: vw, height: vh },
-      size: yielded && full ? full : size,
+      size: effectiveSize,
       stackWidth,
-      controls: scanControls(doc, view, host),
-      bars: scanBars(doc, view, host),
+      controls: scanControls(doc, view, host, scanOpts),
+      bars,
       current: corner,
       dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
     };
@@ -647,16 +680,17 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   let trailing: number | undefined;
   let lastRun = 0;
   const schedule = (): void => {
-    if (destroyed || frame || !view) return;
+    if (destroyed || frame || !view || doc.hidden) return;
     frame = view.requestAnimationFrame(() => { frame = 0; lastRun = Date.now(); check(); });
   };
   /** A scroll or resize fires continuously: look at most once per SCROLL_CHECK_MS, and once more when it stops. */
   const throttled = (): void => {
+    if (destroyed || doc.hidden) return;
     const wait = lastRun + SCROLL_CHECK_MS - Date.now();
     if (wait <= 0) schedule(); else later(wait);
   };
   const later = (ms: number): void => {
-    if (trailing !== undefined || !view) return;
+    if (trailing !== undefined || !view || doc.hidden) return;
     trailing = view.setTimeout(() => { trailing = undefined; schedule(); }, ms);
   };
 
@@ -664,10 +698,16 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const opt = { capture: true, passive: true } as const;
     view.addEventListener("scroll", throttled, opt);
     view.addEventListener("resize", throttled, opt);
-    stops.push(() => { view.removeEventListener("scroll", throttled, opt); view.removeEventListener("resize", throttled, opt); });
+    const onVisibility = (): void => { if (!doc.hidden) schedule(); };
+    doc.addEventListener("visibilitychange", onVisibility);
+    stops.push(() => {
+      view.removeEventListener("scroll", throttled, opt);
+      view.removeEventListener("resize", throttled, opt);
+      doc.removeEventListener("visibilitychange", onVisibility);
+    });
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {
-      if (debounce !== undefined) return;
+      if (destroyed || doc.hidden || debounce !== undefined) return;
       debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
     });
     const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
@@ -679,7 +719,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     const resized = new ResizeObserver(schedule);
     resized.observe(stack);
     stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
-    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden) schedule(); }, SAFETY_MS);
+    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden && footprint()) schedule(); }, SAFETY_MS);
     stops.push(() => view.clearInterval(safety));
     stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
     schedule();
