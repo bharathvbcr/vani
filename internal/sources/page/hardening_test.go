@@ -1231,3 +1231,46 @@ func TestListRejectsStandaloneJavaScriptGate(t *testing.T) {
 		}
 	}
 }
+
+// A denial page whose title carries a site suffix ("Access Denied | Example
+// Careers") is still the denial; only the bare title was recognized. A role
+// whose title starts with the same words is not a denial.
+func TestListRejectsDenialTitleWithSiteSuffix(t *testing.T) {
+	const wallURL = "https://careers.example.com/jobs/wall-2"
+	for _, title := range []string{
+		"Access Denied | Example Careers",
+		"Access Denied - Example Careers",
+		"Example Careers | Access Denied",
+		"403 Forbidden – Example",
+		"Request blocked :: Example Careers",
+	} {
+		t.Run(title, func(t *testing.T) {
+			doc := `<html><head><title>` + title + `</title></head><body><main><p>You do not have permission to access this page.</p></main></body></html>`
+			if !looksLikeBotWall(doc) {
+				t.Errorf("looksLikeBotWall = false, want true")
+			}
+			r := &fakeRichBrowser{pages: map[string]PageDoc{
+				listURL: {HTML: []byte(listing("/jobs/wall-2"))},
+				wallURL: {HTML: []byte(doc)},
+			}}
+			got, err := newSrc(r).List(context.Background(), board())
+			if !errors.Is(err, ErrBotChallenge) || got != nil {
+				t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+			}
+		})
+	}
+	for _, title := range []string{
+		"Access Denied Investigations Analyst",
+		"Access Denied Investigations Analyst | Example Careers",
+		"Blocked Payments Specialist - Example",
+		"Example Careers",
+		"Forbidden Planet Store Manager | Example",
+	} {
+		// The body does not repeat the title: a heading that repeats an
+		// "Access Denied" title is a second indicator, a separate question.
+		doc := `<html><head><title>` + title + `</title></head><body><main><p>Review denied access requests and audit entitlements.</p></main></body></html>`
+		if looksLikeBotWall(doc) {
+			t.Errorf("looksLikeBotWall(title %q) = true, want false", title)
+		}
+	}
+}

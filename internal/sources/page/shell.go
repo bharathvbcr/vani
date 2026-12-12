@@ -438,9 +438,10 @@ func (m shellMetrics) isBotWall() bool {
 	return false
 }
 
-// exactDenialTitles are <title> texts that are a denial page and nothing else
-// (compared whole, after trimming trailing "." and "!"). A title that merely
-// contains one, such as a security role named after it, is not matched.
+// exactDenialTitles are <title> headings that are a denial page and nothing
+// else (compared whole, after trimming trailing "." and "!", alone or beside a
+// bounded site name; see isExactDenialTitle). A title that merely contains
+// one, such as a security role named after it, is not matched.
 var exactDenialTitles = []string{
 	"access denied",
 	"403 forbidden",
@@ -452,9 +453,38 @@ var exactDenialTitles = []string{
 	"blocked",
 }
 
-// isExactDenialTitle reports whether s is, as a whole, a denial page title.
+// denialTitleSeparators split a page title from the site name a template adds
+// ("Access Denied | Example Careers").
+var denialTitleSeparators = []string{" | ", " - ", " – ", " — ", " :: ", " · ", " • ", " : "}
+
+// denialSiteMaxBytes bounds the site name beside a denial heading, so a long
+// title that merely starts with one is not read as a denial.
+const denialSiteMaxBytes = 80
+
+// isExactDenialTitle reports whether s is, as a whole, a denial page title, or
+// a denial heading with a site name before or after it, split by a separator
+// (" | ", " - ", ...) and at most denialSiteMaxBytes long. A title that only
+// starts with denial words, such as a role named after them, is not matched.
 func isExactDenialTitle(s string) bool {
-	lc := strings.TrimRight(strings.ToLower(strings.TrimSpace(s)), ".! ")
+	lc := strings.ToLower(strings.TrimSpace(s))
+	if isDenialHeading(lc) {
+		return true
+	}
+	for _, sep := range denialTitleSeparators {
+		if head, site, ok := strings.Cut(lc, sep); ok && len(strings.TrimSpace(site)) <= denialSiteMaxBytes && isDenialHeading(head) {
+			return true
+		}
+		if at := strings.LastIndex(lc, sep); at >= 0 && at <= denialSiteMaxBytes && isDenialHeading(lc[at+len(sep):]) {
+			return true
+		}
+	}
+	return false
+}
+
+// isDenialHeading reports whether s (lower case) is one of exactDenialTitles,
+// after trimming spaces and a trailing "." or "!".
+func isDenialHeading(s string) bool {
+	lc := strings.TrimRight(strings.TrimSpace(s), ".! ")
 	for _, t := range exactDenialTitles {
 		if lc == t {
 			return true
