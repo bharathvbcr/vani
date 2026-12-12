@@ -246,26 +246,60 @@ describe("attachResume and tabId across frames", () => {
     expect(mergeFill(r)).toEqual([]);
   });
 
-  test("WebKit-style tabs.sendMessage rejections classify as gone in fanOut and trigger executeScript in toFrames", async () => {
-    const webkitErrors = [
+  test("Chrome 102+ channel close and unknown transport rejections fail closed without re-injecting content.js or resending", async () => {
+    const failClosedErrors = [
+      "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received",
+      "The message port closed before a response was received.",
       "Invalid call to tabs.sendMessage(). The tab was closed.",
       "Unable to deliver message to frame",
       "A localized or unknown WebKit transport rejection",
     ];
-    for (const msg of webkitErrors) {
+    for (const msg of failClosedErrors) {
       const direct = await fanOut<FillReply>(
         [0, 5],
         async () => { throw new Error(msg); },
         (r): r is FillReply => ACCEPT.fill(r),
         100,
       );
-      expect(direct.asked).toBe(0);
-      expect(direct.failed).toEqual([]);
-      expect(direct.gone).toEqual([0, 5]);
+      expect(direct.asked).toBe(2);
+      expect(direct.failed).toEqual([{ frameId: 0, error: msg }, { frameId: 5, error: msg }]);
+      expect(direct.gone).toEqual([]);
       expect(direct.timedOut).toEqual([]);
-      expect(direct.transportFailed).toEqual([]);
+      expect(direct.transportFailed).toEqual([0, 5]);
     }
 
+    // toFrames must not re-inject content.js or resend side-effecting ops on mid-flight channel close or unknown errors.
+    for (const errMsg of [
+      "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received",
+      "Unexpected browser transport rejection",
+    ]) {
+      let injected = 0;
+      const sent: Array<number | undefined> = [];
+      g.chrome = {
+        tabs: {
+          query: async () => [{ id: 42 }],
+          sendMessage: async (_tabId: number, _msg: unknown, o?: { frameId?: number }) => {
+            sent.push(o?.frameId);
+            throw new Error(errMsg);
+          },
+        },
+        scripting: {
+          executeScript: async (d: { files?: string[]; func?: () => unknown }) => {
+            if (d.files) { injected++; return [{ frameId: 0 }]; }
+            return [{ frameId: 0, result: true }];
+          },
+        },
+      };
+      const r = await toFrames<FillReply>({ type: "fill" }, reg([0]));
+      expect(injected).toBe(0);
+      expect(sent).toEqual([0]);
+      expect(r.asked).toBe(1);
+      expect(r.gone).toEqual([]);
+      expect(r.transportFailed).toEqual([0]);
+      expect(r.failed).toEqual([{ frameId: 0, error: errMsg }]);
+    }
+
+    // Explicit missing-listener errors still classify as gone and trigger content.js injection.
     let injected = 0;
     let frameScript = false;
     g.chrome = {
@@ -293,26 +327,28 @@ describe("attachResume and tabId across frames", () => {
     expect(mergeFill(r).map(o => o.label)).toEqual(["frame 0"]);
   });
 
-  test("fanOut structurally separates bounded timeouts, content-script error replies, port closes, and dead frames", async () => {
+  test("fanOut structurally separates bounded timeouts, content-script error replies, port/channel closes, unknown errors, and dead frames", async () => {
     const r = await fanOut<FillReply>(
-      [0, 1, 2, 3, 4],
+      [0, 1, 2, 3, 4, 5, 6],
       async frameId => {
         if (frameId === 0) return { outcomes: [filled("Email")] };
         if (frameId === 1) return { error: "content script failed" };
         if (frameId === 2) return never();
         if (frameId === 3) throw new Error("The message port closed before a response was received.");
+        if (frameId === 4) throw new Error("Could not establish connection. Receiving end does not exist.");
+        if (frameId === 5) throw new Error("A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received");
         throw new Error("Safari: message could not be delivered to frame");
       },
       (x): x is FillReply => ACCEPT.fill(x),
       40,
     );
     expect(r.answered.map(a => a.frameId)).toEqual([0]);
-    expect(r.failed.map(f => f.frameId)).toEqual([1, 2, 3]);
+    expect(r.failed.map(f => f.frameId)).toEqual([1, 2, 3, 5, 6]);
     expect(r.failed[0]!.error).toBe("content script failed");
     expect(r.timedOut).toEqual([2]);
-    expect(r.transportFailed).toEqual([3]);
+    expect(r.transportFailed).toEqual([3, 5, 6]);
     expect(r.gone).toEqual([4]);
-    expect(r.asked).toBe(4);
+    expect(r.asked).toBe(6);
   });
 
   test("every ToContent type has an ACCEPT check, and the shape tables list the same types", () => {

@@ -633,3 +633,28 @@ describe("a host with no Jarvis behind it (unsupported, jarvis_owns_contacts fal
     expect(el.value).toBe(secret);
   });
 });
+
+describe("contacts timeout margins with Fill budgetMs", () => {
+  test("budgeted clamps 15,000 ms short ops and 55,000 ms choose ops to Fill budgetMs and leaves unbudgeted calls at full margin", async () => {
+    const { budgeted } = await import("../src/nativewait");
+    const calls: Array<{ op: string; ms: number }> = [];
+    const mockNative = async (msg: object, ms: number) => {
+      const req = (msg as { request?: { op?: string } }).request;
+      calls.push({ op: req?.op ?? "", ms });
+      return { status: "ok" };
+    };
+    // Unbudgeted calls keep the full 15,000 ms (short) and 55,000 ms (choose) margins.
+    await budgeted(mockNative, undefined)({ op: "contacts", request: { op: "get", key: "email" } }, 15_000);
+    await budgeted(mockNative, undefined)({ op: "contacts", request: { op: "choose", label: "Hobby", kind: "text" } }, 55_000);
+    // Budgeted Fill calls clamp to remaining budgetMs.
+    let t = 1_000;
+    await budgeted(mockNative, 4_000, () => t)({ op: "contacts", request: { op: "get", key: "email" } }, 15_000);
+    await budgeted(mockNative, 12_000, () => t)({ op: "contacts", request: { op: "choose", label: "Hobby", kind: "text" } }, 55_000);
+    expect(calls).toEqual([
+      { op: "get", ms: 15_000 },
+      { op: "choose", ms: 55_000 },
+      { op: "get", ms: 4_000 },
+      { op: "choose", ms: 12_000 },
+    ]);
+  });
+});
