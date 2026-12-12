@@ -267,11 +267,19 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 			names = append(names, r)
 		}
 	}
+	var cityStates map[string]string // a state name taken as a city: its state
 	for _, s := range distinctStates(y.states) {
 		code := strings.ToLower(s)
 		names = append(names, code)
-		if stateName := location.NormArea(location.StateName(s)); stateName != "" && !stateNamedWithCode(y, s, code, stateName) {
-			names = append(names, stateName)
+		if stateName := location.NormArea(location.StateName(s)); stateName != "" {
+			if !stateNamedWithCode(y, s, code, stateName) {
+				names = append(names, stateName)
+			} else {
+				if cityStates == nil {
+					cityStates = map[string]string{}
+				}
+				cityStates[stateName] = s
+			}
 		}
 	}
 	for i, p := range from {
@@ -281,6 +289,11 @@ func areaWrittenIn(from []location.Place, fromStates []string, y *placeParse) (f
 		}
 		if slices.Contains(names, ar) && !slices.Contains(areas, ar) {
 			continue
+		}
+		// A state name read as a city is that state's city: a place of the
+		// same name in another state is another city.
+		if s, ok := cityStates[ar]; ok && fromStates[i] != "" && fromStates[i] != s && !slices.Contains(areas, ar) {
+			return false, true
 		}
 		matched := false
 		for j, q := range y.loc.Places {

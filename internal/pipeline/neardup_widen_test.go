@@ -560,6 +560,9 @@ func TestBoardPlaceFitWrittenAnotherWay(t *testing.T) {
 		{"New York, New York, USA", "United States - NY New York; San Francisco, CA", true},
 		{"New York, New York, USA", "US-NY-New York", true},
 		{"New York, New York, USA", "Albany, New York; Buffalo, NY", false},
+		// The state-name exception belongs to its state: a New York in another
+		// state does not take it, even when another place of both sides fits.
+		{"New York, TX; Austin, TX", "United States - NY New York; Austin, TX", false},
 		// A shorter city name does not match inside a longer parsed city name.
 		{"Kansas City, MO", "North Kansas City, MO", false},
 		{"North Kansas City, MO", "Kansas City, MO", false},
