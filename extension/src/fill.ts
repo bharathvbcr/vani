@@ -7,7 +7,7 @@
 // that cannot be driven is reported "manual", never "filled".
 import type { Answer, Bank, FieldInfo, Match } from "./types";
 import {
-  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, iconSignature, isComboPart, isEditableDialogInput, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
+  AI_ATTR, ANSWER_OF_ATTR, type FieldRef, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, widgetValueIcon,
 } from "./extract";
 import { mapChoiceFor, matchField, refusalOf } from "./match";
 import { searchWordsFor } from "./optionfamilies";
@@ -652,6 +652,7 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   const want = normalizeLabel(chosenText);
   const wantDigits = codeDigits(chosenText);
   const icon = iconSignature(target);
+  const hadOptions = showing().length > 0;
   realClick(target);
   let verdict: "ok" | "check" | null = null;
   // What the widget shows must be the chosen option. A longer or shorter label that merely
@@ -659,8 +660,8 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
   // stand for the option only when those digits are the option's own, read before the click.
   // The flag beside it must then be the chosen option's flag; with no flag the fill is a review.
   // A different code, or a code on an option that has none, is not that option.
-  const judge = (): "ok" | "check" | null => {
-    for (const v of readWidgetValue(trigger)) {
+  const matchValues = (vals: string[]): "ok" | "check" | null => {
+    for (const v of vals) {
       const n = normalizeLabel(v);
       if (n === "") continue;
       if (n === want) return "ok";
@@ -670,6 +671,17 @@ async function driveCombo(trigger: HTMLElement, pick: (options: string[]) => str
       return "check";
     }
     return null;
+  };
+  const judge = (): "ok" | "check" | null => {
+    const committed = matchValues(committedWidgetValue(trigger));
+    if (committed !== null) return committed;
+    // When we typed into an input trigger, raw trigger.value is never accepted while the listbox
+    // stays open or when the widget has a dedicated single/multi display container.
+    if (typedHere && isInput) {
+      if (hasValueDisplay(trigger) || isMultiWidget(trigger)) return null;
+      if (hadOptions && showing().length > 0) return null;
+    }
+    return matchValues(readWidgetValue(trigger));
   };
   // A widget that already shows the chosen option needs no wait for a verdict.
   verdict = judge();
@@ -771,16 +783,35 @@ function pickFrom(values: string[], question: string): { pick: (options: string[
  * is "manual".
  */
 async function fillMulti(el: HTMLElement, values: string[], typeahead: boolean, question: string, typing: Typing): Promise<Result> {
-  let chosen = 0;
   let check = false;
   const seen: DriveSeen = {};
+  const attempted: string[] = [];
   for (const v of values) {
-    const already = mapChoiceFor(v, readWidgetValue(el), question);
-    if (already !== null) { chosen++; check ||= already.inferred; continue; }
-    const have = new Set(readWidgetValue(el).map(normalizeLabel));
+    const current = readWidgetValue(el);
+    const already = mapChoiceFor(v, current, question);
+    if (already !== null) { attempted.push(v); check ||= already.inferred; continue; }
+    const have = new Set(current.map(normalizeLabel));
     const p = pickFrom([v], question);
     const ok = await driveCombo(el, opts => p.pick(opts.filter(o => !have.has(normalizeLabel(o)))), v, typeahead, seen, undefined, { exact: p.exact, budget: typing.budget, excluding: typing.excluding, city: typing.cityField });
-    if (ok !== false) { chosen++; check ||= ok === "check" || p.inferred(); }
+    if (ok !== false) { attempted.push(v); check ||= ok === "check" || p.inferred(); }
+  }
+  // Verify that selections actually persisted in the widget rather than counting overwritten trigger.value strings.
+  const committed = committedWidgetValue(el);
+  let chosen = 0;
+  if (committed.length > 0) {
+    for (const v of values) {
+      if (mapChoiceFor(v, committed, question) !== null) chosen++;
+    }
+  } else if (attempted.length > 0) {
+    const shown = readWidgetValue(el);
+    const kept = attempted.filter(v => mapChoiceFor(v, shown, question) !== null);
+    // If any previously picked value vanished without committed chips, the widget only overwrote input text.
+    if (kept.length === attempted.length && kept.length > 0) {
+      chosen = kept.length;
+    } else {
+      if (el.localName === "input") setText(el as HTMLInputElement, "");
+      seen.why = "kept_not";
+    }
   }
   const retryable = seen.why === "list_empty" || seen.why === "no_option_matched" || seen.why === undefined;
   return chosen === 0

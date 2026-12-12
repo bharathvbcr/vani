@@ -695,24 +695,47 @@ export function ownedListbox(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
+const WIDGET_BTN_LABEL = /\b(clear|remove|reset|toggle|open|close|dropdown|menu|expand|collapse|flyout|arrow|caret|options)\b/i;
+const WIDGET_BTN_CLASS = /(clear|toggle|indicator|caret|arrow|dropdown|popup|chevron)/i;
+const WIDGET_BTN_TEXT = /^(clear|toggle|open|close|×|✕|✖|⨯|▾|▼|▴|▲|⌄|⌃|›|‹|v|\^)?$/i;
+
+/** A combobox wrapper's own clear, remove, or toggle <button> (never a submit/reset button or another dropdown control). */
+function isWidgetButton(c: Element): boolean {
+  if (c.localName !== "button") return false;
+  if (c.closest(MULTI) !== null) return true;
+  if (c.getAttribute("role") === "combobox" || c.getAttribute("aria-haspopup") === "listbox") return false;
+  const type = (c.getAttribute("type") ?? "").toLowerCase();
+  if (type === "submit" || type === "reset") return false;
+  const label = `${c.getAttribute("aria-label") ?? ""} ${c.getAttribute("title") ?? ""}`;
+  if (WIDGET_BTN_LABEL.test(label)) return true;
+  if (WIDGET_BTN_CLASS.test(c.getAttribute("class") ?? "")) return true;
+  if (c.getAttribute("tabindex") === "-1") return true;
+  return type === "button" && WIDGET_BTN_TEXT.test(clean(c.textContent));
+}
+
 /**
  * Where a library shows the chosen value. A button or div widget shows it
  * inside itself. A search input (React-Select) sits beside it: climb a few
  * levels, but never into an ancestor that holds another control, or another
- * widget's value would be read as this one's. A chip's own remove button is
- * part of this widget's value, not another control (job-boards.greenhouse.io
- * puts a <button> in each chip of a multi-select).
+ * widget's value would be read as this one's. A chip's own remove button and
+ * the widget's own clear or toggle buttons are part of this widget, not
+ * another control.
  */
 function valueScope(el: HTMLElement): HTMLElement | null {
   const has = (n: HTMLElement) => n.querySelector(`${SINGLE}, ${MULTI}`) !== null;
   if (el.localName !== "input") return has(el) ? el : null;
-  const other = (c: Element) => c !== el && c.closest(MULTI) === null;
+  const other = (c: Element) => c !== el && !isWidgetButton(c);
   let n: HTMLElement | null = el;
   for (let d = 0; n && d < 4; d++, n = parentOf(n)) {
     if (Array.from(n.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]")).filter(other).length > 0) return null;
     if (has(n)) return n;
   }
   return null;
+}
+
+/** Whether the widget has a dedicated single-value or multi-value display wrapper around it. */
+export function hasValueDisplay(el: HTMLElement): boolean {
+  return valueScope(el) !== null;
 }
 
 /**
@@ -744,6 +767,26 @@ function selectedOptions(lb: Element): string[] {
   return Array.from(lb.querySelectorAll("[role=option][aria-selected=true]")).map(o => ownText(o)).filter(Boolean);
 }
 
+/** Committed values from a widget's prompt chips, valueScope chips/single-value display, or aria-selected listbox options (never raw input text). */
+export function committedWidgetValue(el: HTMLElement): string[] {
+  const chips = promptValue(el);
+  if (chips) return chips;
+  if (el.getAttribute("role") === "listbox") return selectedOptions(el);
+  const scope = valueScope(el);
+  if (scope) {
+    const multi = Array.from(scope.querySelectorAll(MULTI_LABEL)).map(chipText).filter(Boolean);
+    if (multi.length) return multi;
+    // Chips without a label element: take the outermost matches only, so a chip and its inner parts are one value.
+    const boxes = Array.from(scope.querySelectorAll(MULTI));
+    const multiBoxes = boxes.filter(c => !boxes.some(o => o !== c && o.contains(c))).map(chipText).filter(Boolean);
+    if (multiBoxes.length) return multiBoxes;
+    const single = clean(scope.querySelector(SINGLE)?.textContent);
+    if (single) return [single];
+  }
+  const owned = ownedListbox(el);
+  return owned ? selectedOptions(owned) : [];
+}
+
 /** What a combobox/listbox/button dropdown currently shows as chosen; placeholder text is not a value. */
 export function readWidgetValue(el: HTMLElement): string[] {
   // A Workday prompt's answer is its chips; the text in its search box is a query and is never a value.
@@ -751,25 +794,12 @@ export function readWidgetValue(el: HTMLElement): string[] {
   if (chips) return chips;
   const t = el.localName;
   if (el.getAttribute("role") === "listbox") return selectedOptions(el);
+  const committed = committedWidgetValue(el);
+  if (committed.length) return committed;
   if (t === "input" || t === "textarea") {
     const v = clean((el as HTMLInputElement).value);
-    if (v) return [v];
+    return v ? [v] : [];
   }
-  const scope = valueScope(el);
-  if (scope) {
-    const multi = Array.from(scope.querySelectorAll(MULTI_LABEL)).map(chipText).filter(Boolean);
-    if (multi.length) return multi;
-    // Chips without a label element: take the outermost matches only, so a chip and its inner parts are one value.
-    const chips = Array.from(scope.querySelectorAll(MULTI));
-    const multiBoxes = chips.filter(c => !chips.some(o => o !== c && o.contains(c))).map(chipText).filter(Boolean);
-    if (multiBoxes.length) return multiBoxes;
-    const single = clean(scope.querySelector(SINGLE)?.textContent);
-    if (single) return [single];
-  }
-  const owned = ownedListbox(el);
-  const chosen = owned ? selectedOptions(owned) : [];
-  if (chosen.length) return chosen;
-  if (t === "input" || t === "textarea") return [];
   const own = ownText(el);
   return own && !PLACEHOLDER_TEXT.test(own) ? [own] : [];
 }
@@ -805,7 +835,7 @@ function comboManual(el: HTMLElement): string {
 }
 
 /** Does this widget take several values (it is filled by choosing each, not one)? */
-function isMultiWidget(el: HTMLElement): boolean {
+export function isMultiWidget(el: HTMLElement): boolean {
   const lb = el.getAttribute("role") === "listbox" ? el : ownedListbox(el);
   if (lb?.getAttribute("aria-multiselectable") === "true") return true;
   let n: HTMLElement | null = el;
