@@ -164,8 +164,10 @@ type Inputs struct {
 	SeenDays  int
 	// AgeNeutral is true when the posting's employer closes postings by an
 	// application cap, not by age (the config's age_neutral_companies). Its age is
-	// then no evidence of staleness: when AgeKnown is false the guess is held at
-	// Weights.NeutralFresh and does not age. A date the board gave still counts.
+	// then no evidence of staleness: RankContext.ClosingFor routes FromSeen
+	// sightings to SeenKnown (leaving AgeKnown false) for age-neutral employers so
+	// the guess is held at Weights.NeutralFresh and does not age. A date the board
+	// gave (FromPosted) still counts.
 	AgeNeutral bool
 
 	// KBMatch is a language model's read of whether the posting's work is the
