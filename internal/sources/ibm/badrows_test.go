@@ -25,7 +25,7 @@ func TestBadRows(t *testing.T) {
 		set["url"] = "https://careers.ibm.com/careers/JobDetail?jobId=700" + rowstest.Index
 		return asJSON(clone(base, set))
 	}
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			s, _ := newSource(constant(200, payload))
 			return s.List(ctx, ibmBoard("x"))
@@ -43,6 +43,7 @@ func TestBadRows(t *testing.T) {
 		BadRows: map[string]string{
 			"bad effective date": bad(map[string]any{"title": "Role", "effectivedate": "soon"}),
 			"empty title":        bad(map[string]any{"title": "  "}),
+			"cities a string":    bad(map[string]any{"title": "Role", "field_keyword_21": "Austin"}),
 		},
 	})
 }

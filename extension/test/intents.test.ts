@@ -234,11 +234,13 @@ describe("education wordings are not intents", () => {
   });
 });
 
-describe("yesno intent polarity propagation", () => {
-  test("capturing a verbose option keeps raw wording on the portal answer and propagates canonical Yes/No to siblings", () => {
+describe("yesno intent read-time polarity resolution", () => {
+  test("capturing a verbose option keeps raw wording on the portal answer without mutating sibling rows", () => {
     const initial = mergeCapture(emptyBank(), [
       field({ label: "Visa sponsorship", kind: "select", value: ["Yes"] }),
     ], "vani-basics", now).bank;
+    // Give the canonical sibling higher uses to prove it never shadows a newer exact capture.
+    initial.answers["visa sponsorship"] = { ...initial.answers["visa sponsorship"]!, uses: 10 };
 
     const later = new Date(now.getTime() + 60_000);
     const updated = mergeCapture(initial, [
@@ -250,21 +252,34 @@ describe("yesno intent polarity propagation", () => {
       }),
     ], "jobs.lever.co", later).bank;
 
-    // Directly captured portal answer keeps raw wording for literal rematching on the same portal.
+    // Directly captured portal answer keeps raw wording with its own authoritative timestamp.
     expect(updated.answers["will you now or in the future require sponsorship"]?.value)
       .toEqual(["No, I will not require sponsorship"]);
-    // Canonical sibling answer receives normalized ["No"] instead of the verbose string.
-    expect(updated.answers["visa sponsorship"]?.value).toEqual(["No"]);
+    expect(updated.answers["will you now or in the future require sponsorship"]?.updatedAt)
+      .toBe(later.toISOString());
+    // Sibling row is untouched: neither its value nor its updatedAt timestamp is mutated.
+    expect(updated.answers["visa sponsorship"]?.value).toEqual(["Yes"]);
+    expect(updated.answers["visa sponsorship"]?.updatedAt).toBe(now.toISOString());
 
-    // Subsequent portal with plain Yes/No options fills "No".
+    // Subsequent portal with plain Yes/No options derives canonical "No" at read time for review.
     const plain = matchField(
       field({ label: "Do you require visa sponsorship?", kind: "select", options: ["Yes", "No"] }),
       updated,
       "job-boards.greenhouse.io",
     );
     expect(plain?.value).toEqual(["No"]);
+    expect(plain?.review).toBe(true);
 
-    // Same portal matches literally without review flag.
+    // Subsequent combobox (options not yet loaded) also derives canonical "No" for review.
+    const combo = matchField(
+      field({ label: "Do you require visa sponsorship?", kind: "select", options: [] }),
+      updated,
+      "job-boards.greenhouse.io",
+    );
+    expect(combo?.value).toEqual(["No"]);
+    expect(combo?.review).toBe(true);
+
+    // Returning to the captured portal matches literally without review flag, even with a higher-use sibling.
     const samePortal = matchField(
       field({
         label: "Will you now or in the future require sponsorship?",
@@ -278,13 +293,18 @@ describe("yesno intent polarity propagation", () => {
     expect(samePortal?.review).toBe(false);
   });
 
-  test("capturing a caveated or non-polarity value does not overwrite clean sibling yesno answers", () => {
+  test("capturing a caveated, contradictory, or non-polarity value leaves sibling yesno answers untouched", () => {
     const initial = mergeCapture(emptyBank(), [
       field({ label: "Visa sponsorship", kind: "select", value: ["No"] }),
     ], "vani-basics", now).bank;
 
     const later = new Date(now.getTime() + 60_000);
-    for (const ambiguous of ["No, but I will require it after OPT", "Prefer not to say", "Yes, depends on role"]) {
+    for (const ambiguous of [
+      "No, but I will require it after OPT",
+      "No, I do require sponsorship",
+      "Prefer not to say",
+      "Yes, depends on role",
+    ]) {
       const updated = mergeCapture(initial, [
         field({
           label: "Do you require visa sponsorship?",
@@ -300,27 +320,29 @@ describe("yesno intent polarity propagation", () => {
     }
   });
 
-  test("walk still refuses with kind = options when the newest confident candidate is genuinely unmappable", () => {
+  test("walk still refuses with kind = options when the newest confident candidate is genuinely unmappable or contradictory", () => {
     const initial = mergeCapture(emptyBank(), [
       field({ label: "Visa sponsorship", kind: "select", value: ["No"] }),
     ], "vani-basics", now).bank;
 
     const later = new Date(now.getTime() + 60_000);
-    const updated = mergeCapture(initial, [
-      field({
-        label: "Do you require visa sponsorship?",
-        kind: "select",
-        options: ["Yes", "No", "No, but I will require it after OPT"],
-        value: ["No, but I will require it after OPT"],
-      }),
-    ], "jobs.lever.co", later).bank;
+    for (const bad of ["No, but I will require it after OPT", "No, I do require sponsorship"]) {
+      const updated = mergeCapture(initial, [
+        field({
+          label: "Do you require visa sponsorship?",
+          kind: "select",
+          options: ["Yes", "No", bad],
+          value: [bad],
+        }),
+      ], "jobs.lever.co", later).bank;
 
-    const target = field({ label: "Will you require sponsorship?", kind: "select", options: ["Yes", "No"] });
-    expect(matchField(target, updated, "job-boards.greenhouse.io")).toBe(null);
-    const refusal = refusalOf(target, updated, "job-boards.greenhouse.io");
-    expect(refusal?.kind).toBe("options");
-    if (refusal?.kind === "options") {
-      expect(refusal.saved).toBe("No, but I will require it after OPT");
+      const target = field({ label: "Will you require sponsorship?", kind: "select", options: ["Yes", "No"] });
+      expect(matchField(target, updated, "job-boards.greenhouse.io")).toBe(null);
+      const refusal = refusalOf(target, updated, "job-boards.greenhouse.io");
+      expect(refusal?.kind).toBe("options");
+      if (refusal?.kind === "options") {
+        expect(refusal.saved).toBe(bad);
+      }
     }
   });
 });
