@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,5 +195,273 @@ func TestDigestedBoardSemanticWarmAnnotateJobsAndAudit(t *testing.T) {
 	blindOut, _ := mustCode(t, 0, append([]string{"audit", "--json", "--blind"}, withNoOverlays("--scored", "4", "--dropped", "0", "--closed", "0", "--seed", "w1")...)...)
 	if strings.Contains(blindOut, "dup_candidate_of") || strings.Contains(blindOut, "dup_cosine") || strings.Contains(blindOut, "dup_veto") {
 		t.Fatalf("blind audit --json leaked duplicate annotations:\n%s", blindOut)
+	}
+}
+
+type fastConstEmbedder struct {
+	model string
+}
+
+func (f *fastConstEmbedder) Model() string { return f.model }
+func (f *fastConstEmbedder) Embed(_ context.Context, texts []string, _ semantic.Kind) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	vec := []float32{1, 0, 0}
+	for i := range texts {
+		out[i] = vec
+	}
+	return out, nil
+}
+
+func makeEmployerRecord(i int, at time.Time) ledger.Record {
+	k := posting.Key(fmt.Sprintf("gh:acme:emp-%06d", i))
+	return ledger.Record{
+		Key:       k,
+		Status:    posting.Digested,
+		FirstSeen: at,
+		Posting: posting.Posting{
+			Key:         k,
+			ATS:         k.ATS(),
+			Company:     "Acme",
+			Title:       fmt.Sprintf("Backend Engineer %d", i),
+			Description: fmt.Sprintf("Build backend systems for job %d in Go.", i),
+		},
+	}
+}
+
+func makeDigestedBoardRecord(i int, at time.Time) ledger.Record {
+	k := posting.Key(fmt.Sprintf("dc:apex:board-%06d", i))
+	return ledger.Record{
+		Key:       k,
+		Status:    posting.Digested,
+		FirstSeen: at,
+		Posting: posting.Posting{
+			Key:         k,
+			ATS:         k.ATS(),
+			Company:     "Apex Staffing",
+			Title:       fmt.Sprintf("Backend Developer %d", i),
+			Description: fmt.Sprintf("Staffing agency repost for role %d in Go.", i),
+		},
+	}
+}
+
+func TestDupWarmDocsQuotaRolloverAndFilters(t *testing.T) {
+	t.Run("filters and deterministic key tiebreak", func(t *testing.T) {
+		sameTime := ndT0
+		evicted := makeEmployerRecord(1, sameTime.Add(time.Hour))
+		evicted.BodyEvicted = true
+
+		blankCompany := makeEmployerRecord(2, sameTime.Add(time.Hour))
+		blankCompany.Posting.Company = ""
+
+		blankTitle := makeEmployerRecord(3, sameTime.Add(time.Hour))
+		blankTitle.Posting.Title = ""
+
+		dead := makeEmployerRecord(4, sameTime.Add(time.Hour))
+		dead.Status = posting.Dead
+
+		dropped := makeEmployerRecord(5, sameTime.Add(time.Hour))
+		dropped.Status = posting.Dropped
+
+		dup := makeEmployerRecord(6, sameTime.Add(time.Hour))
+		dup.Status = posting.Duplicate
+
+		undigestedBoard := makeDigestedBoardRecord(7, sameTime.Add(time.Hour))
+		undigestedBoard.Status = posting.Live
+
+		empB := makeEmployerRecord(20, sameTime)
+		empA := makeEmployerRecord(10, sameTime)
+		boardB := makeDigestedBoardRecord(20, sameTime)
+		boardA := makeDigestedBoardRecord(10, sameTime)
+
+		recs := []ledger.Record{
+			evicted, blankCompany, blankTitle, dead, dropped, dup, undigestedBoard,
+			empB, empA, boardB, boardA,
+		}
+		docs := dupWarmDocs(recs)
+		wantKeys := []string{
+			string(boardA.Key),
+			string(empA.Key),
+			string(empB.Key),
+			string(boardB.Key),
+		}
+		if len(docs) != len(wantKeys) {
+			t.Fatalf("len(docs) = %d, want %d (%+v)", len(docs), len(wantKeys), docs)
+		}
+		for i, want := range wantKeys {
+			if docs[i].Key != want {
+				t.Fatalf("docs[%d].Key = %q, want %q", i, docs[i].Key, want)
+			}
+		}
+	})
+
+	t.Run("unused board capacity rolls over to employer", func(t *testing.T) {
+		recs := make([]ledger.Record, 0, dupWarmMaxDocs+500)
+		for i := range dupWarmMaxDocs + 500 {
+			recs = append(recs, makeEmployerRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
+		}
+		docs := dupWarmDocs(recs)
+		if len(docs) != dupWarmMaxDocs {
+			t.Fatalf("len(docs) = %d, want %d", len(docs), dupWarmMaxDocs)
+		}
+		if len(docs) >= semantic.DefaultVectorEntries {
+			t.Fatalf("len(docs) = %d, must stay below DefaultVectorEntries (%d)", len(docs), semantic.DefaultVectorEntries)
+		}
+		wantNewest := string(makeEmployerRecord(dupWarmMaxDocs+499, ndT0).Key)
+		if docs[0].Key != wantNewest {
+			t.Fatalf("docs[0].Key = %q, want newest %q", docs[0].Key, wantNewest)
+		}
+	})
+
+	t.Run("unused employer capacity rolls over to board", func(t *testing.T) {
+		recs := make([]ledger.Record, 0, dupWarmMaxDocs+500)
+		for i := range dupWarmMaxDocs + 500 {
+			recs = append(recs, makeDigestedBoardRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
+		}
+		docs := dupWarmDocs(recs)
+		if len(docs) != dupWarmMaxDocs {
+			t.Fatalf("len(docs) = %d, want %d", len(docs), dupWarmMaxDocs)
+		}
+		wantNewest := string(makeDigestedBoardRecord(dupWarmMaxDocs+499, ndT0).Key)
+		if docs[0].Key != wantNewest {
+			t.Fatalf("docs[0].Key = %q, want newest %q", docs[0].Key, wantNewest)
+		}
+	})
+
+	t.Run("both groups above share respect reserved quota and cap", func(t *testing.T) {
+		const nEmp = dupWarmMaxDocs + 1000
+		const nBoard = dupWarmMaxDocs/2 + 500
+		recs := make([]ledger.Record, 0, nEmp+nBoard)
+		for i := range nEmp {
+			recs = append(recs, makeEmployerRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
+		}
+		for i := range nBoard {
+			recs = append(recs, makeDigestedBoardRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
+		}
+		docs := dupWarmDocs(recs)
+		if len(docs) != dupWarmMaxDocs {
+			t.Fatalf("len(docs) = %d, want %d", len(docs), dupWarmMaxDocs)
+		}
+		var boardCount, empCount int
+		for _, d := range docs {
+			if posting.SourceOf(posting.Key(d.Key)).Name != "" {
+				boardCount++
+			} else {
+				empCount++
+			}
+		}
+		wantBoard := dupWarmMaxDocs / dupWarmBoardShareDiv
+		wantEmp := dupWarmMaxDocs - wantBoard
+		if boardCount != wantBoard || empCount != wantEmp {
+			t.Fatalf("counts = (%d board, %d emp), want (%d, %d)", boardCount, empCount, wantBoard, wantEmp)
+		}
+	})
+}
+
+func TestWarmDupVectorsBoardCoverageAndNoEvictionThrashing(t *testing.T) {
+	const (
+		nEmp   = semantic.DefaultVectorEntries + 500 // > MaxWarmDocs (5000) and > DefaultVectorEntries (10000)
+		nBoard = 25
+	)
+	recs := make([]ledger.Record, 0, nEmp+nBoard)
+	for i := range nEmp {
+		recs = append(recs, makeEmployerRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
+	}
+	boardRecs := make([]ledger.Record, nBoard)
+	for i := range nBoard {
+		r := makeDigestedBoardRecord(i, ndT0.Add(time.Duration(i)*time.Second))
+		boardRecs[i] = r
+		recs = append(recs, r)
+	}
+
+	oldOpen := openEmbedder
+	t.Cleanup(func() { openEmbedder = oldOpen })
+	emb := &fastConstEmbedder{model: "fake-gemma"}
+	closed := 0
+	openEmbedder = fakeOpener(emb, &closed)
+
+	assertAllBoardsCached := func(t *testing.T, stateDir string) *semantic.VectorCache {
+		t.Helper()
+		cache, err := semantic.OpenVectorCache(semanticDir(stateDir), 0)
+		if err != nil {
+			t.Fatalf("OpenVectorCache: %v", err)
+		}
+		for _, r := range boardRecs {
+			if _, ok := semantic.CachedDupVector(cache, emb.Model(), r.Posting.Title, r.Posting.Description); !ok {
+				t.Fatalf("digested board posting %s missing from VectorCache", r.Key)
+			}
+		}
+		return cache
+	}
+
+	t.Run("default warm limit covers boards and employers", func(t *testing.T) {
+		stateDir := t.TempDir()
+		cfg := config.Config{Semantic: config.Semantic{Snapshot: filepath.Join(stateDir, "fake-snapshot")}}
+		rep := warmDupVectors(context.Background(), cfg, stateDir, recs, config.DefaultSemanticWarmPerRun)
+		if !rep.Ran || rep.Failed != 0 || rep.Scored != config.DefaultSemanticWarmPerRun {
+			t.Fatalf("default warm report = %+v, want Scored=%d", rep, config.DefaultSemanticWarmPerRun)
+		}
+		cache := assertAllBoardsCached(t, stateDir)
+		newestEmp := recs[nEmp-1]
+		if _, ok := semantic.CachedDupVector(cache, emb.Model(), newestEmp.Posting.Title, newestEmp.Posting.Description); !ok {
+			t.Fatalf("newest employer posting %s missing from VectorCache", newestEmp.Key)
+		}
+	})
+
+	t.Run("max warm limit populates boards and repeated runs do not evict", func(t *testing.T) {
+		stateDir := t.TempDir()
+		cfg := config.Config{Semantic: config.Semantic{Snapshot: filepath.Join(stateDir, "fake-snapshot")}}
+
+		rep1 := warmDupVectors(context.Background(), cfg, stateDir, recs, semantic.MaxWarmDocs)
+		if !rep1.Ran || rep1.Failed != 0 || rep1.Scored != semantic.MaxWarmDocs {
+			t.Fatalf("run 1 report = %+v, want Scored=%d", rep1, semantic.MaxWarmDocs)
+		}
+		cache1 := assertAllBoardsCached(t, stateDir)
+		if cache1.Len() != semantic.MaxWarmDocs {
+			t.Fatalf("after run 1 cache.Len() = %d, want %d", cache1.Len(), semantic.MaxWarmDocs)
+		}
+
+		// Run 2 warms the rest of the bounded working set without overflowing DefaultVectorEntries.
+		rep2 := warmDupVectors(context.Background(), cfg, stateDir, recs, semantic.MaxWarmDocs)
+		wantRun2Scored := dupWarmMaxDocs - semantic.MaxWarmDocs
+		if !rep2.Ran || rep2.Failed != 0 || rep2.Cached != semantic.MaxWarmDocs || rep2.Scored != wantRun2Scored {
+			t.Fatalf("run 2 report = %+v, want Cached=%d Scored=%d", rep2, semantic.MaxWarmDocs, wantRun2Scored)
+		}
+		cache2 := assertAllBoardsCached(t, stateDir)
+		if cache2.Len() != dupWarmMaxDocs {
+			t.Fatalf("after run 2 cache.Len() = %d, want %d", cache2.Len(), dupWarmMaxDocs)
+		}
+		if cache2.Len() >= semantic.DefaultVectorEntries {
+			t.Fatalf("after run 2 cache.Len() = %d, must stay below DefaultVectorEntries (%d)", cache2.Len(), semantic.DefaultVectorEntries)
+		}
+
+		// Run 3 hits cache for the entire bounded working set with zero re-embedding (no thrashing).
+		rep3 := warmDupVectors(context.Background(), cfg, stateDir, recs, semantic.MaxWarmDocs)
+		if !rep3.Ran || rep3.Failed != 0 || rep3.Cached != dupWarmMaxDocs || rep3.Scored != 0 {
+			t.Fatalf("run 3 report = %+v, want Cached=%d Scored=0", rep3, dupWarmMaxDocs)
+		}
+		assertAllBoardsCached(t, stateDir)
+	})
+}
+
+func BenchmarkDupWarmDocs30900OldestFirst(b *testing.B) {
+	const (
+		total  = 30900
+		nBoard = 500
+		nEmp   = total - nBoard
+	)
+	recs := make([]ledger.Record, 0, total)
+	for i := range nEmp {
+		recs = append(recs, makeEmployerRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
+	}
+	for i := range nBoard {
+		recs = append(recs, makeDigestedBoardRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		docs := dupWarmDocs(recs)
+		if len(docs) != dupWarmMaxDocs {
+			b.Fatalf("len(docs) = %d, want %d", len(docs), dupWarmMaxDocs)
+		}
 	}
 }

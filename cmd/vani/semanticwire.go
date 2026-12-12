@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -389,13 +391,36 @@ func (w *wired) nearDupSemantic(ctx context.Context) (
 	}
 }
 
+const (
+	// dupWarmCacheHeadroom reserves entries in VectorCache (DefaultVectorEntries)
+	// for other callers (form-answer similarity, ranker, live near-dup readings)
+	// so repeated dup-vector warms do not evict them or thrash warmed board vectors.
+	dupWarmCacheHeadroom = 2000
+	// dupWarmMaxDocs bounds the working set returned by dupWarmDocs strictly
+	// below semantic.DefaultVectorEntries so repeated warm runs hit cache
+	// without evicting previously warmed vectors.
+	dupWarmMaxDocs = semantic.DefaultVectorEntries - dupWarmCacheHeadroom
+	// dupWarmBoardShareDiv reserves 1/4 of dupWarmMaxDocs for digested job-board
+	// postings and interleaves 1 board posting per 3 open employer postings so
+	// every warm run populates both groups under any --max limit.
+	dupWarmBoardShareDiv = 4
+)
+
+type dupWarmIdx struct {
+	idx       int
+	firstSeen time.Time
+}
+
 // dupWarmDocs selects the postings whose KindSimilarity DupText vectors feed
 // same-country near-duplicate semantic candidate lookup: digested job-board
 // postings (e.g. Dice) and open employer postings, newest first, skipping
-// evicted bodies.
+// evicted bodies. It interleaves a reserved board share with open employer
+// postings (rolling unused capacity in either direction) and caps the combined
+// working set below semantic.DefaultVectorEntries.
 func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
-	var digestedBoard, openEmployer []ledger.Record
-	for _, r := range recs {
+	var digestedBoard, openEmployer []dupWarmIdx
+	for i := range recs {
+		r := &recs[i]
 		if r.BodyEvicted || r.Posting.Company == "" || r.Posting.Title == "" {
 			continue
 		}
@@ -404,34 +429,62 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 		}
 		if posting.SourceOf(r.Key).Name != "" {
 			if r.Status == posting.Digested {
-				digestedBoard = append(digestedBoard, r)
+				digestedBoard = append(digestedBoard, dupWarmIdx{idx: i, firstSeen: r.FirstSeen})
 			}
 		} else {
-			openEmployer = append(openEmployer, r)
+			openEmployer = append(openEmployer, dupWarmIdx{idx: i, firstSeen: r.FirstSeen})
 		}
 	}
-	byNewest := func(xs []ledger.Record) {
-		for i := 1; i < len(xs); i++ {
-			for j := i; j > 0 && xs[j].FirstSeen.After(xs[j-1].FirstSeen); j-- {
-				xs[j], xs[j-1] = xs[j-1], xs[j]
-			}
+	byNewest := func(a, b dupWarmIdx) int {
+		if c := b.firstSeen.Compare(a.firstSeen); c != 0 {
+			return c
+		}
+		return cmp.Compare(recs[a.idx].Key, recs[b.idx].Key)
+	}
+	slices.SortFunc(openEmployer, byNewest)
+	slices.SortFunc(digestedBoard, byNewest)
+
+	boardQuota := dupWarmMaxDocs / dupWarmBoardShareDiv
+	boardTake := min(len(digestedBoard), boardQuota)
+	empTake := min(len(openEmployer), dupWarmMaxDocs-boardTake)
+	boardTake = min(len(digestedBoard), dupWarmMaxDocs-empTake)
+
+	digestedBoard = digestedBoard[:boardTake]
+	openEmployer = openEmployer[:empTake]
+
+	toDoc := func(idx int) semantic.Doc {
+		r := &recs[idx]
+		return semantic.Doc{
+			Key:         string(r.Key),
+			Title:       r.Posting.Title,
+			Description: srcutil.SourceText(r.Posting.Description),
 		}
 	}
-	byNewest(openEmployer)
-	byNewest(digestedBoard)
-	out := make([]semantic.Doc, 0, len(openEmployer)+len(digestedBoard))
-	for _, r := range openEmployer {
-		out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+
+	out := make([]semantic.Doc, 0, boardTake+empTake)
+	empPerBoard := dupWarmBoardShareDiv - 1
+	bi, ei := 0, 0
+	for bi < len(digestedBoard) && ei < len(openEmployer) {
+		out = append(out, toDoc(digestedBoard[bi].idx))
+		bi++
+		for k := 0; k < empPerBoard && ei < len(openEmployer); k++ {
+			out = append(out, toDoc(openEmployer[ei].idx))
+			ei++
+		}
 	}
-	for _, r := range digestedBoard {
-		out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+	for ; bi < len(digestedBoard); bi++ {
+		out = append(out, toDoc(digestedBoard[bi].idx))
+	}
+	for ; ei < len(openEmployer); ei++ {
+		out = append(out, toDoc(openEmployer[ei].idx))
 	}
 	return out
 }
 
 // warmDupVectors pre-populates <stateDir>/semantic/semantic-vectors.json with
-// KindSimilarity vectors for open employer postings and digested job-board
-// postings outside the 2-second near-duplicate stage deadline.
+// KindSimilarity vectors for a bounded, interleaved working set of digested
+// job-board postings and open employer postings outside the 2-second
+// near-duplicate stage deadline.
 func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, recs []ledger.Record, max int) (rep semanticReport) {
 	if strings.TrimSpace(cfg.Semantic.Snapshot) == "" {
 		return notRun(rep, "semantic.snapshot is not set", nil)
