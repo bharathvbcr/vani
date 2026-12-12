@@ -7,9 +7,19 @@ import type { JobInfo } from "./draft";
 import { MIN_JOB_DESCRIPTION } from "./home";
 import { pageKey } from "./applied";
 import { cleanCompanyLogoAlt, isLinkedInHost, linkedInPostingMarker, readLinkedInDetail } from "./linkedin";
+import { isHiddenLive, isHiddenStatic, isHiddenStaticAttrs } from "./visibility";
 
 const MAX_LD_BLOCKS = 20;
 const MAX_LD_CHARS = 500_000;
+const MAX_WALK_NODES = 12_000;
+const MAX_WALK_DEPTH = 50;
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const NON_PROSE_TAGS: ReadonlySet<string> = new Set(["script", "style", "noscript", "template"]);
+const BLOCK_LINE_TAGS: ReadonlySet<string> = new Set([
+  "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "div", "tr", "td", "th", "section", "ul", "ol", "dd", "dt", "article", "blockquote", "pre",
+]);
+const VOID_HTML_TAGS: ReadonlySet<string> = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 
 function text(x: unknown): string {
   return typeof x === "string" ? x : "";
@@ -39,11 +49,131 @@ function stripNotProse(html: string): string {
   return out + html.slice(from);
 }
 
+/**
+ * Linear-time fallback to drop hidden elements from raw HTML strings when a lightweight
+ * mock Document's `createElement("template")` lacks a parsed `content` DocumentFragment.
+ */
+function stripHiddenHtml(html: string): string {
+  const out: string[] = [];
+  const skipStack: string[] = [];
+  let i = 0;
+  let gtAt = -2;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) {
+      if (skipStack.length === 0) out.push(html.slice(i));
+      break;
+    }
+    if (lt > i && skipStack.length === 0) out.push(html.slice(i, lt));
+    const next = html[lt + 1] ?? "";
+    if (!/[A-Za-z/!?]/.test(next)) {
+      if (skipStack.length === 0) out.push("<");
+      i = lt + 1;
+      continue;
+    }
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end < 0) break;
+      i = end + 3;
+      continue;
+    }
+    if (gtAt !== -1 && gtAt <= lt) gtAt = html.indexOf(">", lt + 1);
+    const gt = gtAt;
+    if (gt < 0) break;
+    const rawTag = html.slice(lt + 1, gt);
+    const closing = rawTag[0] === "/";
+    const nameMatch = /^\/?\s*([A-Za-z][A-Za-z0-9-]*)/.exec(rawTag);
+    const tagName = nameMatch ? nameMatch[1]!.toLowerCase() : "";
+    if (!tagName) {
+      if (skipStack.length === 0) out.push(html.slice(lt, gt + 1));
+      i = gt + 1;
+      continue;
+    }
+    if (closing) {
+      if (skipStack.length > 0) {
+        const idx = skipStack.lastIndexOf(tagName);
+        if (idx >= 0) skipStack.length = idx;
+      } else {
+        out.push(html.slice(lt, gt + 1));
+      }
+      i = gt + 1;
+      continue;
+    }
+    const selfClosing = rawTag.trimEnd().endsWith("/") || VOID_HTML_TAGS.has(tagName);
+    if (skipStack.length > 0) {
+      if (!selfClosing && skipStack[skipStack.length - 1] === tagName) {
+        skipStack.push(tagName);
+      }
+      i = gt + 1;
+      continue;
+    }
+    const attrPart = rawTag.slice(nameMatch![0].length);
+    const attrs: Record<string, string> = {};
+    for (const m of attrPart.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      const k = m[1]!.toLowerCase();
+      if (!(k in attrs)) attrs[k] = m[2] ?? m[3] ?? m[4] ?? "";
+    }
+    if (isHiddenStaticAttrs(attrs)) {
+      if (!selfClosing) skipStack.push(tagName);
+      i = gt + 1;
+      continue;
+    }
+    out.push(html.slice(lt, gt + 1));
+    i = gt + 1;
+  }
+  return out.join("");
+}
+
+function walkInertFragment(
+  node: Node,
+  chunks: string[],
+  budget: { nodes: number; chars: number },
+  depth: number,
+): void {
+  if (depth > MAX_WALK_DEPTH || budget.chars <= 0 || --budget.nodes < 0) return;
+  const nt = node.nodeType;
+  if (nt === TEXT_NODE) {
+    const t = (node.textContent ?? "").slice(0, budget.chars);
+    if (t) {
+      chunks.push(t);
+      budget.chars -= t.length;
+    }
+    return;
+  }
+  if (nt === ELEMENT_NODE) {
+    const el = node as Element;
+    const tag = elementTag(el);
+    if (NON_PROSE_TAGS.has(tag) || isHiddenStatic(el)) return;
+    if (tag === "br") {
+      chunks.push("\n");
+      budget.chars--;
+      return;
+    }
+  }
+  const kids = node.childNodes;
+  if (kids && kids.length > 0) {
+    for (const child of Array.from(kids)) {
+      if (budget.chars <= 0 || budget.nodes <= 0) break;
+      walkInertFragment(child, chunks, budget, depth + 1);
+    }
+  }
+  if (nt === ELEMENT_NODE && BLOCK_LINE_TAGS.has(elementTag(node as Element))) {
+    chunks.push("\n");
+  }
+}
+
 /** HTML in a JSON-LD description, flattened to text without running or loading anything. */
 export function htmlToText(html: string, doc: Document): string {
   const t = doc.createElement("template") as HTMLTemplateElement; // inert: no scripts run, no images load
-  t.innerHTML = stripNotProse(html).replace(LINE_END, "$&\n");
-  const raw = (t.content?.textContent || t.textContent) ?? "";
+  const proseHtml = stripNotProse(html);
+  if ("content" in t && t.content) {
+    t.innerHTML = proseHtml.replace(LINE_END, "$&\n");
+    const chunks: string[] = [];
+    walkInertFragment(t.content, chunks, { nodes: MAX_WALK_NODES, chars: MAX_RENDERED_CHARS * 2 }, 0);
+    return chunks.join("").replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+  }
+  t.innerHTML = stripHiddenHtml(proseHtml).replace(LINE_END, "$&\n");
+  const raw = t.textContent ?? "";
   return raw.replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
 }
 
@@ -116,29 +246,87 @@ function isExcludedElement(el: Element): boolean {
   return false;
 }
 
-function collectSafeMockText(el: Element, chunks: string[], budget: { rem: number }): void {
-  if (budget.rem <= 0 || isExcludedElement(el)) return;
-  const kids = (el as unknown as { children?: readonly Element[] }).children;
-  if (Array.isArray(kids) && kids.length > 0) {
-    for (const child of kids) {
-      collectSafeMockText(child, chunks, budget);
-      if (budget.rem <= 0) return;
+function liveChildSource(el: Element): { nodes: Node[]; elementOnly: boolean } {
+  const cn = (el as unknown as { childNodes?: ArrayLike<Node> }).childNodes;
+  if (cn && cn.length > 0) return { nodes: Array.from(cn), elementOnly: false };
+  const ch = (el as unknown as { children?: ArrayLike<Node> }).children;
+  if (ch && ch.length > 0) return { nodes: Array.from(ch), elementOnly: true };
+  return { nodes: [], elementOnly: false };
+}
+
+function walkLiveNode(
+  node: Node,
+  view: Window | null,
+  excludeChrome: boolean,
+  chunks: string[],
+  budget: { nodes: number; chars: number },
+  depth: number,
+): void {
+  if (depth > MAX_WALK_DEPTH || budget.chars <= 0 || --budget.nodes < 0) return;
+  const nt = node.nodeType;
+  if (nt === TEXT_NODE) {
+    const t = (node.textContent ?? "").slice(0, budget.chars);
+    if (t) {
+      chunks.push(t);
+      budget.chars -= t.length;
     }
     return;
   }
-  const t = (el.textContent ?? "").slice(0, budget.rem);
-  if (t) {
-    chunks.push(t);
-    budget.rem -= t.length;
+  if (nt !== ELEMENT_NODE && nt !== undefined) return;
+
+  const el = node as Element;
+  const tag = elementTag(el);
+  if (NON_PROSE_TAGS.has(tag)) return;
+  if (excludeChrome && isExcludedElement(el)) return;
+  if (isHiddenLive(el, view)) return;
+  if (tag === "br") {
+    chunks.push("\n");
+    budget.chars--;
+    return;
   }
+
+  const { nodes, elementOnly } = liveChildSource(el);
+  if (nodes.length > 0) {
+    let emitted = 0;
+    for (const child of nodes) {
+      if (budget.chars <= 0 || budget.nodes <= 0) break;
+      const before = chunks.length;
+      walkLiveNode(child, view, excludeChrome, chunks, budget, depth + 1);
+      if (chunks.length > before) {
+        if (elementOnly && emitted > 0) chunks.splice(before, 0, " ");
+        emitted++;
+      }
+    }
+  } else {
+    const t = (el.textContent ?? "").slice(0, budget.chars);
+    if (t) {
+      chunks.push(t);
+      budget.chars -= t.length;
+    }
+  }
+
+  if (BLOCK_LINE_TAGS.has(tag)) {
+    chunks.push("\n");
+  }
+}
+
+function extractLiveElementText(el: Element, view: Window | null, excludeChrome: boolean): string {
+  const chunks: string[] = [];
+  walkLiveNode(el as unknown as Node, view, excludeChrome, chunks, { nodes: MAX_WALK_NODES, chars: MAX_RENDERED_CHARS * 2 }, 0);
+  return chunks.join("").replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim().slice(0, MAX_RENDERED_CHARS);
 }
 
 /**
  * Extracts prose text from a fallback description container after removing interactive
- * form elements (<form>, <input>, <textarea>, <select>, ...) and logged-in account chrome.
+ * form elements (<form>, <input>, <textarea>, <select>, ...), logged-in account chrome,
+ * and hidden elements (via live computed styles when available).
  */
 function extractDescriptionText(el: Element | null, doc: Document): string {
-  if (!el || isExcludedElement(el)) return "";
+  const view = doc.defaultView ?? null;
+  if (!el || isExcludedElement(el) || isHiddenLive(el, view)) return "";
+  if (liveChildSource(el).nodes.length > 0) {
+    return extractLiveElementText(el, view, true);
+  }
   if (typeof el.cloneNode === "function") {
     const clone = el.cloneNode(true) as Element;
     if (typeof clone.querySelectorAll === "function") {
@@ -151,9 +339,7 @@ function extractDescriptionText(el: Element | null, doc: Document): string {
     }
     return clean((clone.textContent ?? "").slice(0, MAX_RENDERED_CHARS * 2)).slice(0, MAX_RENDERED_CHARS);
   }
-  const chunks: string[] = [];
-  collectSafeMockText(el, chunks, { rem: MAX_RENDERED_CHARS * 2 });
-  return clean(chunks.join(" ")).slice(0, MAX_RENDERED_CHARS);
+  return clean((el.textContent ?? "").slice(0, MAX_RENDERED_CHARS * 2)).slice(0, MAX_RENDERED_CHARS);
 }
 
 function findDescriptionBody(doc: Document): Element | null {
@@ -255,9 +441,16 @@ function ends(s: string): string {
 }
 
 function renderedText(el: Element | null, doc: Document): string {
-  if (!el) return "";
-  // Bounded before parsing; block boundaries become line breaks and script/style text is dropped (htmlToText).
-  return htmlToText((el.innerHTML ?? "").slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+  const view = doc.defaultView ?? null;
+  if (!el || isHiddenLive(el, view)) return "";
+  if (liveChildSource(el).nodes.length > 0) {
+    return extractLiveElementText(el, view, false);
+  }
+  // Mock DOMs that store raw HTML on innerHTML without child nodes still get inert hidden-element filtering.
+  if (typeof el.innerHTML === "string" && el.innerHTML !== "") {
+    return htmlToText(el.innerHTML.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+  }
+  return clean((el.textContent ?? "").slice(0, MAX_RENDERED_CHARS * 2)).slice(0, MAX_RENDERED_CHARS);
 }
 
 /** A title and enough description to rate: anything less is not a posting read from this page. */
