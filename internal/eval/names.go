@@ -1,5 +1,7 @@
 package eval
 
+import "strings"
+
 // LegacyOpenRouterName is the name the OpenRouter decision model answered
 // under until 2026-10-19, when Vani began naming it after its model
 // (config.Decide.DecisionName, e.g. "d1-ultra"). It is decide/jev's
@@ -36,6 +38,24 @@ type Names struct {
 	// else llm.model); empty when no LLM is configured. The ledger records only
 	// the backend name "llm", so reports that name a shadow add the model.
 	LLMModel string
+	// SparedSeniority lists the seniority readings spared from
+	// mismatch_seniority by the active rank weights (Weights.SpareSeniorityMismatch).
+	// Evaluation reports use it to separate spared mismatch_seniority counts
+	// from PositiveReadings and mismatch_domain without altering Brier/Wilson.
+	SparedSeniority []string
+}
+
+// sparedLevel reports whether v is a non-empty seniority value listed in levels.
+func sparedLevel(levels []string, v string) bool {
+	if v == "" || len(levels) == 0 {
+		return false
+	}
+	for _, s := range levels {
+		if strings.TrimSpace(s) == v {
+			return true
+		}
+	}
+	return false
 }
 
 // primary returns the name a slot's recorded primary backend is reported

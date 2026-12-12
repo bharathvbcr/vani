@@ -96,9 +96,15 @@ type BackendRow struct {
 	Backend string `json:"backend"`
 	// Judged are the owner-judged postings this backend answered role_fit for;
 	// Positive of them read as PositiveReadings, and Scored of those carry a p.
-	Judged   int                             `json:"judged"`
-	Positive int                             `json:"positive"`
-	Scored   int                             `json:"scored"`
+	// MismatchSeniority, SparedSeniority, and MismatchDomain are tracked
+	// separately so calibration starvation is visible without inflating
+	// PositiveReadings or distorting Brier scores and Wilson intervals.
+	Judged            int                             `json:"judged"`
+	Positive          int                             `json:"positive"`
+	MismatchSeniority int                             `json:"mismatch_seniority,omitempty"`
+	SparedSeniority   int                             `json:"spared_seniority,omitempty"`
+	MismatchDomain    int                             `json:"mismatch_domain,omitempty"`
+	Scored            int                             `json:"scored"`
 	Count                                    // would_apply among Scored
 	SumP     float64                         `json:"sum_p"`
 	SumSq    float64                         `json:"sum_sq"` // sum of (p - wanted)^2
@@ -273,7 +279,19 @@ func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names N
 			rows[backend] = row
 		}
 		row.Judged++
-		if !PositiveReadings[r.Annotations[pre]] {
+		val := r.Annotations[pre]
+		switch val {
+		case "mismatch_seniority":
+			row.MismatchSeniority++
+			senPre := ledger.AnnTriagePrefix + "seniority"
+			if r.Annotations[senPre+ledger.AnnTriageSuffixReading] == "answered" &&
+				sparedLevel(names.SparedSeniority, r.Annotations[senPre]) {
+				row.SparedSeniority++
+			}
+		case "mismatch_domain":
+			row.MismatchDomain++
+		}
+		if !PositiveReadings[val] {
 			continue
 		}
 		row.Positive++
@@ -356,6 +374,21 @@ func (r Relevance) Markdown() string {
 			brier = fmt.Sprintf("%.3f", v)
 		}
 		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s |\n", row.Backend, row.Judged, row.Positive, row.Scored, row.Count, meanP, brier)
+	}
+	hasMismatch := false
+	for _, row := range r.Backends {
+		if row.MismatchSeniority > 0 || row.SparedSeniority > 0 || row.MismatchDomain > 0 {
+			hasMismatch = true
+			break
+		}
+	}
+	if hasMismatch {
+		b.WriteString("\nMismatch breakdown by backend (excluded from positive readings, Brier, and Wilson intervals above so calibration starvation stays visible):\n\n")
+		b.WriteString("| backend | judged | positive | spared mismatch_seniority | unspared mismatch_seniority | mismatch_domain |\n|---|---|---|---|---|---|\n")
+		for _, row := range r.Backends {
+			unspared := row.MismatchSeniority - row.SparedSeniority
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d |\n", row.Backend, row.Judged, row.Positive, row.SparedSeniority, unspared, row.MismatchDomain)
+		}
 	}
 	for _, row := range r.Backends {
 		if row.N == 0 {

@@ -297,6 +297,16 @@ type Weights struct {
 	// BlendOf falls back to Inputs.RoleFit. False (the default) preserves
 	// bit-for-bit parity with role_fit scoring.
 	UseDomainFit bool
+	// NeutralizeSparedFit, when true alongside SpareSeniorityMismatch, zeroes
+	// the fit part's nominal weight (w.Fit -> 0) for spared mismatch_seniority
+	// postings instead of leaving that 0.30 share in the denominator as an
+	// unknown part. That prevents MatchShrink and relevanceShrink from pulling
+	// spared engineering postings toward UnknownPrior and lets title, coverage,
+	// semantic, and keyword signals carry the blend without inverted fit
+	// ordering against non-engineering roles. Off by default; display-only
+	// (Rule 7). It applies on the role_fit path only: a posting scored on
+	// domain_fit (UseDomainFit) is never spared.
+	NeutralizeSparedFit bool
 	// ExcludedTitle and UnsureGate are the gates for an excluded title and
 	// an unsure triage.
 	ExcludedTitle, UnsureGate float64

@@ -137,6 +137,9 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 	if f.UseDomainFit || cfg.Decide.UseDomainFit {
 		r.parts = append(r.parts, rankPart{Part: "use_domain_fit", InUse: true})
 	}
+	if f.NeutralizeSparedFit {
+		r.parts = append(r.parts, rankPart{Part: "neutralize_spared_fit", InUse: true})
+	}
 	if f.Report != nil {
 		// The report is provenance; the gate above reads it, ranking does not.
 		p := rankPart{Part: "report", InUse: true}

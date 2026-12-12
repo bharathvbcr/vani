@@ -105,6 +105,7 @@ func BlendOf(in Inputs, w Weights) Blend {
 	// false).
 	fitSlot := in.RoleFit
 	usingDomainFit := false
+	spared := false
 	var fitConf, base float64
 	var ok bool
 	if w.UseDomainFit && in.DomainFit.Answered {
@@ -118,14 +119,21 @@ func BlendOf(in Inputs, w Weights) Blend {
 	if !usingDomainFit {
 		// When role_fit is unavailable (for example during a partial remote outage),
 		// fitConf is 0 so the posting still loses the 0.30 fit weight (w.Fit) until
-		// retried via `vani retriage --partial`.
+		// retried via `vani retriage --partial`. When a mismatch_seniority reading
+		// is spared by SpareSeniorityMismatch and NeutralizeSparedFit is set, the
+		// fit part's weight is zeroed so the remaining signals renormalize cleanly.
+		spared = w.sparesLevel(in)
 		fitConf = w.conf(in.RoleFit)
 		base, ok = w.fitValue(in.RoleFit.Value)
-		if !ok || w.sparesLevel(in) {
+		if !ok || spared {
 			fitConf = 0
 		}
 	}
-	parts[0] = blendPart{"fit", w.Fit, base, fitConf > 0, fitConf}
+	fitWeight := w.Fit
+	if spared && w.NeutralizeSparedFit {
+		fitWeight = 0
+	}
+	parts[0] = blendPart{"fit", fitWeight, base, fitConf > 0, fitConf}
 	// A confident mismatch is penalised once, by the gate below. Its low fit
 	// value would penalise the same reading a second time, so the part leaves the
 	// blend (the gate, not the match, is what no coverage can rescue).

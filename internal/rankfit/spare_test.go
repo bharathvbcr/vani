@@ -48,6 +48,28 @@ func TestFileSpareSeniorityValidatesAppliesAndRoundTrips(t *testing.T) {
 	if err != nil || !slices.Equal(got.SpareSeniorityMismatch, []string{"senior"}) {
 		t.Errorf("round trip: %v %v", got.SpareSeniorityMismatch, err)
 	}
+
+	// NeutralizeSparedFit requires SpareSeniorityMismatch, applies, and round-trips.
+	badNeut := File{V: FileVersion, FittedAt: at, Shares: &Shares{Fit: 1}, NeutralizeSparedFit: true}
+	if err := badNeut.Validate(); err == nil || !strings.Contains(err.Error(), "neutralize_spared_fit") {
+		t.Errorf("neutralize without spare accepted: %v", err)
+	}
+	goodNeut := File{V: FileVersion, FittedAt: at, SpareSeniorityMismatch: []string{"mid", "senior"}, NeutralizeSparedFit: true}
+	if err := goodNeut.Validate(); err != nil {
+		t.Fatalf("valid neutralize file refused: %v", err)
+	}
+	wn := goodNeut.Apply(jobinsight.DefaultWeights())
+	if !wn.NeutralizeSparedFit {
+		t.Error("Apply did not set NeutralizeSparedFit")
+	}
+	npath := filepath.Join(t.TempDir(), "neut.json")
+	if err := Write(npath, goodNeut); err != nil {
+		t.Fatal(err)
+	}
+	gotN, err := Load(npath)
+	if err != nil || !gotN.NeutralizeSparedFit || !slices.Equal(gotN.SpareSeniorityMismatch, []string{"mid", "senior"}) {
+		t.Errorf("neutralize round trip: %+v %v", gotN, err)
+	}
 }
 
 func TestAUCWithIntervalMatchesThePartAUC(t *testing.T) {

@@ -109,6 +109,59 @@ func TeacherViewOfSlot(row TeacherRow, slot string) TeacherView {
 	return TeacherRejects
 }
 
+// TeacherSparedSeniority reports whether row's role_fit reading is
+// mismatch_seniority at an answered seniority level listed in sparedLevels.
+// It never promotes a row into TeacherWants or PositiveReadings; callers use
+// it to surface calibration starvation separately from genuine rejections.
+func TeacherSparedSeniority(row TeacherRow, sparedLevels []string) bool {
+	rf, ok := row.Slots["role_fit"]
+	if !ok || rf.Reading != string(decide.Answered) || rf.Value != "mismatch_seniority" {
+		return false
+	}
+	sen, ok := row.Slots["seniority"]
+	if !ok || sen.Reading != string(decide.Answered) {
+		return false
+	}
+	return sparedLevel(sparedLevels, sen.Value)
+}
+
+// TeacherViewSummary separates teacher role_fit readings into PositiveReadings
+// (Wants), spared mismatch_seniority, mismatch_domain, other rejections, and
+// unread rows so CellTeacherWants starvation is visible without inflating
+// PositiveReadings.
+type TeacherViewSummary struct {
+	Wants           int `json:"wants"`
+	SparedSeniority int `json:"spared_seniority"`
+	MismatchDomain  int `json:"mismatch_domain"`
+	OtherRejects    int `json:"other_rejects"`
+	Unread          int `json:"unread"`
+}
+
+// SummarizeTeacherViews counts rows by teacher role_fit category while keeping
+// spared mismatch_seniority separate from Wants (PositiveReadings) and
+// mismatch_domain.
+func SummarizeTeacherViews(rows []TeacherRow, sparedLevels []string) TeacherViewSummary {
+	var s TeacherViewSummary
+	for _, row := range rows {
+		switch TeacherViewOf(row) {
+		case TeacherWants:
+			s.Wants++
+		case TeacherUnread:
+			s.Unread++
+		case TeacherRejects:
+			switch {
+			case TeacherSparedSeniority(row, sparedLevels):
+				s.SparedSeniority++
+			case row.Slots["role_fit"].Value == "mismatch_domain":
+				s.MismatchDomain++
+			default:
+				s.OtherRejects++
+			}
+		}
+	}
+	return s
+}
+
 // AuditCandidate is a posting the weekly audit may draw: a kept one with its
 // priority score, a dropped one with its DropClass, or a closed one (Closed,
 // with Class its status: "dead", or "duplicate:<method>" for a duplicate).
