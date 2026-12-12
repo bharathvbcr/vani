@@ -986,29 +986,50 @@ async function appliedRow(tabId: number, url: string | undefined): Promise<void>
 }
 
 function initTabs(): void {
-  const tabs = document.querySelectorAll<HTMLButtonElement>(".tab-btn");
-  tabs.forEach(btn => {
-    btn.onclick = () => {
-      const target = btn.dataset.tab;
-      if (!target) return;
-      if (basicsTyped && target !== "basics") {
-        void saveBasics();
-      }
-      tabs.forEach(t => {
-        t.classList.toggle("active", t === btn);
-        t.setAttribute("aria-selected", String(t === btn));
-      });
-      document.querySelectorAll<HTMLElement>(".tab-pane").forEach(pane => {
-        pane.classList.toggle("active", pane.id === `tab-${target}`);
-      });
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".tab-btn"));
+  const activateTab = (btn: HTMLButtonElement): void => {
+    const target = btn.dataset.tab;
+    if (!target) return;
+    if (basicsTyped && target !== "basics") {
+      void saveBasics();
+    }
+    tabs.forEach(t => {
+      const selected = t === btn;
+      t.classList.toggle("active", selected);
+      t.setAttribute("aria-selected", String(selected));
+      t.setAttribute("tabindex", selected ? "0" : "-1");
+    });
+    document.querySelectorAll<HTMLElement>(".tab-pane").forEach(pane => {
+      pane.classList.toggle("active", pane.id === `tab-${target}`);
+    });
+  };
+  tabs.forEach((btn, idx) => {
+    btn.onclick = () => activateTab(btn);
+    btn.onkeydown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      let nextIdx: number | null = null;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx === null) return;
+      e.preventDefault();
+      const nextTab = tabs[nextIdx];
+      if (!nextTab) return;
+      activateTab(nextTab);
+      nextTab.focus();
     };
   });
 
   // Filter chips on Answers tab
-  const chips = document.querySelectorAll<HTMLButtonElement>(".chip-btn");
+  const chips = document.querySelectorAll<HTMLButtonElement>("#tab-answers .chip-btn");
   chips.forEach(chip => {
     chip.onclick = () => {
-      chips.forEach(c => c.classList.toggle("active", c === chip));
+      chips.forEach(c => {
+        const selected = c === chip;
+        c.classList.toggle("active", selected);
+        c.setAttribute("aria-pressed", String(selected));
+      });
       activeFilter = chip.dataset.filter || "all";
       render();
     };
@@ -1163,18 +1184,22 @@ function renderJobDetails(job?: JobInfo, pageUrl?: string): void {
   }
 
   if (toggleBtn && fullDescEl) {
+    toggleBtn.setAttribute("aria-expanded", "false");
+    fullDescEl.style.display = "none";
     if (desc && desc.length > 200) {
       toggleBtn.style.display = "inline-flex";
+      toggleBtn.textContent = "Show full description ▾";
       fullDescEl.textContent = desc;
       let expanded = false;
       toggleBtn.onclick = () => {
         expanded = !expanded;
         fullDescEl.style.display = expanded ? "block" : "none";
+        toggleBtn.setAttribute("aria-expanded", String(expanded));
         toggleBtn.textContent = expanded ? "Hide description ▴" : "Show full description ▾";
       };
     } else {
       toggleBtn.style.display = "none";
-      fullDescEl.style.display = "none";
+      toggleBtn.onclick = null;
     }
   }
 
