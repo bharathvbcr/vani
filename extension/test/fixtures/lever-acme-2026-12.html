@@ -1,0 +1,114 @@
+<!-- Sanitized lever application form fixture (jobs.lever.co), captured 2026-12-11 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  
+  <title>Acme Corp - Senior Software Engineer</title>
+  
+  
+</head>
+<body>
+  <div class="posting-header">
+    <h2>Senior Software Engineer</h2>
+    <div class="posting-categories"><span class="location">San Francisco, CA</span></div>
+  </div>
+  <form id="lever-application-form" class="application-form" data-qa="lever-application" method="post" action="#">
+    
+    
+    <div class="section page-centered application-form">
+      <h4>Submit your application</h4>
+      <ul>
+        <li class="application-question resume">
+          <label>
+            <div class="application-label">Resume/CV<span class="required">✱</span></div>
+            <div class="application-field">
+              <a class="application-file-input" href="#">
+                <span class="filename">ATTACH RESUME/CV</span>
+                <input id="resume-upload-input" class="application-file-input" name="resume" type="file" required style="visibility:hidden">
+              </a>
+            </div>
+          </label>
+        </li>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-first-name">First name<span class="required">✱</span></label></div>
+          <div class="application-field"><input id="lever-first-name" type="text" name="firstName" autocomplete="given-name" required value=""></div>
+        </li>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-last-name">Last name<span class="required">✱</span></label></div>
+          <div class="application-field"><input id="lever-last-name" type="text" name="lastName" autocomplete="family-name" required value=""></div>
+        </li>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-email">Email<span class="required">✱</span></label></div>
+          <div class="application-field"><input id="lever-email" type="email" name="email" autocomplete="email" required value=""></div>
+        </li>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-phone">Phone</label></div>
+          <div class="application-field"><input id="lever-phone" type="tel" name="phone" autocomplete="tel" value=""></div>
+        </li>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-city">Current location</label></div>
+          <div class="application-field"><input id="lever-city" type="text" name="location" autocomplete="address-level2" value=""></div>
+        </li>
+      </ul>
+      <h4>Links</h4>
+      <ul>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-linkedin">LinkedIn URL</label></div>
+          <div class="application-field"><input id="lever-linkedin" type="url" name="urls[LinkedIn]" value=""></div>
+        </li>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-github">GitHub URL</label></div>
+          <div class="application-field"><input id="lever-github" type="url" name="urls[GitHub]" value=""></div>
+        </li>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-portfolio">Portfolio URL</label></div>
+          <div class="application-field"><input id="lever-portfolio" type="url" name="urls[Portfolio]" autocomplete="url" value=""></div>
+        </li>
+      </ul>
+      <h4>Additional Questions</h4>
+      <ul>
+        <li class="application-question custom-question">
+          <fieldset>
+            <legend class="application-label">Will you now or in the future require visa sponsorship?<span class="required">✱</span></legend>
+            <label><input type="radio" name="cards[spons][field0]" value="Yes"> Yes</label>
+            <label><input type="radio" name="cards[spons][field0]" value="No"> No</label>
+          </fieldset>
+        </li>
+        <li class="application-question custom-question">
+          <div class="application-label"><label for="lever-relocate">Are you open to relocation?</label></div>
+          <div class="application-field">
+            <select id="lever-relocate" name="cards[reloc][field0]">
+              <option value="">Select...</option>
+              <option value="Yes">Yes</option>
+              <option value="No">No</option>
+            </select>
+          </div>
+        </li>
+        <li class="application-question custom-question">
+          <div class="application-label"><label for="lever-why">Why do you want to work at Acme?</label></div>
+          <div class="application-field"><textarea id="lever-why" name="comments"></textarea></div>
+        </li>
+      </ul>
+      <h4>Voluntary Self-Identification</h4>
+      <ul>
+        <li class="application-question">
+          <div class="application-label"><label for="lever-gender">Gender</label></div>
+          <div class="application-field">
+            <select id="lever-gender" name="eeo[gender]">
+              <option value="">Select...</option>
+              <option value="Female">Female</option>
+              <option value="Male">Male</option>
+              <option value="Decline to self-identify">Decline to self-identify</option>
+            </select>
+          </div>
+        </li>
+      </ul>
+      <div class="application-submit">
+        <button type="submit" id="btn-submit">Submit application</button>
+      </div>
+    </div>
+  </form>
+  
+</body>
+</html>

@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vani iCIMS form tests</title>
+  <style>
+    body { font: 13px system-ui, sans-serif; margin: 16px; color: #1f2937; }
+    pre { background: #f4f4f4; padding: 8px; border-radius: 4px; overflow: auto; }
+    .icims-shell { max-width: 720px; border: 1px solid #d1d5db; border-radius: 6px; padding: 12px; background: #fff; }
+    .icims-stepbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #e5e7eb; font-weight: 600; }
+    iframe.icims-frame { width: 100%; height: 420px; border: 1px solid #cbd5e1; border-radius: 4px; background: #fff; }
+  </style>
+</head>
+<body>
+<h1>Vani iCIMS form tests</h1>
+<pre id="results">running…</pre>
+<!--
+  Synthetic iCIMS multi-step iframe harness for offline browser regression tests (100% synthetic labels and neutral test values).
+  VERIFIED FROM CODEBASE (extension/src/portal.ts, extension/src/extract.ts, extension/test/dom-runner.ts):
+    - Portal idiom (portal.ts:L229-L243): iCIMS applications are multi-step and live inside nested iframes; extract.ts descends
+      into same-origin iframes (walk() up to MAX_DEPTH=6).
+    - Hidden Resume upload idiom (dom-runner.ts:L2134-L2142): <label for="icims-resume">Resume</label> with .icims-upload
+      holding a visible "Upload from Computer" button and visibility:hidden <input type="file">.
+  INFERRED / SYNTHETIC BEHAVIOR (not captured from a live iCIMS tenant):
+    - Uses offline same-origin srcdoc iframes (no external network requests) to simulate Step 1 (Candidate Profile), Step 2
+      (Screening Questions), two-level nested iframes, and a hidden off-screen iframe guardrail.
+    - Uploading a resume inside the iframe logs to top.window.__log and shows a .file-name preview element.
+  window.__mount(mode) returns a Promise that resolves once all mounted iframes finish loading:
+    step1         single-level same-origin iframe with Step 1 contact fields, Work Authorization select, hidden Resume upload,
+                  and hidden negative guardrails (visibility:hidden section + disabled fieldset);
+    step2         advances the iframe to Step 2 screening questions (Years of Experience, Visa Sponsorship radios, Relocation select);
+    nested        two-level nested same-origin iframe (outer shell iframe -> inner Step 1 application iframe);
+    hidden_frame  visible Step 1 iframe beside a display:none iframe holding required fields (negative visibility guardrail).
+  The paired runner (test/icimsform-runner.ts) drives real scanForm, fillAll, undoFill, and auditForm against this page.
+-->
+<div id="mount"></div>
+<script>
+window.__log = [];
+
+const FRAME_STYLE = `
+  body { font: 13px system-ui, sans-serif; margin: 12px; color: #1f2937; }
+  .field { margin: 10px 0; }
+  .field label { display: block; font-weight: 600; margin-bottom: 3px; }
+  input[type=text], input[type=email], input[type=tel], select { width: 100%; max-width: 380px; padding: 5px 8px; border: 1px solid #9ca3af; border-radius: 4px; box-sizing: border-box; }
+  .icims-upload { border: 1px dashed #6b7280; padding: 8px; max-width: 380px; border-radius: 4px; background: #f9fafb; }
+  .file-name { margin-top: 6px; padding: 4px 8px; background: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 4px; display: inline-block; }
+`;
+
+const STEP1_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${FRAME_STYLE}</style></head><body>
+  <form id="icims-step1-form" action="#">
+    <h3>Step 1 of 2: Candidate Profile</h3>
+    <div class="field"><label for="icims-fn">First Name *</label><input id="icims-fn" name="first_name" type="text" autocomplete="given-name" required></div>
+    <div class="field"><label for="icims-ln">Last Name *</label><input id="icims-ln" name="last_name" type="text" autocomplete="family-name" required></div>
+    <div class="field"><label for="icims-em">Email *</label><input id="icims-em" name="email" type="email" autocomplete="email" required></div>
+    <div class="field"><label for="icims-ph">Phone</label><input id="icims-ph" name="phone" type="tel" autocomplete="tel"></div>
+    <div class="field">
+      <label for="icims-auth">Are you legally authorized to work in the United States? *</label>
+      <select id="icims-auth" name="work_auth" required>
+        <option value="">Select...</option>
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="icims-resume" id="icims-resume-label">Resume *</label>
+      <div class="icims-upload" id="icims-resume-box">
+        <button type="button">Upload from Computer</button>
+        <input id="icims-resume" name="resume" type="file" required style="visibility:hidden">
+        <div id="icims-resume-preview"></div>
+      </div>
+    </div>
+    <!-- Negative visibility guardrails inside iframe -->
+    <div id="icims-vishid-sec" style="visibility:hidden">
+      <div class="field"><label for="icims-neg-vh">Hidden Visibility Field</label><input id="icims-neg-vh" type="text" required></div>
+      <div class="field"><div class="icims-upload"><button type="button">Upload</button><input id="icims-neg-vh-file" type="file" required style="visibility:hidden"></div></div>
+    </div>
+    <fieldset id="icims-disabled-fs" disabled>
+      <legend>Archived Step</legend>
+      <div class="field"><button type="button">Upload</button><input id="icims-neg-fs-file" type="file" required style="display:none"></div>
+    </fieldset>
+    <button type="submit">Next Step</button>
+  </form>
+  <script>
+    const inp = document.getElementById("icims-resume");
+    const prev = document.getElementById("icims-resume-preview");
+    inp.addEventListener("change", () => {
+      const n = inp.files ? inp.files.length : 0;
+      try { window.top.__log.push("change:icims-resume:" + n); } catch {}
+      if (n > 0) {
+        prev.innerHTML = "";
+        const span = document.createElement("span");
+        span.className = "file-name";
+        span.textContent = inp.files[0].name;
+        prev.append(span);
+      }
+    });
+  <\/script>
+</body></html>`;
+
+const STEP2_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>${FRAME_STYLE}</style></head><body>
+  <form id="icims-step2-form" action="#">
+    <h3>Step 2 of 2: Screening Questions</h3>
+    <div class="field"><label for="icims-years">Years of professional experience *</label><input id="icims-years" name="years_experience" type="text" required></div>
+    <div class="field">
+      <fieldset>
+        <legend>Do you require visa sponsorship now or in the future?</legend>
+        <label style="display:inline;font-weight:400"><input type="radio" name="icims_spons" value="yes" required> Yes</label>
+        <label style="display:inline;font-weight:400;margin-left:10px"><input type="radio" name="icims_spons" value="no"> No</label>
+      </fieldset>
+    </div>
+    <div class="field">
+      <label for="icims-reloc">Willing to relocate? *</label>
+      <select id="icims-reloc" name="relocate" required>
+        <option value="">Select...</option>
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+      </select>
+    </div>
+    <button type="submit">Submit Application</button>
+  </form>
+</body></html>`;
+
+const HIDDEN_FRAME_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body>
+  <form id="icims-hidden-form" action="#">
+    <label for="icims-hf-text">Hidden Frame Required Field</label>
+    <input id="icims-hf-text" name="hidden_frame_field" type="text" required>
+    <div class="icims-upload"><button type="button">Upload Resume</button><input id="icims-hf-file" type="file" required style="display:none"></div>
+  </form>
+</body></html>`;
+
+function loadSrcdoc(iframe, html) {
+  return new Promise((resolve) => {
+    iframe.addEventListener("load", () => resolve(), { once: true });
+    iframe.srcdoc = html;
+  });
+}
+
+window.__mount = async (mode = "step1") => {
+  const mount = document.getElementById("mount");
+  mount.innerHTML = "";
+  window.__log.length = 0;
+
+  const shell = document.createElement("div");
+  shell.className = "icims-shell";
+  shell.innerHTML = `<div class="icims-stepbar"><span>Example Corp Careers (iCIMS)</span><span id="icims-mode-label">Mode: ${mode}</span></div>`;
+  mount.append(shell);
+
+  if (mode === "step1") {
+    const f = document.createElement("iframe");
+    f.id = "icims_content_iframe";
+    f.className = "icims-frame";
+    f.title = "iCIMS Application Step 1";
+    shell.append(f);
+    await loadSrcdoc(f, STEP1_HTML);
+  } else if (mode === "step2") {
+    const f = document.createElement("iframe");
+    f.id = "icims_content_iframe";
+    f.className = "icims-frame";
+    f.title = "iCIMS Application Step 2";
+    shell.append(f);
+    await loadSrcdoc(f, STEP2_HTML);
+  } else if (mode === "nested") {
+    const outer = document.createElement("iframe");
+    outer.id = "icims_outer_iframe";
+    outer.className = "icims-frame";
+    outer.title = "iCIMS Outer Frame";
+    shell.append(outer);
+    await loadSrcdoc(outer, `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;padding:8px;font:13px system-ui}iframe{width:100%;height:380px;border:1px solid #94a3b8}</style></head><body><div>Outer Portal Wrapper</div><iframe id="icims_inner_iframe" title="iCIMS Inner Frame"></iframe></body></html>`);
+    const inner = outer.contentDocument.getElementById("icims_inner_iframe");
+    await loadSrcdoc(inner, STEP1_HTML);
+  } else if (mode === "hidden_frame") {
+    const visible = document.createElement("iframe");
+    visible.id = "icims_content_iframe";
+    visible.className = "icims-frame";
+    visible.title = "iCIMS Visible Step";
+    shell.append(visible);
+    const hidden = document.createElement("iframe");
+    hidden.id = "icims_hidden_iframe";
+    hidden.style.display = "none";
+    hidden.title = "iCIMS Hidden Frame";
+    shell.append(hidden);
+    await Promise.all([loadSrcdoc(visible, STEP1_HTML), loadSrcdoc(hidden, HIDDEN_FRAME_HTML)]);
+  }
+};
+</script>
+<script>
+  // ?plain: the page alone for manual inspection; without it the in-page runner runs.
+  if (!location.search.includes("plain")) {
+    const s = document.createElement("script");
+    s.src = "../dist-test/icimsform-runner.js";
+    document.body.append(s);
+  } else {
+    window.__mount("step1");
+    document.getElementById("results").textContent = "plain mode (manual inspection)";
+  }
+</script>
+</body>
+</html>

@@ -8,6 +8,7 @@ import {
   contactFallback, noJarvisHere, omitContactAnswers, putStored, readChoice, readGet, readImport,
 } from "../src/contacts";
 import { exportBank } from "../src/bank";
+import { bankIdentifyingWords } from "../src/privacy";
 
 const secret = "contact-secret-example-9f3a";
 
@@ -639,5 +640,54 @@ describe("a host with no Jarvis behind it (unsupported, jarvis_owns_contacts fal
     expect((readGet(deadlineReply) as { absent?: boolean }).absent).toBeUndefined();
     expect(readChoice(deadlineReply)).toMatchObject({ status: "not_run" });
     expect((readChoice(deadlineReply) as { absent?: boolean }).absent).toBeUndefined();
+  });
+});
+
+describe("mayAskContactKey privacy guards", () => {
+  function bankWithOwner(): Bank {
+    const b = emptyBank();
+    b.answers["first name"] = {
+      key: "first name", labels: ["First name"], kind: "text", value: ["Ada Lovelace"],
+      sensitivity: "standard", signatures: [], uses: 1, fills: 0, updatedAt: new Date().toISOString(), review: false,
+    };
+    return b;
+  }
+
+  test("rejects emails, phone numbers, URLs, bank identifying words, and adversarial labels", () => {
+    const idents = bankIdentifyingWords(bankWithOwner());
+    expect(mayAskContactKey(info({ label: "Reach ada@example.com" }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "Call +1 415-555-0199" }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "Local 555-0199" }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "Profile https://linkedin.com/in/ada" }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "Site www.ada.example" }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "Portfolio for Ada" }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "Portfolio for Ada Lovelace" }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "" }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "   " }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "x".repeat(1001) }), idents)).toBe(false);
+    expect(mayAskContactKey(info({ label: "Preferred n\u0430me" }), idents)).toBe(false);
+    // Clean unmatched label still allowed, and whole-word matching does not block "adapt".
+    expect(mayAskContactKey(info({ label: "How do you adapt to change?" }), idents)).toBe(true);
+    expect(mayAskContactKey(info({ label: "Sales region" }), idents)).toBe(true);
+  });
+
+  test("fillAll skips contacts.choose for personalized or contact-shaped labels", async () => {
+    const doc = new Doc();
+    const box = () => new Box(doc);
+    let chose = 0;
+    const refs = [
+      ref(box(), { label: "Reach ada@example.com" }),
+      ref(box(), { label: "Call +1 415-555-0199" }),
+      ref(box(), { label: "Profile https://linkedin.com/in/ada" }),
+      ref(box(), { label: "Note for Ada Lovelace" }),
+    ];
+    const out = await fillAll(refs, bankWithOwner(), "jobs.example", {
+      contacts: {
+        get: async () => ({ status: "missing" }),
+        choose: async () => { chose++; return { status: "none" }; },
+      },
+    });
+    expect(chose).toBe(0);
+    expect(out.map(o => o.reason)).toEqual(["no_match", "no_match", "no_match", "no_match"]);
   });
 });
