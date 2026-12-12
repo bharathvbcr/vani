@@ -1757,7 +1757,7 @@ async function saveOne(ref: FieldRef): Promise<void> {
   }
   let reply: CaptureReply | { error?: string } | undefined;
   try {
-    reply = await send<CaptureReply | { error: string }>({ type: "capture", host: location.hostname, fields: [field] });
+    reply = await send<CaptureReply | { error: string }>({ type: "capture", fields: [field] });
   } catch (e) {
     toast(`Could not save: ${e instanceof Error ? e.message : String(e)}`);
     return;
@@ -2540,7 +2540,7 @@ if (!window.__vaniApply && !coveredByParent()) {
     getBank: fresh => (fresh ? bank() : scanBank()),
     send: async (fields, ctx) => {
       const key = applicationKey(location.href);
-      const r = await send<CaptureReply | { error: string }>({ type: "capture", host: location.hostname, fields, ...(key ? { postingKey: key } : {}), ...(ctx?.final && learnableNow() ? { submitted: true } : {}) });
+      const r = await send<CaptureReply | { error: string }>({ type: "capture", fields, ...(key ? { postingKey: key } : {}), ...(ctx?.final && learnableNow() ? { submitted: true } : {}) });
       bankMemo.invalidate(); // the scan that follows must see what was just saved
       if (r && "added" in r) return r;
       return r && typeof r.error === "string" ? { error: r.error } : null;
