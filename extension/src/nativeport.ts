@@ -8,8 +8,9 @@
 // is dropped and the port stays up. A call that times out after it was written stays in line as one
 // tombstone: its caller is rejected, the one reply that belongs to it is discarded, and calls that
 // have not been written are not failed and the timeout is not a failed connect. The port stays up so
-// a later bank call can use it. Tombstones that have filled the queue and can never be retired drop
-// the connection without failing those unwritten calls and without backoff. A caller's shorter
+// a later bank call can use it. Once unreplied tombstones reach maxTombstones, the wedged port is
+// dropped with backoff, any remaining live in-flight calls are rejected with "disconnect", and
+// unwritten queued calls drain through opts.spawn while backoff is active. A caller's shorter
 // deadline is that call's only timer; it is not sent to the host, and it does not outlive the call.
 import type { Transport } from "./store";
 
@@ -38,6 +39,8 @@ export interface PortTransportOptions {
   maxInFlight?: number;
   /** Calls in flight plus waiting; one more is rejected at once. */
   maxQueued?: number;
+  /** Unreplied written timeouts allowed on one port before dropping it with backoff (clamped to 1..maxQueued). */
+  maxTombstones?: number;
   callTimeoutMs?: number;
   /** Wait after the k-th consecutive failed connection (a disconnect before its first reply), the last entry repeating. */
   backoff?: number[];
@@ -66,6 +69,8 @@ interface Pending {
   resolve: (reply: unknown) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  deadlineAt: number;
+  settled?: boolean;
   /** Set when a written call times out. The slot stays in FIFO order so its reply is not delivered later. */
   tombstone?: boolean;
 }
@@ -87,6 +92,16 @@ function lastErrorMessage(): string | undefined {
 export function createPortTransport(opts: PortTransportOptions): Transport & { close(): void } {
   const maxInFlight = opts.maxInFlight ?? 4;
   const maxQueued = opts.maxQueued ?? 64;
+  const rawMaxTombstones = opts.maxTombstones;
+  const maxTombstones = Math.max(
+    1,
+    Math.min(
+      maxQueued,
+      typeof rawMaxTombstones === "number" && Number.isFinite(rawMaxTombstones)
+        ? Math.floor(rawMaxTombstones)
+        : 4,
+    ),
+  );
   const callTimeoutMs = opts.callTimeoutMs ?? 5_000;
   const backoff = opts.backoff ?? [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
   const now = opts.now ?? Date.now;
@@ -102,6 +117,7 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
 
   let conn: Connection | null = null;
   const queue: Pending[] = [];
+  const spawning = new Set<Pending>();
   let failures = 0;
   let retryAt = 0;
   let closed = false;
@@ -115,6 +131,8 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
   function rejectAll(err: (p: Pending) => Error, extra: Pending[]) {
     for (const p of [...extra, ...queue.splice(0)]) {
       clearTimeout(p.timer);
+      if (p.tombstone || p.settled) continue;
+      p.settled = true;
       p.reject(err(p));
     }
   }
@@ -134,12 +152,53 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
     return n;
   }
 
-  /** The host never retired these written timeouts. Close so the next call opens a fresh port.
-   *  Unwritten queued calls stay queued, and this is not a failed connect. */
+  function tombstoneCount(c: Connection): number {
+    let n = 0;
+    for (const p of c.inFlight) if (p.tombstone) n++;
+    return n;
+  }
+
+  /** Too many written timeouts went unreplied. Drop the port, engage backoff, and reject any live
+   *  in-flight calls with "disconnect" so read-only ops retry via opts.spawn and callers never hang. */
   function abandonUnreplied(c: Connection) {
     if (conn === c) conn = null;
-    for (const p of c.inFlight.splice(0)) clearTimeout(p.timer);
+    failedConnect();
+    const stranded = c.inFlight.splice(0);
     try { c.port.disconnect(); } catch { /* already gone */ }
+    for (const p of stranded) {
+      clearTimeout(p.timer);
+      if (!p.tombstone && !p.settled) {
+        p.settled = true;
+        p.reject(new PortError("native port disconnected after unreplied timeouts", "disconnect"));
+      }
+    }
+  }
+
+  function settleSpawn(p: Pending, fn: () => void) {
+    if (p.settled) return;
+    p.settled = true;
+    spawning.delete(p);
+    clearTimeout(p.timer);
+    fn();
+  }
+
+  function drainToSpawn() {
+    while (queue.length > 0) {
+      const p = queue.shift()!;
+      const remaining = Math.max(0, p.deadlineAt - now());
+      spawning.add(p);
+      let prom: Promise<unknown>;
+      try {
+        prom = opts.spawn(p.msg, remaining);
+      } catch (e) {
+        settleSpawn(p, () => p.reject(e instanceof Error ? e : new Error(String(e))));
+        continue;
+      }
+      prom.then(
+        v => settleSpawn(p, () => p.resolve(v)),
+        e => settleSpawn(p, () => p.reject(e)),
+      );
+    }
   }
 
   function open(): Connection {
@@ -153,7 +212,8 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
       clearTimeout(head.timer);
       c.replied = true;
       failures = 0;
-      if (head.tombstone) { pump(); return; } // the reply belongs to a call that already timed out
+      if (head.tombstone || head.settled) { pump(); return; } // the reply belongs to a call that already timed out
+      head.settled = true;
       head.resolve(msg);
       pump();
     });
@@ -168,6 +228,10 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
   function pump() {
     while (queue.length > 0) {
       if (!conn) {
+        if (failures > 0 && now() < retryAt) {
+          drainToSpawn();
+          return;
+        }
         try { conn = open(); } catch (e) {
           failedConnect();
           rejectAll(() => new PortError(e instanceof Error ? e.message : String(e), "disconnect"), []);
@@ -190,22 +254,27 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
       return Promise.reject(new PortError("too many pending native calls", "overflow"));
     }
     const limit = callDeadline(timeoutMs);
+    const deadlineAt = now() + limit;
     return new Promise((resolve, reject) => {
       const p: Pending = {
-        msg, resolve, reject,
+        msg, resolve, reject, deadlineAt,
         timer: setTimeout(() => {
+          if (p.settled) return;
           const c = conn;
           const at = c?.inFlight.indexOf(p) ?? -1;
           if (c && at >= 0) {
             // Written. Keep the FIFO slot so the late reply is discarded, not handed to the next caller.
             p.tombstone = true;
+            p.settled = true;
             p.reject(new PortError(`native call timed out after ${limit} ms`, "timeout"));
-            if (c.inFlight.length >= maxQueued && c.inFlight.every(x => x.tombstone)) abandonUnreplied(c);
+            if (tombstoneCount(c) >= maxTombstones) abandonUnreplied(c);
             pump();
             return;
           }
           const i = queue.indexOf(p);
           if (i >= 0) queue.splice(i, 1); // never written, so nothing can come back for it
+          spawning.delete(p);
+          p.settled = true;
           p.reject(new PortError(`native call timed out after ${limit} ms`, "timeout"));
         }, limit),
       };
@@ -233,7 +302,9 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
   transport.close = () => {
     closed = true;
     if (conn) poison(conn, "closed", "native port closed");
-    rejectAll(() => new PortError("native port closed", "closed"), []);
+    const drained = [...spawning];
+    spawning.clear();
+    rejectAll(() => new PortError("native port closed", "closed"), drained);
   };
   return transport;
 }
