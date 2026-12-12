@@ -447,251 +447,10 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return out
 	}
 
-	srcs := apiSources(d)
-	gh, err := w.greenhouseSource(d)
+	srcs, err := w.readBoardSources(d, policy, storedFor, unusable.has)
 	if err != nil {
 		return pipeline.BoardCounts{}, err
 	}
-	srcs[posting.Greenhouse] = gh
-	ab, err := w.ashbySourceWith(d, policy, storedFor, unusable.has)
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Ashby] = ab
-	// Workday costs a detail request per posting: stored postings are reused
-	// and new ones the title rule drops are never fetched, so a large board
-	// spends at most workday.MaxDetails requests a run.
-	wd, err := workday.NewWith(d, workday.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st workday.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, workdayFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Workday] = wd
-	// SmartRecruiters is the same shape: a detail request per posting, so the
-	// same bounds (stored postings reused, listed rows prefiltered, at most
-	// smartrecruiters.MaxDetails requests a board a run).
-	sr, err := smartrecruiters.NewWith(d, smartrecruiters.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st smartrecruiters.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, smartRecruitersFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.SmartRecruiters] = sr
-	// ZipRecruiter's search serves at most 30 rows, so its listing is a window
-	// (ziprecruiter.Stats.Windowed): the report carries that to reconcileBoard.
-	zr, err := ziprecruiter.NewWith(d, ziprecruiter.Options{
-		Report: func(b sources.Board, st ziprecruiter.Stats) { w.noteBoardFetch(b, zipRecruiterFetch(st)) },
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.ZipRecruiter] = zr
-	// Remote OK's one page of recent jobs is a window (remoteok.Stats.Windowed),
-	// carried to reconcileBoard the same way.
-	ro, err := remoteok.NewWith(d, remoteok.Options{
-		Report: func(b sources.Board, st remoteok.Stats) { w.noteBoardFetch(b, remoteOKFetch(st)) },
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.RemoteOK] = ro
-	// Dice is SmartRecruiters' shape over MCP: a get_job_details call per new
-	// posting, bounded the same way (stored postings reused, listed rows
-	// prefiltered, at most dice.MaxDetails calls a board a run), and a window
-	// when the board limits it by age (dice.Stats.Windowed).
-	dc, err := dice.NewWith(d, dice.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st dice.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			if line := diceShortLine(b, st); line != "" {
-				w.warnf("%s", line)
-			}
-			w.noteBoardFetch(b, diceFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Dice] = dc
-	// Adzuna is read with the owner's own app id and key (adzunaCredentials:
-	// environment, else the login Keychain), and its listing is a window when
-	// the board limits it by age (adzuna.Stats.Windowed).
-	adz, err := adzuna.NewWith(d, adzuna.Options{
-		Credentials: w.adzunaCredentials,
-		Stored:      storedFor,
-		Report:      func(b sources.Board, st adzuna.Stats) { w.noteBoardFetch(b, adzunaFetch(st)) },
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Adzuna] = adz
-	// Oracle HCM costs a detail request per posting too, bounded the same way.
-	oc, err := oraclehcm.NewWith(d, oraclehcm.Options{
-		Stored:   storedFor,
-		Unusable: unusable.has,
-		Report: func(b sources.Board, st oraclehcm.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, oracleFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.OracleHCM] = oc
-	// IBM lists in one step; its report carries only the rows its searches
-	// counted and did not list.
-	srcs[posting.IBM] = ibm.NewWith(d, ibm.Options{
-		Report: func(b sources.Board, st ibm.Stats) { w.noteBoardFetch(b, ibmFetch(st)) },
-	})
-	// Himalayas lists in one step; its report carries only the rows its
-	// searches counted and did not list.
-	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
-		Report: func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
-	})
-	// Rippling's list has no description either: the same bounds as
-	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
-	// rippling.MaxDetails requests a board a run).
-	rp, err := rippling.NewWith(d, rippling.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st rippling.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, ripplingFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Rippling] = rp
-	// Workable's widget has no description either: the same bounds again (stored
-	// postings reused, listed rows prefiltered, at most workable.MaxDetails
-	// requests a board a run).
-	wk, err := workable.NewWith(d, workable.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st workable.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, workableFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Workable] = wk
-	// A TalentBrew job page is up to 700 KB and the sitemap names nothing else,
-	// so every posting costs one: bounded as Rippling's is, at
-	// talentbrew.MaxDetails pages a board a run.
-	tb, err := talentbrew.NewWith(d, talentbrew.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st talentbrew.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, talentBrewFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.TalentBrew] = tb
-	// Meta's sitemap names only job pages of about 560 KB each: bounded the
-	// same way, at meta.MaxDetails pages a run. A listed row has no title, so
-	// there is no DropListed.
-	mt, err := meta.NewWith(d, meta.Options{
-		Stored:   storedFor,
-		Unusable: unusable.has,
-		Report: func(b sources.Board, st meta.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, metaFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Meta] = mt
-	// A Jobvite list names title and place but no text: a page per new job,
-	// the title rule first, at most jobvite.MaxDetails a run.
-	jv, err := jobvite.NewWith(d, jobvite.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st jobvite.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, jobviteFetch(st))
-		},
-	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.Jobvite] = jv
-	// Eightfold costs a detail request per position too: stored postings are
-	// reused (re-read on their turn) and new ones the title rule drops are
-	// never fetched, so a run asks for its search pages and the new details.
-	srcs[posting.Eightfold] = eightfold.NewWith(d, eightfold.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st eightfold.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, eightfoldFetch(st))
-		},
-	})
-	// Avature: a detail page per posting, bounded like Workday's (stored
-	// postings reused, listed rows prefiltered, at most avature.MaxDetails
-	// requests a board a run).
-	srcs[posting.Avature] = avature.NewWith(d, avature.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st avature.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, avatureFetch(st))
-		},
-	})
-	// BambooHR's careers list has no description: stored postings are reused
-	// (re-read on their turn), new ones DropListed drops are never fetched, and
-	// at most bamboohr.MaxDetails detail requests go out per board per run.
-	srcs[posting.BambooHR] = bamboohr.NewWith(d, bamboohr.Options{
-		Stored:     storedFor,
-		Unusable:   unusable.has,
-		DropListed: w.listedDrops(policy),
-		Report: func(b sources.Board, st srcutil.DetailStats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, detailFetch(st))
-		},
-	})
-	// Apple renders its details pages slowly (appleTimeout): its source gets a
-	// client of its own with a longer timeout, under the same allowlist, so
-	// every other host keeps egress's default.
-	ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
-	if err != nil {
-		return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
-	}
-	srcs[posting.Apple] = apple.NewWith(ad, apple.Options{
-		Stored:   storedFor,
-		Unusable: unusable.has,
-		Report: func(b sources.Board, st apple.Stats) {
-			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
-			w.noteBoardFetch(b, appleFetch(st))
-		},
-	})
 	var pageErr error
 	if w.hasPageBoard() {
 		src, stop, err := w.pageSource(ctx, d)
@@ -1195,6 +954,260 @@ func (u *unusableKeys) has(k posting.Key) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.keys[k]
+}
+
+func (w *wired) readBoardSources(d egress.Doer, policy pipeline.DropPolicy, storedFor func(sources.Board) []posting.Posting, unusable func(posting.Key) bool) (map[posting.ATS]sources.Source, error) {
+	srcs := apiSources(d)
+	gh, err := w.greenhouseSource(d)
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Greenhouse] = gh
+	ab, err := w.ashbySourceWith(d, policy, storedFor, unusable)
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Ashby] = ab
+	// Workday costs a detail request per posting: stored postings are reused
+	// and new ones the title rule drops are never fetched, so a large board
+	// spends at most workday.MaxDetails requests a run. Location exclusions
+	// wait for the detail payload (AdditionalLocations, RemoteType).
+	wd, err := workday.NewWith(d, workday.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDropsWithoutLocation(policy),
+		Report: func(b sources.Board, st workday.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, workdayFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Workday] = wd
+	// SmartRecruiters is the same shape: a detail request per posting, so the
+	// same bounds (stored postings reused, listed rows prefiltered, at most
+	// smartrecruiters.MaxDetails requests a board a run).
+	sr, err := smartrecruiters.NewWith(d, smartrecruiters.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st smartrecruiters.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, smartRecruitersFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.SmartRecruiters] = sr
+	// ZipRecruiter's search serves at most 30 rows, so its listing is a window
+	// (ziprecruiter.Stats.Windowed): the report carries that to reconcileBoard.
+	zr, err := ziprecruiter.NewWith(d, ziprecruiter.Options{
+		Report: func(b sources.Board, st ziprecruiter.Stats) { w.noteBoardFetch(b, zipRecruiterFetch(st)) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.ZipRecruiter] = zr
+	// Remote OK's one page of recent jobs is a window (remoteok.Stats.Windowed),
+	// carried to reconcileBoard the same way.
+	ro, err := remoteok.NewWith(d, remoteok.Options{
+		Report: func(b sources.Board, st remoteok.Stats) { w.noteBoardFetch(b, remoteOKFetch(st)) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.RemoteOK] = ro
+	// Dice is SmartRecruiters' shape over MCP: a get_job_details call per new
+	// posting, bounded the same way (stored postings reused, listed rows
+	// prefiltered, at most dice.MaxDetails calls a board a run), and a window
+	// when the board limits it by age (dice.Stats.Windowed).
+	dc, err := dice.NewWith(d, dice.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st dice.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			if line := diceShortLine(b, st); line != "" {
+				w.warnf("%s", line)
+			}
+			w.noteBoardFetch(b, diceFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Dice] = dc
+	// Adzuna is read with the owner's own app id and key (adzunaCredentials:
+	// environment, else the login Keychain), and its listing is a window when
+	// the board limits it by age (adzuna.Stats.Windowed).
+	adz, err := adzuna.NewWith(d, adzuna.Options{
+		Credentials: w.adzunaCredentials,
+		Stored:      storedFor,
+		Report:      func(b sources.Board, st adzuna.Stats) { w.noteBoardFetch(b, adzunaFetch(st)) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Adzuna] = adz
+	// Oracle HCM costs a detail request per posting too, bounded the same way.
+	oc, err := oraclehcm.NewWith(d, oraclehcm.Options{
+		Stored:   storedFor,
+		Unusable: unusable,
+		Report: func(b sources.Board, st oraclehcm.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, oracleFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.OracleHCM] = oc
+	// IBM lists in one step; its report carries only the rows its searches
+	// counted and did not list.
+	srcs[posting.IBM] = ibm.NewWith(d, ibm.Options{
+		Report: func(b sources.Board, st ibm.Stats) { w.noteBoardFetch(b, ibmFetch(st)) },
+	})
+	// Himalayas lists in one step; its report carries only the rows its
+	// searches counted and did not list.
+	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
+		Report: func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
+	})
+	// Rippling's list has no description either: the same bounds as
+	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
+	// rippling.MaxDetails requests a board a run).
+	rp, err := rippling.NewWith(d, rippling.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st rippling.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, ripplingFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Rippling] = rp
+	// Workable's widget has no description either: the same bounds again (stored
+	// postings reused, listed rows prefiltered, at most workable.MaxDetails
+	// requests a board a run). Location exclusions wait for the detail payload
+	// (Locations, Remote, Workplace).
+	wk, err := workable.NewWith(d, workable.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDropsWithoutLocation(policy),
+		Report: func(b sources.Board, st workable.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, workableFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Workable] = wk
+	// A TalentBrew job page is up to 700 KB and the sitemap names nothing else,
+	// so every posting costs one: bounded as Rippling's is, at
+	// talentbrew.MaxDetails pages a board a run. Location exclusions wait for
+	// the detail JSON-LD (JobLocation, TELECOMMUTE).
+	tb, err := talentbrew.NewWith(d, talentbrew.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDropsWithoutLocation(policy),
+		Report: func(b sources.Board, st talentbrew.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, talentBrewFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.TalentBrew] = tb
+	// Meta's sitemap names only job pages of about 560 KB each: bounded the
+	// same way, at meta.MaxDetails pages a run. A listed row has no title, so
+	// there is no DropListed.
+	mt, err := meta.NewWith(d, meta.Options{
+		Stored:   storedFor,
+		Unusable: unusable,
+		Report: func(b sources.Board, st meta.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, metaFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Meta] = mt
+	// A Jobvite list names title and place but no text: a page per new job,
+	// the title rule first, at most jobvite.MaxDetails a run.
+	jv, err := jobvite.NewWith(d, jobvite.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st jobvite.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, jobviteFetch(st))
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	srcs[posting.Jobvite] = jv
+	// Eightfold costs a detail request per position too: stored postings are
+	// reused (re-read on their turn) and new ones the title rule drops are
+	// never fetched, so a run asks for its search pages and the new details.
+	srcs[posting.Eightfold] = eightfold.NewWith(d, eightfold.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st eightfold.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, eightfoldFetch(st))
+		},
+	})
+	// Avature: a detail page per posting, bounded like Workday's (stored
+	// postings reused, listed rows prefiltered, at most avature.MaxDetails
+	// requests a board a run).
+	srcs[posting.Avature] = avature.NewWith(d, avature.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDrops(policy),
+		Report: func(b sources.Board, st avature.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, avatureFetch(st))
+		},
+	})
+	// BambooHR's careers list has no description: stored postings are reused
+	// (re-read on their turn), new ones DropListed drops are never fetched, and
+	// at most bamboohr.MaxDetails detail requests go out per board per run.
+	// Location exclusions wait for the detail payload (addressCountry,
+	// locationType).
+	srcs[posting.BambooHR] = bamboohr.NewWith(d, bamboohr.Options{
+		Stored:     storedFor,
+		Unusable:   unusable,
+		DropListed: w.listedDropsWithoutLocation(policy),
+		Report: func(b sources.Board, st srcutil.DetailStats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, detailFetch(st))
+		},
+	})
+	// Apple renders its details pages slowly (appleTimeout): its source gets a
+	// client of its own with a longer timeout, under the same allowlist, so
+	// every other host keeps egress's default.
+	ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
+	if err != nil {
+		return nil, fmt.Errorf("egress for apple: %w", err)
+	}
+	srcs[posting.Apple] = apple.NewWith(ad, apple.Options{
+		Stored:   storedFor,
+		Unusable: unusable,
+		Report: func(b sources.Board, st apple.Stats) {
+			w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+			w.noteBoardFetch(b, appleFetch(st))
+		},
+	})
+	return srcs, nil
 }
 
 // ashbySource is the Ashby adapter with the application-form read. The posting

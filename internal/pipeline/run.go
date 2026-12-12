@@ -23,14 +23,39 @@ func (p DropPolicy) TitleDrops() func(string) bool {
 }
 
 // ListedDrops reports whether the policy drops a posting from what a board's
-// listing says of it (workday.Options.DropListed: title, company, location),
-// or is nil when the policy has neither exclusions nor title readings.
+// listing says of it (smartrecruiters.Options.DropListed: title, company,
+// location), or is nil when the policy has neither exclusions nor title
+// readings.
 func (p DropPolicy) ListedDrops() func(posting.Posting) bool {
 	if !p.Prefilters() {
 		return nil
 	}
 	return func(post posting.Posting) bool {
 		_, _, dropped := p.EvaluatePosting(post)
+		return dropped
+	}
+}
+
+// withoutLocation returns post with its Location and Remote fields cleared so
+// EvaluatePosting evaluates title, company, and ReadTitle rules while location
+// exclusions abstain.
+func withoutLocation(post posting.Posting) posting.Posting {
+	post.Location = ""
+	post.Remote = false
+	return post
+}
+
+// ListedDropsWithoutLocation is ListedDrops for boards whose listing payload
+// omits country, additional locations, or remote status: it evaluates title,
+// company, and ReadTitle rules while bypassing location exclusions so the
+// post-detail stage judges the complete location. Returns nil when the policy
+// has neither exclusions nor title readings.
+func (p DropPolicy) ListedDropsWithoutLocation() func(posting.Posting) bool {
+	if !p.Prefilters() {
+		return nil
+	}
+	return func(post posting.Posting) bool {
+		_, _, dropped := p.EvaluatePosting(withoutLocation(post))
 		return dropped
 	}
 }
