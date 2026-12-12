@@ -545,11 +545,36 @@ func toolErr(err error) error {
 // control character it let through removed.
 func line(s string) string { return htmltext.Plain(srcutil.Title(s), srcutil.MaxTitle) }
 
+// CheckIdentity is the identity check a search row's guid and detailsPageUrl
+// pass to become a posting: the guid a UUID, the page empty or the job's own
+// (checkPage). It returns the guid as the posting's key uses it. Callers that
+// judge a row outside List (source verification) use it so they accept no row
+// the adapter refuses.
+func CheckIdentity(guid, detailsPageURL string) (string, error) {
+	g, err := checkGUID(guid)
+	if err != nil {
+		return "", err
+	}
+	if err := checkPage(detailsPageURL, g); err != nil {
+		return "", err
+	}
+	return g, nil
+}
+
+// checkGUID returns guid normalized, or an error when it is not a UUID.
+func checkGUID(guid string) (string, error) {
+	g := strings.ToLower(strings.TrimSpace(guid))
+	if !guidRE.MatchString(g) {
+		return "", fmt.Errorf("%w: guid is not a UUID", ErrShape)
+	}
+	return g, nil
+}
+
 // check turns a search row into a listed row, or says why it cannot be one.
 func (j jobRow) check(b sources.Board) (listed, error) {
-	guid := strings.ToLower(strings.TrimSpace(j.GUID))
-	if !guidRE.MatchString(guid) {
-		return listed{}, fmt.Errorf("%w: guid is not a UUID", ErrShape)
+	guid, err := checkGUID(j.GUID)
+	if err != nil {
+		return listed{}, err
 	}
 	key, err := posting.DiceKey(b.Token, guid)
 	if err != nil {

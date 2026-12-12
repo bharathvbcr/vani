@@ -628,14 +628,10 @@ func verifyDice(ctx context.Context, d egress.Doer, opts verifyOptions, res *ver
 
 	badLinks := 0
 	for _, r := range p1.Data {
-		if strings.TrimSpace(r.GUID) == "" {
+		// The adapter's own identity check: a row it would refuse is no
+		// evidence the board's identities are stable.
+		if _, err := dice.CheckIdentity(r.GUID, r.DetailsPageURL); err != nil {
 			badLinks++
-			continue
-		}
-		if u := strings.TrimSpace(r.DetailsPageURL); u != "" {
-			if err := srcutil.CheckURL("detailsPageUrl", u); err != nil {
-				badLinks++
-			}
 		}
 	}
 	if badLinks > 0 {
