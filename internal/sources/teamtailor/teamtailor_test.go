@@ -116,6 +116,16 @@ func TestEmploymentAndLocationShapes(t *testing.T) {
 			loc:    "Gothenburg, VG, SE; New York, NY, US",
 			remote: false,
 		},
+		"country as a Schema.org Country object": {
+			job:    `"jobLocation":[{"address":{"addressLocality":"Gothenburg","addressCountry":{"@type":"Country","name":"Sweden"}}}]`,
+			loc:    "Gothenburg, Sweden",
+			remote: false,
+		},
+		"country of an unknown shape reads as none": {
+			job:    `"jobLocation":[{"address":{"addressLocality":"Oslo","addressCountry":["NO"]}}]`,
+			loc:    "Oslo",
+			remote: false,
+		},
 		"title does not mark remote": {
 			job:    `"jobLocation":[{"address":{"addressLocality":"Austin"}}]`,
 			loc:    "Austin",
