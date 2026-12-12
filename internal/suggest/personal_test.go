@@ -192,3 +192,93 @@ func TestRequestTypesCarryNoSavedValue(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonalContactAndIdentifyingFieldsNeverReachDecideOrLLM(t *testing.T) {
+	const owner = "Jordan Rivera"
+	hasIdent := func(s string) bool {
+		return strings.Contains(strings.ToLower(s), strings.ToLower(owner))
+	}
+
+	r := kbsync.Resolved{Blocks: []kbsync.Block{{ID: "a", Title: "Backend Engineer", Org: "Example Labs", Start: "2020-02",
+		Bullets: []kbsync.BlockBullet{{RkbID: "a1", Canonical: "Shipped Go services for 5 years"}}}}}
+	el := kbsync.Eligibility{Bullets: map[string]bool{"a1": true}, EntryBullets: map[string][]string{"a": {"a1"}}}
+	kb := draft.FromResolved(r, el)
+
+	answerProv := &recProvider{text: `{"q1":{"answer":"5 years","evidence":["e1"]}}`}
+	answerer, err := draft.New(answerProv, draft.Config{Model: "m", Timeout: 2 * time.Second, HasIdentifying: hasIdent}, kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	essayProv := &recProvider{text: "I want to build distributed services at Acme."}
+	drafter, err := draft.New(essayProv, draft.Config{Model: "m", Timeout: 2 * time.Second, HasIdentifying: hasIdent}, kb)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d := &fakeDecider{byLabel: map[string]decide.SlotReading{
+		"Why Acme?":              answered(fieldtriage.Essay),
+		"Years of Go experience": answered(fieldtriage.Fact),
+	}}
+
+	eng := Engine{
+		D:              d,
+		Drafter:        drafter,
+		Answerer:       answerer,
+		HasIdentifying: hasIdent,
+	}
+
+	fields := []fieldtriage.Field{
+		{ID: "p_email", Label: "Email address", Kind: fieldtriage.KindText},
+		{ID: "p_github", Label: "GitHub URL", Kind: fieldtriage.KindText},
+		{ID: "p_phone", Label: "Call 415-555-0199", Kind: fieldtriage.KindText},
+		{ID: "p_ident_label", Label: "Why Acme, Jordan Rivera?", Kind: "textarea"},
+		{ID: "p_opt_email", Label: "Preferred channel", Kind: fieldtriage.KindChoice, Options: []string{"Yes", "ops@acme.example"}},
+		{ID: "p_opt_ident", Label: "Select candidate", Kind: fieldtriage.KindChoice, Options: []string{"Other", "Jordan Rivera"}},
+		{ID: "ok_essay", Label: "Why Acme?", Kind: "textarea"},
+		{ID: "ok_fact", Label: "Years of Go experience", Kind: fieldtriage.KindText},
+	}
+
+	out, err := eng.Run(context.Background(), Request{
+		Job: draft.Job{
+			Company: "Acme",
+			Title:   "Engineer",
+			Description: strings.Join([]string{
+				"Build distributed Go services at Acme.",
+				"Signed in as Jordan Rivera (jordan@example.org).",
+				"Call 415-555-0199 for help.",
+				"Visit https://acme.example/engineering.",
+			}, "\n"),
+		},
+		Fields: fields,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	allSent := strings.Join(d.asked, "\n") + "\n" + essayProv.sent() + "\n" + answerProv.sent()
+	for _, forbidden := range []string{"Email address", "GitHub URL", "415-555-0199", "Jordan Rivera", "ops@acme.example", "jordan@example.org"} {
+		if strings.Contains(allSent, forbidden) {
+			t.Errorf("forbidden personal token %q reached decide or LLM:\n%s", forbidden, allSent)
+		}
+	}
+	if !strings.Contains(essayProv.sent(), "https://acme.example/engineering") {
+		t.Errorf("ordinary company URL was stripped from essay prompt:\n%s", essayProv.sent())
+	}
+
+	byID := map[string]Suggestion{}
+	for _, s := range out {
+		byID[s.ID] = s
+	}
+	for _, id := range []string{"p_email", "p_github", "p_phone", "p_ident_label", "p_opt_email", "p_opt_ident"} {
+		if s := byID[id]; s.Status != Manual || s.Draft != "" || s.Choice != "" {
+			t.Errorf("pinned %s = %+v, want manual with empty draft/choice", id, s)
+		}
+	}
+	if byID["ok_essay"].Status != Drafted {
+		t.Errorf("ok_essay = %+v, want drafted", byID["ok_essay"])
+	}
+	if byID["ok_fact"].Status != Drafted || byID["ok_fact"].Draft != "5 years" {
+		t.Errorf("ok_fact = %+v, want drafted '5 years'", byID["ok_fact"])
+	}
+}
+

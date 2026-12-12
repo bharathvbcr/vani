@@ -65,12 +65,12 @@ func suggestOut(t *testing.T, stdout string) suggestReply {
 const goodSuggestReq = `{"job":{"company":"Modal","title":"Engineer","description":"Build the fastest serverless GPU platform for inference workloads."},
 "fields":[
  {"id":"q1","label":"Why Modal?","kind":"textarea"},
- {"id":"q2","label":"GitHub URL","kind":"text"},
+ {"id":"q2","label":"Years of Go","kind":"text"},
  {"id":"q3","label":"Will you now or in the future require visa sponsorship?","kind":"text"},
  {"id":"q4","label":"Agreement to Arbitrate","kind":"text"}]}`
 
 func TestSuggestTriagesWithTheDecisionModelAndDraftsEssaysOnly(t *testing.T) {
-	p := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay", "GitHub URL": "applicant_fact"}}
+	p := &suggestLLM{kinds: map[string]string{"Why Modal?": "essay", "Years of Go": "applicant_fact"}}
 	suggestSetup(t, goodSuggestReq, p)
 	stdout, _ := mustCode(t, 0, "suggest")
 	r := suggestOut(t, stdout)

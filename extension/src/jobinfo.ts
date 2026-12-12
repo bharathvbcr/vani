@@ -67,6 +67,9 @@ const RENDERED_ID = '[data-automation-id="requisitionId"] dd';
 // Description bodies of boards that render one, read when there is no JSON-LD posting
 // (modern Greenhouse's og:description is only the location) and they are longer.
 const DESCRIPTION_BODY = ".job__description, [class*='job__description'], .ashby-job-posting-description, .job-post-content, #content, [data-qa='job-description']";
+/** Interactive form/input subtrees stripped from fallback description wrappers (such as #content) so applicant inputs never enter job.description. */
+const FORM_SUBTREE = 'form, input, textarea, select, [role="textbox"], [contenteditable]';
+const FORM_TAGS: ReadonlySet<string> = new Set(["form", "input", "textarea", "select"]);
 /** Rendered text read from one element, so a huge page cannot stall a scan. */
 const MAX_RENDERED_CHARS = 200_000;
 
@@ -166,6 +169,50 @@ function renderedText(el: Element | null, doc: Document): string {
   if (!el) return "";
   // Bounded before parsing; block boundaries become line breaks and script/style text is dropped (htmlToText).
   return htmlToText((el.innerHTML ?? "").slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+}
+
+/** Whether a DOM node (or lightweight test mock element) is a form or editable control subtree to exclude from posting prose. */
+function isFormSubtreeNode(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const el = node as { tagName?: string; tag?: string; getAttribute?: (n: string) => string | null };
+  const tag = (el.tagName ?? el.tag ?? "").toLowerCase();
+  if (FORM_TAGS.has(tag)) return true;
+  if (typeof el.getAttribute === "function") {
+    const role = el.getAttribute("role");
+    if (role !== null && role.toLowerCase() === "textbox") return true;
+    const ce = el.getAttribute("contenteditable");
+    if (ce !== null && ce.toLowerCase() !== "false") return true;
+  }
+  return false;
+}
+
+/** Collects text from a lightweight mock DOM tree without cloneNode, skipping form and editable subtrees. */
+function filteredMockText(node: unknown): string {
+  if (!node || typeof node !== "object" || isFormSubtreeNode(node)) return "";
+  const el = node as { children?: unknown[]; textContent?: string | null };
+  if (Array.isArray(el.children) && el.children.length > 0) {
+    return el.children.map(filteredMockText).filter(Boolean).join("\n");
+  }
+  return typeof el.textContent === "string" ? el.textContent : "";
+}
+
+/**
+ * Reads posting prose from a fallback description wrapper (such as #content), excluding <form>, <input>, <textarea>,
+ * <select>, [role="textbox"], and [contenteditable] subtrees so rendered application fields never leak into job.description.
+ */
+function descriptionBodyText(el: Element | null, doc: Document): string {
+  if (!el || isFormSubtreeNode(el)) return "";
+  if (typeof el.cloneNode === "function" && typeof el.querySelectorAll === "function") {
+    const clone = el.cloneNode(true) as Element;
+    for (const bad of Array.from(clone.querySelectorAll(FORM_SUBTREE))) {
+      if (isFormSubtreeNode(bad) && typeof bad.remove === "function") bad.remove();
+    }
+    if (typeof clone.innerHTML === "string" && clone.innerHTML !== "") {
+      return renderedText(clone, doc);
+    }
+    return clean(clone.textContent).slice(0, MAX_RENDERED_CHARS);
+  }
+  return filteredMockText(el).replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim().slice(0, MAX_RENDERED_CHARS);
 }
 
 /** A title and enough description to rate: anything less is not a posting read from this page. */
@@ -277,7 +324,7 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   // The rendered posting (Workday) replaces a shorter description. A generic description
   // body only stands in for og/meta text (modern Greenhouse's og:description is only the
   // location), never for a JSON-LD posting: a wrapper such as #content can hold a whole form.
-  const bodies = jp ? [renderedBody] : [renderedBody, clean(doc.querySelector(DESCRIPTION_BODY)?.textContent).slice(0, MAX_RENDERED_CHARS)];
+  const bodies = jp ? [renderedBody] : [renderedBody, descriptionBodyText(doc.querySelector(DESCRIPTION_BODY), doc)];
   for (const body of bodies) {
     if (body.length > description.length) description = body;
   }
