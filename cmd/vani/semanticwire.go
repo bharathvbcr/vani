@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -361,23 +363,26 @@ func (w *wired) nearDupSemantic(ctx context.Context) (
 		return nil, nil, finish
 	}
 	dir := semanticDir(w.stateDir)
-	cache, err := semantic.OpenVectorCache(dir, 0)
+	dupLog, err := semantic.OpenDupVectorLog(dir, emb.Model())
 	if errors.Is(err, semantic.ErrCache) { // a cache holds nothing the model cannot recompute
-		if rerr := semantic.ResetVectorCache(dir); rerr == nil {
-			cache, err = semantic.OpenVectorCache(dir, 0)
+		if rerr := semantic.ResetDupVectorLog(dir); rerr == nil {
+			dupLog, err = semantic.OpenDupVectorLog(dir, emb.Model())
 		}
 	}
+	var store semantic.VectorStore
 	if err != nil {
-		cache = nil // no caching this run; the cosine still works
+		dupLog = nil // no caching this run; the cosine still works
 		msg := "near-duplicate vector cache off: " + oneLine(err.Error(), 200)
 		w.warnf("%s", msg)
 		w.noteSimilarity(false, msg)
+	} else {
+		store = dupLog
 	}
 	titles := semantic.NewTitleIndex()
 	fillTitleIndex(titles, w.led.All(), w.warnf)
-	return semantic.NewTitledSimilarity(emb, cache, titles), semantic.NewCachedDupVectorLookup(emb, cache), func() {
-		if cache != nil {
-			if err := cache.Save(); err != nil {
+	return semantic.NewTitledSimilarity(emb, store, titles), semantic.NewCachedDupVectorLookup(emb, store), func() {
+		if dupLog != nil {
+			if err := dupLog.Save(); err != nil {
 				msg := "near-duplicate vector cache not saved: " + oneLine(err.Error(), 200)
 				w.warnf("%s", msg)
 				w.noteSimilarity(false, msg)
@@ -391,8 +396,8 @@ func (w *wired) nearDupSemantic(ctx context.Context) (
 
 // dupWarmDocs selects the postings whose KindSimilarity DupText vectors feed
 // same-country near-duplicate semantic candidate lookup: digested job-board
-// postings (e.g. Dice) and open employer postings, newest first, skipping
-// evicted bodies.
+// postings (e.g. Dice) and open employer postings, newest first, interleaved so
+// neither group starves the other, skipping evicted bodies.
 func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 	var digestedBoard, openEmployer []ledger.Record
 	for _, r := range recs {
@@ -410,26 +415,50 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 			openEmployer = append(openEmployer, r)
 		}
 	}
-	byNewest := func(xs []ledger.Record) {
-		for i := 1; i < len(xs); i++ {
-			for j := i; j > 0 && xs[j].FirstSeen.After(xs[j-1].FirstSeen); j-- {
-				xs[j], xs[j-1] = xs[j-1], xs[j]
-			}
+	byNewest := func(a, b ledger.Record) int {
+		if c := b.FirstSeen.Compare(a.FirstSeen); c != 0 {
+			return c
 		}
+		return cmp.Compare(a.Key, b.Key)
 	}
-	byNewest(openEmployer)
-	byNewest(digestedBoard)
+	slices.SortFunc(openEmployer, byNewest)
+	slices.SortFunc(digestedBoard, byNewest)
+	toDoc := func(r ledger.Record) semantic.Doc {
+		return semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)}
+	}
 	out := make([]semantic.Doc, 0, len(openEmployer)+len(digestedBoard))
-	for _, r := range openEmployer {
-		out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
-	}
-	for _, r := range digestedBoard {
-		out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+	n := max(len(digestedBoard), len(openEmployer))
+	for i := 0; i < n; i++ {
+		if i < len(digestedBoard) {
+			out = append(out, toDoc(digestedBoard[i]))
+		}
+		if i < len(openEmployer) {
+			out = append(out, toDoc(openEmployer[i]))
+		}
 	}
 	return out
 }
 
-// warmDupVectors pre-populates <stateDir>/semantic/semantic-vectors.json with
+// dailyDupWarmLimit and dailyDupWarmTimeout strictly bound the automatic
+// duplicate-vector warm-up during runAndPublish so it cannot starve
+// warmSemanticRun or delay digest publishing. Tests shorten them.
+var (
+	dailyDupWarmLimit   = 200
+	dailyDupWarmTimeout = 30 * time.Second
+	warmDupVectorsRun   = warmDupVectors
+)
+
+// logDupWarm writes a concise stderr summary of the daily duplicate-vector warm-up.
+func (e *env) logDupWarm(rep semanticReport) {
+	if rep.Ran {
+		fmt.Fprintf(e.stderr, "vani: semantic: dup vectors: %s\n", rep.countsLine())
+	}
+	if rep.Note != "" {
+		fmt.Fprintf(e.stderr, "vani: semantic: dup vectors: %s\n", rep.Note)
+	}
+}
+
+// warmDupVectors pre-populates <stateDir>/semantic/dup-vectors.log with
 // KindSimilarity vectors for open employer postings and digested job-board
 // postings outside the 2-second near-duplicate stage deadline.
 func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, recs []ledger.Record, max int) (rep semanticReport) {
@@ -448,10 +477,10 @@ func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, rec
 		}
 	}()
 	dir := semanticDir(stateDir)
-	cache, err := semantic.OpenVectorCache(dir, 0)
+	dupLog, err := semantic.OpenDupVectorLog(dir, emb.Model())
 	if errors.Is(err, semantic.ErrCache) {
-		if rerr := semantic.ResetVectorCache(dir); rerr == nil {
-			cache, err = semantic.OpenVectorCache(dir, 0)
+		if rerr := semantic.ResetDupVectorLog(dir); rerr == nil {
+			dupLog, err = semantic.OpenDupVectorLog(dir, emb.Model())
 			if err == nil {
 				rep.Rebuilt = true
 			}
@@ -461,7 +490,7 @@ func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, rec
 		return notRun(rep, "the vector cache could not be opened", err)
 	}
 	rep.Ran = true
-	wrep, werr := semantic.WarmDupVectors(wctx, emb, cache, dupWarmDocs(recs), max)
+	wrep, werr := semantic.WarmDupVectors(wctx, emb, dupLog, dupWarmDocs(recs), max)
 	rep.fromWarm(wrep)
 	if werr != nil {
 		rep.Note = oneLine(werr.Error(), 200)

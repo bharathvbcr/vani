@@ -588,6 +588,15 @@ func (e *env) runAndPublish(ctx context.Context, app *App, cfg config.Config, op
 				return full.Posting.Description, nil
 			})
 		}
+		// Bounded automatic duplicate-vector warm-up so daily and one-shot runs
+		// populate dup-vectors.log for digested board and open employer postings
+		// without waiting for AC-powered idle windows or delaying digest publishing.
+		if ctx.Err() == nil && dailyDupWarmLimit > 0 {
+			dctx, dcancel := context.WithTimeout(ctx, dailyDupWarmTimeout)
+			drep := warmDupVectorsRun(dctx, cfg, e.stateDir, recs, dailyDupWarmLimit)
+			dcancel()
+			e.logDupWarm(drep)
+		}
 	}
 	dopts, warning := digestOptions(cfg, e.stateDir)
 	if warning != "" {

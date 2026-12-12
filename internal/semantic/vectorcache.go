@@ -28,6 +28,15 @@ const (
 	maxVectorDim = 8192
 )
 
+// VectorStore is a cache of normalized embedding vectors keyed by model id,
+// prompt kind, and text. Both VectorCache (semantic-vectors.json) and
+// DupVectorLog (dup-vectors.log) implement it.
+type VectorStore interface {
+	Get(model string, kind Kind, text string) ([]float32, bool)
+	Put(model string, kind Kind, text string, v []float32) error
+	Save() error
+}
+
 // VectorCache maps a text to its embedding, keyed by model id, kind and the
 // sha256 of the text, so a changed model or prompt never reads another's
 // vectors. It is the one place a label's or description's vector is kept: the
@@ -133,6 +142,9 @@ func decodeAnyVec(s string) ([]float32, error) {
 
 // Get returns a copy of the cached unit vector for text, if there is one.
 func (c *VectorCache) Get(model string, kind Kind, text string) ([]float32, bool) {
+	if c == nil {
+		return nil, false
+	}
 	k, ok := vectorKey(model, kind, text)
 	if !ok {
 		return nil, false
@@ -149,6 +161,9 @@ func (c *VectorCache) Get(model string, kind Kind, text string) ([]float32, bool
 // Put stores v (normalized) for text in memory; Save writes it. A vector that
 // is the wrong shape, non-finite or zero is refused, never stored.
 func (c *VectorCache) Put(model string, kind Kind, text string, v []float32) error {
+	if c == nil {
+		return nil
+	}
 	k, ok := vectorKey(model, kind, text)
 	if !ok {
 		return fmt.Errorf("%w: no model identity to key a vector by", ErrCache)
@@ -182,6 +197,9 @@ func equalVec(a, b []float32) bool {
 
 // Len is the number of cached vectors.
 func (c *VectorCache) Len() int {
+	if c == nil {
+		return 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.entries)
@@ -191,6 +209,9 @@ func (c *VectorCache) Len() int {
 // atomically, evicting more if the encoding would pass MaxCacheBytes. It writes
 // nothing when nothing changed since the last Save.
 func (c *VectorCache) Save() error {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.dirty {

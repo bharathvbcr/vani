@@ -50,9 +50,9 @@ const maxWhatIfSummaryFile = 64 << 10
 const whatIfSemanticTimeout = 10 * time.Minute
 
 // whatIfCopied are the semantic cache files the what-if copies: the chunk-vector
-// log and the text-vector cache. The scores and the profile are left behind,
-// so every score in either arm is computed here.
-var whatIfCopied = []string{"vectors.log", "semantic-vectors.json"}
+// log, the text-vector cache, and the duplicate-vector log. The scores and the
+// profile are left behind, so every score in either arm is computed here.
+var whatIfCopied = []string{"vectors.log", "semantic-vectors.json", "dup-vectors.log"}
 
 // maxTermList bounds the target terms listed as added or removed.
 const maxTermList = 60

@@ -118,7 +118,7 @@ func DupText(title, description string) string {
 
 // NewSimilarity adapts e to the stage's Similarity option with descriptions
 // alone. See NewTitledSimilarity.
-func NewSimilarity(e Embedder, c *VectorCache) func(ctx context.Context, a, b string) (float64, bool, error) {
+func NewSimilarity(e Embedder, c VectorStore) func(ctx context.Context, a, b string) (float64, bool, error) {
 	return NewTitledSimilarity(e, c, nil)
 }
 
@@ -137,7 +137,7 @@ func NewSimilarity(e Embedder, c *VectorCache) func(ctx context.Context, a, b st
 // deadline) and bounds every call by it through ctx; a pair the budget does not
 // reach gets no reading (NearDupReport.SimilaritySkipped). This is only
 // practical with the model already loaded and the vectors mostly cached.
-func NewTitledSimilarity(e Embedder, c *VectorCache, titles *TitleIndex) func(ctx context.Context, a, b string) (float64, bool, error) {
+func NewTitledSimilarity(e Embedder, c VectorStore, titles *TitleIndex) func(ctx context.Context, a, b string) (float64, bool, error) {
 	return func(ctx context.Context, a, b string) (float64, bool, error) {
 		if e == nil {
 			return 0, false, fmt.Errorf("%w: no embedder", ErrUnavailable)
@@ -172,7 +172,7 @@ func NewTitledSimilarity(e Embedder, c *VectorCache, titles *TitleIndex) func(ct
 // CachedDupVector returns the cached KindSimilarity unit vector for a posting's
 // DupText(title, description) without calling an embedder. It returns nil, false
 // on a cache miss, a blank description, or a nil cache/empty model id.
-func CachedDupVector(c *VectorCache, model, title, description string) ([]float32, bool) {
+func CachedDupVector(c VectorStore, model, title, description string) ([]float32, bool) {
 	if c == nil || model == "" || isBlank(description) {
 		return nil, false
 	}
@@ -181,7 +181,7 @@ func CachedDupVector(c *VectorCache, model, title, description string) ([]float3
 
 // NewCachedDupVectorLookup returns a cache-only vector lookup keyed to e's
 // model id and c, or nil when e or c is nil or e has no model id.
-func NewCachedDupVectorLookup(e Embedder, c *VectorCache) func(title, description string) ([]float32, bool) {
+func NewCachedDupVectorLookup(e Embedder, c VectorStore) func(title, description string) ([]float32, bool) {
 	if e == nil || c == nil {
 		return nil
 	}
@@ -194,12 +194,12 @@ func NewCachedDupVectorLookup(e Embedder, c *VectorCache) func(title, descriptio
 	}
 }
 
-// WarmDupVectors pre-populates c (semantic-vectors.json) with KindSimilarity
-// vectors of DupText(d.Title, d.Description) for up to max uncached docs
-// (capped at MaxWarmDocs; max <= 0 defaults to MaxWarmDocs). Cached and blank
-// docs do not count against max. Finished batches are saved before returning so
-// an interrupted warm resumes from where it stopped.
-func WarmDupVectors(ctx context.Context, e Embedder, c *VectorCache, docs []Doc, max int) (Report, error) {
+// WarmDupVectors pre-populates c (typically DupVectorLog / dup-vectors.log)
+// with KindSimilarity vectors of DupText(d.Title, d.Description) for up to max
+// uncached docs (capped at MaxWarmDocs; max <= 0 defaults to MaxWarmDocs).
+// Cached and blank docs do not count against max. Finished batches are flushed
+// before returning so an interrupted warm resumes from where it stopped.
+func WarmDupVectors(ctx context.Context, e Embedder, c VectorStore, docs []Doc, max int) (Report, error) {
 	var rep Report
 	if e == nil {
 		rep.Unavailable = true
@@ -243,7 +243,26 @@ func WarmDupVectors(ctx context.Context, e Embedder, c *VectorCache, docs []Doc,
 	if len(toEmbed) > 0 {
 		_, err = embedDistinct(ctx, e, c, toEmbed, KindSimilarity, &rep)
 	}
-	if serr := c.Save(); serr != nil && rep.Err == "" {
+	var serr error
+	if dl, ok := c.(*DupVectorLog); ok {
+		// Use a fresh context if ctx was canceled so completed batches still persist.
+		flushCtx := ctx
+		if flushCtx.Err() != nil {
+			var cancel context.CancelFunc
+			flushCtx, cancel = context.WithTimeout(context.Background(), DefaultLockWait)
+			defer cancel()
+		}
+		serr = dl.Flush(flushCtx)
+		if serr == nil && err == nil && ctx.Err() == nil && len(docs) > 0 {
+			if cst, cerr := dl.compactIfNeeded(ctx, dupLiveHashes(docs)); cerr == nil && cst.Compacted {
+				rep.VectorsCompacted = true
+				rep.VectorsEvicted += cst.Evicted
+			}
+		}
+	} else {
+		serr = c.Save()
+	}
+	if serr != nil && rep.Err == "" {
 		rep.Err = serr.Error()
 		if err == nil {
 			err = serr

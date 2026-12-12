@@ -152,8 +152,11 @@ func TestNearDupCosineAnnotatesTheCandidateOnly(t *testing.T) {
 	if closed != 1 {
 		t.Fatalf("model closed %d times, want 1", closed)
 	}
-	if _, err := os.Stat(filepath.Join(semanticDir(f.stateDir), "semantic-vectors.json")); err != nil {
-		t.Fatalf("vector cache not saved: %v", err)
+	if _, err := os.Stat(filepath.Join(semanticDir(f.stateDir), semantic.DupVectorLogFileName)); err != nil {
+		t.Fatalf("dup-vector log not saved: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(semanticDir(f.stateDir), "semantic-vectors.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("near-dup should not write semantic-vectors.json, got err=%v", err)
 	}
 	// A rerun reads both vectors from the cache and writes nothing.
 	calls := emb.count()
@@ -213,7 +216,7 @@ func TestNearDupEmbedFailureIsCountedNotACosine(t *testing.T) {
 	if f.rec(t, f.candidate).Annotations[pipeline.AnnDupCosine] == "" {
 		t.Fatal("setup: no cosine on the first run")
 	}
-	if err := semantic.ResetVectorCache(semanticDir(f.stateDir)); err != nil { // the next run must embed again
+	if err := semantic.ResetDupVectorLog(semanticDir(f.stateDir)); err != nil { // the next run must embed again
 		t.Fatal(err)
 	}
 	broken := &countingEmbedder{Embedder: semantic.NewFakeEmbedder(256, nil),
@@ -238,12 +241,13 @@ func TestNearDupEmbedFailureIsCountedNotACosine(t *testing.T) {
 func TestNearDupRebuildsAnUnreadableVectorCache(t *testing.T) {
 	f := ndSetup(t)
 	closed := 0
-	openEmbedder = fakeOpener(semantic.NewFakeEmbedder(256, nil), &closed)
+	emb := semantic.NewFakeEmbedder(256, nil)
+	openEmbedder = fakeOpener(emb, &closed)
 	dir := semanticDir(f.stateDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "semantic-vectors.json"), []byte("{not json"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, semantic.DupVectorLogFileName), []byte("not a dup-vector log"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rep := f.run(t)
@@ -253,8 +257,8 @@ func TestNearDupRebuildsAnUnreadableVectorCache(t *testing.T) {
 	if strings.Contains(f.warn.String(), "vector cache off") {
 		t.Fatalf("the cache was rebuildable:\n%s", f.warn.String())
 	}
-	if _, err := semantic.OpenVectorCache(dir, 0); err != nil {
-		t.Fatalf("rebuilt cache does not open: %v", err)
+	if _, err := semantic.OpenDupVectorLog(dir, emb.Model()); err != nil {
+		t.Fatalf("rebuilt dup-vector log does not open: %v", err)
 	}
 }
 

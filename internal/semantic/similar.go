@@ -246,7 +246,7 @@ func isBlank(s string) bool {
 // stores what it embeds in c (memory; the caller saves). A failure returns the
 // error with rep.Failed the texts still without a vector; vectors from batches
 // that finished stay in c.
-func embedDistinct(ctx context.Context, e Embedder, c *VectorCache, texts []string, kind Kind, rep *Report) ([][]float32, error) {
+func embedDistinct(ctx context.Context, e Embedder, c VectorStore, texts []string, kind Kind, rep *Report) ([][]float32, error) {
 	model := e.Model()
 	if model == "" && len(texts) > 0 {
 		rep.Failed, rep.Err = len(texts), "embedder has no model identity"

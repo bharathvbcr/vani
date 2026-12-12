@@ -29,7 +29,7 @@ func (e *env) cmdSemantic(args []string) error {
 func (e *env) cmdSemanticWarm(args []string) error {
 	fs := e.newFlags("semantic warm")
 	max := fs.Int("max", 0, fmt.Sprintf("most postings to embed (default semantic.warm_per_run; at most %d)", semantic.MaxWarmDocs))
-	dupVectors := fs.Bool("dup-vectors", false, "pre-populate semantic-vectors.json for open employer and digested job-board postings (outside the near-duplicate stage deadline)")
+	dupVectors := fs.Bool("dup-vectors", false, "pre-populate dup-vectors.log for open employer and digested job-board postings (outside the near-duplicate stage deadline)")
 	asJSON := e.jsonFlag(fs, `{"limit","report"} on stdout: the warm's counts, as a run records them`)
 	if err := parse(fs, args); err != nil {
 		return err
