@@ -392,18 +392,11 @@ func (w *wired) nearDupSemantic(ctx context.Context) (
 }
 
 const (
-	// dupWarmCacheHeadroom reserves entries in VectorCache (DefaultVectorEntries)
-	// for other callers (form-answer similarity, ranker, live near-dup readings)
-	// so repeated dup-vector warms do not evict them or thrash warmed board vectors.
-	dupWarmCacheHeadroom = 2000
-	// dupWarmMaxDocs bounds the working set returned by dupWarmDocs strictly
-	// below semantic.DefaultVectorEntries so repeated warm runs hit cache
-	// without evicting previously warmed vectors.
-	dupWarmMaxDocs = semantic.DefaultVectorEntries - dupWarmCacheHeadroom
-	// dupWarmBoardShareDiv reserves 1/4 of dupWarmMaxDocs for digested job-board
-	// postings and interleaves 1 board posting per 3 open employer postings so
-	// every warm run populates both groups under any --max limit.
-	dupWarmBoardShareDiv = 4
+	// dupWarmMaxDocs bounds the working set warmed by warmDupVectors strictly
+	// below semantic.DefaultVectorEntries (four fifths, matching
+	// idleDupWorkingSet) so repeated CLI warm runs hit cache without evicting
+	// previously warmed vectors or starving other VectorCache callers.
+	dupWarmMaxDocs = semantic.DefaultVectorEntries * 4 / 5
 )
 
 type dupWarmIdx struct {
@@ -414,9 +407,9 @@ type dupWarmIdx struct {
 // dupWarmDocs selects the postings whose KindSimilarity DupText vectors feed
 // same-country near-duplicate semantic candidate lookup: digested job-board
 // postings (e.g. Dice) and open employer postings, newest first, skipping
-// evicted bodies. It interleaves a reserved board share with open employer
-// postings (rolling unused capacity in either direction) and caps the combined
-// working set below semantic.DefaultVectorEntries.
+// evicted bodies. It sorts lightweight index entries in O(N log N) time with
+// deterministic Key tie-breaking and interleaves board and employer postings
+// 1:1 so every warm run populates both groups under any budget.
 func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 	var digestedBoard, openEmployer []dupWarmIdx
 	for i := range recs {
@@ -444,14 +437,6 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 	slices.SortFunc(openEmployer, byNewest)
 	slices.SortFunc(digestedBoard, byNewest)
 
-	boardQuota := dupWarmMaxDocs / dupWarmBoardShareDiv
-	boardTake := min(len(digestedBoard), boardQuota)
-	empTake := min(len(openEmployer), dupWarmMaxDocs-boardTake)
-	boardTake = min(len(digestedBoard), dupWarmMaxDocs-empTake)
-
-	digestedBoard = digestedBoard[:boardTake]
-	openEmployer = openEmployer[:empTake]
-
 	toDoc := func(idx int) semantic.Doc {
 		r := &recs[idx]
 		return semantic.Doc{
@@ -461,24 +446,25 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 		}
 	}
 
-	out := make([]semantic.Doc, 0, boardTake+empTake)
-	empPerBoard := dupWarmBoardShareDiv - 1
-	bi, ei := 0, 0
-	for bi < len(digestedBoard) && ei < len(openEmployer) {
-		out = append(out, toDoc(digestedBoard[bi].idx))
-		bi++
-		for k := 0; k < empPerBoard && ei < len(openEmployer); k++ {
-			out = append(out, toDoc(openEmployer[ei].idx))
-			ei++
+	out := make([]semantic.Doc, 0, len(digestedBoard)+len(openEmployer))
+	for i := 0; i < len(digestedBoard) || i < len(openEmployer); i++ {
+		if i < len(digestedBoard) {
+			out = append(out, toDoc(digestedBoard[i].idx))
+		}
+		if i < len(openEmployer) {
+			out = append(out, toDoc(openEmployer[i].idx))
 		}
 	}
-	for ; bi < len(digestedBoard); bi++ {
-		out = append(out, toDoc(digestedBoard[bi].idx))
-	}
-	for ; ei < len(openEmployer); ei++ {
-		out = append(out, toDoc(openEmployer[ei].idx))
-	}
 	return out
+}
+
+// boundDupWarmDocs caps an interleaved dupWarmDocs slice to at most limit docs
+// (used by warmDupVectors to stay within the vector cache working set).
+func boundDupWarmDocs(docs []semantic.Doc, limit int) []semantic.Doc {
+	if limit > 0 && len(docs) > limit {
+		return docs[:limit]
+	}
+	return docs
 }
 
 // warmDupVectors pre-populates <stateDir>/semantic/semantic-vectors.json with
@@ -514,7 +500,7 @@ func warmDupVectors(ctx context.Context, cfg config.Config, stateDir string, rec
 		return notRun(rep, "the vector cache could not be opened", err)
 	}
 	rep.Ran = true
-	wrep, werr := semantic.WarmDupVectors(wctx, emb, cache, dupWarmDocs(recs), max)
+	wrep, werr := semantic.WarmDupVectors(wctx, emb, cache, boundDupWarmDocs(dupWarmDocs(recs), dupWarmMaxDocs), max)
 	rep.fromWarm(wrep)
 	if werr != nil {
 		rep.Note = oneLine(werr.Error(), 200)

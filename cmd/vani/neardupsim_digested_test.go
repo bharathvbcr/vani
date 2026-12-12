@@ -281,8 +281,8 @@ func TestDupWarmDocsQuotaRolloverAndFilters(t *testing.T) {
 		wantKeys := []string{
 			string(boardA.Key),
 			string(empA.Key),
-			string(empB.Key),
 			string(boardB.Key),
+			string(empB.Key),
 		}
 		if len(docs) != len(wantKeys) {
 			t.Fatalf("len(docs) = %d, want %d (%+v)", len(docs), len(wantKeys), docs)
@@ -299,7 +299,7 @@ func TestDupWarmDocsQuotaRolloverAndFilters(t *testing.T) {
 		for i := range dupWarmMaxDocs + 500 {
 			recs = append(recs, makeEmployerRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
 		}
-		docs := dupWarmDocs(recs)
+		docs := boundDupWarmDocs(dupWarmDocs(recs), dupWarmMaxDocs)
 		if len(docs) != dupWarmMaxDocs {
 			t.Fatalf("len(docs) = %d, want %d", len(docs), dupWarmMaxDocs)
 		}
@@ -317,7 +317,7 @@ func TestDupWarmDocsQuotaRolloverAndFilters(t *testing.T) {
 		for i := range dupWarmMaxDocs + 500 {
 			recs = append(recs, makeDigestedBoardRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
 		}
-		docs := dupWarmDocs(recs)
+		docs := boundDupWarmDocs(dupWarmDocs(recs), dupWarmMaxDocs)
 		if len(docs) != dupWarmMaxDocs {
 			t.Fatalf("len(docs) = %d, want %d", len(docs), dupWarmMaxDocs)
 		}
@@ -327,7 +327,7 @@ func TestDupWarmDocsQuotaRolloverAndFilters(t *testing.T) {
 		}
 	})
 
-	t.Run("both groups above share respect reserved quota and cap", func(t *testing.T) {
+	t.Run("both groups above share respect balanced interleave and cap", func(t *testing.T) {
 		const nEmp = dupWarmMaxDocs + 1000
 		const nBoard = dupWarmMaxDocs/2 + 500
 		recs := make([]ledger.Record, 0, nEmp+nBoard)
@@ -337,7 +337,7 @@ func TestDupWarmDocsQuotaRolloverAndFilters(t *testing.T) {
 		for i := range nBoard {
 			recs = append(recs, makeDigestedBoardRecord(i, ndT0.Add(time.Duration(i)*time.Second)))
 		}
-		docs := dupWarmDocs(recs)
+		docs := boundDupWarmDocs(dupWarmDocs(recs), dupWarmMaxDocs)
 		if len(docs) != dupWarmMaxDocs {
 			t.Fatalf("len(docs) = %d, want %d", len(docs), dupWarmMaxDocs)
 		}
@@ -349,7 +349,7 @@ func TestDupWarmDocsQuotaRolloverAndFilters(t *testing.T) {
 				empCount++
 			}
 		}
-		wantBoard := dupWarmMaxDocs / dupWarmBoardShareDiv
+		wantBoard := (dupWarmMaxDocs + 1) / 2
 		wantEmp := dupWarmMaxDocs - wantBoard
 		if boardCount != wantBoard || empCount != wantEmp {
 			t.Fatalf("counts = (%d board, %d emp), want (%d, %d)", boardCount, empCount, wantBoard, wantEmp)
@@ -359,7 +359,7 @@ func TestDupWarmDocsQuotaRolloverAndFilters(t *testing.T) {
 
 func TestWarmDupVectorsBoardCoverageAndNoEvictionThrashing(t *testing.T) {
 	const (
-		nEmp   = semantic.DefaultVectorEntries + 500 // > MaxWarmDocs (5000) and > DefaultVectorEntries (10000)
+		nEmp   = semantic.DefaultVectorEntries + 500 // > MaxWarmDocs (5000) and > DefaultVectorEntries
 		nBoard = 25
 	)
 	recs := make([]ledger.Record, 0, nEmp+nBoard)
@@ -411,33 +411,27 @@ func TestWarmDupVectorsBoardCoverageAndNoEvictionThrashing(t *testing.T) {
 		stateDir := t.TempDir()
 		cfg := config.Config{Semantic: config.Semantic{Snapshot: filepath.Join(stateDir, "fake-snapshot")}}
 
-		rep1 := warmDupVectors(context.Background(), cfg, stateDir, recs, semantic.MaxWarmDocs)
-		if !rep1.Ran || rep1.Failed != 0 || rep1.Scored != semantic.MaxWarmDocs {
-			t.Fatalf("run 1 report = %+v, want Scored=%d", rep1, semantic.MaxWarmDocs)
-		}
-		cache1 := assertAllBoardsCached(t, stateDir)
-		if cache1.Len() != semantic.MaxWarmDocs {
-			t.Fatalf("after run 1 cache.Len() = %d, want %d", cache1.Len(), semantic.MaxWarmDocs)
-		}
-
-		// Run 2 warms the rest of the bounded working set without overflowing DefaultVectorEntries.
-		rep2 := warmDupVectors(context.Background(), cfg, stateDir, recs, semantic.MaxWarmDocs)
-		wantRun2Scored := dupWarmMaxDocs - semantic.MaxWarmDocs
-		if !rep2.Ran || rep2.Failed != 0 || rep2.Cached != semantic.MaxWarmDocs || rep2.Scored != wantRun2Scored {
-			t.Fatalf("run 2 report = %+v, want Cached=%d Scored=%d", rep2, semantic.MaxWarmDocs, wantRun2Scored)
-		}
-		cache2 := assertAllBoardsCached(t, stateDir)
-		if cache2.Len() != dupWarmMaxDocs {
-			t.Fatalf("after run 2 cache.Len() = %d, want %d", cache2.Len(), dupWarmMaxDocs)
-		}
-		if cache2.Len() >= semantic.DefaultVectorEntries {
-			t.Fatalf("after run 2 cache.Len() = %d, must stay below DefaultVectorEntries (%d)", cache2.Len(), semantic.DefaultVectorEntries)
+		warmed := 0
+		for run := 1; warmed < dupWarmMaxDocs; run++ {
+			wantScored := min(semantic.MaxWarmDocs, dupWarmMaxDocs-warmed)
+			rep := warmDupVectors(context.Background(), cfg, stateDir, recs, semantic.MaxWarmDocs)
+			if !rep.Ran || rep.Failed != 0 || rep.Cached != warmed || rep.Scored != wantScored {
+				t.Fatalf("run %d report = %+v, want Cached=%d Scored=%d", run, rep, warmed, wantScored)
+			}
+			warmed += rep.Scored
+			cache := assertAllBoardsCached(t, stateDir)
+			if cache.Len() != warmed {
+				t.Fatalf("after run %d cache.Len() = %d, want %d", run, cache.Len(), warmed)
+			}
+			if cache.Len() >= semantic.DefaultVectorEntries {
+				t.Fatalf("after run %d cache.Len() = %d, must stay below DefaultVectorEntries (%d)", run, cache.Len(), semantic.DefaultVectorEntries)
+			}
 		}
 
-		// Run 3 hits cache for the entire bounded working set with zero re-embedding (no thrashing).
-		rep3 := warmDupVectors(context.Background(), cfg, stateDir, recs, semantic.MaxWarmDocs)
-		if !rep3.Ran || rep3.Failed != 0 || rep3.Cached != dupWarmMaxDocs || rep3.Scored != 0 {
-			t.Fatalf("run 3 report = %+v, want Cached=%d Scored=0", rep3, dupWarmMaxDocs)
+		// Final run hits cache for the entire bounded working set with zero re-embedding (no thrashing).
+		repFinal := warmDupVectors(context.Background(), cfg, stateDir, recs, semantic.MaxWarmDocs)
+		if !repFinal.Ran || repFinal.Failed != 0 || repFinal.Cached != dupWarmMaxDocs || repFinal.Scored != 0 {
+			t.Fatalf("final run report = %+v, want Cached=%d Scored=0", repFinal, dupWarmMaxDocs)
 		}
 		assertAllBoardsCached(t, stateDir)
 	})
@@ -460,8 +454,8 @@ func BenchmarkDupWarmDocs30900OldestFirst(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		docs := dupWarmDocs(recs)
-		if len(docs) != dupWarmMaxDocs {
-			b.Fatalf("len(docs) = %d, want %d", len(docs), dupWarmMaxDocs)
+		if len(docs) != total {
+			b.Fatalf("len(docs) = %d, want %d", len(docs), total)
 		}
 	}
 }
