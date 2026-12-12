@@ -1266,3 +1266,247 @@ func TestDetailStepConcurrentCanceledEarlierRowRespectsCanDeferFalse(t *testing.
 		t.Fatalf("err = %v, want *RateLimitedError when CanDefer is false", err)
 	}
 }
+
+func TestConcurrencyGateAIMD(t *testing.T) {
+	g := newConcurrencyGate(4)
+	if got := g.Limit(); got != 4 {
+		t.Fatalf("initial limit = %d, want 4", got)
+	}
+
+	// Multiplicative decrease: 4 -> 2 -> 1 -> 1 (floor).
+	g.OnStatus(http.StatusTooManyRequests)
+	if got := g.Limit(); got != 2 {
+		t.Fatalf("after 1st 429: limit = %d, want 2", got)
+	}
+	g.OnStatus(http.StatusTooManyRequests)
+	if got := g.Limit(); got != 1 {
+		t.Fatalf("after 2nd 429: limit = %d, want 1", got)
+	}
+	g.OnStatus(http.StatusTooManyRequests)
+	if got := g.Limit(); got != 1 {
+		t.Fatalf("after 3rd 429: limit = %d, want 1 (floor)", got)
+	}
+
+	// Streak below adaptiveRampStreak does not increase limit; a 429 resets it.
+	for range adaptiveRampStreak - 1 {
+		g.OnStatus(http.StatusOK)
+	}
+	if got := g.Limit(); got != 1 {
+		t.Fatalf("after %d 200s: limit = %d, want 1", adaptiveRampStreak-1, got)
+	}
+	g.OnStatus(http.StatusTooManyRequests)
+	for range adaptiveRampStreak - 1 {
+		g.OnStatus(http.StatusOK)
+	}
+	if got := g.Limit(); got != 1 {
+		t.Fatalf("after 429 reset + %d 200s: limit = %d, want 1", adaptiveRampStreak-1, got)
+	}
+
+	// One more 200 completes the streak: 1 -> 2 -> 3 -> 4 (ceiling).
+	g.OnStatus(http.StatusOK)
+	if got := g.Limit(); got != 2 {
+		t.Fatalf("after streak: limit = %d, want 2", got)
+	}
+	for want := 3; want <= 4; want++ {
+		for range adaptiveRampStreak {
+			g.OnStatus(http.StatusOK)
+		}
+		if got := g.Limit(); got != want {
+			t.Fatalf("after ramp: limit = %d, want %d", got, want)
+		}
+	}
+	// Extra 200s do not exceed maxLimit.
+	for range adaptiveRampStreak * 2 {
+		g.OnStatus(http.StatusOK)
+	}
+	if got := g.Limit(); got != 4 {
+		t.Fatalf("above ceiling: limit = %d, want 4", got)
+	}
+
+	// Acquire respects ctx.Done() without leaking.
+	g.OnStatus(http.StatusTooManyRequests) // 4 -> 2
+	g.OnStatus(http.StatusTooManyRequests) // 2 -> 1
+	if !g.Acquire(context.Background()) {
+		t.Fatal("Acquire(1st) = false, want true")
+	}
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	acqDone := make(chan bool, 1)
+	go func() { acqDone <- g.Acquire(cancelCtx) }()
+	cancel()
+	select {
+	case ok := <-acqDone:
+		if ok {
+			t.Fatal("Acquire on canceled ctx returned true")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Acquire did not unblock on ctx cancel")
+	}
+
+	// Stop drops limit to 0 and wakes blocked Acquire callers.
+	stopDone := make(chan bool, 1)
+	go func() { stopDone <- g.Acquire(context.Background()) }()
+	time.Sleep(5 * time.Millisecond)
+	g.Stop()
+	if got := g.Limit(); got != 0 {
+		t.Fatalf("after Stop: limit = %d, want 0", got)
+	}
+	select {
+	case ok := <-stopDone:
+		if ok {
+			t.Fatal("Acquire after Stop returned true")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Acquire did not unblock on Stop")
+	}
+	g.Release()
+	// Further 200s after Stop do not reopen the gate.
+	for range adaptiveRampStreak * 2 {
+		g.OnStatus(http.StatusOK)
+	}
+	if got := g.Limit(); got != 0 {
+		t.Fatalf("after Stop + 200s: limit = %d, want 0", got)
+	}
+}
+
+func TestDetailStepAdaptiveConcurrencyThrottlesAndRampsUp(t *testing.T) {
+	restore := SetWaitForTest(func(ctx context.Context, _ time.Duration) error { return ctx.Err() })
+	defer restore()
+
+	// 28 rows with Concurrency 4:
+	// - Rows 1..3 finish 200 first (while limit is 4, so streak stays 0).
+	// - Row 0 then hits two intermediate 429s (limit: 4 -> 2 -> 1) and succeeds
+	//   on attempt 3 (streak = 1) before any terminal ErrRateLimited occurs.
+	// - Rows 4..6 must serialize at in-flight == 1 while limit == 1; row 6's
+	//   200 completes adaptiveRampStreak (4), raising limit from 1 -> 2.
+	// - Rows 7..8 synchronize on a 2-way barrier, proving concurrency ramped
+	//   back up to >= 2.
+	// - Subsequent 200s ramp limit 2 -> 3 -> 4; rows 24..27 synchronize on a
+	//   4-way barrier, proving full ceiling recovery.
+	const total = 28
+	pl := DetailPlan{New: total}
+	for i := range total {
+		pl.Fetch = append(pl.Fetch, i)
+	}
+
+	var (
+		wave0PeersDone atomic.Int32
+		wave0Ready     = make(chan struct{})
+		wave0Once      sync.Once
+
+		inFlight     atomic.Int32
+		maxThrottled atomic.Int32
+		row0Attempts atomic.Int32
+		ramp2Count   atomic.Int32
+		ramp2Barrier = make(chan struct{})
+		ramp2Once    sync.Once
+		ramp4Count   atomic.Int32
+		ramp4Barrier = make(chan struct{})
+		ramp4Once    sync.Once
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var idx int
+		if _, err := fmt.Sscanf(r.URL.Path, "/detail/%d", &idx); err != nil {
+			http.Error(w, "bad path", http.StatusBadRequest)
+			return
+		}
+		cur := inFlight.Add(1)
+		defer inFlight.Add(-1)
+
+		switch {
+		case idx == 0:
+			// Wait for rows 1..3 to finish before injecting intermediate 429s.
+			select {
+			case <-wave0Ready:
+			case <-r.Context().Done():
+				return
+			}
+			if row0Attempts.Add(1) <= 2 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+		case idx >= 1 && idx <= 3:
+			if wave0PeersDone.Add(1) == 3 {
+				wave0Once.Do(func() { close(wave0Ready) })
+			}
+		case idx >= 4 && idx <= 6:
+			for {
+				prev := maxThrottled.Load()
+				if cur <= prev || maxThrottled.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			// Yield briefly so a second worker would overlap here if limit > 1.
+			time.Sleep(5 * time.Millisecond)
+		case idx == 7 || idx == 8:
+			if ramp2Count.Add(1) == 2 {
+				ramp2Once.Do(func() { close(ramp2Barrier) })
+			}
+			select {
+			case <-ramp2Barrier:
+			case <-time.After(2 * time.Second):
+				http.Error(w, "did not ramp to 2", http.StatusInternalServerError)
+				return
+			case <-r.Context().Done():
+				return
+			}
+		case idx >= 24 && idx <= 27:
+			if ramp4Count.Add(1) == 4 {
+				ramp4Once.Do(func() { close(ramp4Barrier) })
+			}
+			select {
+			case <-ramp4Barrier:
+			case <-time.After(2 * time.Second):
+				http.Error(w, "did not ramp back to 4", http.StatusInternalServerError)
+				return
+			case <-r.Context().Done():
+				return
+			}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":%d}`, idx)
+	}))
+	defer srv.Close()
+
+	client := srv.Client()
+	doer := doerFunc(func(ctx context.Context, req *http.Request) (*http.Response, error) {
+		return client.Do(req.WithContext(ctx))
+	})
+
+	d := DetailStep{
+		Rows: total, Plan: pl, CanDefer: true, Concurrency: 4,
+		Fetch: func(ctx context.Context, i int) (*posting.Posting, error) {
+			var body struct {
+				ID int `json:"id"`
+			}
+			if err := GetJSON(ctx, doer, fmt.Sprintf("%s/detail/%d", srv.URL, i), &body); err != nil {
+				return nil, err
+			}
+			return &posting.Posting{Key: posting.Key(fmt.Sprint("fetched-", body.ID))}, nil
+		},
+	}
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	if res.Fetched != total {
+		t.Fatalf("Fetched = %d, want %d", res.Fetched, total)
+	}
+	if got := maxThrottled.Load(); got != 1 {
+		t.Fatalf("max in-flight during throttled phase = %d, want 1", got)
+	}
+	if got := ramp2Count.Load(); got != 2 {
+		t.Fatalf("ramp2 barrier count = %d, want 2", got)
+	}
+	if got := ramp4Count.Load(); got != 4 {
+		t.Fatalf("ramp4 barrier count = %d, want 4", got)
+	}
+}
+
+type doerFunc func(context.Context, *http.Request) (*http.Response, error)
+
+func (f doerFunc) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	return f(ctx, req)
+}
