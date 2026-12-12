@@ -101,12 +101,14 @@ export interface FanOut<T> {
   gone: number[];
   /** Subset of `failed` whose `tabs.sendMessage` promise rejected (browser transport failure, not a reply timeout). */
   transportFailed: number[];
+  /** Subset of `failed` that answered with an error or malformed reply (finished, not still running). */
+  replyFailed: number[];
   /** Subset of `failed` that hit the `bounded` reply timeout. */
   timedOut: number[];
 }
 
-/** Chrome's error when a listener accepted the message and its port closed mid-flight (the listener existed, so do not re-inject). */
-const PORT_CLOSED = /The message port closed before a response was received/;
+/** Chrome's error when a listener accepted the message and its port/channel closed mid-flight (the listener existed, so do not re-inject). */
+const PORT_CLOSED = /The message port closed before a response was received|message channel closed/i;
 
 /** Thrown only by `bounded` when a frame's reply budget elapses, separating timeouts from browser transport rejections. */
 class FrameTimeoutError extends Error {
@@ -132,7 +134,7 @@ async function bounded<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 
 /** Ask each frame on its own and wait for all of them, each for at most `timeoutMs`. Never throws. */
 export async function fanOut<T>(frameIds: number[], send: (frameId: number) => Promise<unknown>, accept: (r: unknown) => r is T, timeoutMs: number): Promise<FanOut<T>> {
-  const out: FanOut<T> = { asked: 0, answered: [], failed: [], gone: [], transportFailed: [], timedOut: [] };
+  const out: FanOut<T> = { asked: 0, answered: [], failed: [], gone: [], transportFailed: [], replyFailed: [], timedOut: [] };
   type Settled =
     | { kind: "answered"; frameId: number; reply: T }
     | { kind: "reply"; frameId: number; error: string }
@@ -157,6 +159,7 @@ export async function fanOut<T>(frameIds: number[], send: (frameId: number) => P
       out.timedOut.push(s.frameId);
     } else if (s.kind === "reply") {
       out.failed.push({ frameId: s.frameId, error: s.error });
+      out.replyFailed.push(s.frameId);
     } else if (PORT_CLOSED.test(s.error)) {
       out.failed.push({ frameId: s.frameId, error: s.error });
       out.transportFailed.push(s.frameId);
@@ -227,6 +230,9 @@ export function pinnedFrame(frameId: number): number {
   return frameId;
 }
 
+/** Operations that must never be re-injected or resent after a previously discovered frame disconnects mid-flight. */
+const NON_IDEMPOTENT: ReadonlySet<ToContent["type"]> = new Set(["submitPage", "fill", "capture"]);
+
 /**
  * Send a message to every frame of a tab that runs Vani (the active tab unless `tabId` names one) and
  * collect each frame's answer. Where no frame has a live listener, the content script is injected into
@@ -259,17 +265,19 @@ export async function toFrames<T>(msg: ToContent, opts: ToFramesOptions): Promis
     if (pinned.asked === 0) throw new Error("the page that offered this is no longer open in the tab");
     return pinned;
   }
-  const ask = async (): Promise<FanOut<T>> => {
+  const ask = async (): Promise<{ result: FanOut<T>; probed: number[] }> => {
     const [probed, registered] = await Promise.all([
       probeFrames(target, timeoutMs).catch((): number[] => []),
       bounded(opts.registered(target), timeoutMs, "the background's frame list").catch((): number[] => []),
     ]);
-    return fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    const result = await fanOut(askIds([...probed, ...registered]), frameId => chrome.tabs.sendMessage(target, to(frameId), { frameId }), accept, timeoutMs);
+    return { result, probed };
   };
-  const first = await ask();
+  const { result: first, probed } = await ask();
   if (first.asked > 0) return first;
+  if (NON_IDEMPOTENT.has(msg.type) && (first.transportFailed.length > 0 || probed.length > 0)) return first;
   await bounded(chrome.scripting.executeScript({ target: { tabId: target, allFrames: true }, files: ["content.js"] }), timeoutMs, "starting Vani on the page");
-  const second = await ask();
+  const { result: second } = await ask();
   if (second.asked === 0) throw new Error("Vani could not start on this page");
   return second;
 }

@@ -295,24 +295,58 @@ describe("attachResume and tabId across frames", () => {
 
   test("fanOut structurally separates bounded timeouts, content-script error replies, port closes, and dead frames", async () => {
     const r = await fanOut<FillReply>(
-      [0, 1, 2, 3, 4],
+      [0, 1, 2, 3, 4, 5, 6],
       async frameId => {
         if (frameId === 0) return { outcomes: [filled("Email")] };
         if (frameId === 1) return { error: "content script failed" };
         if (frameId === 2) return never();
         if (frameId === 3) throw new Error("The message port closed before a response was received.");
+        if (frameId === 4) throw new Error("A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received");
+        if (frameId === 5) return { malformed: true };
         throw new Error("Safari: message could not be delivered to frame");
       },
       (x): x is FillReply => ACCEPT.fill(x),
       40,
     );
     expect(r.answered.map(a => a.frameId)).toEqual([0]);
-    expect(r.failed.map(f => f.frameId)).toEqual([1, 2, 3]);
+    expect(r.failed.map(f => f.frameId)).toEqual([1, 2, 3, 4, 5]);
     expect(r.failed[0]!.error).toBe("content script failed");
+    expect(r.replyFailed).toEqual([1, 5]);
     expect(r.timedOut).toEqual([2]);
-    expect(r.transportFailed).toEqual([3]);
-    expect(r.gone).toEqual([4]);
-    expect(r.asked).toBe(4);
+    expect(r.transportFailed).toEqual([3, 4]);
+    expect(r.gone).toEqual([6]);
+    expect(r.asked).toBe(6);
+  });
+
+  test("toFrames never re-injects or resends non-idempotent operations on Chrome 102+ message channel closed or probed mid-flight disconnects", async () => {
+    const chrome102Error = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
+    const nonIdempotent = [
+      { type: "submitPage", armed: true } as const,
+      { type: "fill" } as const,
+      { type: "capture" } as const,
+    ];
+
+    for (const msg of nonIdempotent) {
+      // Case 1: Chrome 102+ message channel closed on a registered-only frame.
+      const calls1 = fakeChrome([
+        { id: 5, script: true, scriptable: false, reply: async () => { throw new Error(chrome102Error); } },
+      ]);
+      const r1 = await toFrames(msg, reg([5]));
+      expect(calls1.injected).toBe(0);
+      expect(calls1.sent).toEqual([5]);
+      expect(r1.asked).toBe(1);
+      expect(r1.transportFailed).toEqual([5]);
+      expect(r1.failed).toEqual([{ frameId: 5, error: chrome102Error }]);
+
+      // Case 2: Probed live frame disconnects mid-flight with a non-PORT_CLOSED transport error.
+      const calls2 = fakeChrome([
+        { id: 0, script: true, scriptable: true, reply: async () => { throw new Error("Could not establish connection. Receiving end does not exist."); } },
+      ]);
+      const r2 = await toFrames(msg, none);
+      expect(calls2.injected).toBe(0);
+      expect(calls2.sent).toEqual([0]);
+      expect(r2.gone).toEqual([0]);
+    }
   });
 
   test("every ToContent type has an ACCEPT check, and the shape tables list the same types", () => {

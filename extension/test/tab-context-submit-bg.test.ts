@@ -19,6 +19,7 @@ let nativeSent: Array<Record<string, unknown>> = [];
 let nativeReply: (m: Record<string, unknown>) => unknown = () => ({ found: false });
 let tabSent: Array<{ tabId: number; msg: unknown; frameId: number | undefined }> = [];
 let tabReply: (tabId: number, msg: unknown, frameId: number) => unknown = () => undefined;
+let injectedCount = 0;
 let tabsById: Array<{ id: number; url?: string }> = [];
 let activeTabs: Array<{ id?: number; url?: string }> = [];
 const updatedCbs: UpdatedCb[] = [];
@@ -79,7 +80,12 @@ beforeAll(async () => {
       },
     },
     action: undefined,
-    scripting: { executeScript: async () => [] },
+    scripting: {
+      executeScript: async (d: { files?: string[] }) => {
+        if (d.files) injectedCount++;
+        return [];
+      },
+    },
     commands: { onCommand: on },
   };
   const bg = await import("../src/background.ts?tab-context-submit-bg");
@@ -93,6 +99,7 @@ beforeEach(async () => {
   sessionData = {};
   nativeSent = [];
   tabSent = [];
+  injectedCount = 0;
   tabsById = [];
   activeTabs = [];
   nativeReply = () => ({ found: false });
@@ -269,5 +276,56 @@ describe("redirect-aware submit tracking", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const afterExpiry = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
     expect(afterExpiry.ok).toBe(true);
+  });
+
+  test("Chrome 102+ message channel closed during submitPage does not re-inject or resend, and resolves post-redirect confirmation", async () => {
+    const CHROME_102_DISCONNECT = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
+    tabsById = [{ id: 7, url: CONFIRM_URL }];
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          throw new Error(CHROME_102_DISCONNECT);
+        });
+      }
+      if (m.type === "checkConfirm") return { confirmed: true };
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ sent: true });
+    expect(injectedCount).toBe(0);
+    expect(tabSent.filter(s => (s.msg as { type?: string }).type === "submitPage").length).toBe(1);
+  });
+
+  test("attachResume surfaces Chrome 102+ message channel closed disconnect instead of a false page-closed error", async () => {
+    const CHROME_102_DISCONNECT = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
+    const frameSender = { tab: { id: 8, url: APPLY_URL }, frameId: 3, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+    tabReply = (_tabId, msg) => {
+      if ((msg as { type?: string }).type === "attachResume") {
+        throw new Error(CHROME_102_DISCONNECT);
+      }
+      return undefined;
+    };
+    const res = await ask({
+      type: "attachResume",
+      name: "Resume_Synthetic.pdf",
+      pdf: "JVBERi0xLjQK",
+      pickedAt: "2026-10-19",
+    }, frameSender) as { error?: string; outcomes?: unknown };
+    expect(res.error).toBe(CHROME_102_DISCONNECT);
+    expect(res.error).not.toContain("no longer open");
+    expect(res.outcomes).toBeUndefined();
   });
 });

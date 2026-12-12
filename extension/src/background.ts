@@ -662,12 +662,32 @@ export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanO
  * fillSettled clears a frame that did write, and top-level navigation or closing the tab clears the gate.
  */
 
-type FillGate = { pending: Set<number>; sealed: boolean };
+/**
+ * Bounded fallback TTL for a tab's fill gate (well past FRAME_REPLY_MS = 20 s).
+ * Removing an <iframe> node from the DOM without navigating it emits no webNavigation event,
+ * so an abandoned gate expires here instead of permanently deadlocking the tab.
+ */
+export const FILL_GATE_TTL_MS = 60_000;
+
+type FillGate = { pending: Set<number>; sealed: boolean; expiresAt: number };
 const fillGates = new Map<number, FillGate>();
 
+function pruneExpiredFillGates(now = Date.now()): void {
+  for (const [id, gate] of fillGates) {
+    if (now >= gate.expiresAt) fillGates.delete(id);
+  }
+}
+
 function claimFillGate(tabId: number): FillGate | null {
-  if (!Number.isInteger(tabId) || tabId < 0 || fillGates.has(tabId)) return null;
-  const gate: FillGate = { pending: new Set(), sealed: false };
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const now = Date.now();
+  const existing = fillGates.get(tabId);
+  if (existing) {
+    if (now < existing.expiresAt) return null;
+    fillGates.delete(tabId);
+  }
+  pruneExpiredFillGates(now);
+  const gate: FillGate = { pending: new Set(), sealed: false, expiresAt: now + FILL_GATE_TTL_MS };
   fillGates.set(tabId, gate);
   return gate;
 }
@@ -682,6 +702,7 @@ function armFillFrames(tabId: number, gate: FillGate, frameIds: readonly number[
 function settleFillFrame(tabId: number, frameId: number, gate?: FillGate): void {
   const g = fillGates.get(tabId);
   if (!g || (gate !== undefined && g !== gate) || !Number.isInteger(frameId)) return;
+  if (Date.now() >= g.expiresAt) { fillGates.delete(tabId); return; }
   g.pending.delete(frameId);
   if (g.sealed && g.pending.size === 0) fillGates.delete(tabId);
 }
@@ -689,7 +710,7 @@ function settleFillFrame(tabId: number, frameId: number, gate?: FillGate): void 
 function sealFillGate(tabId: number, gate: FillGate): void {
   if (fillGates.get(tabId) !== gate) return;
   gate.sealed = true;
-  if (gate.pending.size === 0) fillGates.delete(tabId);
+  if (gate.pending.size === 0 || Date.now() >= gate.expiresAt) fillGates.delete(tabId);
 }
 
 function clearFillGate(tabId: number, gate?: FillGate): void {
@@ -775,6 +796,7 @@ async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, tim
     });
     for (const id of r.gone) settleFillFrame(tabId, id, gate);
     for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+    for (const id of r.replyFailed) settleFillFrame(tabId, id, gate);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
@@ -886,6 +908,14 @@ chrome.tabs.onRemoved.addListener(tabId => {
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
 });
+
+// Subframe navigations and load errors do not fire tabs.onUpdated, so settle the affected frame in fillGates here.
+// Guarded for optional availability in unit-test mocks and Safari environments.
+const onSubframeLifecycle = (details: { tabId: number; frameId: number }): void => {
+  if (details.frameId > 0) settleFillFrame(details.tabId, details.frameId);
+};
+chrome.webNavigation?.onCommitted?.addListener(onSubframeLifecycle);
+chrome.webNavigation?.onErrorOccurred?.addListener(onSubframeLifecycle);
 
 /**
  * Count one more fill on each answer used (once per occurrence in `keys`). With the Mac app that is a
@@ -1373,7 +1403,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         pdf: msg.pdf,
         pickedAt: msg.pickedAt.slice(0, 40),
       }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
-      return { outcomes: mergeFill(r) };
+      const outcomes = mergeFill(r);
+      if (outcomes.length === 0 && r.transportFailed.length > 0) {
+        const first = r.failed.find(f => r.transportFailed.includes(f.frameId));
+        return { error: first?.error ?? "frame disconnected before answering" };
+      }
+      return { outcomes };
     }
     default:
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.

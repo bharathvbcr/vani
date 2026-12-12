@@ -73,6 +73,11 @@ declare namespace chrome {
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };
   }
+  /** Subframe navigation lifecycle events. May be absent in unit-test mocks or Safari environments. */
+  const webNavigation: {
+    onCommitted?: { addListener(cb: (details: { tabId: number; frameId: number; url?: string }) => void): void };
+    onErrorOccurred?: { addListener(cb: (details: { tabId: number; frameId: number; error?: string }) => void): void };
+  } | undefined;
 }
 
 /** Present in Safari (and Firefox); absent in Chrome. Promise-based. */
