@@ -68,20 +68,35 @@ type ScrapeExpiryReport struct {
 // Shared by ExpireScrapes, SurfaceVisibility (via lastSightingOf), and
 // ReconcilePartial so expiry, visibility gating, and re-scrape throttling
 // apply identical timestamp validation rules.
-// When ScrapeSeenAtKey is set, it is validated with readStamp (rejecting
-// malformed, ahead-of-clock, or pre-FirstSeen stamps). Otherwise it falls back
-// to r.LastEvent (or r.FirstSeen if LastEvent is zero), rejecting stamps more
-// than MaxStampAhead past now.
+// It validates any ScrapeSeenAtKey annotation with readStamp (rejecting
+// malformed, ahead-of-clock, or pre-FirstSeen stamps), reads r.LastSighted
+// (falling back to ScrapeSeenAtKey, r.LastEvent, or r.FirstSeen when
+// LastSighted is zero for synthetic test records), and rejects timestamps
+// more than MaxStampAhead past now.
 func scrapeSighting(r ledger.Record, now time.Time) (time.Time, bool) {
+	var stamp time.Time
 	if r.Annotations[ScrapeSeenAtKey] != "" {
-		return readStamp(r, ScrapeSeenAtKey, now)
+		st, ok := readStamp(r, ScrapeSeenAtKey, now)
+		if !ok {
+			return time.Time{}, false
+		}
+		stamp = st
 	}
-	t := r.LastEvent
+	t := r.LastSighted
 	if t.IsZero() {
-		t = r.FirstSeen
+		if !stamp.IsZero() {
+			return stamp, true
+		}
+		t = r.LastEvent
+		if t.IsZero() {
+			t = r.FirstSeen
+		}
 	}
 	if t.IsZero() || t.After(now.Add(MaxStampAhead)) {
 		return time.Time{}, false
+	}
+	if stamp.After(t) {
+		t = stamp
 	}
 	return t, true
 }
@@ -189,11 +204,10 @@ func ExpireScrapes(ctx context.Context, l ledger.Ledger, now time.Time, opt Scra
 		gap := now.Sub(r.LastEvent)
 		if !r.LastEvent.IsZero() && gap > ClockWindow {
 			evs = append(evs, ledger.Event{
-				V:           ledger.SchemaVersion,
-				At:          now,
-				Key:         r.Key,
-				Status:      r.Status,
-				Annotations: map[string]string{ScrapeSeenAtKey: stampOf(seenAt)},
+				V:      ledger.SchemaVersion,
+				At:     now,
+				Key:    r.Key,
+				Status: r.Status,
 				Reason: fmt.Sprintf("scrape unrefreshed for %s, held one more read: %s since its last event is more than the %s the rule takes on trust",
 					formatDays(maxAge), gap.Round(time.Hour), ClockWindow),
 			})

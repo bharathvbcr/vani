@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
@@ -32,6 +33,9 @@ const (
 	MaxBatchBytes = 16 << 20
 	// MissedRunsKey is the reserved annotation that carries Record.MissedRuns.
 	MissedRunsKey = "missed_runs"
+	// scrapeSeenAtKey is the legacy scrape sighting annotation read during fold
+	// for backward compatibility with pre-LastSighted events.
+	scrapeSeenAtKey = "scrape_seen_at"
 
 	eventsName = "events.jsonl"
 	lockName   = "lock"
@@ -393,8 +397,15 @@ func (in interner) of(s string) string {
 
 // fold applies a validated event to the in-memory state.
 func fold(r *Record, e Event, in interner) {
+	prevLastEvent := r.LastEvent
 	r.LastEvent = e.At
 	r.Status = e.Status
+	bodyRestore := e.Posting != nil && e.Reason == "refreshed" && !prevLastEvent.IsZero() && e.At.Equal(prevLastEvent)
+	if (e.Posting != nil && !bodyRestore) || e.Reason == "re-scraped" {
+		if r.LastSighted.IsZero() || e.At.After(r.LastSighted) {
+			r.LastSighted = e.At
+		}
+	}
 	if e.Posting != nil {
 		r.Posting = *e.Posting
 		r.Posting.Company, r.Posting.Location, r.Posting.Department = in.of(r.Posting.Company), in.of(r.Posting.Location), in.of(r.Posting.Department)
@@ -409,6 +420,11 @@ func fold(r *Record, e Event, in interner) {
 		if v == "" {
 			delete(r.Annotations, k) // an empty value forgets the key
 			continue
+		}
+		if k == scrapeSeenAtKey {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && (r.LastSighted.IsZero() || t.After(r.LastSighted)) {
+				r.LastSighted = t
+			}
 		}
 		r.Annotations[in.of(k)] = in.of(v)
 	}

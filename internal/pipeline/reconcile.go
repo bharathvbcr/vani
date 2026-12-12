@@ -340,9 +340,6 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			ann := clearMissMarks(staleAnnotations(rec.Annotations))
 			ann[DescHashKey] = hash
 			ann[DiedFromKey] = ""
-			if rec.Annotations[ScrapeSeenAtKey] != "" {
-				ann[ScrapeSeenAtKey] = ""
-			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: ann, Reason: "changed"}
 			stampScrapeSighting(&e, full, now)
@@ -392,9 +389,6 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				st = from
 			}
 			ann := clearMissMarks(map[string]string{DescHashKey: hash, DiedFromKey: ""})
-			if rec.Annotations[ScrapeSeenAtKey] != "" {
-				ann[ScrapeSeenAtKey] = ""
-			}
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: st, Posting: &relist,
 				Annotations: ann, Reason: "reappeared"}
 			stampScrapeSighting(&e, full, now)
