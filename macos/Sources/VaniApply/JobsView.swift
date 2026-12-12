@@ -1588,6 +1588,7 @@ func copyJobDetailsToPasteboard(job: Job, description: String? = nil) {
 private struct JobMenu: View {
     @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(JobsModel.self) private var jobs
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     let job: Job
 
     var body: some View {
@@ -1625,7 +1626,18 @@ private struct JobMenu: View {
         // Exclude postings. Roles you saved, applied to or hid stay.
         if !job.company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Button("Exclude \u{201C}\(job.company)\u{201D}", systemImage: "nosign") {
-                Task { await jobs.excludeCompany(of: job, using: exclusions) }
+                let request = DestructiveActionRequest(
+                    title: "Exclude \u{201C}\(job.company)\u{201D}?",
+                    message: "Jobs will hide unmarked roles from \(job.company) and future runs will drop them. Roles you saved, applied to, or hid will stay.",
+                    confirmLabel: "Exclude Company"
+                ) {
+                    await jobs.excludeCompany(of: job, using: exclusions, feedback: feedback)
+                }
+                if let feedback {
+                    feedback.confirm(request)
+                } else {
+                    Task { await jobs.excludeCompany(of: job, using: exclusions) }
+                }
             }
             .help("Add this company to Settings › Exclude postings: Jobs hides its roles and the next run drops them.")
         }

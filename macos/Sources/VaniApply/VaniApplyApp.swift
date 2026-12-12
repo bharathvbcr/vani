@@ -16,6 +16,7 @@ struct VaniApplyApp: App {
                 .environment(delegate.pipeline)
                 .environment(delegate.doctor)
                 .environment(delegate.exclusions)
+                .environment(delegate.feedback)
                 .frame(minWidth: 820, minHeight: 520)
                 .modifier(CaptureMainWindowOpener(delegate: delegate))
         }
@@ -80,6 +81,7 @@ enum Pane: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(PipelineModel.self) private var pipeline
+    @Environment(FeedbackCoordinator.self) private var feedback
 
     var body: some View {
         @Bindable var model = model
@@ -118,6 +120,7 @@ struct ContentView: View {
             // content and centred, so the layout jumps when switching panes or tabs.
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .feedbackHost(feedback)
         .alert("Vani Apply", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -144,6 +147,7 @@ extension ContentView {
 
 struct StoreErrorBanner: View {
     @Environment(AppModel.self) private var model
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     let message: String
 
     var body: some View {
@@ -156,7 +160,20 @@ struct StoreErrorBanner: View {
             Spacer()
             if model.store != nil {
                 Button("Retry") { model.reload() }
-                Button("Move Aside and Start Empty") { model.quarantineCorruptBank() }
+                Button("Move Aside and Start Empty") {
+                    let request = DestructiveActionRequest(
+                        title: "Move aside the answer bank and start empty?",
+                        message: "The unreadable bank file will be renamed in the store folder and Vani Apply will open an empty answer bank.",
+                        confirmLabel: "Move Aside and Start Empty"
+                    ) {
+                        model.quarantineCorruptBank()
+                    }
+                    if let feedback {
+                        feedback.confirm(request)
+                    } else {
+                        model.quarantineCorruptBank()
+                    }
+                }
             }
         }
         .padding(10)
