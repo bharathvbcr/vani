@@ -109,13 +109,6 @@ func loadJarvisIdentityValues(ctx context.Context, cat contacts.Store) ([]string
 	return out, nil
 }
 
-func failClosedOwnerIdentity() *ownerIdentity {
-	return &ownerIdentity{
-		scrubber:   llmbackend.NewFailClosedScrubber(),
-		failClosed: true,
-	}
-}
-
 // HasIdentifying reports whether text contains any owner-identifying term from
 // track.WordsFile, resume letterhead, or Jarvis. It fails closed on malformed
 // UTF-8 or identity-list overflow (matching IDENT_OVERFLOW).

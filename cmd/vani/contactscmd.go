@@ -191,7 +191,11 @@ func (e *env) chooseContact(ctx context.Context, f contacts.Field) contacts.Resu
 	}
 	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, cat)
 	if err != nil {
-		ident = failClosedOwnerIdentity()
+		// The owner identity could not be loaded, so no model may be asked. This is a
+		// check that could not run, not a policy block: report not_run (as a failed
+		// catalog read does) so Fill latches the route down instead of reading
+		// "skipped" and retrying every later field.
+		return contacts.Result{Status: contacts.NotRun, Detail: "owner identity unavailable", Note: contacts.NotRunNote}
 	}
 	var once sync.Once
 	var routeAsk, claudeAsk contacts.Asker
