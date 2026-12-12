@@ -189,14 +189,28 @@ func termsRe(terms []string) (*regexp.Regexp, error) {
 	return regexp.Compile(`(?i)\b(?:` + strings.Join(terms, "|") + `)\b`)
 }
 
+var (
+	termsCacheMu sync.Mutex
+	termsCache   = map[string]*regexp.Regexp{}
+)
+
 // configTermsRe is termsRe for a list Validate has already accepted; a list
 // that was set without validating stops rkb with the compile error instead of
 // panicking.
 func configTermsRe(key string, terms []string) *regexp.Regexp {
+	cacheKey := strings.Join(terms, "\x00")
+	termsCacheMu.Lock()
+	if re, ok := termsCache[cacheKey]; ok {
+		termsCacheMu.Unlock()
+		return re
+	}
 	re, err := termsRe(terms)
 	if err != nil {
+		termsCacheMu.Unlock()
 		die("config.json: bullet_rules.%s does not compile: %v", key, err)
 	}
+	termsCache[cacheKey] = re
+	termsCacheMu.Unlock()
 	return re
 }
 

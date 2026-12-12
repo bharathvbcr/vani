@@ -125,8 +125,15 @@ func bulletPoints(b *Bullet, plain string) []string {
 	if p := strings.TrimSpace(b.Point); p != "" {
 		return []string{p}
 	}
+	return bulletPointsWith(b, plain, mechanisms())
+}
+
+func bulletPointsWith(b *Bullet, plain string, ms []mechanism) []string {
+	if p := strings.TrimSpace(b.Point); p != "" {
+		return []string{p}
+	}
 	var out []string
-	for _, m := range mechanisms() {
+	for _, m := range ms {
 		all := true
 		for _, re := range m.All {
 			if !re.MatchString(plain) {
@@ -158,9 +165,10 @@ func lintBulletGuards(R *lintResult, b *Bullet, plainLead, plainTail string) {
 
 // checkPoints runs guard 3 across the page.
 func checkPoints(c *Composed, cf *ClaimsFile, R *lintResult) {
+	ms := mechanisms()
 	at := map[string][]string{}
 	for _, r := range c.allBullets() {
-		for _, p := range bulletPoints(r.B, resolvePlain(r.B.Text, cf.Claims)) {
+		for _, p := range bulletPointsWith(r.B, resolvePlain(r.B.Text, cf.Claims), ms) {
 			at[p] = append(at[p], r.B.ID)
 		}
 	}
