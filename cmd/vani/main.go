@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/daemon"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/sources"
 )
 
 // Exit codes.
@@ -67,6 +68,9 @@ commands:
                              last writer wins). The next run drops what they match and reopens
                              what they no longer match; vani prefilter shows it first
   watchlist list [--json]    list boards
+  source verify [--json] [--query TEXT] [--country CODE] hm|dc|ad|zr
+                             run a bounded read-only verification probe against a multi-employer
+                             job board adapter and update its readiness state
   watchlist add [--json] --ats CODE --token T --company C [--allow-host]
                    CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|hm|ro|zr|dc|ad|fd|pg
                    [--region eu] (lv) [--board-name N] (ab) [--host H] (wd, oc, ef, jb, av, tb)
@@ -684,6 +688,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdConfig(args[1:])
 	case "watchlist":
 		cmdErr = e.cmdWatchlist(args[1:])
+	case "source":
+		cmdErr = e.cmdSource(args[1:])
 	case "logos":
 		cmdErr = e.cmdLogos(args[1:])
 	case "daemon":
@@ -933,21 +939,35 @@ func (e *env) cmdConfig(args []string) error {
 		return err
 	}
 	cfg, err := e.loadConfig()
+	var readiness []sources.BoardReadiness
 	if err == nil {
 		if note := adzunaKeyNote(cfg.Watchlist, os.Getenv); note != "" {
 			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
 		}
+		if note := himalayasKeyNote(cfg.Watchlist, os.Getenv); note != "" {
+			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
+		}
+		for _, warn := range configCheckReadinessWarnings(cfg.Watchlist, e.stateDir) {
+			fmt.Fprintf(e.stderr, "vani: warning: %s\n", warn)
+		}
+		readiness = loadBoardReadiness(e.stateDir)
 	}
-	return e.reply(*asJSON, configCheckReply{e.configPath, len(cfg.Watchlist), len(cfg.AllowedHosts)}, err, func() {
+	return e.reply(*asJSON, configCheckReply{
+		Config:       e.configPath,
+		Boards:       len(cfg.Watchlist),
+		AllowedHosts: len(cfg.AllowedHosts),
+		JobBoards:    readiness,
+	}, err, func() {
 		fmt.Fprintf(e.stdout, "ok: %s (%d boards, %d allowed hosts)\n", e.configPath, len(cfg.Watchlist), len(cfg.AllowedHosts))
 	})
 }
 
 // configCheckReply is `vani config check --json`: the config is valid.
 type configCheckReply struct {
-	Config       string `json:"config"`
-	Boards       int    `json:"boards"`
-	AllowedHosts int    `json:"allowed_hosts"`
+	Config       string                   `json:"config"`
+	Boards       int                      `json:"boards"`
+	AllowedHosts int                      `json:"allowed_hosts"`
+	JobBoards    []sources.BoardReadiness `json:"job_boards,omitempty"`
 }
 
 // daemonClock drives `vani daemon`'s schedule. Tests replace it.

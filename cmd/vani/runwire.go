@@ -407,7 +407,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 // readBoards assembles the board sources of a run and lists and reconciles every
 // configured board through them. The careers-page browser and its proxy live
 // for this listing only. The board report is kept for the run record.
-func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
+func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
 	// A board taken off the watchlist is never listed again, so its open
 	// postings close here, before the ledger is snapshotted for the listing.
 	removed, err := w.closeRemovedBoards(ctx, now())
@@ -508,6 +508,13 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.RemoteOK] = ro
+	// Himalayas uses an optional Bearer API key (environment, else login
+	// Keychain) and reports tolerated shortfall rows so reconcileBoard can
+	// apply ReconcileShort when pages drift past the listed count.
+	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
+		Credentials: w.himalayasCredentials,
+		Report:      func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
+	})
 	// Dice is SmartRecruiters' shape over MCP: a get_job_details call per new
 	// posting, bounded the same way (stored postings reused, listed rows
 	// prefiltered, at most dice.MaxDetails calls a board a run), and a window
@@ -557,11 +564,6 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// counted and did not list.
 	srcs[posting.IBM] = ibm.NewWith(d, ibm.Options{
 		Report: func(b sources.Board, st ibm.Stats) { w.noteBoardFetch(b, ibmFetch(st)) },
-	})
-	// Himalayas lists in one step; its report carries only the rows its
-	// searches counted and did not list.
-	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
-		Report: func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
 	})
 	// Rippling's list has no description either: the same bounds as
 	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
@@ -677,14 +679,18 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 			w.noteBoardFetch(b, detailFetch(st))
 		},
 	})
-	// Apple renders its details pages slowly (appleTimeout): its source gets a
-	// client of its own with a longer timeout, under the same allowlist, so
-	// every other host keeps egress's default.
-	ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
-	if err != nil {
-		return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
+	// Apple renders its details pages slowly (appleTimeout): when d is a real
+	// egress.Client, Apple gets a client of its own with a longer timeout under
+	// the same allowlist; in tests injecting a fake egress.Doer, reuse d.
+	var appleDoer egress.Doer = d
+	if _, isClient := d.(*egress.Client); isClient {
+		ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
+		if err != nil {
+			return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
+		}
+		appleDoer = ad
 	}
-	srcs[posting.Apple] = apple.NewWith(ad, apple.Options{
+	srcs[posting.Apple] = apple.NewWith(appleDoer, apple.Options{
 		Stored:   storedFor,
 		Unusable: unusable.has,
 		Report: func(b sources.Board, st apple.Stats) {
@@ -692,10 +698,24 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 			w.noteBoardFetch(b, appleFetch(st))
 		},
 	})
+	// Quarantined multi-employer boards (such as ZipRecruiter until verified
+	// via `vani source verify`) are skipped cleanly so they do not fail a
+	// healthy run.
+	for _, r := range loadBoardReadiness(w.stateDir) {
+		if r.Tier == sources.ReadinessQuarantined {
+			srcs[r.ATS] = skippedSource{
+				ats: r.ATS,
+				why: fmt.Sprintf("%s adapter is quarantined; run 'vani source verify %s' to verify and enable it", r.ATS, r.ATS),
+			}
+		}
+	}
 	var pageErr error
 	if w.hasPageBoard() {
-		src, stop, err := w.pageSource(ctx, d)
-		if err != nil {
+		client, ok := d.(*egress.Client)
+		if !ok {
+			pageErr = errors.New("careers-page boards require an egress.Client")
+			w.warnf("careers-page boards disabled: %v", pageErr)
+		} else if src, stop, err := w.pageSource(ctx, client); err != nil {
 			// Page boards are skipped with a warning below; API boards still run.
 			w.warnf("careers-page boards disabled: %v", err)
 			pageErr = err
