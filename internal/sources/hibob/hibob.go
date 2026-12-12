@@ -48,6 +48,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (*source) ATS() posting.ATS { return posting.HiBob }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 type payload struct {
 	Ads *srcutil.DecodedSlice[ad] `json:"jobAdDetails"`
 }

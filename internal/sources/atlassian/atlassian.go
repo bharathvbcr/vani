@@ -56,6 +56,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (*source) ATS() posting.ATS { return posting.Atlassian }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 type job struct {
 	ID               *int64   `json:"id"`
 	Title            string   `json:"title"`

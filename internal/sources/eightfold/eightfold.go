@@ -201,6 +201,8 @@ func NewWith(d egress.Doer, opt Options) sources.Source {
 
 func (*source) ATS() posting.ATS { return posting.Eightfold }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 type envelope struct {
 	Status *int            `json:"status"`
 	Error  json.RawMessage `json:"error"`

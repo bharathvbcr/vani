@@ -136,6 +136,8 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.Jobvite }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 // row is one job the list names.
 type row struct {
 	id, title, place string

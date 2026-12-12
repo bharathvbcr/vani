@@ -186,7 +186,10 @@ func TestPublishDigestExcludesPausedFromFooterCountsAndSurfaces(t *testing.T) {
 		Ledger: l,
 		RunReport: func() runDetail {
 			return runDetail{Boards: &boardsReport{
-				stalePrefixes: map[string]bool{"sr:servicenow:": true},
+				boardState: pipeline.BoardStateSnapshot{
+					Present: true,
+					Stale:   map[string]bool{"sr:servicenow:": true},
+				},
 			}}
 		},
 	}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"math"
+	"strings"
 	"time"
 )
 
@@ -31,7 +32,27 @@ const (
 	// MaxScrapeExpiryDays bounds scrape_expiry_days at a year
 	// (pipeline.MaxScrapeExpiry).
 	MaxScrapeExpiryDays = 365
+	// DefaultGone404Days is the default sustained 404 span before a board
+	// transitions to gone_404 (pipeline.DefaultGone404Span).
+	DefaultGone404Days = 7
+	// MinGone404Days bounds gone_404_days from below (pipeline.MinGone404Span).
+	MinGone404Days = 1
+	// MaxGone404Days bounds gone_404_days from above (pipeline.MaxGone404Span).
+	MaxGone404Days = 365
+	// DefaultGone404MinRuns is the default consecutive 404 runs before gone_404
+	// (pipeline.DefaultGone404MinRuns).
+	DefaultGone404MinRuns = 3
+	// MaxGone404MinRuns bounds gone_404_min_runs from above.
+	MaxGone404MinRuns = 1000
 )
+
+// BoardLivenessPolicy tunes liveness rules for a specific board key prefix
+// (e.g. "dc:go:") or ATS code (e.g. "dc") without editing engine internals.
+type BoardLivenessPolicy struct {
+	Windowed          bool `json:"windowed,omitempty"`
+	OrdinaryHoldHours int  `json:"ordinary_hold_hours,omitempty"`
+	MassHoldHours     int  `json:"mass_hold_hours,omitempty"`
+}
 
 // Liveness tunes when a posting a board stops listing is declared dead. Every
 // field is optional; unset means the documented default. A setting outside its
@@ -55,6 +76,18 @@ type Liveness struct {
 	// Dead. 0 means DefaultScrapeExpiryDays; at least MinScrapeExpiryDays, at
 	// most MaxScrapeExpiryDays.
 	ScrapeExpiryDays int `json:"scrape_expiry_days,omitempty"`
+	// Gone404Days is how many days a board must return consecutive 404s before
+	// entering gone_404. 0 means DefaultGone404Days.
+	Gone404Days int `json:"gone_404_days,omitempty"`
+	// Gone404MinRuns is the minimum consecutive 404 runs before entering
+	// gone_404. 0 means DefaultGone404MinRuns.
+	Gone404MinRuns int `json:"gone_404_min_runs,omitempty"`
+	// Gone404AutoClose enables closing open, unmarked, unworked-on postings on
+	// boards in gone_404. Disabled by default (opt-in).
+	Gone404AutoClose bool `json:"gone_404_auto_close,omitempty"`
+	// BoardPolicies maps a board key prefix (e.g. "dc:go:") or ATS code
+	// (e.g. "dc") to per-board windowed or hold overrides.
+	BoardPolicies map[string]BoardLivenessPolicy `json:"board_policies,omitempty"`
 }
 
 // Share is MassShare with unset read as the default.
@@ -89,6 +122,22 @@ func (l Liveness) ScrapeExpiry() time.Duration {
 	return time.Duration(l.ScrapeExpiryDays) * 24 * time.Hour
 }
 
+// Gone404Span is Gone404Days with zero read as the default.
+func (l Liveness) Gone404Span() time.Duration {
+	if l.Gone404Days == 0 {
+		return DefaultGone404Days * 24 * time.Hour
+	}
+	return time.Duration(l.Gone404Days) * 24 * time.Hour
+}
+
+// Gone404Runs is Gone404MinRuns with zero read as the default.
+func (l Liveness) Gone404Runs() int {
+	if l.Gone404MinRuns == 0 {
+		return DefaultGone404MinRuns
+	}
+	return l.Gone404MinRuns
+}
+
 func (l Liveness) validate(add func(string, ...any)) {
 	if l.MassShare != nil {
 		if s := *l.MassShare; math.IsNaN(s) || s <= 0 || s > 1 {
@@ -105,5 +154,26 @@ func (l Liveness) validate(add func(string, ...any)) {
 	if l.ScrapeExpiryDays != 0 && (l.ScrapeExpiryDays < MinScrapeExpiryDays || l.ScrapeExpiryDays > MaxScrapeExpiryDays) {
 		add("liveness.scrape_expiry_days %d must be within %d..%d (0 is the default %d)",
 			l.ScrapeExpiryDays, MinScrapeExpiryDays, MaxScrapeExpiryDays, DefaultScrapeExpiryDays)
+	}
+	if l.Gone404Days != 0 && (l.Gone404Days < MinGone404Days || l.Gone404Days > MaxGone404Days) {
+		add("liveness.gone_404_days %d must be within %d..%d (0 is the default %d)",
+			l.Gone404Days, MinGone404Days, MaxGone404Days, DefaultGone404Days)
+	}
+	if l.Gone404MinRuns != 0 && (l.Gone404MinRuns < 1 || l.Gone404MinRuns > MaxGone404MinRuns) {
+		add("liveness.gone_404_min_runs %d must be within 1..%d (0 is the default %d)",
+			l.Gone404MinRuns, MaxGone404MinRuns, DefaultGone404MinRuns)
+	}
+	for k, bp := range l.BoardPolicies {
+		if strings.TrimSpace(k) == "" {
+			add("liveness.board_policies key must not be empty")
+		}
+		if bp.OrdinaryHoldHours != 0 && (bp.OrdinaryHoldHours < MinMassHoldHours || bp.OrdinaryHoldHours > MaxMassHoldHours) {
+			add("liveness.board_policies[%q].ordinary_hold_hours %d must be within %d..%d",
+				k, bp.OrdinaryHoldHours, MinMassHoldHours, MaxMassHoldHours)
+		}
+		if bp.MassHoldHours != 0 && (bp.MassHoldHours < MinMassHoldHours || bp.MassHoldHours > MaxMassHoldHours) {
+			add("liveness.board_policies[%q].mass_hold_hours %d must be within %d..%d",
+				k, bp.MassHoldHours, MinMassHoldHours, MaxMassHoldHours)
+		}
 	}
 }

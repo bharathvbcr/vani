@@ -52,7 +52,7 @@ import (
 // number), so maxBoardHealthEntries of them fit maxBoardHealthFile;
 // TestBoardHealthWorstCaseFitsItsFile writes the worst case to prove it.
 const (
-	boardHealthVersion       = 1
+	boardHealthVersion       = pipeline.BoardHealthVersion
 	maxBoardHealthEntries    = 2048
 	maxBoardHealthEntryBytes = 4 << 10
 	maxBoardHealthFile       = maxBoardHealthEntries*maxBoardHealthEntryBytes + 64<<10
@@ -63,7 +63,7 @@ const (
 	// is named. With a daily schedule a board that missed one daily read is at
 	// most ~24h old; one that missed two is past 36h whatever time of day its
 	// last good read was.
-	boardStaleAfter = 36 * time.Hour
+	boardStaleAfter = pipeline.DefaultBoardStaleAfter
 	// maxStaleListed bounds the boards a run record, the digest and status name
 	// one by one; the count stays exact.
 	maxStaleListed = 20
@@ -75,42 +75,9 @@ func boardHealthPath(stateDir string) string {
 	return filepath.Join(stateDir, "boards", "health.json")
 }
 
-// boardHealthRec is one board's memory.
-type boardHealthRec struct {
-	// LastOK is the last good read; zero when none is known.
-	LastOK time.Time `json:"last_ok,omitzero"`
-	// FailSince is the first attempt since LastOK that was not good; zero
-	// while the board reads well.
-	FailSince time.Time `json:"fail_since,omitzero"`
-	// Fails counts attempts since LastOK that were not good.
-	Fails     int       `json:"fails,omitempty"`
-	LastTried time.Time `json:"last_tried,omitzero"`
-	// Outcome is the last attempt's: read, failed, rate_limited or skipped.
-	// LastError is its one-line reason when it was not good.
-	Outcome   string `json:"outcome,omitempty"`
-	LastError string `json:"last_error,omitempty"`
-	// Seeded says the record was rebuilt from the kept run history when the
-	// file was first made. Run records keep failed boards and may leave read
-	// ones out, so a seeded streak can overstate.
-	Seeded bool `json:"seeded,omitempty"`
-	// DeferredSince and ShortSince start the streak of good reads in which the
-	// board deferred new rows past its detail cap, or listed fewer rows than it
-	// counted (boardbacklog.go); zero while the last good read did neither. A
-	// failed attempt leaves them as they are.
-	DeferredSince time.Time `json:"deferred_since,omitzero"`
-	ShortSince    time.Time `json:"short_since,omitzero"`
-	// UnansweredSince starts the streak of good reads that each left detail
-	// requests unanswered (timed out, or not sent after the detail host rate
-	// limited the step, srcutil.DetailStep); zero while the last good read left
-	// none. A failed attempt leaves it as it is.
-	UnansweredSince time.Time `json:"unanswered_since,omitzero"`
-	// ZeroSince and ZeroReads are the streak of good reads that each listed 0
-	// postings (boardszero.go): when its first read was and how many there
-	// are. Both zero while the last good read listed some (or did not say).
-	// A failed attempt leaves them as they are.
-	ZeroSince time.Time `json:"zero_since,omitzero"`
-	ZeroReads int       `json:"zero_reads,omitempty"`
-}
+// boardHealthRec is one board's memory, backed by the unified pipeline
+// BoardHealthRecord state machine.
+type boardHealthRec = pipeline.BoardHealthRecord
 
 type boardHealthDoc struct {
 	Version int `json:"version"`
@@ -118,37 +85,6 @@ type boardHealthDoc struct {
 	// run has updated for boardStaleAfter.
 	Updated time.Time                 `json:"updated,omitzero"`
 	Boards  map[string]boardHealthRec `json:"boards"`
-}
-
-// sane returns r with every time stored more than pipeline.MaxStampAhead past
-// at (written while the clock ran far ahead) made unreadable: a span it
-// started restarts at at, and a last good read it claims is unknown. Without
-// it, one run under a wrong clock would hold a board fresh once the clock is
-// corrected.
-func (r boardHealthRec) sane(at time.Time) boardHealthRec {
-	ahead := func(t time.Time) bool { return !t.IsZero() && t.After(at.Add(pipeline.MaxStampAhead)) }
-	if ahead(r.LastOK) {
-		r.LastOK = time.Time{}
-	}
-	if ahead(r.FailSince) {
-		r.FailSince = at
-	}
-	if ahead(r.LastTried) {
-		r.LastTried = time.Time{}
-	}
-	if ahead(r.DeferredSince) {
-		r.DeferredSince = at
-	}
-	if ahead(r.ShortSince) {
-		r.ShortSince = at
-	}
-	if ahead(r.UnansweredSince) {
-		r.UnansweredSince = at
-	}
-	if ahead(r.ZeroSince) {
-		r.ZeroSince, r.ZeroReads = time.Time{}, 0
-	}
-	return r
 }
 
 // healthErrorText bounds an error to maxHealthErrorBytes on a rune boundary.
@@ -189,36 +125,55 @@ func goodRead(e boardReport) bool { return e.Outcome == boardRead }
 
 // applyAttempt folds one tried board into its record.
 func applyAttempt(r boardHealthRec, e boardReport, at time.Time, seeded bool) boardHealthRec {
-	r = r.sane(at)
+	notFound := e.NotFound || (e.Outcome == boardFailed && strings.Contains(e.Error, srcutil.ErrBoardNotFound.Error()))
 	if goodRead(e) {
-		return boardHealthRec{LastOK: at, LastTried: at, Outcome: boardRead, DeferredSince: r.DeferredSince, ShortSince: r.ShortSince,
-			UnansweredSince: r.UnansweredSince, ZeroSince: r.ZeroSince, ZeroReads: r.ZeroReads}
+		// Preserve existing backlog/zero streaks for callers that layer
+		// trackBacklog and trackListing separately (e.g. seedBoardHealth or tests).
+		r = r.Sane(at)
+		next := boardHealthRec{
+			LastOK:          at,
+			LastTried:       at,
+			Outcome:         boardRead,
+			Windowed:        e.Windowed,
+			DeferredSince:   r.DeferredSince,
+			ShortSince:      r.ShortSince,
+			UnansweredSince: r.UnansweredSince,
+			ZeroSince:       r.ZeroSince,
+			ZeroReads:       r.ZeroReads,
+		}
+		next.State = next.Evaluate(at, pipeline.DefaultBoardLivenessPolicy())
+		return next
 	}
-	r.LastTried = at
-	r.Outcome = e.Outcome
-	if r.Fails == 0 || r.FailSince.IsZero() {
-		r.FailSince = at
-	}
-	r.Fails = min(r.Fails+1, maxBoardFailCount)
-	r.LastError = healthErrorText(oneLine(e.Error, maxBoardErrorRunes))
-	r.Seeded = r.Seeded || seeded
-	return r
+	return r.ApplyAttempt(pipeline.BoardAttempt{
+		GoodRead:  false,
+		Outcome:   e.Outcome,
+		LastError: healthErrorText(oneLine(e.Error, maxBoardErrorRunes)),
+		NotFound:  notFound,
+		Seeded:    seeded,
+	}, at, pipeline.DefaultBoardLivenessPolicy())
 }
 
-// isStale reports whether r has gone more than boardStaleAfter without a good
-// read: since is LastOK, else the first failure. A record with neither is
-// unknown, not stale. A time a little ahead of at (the clock was set back) reads
-// as fresh, never as old; one far ahead is unreadable (sane).
-func (r boardHealthRec) isStale(at time.Time) (since time.Time, stale bool) {
-	r = r.sane(at)
-	since = r.LastOK
-	if since.IsZero() {
-		since = r.FailSince
+// applyAttemptWithFetch folds one tried board and its fetch stats into r using
+// the unified pipeline.BoardHealthRecord state machine.
+func applyAttemptWithFetch(r boardHealthRec, e boardReport, f boardFetch, at time.Time, policy pipeline.BoardLivenessPolicy) boardHealthRec {
+	notFound := e.NotFound || (e.Outcome == boardFailed && strings.Contains(e.Error, srcutil.ErrBoardNotFound.Error()))
+	listedKnown := e.Listed != nil
+	listedCount := 0
+	if listedKnown {
+		listedCount = *e.Listed
 	}
-	if since.IsZero() || since.After(at) {
-		return since, false
-	}
-	return since, at.Sub(since) > boardStaleAfter
+	return r.ApplyAttempt(pipeline.BoardAttempt{
+		GoodRead:    goodRead(e),
+		Outcome:     e.Outcome,
+		LastError:   healthErrorText(oneLine(e.Error, maxBoardErrorRunes)),
+		NotFound:    notFound,
+		Windowed:    f.Windowed || e.Windowed,
+		Deferred:    f.Deferred > 0,
+		Short:       f.Short > 0,
+		Unanswered:  f.Unanswered > 0,
+		ListedKnown: listedKnown,
+		ListedCount: listedCount,
+	}, at, policy)
 }
 
 // boardHealth is the file for one run: loaded (or seeded) before the listing,
@@ -229,6 +184,8 @@ type boardHealth struct {
 	// fetches are this run's per-board fetch counts, set before record so a
 	// good read can start or end a deferred or short streak (boardbacklog.go).
 	fetches map[boardKey]boardFetch
+	// policy configures BoardLiveness state thresholds; zero uses defaults.
+	policy pipeline.BoardLivenessPolicy
 }
 
 // openBoardHealth loads the file, seeding it from the kept run history when
@@ -269,7 +226,7 @@ func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
 		return doc, false, fmt.Sprintf("board health ignored: %s is over %d bytes", path, maxBoardHealthFile)
 	}
 	var got boardHealthDoc
-	if err := json.Unmarshal(raw, &got); err != nil || got.Version != boardHealthVersion {
+	if err := json.Unmarshal(raw, &got); err != nil || (got.Version != 1 && got.Version != boardHealthVersion) {
 		return doc, false, fmt.Sprintf("board health ignored: %s is not a version %d board health file", path, boardHealthVersion)
 	}
 	doc.Updated = got.Updated
@@ -277,10 +234,11 @@ func loadBoardHealth(path string) (doc boardHealthDoc, ok bool, warn string) {
 		if len(doc.Boards) >= maxBoardHealthEntries {
 			break
 		}
-		if k == "" || len(k) > 4*maxBoardNameRunes || r.Fails < 0 {
+		if k == "" || len(k) > 4*maxBoardNameRunes || r.Fails < 0 || r.NotFoundRuns < 0 {
 			continue
 		}
 		r.Fails = min(r.Fails, maxBoardFailCount)
+		r.NotFoundRuns = min(r.NotFoundRuns, maxBoardFailCount)
 		r.LastError = healthErrorText(oneLine(r.LastError, maxBoardErrorRunes))
 		doc.Boards[k] = r
 	}
@@ -337,7 +295,7 @@ func (h *boardHealth) record(watched []sources.Board, tried []boardReport, compl
 		if _, known := h.doc.Boards[k]; !known && len(h.doc.Boards) >= maxBoardHealthEntries {
 			continue
 		}
-		h.doc.Boards[k] = trackListing(trackBacklog(applyAttempt(h.doc.Boards[k], e, at, false), e, h.fetches[boardKey{e.ATS, e.Token}], at), e, at)
+		h.doc.Boards[k] = applyAttemptWithFetch(h.doc.Boards[k], e, h.fetches[boardKey{e.ATS, e.Token}], at, h.policy)
 	}
 	if complete && len(watched) > 0 {
 		keys := watchedHealthKeys(watched)
@@ -373,11 +331,11 @@ func staleOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) ([]sta
 		if !ok {
 			continue
 		}
-		since, stale := r.isStale(at)
+		since, stale := r.IsStale(at, pipeline.DefaultBoardLivenessPolicy())
 		if !stale {
 			continue
 		}
-		r = r.sane(at)
+		r = r.Sane(at)
 		s := staleBoard{ATS: string(b.ATS), Token: oneLine(b.Token, maxBoardNameRunes), Company: oneLine(b.Company, maxBoardNameRunes),
 			Since: since, Fails: r.Fails, Outcome: r.Outcome, Error: r.LastError, Seeded: r.Seeded}
 		if !r.LastOK.IsZero() {
@@ -399,40 +357,47 @@ func staleOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) ([]sta
 	return out, n
 }
 
+// boardStateSnapshotOf builds a typed pipeline.BoardStateSnapshot from doc for
+// watchlist at at under policy, with Present=true even when all boards are
+// healthy.
+func boardStateSnapshotOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time, policy pipeline.BoardLivenessPolicy) pipeline.BoardStateSnapshot {
+	return pipeline.SnapshotBoardStates(doc.Boards, watchlist, boardHealthKey, at, policy)
+}
+
+// readBoardStateSnapshot reads <state>/boards/health.json and returns a typed
+// BoardStateSnapshot for watchlist at at. Missing or unreadable health files
+// fail safe and return an empty snapshot with Present=false.
+func readBoardStateSnapshot(stateDir string, watchlist []sources.Board, at time.Time, policy pipeline.BoardLivenessPolicy) pipeline.BoardStateSnapshot {
+	if stateDir == "" || len(watchlist) == 0 {
+		return pipeline.BoardStateSnapshot{}
+	}
+	doc, ok, _ := loadBoardHealth(boardHealthPath(stateDir))
+	if !ok {
+		return pipeline.BoardStateSnapshot{}
+	}
+	return boardStateSnapshotOf(doc, watchlist, at, policy)
+}
+
 // stalePrefixesOf returns the complete set of board key prefixes
 // (sources.Board.KeyPrefix) for every watched board that is stale at at,
 // without applying the maxStaleListed display truncation.
 func stalePrefixesOf(doc boardHealthDoc, watchlist []sources.Board, at time.Time) map[string]bool {
-	out := map[string]bool{}
-	for k, b := range watchedHealthKeys(watchlist) {
-		r, ok := doc.Boards[k]
-		if !ok {
-			continue
-		}
-		if _, stale := r.isStale(at); stale {
-			if p := b.KeyPrefix(); p != "" {
-				out[p] = true
-			}
-		}
-	}
-	if len(out) == 0 {
+	snap := boardStateSnapshotOf(doc, watchlist, at, pipeline.DefaultBoardLivenessPolicy())
+	if len(snap.Stale) == 0 {
 		return nil
 	}
-	return out
+	return snap.Stale
 }
 
 // readStaleBoardPrefixes reads <state>/boards/health.json and returns the
 // complete stale-board prefix set for watchlist at at. Missing or unreadable
 // health files fail safe and return nil.
 func readStaleBoardPrefixes(stateDir string, watchlist []sources.Board, at time.Time) map[string]bool {
-	if stateDir == "" || len(watchlist) == 0 {
+	snap := readBoardStateSnapshot(stateDir, watchlist, at, pipeline.DefaultBoardLivenessPolicy())
+	if !snap.Present || len(snap.Stale) == 0 {
 		return nil
 	}
-	doc, ok, _ := loadBoardHealth(boardHealthPath(stateDir))
-	if !ok {
-		return nil
-	}
-	return stalePrefixesOf(doc, watchlist, at)
+	return snap.Stale
 }
 
 // encodeBoardHealth is the file's bytes. HTML characters are written as they

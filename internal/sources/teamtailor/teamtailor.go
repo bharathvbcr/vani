@@ -62,6 +62,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (*source) ATS() posting.ATS { return posting.Teamtailor }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 type feed struct {
 	Version string                      `json:"version"`
 	Title   string                      `json:"title"`

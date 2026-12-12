@@ -41,6 +41,13 @@ func TestLivenessDefaultsAgree(t *testing.T) {
 		time.Duration(config.MaxScrapeExpiryDays)*24*time.Hour != pipeline.MaxScrapeExpiry {
 		t.Fatal("scrape expiry defaults or bounds differ")
 	}
+	if config.Default().Liveness.Gone404Span() != pipeline.DefaultGone404Span ||
+		time.Duration(config.MinGone404Days)*24*time.Hour != pipeline.MinGone404Span ||
+		time.Duration(config.MaxGone404Days)*24*time.Hour != pipeline.MaxGone404Span ||
+		config.Default().Liveness.Gone404Runs() != pipeline.DefaultGone404MinRuns ||
+		config.MaxGone404MinRuns != pipeline.MaxGone404MinRuns {
+		t.Fatal("gone_404 defaults or bounds differ")
+	}
 	// Every value config accepts, pipeline accepts: the edges of its ranges.
 	share := 1.0
 	edge := config.Liveness{MassShare: &share, MassMinOpen: 1, MassHoldHours: config.MinMassHoldHours}

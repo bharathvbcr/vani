@@ -36,6 +36,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (s *source) ATS() posting.ATS { return posting.Lever }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 type lpost struct {
 	ID               string `json:"id"`
 	Text             string `json:"text"`

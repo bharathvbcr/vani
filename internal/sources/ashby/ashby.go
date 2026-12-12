@@ -85,6 +85,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (s *source) ATS() posting.ATS { return posting.Ashby }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 type response struct {
 	Jobs srcutil.DecodedSlice[job] `json:"jobs"`
 }

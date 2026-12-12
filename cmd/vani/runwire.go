@@ -188,14 +188,16 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	if runner != nil && runner.Notes != nil {
 		stopEarly = runner.Notes.Exhausted
 	}
+	vis := w.visibilityOptions(now())
 	p := pipeline.AdvancePlan{
-		Limit:     notesDrainLimit,
-		Workers:   workers,
-		Select:    sel,
-		Order:     w.orderNotesDrain,
-		QuietCap:  true,
-		Warn:      w.warnf,
-		StopEarly: stopEarly,
+		Limit:      notesDrainLimit,
+		Workers:    workers,
+		Select:     sel,
+		Visibility: &vis,
+		Order:      w.orderNotesDrain,
+		QuietCap:   true,
+		Warn:       w.warnf,
+		StopEarly:  stopEarly,
 	}
 	p.Progress = func(attempted, limit, eligible int) {
 		var activeWorkers int
@@ -307,24 +309,27 @@ func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner)
 }
 
 // visibilityOptions builds the pipeline visibility options for this wired app
-// at at, using the run's complete (untruncated) stale-board prefix set when
-// available and falling back to <state>/boards/health.json on disk.
+// at at, using the run's typed BoardStateSnapshot when Present (even if empty)
+// and falling back to <state>/boards/health.json on disk only when no in-memory
+// snapshot is present.
 func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
 	w.mu.Lock()
 	ttl := w.cfg.PartialFreshnessTTL()
-	var stale map[string]bool
-	if w.boards != nil && w.boards.stalePrefixes != nil {
-		stale = w.boards.stalePrefixes
+	policy := boardLivenessPolicyOf(w.cfg)
+	var snap pipeline.BoardStateSnapshot
+	if w.boards != nil && w.boards.boardState.Present {
+		snap = w.boards.boardState
 	}
 	stateDir := w.stateDir
 	w.mu.Unlock()
 	watched := w.wholeWatchlist()
-	if stale == nil {
-		stale = readStaleBoardPrefixes(stateDir, watched, at)
+	if !snap.Present {
+		snap = readBoardStateSnapshot(stateDir, watched, at, policy)
 	}
 	return pipeline.VisibilityOptions{
 		Now:                 at,
-		StaleBoards:         stale,
+		StaleBoards:         snap.Stale,
+		GoneBoards:          snap.Gone404,
 		WatchedBoards:       pipeline.WatchedPrefixSet(watched),
 		PartialFreshnessTTL: ttl,
 	}
@@ -407,7 +412,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 // readBoards assembles the board sources of a run and lists and reconciles every
 // configured board through them. The careers-page browser and its proxy live
 // for this listing only. The board report is kept for the run record.
-func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
+func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
 	// A board taken off the watchlist is never listed again, so its open
 	// postings close here, before the ledger is snapshotted for the listing.
 	removed, err := w.closeRemovedBoards(ctx, now())
@@ -677,12 +682,16 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 			w.noteBoardFetch(b, detailFetch(st))
 		},
 	})
-	// Apple renders its details pages slowly (appleTimeout): its source gets a
-	// client of its own with a longer timeout, under the same allowlist, so
-	// every other host keeps egress's default.
-	ad, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
-	if err != nil {
-		return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
+	// Apple renders its details pages slowly (appleTimeout): when running with
+	// a real egress.Client it gets a client of its own with a longer timeout
+	// under the same allowlist; offline Doer fakes are passed straight through.
+	var ad egress.Doer = d
+	if _, isClient := d.(*egress.Client); isClient {
+		ac, err := egress.New(appleEgressConfig(w.cfg.AllowedHosts))
+		if err != nil {
+			return pipeline.BoardCounts{}, fmt.Errorf("egress for apple: %w", err)
+		}
+		ad = ac
 	}
 	srcs[posting.Apple] = apple.NewWith(ad, apple.Options{
 		Stored:   storedFor,
@@ -694,14 +703,20 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	})
 	var pageErr error
 	if w.hasPageBoard() {
-		src, stop, err := w.pageSource(ctx, d)
-		if err != nil {
-			// Page boards are skipped with a warning below; API boards still run.
-			w.warnf("careers-page boards disabled: %v", err)
-			pageErr = err
+		ec, ok := d.(*egress.Client)
+		if !ok {
+			pageErr = errors.New("careers-page boards require an egress client")
+			w.warnf("careers-page boards disabled: %v", pageErr)
 		} else {
-			defer stop()
-			srcs[posting.Page] = src
+			src, stop, err := w.pageSource(ctx, ec)
+			if err != nil {
+				// Page boards are skipped with a warning below; API boards still run.
+				w.warnf("careers-page boards disabled: %v", err)
+				pageErr = err
+			} else {
+				defer stop()
+				srcs[posting.Page] = src
+			}
 		}
 	}
 
@@ -740,15 +755,22 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// read as "no stale board". Only a listing that reached every board prunes,
 	// and only against the config's whole watchlist, never this run's cut.
 	at := now()
+	boardPolicy := boardLivenessPolicyOf(w.cfg)
 	if health != nil {
 		health.fetches = w.fetchSnapshot()
+		health.policy = boardPolicy
 	}
 	boards.Stale, boards.StaleCount, boards.HealthError = health.record(w.watchedBoards(), boards.all, err == nil, at, w.warnf)
 	if health != nil {
-		boards.stalePrefixes = stalePrefixesOf(health.doc, w.watchedBoards(), at)
+		boards.boardState = boardStateSnapshotOf(health.doc, w.wholeWatchlist(), at, boardPolicy)
 	}
 	for _, s := range boards.Stale {
 		w.warnf("stale board: %s", staleBoardLine(s, at))
+	}
+	if err == nil && w.cfg.Liveness.Gone404AutoClose && len(boards.boardState.Gone404) > 0 {
+		if gerr := w.expireGoneBoards(ctx, boards.boardState.Gone404, protect, at); gerr != nil {
+			return pipeline.BoardCounts{Configured: boards.Configured, Read: boards.Read}, gerr
+		}
 	}
 	// A board that listed nothing though the ledger holds postings of its that
 	// died or wait out a mass hold: named from the ledger, not from health.
@@ -801,6 +823,38 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 	}
 	if rep.Expired > 0 || rep.Deferred > 0 {
 		w.warnf("scrape expiry: %d expired, %d deferred, %d protected (%d open)", rep.Expired, rep.Deferred, rep.Protected, rep.Open)
+	}
+	return nil
+}
+
+// expireGoneBoards closes open, unmarked, unworked-on postings on watched
+// boards that have entered gone_404 when opt-in gone_404_auto_close is enabled.
+func (w *wired) expireGoneBoards(ctx context.Context, gonePrefixes map[string]bool, protect func(posting.Key) bool, at time.Time) error {
+	w.mu.Lock()
+	enabled := w.cfg.Liveness.Gone404AutoClose
+	labelDirs := w.cfg.EvalLabelsDirs
+	w.mu.Unlock()
+	if !enabled || len(gonePrefixes) == 0 {
+		return nil
+	}
+	worked := readWorkedOn(w.stateDir, w.led.All(), labelDirs)
+	rep, err := pipeline.ExpireGoneBoards(ctx, w.led, gonePrefixes, at, pipeline.GoneExpiryOptions{
+		Enabled:   true,
+		Protected: protect,
+		WorkedOn:  func(k posting.Key) bool { return worked.protects(k, "") },
+	})
+	if note := worked.note(); note != "" {
+		w.warnf("gone board expiry: %s", note)
+	}
+	if err != nil {
+		return fmt.Errorf("gone board expiry: %w", err)
+	}
+	if rep.ClockBehind {
+		w.warnf("gone board expiry: skipped (clock behind newest ledger event %s)", rep.ClockAhead.UTC().Format(time.RFC3339))
+		return nil
+	}
+	if rep.Closed > 0 || rep.Protected > 0 {
+		w.warnf("gone board expiry: %d closed, %d protected (%d open)", rep.Closed, rep.Protected, rep.Open)
 	}
 	return nil
 }

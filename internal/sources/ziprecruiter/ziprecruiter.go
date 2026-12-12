@@ -229,6 +229,8 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.ZipRecruiter }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404, Windowed: true} }
+
 // reply is search_jobs' structuredContent, the fields Vani reads.
 type reply struct {
 	Status       string                    `json:"status"`

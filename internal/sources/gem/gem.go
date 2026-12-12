@@ -50,6 +50,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 
 func (s *source) ATS() posting.ATS { return posting.Gem }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoard404} }
+
 // gpost is one element of the job_posts array.
 type gpost struct {
 	// ID is the post's id and the last segment of its jobs.gem.com link. It

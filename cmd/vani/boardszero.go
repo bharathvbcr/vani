@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 )
@@ -68,16 +69,9 @@ func trackListing(r boardHealthRec, e boardReport, at time.Time) boardHealthRec 
 
 // listsNothing reports whether r's good reads have listed 0 long enough to name
 // the board (the ledger is checked apart). A streak stamped far ahead of at is
-// unreadable (sane), not old.
-func (r boardHealthRec) listsNothing(at time.Time) (reads int, since time.Time, ok bool) {
-	r = r.sane(at)
-	if r.ZeroSince.IsZero() || r.ZeroReads < minZeroReads || r.LastOK.IsZero() {
-		return 0, time.Time{}, false
-	}
-	if r.LastOK.Sub(r.ZeroSince) < zeroListingSpan {
-		return 0, time.Time{}, false
-	}
-	return r.ZeroReads, r.ZeroSince, true
+// unreadable (Sane), not old.
+func listsNothing(r boardHealthRec, at time.Time) (reads int, since time.Time, ok bool) {
+	return r.ListsNothing(at, pipeline.DefaultBoardLivenessPolicy())
 }
 
 // zeroCandidatesOf names the boards among boards whose health entry says they
@@ -95,7 +89,7 @@ func zeroCandidatesOf(doc boardHealthDoc, boards []sources.Board, at time.Time) 
 		if !ok {
 			continue
 		}
-		if reads, since, ok := r.listsNothing(at); ok {
+		if reads, since, ok := listsNothing(r, at); ok {
 			out = append(out, zeroBoard{ATS: string(b.ATS), Token: oneLine(b.Token, maxBoardNameRunes),
 				Company: oneLine(b.Company, maxBoardNameRunes), Reads: reads, Since: since.UTC()})
 		}

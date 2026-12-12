@@ -528,9 +528,9 @@ type boardsReport struct {
 	// all is every tried board, uncut, for this process (board health and the
 	// empty list). Never written.
 	all []boardReport
-	// stalePrefixes is the complete set of stale board key prefixes computed
-	// from boardHealth without maxStaleListed truncation. Never written.
-	stalePrefixes map[string]bool
+	// boardState is the complete, typed board-liveness snapshot computed from
+	// boardHealth without maxStaleListed truncation. Never written.
+	boardState pipeline.BoardStateSnapshot
 }
 
 // boardReport is one board in one run.
@@ -548,6 +548,9 @@ type boardReport struct {
 	// bounded line (it names the board, a search term or a posting's path,
 	// never a description).
 	Error string `json:"error,omitempty"`
+	// NotFound is true when the attempt failed with srcutil.ErrBoardNotFound
+	// (HTTP 404). Additive.
+	NotFound bool `json:"not_found,omitempty"`
 	// Deferred is new Workday rows past the detail cap: not stored, and their
 	// absence does not age them.
 	Deferred int `json:"deferred,omitempty"`

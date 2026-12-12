@@ -30,6 +30,9 @@ const (
 	// VisibilityBoardStale means the record's board has gone too long without a
 	// good read (present in VisibilityOptions.StaleBoards).
 	VisibilityBoardStale VisibilityReason = "board_stale"
+	// VisibilityBoardGone means the record's board has returned sustained HTTP
+	// 404 (gone_404) responses (present in VisibilityOptions.GoneBoards).
+	VisibilityBoardGone VisibilityReason = "board_gone"
 	// VisibilityPartialStale means a partial-ingest record has gone past
 	// PartialFreshnessTTL without a new sighting.
 	VisibilityPartialStale VisibilityReason = "partial_stale"
@@ -43,6 +46,9 @@ type VisibilityOptions struct {
 	// StaleBoards is the complete set of stale board key prefixes
 	// (sources.Board.KeyPrefix, no display truncation).
 	StaleBoards map[string]bool
+	// GoneBoards is the complete set of gone_404 board key prefixes
+	// (sources.Board.KeyPrefix) whose ATS returned sustained HTTP 404s.
+	GoneBoards map[string]bool
 	// WatchedBoards is the set of watched board key prefixes. A posting.Page
 	// record on a watched board is reconciled via full listings rather than
 	// partial-ingest, so PartialFreshnessTTL does not apply to it.
@@ -141,6 +147,11 @@ func SurfaceVisibility(r ledger.Record, opts VisibilityOptions) VisibilityReason
 	}
 	if r.MissedRuns > 0 {
 		return VisibilityAbsent
+	}
+	if len(opts.GoneBoards) > 0 {
+		if p := BoardPrefix(r.Key); p != "" && opts.GoneBoards[p] {
+			return VisibilityBoardGone
+		}
 	}
 	if len(opts.StaleBoards) > 0 {
 		if p := BoardPrefix(r.Key); p != "" && opts.StaleBoards[p] {

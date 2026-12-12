@@ -215,6 +215,8 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.SmartRecruiters }
 
+func (*source) Capabilities() sources.Capabilities { return sources.Capabilities{UnknownBoard: sources.UnknownBoardEmpty200} }
+
 // location is the structured place of a posting, listing and detail alike.
 type location struct {
 	City         string `json:"city"`

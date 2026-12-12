@@ -1030,10 +1030,11 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 		}
 		warning += w
 	}
+	boardSnap := readBoardStateSnapshot(stateDir, cfg.Watchlist, now(), boardLivenessPolicyOf(cfg))
 	return digest.Options{Semantic: semanticRank(m), Rules: rules, TitleRank: titleRank, KBMatch: kb,
 		AgeNeutral: jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies), HalfLifeDays: jobinsight.DefaultScoreHalfLifeDays,
 		Weights: weights, EscalateBelowP: rankEscalateBelowP(cfg), Manual: manual, TopOpen: cfg.DigestTopOpen(), ExploreBelowFold: cfg.DigestExploreBelowFold(),
-		ExploreDropped: cfg.DigestExploreDropped(), StaleBoards: readStaleBoardPrefixes(stateDir, cfg.Watchlist, now()),
+		ExploreDropped: cfg.DigestExploreDropped(), StaleBoards: boardSnap.Stale, GoneBoards: boardSnap.Gone404,
 		WatchedBoards: pipeline.WatchedPrefixSet(cfg.Watchlist), PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
 		TopOpenMaxAge: cfg.DigestTopOpenMaxAge(), Companies: samecompany.NewCompanies(cfg.Watchlist)}, warning
 }
