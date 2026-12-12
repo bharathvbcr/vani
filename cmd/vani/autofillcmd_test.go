@@ -68,6 +68,11 @@ const afRequest = `{"v":1,"provider":"%s","job":{"company":"Acme","title":"Engin
 func afSetup(t *testing.T, provider string, p *afProvider, mut func(*config.Config)) {
 	t.Helper()
 	setup(t)
+	// Keep the developer's own Jarvis configuration out of these runs: autofillJarvisStore reads these, and a
+	// configured host would make every autofill test depend on the local Jarvis store.
+	for _, k := range []string{"VANI_JARVIS_BINARY", "VANI_JARVIS_ROOT", "VANI_JARVIS_BANK"} {
+		t.Setenv(k, "")
+	}
 	mustCode(t, 0, "init")
 	path := os.Getenv("VANI_CONFIG")
 	cfg, err := config.Load(path)
