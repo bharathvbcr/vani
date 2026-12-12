@@ -115,6 +115,26 @@ describe("async submit confirmation observer", () => {
     expect(hasConfirmationInDom(emptyDoc)).toBe(false);
   });
 
+  test("hasConfirmationInDom ignores hidden success templates in live regions", () => {
+    const region = (attrs: Record<string, string>, parent: object | null = null, style: Record<string, string> = {}) => ({
+      textContent: "Thank you for your application",
+      innerText: "Thank you for your application",
+      hasAttribute: (n: string) => n in attrs,
+      getAttribute: (n: string) => attrs[n] ?? null,
+      parentElement: parent,
+      ownerDocument: { defaultView: { getComputedStyle: () => style } },
+      _style: style,
+    });
+    const docWith = (el: object) => ({ body: { innerText: "Please fix the errors below" }, querySelectorAll: () => [el] }) as unknown as Document;
+    expect(hasConfirmationInDom(docWith(region({ role: "status", hidden: "" })))).toBe(false);
+    expect(hasConfirmationInDom(docWith(region({ role: "status", "aria-hidden": "true" })))).toBe(false);
+    expect(hasConfirmationInDom(docWith(region({ role: "status" }, null, { display: "none" })))).toBe(false);
+    const hiddenParent = { hasAttribute: (n: string) => n === "hidden", getAttribute: () => null, parentElement: null };
+    expect(hasConfirmationInDom(docWith(region({ role: "status" }, hiddenParent)))).toBe(false);
+    // The same region, rendered, still confirms.
+    expect(hasConfirmationInDom(docWith(region({ role: "status" }, null, { display: "block", visibility: "visible" })))).toBe(true);
+  });
+
   test("waitForSubmitConfirmation resolves immediately on async DOM mutation and cleans up", async () => {
     let bodyText = "Submitting...";
     const callbacks: Array<() => void> = [];

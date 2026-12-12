@@ -57,6 +57,18 @@ export function looksConfirmedUrl(href: string): boolean {
   }
 }
 
+/** Whether an element and its ancestors are rendered: no hidden / aria-hidden attribute, no display:none or visibility:hidden. */
+function rendered(el: Element): boolean {
+  const view = el.ownerDocument?.defaultView;
+  for (let n: Element | null = el; n; n = n.parentElement ?? null) {
+    if (typeof n.hasAttribute === "function" && n.hasAttribute("hidden")) return false;
+    if (typeof n.getAttribute === "function" && n.getAttribute("aria-hidden") === "true") return false;
+    const cs = view?.getComputedStyle?.(n);
+    if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse")) return false;
+  }
+  return true;
+}
+
 /** Checks document text and ARIA live regions ([role="status"], [role="alert"]) for confirmation text. */
 export function hasConfirmationInDom(doc: Document): boolean {
   const bodyText = doc.body?.innerText || doc.body?.textContent || "";
@@ -64,6 +76,9 @@ export function hasConfirmationInDom(doc: Document): boolean {
   const live = doc.querySelectorAll?.('[role="status"], [role="alert"]');
   if (live) {
     for (const el of live) {
+      // A hidden success template ("<div role=status hidden>Thank you…") is not a confirmation: innerText of an
+      // unrendered element still returns its text, so the region's rendered state is checked first.
+      if (!rendered(el)) continue;
       const text = (el as HTMLElement).innerText || el.textContent || "";
       if (looksConfirmed(text)) return true;
     }
