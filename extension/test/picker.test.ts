@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { buildPickerPath, formatJobContext, initPicker, parsePickerParams } from "../src/picker";
 import { MAX_RESUME_BYTES } from "../src/resume";
 import { MAX_BANK_BYTES, exportBank } from "../src/bank";
+import { LIGHT_TOKENS, TOKEN_END, TOKEN_START, injectHtmlTokens } from "../src/tokens";
 import { type Answer, type Bank, emptyBank } from "../src/types";
 import type { ExtensionToBackground } from "../src/messages";
 
@@ -287,6 +288,22 @@ describe("picker.html static checks", () => {
   test("uses status live regions for upload and import banners", () => {
     expect(html).toContain('id="resume-banner" class="banner" role="status" aria-live="polite"');
     expect(html).toContain('id="import-banner" class="banner" role="status" aria-live="polite"');
+  });
+
+  test("includes @vani-tokens markers and stays synced with extension/src/tokens.ts", () => {
+    expect(html).toContain(TOKEN_START);
+    expect(html).toContain(TOKEN_END);
+    expect(injectHtmlTokens(html, "picker.html")).toBe(html);
+  });
+
+  test("uses only canonical tokens defined in LIGHT_TOKENS with no bespoke variable references", () => {
+    const declared = new Set(Object.keys(LIGHT_TOKENS));
+    const used = [...html.matchAll(/var\((--[a-z0-9-]+)/g)].map(m => m[1]!);
+    expect(used.length).toBeGreaterThan(20);
+    expect(used.filter(n => !declared.has(n))).toEqual([]);
+    expect(html).not.toContain("--danger-hover");
+    expect(html).not.toContain("--surface-low");
+    expect(html).not.toContain("--border-subtle");
   });
 });
 
