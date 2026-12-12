@@ -102,6 +102,12 @@ type FitResult struct {
 	// ScoredItems is how many held-out postings are from the scored stratum.
 	ScoredItems int  `json:"scored_items"`
 	Stratified  bool `json:"stratified"`
+	// ScoredGainLo and ScoredGainHi are the 95% percentile-bootstrap interval
+	// of FitAccuracy - HandAccuracy over the scored-stratum pairs alone,
+	// resampling held-out scored items Resamples times when Stratified is true
+	// and ScoredPairs > 0.
+	ScoredGainLo float64 `json:"scored_gain_lo,omitempty"`
+	ScoredGainHi float64 `json:"scored_gain_hi,omitempty"`
 	// TrainPairs were fitted, out of TrainPairsTotal possible (sampled above
 	// MaxPairs).
 	TrainItems      int `json:"train_items"`
@@ -229,6 +235,7 @@ func Fit(items []Item, base jobinsight.Weights, opt Options) (FitResult, error) 
 	res.ScoredItems = ev.scoredItems
 	res.HandAccuracy, res.FitAccuracy = ev.hand, ev.fit
 	res.GainLo, res.GainHi, res.Resamples = ev.gainLo, ev.gainHi, ev.bootstrapSamples
+	res.ScoredGainLo, res.ScoredGainHi = ev.scoredGainLo, ev.scoredGainHi
 	res.Strata, res.ScoredPairs, res.Stratified = ev.strata, ev.scoredPairs, ev.stratified
 	return res, nil
 }
