@@ -29,7 +29,11 @@ const (
 // overflows maxOwnerScrubItems, overflow is set and every non-empty text fails
 // closed.
 type Scrubber struct {
-	ownerRE  *regexp.Regexp
+	ownerRE *regexp.Regexp
+	// terms holds the owner strings in ownerRE's alternation order (longest
+	// first), so a match rejected at a word edge can retry the shorter terms
+	// that start at the same position.
+	terms    []string
 	overflow bool
 }
 
@@ -96,7 +100,7 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 	for i, s := range keep {
 		parts[i] = regexp.QuoteMeta(s)
 	}
-	return &Scrubber{ownerRE: regexp.MustCompile(`(?i)` + strings.Join(parts, "|"))}
+	return &Scrubber{ownerRE: regexp.MustCompile(`(?i)` + strings.Join(parts, "|")), terms: keep}
 }
 
 // NewFailClosedScrubber returns a Scrubber that always operates in fail-closed
@@ -134,8 +138,11 @@ func (s *Scrubber) MatchesOwner(text string) bool {
 // a longer ASCII word: a match is skipped only when an ASCII letter touches a
 // letter at its edge ("Ada" in "adapt"). Digits, '_' and every other byte are
 // boundaries, so owner text glued to an identifier ("ada_dev", "ada2026") is
-// still a match: the scrubber errs toward redacting. A skipped match resumes
-// the search one rune later, so an overlapping owner string is still found.
+// still a match: the scrubber errs toward redacting. When the leftmost
+// (longest) match is rejected, the shorter owner strings that match at the same
+// start are tried before the search resumes one rune later, so "Ada" in
+// "Ada Lovelacey" is still found when "Ada Lovelace" is rejected, and an
+// overlapping owner string later in the text is still found.
 func (s *Scrubber) ownerMatches(text string) [][2]int {
 	var out [][2]int
 	for pos := 0; pos < len(text); {
@@ -147,9 +154,10 @@ func (s *Scrubber) ownerMatches(text string) [][2]int {
 		if end == start {
 			break
 		}
-		inWord := (isASCIILetter(text[start]) && start > 0 && isASCIILetter(text[start-1])) ||
-			(isASCIILetter(text[end-1]) && end < len(text) && isASCIILetter(text[end]))
-		if inWord {
+		if inOwnerWord(text, start, end) {
+			end = s.shorterOwnerAt(text, start, end)
+		}
+		if end < 0 {
 			_, size := utf8.DecodeRuneInString(text[start:])
 			pos = start + size
 			continue
@@ -158,6 +166,36 @@ func (s *Scrubber) ownerMatches(text string) [][2]int {
 		pos = end
 	}
 	return out
+}
+
+// inOwnerWord reports whether text[start:end] touches an ASCII letter at an
+// edge where the match itself has a letter, i.e. it sits inside a longer word.
+func inOwnerWord(text string, start, end int) bool {
+	return (isASCIILetter(text[start]) && start > 0 && isASCIILetter(text[start-1])) ||
+		(isASCIILetter(text[end-1]) && end < len(text) && isASCIILetter(text[end]))
+}
+
+// shorterOwnerAt returns the end of the longest owner string, shorter than the
+// rejected match text[start:rejected], that matches case-insensitively at start
+// and is not inside a longer word; -1 when there is none. Terms are compared
+// rune by rune with strings.EqualFold, the same simple folding (?i) uses.
+func (s *Scrubber) shorterOwnerAt(text string, start, rejected int) int {
+	best := -1
+	for _, term := range s.terms {
+		n := utf8.RuneCountInString(term)
+		end := start
+		for i := 0; i < n && end < len(text); i++ {
+			_, size := utf8.DecodeRuneInString(text[end:])
+			end += size
+		}
+		if end >= rejected || end <= best || !strings.EqualFold(text[start:end], term) {
+			continue
+		}
+		if !inOwnerWord(text, start, end) {
+			best = end
+		}
+	}
+	return best
 }
 
 // replaceOwner replaces every ownerMatches match with RedactedMask.

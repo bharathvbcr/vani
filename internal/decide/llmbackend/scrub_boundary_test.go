@@ -54,3 +54,33 @@ func TestScrubberSkippedMatchDoesNotHideOverlap(t *testing.T) {
 		t.Fatalf("Scrub is not idempotent: %q then %q", got, again)
 	}
 }
+
+// A longer owner string rejected at a word edge must not hide a shorter owner
+// string that matches at the same start: with "Ada Lovelace" and "Ada",
+// "Ada Lovelacey" still redacts the standalone "Ada", while "adapt" stays.
+func TestScrubberRetriesShorterOwnerAtSameStart(t *testing.T) {
+	s := NewScrubber([]string{"Ada Lovelace", "Ada"})
+	for _, tc := range []struct {
+		in, scrub string
+		matches   bool
+	}{
+		{"Ada Lovelacey wrote this", "[redacted] Lovelacey wrote this", true},
+		{"ADA LOVELACEY", "[redacted] LOVELACEY", true},
+		{"Ada Lovelace wrote this", "[redacted] wrote this", true},
+		{"we adapt quickly", "we adapt quickly", false},
+		{"Adapt Lovelacey", "Adapt Lovelacey", false},
+	} {
+		if got := s.Scrub(tc.in); got != tc.scrub {
+			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.scrub)
+		}
+		if got := s.ScrubForm(tc.in); got != tc.scrub {
+			t.Errorf("ScrubForm(%q) = %q, want %q", tc.in, got, tc.scrub)
+		}
+		if m := s.MatchesOwner(tc.in); m != tc.matches {
+			t.Errorf("MatchesOwner(%q) = %v, want %v", tc.in, m, tc.matches)
+		}
+		if again := s.Scrub(tc.scrub); again != tc.scrub {
+			t.Errorf("Scrub not idempotent on %q: %q", tc.scrub, again)
+		}
+	}
+}
