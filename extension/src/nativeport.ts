@@ -11,7 +11,9 @@
 // a later bank call can use it. Once unreplied tombstones reach maxTombstones, the wedged port is
 // dropped with backoff, any remaining live in-flight calls are rejected with "disconnect", and
 // unwritten queued calls drain through opts.spawn while backoff is active. A caller's shorter
-// deadline is that call's only timer; it is not sent to the host, and it does not outlive the call.
+// deadline is that call's own timer and is not sent to the host. Its tombstone counts toward
+// maxTombstones only once the port's full callTimeoutMs has passed since the write with no reply,
+// so short deadlines do not tear down a healthy port but cannot wedge a full reply window forever.
 import type { Transport } from "./store";
 
 /** The slice of chrome.runtime.Port this transport uses. */
@@ -78,6 +80,11 @@ interface Pending {
   settled?: boolean;
   /** Set when a written call times out. The slot stays in FIFO order so its reply is not delivered later. */
   tombstone?: boolean;
+  /** When the call was written to the port (opts.now). */
+  writtenAt?: number;
+  /** A short-deadline tombstone still unreplied after the port's full callTimeoutMs since it was written:
+   *  the host is as unresponsive as for a full-timeout call, so it now counts toward abandonment. */
+  overdue?: boolean;
 }
 
 interface Connection {
@@ -171,11 +178,28 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
     return n;
   }
 
-  /** Only full-timeout unreplied calls count toward port abandonment; shorter caller deadlines do not tear down a healthy port. */
+  /** Unreplied calls that had the port's full budget count toward port abandonment: full-timeout calls when they
+   *  time out, and short-deadline calls once callTimeoutMs has passed since they were written (overdue). A short
+   *  caller deadline alone does not tear down a healthy port, but its slot cannot hold the reply window forever. */
   function tombstoneCount(c: Connection): number {
     let n = 0;
-    for (const p of c.inFlight) if (p.tombstone && p.fullTimeout) n++;
+    for (const p of c.inFlight) if (p.tombstone && (p.fullTimeout || p.overdue)) n++;
     return n;
+  }
+
+  /** The recovery deadline of a short-deadline tombstone: when the port's full budget since the write passes with
+   *  no reply, the slot counts as unreplied, so a window full of them still reaches abandonment and reconnects. */
+  function watchShortTombstone(c: Connection, p: Pending) {
+    const since = now() - (p.writtenAt ?? now());
+    const wait = Math.min(callTimeoutMs, Math.max(0, callTimeoutMs - since));
+    p.timer = setTimeout(() => {
+      if (conn !== c || !c.inFlight.includes(p)) return; // replied, abandoned, or closed meanwhile
+      p.overdue = true;
+      if (tombstoneCount(c) >= maxTombstones) {
+        abandonUnreplied(c);
+        pump();
+      }
+    }, wait);
   }
 
   /** Too many written timeouts went unreplied. Drop the port, engage backoff, and reject any live
@@ -294,6 +318,7 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
       }
       if (liveInFlight(conn) >= maxInFlight || conn.inFlight.length >= maxTotalInFlight) return;
       const p = queue.shift()!;
+      p.writtenAt = now();
       conn.inFlight.push(p);
       try { conn.port.postMessage(p.msg); } catch (e) {
         poison(conn, "disconnect", e instanceof Error ? e.message : String(e));
@@ -326,6 +351,7 @@ export function createPortTransport(opts: PortTransportOptions): Transport & { c
           p.tombstone = true;
           p.settled = true;
           p.reject(new PortError(`native call timed out after ${limit} ms`, "timeout"));
+          if (!p.fullTimeout) watchShortTombstone(c, p);
           if (tombstoneCount(c) >= maxTombstones) abandonUnreplied(c);
           pump();
           return;

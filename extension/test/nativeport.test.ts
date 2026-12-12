@@ -350,9 +350,12 @@ describe("port transport: a shorter per-call deadline", () => {
       expect(probe.box.ok).toBe(false);
       expect(probe.box.e).toBeInstanceOf(PortError);
       expect(String((probe.box.e as Error).message)).toMatch(/timed out after 2000 ms/);
-      // Written, so the slot is a tombstone. The probe timer is gone: it must not fire again at 5000.
+      // Written, so the slot is a tombstone. The probe's call timer is gone; what is left is the tombstone's recovery
+      // deadline (callTimeoutMs after the write). At 5000 it only marks the slot overdue: one overdue slot is below
+      // maxTombstones, the probe is not settled twice, and the next call is not poisoned.
       expect(ports[0].disconnected).toBe(false);
-      expect(jest.getTimerCount()).toBe(0);
+      expect(jest.getTimerCount()).toBe(1);
+      const firstError = probe.box.e;
 
       const next = track(t({ op: "get", n: 2 }));
       expect(ports.length).toBe(1);
@@ -363,6 +366,7 @@ describe("port transport: a shorter per-call deadline", () => {
       await flush();
       expect(next.box.settled).toBe(false);
       expect(ports[0].disconnected).toBe(false);
+      expect(probe.box.e).toBe(firstError);
       // The late frame fills the tombstone. It is not this call's reply.
       ports[0].say({ ok: true, n: 1, late: true });
       await flush();
@@ -595,7 +599,9 @@ describe("adversarial: frame probe deadline", () => {
       expect(probe.box.v).toBeUndefined();
       expect(String((probe.box.e as Error).message)).toMatch(/timed out after 2000 ms/);
       expect(ports[0].disconnected).toBe(false);
-      expect(jest.getTimerCount()).toBe(0);
+      // Only the tombstone's recovery deadline is left (callTimeoutMs after the write); one overdue tombstone
+      // is below maxTombstones, so it does not drop the port when it fires at 5000.
+      expect(jest.getTimerCount()).toBe(1);
 
       const next = track(t({ op: "get", n: 7 }));
       expect(ports.length).toBe(1);
@@ -789,8 +795,11 @@ describe("adversarial: frame probe deadline", () => {
       expect(String((written.box.e as Error).message)).toMatch(/timed out after 2000 ms/);
       expect(ports[0].disconnected).toBe(false);
       expect(ports[0].posted.map(m => m.op)).toEqual(["resumeInfo", "ping"]);
-      expect(jest.getTimerCount()).toBe(1);
+      // The ping's own timer, and the timed-out probe's recovery deadline until its late reply retires the slot.
+      expect(jest.getTimerCount()).toBe(2);
       ports[0].say({ ok: true, late: true, op: "resumeInfo" });
+      await flush();
+      expect(jest.getTimerCount()).toBe(1);
       await flush();
       expect(queued.box.settled).toBe(false);
       jest.advanceTimersByTime(2_999);
@@ -1994,6 +2003,43 @@ describe("port transport: short-deadline isolation and bounded fallback spawn qu
     ports[0].say({ ok: true, n: 4 });
     ports[0].say({ ok: true, n: 5, op: "put" });
     expect(await waiting).toEqual({ ok: true, v: { ok: true, n: 5, op: "put" } });
+    t.close();
+  });
+
+  test("a reply window full of short-deadline tombstones recovers once the full budget passes unreplied", async () => {
+    const ports: FakePort[] = [];
+    const t = createPortTransport({
+      connect: () => { const p = new FakePort(); ports.push(p); return p; },
+      spawn: async () => ({ via: "spawn" }),
+      callTimeoutMs: 120,
+      maxInFlight: 2,
+      maxTombstones: 2,
+      maxQueued: 16,
+      backoff: [0],
+    });
+    // Four short-deadline reads (a frame resume probe's shape) on a host that stays connected and never answers:
+    // their tombstones fill maxTotalInFlight (2 + 2), so a later normal call cannot be written.
+    const short = [1, 2, 3, 4].map(n => outcome(t({ op: "resumeGet", n }, 15)));
+    await Promise.all(short);
+    const blocked = outcome(t({ op: "put", n: 5 }));
+    await settle();
+    expect(ports[0].posted.map(m => m.n)).toEqual([1, 2, 3, 4]);
+    expect(ports[0].disconnected).toBe(false);
+    // No reply ever comes. Once the port's full budget has passed since each write, the slots count as unreplied,
+    // the wedged port is dropped, and the next call reaches a fresh port instead of queueing behind dead slots.
+    for (let i = 0; i < 60 && ports.length < 2; i++) await new Promise(r => setTimeout(r, 5));
+    expect(ports[0].disconnected).toBe(true);
+    // The queued write was never sent on the wedged port; it goes out once, on the fresh one.
+    expect(ports.length).toBe(2);
+    expect(ports[0].posted.map(m => m.n)).toEqual([1, 2, 3, 4]);
+    expect(ports[1].posted.map(m => m.n)).toEqual([5]);
+    ports[1].say({ ok: true, n: 5, op: "put" });
+    expect(await blocked).toEqual({ ok: true, v: { ok: true, n: 5, op: "put" } });
+    const next = t({ op: "get", n: 6 });
+    await settle();
+    expect(ports[1].posted.map(m => m.n)).toEqual([5, 6]);
+    ports[1].say({ ok: true, n: 6 });
+    expect(await next).toEqual({ ok: true, n: 6 });
     t.close();
   });
 
