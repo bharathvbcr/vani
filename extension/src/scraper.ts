@@ -12,7 +12,7 @@ import {
   extractWorkplaceType,
 } from "./relevance";
 import { ID_PARAMS, isWorkdaySharedHost, postingKey } from "./applied";
-import { excerpt, isAllowedPostingUrl, isPagerText, sameListing } from "./crawler";
+import { excerpt, isPagerText, sameListing } from "./crawler";
 import { type JobReadContext, htmlToText, navigationHref, postingIsCurrent, routeChanged } from "./jobinfo";
 import { scorePillText } from "./joblist";
 import { unreadSite, unreadSiteText } from "./jobsites";
@@ -523,8 +523,7 @@ function scrapeJsonLd(doc: Document, profile: Partial<UserTargetProfile> | undef
         const location = formatJsonLdLocation(it.jobLocation, it.jobLocationType);
         const own = typeof it.url === "string" && it.url.trim() !== "";
         if (!own && !postingIsCurrent(it, doc, ctx)) continue;
-        const resolved = resolveUrl(own ? String(it.url) : ctx.href, ctx.href || undefined);
-        const url = own && resolved && !isAllowedPostingUrl(resolved) ? "" : resolved;
+        const url = resolveUrl(own ? String(it.url) : ctx.href, ctx.href || undefined);
         const full = descriptionText(String(it.description ?? ""), doc);
         const snippet = clean(full).slice(0, SNIPPET_CHARS);
         const salary = formatJsonLdSalary(it.baseSalary);

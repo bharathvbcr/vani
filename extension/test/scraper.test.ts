@@ -720,21 +720,9 @@ describe("scraped links are http(s) or empty", () => {
     expect(exportJobsAsJSON(r.jobs)).not.toContain("javascript");
   });
 
-  test("JSON-LD it.url pointing to sensitive or non-posting paths yields an empty url", () => {
-    for (const denied of [
-      "/account/settings",
-      "/api/profile",
-      "https://acme.com/api/v1/jobs/101",
-      "https://acme.com/admin/users",
-      "https://acme.com/auth/callback",
-      "https://acme.com/billing/1234",
-      "https://acme.com/login?job_id=101",
-      "https://acme.com/messages/42",
-      "https://acme.com/settings",
-      "https://acme.com/dashboard",
-    ]) {
-      expect([denied, urlOf(denied)]).toEqual([denied, ""]);
-    }
+  test("a JSON-LD posting url is kept as the posting's identity even without a job path word (fetch eligibility is gated separately in the crawler)", () => {
+    expect(urlOf("https://acme.com/j/AbC123x")).toBe("https://acme.com/j/AbC123x");
+    expect(urlOf("https://acme.com/account/settings")).toBe("https://acme.com/account/settings");
   });
 });
 
