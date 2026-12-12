@@ -124,31 +124,47 @@ public enum ResumePageKey {
     /// posting, so a caller can compare it without a second serialisation.
     public static func postingKey(_ raw: String) -> String? {
         guard let page = pageKey(raw) else { return nil }
-        guard let parts = split(page) else { return page }
+        guard let p = workdayPosting(page) else { return page }
+        var kept = p.posting.dropLast().filter { workdaySegmentIsID($0) }
+        kept.append(p.slug)
+        return "\(p.base)/\(kept.joined(separator: "/"))\(p.query)"
+    }
+
+    /// The postingKey main computed before Workday ID segments and job-naming queries were kept
+    /// (5e6e8e0e): scheme://host/site/job/Title_ID, nothing else. Twin of applied.ts legacyPostingKey;
+    /// vectors: legacy_posting_cases in extension/test/vectors/joburl.json. Resumes saved before then
+    /// are bound under it, so it is read as a fallback and never written: same-title requisitions shared it.
+    public static func legacyPostingKey(_ raw: String) -> String? {
+        guard let page = pageKey(raw) else { return nil }
+        guard let p = workdayPosting(page) else { return page }
+        return "\(p.base)/\(p.slug)"
+    }
+
+    /// A Workday posting page's parts (`base` is scheme://host/site/job), or nil for any other page.
+    private static func workdayPosting(_ page: String) -> (base: String, posting: [String], slug: String, query: String)? {
+        guard let parts = split(page) else { return nil }
         let shared = matches(parts.host, sharedHost)
-        guard shared || parts.host.hasSuffix(".myworkdayjobs.com") else { return page }
+        guard shared || parts.host.hasSuffix(".myworkdayjobs.com") else { return nil }
         var segs = normalizePath(parts.path).split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         if let first = segs.first, matches(first, localeValue) { segs.removeFirst() }
         let site: String
         if shared {
-            guard segs.count >= 3, segs[0] == "recruiting" else { return page }
+            guard segs.count >= 3, segs[0] == "recruiting" else { return nil }
             site = segs[0...2].joined(separator: "/")
             segs = Array(segs.dropFirst(3))
         } else {
-            guard let first = segs.first else { return page }
+            guard let first = segs.first else { return nil }
             site = first
             segs.removeFirst()
         }
-        guard let kind = segs.first, kind == "job" || kind == "details" else { return page }
+        guard let kind = segs.first, kind == "job" || kind == "details" else { return nil }
         let rest = Array(segs.dropFirst())
         let cut = rest.firstIndex { $0.lowercased() == "apply" } ?? rest.count
         let posting = Array(rest.prefix(cut))
-        guard let slug = posting.last, !slug.isEmpty else { return page }
-        var kept = posting.dropLast().filter { workdaySegmentIsID($0) }
-        kept.append(slug)
+        guard let slug = posting.last, !slug.isEmpty else { return nil }
         let hostPort = parts.port.map { "\(parts.host):\($0)" } ?? parts.host
         let query = parts.query.isEmpty ? "" : "?\(parts.query)"
-        return "\(parts.scheme)://\(hostPort)/\(site)/job/\(kept.joined(separator: "/"))\(query)"
+        return ("\(parts.scheme)://\(hostPort)/\(site)/job", posting, slug, query)
     }
 
     // MARK: - Parsing

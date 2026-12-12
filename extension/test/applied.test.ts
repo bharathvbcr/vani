@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   DISMISS_QUIET_MS, ID_PARAMS, MAX_URL_BYTES, type AppliedUi, type Offer,
-  createAppliedFlow, isFinalSubmit, offerSubject, pageKey, parseFind, parseFindKey, postingKey,
+  createAppliedFlow, isFinalSubmit, legacyPostingKey, offerSubject, pageKey, parseFind, parseFindKey, postingKey,
 } from "../src/applied";
 import type { ToBackground } from "../src/messages";
 import vectors from "./vectors/joburl.json";
@@ -148,6 +148,28 @@ describe("postingKey", () => {
       expect(postingKey(c.in)).toBe(c.out);
     });
   }
+});
+
+describe("legacyPostingKey: the posting key before Workday ID segments were kept (read-only fallback)", () => {
+  // Outputs computed by main's own applied.ts; ResumePageKeyTests replays the same list in Swift.
+  for (const c of vectors.legacy_posting_cases) {
+    test(`legacy vector: ${JSON.stringify(c.in)} -> ${JSON.stringify(c.out)}`, () => {
+      expect(legacyPostingKey(c.in)).toBe(c.out);
+    });
+  }
+
+  test("same-title requisitions shared the old key, a different title never did", () => {
+    const H = "https://acme.wd5.myworkdayjobs.com/careers/job";
+    expect(legacyPostingKey(`${H}/JR-1001/Engineer`)).toBe(legacyPostingKey(`${H}/JR-2002/Engineer`));
+    expect(legacyPostingKey(`${H}/JR-1001/Engineer`)).not.toBe(legacyPostingKey(`${H}/JR-2002/Designer`));
+    expect(postingKey(`${H}/JR-1001/Engineer`)).not.toBe(postingKey(`${H}/JR-2002/Engineer`));
+  });
+
+  test("refuses what postingKey refuses", () => {
+    for (const bad of [undefined, null, 42, "", "chrome://extensions", "javascript:alert(1)", "https://x".padEnd(5000, "a")]) {
+      expect(legacyPostingKey(bad)).toBeNull();
+    }
+  });
 });
 
 describe("isFinalSubmit", () => {

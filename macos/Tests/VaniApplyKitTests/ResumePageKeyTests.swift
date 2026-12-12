@@ -15,6 +15,7 @@ final class ResumePageKeyTests: XCTestCase {
         }
         let cases: [Case]
         let workday_cases: [WorkdayCase]
+        let legacy_posting_cases: [Case]
     }
 
     func load() throws -> File {
@@ -35,6 +36,15 @@ final class ResumePageKeyTests: XCTestCase {
         XCTAssertGreaterThan(v.workday_cases.count, 10, "workday vector list looks truncated")
         for c in v.workday_cases {
             XCTAssertEqual(ResumePageKey.postingKey(c.in), c.out, "workday postingKey \(c.in)")
+        }
+    }
+
+    /// The key main bound resumes under before Workday ID segments were kept: the same list applied.ts replays.
+    func testLegacyPostingKeyMatchesTheSharedVectors() throws {
+        let v = try load()
+        XCTAssertGreaterThan(v.legacy_posting_cases.count, 5, "legacy vector list looks truncated")
+        for c in v.legacy_posting_cases {
+            XCTAssertEqual(ResumePageKey.legacyPostingKey(c.in), c.out, "legacyPostingKey \(c.in)")
         }
     }
 
