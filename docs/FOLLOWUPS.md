@@ -45,6 +45,32 @@ flowchart TD
     N8N -.->|vani.event lines| VANI_RUN
 ```
 
+## Stitch batch #211-#266 integration (2026-12-12, PR #301): what is left
+
+56 Stitch Loop PRs: 29 landed through PR #301 (7 topic lanes, best of each competing group), 24 closed as superseded with a pointer comment, 3 left open: #228 (its accent table drops 10 mappings and its scrubber rewrite conflicts with #235; redo on top of #301), and two contract changes that need the owner, #253 (ledger `Event.SeenAt` / `Record.LastSeenAt`, `checkpointFormat` bump) and #262 (exported `decide.NotAskedReason`, new `SlotReading` JSON field). Fixed in #301 before merging: #235's owner-string word boundaries let owner text glued by `_` or digits through the transport scrubber (now only an adjacent ASCII letter suppresses a match); #266 stopped counting outages on slot names with a dot.
+
+Verified in code, not fixed (larger, or a design call):
+- `cmd/vani/neardupworked.go` carryover: the survivor's triage is snapshotted in readWorkedOn and written later with no compare-and-set, so a reading the owner saves in between is overwritten (the #210 Major, still open).
+- `internal/pipeline/neardup.go` agency path: the body-share check in agencyContainment runs only when the window Jaccard is below NearDupDuplicate, so a shared opening template skips it.
+- `internal/pipeline/neardup_repair.go`: RepairWrongWayFolds checks ctx only before its scan.
+- `internal/pipeline/reconcile_identity.go` markURLTwins: the demotion and child reparents are separate appendBatched writes; a failure between batches leaves a multi-hop chain (inferred).
+- Folds made under the old place and agency rules are not reopened; the new guards apply to future folds only.
+- `decide` / `internal/pipeline/runner.go` (#266): a later backend's structural NotAsked can overwrite an earlier auth detail; an answer whose every slot is a structural skip still returns ErrTriageUnavailable (inferred).
+- Sources (#259): a malformed row repeated across pages or overlapping search terms bypasses ID dedup and counts toward paging progress and the Rows.Bad allowance (amazon, jibe, himalayas, tiktok, ziprecruiter, dice, ibm); jibe checks MaxGone against the processed prefix (both unreproduced).
+- Privacy (#235, #242): `chooseContact` ignores a config load error (models are still not reached: contactModels fails on the same error); owner strings and identifying words shorter than 3 runes are not matched (deliberate: "US", "in"); Jarvis city/country values are not identifying words, so a saved city in a posting reaches Draft/Suggest prompts; ScrubPersonalShapes replaces URLs before emails (`x@www.example.invalid` becomes `x@[redacted]`).
+- Privacy, reported by bots, not reproduced: a jarvis.json whose binary moved makes the Swift host forward no VANI_JARVIS_* and the CLI treats Jarvis as unconfigured (fails open); the extension's cached contactsUnsupported reply lives for the worker's lifetime; DraftingTests' `.suggest` case reads the real decision key from the Keychain.
+- Extension submit (#221): post-redirect confirmation accepts `confirmed:true` from any registered frame (base checked frame 0 only); a hidden same-origin iframe on a confirmation URL counts; a check finishing after submitConfirm can re-lock; a frame registering mid-check is not asked; one registering early locks as unconfirmed (fails closed).
+- Extension frames (#222): a fill running past the 120 s gate TTL can overlap a fill in other frames; FILL_BUSY replies release the gate; attachResume transport failures still show as "resume box gone"; a registry-only frame failing with an unrecognised error can still get a non-idempotent resend.
+- Extension fill (#213, #223, #226): `hasUploadedPreview` does not check visibility (now also used by submit readback); hash-only navigation drops remembered uploads (fails closed); a slow preview reports an accepted upload as refused (fails closed); a native date select whose options appear after an earlier part is refused up front (fails closed); aria-radio Undo is not restored; a pressed state applied more than 150 ms after a click is not captured.
+- Fixtures (#233): the sanitizer CLI does not remove names rendered elsewhere in page text: review any real capture by hand before committing it.
+- Browser fixtures: `live.ts` now passes 38/38 locally and runs in CI's extension-browser-gate. On main (aa2ad67b) it stops at "popup loaded: not reached in 15000 ms" (not investigated). One dom.html check, "fill's trusted events (while the pass runs)", passed on some first-parent commits and failed on others in a dom.html-only runner (it passes in the branch's own live.ts run).
+- Decision for the owner (#232): a plain "No" mapped to "No, I will not ..." on a legal question (sponsorship) is now filled but marked for review, where main filled it confidently. Kept because it fails safe; revert #232's gate and its choicemap test to go back.
+- Submit confirmation (#221, CodeRabbit architecture review, not fixed): the confirmation request carries no application identity, so a receipt from another application document, or a late reply, can confirm or relock the wrong record; the popup's 10 s redirect timer can write an unconfirmed lock when the landing page has no listener; a slow fallback frame can outlast a positive from frame 0.
+- Fixture sanitizer: tag-finding patterns such as `<input\b[^>]*>` still end a tag at a `>` inside a quoted value, which could let a value slip past; event-handler and href/src stripping still match text inside quotes (over-strips only).
+- Sources: `dice.go` starts its own row counter and also runs a detail step, so its listing count may be counted twice (same at the base commit).
+- Local-only extension failures (also on main, not in CI): "no time left in the shared budget" and "a probe whose Delete failed stays tracked".
+- The root `go.work` of the main checkout says `go 1.27.4`, but the local Manvi checkout now needs 1.27.5, and it has drifted past the `scripts/deps.lock` pin (e599aaa5), which is why `cmd/vani TestProviderWithoutTableMetersAtConfiguredRates` fails locally (CI builds against the pin and passes).
+
 ## Stitch backlog integration (2026-12-11, PR #210): what is left
 
 164 Stitch Loop PRs: 90 merged through PR #210 (11 topic lanes, best of each competing group), 74 closed as superseded or duplicate with a pointer comment. Fixed before merging: the transport scrubber leaked a contact's local part when an owner header string overlapped it (`internal/decide/llmbackend/scrub.go`).

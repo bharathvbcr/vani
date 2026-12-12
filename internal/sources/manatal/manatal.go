@@ -57,9 +57,9 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 func (*source) ATS() posting.ATS { return posting.Manatal }
 
 type pageDoc struct {
-	Count   *int    `json:"count"`
-	Next    *string `json:"next"`
-	Results *[]item `json:"results"`
+	Count   *int                        `json:"count"`
+	Next    *string                     `json:"next"`
+	Results *srcutil.DecodedSlice[item] `json:"results"`
 }
 
 type item struct {
@@ -126,7 +126,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		rows.Add(len(items))
 		seen := s.now()
-		for i, it := range items {
+		for i, r := range items {
+			if r.Err != nil {
+				if ferr := rows.Bad(r.Err); ferr != nil {
+					return nil, fmt.Errorf("manatal %q: page %d item %d: %w", b.Token, page, i, ferr)
+				}
+				continue
+			}
+			it := r.Value
 			p, err := it.posting(b, seen)
 			if err != nil {
 				if ferr := rows.Bad(err); ferr != nil {
@@ -183,7 +190,7 @@ func samePosting(a, b posting.Posting) bool {
 // repeatWhy is the shortfall's reason when the listing sent a row twice.
 const repeatWhy = "a row was sent twice across pages; the listing may be short by as many and their stored postings are held"
 
-func (p pageDoc) checked() ([]item, int, bool, error) {
+func (p pageDoc) checked() (srcutil.DecodedSlice[item], int, bool, error) {
 	if p.Count == nil {
 		return nil, 0, false, errors.New("payload is missing count")
 	}

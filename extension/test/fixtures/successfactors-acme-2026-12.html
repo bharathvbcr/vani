@@ -1,0 +1,81 @@
+<!-- Sanitized successfactors application form fixture (career4.successfactors.com), captured 2026-12-11 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Job Application - SAP SuccessFactors</title>
+  
+  
+</head>
+<body>
+  <div id="career_ns" class="rcmApplication" data-successfactors="true">
+    <h1>Application: Principal Systems Engineer</h1>
+    <form id="rcm_application_form" action="#" method="post">
+      
+      <section class="rcmSection">
+        <h2>My Documents</h2>
+        <div class="field">
+          <div class="label">Resume / CV</div>
+          <div class="sf-upload" id="sf-resume-box">
+            <button type="button" aria-label="Upload Resume">Browse</button>
+            <input id="sf_resume" name="resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+          </div>
+        </div>
+      </section>
+      <section class="rcmSection">
+        <h2>Profile Information</h2>
+        <div class="field">
+          <label for="sf_first_name">First Name<span aria-hidden="true">*</span></label>
+          <input id="sf_first_name" name="firstName" type="text" autocomplete="given-name" required value="">
+        </div>
+        <div class="field">
+          <label for="sf_last_name">Last Name<span aria-hidden="true">*</span></label>
+          <input id="sf_last_name" name="lastName" type="text" autocomplete="family-name" required value="">
+        </div>
+        <div class="field">
+          <label for="sf_email">Email Address<span aria-hidden="true">*</span></label>
+          <input id="sf_email" name="primaryEmail" type="email" autocomplete="email" required value="">
+        </div>
+        <div class="field">
+          <label for="sf_phone">Phone Number</label>
+          <input id="sf_phone" name="cellPhone" type="tel" autocomplete="tel" value="">
+        </div>
+        <div class="field">
+          <label for="sf_country">Country</label>
+          <select id="sf_country" name="country" autocomplete="country-name">
+            <option value="">Select...</option>
+            <option value="United States">United States</option>
+            <option value="Canada">Canada</option>
+            <option value="United Kingdom">United Kingdom</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="sf_linkedin">LinkedIn Profile</label>
+          <input id="sf_linkedin" name="linkedinUrl" type="url" value="">
+        </div>
+      </section>
+      <section class="rcmSection">
+        <h2>Job-Specific Information</h2>
+        <fieldset>
+          <legend>Will you now or in the future require visa sponsorship?</legend>
+          <label><input type="radio" name="sponsorship" value="Yes"> Yes</label>
+          <label><input type="radio" name="sponsorship" value="No"> No</label>
+        </fieldset>
+        <div class="field">
+          <label for="sf_reloc">Are you open to relocation?</label>
+          <select id="sf_reloc" name="relocation">
+            <option value="">Select...</option>
+            <option value="Yes">Yes</option>
+            <option value="No">No</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="sf_why">Why do you want to work at Acme?</label>
+          <textarea id="sf_why" name="motivation"></textarea>
+        </div>
+      </section>
+      <button type="submit" id="rcm_submit">Apply</button>
+    </form>
+  </div>
+</body>
+</html>

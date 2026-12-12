@@ -25,7 +25,7 @@ func TestBadRows(t *testing.T) {
 		edit(e["data"].(map[string]any))
 		return asJSON(e)
 	}
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			var m map[string]any
 			if err := json.Unmarshal([]byte(payload), &m); err != nil {
@@ -54,6 +54,7 @@ func TestBadRows(t *testing.T) {
 			"empty title":     bad(func(d map[string]any) { d["displayName"] = "   " }),
 			"jobUrl climbs":   bad(func(d map[string]any) { d["jobUrl"] = "../admin-9001" }),
 			"jobUrl wrong id": bad(func(d map[string]any) { d["jobUrl"] = "Role-5" }),
+			"id a string":     bad(func(d map[string]any) { d["id"] = "nine-thousand" }),
 		},
 	})
 }
