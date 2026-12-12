@@ -32,7 +32,7 @@ func TestTargets(t *testing.T) {
 		{At: at(3), Key: "gh:a:passed", Scores: sc(51)}, // newest impression's scores
 		{At: at(2), Key: "gh:a:passed", Scores: sc(49)},
 		{At: at(1), Key: "gh:a:saved", Scores: sc(60)},
-		{At: at(1), Key: "gh:a:skip", Scores: sc(70)},  // a skip labels nothing; shown, it is passed
+		{At: at(1), Key: "gh:a:skip", Scores: sc(70)},  // a skip labels nothing; never becomes a passed negative
 		{At: at(1), Key: "gh:a:maybe", Scores: sc(30)}, // a judgment takes the scores the owner was shown
 	}
 	m := map[posting.Key]marks.Mark{
@@ -56,10 +56,8 @@ func TestTargets(t *testing.T) {
 		"gh:a:saved":     {GradeYes, false, 60},
 		"gh:a:applied":   {GradeYes, false, -1},
 		"gh:a:hidden":    {GradeNo, false, -1},
-		"gh:a:skipsaved": {GradeYes, false, -1},
 		"gh:a:slotonly":  {GradeNo, false, -1},
 		"gh:a:passed":    {GradeNo, false, 51},
-		"gh:a:skip":      {GradeNo, false, 70},
 	}
 	if len(got) != len(wants) {
 		t.Fatalf("got %d targets, want %d: %+v", len(got), len(wants), got)
@@ -74,10 +72,12 @@ func TestTargets(t *testing.T) {
 			t.Errorf("%s: %+v (priority %v), want %+v", k, g, p, w)
 		}
 	}
-	if _, ok := got["gh:a:unshown"]; ok {
-		t.Error("an unmarked posting nothing showed became a label")
+	for _, k := range []posting.Key{"gh:a:unshown", "gh:a:skip", "gh:a:skipsaved"} {
+		if tg, ok := got[k]; ok {
+			t.Errorf("%s became a target %+v; unshown or skipped postings must not become labels", k, tg)
+		}
 	}
-	if c != (TargetCounts{Yes: 1, Maybe: 1, No: 1, Saved: 3, Hidden: 2, Passed: 2, Skipped: 2}) || c.Judged() != 3 {
+	if c != (TargetCounts{Yes: 1, Maybe: 1, No: 1, Saved: 2, Hidden: 2, Passed: 1, Skipped: 2}) || c.Judged() != 3 {
 		t.Errorf("counts %+v", c)
 	}
 	if got, c, err := Targets(nil, nil, nil); err != nil || len(got) != 0 || c != (TargetCounts{}) {
