@@ -1046,6 +1046,18 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           disabledHosts: Array.isArray(msg.settings.disabledHosts) ? msg.settings.disabledHosts.slice(0, 500).map(String) : b.settings.disabledHosts,
         },
       }));
+      if (Array.isArray(msg.settings.disabledHosts)) {
+        try {
+          const store = chrome.storage?.local;
+          if (store) {
+            const got = await store.get("vaniSettingsRev");
+            const prev = typeof got?.vaniSettingsRev === "number" && Number.isFinite(got.vaniSettingsRev) ? got.vaniSettingsRev : 0;
+            await store.set({ vaniSettingsRev: prev + 1 });
+          }
+        } catch {
+          // Best-effort revision bump for standby frames; do not fail setSettings if storage.local is unavailable.
+        }
+      }
       void logActivity({ event: "settings" });
       return { ok: true };
     case "deleteAnswer":

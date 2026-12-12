@@ -8,6 +8,8 @@ import { renderTokenCss } from "./tokens";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const HOST_ATTR = "data-vani-ui";
+const LIVE_HOST_ATTR = "data-vani-live";
+const SR_ONLY_CSS = ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }";
 
 /** Longest text any builder writes into one node. Page text is untrusted and unbounded; this bounds it. */
 export const MAX_TEXT = 400;
@@ -121,7 +123,7 @@ export const PAGE_CSS = [
   ".ssave { margin-top: var(--s2); display: flex; flex-direction: column; gap: var(--s2); }",
   ".ssave label { display: flex; gap: var(--s1); align-items: center; font-size: 12px; }",
   ".overlay > .tip { pointer-events: auto; }",
-  ".sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }",
+  SR_ONLY_CSS,
   "dialog.rv-back { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; }",
   "dialog.rv-back:not([open]) { display: none; }",
   "dialog.rv-back[open] { display: flex; align-items: center; justify-content: center; }",
@@ -376,7 +378,46 @@ export interface Ui {
   destroy(): void;
 }
 
+export interface LiveRegion {
+  host: HTMLElement;
+  root: ShadowRoot;
+  live: HTMLElement;
+  announce(text: string): void;
+  destroy(): void;
+}
+
 const mounted = new WeakMap<Document, Ui>();
+const liveRegions = new WeakMap<Document, LiveRegion>();
+
+/** Lightweight standalone polite live region with no layout observers or timers, decoupled from dock/overlay teardown. */
+export function mountLiveRegion(doc: Document): LiveRegion {
+  const prior = liveRegions.get(doc);
+  if (prior && prior.host.isConnected) return prior;
+  prior?.destroy();
+
+  const host = doc.createElement("div");
+  host.setAttribute(LIVE_HOST_ATTR, "");
+  const root = host.attachShadow({ mode: "closed" });
+  const css = doc.createElement("style");
+  css.textContent = ":host { all: initial; }\n" + SR_ONLY_CSS;
+  const live = make(doc, "div", "sr-only");
+  live.setAttribute("role", "status");
+  live.setAttribute("aria-live", "polite");
+  live.setAttribute("aria-atomic", "true");
+  root.append(css, live);
+
+  const region: LiveRegion = {
+    host, root, live,
+    announce(text) { live.textContent = clip(text); },
+    destroy() {
+      host.remove();
+      if (liveRegions.get(doc) === region) liveRegions.delete(doc);
+    }
+  };
+  (doc.documentElement ?? doc.body).append(host);
+  liveRegions.set(doc, region);
+  return region;
+}
 
 function coord(n: unknown, fallback: number): number {
   return typeof n === "number" && Number.isFinite(n) ? Math.min(MAX_COORD, Math.max(0, Math.round(n))) : fallback;
@@ -402,7 +443,7 @@ const MAX_RECT_READS = 2000;
 /** Sent up from the panel when a person folds or expands it, so the kit lets go of a fold it made itself. */
 export const PERSON_EVENT = "vani-person";
 const MIN_MOVE_MS = 400;
-const SAFETY_MS = 1500;
+const TYPING_RETRY_MS = 1500;
 const MUTATION_DEBOUNCE_MS = 150;
 /** A scroll (a stream of events) is looked at at most once per this long, with a trailing look when it stops. */
 export const SCROLL_CHECK_MS = 250;
@@ -424,31 +465,36 @@ export interface ScanControlsOptions {
   currentBox?: Box | null;
   /** Skip secondary tie-breaker passes unconditionally (e.g. a dragged dock, where decideDock only checks primary overlap). */
   primaryOnly?: boolean;
+  /** Optional callback receiving each discovered primary control element (for IntersectionObserver tracking). */
+  onPrimary?: (el: Element) => void;
 }
 
 /**
- * The controls in view, weighed. Primary actions first, in two passes of their own so one that comes late in a long page is
- * still found: the selector of submit buttons and Workday's footer ids, then every button whose wording reads as Next, Continue,
- * Submit... (looked at by wording before its rectangle is read). Then buttons and links styled as buttons, then fields, as
- * tie-breakers only. When `opts.currentBox` is given and no primary action overlaps it (or `opts.primaryOnly` is true), the
- * secondary passes are skipped because `decideDock` only moves on primary overlap.
+ * The controls in view, weighed. Primary actions first, in two passes of their own with independent read budgets so one that
+ * comes late in a long page is still found: the selector of submit buttons and Workday's footer ids, then every button whose
+ * wording reads as Next, Continue, Submit... (looked at by wording before its rectangle is read). Then buttons and links
+ * styled as buttons, then fields, as tie-breakers only. When `opts.currentBox` is given and no primary action overlaps it
+ * (or `opts.primaryOnly` is true), the secondary passes are skipped because `decideDock` only moves on primary overlap.
  */
 export function scanControls(doc: Document, view: { innerWidth: number; innerHeight: number }, host: Element, opts?: ScanControlsOptions): AvoidControl[] {
   const vw = doc.documentElement?.clientWidth || view.innerWidth;
   const vh = doc.documentElement?.clientHeight || view.innerHeight;
   const out: AvoidControl[] = [];
   const seen = new Set<Element>();
-  let reads = 0;
-  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number): void => {
+  let totalReads = 0;
+  const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, passCap: number): void => {
     let onScreen = 0;
+    let passReads = 0;
     const n = Math.min(list.length, MAX_LOOKED_AT);
-    for (let i = 0; i < n && onScreen < MAX_EXAMINED && reads < readCap && out.length < MAX_AVOID_CONTROLS; i++) {
+    for (let i = 0; i < n && onScreen < MAX_EXAMINED && passReads < passCap && totalReads < MAX_RECT_READS && out.length < MAX_AVOID_CONTROLS; i++) {
       const el = list[i]!;
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
       if (wordedOnly && !primary) continue;
+      if (primary) opts?.onPrimary?.(el);
       const r = el.getBoundingClientRect();
-      reads++;
+      passReads++;
+      totalReads++;
       seen.add(el);
       if (!(r.width >= 4 && r.height >= 4) || r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
       onScreen++;
@@ -568,6 +614,25 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const view = doc.defaultView;
   const live = !!view && typeof view.requestAnimationFrame === "function" && typeof MutationObserver === "function" && typeof ResizeObserver === "function";
   const stops: Array<() => void> = [];
+  const dockStops: Array<() => void> = [];
+  let dockActive = false;
+  let primaryIO: IntersectionObserver | null = null;
+  const observedPrimaries = new Set<Element>();
+  const hasDockContent = (): boolean => dock.children.length > 0 || notices.children.length > 0;
+  const syncPrimaries = (found: Set<Element>): void => {
+    if (!primaryIO) return;
+    for (const el of observedPrimaries) {
+      if (!found.has(el) || !el.isConnected) {
+        try { primaryIO.unobserve(el); } catch { /* ignore */ }
+        observedPrimaries.delete(el);
+      }
+    }
+    for (const el of found) {
+      if (!observedPrimaries.has(el)) {
+        try { primaryIO.observe(el); observedPrimaries.add(el); } catch { /* ignore */ }
+      }
+    }
+  };
 
   /** The union of what the dock shows: its notices and cards. */
   const footprint = (): { width: number; height: number } | null => {
@@ -628,6 +693,10 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
     } else {
       scanOpts = {};
     }
+    const foundPrimaries = primaryIO ? new Set<Element>() : null;
+    if (foundPrimaries) {
+      scanOpts = { ...scanOpts, onPrimary: el => { if (foundPrimaries.size < MAX_PRIMARY_RECT_READS) foundPrimaries.add(el); } };
+    }
     const input: AvoidInput = {
       viewport: { width: vw, height: vh },
       size: effectiveSize,
@@ -637,6 +706,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       current: corner,
       dragged: dragged ? { right: pos.right, bottom: pos.bottom, side: pos.right + stackWidth / 2 > vw / 2 ? "left" : "right" } : null
     };
+    if (foundPrimaries) syncPrimaries(foundPrimaries);
     const decision = decideDock(input);
     const now = Date.now();
     const wait = lastChange + MIN_MOVE_MS - now;
@@ -660,7 +730,7 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
       }
       if (held || folded || yielded) return;
       // A panel being typed in keeps its focus, so it is asked again later; a button's focus moves to the header button.
-      if (typing()) { later(SAFETY_MS); return; }
+      if (typing()) { later(TYPING_RETRY_MS); return; }
       if (change()) { keepFocus(); setYield(true); }
       return;
     }
@@ -677,49 +747,89 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   let trailing: number | undefined;
   let lastRun = 0;
   const schedule = (): void => {
-    if (destroyed || frame || !view || doc.hidden) return;
+    if (destroyed || frame || !view || doc.hidden || !dockActive) return;
     frame = view.requestAnimationFrame(() => { frame = 0; lastRun = Date.now(); check(); });
   };
   /** A scroll or resize fires continuously: look at most once per SCROLL_CHECK_MS, and once more when it stops. */
   const throttled = (): void => {
-    if (destroyed || doc.hidden) return;
+    if (destroyed || doc.hidden || !dockActive) return;
     const wait = lastRun + SCROLL_CHECK_MS - Date.now();
     if (wait <= 0) schedule(); else later(wait);
   };
   const later = (ms: number): void => {
-    if (trailing !== undefined || !view || doc.hidden) return;
+    if (trailing !== undefined || !view || doc.hidden || !dockActive) return;
     trailing = view.setTimeout(() => { trailing = undefined; schedule(); }, ms);
   };
 
-  if (live && view) {
+  const stopDockObservers = (): void => {
+    if (!dockActive) return;
+    dockActive = false;
+    for (const stop of dockStops.splice(0)) stop();
+    if (primaryIO) {
+      primaryIO.disconnect();
+      primaryIO = null;
+      observedPrimaries.clear();
+    }
+    if (view) {
+      if (frame) { view.cancelAnimationFrame(frame); frame = 0; }
+      if (trailing !== undefined) { view.clearTimeout(trailing); trailing = undefined; }
+    }
+  };
+
+  const startDockObservers = (): void => {
+    if (destroyed || dockActive || !live || !view) return;
+    dockActive = true;
     const opt = { capture: true, passive: true } as const;
     view.addEventListener("scroll", throttled, opt);
     view.addEventListener("resize", throttled, opt);
     const onVisibility = (): void => { if (!doc.hidden) schedule(); };
     doc.addEventListener("visibilitychange", onVisibility);
-    stops.push(() => {
+    dockStops.push(() => {
       view.removeEventListener("scroll", throttled, opt);
       view.removeEventListener("resize", throttled, opt);
       doc.removeEventListener("visibilitychange", onVisibility);
     });
     let debounce: number | undefined;
     const pageChanged = new MutationObserver(() => {
-      if (destroyed || doc.hidden || debounce !== undefined) return;
+      if (destroyed || doc.hidden || !dockActive || debounce !== undefined) return;
       debounce = view.setTimeout(() => { debounce = undefined; throttled(); }, MUTATION_DEBOUNCE_MS);
     });
-    const watch = (): void => { if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] }); };
-    watch();
-    stops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
-    // The dock's own size: notices and cards come and go, and the panel folds.
-    const ownChanged = new MutationObserver(schedule);
-    ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
+    if (doc.body) pageChanged.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "disabled", "aria-hidden"] });
+    dockStops.push(() => { pageChanged.disconnect(); if (debounce !== undefined) view.clearTimeout(debounce); });
     const resized = new ResizeObserver(schedule);
     resized.observe(stack);
-    stops.push(() => { ownChanged.disconnect(); resized.disconnect(); });
-    const safety = view.setInterval(() => { if (!host.isConnected) ui.destroy(); else if (!doc.hidden && footprint()) schedule(); }, SAFETY_MS);
-    stops.push(() => view.clearInterval(safety));
-    stops.push(() => { if (frame) view.cancelAnimationFrame(frame); if (trailing !== undefined) view.clearTimeout(trailing); });
+    dockStops.push(() => { resized.disconnect(); });
+    const IOCtor = (view as unknown as { IntersectionObserver?: typeof IntersectionObserver }).IntersectionObserver
+      ?? (typeof IntersectionObserver === "function" ? IntersectionObserver : undefined);
+    if (typeof IOCtor === "function") {
+      try {
+        primaryIO = new IOCtor(() => { if (!destroyed && !doc.hidden && dockActive) throttled(); });
+      } catch {
+        primaryIO = null;
+      }
+    }
     schedule();
+  };
+
+  const syncDockObservers = (): void => {
+    if (destroyed) return;
+    if (hasDockContent()) startDockObservers();
+    else stopDockObservers();
+  };
+
+  if (live && view) {
+    // Watch for host removal by the page without any periodic setInterval polling.
+    const hostParent = doc.documentElement ?? doc.body;
+    const hostWatcher = new MutationObserver(() => { if (!destroyed && !host.isConnected) ui.destroy(); });
+    if (hostParent) hostWatcher.observe(hostParent, { childList: true });
+    // Watch the dock's own content and fold state: dock layout observers stay stopped while dock and notices are empty.
+    const ownChanged = new MutationObserver(() => {
+      syncDockObservers();
+      if (hasDockContent()) schedule();
+    });
+    ownChanged.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-min", "hidden", "data-yield"] });
+    stops.push(() => { hostWatcher.disconnect(); ownChanged.disconnect(); stopDockObservers(); });
+    syncDockObservers();
   }
 
   const metrics = (): { win: Window | null; vw: number; vh: number; stackWidth: number; size: { width: number; height: number } } => {

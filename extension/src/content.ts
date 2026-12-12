@@ -47,7 +47,7 @@ import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
   fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
+  type BadgeTone, type LiveRegion, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountLiveRegion, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
 import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
@@ -802,6 +802,7 @@ async function undoLastFill(): Promise<void> {
 // control is a real button.
 
 let ui: Ui | null = null;
+let liveRegion: LiveRegion | null = null;
 let panelH: PanelHandle | null = null;
 /** The dock position and the minimised state outlive the panel: closing and reopening it, or a rebuilt host, keeps both. */
 let savedPos: Pos | null = null;
@@ -825,6 +826,12 @@ function getUi(): Ui {
   const u = mountUi(document, { getPos: () => savedPos, setPos: p => { savedPos = p; } });
   ui = u;
   return u;
+}
+
+/** The standalone polite live region, decoupled from dock/notice/overlay teardown. */
+function getLiveRegion(): LiveRegion {
+  liveRegion = mountLiveRegion(document);
+  return liveRegion;
 }
 
 /** Tear down the shadow host, timers, and observers once dock, notices, and overlay are all empty. */
@@ -2277,11 +2284,11 @@ function announceFieldStatus(target: HTMLElement): void {
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
   const label = fillType === "ok" ? "Confident" : "Review";
-  getUi().announce(label + ": " + why);
+  getLiveRegion().announce(label + ": " + why);
 }
 
 function clearFieldAnnouncement(): void {
-  ui?.announce("");
+  liveRegion?.announce("");
 }
 
 function showFieldTooltip(target: HTMLElement): void {
@@ -2350,9 +2357,8 @@ function wireTooltips(doc: Document): void {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
     if (!target || target === tipDismissedTarget) return;
     cancelHideTooltip();
+    if (tipTarget !== target || !tipEl) showFieldTooltip(target);
     announceFieldStatus(target);
-    if (tipTarget === target && tipEl) return;
-    showFieldTooltip(target);
   }, true);
   doc.addEventListener("focusout", (e: FocusEvent) => {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
