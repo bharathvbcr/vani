@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   MAX_SUBMIT_RECORDS,
+  SUBMIT_CONFIRMED_GRACE_MS,
   SUBMIT_CONFIRM_TIMEOUT_MS,
   SUBMIT_PENDING_TTL_MS,
   type SubmitRecord,
@@ -16,6 +17,7 @@ import {
   waitForConfirmation,
   waitForSubmitConfirmation,
 } from "../src/submit";
+import { byFill } from "../src/extract";
 import { isFinalSubmit } from "../src/applied";
 import { FRAME_REPLY_MS } from "../src/frames";
 import { emptyBank } from "../src/types";
@@ -85,7 +87,7 @@ describe("submit this page", () => {
 });
 
 describe("createSubmitTracker", () => {
-  test("begin records pending, blocks duplicates, confirm clears, and unconfirmed stays locked until cleared or expired", async () => {
+  test("begin records pending with attemptId, blocks duplicates, confirm retains grace window, and unconfirmed stays locked until cleared or expired", async () => {
     let clock = 1_000_000;
     let persisted: Record<string, SubmitRecord> = {};
     const store: SubmitStore = {
@@ -94,7 +96,11 @@ describe("createSubmitTracker", () => {
     };
     const t1 = createSubmitTracker({ now: () => clock, store });
 
-    expect(await t1.begin(5, "https://a.example/apply", "https://a.example/job/1")).toEqual({ ok: true });
+    const b1 = await t1.begin(5, "https://a.example/apply", "https://a.example/job/1", 2);
+    expect(b1.ok).toBe(true);
+    const id1 = b1.ok ? b1.attemptId : "";
+    expect(id1.length).toBeGreaterThan(0);
+
     // Duplicate click while pending is blocked.
     const dup = await t1.begin(5, "https://a.example/apply");
     expect(dup.ok).toBe(false);
@@ -104,25 +110,65 @@ describe("createSubmitTracker", () => {
     const t2 = createSubmitTracker({ now: () => clock, store });
     const rec = await t2.get(5);
     expect(rec?.status).toBe("pending");
+    expect(rec?.attemptId).toBe(id1);
+    expect(rec?.frameId).toBe(2);
     expect(rec?.url).toBe("https://a.example/apply");
 
-    // Confirmation atomically clears and returns the record.
-    const confirmed = await t2.confirm(5);
+    // Confirmation transitions to confirmed for a short grace window and returns the record.
+    const confirmed = await t2.confirm(5, id1);
+    expect(confirmed?.status).toBe("confirmed");
+    expect(confirmed?.attemptId).toBe(id1);
     expect(confirmed?.url).toBe("https://a.example/apply");
+    const grace = await t2.get(5);
+    expect(grace?.status).toBe("confirmed");
+    expect(grace?.attemptId).toBe(id1);
+    // Double confirm for the same attemptId is ignored.
+    expect(await t2.confirm(5, id1)).toBeNull();
+    // Grace window expires cleanly.
+    clock += SUBMIT_CONFIRMED_GRACE_MS + 1;
     expect(await t2.get(5)).toBeNull();
 
     // Unconfirmed blocks duplicate clicks until cleared or TTL expires.
-    expect(await t2.begin(5, "https://a.example/apply")).toEqual({ ok: true });
-    await t2.markUnconfirmed(5);
+    const b2 = await t2.begin(5, "https://a.example/apply");
+    expect(b2.ok).toBe(true);
+    const id2 = b2.ok ? b2.attemptId : "";
+    expect(await t2.markUnconfirmed(5, id2)).toBe(true);
     expect((await t2.begin(5, "https://a.example/apply")).ok).toBe(false);
 
     // TTL expiry unlocks cleanly even after a service worker restart.
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const t3 = createSubmitTracker({ now: () => clock, store });
     expect(await t3.get(5)).toBeNull();
-    expect(await t3.begin(5, "https://a.example/apply")).toEqual({ ok: true });
+    const b3 = await t3.begin(5, "https://a.example/apply");
+    expect(b3.ok).toBe(true);
     await t3.clear(5);
     expect(await t3.get(5)).toBeNull();
+  });
+
+  test("rejects stale or mismatched attemptId on confirm, markUnconfirmed, and cancel without mutating active state", async () => {
+    let clock = 5_000;
+    const t = createSubmitTracker({ now: () => clock });
+    const b1 = await t.begin(11, "https://a.example/apply");
+    expect(b1.ok).toBe(true);
+    const id1 = b1.ok ? b1.attemptId : "";
+
+    expect(await t.confirm(11, "wrong-attempt")).toBeNull();
+    expect(await t.markUnconfirmed(11, "wrong-attempt")).toBe(false);
+    expect(await t.cancel(11, "wrong-attempt")).toBe(false);
+    expect((await t.get(11))?.status).toBe("pending");
+    expect((await t.get(11))?.attemptId).toBe(id1);
+
+    // Matching cancel releases pending lock cleanly.
+    expect(await t.cancel(11, id1)).toBe(true);
+    expect(await t.get(11)).toBeNull();
+
+    // A confirmed attempt cannot be downgraded by markUnconfirmed or cancelled.
+    const b2 = await t.begin(11, "https://a.example/apply");
+    const id2 = b2.ok ? b2.attemptId : "";
+    expect((await t.confirm(11, id2))?.status).toBe("confirmed");
+    expect(await t.markUnconfirmed(11, id2)).toBe(false);
+    expect(await t.cancel(11, id2)).toBe(false);
+    expect((await t.get(11))?.status).toBe("confirmed");
   });
 
   test("bounded to MAX_SUBMIT_RECORDS and survives storage failure", async () => {
@@ -138,22 +184,54 @@ describe("createSubmitTracker", () => {
     expect(await t.get(1)).toBeNull();
     expect((await t.get(MAX_SUBMIT_RECORDS + 4))?.status).toBe("pending");
   });
+
+  test("active pending and grace-window confirmed records survive MAX_SUBMIT_RECORDS truncation when 32 unconfirmed records are written", async () => {
+    let clock = 10_000;
+    const t = createSubmitTracker({ now: () => clock });
+    const bp = await t.begin(1, "https://a.example/pending");
+    expect(bp.ok).toBe(true);
+    const bc = await t.begin(2, "https://a.example/confirmed");
+    expect(bc.ok).toBe(true);
+    if (bc.ok) await t.confirm(2, bc.attemptId);
+
+    // Write 32 newer unconfirmed records with strictly larger expiry timestamps than tabs 1 and 2.
+    for (let i = 10; i < 10 + MAX_SUBMIT_RECORDS; i++) {
+      clock += 10;
+      const b = await t.begin(i, `https://a.example/unconfirmed/${i}`);
+      expect(b.ok).toBe(true);
+      if (b.ok) expect(await t.markUnconfirmed(i, b.attemptId)).toBe(true);
+    }
+
+    expect((await t.get(1))?.status).toBe("pending");
+    expect((await t.get(2))?.status).toBe("confirmed");
+    // Oldest unconfirmed records were evicted to make room for priority records.
+    expect(await t.get(10)).toBeNull();
+    expect(await t.get(11)).toBeNull();
+    expect((await t.get(10 + MAX_SUBMIT_RECORDS - 1))?.status).toBe("unconfirmed");
+  });
 });
 
 describe("createSubmitTracker review fixes (#195)", () => {
-  test("a field-edit clear keeps a pending record but lifts an unconfirmed one", async () => {
+  test("a field-edit clear keeps pending and confirmed records but lifts an unconfirmed one", async () => {
     let clock = 1000;
     const t = createSubmitTracker({ now: () => clock });
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    const b1 = await t.begin(7, "https://a.example/apply");
+    expect(b1.ok).toBe(true);
+    const id1 = b1.ok ? b1.attemptId : "";
     await t.clear(7, { onlyUnconfirmed: true });
     expect((await t.get(7))?.status).toBe("pending");
     expect((await t.begin(7, "https://a.example/apply")).ok).toBe(false);
-    await t.markUnconfirmed(7);
+    await t.markUnconfirmed(7, id1);
     await t.clear(7, { onlyUnconfirmed: true });
     expect(await t.get(7)).toBeNull();
     clock += 1;
-    // A navigation or tab close still clears a pending record.
-    expect(await t.begin(7, "https://a.example/apply")).toEqual({ ok: true });
+    // A field-edit clear also keeps a grace-window confirmed record.
+    const b2 = await t.begin(7, "https://a.example/apply");
+    const id2 = b2.ok ? b2.attemptId : "";
+    await t.confirm(7, id2);
+    await t.clear(7, { onlyUnconfirmed: true });
+    expect((await t.get(7))?.status).toBe("confirmed");
+    // A navigation or tab close still clears any record.
     await t.clear(7);
     expect(await t.get(7)).toBeNull();
   });
@@ -166,11 +244,13 @@ describe("createSubmitTracker review fixes (#195)", () => {
       save: async v => { if (failSave) throw new Error("quota"); persisted = structuredClone(v); },
     };
     const t = createSubmitTracker({ now: () => 1000, store });
-    expect(await t.begin(3, "https://a.example/apply")).toEqual({ ok: true });
+    const b = await t.begin(3, "https://a.example/apply");
+    expect(b.ok).toBe(true);
+    const id = b.ok ? b.attemptId : "";
     // The store never saw the record, but the worker must not admit a second submit.
     expect((await t.begin(3, "https://a.example/apply")).ok).toBe(false);
     failSave = false;
-    await t.markUnconfirmed(3);
+    expect(await t.markUnconfirmed(3, id)).toBe(true);
     expect(persisted["3"]?.status).toBe("unconfirmed");
   });
 });
@@ -394,15 +474,18 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
   const g = globalThis as Record<string, unknown>;
   const saved = { chrome: g.chrome, HTMLElement: g.HTMLElement };
   const page = createFakePage("https://jobs.example/acme/apply", ["Full Name", "Email", "Phone"], null);
-  const sent: Array<{ type?: string; url?: string }> = [];
+  const sent: Array<{ type?: string; url?: string; attemptId?: string }> = [];
   let listener: Listener | undefined;
   let bodyText = "Application form";
   let clickCount = 0;
   let onButtonClick: () => void = () => {};
+  let onSubmitBeginHook: (() => Promise<void> | void) | undefined;
   const moCallbacks = new Set<() => void>();
+  const bgTracker = createSubmitTracker();
 
   class FakeHtmlElement {
     attrs: Record<string, string> = {};
+    isConnected = true;
     constructor(public textContent: string) {}
     getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
     setAttribute(k: string, v: string): void { this.attrs[k] = v; }
@@ -442,14 +525,33 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     g.chrome = {
       runtime: {
         onMessage: { addListener(cb: Listener) { listener = cb; } },
-        sendMessage(msg: { type?: string; url?: string }) {
+        async sendMessage(msg: { type?: string; url?: string; attemptId?: string }) {
           sent.push(msg);
-          if (msg.type === "getBank") return Promise.resolve({ bank: emptyBank() });
+          if (msg.type === "getBank") return { bank: emptyBank() };
           if (msg.type === "appliedSignal") {
-            return Promise.resolve({ offer: { key: "gh:acme:1", company: "Acme", title: "Engineer" } });
+            return { offer: { key: "gh:acme:1", company: "Acme", title: "Engineer" } };
           }
-          if (msg.type === "jobRow") return Promise.resolve({ row: null });
-          return Promise.resolve({ ok: true });
+          if (msg.type === "jobRow") return { row: null };
+          if (msg.type === "submitBegin") {
+            const res = await bgTracker.begin(1, msg.url ?? page.view.location.href);
+            if (onSubmitBeginHook) await onSubmitBeginHook();
+            return res;
+          }
+          if (msg.type === "submitConfirm" && msg.attemptId) {
+            const rec = await bgTracker.confirm(1, msg.attemptId);
+            return { ok: rec !== null };
+          }
+          if (msg.type === "submitUnconfirmed" && msg.attemptId) {
+            return { ok: await bgTracker.markUnconfirmed(1, msg.attemptId) };
+          }
+          if (msg.type === "submitCancel" && msg.attemptId) {
+            return { ok: await bgTracker.cancel(1, msg.attemptId) };
+          }
+          if (msg.type === "submitClear") {
+            await bgTracker.clear(1, { onlyUnconfirmed: true });
+            return { ok: true };
+          }
+          return { ok: true };
         },
       },
     };
@@ -457,7 +559,8 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     await settle();
   });
 
-  afterAll(() => {
+  afterAll(async () => {
+    await new Promise(r => setTimeout(r, 350));
     page.restore();
     g.chrome = saved.chrome;
     g.HTMLElement = saved.HTMLElement;
@@ -466,6 +569,9 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
   // With the background submit tracker (#195), a confirmed submit sends submitConfirm and the background raises the
   // Mark Applied offer (notifyAppliedAfterConfirm); the page itself sends no appliedSignal and never marks.
   test("resolves sent: true when confirmation text renders 1500 ms after click and offers Mark Applied without auto-marking", async () => {
+    await bgTracker.clear(1);
+    submitButton.isConnected = true;
+    onSubmitBeginHook = undefined;
     bodyText = "Application form";
     sent.length = 0;
     clickCount = 0;
@@ -480,11 +586,16 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     await settle();
     expect(res).toEqual({ sent: true });
     expect(clickCount).toBe(1);
-    expect(sent.filter(m => m.type === "submitConfirm").length).toBe(1);
+    const confirms = sent.filter(m => m.type === "submitConfirm");
+    expect(confirms.length).toBe(1);
+    expect(typeof confirms[0]?.attemptId).toBe("string");
     expect(sent.filter(m => m.type === "appliedMark").length).toBe(0);
   }, 10_000);
 
-  test("returns unconfirmed on timeout, blocks immediate repeat click, and clears on field edit or route change", async () => {
+  test("returns unconfirmed on timeout, ignores untrusted/fillActing edits, and clears only on trusted edit or background unlock", async () => {
+    await bgTracker.clear(1);
+    submitButton.isConnected = true;
+    onSubmitBeginHook = undefined;
     bodyText = "Application form";
     sent.length = 0;
     clickCount = 0;
@@ -499,14 +610,31 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(clickCount).toBe(1);
     expect(sent.filter(m => m.type === "submitConfirm").length).toBe(0);
 
-    // Immediate repeat click is blocked while unconfirmed.
+    // Immediate repeat click is blocked by the background tracker while unconfirmed.
     const blocked = await callSubmitPage();
     expect(blocked.sent).toBe(false);
     expect(blocked.code).toBe("unconfirmed");
     expect(clickCount).toBe(1);
 
-    // Editing a field clears submitUnconfirmed and allows retry.
-    for (const fn of page.docListeners.input ?? []) fn({ type: "input", target: {} });
+    // Untrusted synthetic input/change events must NOT send submitClear or unlock.
+    const clearsBefore = sent.filter(m => m.type === "submitClear").length;
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", isTrusted: false, target: {}, composedPath: () => [] });
+    for (const fn of page.docListeners.change ?? []) fn({ type: "change", target: {}, composedPath: () => [] });
+    await settle(5);
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(clearsBefore);
+
+    // Trusted events dispatched during fillActing() must also NOT send submitClear.
+    byFill(() => {
+      for (const fn of page.docListeners.input ?? []) fn({ type: "input", isTrusted: true, target: {}, composedPath: () => [] });
+    });
+    await settle(5);
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(clearsBefore);
+
+    // A genuine trusted user edit sends submitClear and allows retry.
+    for (const fn of page.docListeners.input ?? []) fn({ type: "input", isTrusted: true, target: {}, composedPath: () => [] });
+    await settle(5);
+    expect(sent.filter(m => m.type === "submitClear").length).toBe(clearsBefore + 1);
+
     onButtonClick = () => {
       setTimeout(() => {
         bodyText = "Your application has been submitted";
@@ -520,23 +648,68 @@ describe("submitThisPage async confirmation and unconfirmed recovery", () => {
     expect(sent.filter(m => m.type === "submitConfirm").length).toBe(1);
     expect(sent.filter(m => m.type === "appliedMark").length).toBe(0);
 
-    // Trigger another unconfirmed submit, then clear via navigation to a new route.
-    bodyText = "Application form";
-    onButtonClick = () => {};
-    const secondUnconfirmed = await callSubmitPage();
-    expect(secondUnconfirmed.sent).toBe(false);
-    expect(secondUnconfirmed.code).toBe("unconfirmed");
-    expect(clickCount).toBe(3);
+    // When another frame holds a pending lock and then finishes/clears it, this frame has no stale local lock.
+    await bgTracker.clear(1);
+    const otherFrame = await bgTracker.begin(1, page.view.location.href, undefined, 9);
+    expect(otherFrame.ok).toBe(true);
+    const refusedWhileOtherPending = await callSubmitPage();
+    expect(refusedWhileOtherPending.sent).toBe(false);
+    expect(refusedWhileOtherPending.code).toBe("unconfirmed");
+    expect(clickCount).toBe(2);
 
-    page.view.location.href = "https://jobs.example/acme/apply?step=retry";
+    // Once the background clears the other frame's lock (e.g., TTL expiry), this frame can submit immediately without editing.
+    await bgTracker.clear(1);
+    bodyText = "Application form";
     onButtonClick = () => {
       setTimeout(() => {
         bodyText = "Application received";
         for (const cb of [...moCallbacks]) cb();
       }, 30);
     };
-    const afterNav = await callSubmitPage();
-    expect(afterNav).toEqual({ sent: true });
-    expect(clickCount).toBe(4);
+    const afterBgUnlock = await callSubmitPage();
+    expect(afterBgUnlock).toEqual({ sent: true });
+    expect(clickCount).toBe(3);
   }, 25_000);
+
+  test("concurrent submitThisPage invocations produce at most one click and mid-await DOM mutation sends submitCancel", async () => {
+    await bgTracker.clear(1);
+    submitButton.isConnected = true;
+    bodyText = "Application form";
+    sent.length = 0;
+    clickCount = 0;
+
+    // Delay submitBegin slightly so a second concurrent call arrives before the first clicks.
+    onSubmitBeginHook = () => new Promise(r => setTimeout(r, 25));
+    onButtonClick = () => {
+      setTimeout(() => {
+        bodyText = "Thank you for your application!";
+        for (const cb of [...moCallbacks]) cb();
+      }, 15);
+    };
+
+    const [first, second] = await Promise.all([callSubmitPage(), callSubmitPage()]);
+    expect(clickCount).toBe(1);
+    expect([first.sent, second.sent].sort()).toEqual([false, true]);
+
+    // Mid-await DOM mutation (target disconnected during submitBegin) aborts without clicking and cancels pending lock.
+    await bgTracker.clear(1);
+    sent.length = 0;
+    clickCount = 0;
+    bodyText = "Application form";
+    submitButton.isConnected = true;
+    onSubmitBeginHook = () => { submitButton.isConnected = false; };
+    const aborted = await callSubmitPage();
+    expect(aborted.sent).toBe(false);
+    expect(aborted.code).toBe("controls");
+    expect(clickCount).toBe(0);
+    const cancels = sent.filter(m => m.type === "submitCancel");
+    expect(cancels.length).toBe(1);
+    expect(typeof cancels[0]?.attemptId).toBe("string");
+    // Background pending lock was cleanly released by submitCancel.
+    expect(await bgTracker.get(1)).toBeNull();
+
+    // Restore button connectedness for any subsequent checks.
+    submitButton.isConnected = true;
+    onSubmitBeginHook = undefined;
+  }, 10_000);
 });

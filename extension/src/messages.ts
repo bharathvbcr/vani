@@ -96,9 +96,11 @@ export type PageToBackground =
   /** Record a pending submit for the sender's tab before clicking Submit. */
   | { type: "submitBegin"; url?: string }
   /** Confirmation text appeared on the sender's page after an explicit submit. */
-  | { type: "submitConfirm"; url?: string }
+  | { type: "submitConfirm"; attemptId: string; url?: string }
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
-  | { type: "submitUnconfirmed" }
+  | { type: "submitUnconfirmed"; attemptId: string }
+  /** Release a pending submit attempt that aborted before clicking Submit. */
+  | { type: "submitCancel"; attemptId: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated). */
   | { type: "submitClear" };
 
@@ -211,6 +213,7 @@ export function similarMessage(m: Record<string, unknown>): boolean {
 }
 const optBudget = (x: unknown) => x === undefined || validBudget(x);
 const optAttempt = (x: unknown) => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= MAX_ATTEMPT);
+const validAttemptId = (x: unknown) => typeof x === "string" && x.length > 0 && x.length <= 128 && x.trim() === x;
 
 /** One check per message type; the mapped type makes a new message type fail to compile until it has one. */
 export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, unknown>) => boolean } = {
@@ -258,8 +261,9 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
   submitPage: m => optBool(m.armed) && optTabId(m),
   submitBegin: () => true,
-  submitConfirm: () => true,
-  submitUnconfirmed: () => true,
+  submitConfirm: m => validAttemptId(m.attemptId),
+  submitUnconfirmed: m => validAttemptId(m.attemptId),
+  submitCancel: m => validAttemptId(m.attemptId),
   submitClear: () => true,
 };
 
@@ -416,6 +420,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   submitBegin: PAGE,
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
+  submitCancel: PAGE,
   submitClear: PAGE,
 };
 
