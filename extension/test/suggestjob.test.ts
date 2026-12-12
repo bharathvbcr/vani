@@ -231,6 +231,10 @@ describe("every code vani suggest and vani draft add says something honest", () 
     // A malformed request and a provider error keep the host's text: it names the field or the provider.
     expect(parseSuggestReply({ error: "field f3: too many options", code: "bad_request" }, asked)).toMatchObject({ error: "field f3: too many options" });
     expect(parseSuggestReply({ error: "529 overloaded", code: "provider" }, asked)).toMatchObject({ error: "529 overloaded" });
+    // Jarvis unavailable surfaces a clear Jarvis error rather than a generic provider failure.
+    const unavail = parseSuggestReply({ error: "suggest: jarvis contacts unavailable", code: "unavailable" }, asked);
+    expect(unavail).toEqual({ ok: false, code: "unavailable", error: DRAFT_HELP.unavailable });
+    expect(codeHelp("unavailable")).toBe(DRAFT_HELP.unavailable);
   });
 
   test("a row without a reason gets the sentence for its code; a row with one keeps it", () => {

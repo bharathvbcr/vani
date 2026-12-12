@@ -402,6 +402,18 @@ func identWords(bank []Answer) []string {
 	return out
 }
 
+// IdentifyingMatcher returns a predicate reporting whether text contains any
+// identifying word from answers (names, name words, contact kinds/details, or
+// contact-shaped values), or nil when answers produce no identifying words.
+func IdentifyingMatcher(answers []Answer) func(string) bool {
+	idents := identWords(answers)
+	if len(idents) == 0 {
+		return nil
+	}
+	w := withholding{idents: idents}
+	return w.holds
+}
+
 // holds reports whether text holds one of the identifying words as a whole
 // word, in any case.
 func (w withholding) holds(text string) bool {

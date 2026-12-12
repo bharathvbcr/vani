@@ -118,6 +118,9 @@ func draftSetup(t *testing.T, input string, p *draftLLM, withKB bool) {
 
 func draftSetupKB(t *testing.T, input string, p *draftLLM, kb *draftKB) {
 	t.Helper()
+	for _, k := range []string{"VANI_JARVIS_BINARY", "VANI_JARVIS_ROOT", "VANI_JARVIS_BANK"} {
+		t.Setenv(k, "")
+	}
 	bank, rkb, _ := kbSetup(t, "")
 	cfgPath := os.Getenv("VANI_CONFIG")
 	cfg, err := config.Load(cfgPath)

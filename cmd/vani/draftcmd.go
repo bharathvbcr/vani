@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/draft"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/Vani/internal/track"
@@ -152,9 +154,17 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
 		return nil, codeConfig, err
 	}
-	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	hasIdent, code, err := e.loadIdentifyingMatcher(ctx, cfg, "draft")
 	if err != nil {
-		return nil, codeConfig, fmt.Errorf("draft: %w", err)
+		return nil, code, err
+	}
+	return e.drafterWithMatcher(ctx, cfg, p, timeout, hasIdent)
+}
+
+func (e *env) drafterWithMatcher(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, hasIdent func(string) bool) (*draft.Drafter, string, error) {
+	// Whichever way cfg was built, its note is checked before a prompt can be.
+	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
+		return nil, codeConfig, err
 	}
 	var evidence []draft.Evidence
 	if cfg.KB.Bank != "" && cfg.KB.RKB != "" {
@@ -167,19 +177,42 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: ownerWordsMatcher(words)}, evidence)
+	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: hasIdent}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}
 	return d, "", nil
 }
 
-// ownerWordsMatcher returns a predicate matching only the owner's identifying
-// terms from track.WordsFile, or nil when no owner terms are configured.
-func ownerWordsMatcher(words track.Words) func(string) bool {
-	owner := words.OwnerOnly()
-	if !owner.Personal {
-		return nil
+// loadIdentifyingMatcher loads owner identifying terms from track.WordsFile
+// and merges them with Jarvis contact identifying words when Jarvis is
+// configured. Fails closed with jarvisio.CodeUnavailable on Jarvis errors.
+func (e *env) loadIdentifyingMatcher(ctx context.Context, cfg config.Config, cmd string) (func(string) bool, string, error) {
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("%s: %w", cmd, err)
 	}
-	return func(s string) bool { return len(owner.Found(s)) > 0 }
+	jarvisContacts, err := loadJarvisContacts(ctx, cmd)
+	if err != nil {
+		return nil, jarvisio.CodeUnavailable, err
+	}
+	return ownerWordsMatcher(words, jarvisContacts), "", nil
+}
+
+// ownerWordsMatcher returns a predicate matching the owner's identifying terms
+// from track.WordsFile and any Jarvis contact identifying words, or nil when
+// neither has terms.
+func ownerWordsMatcher(words track.Words, jarvisContacts []autofill.Answer) func(string) bool {
+	owner := words.OwnerOnly()
+	jarvisMatch := autofill.IdentifyingMatcher(jarvisContacts)
+	switch {
+	case !owner.Personal && jarvisMatch == nil:
+		return nil
+	case !owner.Personal:
+		return jarvisMatch
+	case jarvisMatch == nil:
+		return func(s string) bool { return len(owner.Found(s)) > 0 }
+	default:
+		return func(s string) bool { return len(owner.Found(s)) > 0 || jarvisMatch(s) }
+	}
 }

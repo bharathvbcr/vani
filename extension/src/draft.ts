@@ -46,7 +46,7 @@ export interface JobInfo {
 export type DraftCode =
   | "bad_request" | "budget_exhausted" | "timeout" | "provider" | "empty_reply" | "ungrounded"
   | "config" | "kb" | "account" | "unsupported" | "unreachable" | "bad_reply" | "busy"
-  | "truncated" | "refused" | "not_drafted";
+  | "truncated" | "refused" | "not_drafted" | "unavailable";
 
 /** What an `ungrounded` refusal found unbacked (draft.Kind* in vani's internal/draft). */
 export type UngroundedKind = "figure" | "years" | "credential" | "acronym";
@@ -82,7 +82,7 @@ export function ungroundedHelp(kind?: UngroundedKind): string {
 
 const HOST_CODES: ReadonlySet<string> = new Set([
   "bad_request", "budget_exhausted", "timeout", "provider", "empty_reply", "ungrounded", "config", "kb", "account", "unsupported",
-  "truncated", "refused", "not_drafted",
+  "truncated", "refused", "not_drafted", "unavailable",
 ]);
 
 /** What to tell the user for each failure. */
@@ -103,6 +103,7 @@ export const DRAFT_HELP: Record<DraftCode, string> = {
   truncated: "The model ran out of room before the draft was finished, so it was not used. Try again.",
   refused: "The model declined to write this answer. Write it yourself.",
   not_drafted: "Vani does not draft this question (work authorization or self-identification). Answer it yourself.",
+  unavailable: "Jarvis contacts are unavailable, so Vani stopped before sending anything to the model. Check Jarvis in Vani Apply and try again.",
 };
 
 /** What to tell the user for a failed reply: DRAFT_HELP, naming what was unbacked for an `ungrounded` one. */

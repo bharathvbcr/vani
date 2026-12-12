@@ -443,6 +443,16 @@ public struct DraftRunner: Sendable {
         }
     }
 
+    private var jarvisEnvironment: [String: String] {
+        guard let jarvis else { return [:] }
+        var extra: [String: String] = [
+            "VANI_JARVIS_BINARY": jarvis.binary,
+            "VANI_JARVIS_ROOT": jarvis.root,
+        ]
+        if !jarvis.bank.isEmpty { extra["VANI_JARVIS_BANK"] = jarvis.bank }
+        return extra
+    }
+
     /// Run one draft. Never throws: every failure is a reply with a code.
     public func run(_ request: DraftRequest) -> DraftReply {
         if let refusal { return refusal }
@@ -453,7 +463,7 @@ public struct DraftRunner: Sendable {
         do { input = try JSONEncoder().encode(request) } catch {
             return .failure("bad_request", "could not encode the request")
         }
-        switch invoke("draft", input: input) {
+        switch invoke(arguments: ["draft"], input: input, extraEnvironment: jarvisEnvironment) {
         case let .failure(f):
             return f
         case let .output(out):
@@ -477,12 +487,7 @@ public struct DraftRunner: Sendable {
     public func runJob(_ kind: JobKind, input: Data) -> Data {
         // The keyed resume is not one `vani <kind>`: it is a build and a use (ResumeJob.swift).
         if kind == .resumeJob { return runResumeJob(input: input) }
-        var extra: [String: String] = [:]
-        if kind == .autofill, let jarvis {
-            extra["VANI_JARVIS_BINARY"] = jarvis.binary
-            extra["VANI_JARVIS_ROOT"] = jarvis.root
-            if !jarvis.bank.isEmpty { extra["VANI_JARVIS_BANK"] = jarvis.bank }
-        }
+        let extra: [String: String] = (kind == .autofill || kind == .draft || kind == .suggest) ? jarvisEnvironment : [:]
         let failure: DraftReply
         switch invoke(arguments: [kind.rawValue], input: input, timeout: kind == .draft ? timeout : kind.timeout, withDecisionKey: kind == .suggest,
                       usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes, extraEnvironment: extra) {

@@ -68,7 +68,7 @@ const afRequest = `{"v":1,"provider":"%s","job":{"company":"Acme","title":"Engin
 func afSetup(t *testing.T, provider string, p *afProvider, mut func(*config.Config)) {
 	t.Helper()
 	setup(t)
-	// Keep the developer's own Jarvis configuration out of these runs: autofillJarvisStore reads these, and a
+	// Keep the developer's own Jarvis configuration out of these runs: jarvisContactsStore reads these, and a
 	// configured host would make every autofill test depend on the local Jarvis store.
 	for _, k := range []string{"VANI_JARVIS_BINARY", "VANI_JARVIS_ROOT", "VANI_JARVIS_BANK"} {
 		t.Setenv(k, "")
@@ -325,8 +325,8 @@ func TestAutofillJarvisContainmentAndMissingKey(t *testing.T) {
 	p := &afProvider{text: `{"fields":[]}`}
 	afSetup(t, "claude-code", p, nil)
 	autofillInput = strings.NewReader(afJarvisRequest)
-	oldStore := autofillJarvisStore
-	autofillJarvisStore = func() (contacts.Store, bool) {
+	oldStore := jarvisContactsStore
+	jarvisContactsStore = func() (contacts.Store, bool) {
 		return &afJarvisStore{
 			keys: []string{"given_name", "family_name", "github", "phone"},
 			values: map[string]string{
@@ -337,7 +337,7 @@ func TestAutofillJarvisContainmentAndMissingKey(t *testing.T) {
 			},
 		}, true
 	}
-	t.Cleanup(func() { autofillJarvisStore = oldStore })
+	t.Cleanup(func() { jarvisContactsStore = oldStore })
 
 	stdout, stderr := mustCode(t, 0, "autofill")
 	r := afOut(t, stdout)
@@ -392,14 +392,14 @@ func TestAutofillJarvisFailsClosedOnErrorsAndTimeout(t *testing.T) {
 			p := &afProvider{text: `{"fields":[]}`}
 			afSetup(t, "claude-code", p, nil)
 			autofillInput = strings.NewReader(afJarvisRequest)
-			oldStore, oldTimeout := autofillJarvisStore, autofillJarvisTimeout
-			autofillJarvisStore = func() (contacts.Store, bool) { return tc.store, true }
+			oldStore, oldTimeout := jarvisContactsStore, jarvisContactsTimeout
+			jarvisContactsStore = func() (contacts.Store, bool) { return tc.store, true }
 			if tc.timeout > 0 {
-				autofillJarvisTimeout = tc.timeout
+				jarvisContactsTimeout = tc.timeout
 			}
 			t.Cleanup(func() {
-				autofillJarvisStore = oldStore
-				autofillJarvisTimeout = oldTimeout
+				jarvisContactsStore = oldStore
+				jarvisContactsTimeout = oldTimeout
 			})
 			stdout, _ := mustCode(t, 1, "autofill")
 			r := afOut(t, stdout)

@@ -52,10 +52,17 @@ describe("parseDraftReply", () => {
   });
 
   test("every host error code is kept; an unknown code reads as provider", () => {
-    for (const code of ["bad_request", "budget_exhausted", "timeout", "provider", "empty_reply", "ungrounded", "config", "kb", "account", "unsupported"]) {
+    for (const code of ["bad_request", "budget_exhausted", "timeout", "provider", "empty_reply", "ungrounded", "config", "kb", "account", "unsupported", "unavailable"]) {
       const r = parseDraftReply({ error: "x", code });
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.code).toBe(code as typeof r.code);
+    }
+    const unavailable = parseDraftReply({ error: "draft: jarvis contacts unavailable", code: "unavailable" });
+    expect(unavailable.ok).toBe(false);
+    if (!unavailable.ok) {
+      expect(unavailable.code).toBe("unavailable");
+      expect(draftHelp(unavailable)).toBe(DRAFT_HELP.unavailable);
+      expect(draftHelp(unavailable)).toMatch(/Jarvis/);
     }
     const r = parseDraftReply({ error: "x", code: "weird" });
     expect(!r.ok && r.code).toBe("provider");

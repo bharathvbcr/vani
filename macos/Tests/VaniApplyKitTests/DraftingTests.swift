@@ -449,29 +449,45 @@ final class DraftingTests: XCTestCase {
         XCTAssertEqual(try DraftSettings.load(from: dir).anthropicAccount, "org500", "a refused save leaves the file alone")
     }
 
-    func testRunJobAutofillForwardsJarvisEnvironment() throws {
+    func testRunAndRunJobForwardJarvisEnvironmentForAutofillDraftAndSuggest() throws {
         let dir = try tempDir(self)
         let vani = dir.appendingPathComponent("vani")
         let script = """
         #!/bin/sh
-        printf '{"bin":"%s","root":"%s","bank":"%s"}\n' "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK"
+        printf '{"draft":"%s|%s|%s","bin":"%s","root":"%s","bank":"%s"}\n' "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK" "$VANI_JARVIS_BINARY" "$VANI_JARVIS_ROOT" "$VANI_JARVIS_BANK"
         """
         try Data(script.utf8).write(to: vani)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vani.path)
 
         let jarvis = JarvisLocation(binary: "/opt/jarvis/bin/jarvis", root: "/opt/jarvis", bank: "/opt/jarvis/build/jarvis-bank")
         let runner = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: jarvis)
-        let autofillData = runner.runJob(.autofill, input: Data(#"{"provider":"claude-code"}"#.utf8))
-        let autofillObj = try XCTUnwrap(JSONSerialization.jsonObject(with: autofillData) as? [String: Any])
-        XCTAssertEqual(autofillObj["bin"] as? String, jarvis.binary)
-        XCTAssertEqual(autofillObj["root"] as? String, jarvis.root)
-        XCTAssertEqual(autofillObj["bank"] as? String, jarvis.bank)
 
-        // Non-autofill jobs do not receive Jarvis env vars.
-        let draftData = runner.runJob(.draft, input: Data(#"{"question":"q"}"#.utf8))
-        let draftObj = try XCTUnwrap(JSONSerialization.jsonObject(with: draftData) as? [String: Any])
-        XCTAssertEqual(draftObj["bin"] as? String, "")
-        XCTAssertEqual(draftObj["root"] as? String, "")
-        XCTAssertEqual(draftObj["bank"] as? String, "")
+        for (kind, payload) in [
+            (JobKind.autofill, #"{"provider":"claude-code"}"#),
+            (JobKind.draft, #"{"question":"Why us?"}"#),
+            (JobKind.suggest, #"{"fields":[{"id":"f0","label":"Why us?","kind":"textarea"}]}"#),
+        ] {
+            let data = runner.runJob(kind, input: Data(payload.utf8))
+            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], kind.rawValue)
+            XCTAssertEqual(obj["bin"] as? String, jarvis.binary, kind.rawValue)
+            XCTAssertEqual(obj["root"] as? String, jarvis.root, kind.rawValue)
+            XCTAssertEqual(obj["bank"] as? String, jarvis.bank, kind.rawValue)
+        }
+
+        let directReply = runner.run(DraftRequest(question: "Why us?"))
+        XCTAssertEqual(directReply.draft, "\(jarvis.binary)|\(jarvis.root)|\(jarvis.bank)")
+
+        // Non-contact jobs (e.g. resume) do not receive Jarvis env vars.
+        let resumeData = runner.runJob(.resume, input: Data(#"{}"#.utf8))
+        let resumeObj = try XCTUnwrap(JSONSerialization.jsonObject(with: resumeData) as? [String: Any])
+        XCTAssertEqual(resumeObj["bin"] as? String, "")
+        XCTAssertEqual(resumeObj["root"] as? String, "")
+        XCTAssertEqual(resumeObj["bank"] as? String, "")
+
+        // Without Jarvis configured, none of them receive Jarvis env vars.
+        let noJarvis = DraftRunner(vaniBinary: vani, keys: .noKey, jarvis: nil)
+        XCTAssertEqual(noJarvis.run(DraftRequest(question: "Why us?")).draft, "||")
+        let noJarvisDraft = try XCTUnwrap(JSONSerialization.jsonObject(with: noJarvis.runJob(.draft, input: Data(#"{"question":"Why us?"}"#.utf8))) as? [String: Any])
+        XCTAssertEqual(noJarvisDraft["bin"] as? String, "")
     }
 }
