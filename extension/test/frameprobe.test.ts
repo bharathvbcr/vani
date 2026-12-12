@@ -132,7 +132,9 @@ describe("native frame probe", () => {
     await flush();
     expect(probe.box).toEqual({ settled: true, ok: true, v: UNREACHABLE });
     expect(first?.disconnected).toBe(false);
-    expect(jest.getTimerCount()).toBe(0);
+    // The probe's timer is gone; the tombstone's recovery deadline (the port's 5000ms after the write) remains.
+    // One overdue tombstone is below maxTombstones, so it does not drop the port when it fires.
+    expect(jest.getTimerCount()).toBe(1);
 
     const next = track(native({ op: "get" }));
     expect(opened.length).toBe(before + 1);
@@ -141,7 +143,7 @@ describe("native frame probe", () => {
       { op: "resumeInfo", key: "https://boards.example/jobs/1" },
       { op: "get" },
     ]);
-    expect(jest.getTimerCount()).toBe(1);
+    expect(jest.getTimerCount()).toBe(2);
     jest.advanceTimersByTime(3_000);
     await flush();
     expect(next.box.settled).toBe(false);
