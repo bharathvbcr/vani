@@ -56,6 +56,14 @@ func (w *wired) listedDrops(policy pipeline.DropPolicy) func(posting.Posting) bo
 	return policy.ListedDropsRecorded(w.notePrefilter)
 }
 
+// listedDropsWithoutLocation is listedDrops for adapters whose listing payload
+// carries incomplete location metadata (missing country, additional locations,
+// or remote status): title, company, and ReadTitle rules still drop before
+// detail fetches, while location exclusions wait for the full detail payload.
+func (w *wired) listedDropsWithoutLocation(policy pipeline.DropPolicy) func(posting.Posting) bool {
+	return policy.ListedDropsWithoutLocationRecorded(w.notePrefilter)
+}
+
 func (w *wired) notePrefilter(p posting.Posting, rule string) {
 	w.mu.Lock()
 	run := w.prefilter

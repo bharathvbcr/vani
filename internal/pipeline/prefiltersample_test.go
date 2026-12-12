@@ -303,3 +303,112 @@ func TestListedDropsRecordedTellsRecWhatItDropsAndJudgesAsListedDropsDoes(t *tes
 		t.Error("a nil recorder must still drop")
 	}
 }
+
+func TestListedDropsWithoutLocationAndRecorded(t *testing.T) {
+	pol := DropPolicy{
+		Rules: []DropRule{{Slot: "role", Values: []string{"sales"}}},
+		ReadTitle: func(title string) []TitleReading {
+			if strings.Contains(strings.ToLower(title), "account executive") {
+				return []TitleReading{{Slot: "role", Value: "sales", Matched: "account executive"}}
+			}
+			return nil
+		},
+		Exclude: func(p posting.Posting) (string, bool) {
+			if strings.Contains(strings.ToLower(p.Title), "intern") {
+				return `title matches "intern"`, true
+			}
+			if strings.EqualFold(p.Company, "BadCo") {
+				return `company is "BadCo"`, true
+			}
+			if p.Location == "Lyon" || p.Remote {
+				return "location is outside only_locations", true
+			}
+			return "", false
+		},
+	}
+	type noted struct {
+		post posting.Posting
+		rule string
+	}
+	var mu sync.Mutex
+	got := map[string]noted{}
+	dropRec := pol.ListedDropsWithoutLocationRecorded(func(p posting.Posting, rule string) {
+		mu.Lock()
+		got[p.Title] = noted{post: p, rule: rule}
+		mu.Unlock()
+	})
+	dropPlain := pol.ListedDropsWithoutLocation()
+	full := pol.ListedDrops()
+
+	cases := []struct {
+		post          posting.Posting
+		wantNoLoc     bool
+		wantFull      bool
+		wantRule      string
+	}{
+		{
+			post:      posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Software Intern", Location: "Smallville", Remote: true},
+			wantNoLoc: true, wantFull: true, wantRule: "exclude_title",
+		},
+		{
+			post:      posting.Posting{ATS: posting.Workday, Company: "BadCo", Title: "Backend Engineer", Location: "Lyon", Remote: false},
+			wantNoLoc: true, wantFull: true, wantRule: "exclude_company",
+		},
+		{
+			post:      posting.Posting{ATS: posting.Workable, Company: "Acme", Title: "Account Executive", Location: "Lyon", Remote: true},
+			wantNoLoc: true, wantFull: true, wantRule: "read_role",
+		},
+		{
+			post:      posting.Posting{ATS: posting.TalentBrew, Company: "Acme", Title: "Platform Engineer", Location: "Lyon", Remote: false},
+			wantNoLoc: false, wantFull: true,
+		},
+		{
+			post:      posting.Posting{ATS: posting.Workable, Company: "Acme", Title: "Systems Engineer", Location: "", Remote: true},
+			wantNoLoc: false, wantFull: true,
+		},
+		{
+			post:      posting.Posting{ATS: posting.BambooHR, Company: "Acme", Title: "Data Engineer", Location: "Austin, TX", Remote: false},
+			wantNoLoc: false, wantFull: false,
+		},
+	}
+	for _, tc := range cases {
+		if g := dropPlain(tc.post); g != tc.wantNoLoc {
+			t.Errorf("ListedDropsWithoutLocation(%+v) = %v, want %v", tc.post, g, tc.wantNoLoc)
+		}
+		if g := dropRec(tc.post); g != tc.wantNoLoc {
+			t.Errorf("ListedDropsWithoutLocationRecorded(%+v) = %v, want %v", tc.post, g, tc.wantNoLoc)
+		}
+		if g := full(tc.post); g != tc.wantFull {
+			t.Errorf("ListedDrops(%+v) = %v, want %v", tc.post, g, tc.wantFull)
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("recorded %d rows, want 3: %+v", len(got), got)
+	}
+	for _, tc := range cases {
+		if !tc.wantNoLoc {
+			continue
+		}
+		rec, ok := got[tc.post.Title]
+		if !ok {
+			t.Errorf("missing recorded drop for %q", tc.post.Title)
+			continue
+		}
+		if rec.rule != tc.wantRule {
+			t.Errorf("%q: rule = %q, want %q", tc.post.Title, rec.rule, tc.wantRule)
+		}
+		if rec.post.Location != tc.post.Location || rec.post.Remote != tc.post.Remote {
+			t.Errorf("%q: recorded place (%q, remote=%v), want original (%q, remote=%v)",
+				tc.post.Title, rec.post.Location, rec.post.Remote, tc.post.Location, tc.post.Remote)
+		}
+	}
+	if (DropPolicy{}).ListedDropsWithoutLocation() != nil {
+		t.Error("empty policy ListedDropsWithoutLocation must be nil")
+	}
+	if (DropPolicy{}).ListedDropsWithoutLocationRecorded(func(posting.Posting, string) {}) != nil {
+		t.Error("empty policy ListedDropsWithoutLocationRecorded must be nil")
+	}
+	if drop := pol.ListedDropsWithoutLocationRecorded(nil); drop == nil || !drop(posting.Posting{Title: "Intern", Location: "Lyon"}) {
+		t.Error("a nil recorder must still drop")
+	}
+}

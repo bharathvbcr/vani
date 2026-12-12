@@ -169,6 +169,24 @@ func (p DropPolicy) ListedDropsRecorded(rec func(post posting.Posting, rule stri
 	}
 }
 
+// ListedDropsWithoutLocationRecorded is ListedDropsWithoutLocation that also
+// tells rec each row it drops, with the rule that dropped it, before it
+// answers. rec receives the original post with its listed Location and Remote
+// fields intact for audit cards; rec runs on the adapters' goroutines and must
+// be safe for concurrent use; nil records nothing.
+func (p DropPolicy) ListedDropsWithoutLocationRecorded(rec func(post posting.Posting, rule string)) func(posting.Posting) bool {
+	if !p.Prefilters() {
+		return nil
+	}
+	return func(post posting.Posting) bool {
+		_, reason, dropped := p.EvaluatePosting(withoutLocation(post))
+		if dropped && rec != nil {
+			rec(post, PrefilterRule(reason))
+		}
+		return dropped
+	}
+}
+
 type prefilterWeek struct {
 	// Seen counts the drops this week's runs reported, a row listed on several
 	// days once for each: the sample is drawn from rows, so Seen is a bound on
