@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
+  boundControls, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
@@ -36,6 +36,15 @@ class FakeNode {
       return null;
     };
     return find(this, 0);
+  }
+  getRootNode(): FakeNode {
+    let n: FakeNode = this;
+    while (n.parent && n.tagName !== "#shadow-root") n = n.parent;
+    return n;
+  }
+  querySelectorAll(sel: string): FakeNode[] {
+    const tag = sel.trim().toLowerCase();
+    return this.children.flatMap(c => c.walk()).filter(n => n.tagName.toLowerCase() === tag);
   }
   get isConnected(): boolean { let n: FakeNode | null = this; while (n?.parent) n = n.parent; return n?.tagName === "#document-root"; }
   get textContent(): string { return this.own + this.children.map(c => c.textContent).join(""); }
@@ -272,7 +281,9 @@ describe("mountUi", () => {
     ui.notices.append(notice(doc, "Applied to Acme?", { label: "Yes", onClick: () => { clicked++; } }, { label: "No", onClick: noop }));
     expect(asNode(ui.dock).children.length).toBe(0);
     const n = asNode(ui.notices).children[0]!;
-    expect(n.getAttribute("role")).toBe("status");
+    expect(n.getAttribute("role")).toBeNull();
+    expect(asNode(ui.live).getAttribute("role")).toBe("status");
+    expect(asNode(ui.live).getAttribute("aria-live")).toBe("polite");
     n.walk().find(x => x.tagName === "button" && x.textContent === "Yes")!.click();
     expect(clicked).toBe(1);
   });
@@ -1331,6 +1342,85 @@ describe("accessible tooltips and closed shadow live region", () => {
     ui.announce("");
     expect(live.textContent).toBe("");
     ui.destroy();
+  });
+
+  test("notice and noticeCard never set role=status on interactive cards", () => {
+    const { doc } = fakeDoc();
+    const n1 = asNode(notice(doc, "Applied?", { label: "Yes", onClick: noop }, { label: "No", onClick: noop }));
+    const n2 = asNode(noticeCard(doc, "Build resume?", [{ label: "Build", onClick: noop, primary: true }]));
+    expect(n1.getAttribute("role")).toBeNull();
+    expect(n2.getAttribute("role")).toBeNull();
+    expect(n1.walk().some(el => el.getAttribute("role") === "status")).toBe(false);
+    expect(n2.walk().some(el => el.getAttribute("role") === "status")).toBe(false);
+  });
+
+  test("createNoticeStack.put restores focus to matching button label or first enabled button when replacing a focused card", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const stack = createNoticeStack(() => ui.notices);
+
+    // 1. Focus on "Not now" -> replaced by a card that also has "Not now" -> restores focus to "Not now"
+    const card1 = noticeCard(doc, "Build a resume?", [
+      { label: "Build and attach", onClick: noop },
+      { label: "Not now", onClick: noop },
+    ]);
+    stack.put("resume", card1);
+    const notNow1 = asNode(card1).walk().find(n => n.tagName === "button" && n.textContent === "Not now")!;
+    asNode(ui.root).activeElement = notNow1;
+
+    const card2 = noticeCard(doc, "Build or attach recent?", [
+      { label: "Attach resume.pdf (chosen 2026-10-01)", onClick: noop, primary: true },
+      { label: "Build and attach", onClick: noop },
+      { label: "Not now", onClick: noop },
+    ]);
+    stack.put("resume", card2);
+    const notNow2 = asNode(card2).walk().find(n => n.tagName === "button" && n.textContent === "Not now")!;
+    const recent2 = asNode(card2).walk().find(n => n.tagName === "button" && n.textContent.startsWith("Attach"))!;
+    expect(notNow2.focused).toBe(1);
+    expect(recent2.focused).toBe(0);
+
+    // 2. Focus on "Build and attach" -> replaced by card without that label -> falls back to first enabled button
+    const build2 = asNode(card2).walk().find(n => n.tagName === "button" && n.textContent === "Build and attach")!;
+    asNode(ui.root).activeElement = build2;
+    const card3 = noticeCard(doc, "Attached resume.pdf", [
+      { label: "View resume", onClick: noop, primary: true },
+      { label: "Dismiss", onClick: noop },
+    ]);
+    stack.put("resume", card3);
+    const view3 = asNode(card3).walk().find(n => n.tagName === "button" && n.textContent === "View resume")!;
+    expect(view3.focused).toBe(1);
+
+    // 3. Replacement with all disabled buttons does not focus any disabled button
+    asNode(ui.root).activeElement = view3;
+    const card4 = noticeCard(doc, "Opening...", [
+      { label: "View resume", onClick: noop, disabled: true },
+      { label: "Dismiss", onClick: noop, disabled: true },
+    ]);
+    stack.put("resume", card4);
+    for (const b of asNode(card4).walk().filter(n => n.tagName === "button")) {
+      expect(b.focused).toBe(0);
+    }
+
+    // 4. Replacing an unfocused card never steals focus
+    asNode(ui.root).activeElement = null;
+    const card5 = noticeCard(doc, "Ready", [{ label: "View resume", onClick: noop }]);
+    stack.put("resume", card5);
+    expect(asNode(card5).walk().find(n => n.tagName === "button")!.focused).toBe(0);
+
+    ui.destroy();
+  });
+
+  test("PAGE_CSS includes WCAG 2.2 rules for button wrapping, disclosure chevron, focus-visible, 24px link-btn, rv-bar, and tokens", () => {
+    expect(PAGE_CSS).toContain("max-width: 100%; overflow-wrap: anywhere;");
+    expect(PAGE_CSS).toContain("details.card > summary::after {");
+    expect(PAGE_CSS).toContain("details.card[open] > summary::after { transform: rotate(45deg); }");
+    expect(PAGE_CSS).toContain("a.stitle:focus-visible");
+    expect(PAGE_CSS).toContain('.ssave input[type="checkbox"]:focus-visible');
+    expect(PAGE_CSS).toContain(".link-btn { min-width: 24px; min-height: 24px;");
+    expect(PAGE_CSS).toContain(".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }");
+    expect(PAGE_CSS).toContain("button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }");
+    expect(PAGE_CSS).toContain(".kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);");
+    expect(PAGE_CSS).toContain("details.card > summary::after, .stack { transition: none; }");
   });
 });
 
