@@ -21,14 +21,11 @@ func TestHimalayasAuthenticatedKeyAndRedaction(t *testing.T) {
 		return srctest.Reply{Status: 200, Body: []byte(page(1, []string{row("1")}))}, true
 	})
 	var reported Stats
-	s, err := NewWith(d, Options{
+	s := NewWith(d, Options{
 		Credentials: func(context.Context) (string, error) { return apiKey, nil },
 		Report:      func(_ sources.Board, st Stats) { reported = st },
 		Wait:        func(context.Context, time.Duration) error { return nil },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	got, err := s.List(context.Background(), board)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("got %d postings, err=%v; want 1", len(got), err)
@@ -36,13 +33,13 @@ func TestHimalayasAuthenticatedKeyAndRedaction(t *testing.T) {
 	if gotAuth != "Bearer "+apiKey {
 		t.Fatalf("Authorization header = %q, want Bearer key", gotAuth)
 	}
-	if !reported.Authenticated || reported.Listed != 1 || reported.Requests != 1 {
+	if !reported.Authenticated || reported.Listed != 1 {
 		t.Fatalf("reported stats = %+v", reported)
 	}
 
 	// Malformed key is rejected without echoing the value.
 	badKey := "hml_bad key\nwithnewline"
-	sBad, _ := NewWith(d, Options{
+	sBad := NewWith(d, Options{
 		Credentials: func(context.Context) (string, error) { return badKey, nil },
 		Wait:        func(context.Context, time.Duration) error { return nil },
 	})
@@ -55,7 +52,7 @@ func TestHimalayasAuthenticatedKeyAndRedaction(t *testing.T) {
 	d401 := srctest.NewFunc(func(srctest.Request) (srctest.Reply, bool) {
 		return srctest.Reply{Status: http.StatusUnauthorized, Body: []byte(`{"error":"bad key ` + apiKey + `"}`)}, true
 	})
-	s401, _ := NewWith(d401, Options{
+	s401 := NewWith(d401, Options{
 		Credentials: func(context.Context) (string, error) { return apiKey, nil },
 		Wait:        func(context.Context, time.Duration) error { return nil },
 	})
@@ -73,16 +70,13 @@ func TestHimalayasKeyless429ReturnsActionableError(t *testing.T) {
 			Body:   []byte(`{"error":"rate limit exceeded"}`),
 		}, true
 	})
-	s, err := NewWith(d, Options{
+	s := NewWith(d, Options{
 		Credentials: func(context.Context) (string, error) { return "", nil },
 		Wait:        func(context.Context, time.Duration) error { return nil },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Use a short retry budget so GetJSON returns *srcutil.RateLimitedError immediately.
 	ctx := srcutil.WithRunRetryBudget(context.Background(), time.Millisecond)
-	_, err = s.List(ctx, board)
+	_, err := s.List(ctx, board)
 	if err == nil {
 		t.Fatal("expected rate-limit error")
 	}

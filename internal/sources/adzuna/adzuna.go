@@ -178,6 +178,10 @@ type Stats struct {
 	// skipped, not counted as unreadable (a job board's agency adverts often
 	// name none, and as bad rows they would fail the board past MaxGone).
 	NoCompany int `json:"no_company,omitempty"`
+	// Short is the adverts the board's searches counted and did not list,
+	// within the allowance that keeps a search (shortfall), summed over its
+	// searches.
+	Short int `json:"short,omitempty"`
 }
 
 // Options configure the source (NewWith).
@@ -290,11 +294,12 @@ func (s *source) list(ctx context.Context, kd *keyDoer, b sources.Board, terms [
 	keys := map[posting.Key]bool{}
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
-		got, count, err := search(ctx, kd, b.Token, term, params, limit)
+		got, count, missed, err := search(ctx, kd, b.Token, term, params, limit)
 		st.Matched += count
 		if err != nil {
 			return nil, fmt.Errorf("adzuna %q: search %q: %w", b.Token, term, kd.explain(err))
 		}
+		st.Short += missed
 		rows.Add(len(got))
 		for _, r := range got {
 			p, err := r.posting(b, seen, kd.sec)
@@ -542,12 +547,10 @@ type row struct {
 	err error
 }
 
-// search pages one term to its count and returns its rows and its first
-// page's count. A count over limit fails before any further page. Each page's
-// count is the latest word on a listing that changes while it is read: rows
-// shifted onto a page already read are dropped as repeats, and a page that
-// adds nothing while the count is unmet is ErrShape.
-func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, error) {
+// search pages one term to its approximate count using srcutil.ApproxPager and
+// returns its rows, its first page's count, and any tolerated shortfall. A
+// count over limit fails before any further page.
+func search(ctx context.Context, d egress.Doer, country, term string, params url.Values, limit int) ([]row, int, int, error) {
 	var out []row
 	ids := map[string]bool{}
 	matched := 0
@@ -559,24 +562,24 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 	maxPages := limit/pageSize + 3
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
-			return nil, matched, err
+			return nil, matched, 0, err
 		}
 		var resp response
 		if err := srcutil.GetJSON(ctx, d, pageURL(country, term, params, page), &resp); err != nil {
-			return nil, matched, err
+			return nil, matched, 0, err
 		}
 		if resp.Exception != "" {
-			return nil, matched, exceptionError(resp.Exception)
+			return nil, matched, 0, exceptionError(resp.Exception)
 		}
 		if resp.Count == nil || *resp.Count < 0 || resp.Results == nil {
-			return nil, matched, fmt.Errorf("%w: page %d has no count or results list", ErrShape, page)
+			return nil, matched, 0, fmt.Errorf("%w: page %d has no count or results list", ErrShape, page)
 		}
 		count := *resp.Count
 		if page == 1 {
 			matched = count
 		}
 		if count > limit {
-			return nil, matched, fmt.Errorf("%w: search matches %d postings, over the %d limit; narrow it with where, max_days_old or category",
+			return nil, matched, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; narrow it with where, max_days_old or category",
 				srcutil.ErrTooManyPostings, count, limit)
 		}
 		added := 0
@@ -599,15 +602,15 @@ func search(ctx context.Context, d egress.Doer, country, term string, params url
 		})
 		if err != nil {
 			if errors.Is(err, srcutil.ErrTooManyPostings) {
-				return nil, matched, fmt.Errorf("%w; narrow it with where, max_days_old or category", err)
+				return nil, matched, 0, fmt.Errorf("%w; narrow it with where, max_days_old or category", err)
 			}
-			return nil, matched, fmt.Errorf("%w: %w", ErrShape, err)
+			return nil, matched, 0, fmt.Errorf("%w: %w", ErrShape, err)
 		}
 		if dec == srcutil.PageDone {
-			return out, matched, nil
+			return out, matched, pager.Tolerated(), nil
 		}
 	}
-	return nil, matched, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+	return nil, matched, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
 }
 
 var idRE = regexp.MustCompile(`^[0-9]{1,20}$`)

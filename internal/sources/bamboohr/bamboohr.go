@@ -100,7 +100,9 @@ type Options struct {
 	// srcutil.DetailRow.Unusable). Nil marks none.
 	Unusable func(k posting.Key) bool
 	// DropListed reports whether the engine drops a posting from what a list
-	// row says before any detail request. Nil drops nothing.
+	// row says of it: its title, the board's company, and its department.
+	// Location and remote are omitted because /careers/list omits country. A
+	// new row it drops is neither fetched nor returned. Nil drops nothing.
 	DropListed func(p posting.Posting) bool
 	// Report, when set, receives each listed board's detail counts.
 	Report func(sources.Board, srcutil.DetailStats)
@@ -354,17 +356,15 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return srcutil.Postings(res.Slots), nil
 }
 
-// listedPosting is what a careers/list row says of its job before any detail:
-// the fields DropListed may judge.
+// listedPosting is what a careers/list row reliably says of its job before any
+// detail: the fields DropListed may judge (title, company, and department).
+// Location and Remote are omitted because /careers/list omits country, so
+// location and remote exclusions wait for /careers/{id}/detail.
 func listedPosting(b sources.Board, j listJob) posting.Posting {
-	site := workSite(string(j.LocationType))
-	remote := site == "remote" || (site == "" && j.IsRemote != nil && *j.IsRemote)
 	return posting.Posting{
 		ATS:        posting.BambooHR,
 		Company:    b.Company,
 		Title:      srcutil.Title(j.Name),
-		Location:   srcutil.JoinDistinct(", ", j.Location.City, j.Location.State),
-		Remote:     remote,
 		Department: srcutil.Title(j.DepartmentLabel),
 	}
 }

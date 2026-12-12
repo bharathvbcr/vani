@@ -1,0 +1,81 @@
+<!-- Sanitized ashby application form fixture (jobs.ashbyhq.com), captured 2026-12-11 via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme — Staff Backend Engineer</title>
+  
+  
+</head>
+<body>
+  <div class="ashby-application-form-container" data-ashby-embed="true">
+    <h1 class="ashby-job-posting-heading">Staff Backend Engineer</h1>
+    <form id="ashby-form" class="ashby-application-form" action="#" method="post">
+      
+      <div class="ashby-application-form-autofill-input-container field">
+        <div class="label">Autofill from resume</div>
+        <div class="dropzone" id="ashby-autofill-box" role="button" tabindex="0">
+          Drag and drop your resume here to autofill
+          <input id="ashby-autofill" type="file" style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label id="ashby-resume-label" for="_systemfield_resume">Resume<span aria-hidden="true">*</span></label>
+        <div class="ashby-upload-widget" id="ashby-resume-box">
+          <button type="button">Upload File</button>
+          <input id="_systemfield_resume" name="_systemfield_resume" type="file" required style="display:none" aria-hidden="true" tabindex="-1">
+        </div>
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label for="_systemfield_first_name">First Name<span aria-hidden="true">*</span></label>
+        <input id="_systemfield_first_name" name="_systemfield_first_name" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label for="_systemfield_last_name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="_systemfield_last_name" name="_systemfield_last_name" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label for="_systemfield_email">Email<span aria-hidden="true">*</span></label>
+        <input id="_systemfield_email" name="_systemfield_email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label for="_systemfield_phone">Phone</label>
+        <input id="_systemfield_phone" name="_systemfield_phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label id="ashby-country-label" for="ashby-country">Country</label>
+        <div class="ashby-combobox-control">
+          <div class="select__single-value" id="ashby-country-value"></div>
+          <input id="ashby-country" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ashby-country-list" aria-labelledby="ashby-country-label" value="">
+        </div>
+        <div id="ashby-country-list" role="listbox" hidden></div>
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label for="ashby-linkedin">LinkedIn Profile</label>
+        <input id="ashby-linkedin" name="linkedin" type="url" value="">
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <div role="radiogroup" aria-labelledby="ashby-spons-label">
+          <div id="ashby-spons-label">Do you require visa sponsorship?</div>
+          <div role="radio" aria-checked="false" tabindex="0">Yes</div>
+          <div role="radio" aria-checked="false" tabindex="0">No</div>
+        </div>
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label for="ashby-why">Why Acme?</label>
+        <textarea id="ashby-why" name="why_acme"></textarea>
+      </div>
+      <div class="ashby-application-form-field-entry field">
+        <label for="ashby-gender">Gender</label>
+        <select id="ashby-gender" name="eeo_gender">
+          <option value="">Select...</option>
+          <option value="Female">Female</option>
+          <option value="Male">Male</option>
+          <option value="Decline to self-identify">Decline to self-identify</option>
+        </select>
+      </div>
+      <button type="submit" class="ashby-application-form-submit-button">Submit Application</button>
+    </form>
+  </div>
+</body>
+</html>
