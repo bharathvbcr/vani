@@ -33,8 +33,8 @@ type Scrubber struct {
 	overflow bool
 }
 
-func isASCIIWordByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 // NewScrubber compiles a Scrubber that redacts contact shapes and any of
@@ -94,14 +94,7 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 	})
 	parts := make([]string, len(keep))
 	for i, s := range keep {
-		q := regexp.QuoteMeta(s)
-		if isASCIIWordByte(s[0]) {
-			q = `\b` + q
-		}
-		if isASCIIWordByte(s[len(s)-1]) {
-			q = q + `\b`
-		}
-		parts[i] = q
+		parts[i] = regexp.QuoteMeta(s)
 	}
 	return &Scrubber{ownerRE: regexp.MustCompile(`(?i)` + strings.Join(parts, "|"))}
 }
@@ -134,7 +127,54 @@ func (s *Scrubber) MatchesOwner(text string) bool {
 	if s.overflow {
 		return strings.TrimSpace(text) != ""
 	}
-	return s.ownerRE != nil && s.ownerRE.MatchString(text)
+	return s.ownerRE != nil && len(s.ownerMatches(text)) > 0
+}
+
+// ownerMatches returns the owner-string matches in text that are not inside
+// a longer ASCII word: a match is skipped only when an ASCII letter touches a
+// letter at its edge ("Ada" in "adapt"). Digits, '_' and every other byte are
+// boundaries, so owner text glued to an identifier ("ada_dev", "ada2026") is
+// still a match: the scrubber errs toward redacting. A skipped match resumes
+// the search one rune later, so an overlapping owner string is still found.
+func (s *Scrubber) ownerMatches(text string) [][2]int {
+	var out [][2]int
+	for pos := 0; pos < len(text); {
+		loc := s.ownerRE.FindStringIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		if end == start {
+			break
+		}
+		inWord := (isASCIILetter(text[start]) && start > 0 && isASCIILetter(text[start-1])) ||
+			(isASCIILetter(text[end-1]) && end < len(text) && isASCIILetter(text[end]))
+		if inWord {
+			_, size := utf8.DecodeRuneInString(text[start:])
+			pos = start + size
+			continue
+		}
+		out = append(out, [2]int{start, end})
+		pos = end
+	}
+	return out
+}
+
+// replaceOwner replaces every ownerMatches match with RedactedMask.
+func (s *Scrubber) replaceOwner(text string) string {
+	ms := s.ownerMatches(text)
+	if len(ms) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range ms {
+		b.WriteString(text[last:m[0]])
+		b.WriteString(RedactedMask)
+		last = m[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // Scrub redacts contact shapes (emails and phone numbers, preserving URLs) and
@@ -157,7 +197,7 @@ func (s *Scrubber) Scrub(text string) string {
 	// contact shapes no longer match, so the identifying local part would reach the model.
 	text = fieldtriage.ScrubContacts(text, RedactedMask)
 	if s != nil && s.ownerRE != nil {
-		text = s.ownerRE.ReplaceAllLiteralString(text, RedactedMask)
+		text = s.replaceOwner(text)
 		// An owner replacement can join neighbouring text into a new contact shape.
 		text = fieldtriage.ScrubContacts(text, RedactedMask)
 	}
@@ -182,7 +222,7 @@ func (s *Scrubber) ScrubForm(text string) string {
 	}
 	text = fieldtriage.ScrubPersonalShapes(text, RedactedMask)
 	if s != nil && s.ownerRE != nil {
-		text = s.ownerRE.ReplaceAllLiteralString(text, RedactedMask)
+		text = s.replaceOwner(text)
 		// An owner replacement can join neighbouring text into a new personal shape.
 		text = fieldtriage.ScrubPersonalShapes(text, RedactedMask)
 	}
