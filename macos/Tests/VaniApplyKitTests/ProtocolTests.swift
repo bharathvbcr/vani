@@ -349,4 +349,84 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(unsupported["status"] as? String, "not_run")
         XCTAssertEqual(unsupported[jarvisOwnsContactsKey] as? Bool, false)
     }
+
+    func testReqIdEchoedOnSuccessErrorAndReplyFrameAndInvalidReqIdIgnored() throws {
+        let store = BankStore(directory: try tempDir(self))
+        let ok = try roundTrip(["op": "ping", "reqId": "req_42-A"], store)
+        XCTAssertEqual(ok["ok"] as? Bool, true)
+        XCTAssertEqual(ok["reqId"] as? String, "req_42-A")
+
+        let err = try roundTrip(["op": "unknownOp", "reqId": "req-err-1"], store)
+        XCTAssertNotNil(err["error"] as? String)
+        XCTAssertEqual(err["reqId"] as? String, "req-err-1")
+
+        // Invalid reqIds are never echoed.
+        let invalidReqIds: [Any] = ["", String(repeating: "a", count: 65), "bad id", "a/b", 123, true]
+        for bad in invalidReqIds {
+            let r = NativeProtocol.handle(["op": "ping", "reqId": bad], store: store, source: .chrome)
+            XCTAssertNil(r["reqId"], "invalid reqId \(bad) must not be echoed")
+        }
+
+        // NativeMessaging.replyFrame echoes valid reqId even for unencodable or oversized replies.
+        let reqData = try JSONSerialization.data(withJSONObject: ["op": "ping", "reqId": "frame-9"])
+        let framed = NativeMessaging.replyFrame(for: reqData) { _ in ["ok": true, "bad": Double.nan] }
+        let payload = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(framed.dropFirst(4))) as? [String: Any])
+        XCTAssertNotNil(payload["error"] as? String)
+        XCTAssertEqual(payload["reqId"] as? String, "frame-9")
+    }
+
+    func testDeadlineMsValidationClampingAndPropagation() throws {
+        XCTAssertEqual(NativeProtocol.validatedDeadlineMs(1), 1)
+        XCTAssertEqual(NativeProtocol.validatedDeadlineMs(15_000), 15_000)
+        XCTAssertEqual(NativeProtocol.validatedDeadlineMs(NativeProtocol.maxDeadlineMs), NativeProtocol.maxDeadlineMs)
+        for bad: Any in [0, -1, NativeProtocol.maxDeadlineMs + 1, 1.5, true, "15000", NSNull()] {
+            XCTAssertNil(NativeProtocol.validatedDeadlineMs(bad), "deadlineMs \(bad) should be rejected")
+        }
+
+        // ContactsOp timeout clamping: shorter deadlineMs clamps, longer never extends past static caps.
+        let shortReq: [String: Any] = ["op": "get", "key": "email"]
+        let chooseReq: [String: Any] = ["op": "choose", "label": "Hobby", "kind": "text"]
+        XCTAssertEqual(ContactsOp.subprocessTimeout(for: shortReq, deadlineMs: nil), ContactsOp.shortTimeout)
+        XCTAssertEqual(ContactsOp.subprocessTimeout(for: shortReq, deadlineMs: 3_000), 3.0)
+        XCTAssertEqual(ContactsOp.subprocessTimeout(for: shortReq, deadlineMs: 55_000), ContactsOp.shortTimeout)
+        XCTAssertEqual(ContactsOp.subprocessTimeout(for: chooseReq, deadlineMs: 12_000), 12.0)
+        XCTAssertEqual(ContactsOp.subprocessTimeout(for: chooseReq, deadlineMs: 60_000), ContactsOp.chooseTimeout)
+
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: shortReq, deadlineMs: 4_000), 4.0)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: shortReq, deadlineMs: 60_000), ContactsOp.shortXPCSeconds)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: chooseReq, deadlineMs: 20_000), 20.0)
+        XCTAssertEqual(ContactsOp.xpcTimeout(for: chooseReq, deadlineMs: 60_000), ContactsOp.chooseXPCSeconds)
+
+        // validatedRequestWithDeadline strips deadlineMs from clean request and clamps to op cap.
+        let validData = try JSONSerialization.data(withJSONObject: ["op": "get", "key": "email", "deadlineMs": 30_000])
+        let parsed = try XCTUnwrap(ContactsOp.validatedRequestWithDeadline(from: validData))
+        XCTAssertNil(parsed.request["deadlineMs"])
+        XCTAssertEqual(parsed.request["key"] as? String, "email")
+        XCTAssertEqual(parsed.deadlineMs, Int(ContactsOp.shortTimeout * 1000))
+
+        for badDeadline: Any in [0, -100, true, "5000", 1.5] {
+            let badData = try JSONSerialization.data(withJSONObject: ["op": "get", "key": "email", "deadlineMs": badDeadline])
+            XCTAssertNil(ContactsOp.validatedRequestWithDeadline(from: badData), "bad deadlineMs \(badDeadline) should be rejected")
+        }
+
+        // NativeProtocol.handle passes validated deadlineMs to ContactsRunning.
+        final class CapturingContacts: ContactsRunning, @unchecked Sendable {
+            private let lock = NSLock()
+            private var seenDeadline: Int?
+            var deadline: Int? { lock.withLock { seenDeadline } }
+            func run(_ request: [String: Any]) -> [String: Any] { ["key": "email", "text": "a@example.test"] }
+            func run(_ request: [String: Any], deadlineMs: Int?) -> [String: Any] {
+                lock.withLock { seenDeadline = deadlineMs }
+                return ["key": "email", "text": "a@example.test"]
+            }
+        }
+        let store = BankStore(directory: try tempDir(self))
+        let cap = CapturingContacts()
+        let reply = NativeProtocol.handle(
+            ["op": "contacts", "request": ["op": "get", "key": "email"], "deadlineMs": 7_500, "reqId": "c1"],
+            store: store, source: .chrome, contacts: cap
+        )
+        XCTAssertEqual(cap.deadline, 7_500)
+        XCTAssertEqual(reply["reqId"] as? String, "c1")
+    }
 }

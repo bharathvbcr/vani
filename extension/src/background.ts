@@ -1070,15 +1070,17 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // import clears the cached reply (Jarvis may have been configured since).
       const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
       if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
-      const ms = msg.op === "choose" ? 45_000 : 8_000;
+      const ms = msg.op === "choose" ? 55_000 : 15_000;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
         : msg.op === "list" ? { op: "list" }
         : msg.op === "choose" ? { op: "choose", label: msg.label, kind: msg.kind }
         : { op: "import", items: msg.items };
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
-      const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
-      const reply = await call({ op: "contacts", request }, ms);
+      const budget = msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined;
+      const deadlineMs = budget !== undefined ? Math.max(1, Math.min(ms, Math.floor(budget))) : ms;
+      const call = budgeted(native, budget);
+      const reply = await call({ op: "contacts", request, deadlineMs }, ms);
       if (cacheUnsupported && isContactsUnsupported(reply)) contactsUnsupported = reply;
       else if (msg.op === "import" && contactsImported(reply)) contactsUnsupported = undefined;
       return reply;

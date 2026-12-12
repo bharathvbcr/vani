@@ -84,18 +84,47 @@ import Foundation
 
 public enum NativeProtocol {
     public static let version = 1
+    /// Maximum caller-supplied deadline accepted on the protocol (matches extension MAX_BUDGET_MS).
+    public static let maxDeadlineMs = 60_000
+
+    /// Validates an optional client request ID: a non-empty ASCII identifier (`A-Za-z0-9_-`)
+    /// of at most 64 bytes. Invalid or absent values return nil and are never echoed.
+    public static func validatedReqId(_ raw: Any?) -> String? {
+        guard let s = raw as? String, !s.isEmpty, s.utf8.count <= 64,
+              s.utf8.allSatisfy({
+                  ($0 >= 0x30 && $0 <= 0x39) || // 0-9
+                  ($0 >= 0x41 && $0 <= 0x5A) || // A-Z
+                  ($0 >= 0x61 && $0 <= 0x7A) || // a-z
+                  $0 == 0x2D || $0 == 0x5F      // - _
+              }) else {
+            return nil
+        }
+        return s
+    }
+
+    /// Validates an optional caller-supplied deadline in milliseconds: must be a strict positive
+    /// integer within `1...maxDeadlineMs`. Invalid values return nil so untrusted input cannot
+    /// extend static timeouts.
+    public static func validatedDeadlineMs(_ raw: Any?) -> Int? {
+        guard let ms = BankValidator.strictInt(raw), ms > 0, ms <= maxDeadlineMs else { return nil }
+        return ms
+    }
 
     public static func handle(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner? = nil,
                               agent: AgentClient? = nil, jobs: JobsBackend? = nil,
                               openResume: (@Sendable (URL) -> Bool)? = nil,
                               similar: SimilarBackend? = nil,
                               contacts: ContactsRunning? = nil) -> [String: Any] {
+        let reqId = (request as? [String: Any]).flatMap { validatedReqId($0["reqId"]) }
+        var reply: [String: Any]
         do {
-            return try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
-                                openResume: openResume, similar: similar, contacts: contacts)
+            reply = try dispatch(request, store: store, source: source, drafter: drafter, agent: agent, jobs: jobs,
+                                 openResume: openResume, similar: similar, contacts: contacts)
         } catch {
-            return ["error": String(describing: error)]
+            reply = ["error": String(describing: error)]
         }
+        if let reqId { reply["reqId"] = reqId }
+        return reply
     }
 
     private static func dispatch(_ request: Any, store: BankStore, source: Source, drafter: DraftRunner?,
@@ -263,9 +292,10 @@ public enum NativeProtocol {
             guard let body = req["request"] as? [String: Any], let op = body["op"] as? String, !op.isEmpty else {
                 return ["error": "contacts needs a request", "code": "E_BAD_REQUEST"]
             }
+            let deadlineMs = validatedDeadlineMs(req["deadlineMs"])
             var reply: [String: Any]
             if let contacts = contacts ?? (agent as? ContactsRunning) {
-                reply = contacts.run(body)
+                reply = contacts.run(body, deadlineMs: deadlineMs)
                 if op == "import", (reply["failed"] as? [Any])?.isEmpty != false, reply["error"] == nil, reply["stored"] is [Any] {
                     ContactsMarker.write(in: store.directory)
                 }

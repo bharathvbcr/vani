@@ -86,32 +86,42 @@ public enum NativeMessaging {
     /// Encode a reply, replacing one that would exceed Chrome's limit with an error. `op` is the
     /// request's op, when the caller knows it: the error names it and gives advice that fits it.
     /// The error carries only the op (when it is a plain identifier) and byte counts, never any of
-    /// the reply's content.
-    public static func encodeReply(_ reply: [String: Any], op: String? = nil) -> Data {
+    /// the reply's content. When `reqId` is a valid request ID, error frames echo it too.
+    public static func encodeReply(_ reply: [String: Any], op: String? = nil, reqId: String? = nil) -> Data {
+        let validReqId = NativeProtocol.validatedReqId(reqId)
         let body: Data
         // JSONSerialization raises an Objective-C exception, which `try?` does not catch, on a value
         // JSON cannot hold (NaN, infinity): check first so that is an error reply, not a dead host.
         if JSONSerialization.isValidJSONObject(reply),
            let d = try? JSONSerialization.data(withJSONObject: reply, options: [.withoutEscapingSlashes]) {
-            body = d.count <= maxReplyBytes ? d : errorBody(oversized(op: op, bytes: d.count))
+            body = d.count <= maxReplyBytes ? d : errorBody(oversized(op: op, bytes: d.count), reqId: validReqId)
         } else {
-            body = errorBody("reply encoding failed")
+            body = errorBody("reply encoding failed", reqId: validReqId)
         }
         return frame(body)
     }
 
     /// The one path from a framed request to its framed reply, shared by the host loop and its tests:
-    /// the request's op is read here so an oversized reply is worded for it. `handle` receives the
-    /// parsed JSON and is not called for a request that is not JSON.
+    /// the request's op is read here so an oversized reply is worded for it, and a validated `reqId`
+    /// is echoed on the reply frame. `handle` receives the parsed JSON and is not called for a request
+    /// that is not JSON.
     public static func replyFrame(forRequest request: Data, handle: (Any) -> [String: Any]) -> Data {
         guard let obj = try? JSONSerialization.jsonObject(with: request) else {
             return encodeReply(["error": "request is not JSON"])
         }
-        return encodeReply(handle(obj), op: (obj as? [String: Any])?["op"] as? String)
+        let dict = obj as? [String: Any]
+        let reqId = NativeProtocol.validatedReqId(dict?["reqId"])
+        var reply = handle(obj)
+        if let reqId, reply["reqId"] == nil {
+            reply["reqId"] = reqId
+        }
+        return encodeReply(reply, op: dict?["op"] as? String, reqId: reqId)
     }
 
-    private static func errorBody(_ message: String) -> Data {
-        (try? JSONSerialization.data(withJSONObject: ["error": message])) ?? Data(#"{"error":"reply encoding failed"}"#.utf8)
+    private static func errorBody(_ message: String, reqId: String? = nil) -> Data {
+        var obj: [String: Any] = ["error": message]
+        if let reqId { obj["reqId"] = reqId }
+        return (try? JSONSerialization.data(withJSONObject: obj)) ?? Data(#"{"error":"reply encoding failed"}"#.utf8)
     }
 
     /// An op is echoed only when it is a short plain identifier: it comes from the request.

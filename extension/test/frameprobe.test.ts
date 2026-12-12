@@ -126,7 +126,7 @@ describe("native frame probe", () => {
     jest.useFakeTimers();
     const probe = track(native({ op: "resumeInfo", key: "https://boards.example/jobs/1" }, 2_000));
     const first = opened[before];
-    expect(first?.posted).toEqual([{ op: "resumeInfo", key: "https://boards.example/jobs/1" }]);
+    expect(first?.posted).toMatchObject([{ op: "resumeInfo", key: "https://boards.example/jobs/1" }]);
     expect(jest.getTimerCount()).toBe(1);
     jest.advanceTimersByTime(2_000);
     await flush();
@@ -137,7 +137,7 @@ describe("native frame probe", () => {
     const next = track(native({ op: "get" }));
     expect(opened.length).toBe(before + 1);
     expect(first?.disconnected).toBe(false);
-    expect(first?.posted).toEqual([
+    expect(first?.posted).toMatchObject([
       { op: "resumeInfo", key: "https://boards.example/jobs/1" },
       { op: "get" },
     ]);
@@ -159,7 +159,7 @@ describe("native frame probe", () => {
     const port = opened[opened.length - 1];
     expect(port?.disconnected).toBe(false);
     const call = track(native({ op: "ping" }, 2_000));
-    expect(port?.posted.at(-1)).toEqual({ op: "ping" });
+    expect(port?.posted.at(-1)).toMatchObject({ op: "ping" });
     port?.say({ ok: true, op: "ping" });
     await flush();
     expect(call.box).toEqual({ settled: true, ok: true, v: { ok: true, op: "ping" } });
@@ -237,7 +237,7 @@ describe("native frame probe", () => {
     const port = opened[before];
     expect(port).toBeDefined();
     expect(opened.length).toBe(before + 1);
-    expect(port?.posted).toEqual([{ op: "get", n: 0 }, { op: "get", n: 1 }, { op: "get", n: 2 }, { op: "get", n: 3 }]);
+    expect(port?.posted).toMatchObject([{ op: "get", n: 0 }, { op: "get", n: 1 }, { op: "get", n: 2 }, { op: "get", n: 3 }]);
     for (const m of port?.posted ?? []) {
       expect(m).not.toHaveProperty("timeout");
       expect(m).not.toHaveProperty("timeoutMs");
@@ -261,7 +261,7 @@ describe("native frame probe", () => {
 
     const ping = track(native({ op: "ping" }));
     expect(opened.length).toBe(before + 1);
-    expect(port?.posted.at(-1)).toEqual({ op: "ping" });
+    expect(port?.posted.at(-1)).toMatchObject({ op: "ping" });
     expect(port?.posted.at(-1)).not.toHaveProperty("timeout");
     expect(port?.posted.at(-1)).not.toHaveProperty("timeoutMs");
     expect(port?.posted.at(-1)).not.toHaveProperty("ms");
@@ -348,7 +348,7 @@ describe("native frame probe", () => {
       const port = opened[opened.length - 1];
       expect(port).toBeDefined();
       expect(opened.length === before || opened.length === before + 1).toBe(true);
-      expect(port?.posted.at(-1)).toEqual({ op: "ping" });
+      expect(port?.posted.at(-1)).toMatchObject({ op: "ping" });
       expect(port?.posted.at(-1)).not.toHaveProperty("timeout");
       expect(port?.posted.at(-1)).not.toHaveProperty("timeoutMs");
       expect(port?.posted.at(-1)).not.toHaveProperty("ms");

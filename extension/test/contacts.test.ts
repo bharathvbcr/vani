@@ -632,4 +632,12 @@ describe("a host with no Jarvis behind it (unsupported, jarvis_owns_contacts fal
     expect(out[0]).toMatchObject({ filled: true, review: false });
     expect(el.value).toBe(secret);
   });
+
+  test("contacts timeout replies (code: deadline) read as not_run without absent flag", () => {
+    const deadlineReply = { error: "the Fill ran out of time before the Vani Apply Mac app answered", code: "deadline" };
+    expect(readGet(deadlineReply)).toMatchObject({ status: "not_run" });
+    expect((readGet(deadlineReply) as { absent?: boolean }).absent).toBeUndefined();
+    expect(readChoice(deadlineReply)).toMatchObject({ status: "not_run" });
+    expect((readChoice(deadlineReply) as { absent?: boolean }).absent).toBeUndefined();
+  });
 });

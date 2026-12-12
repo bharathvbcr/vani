@@ -17,8 +17,9 @@ import Foundation
 //   similar  Fill's meaning check, `vani answers similar` in the agent (up to 9 s).
 //   ingest   jobsIngest, `vani jobs ingest` (up to 35 s). Its own lane: behind it a jobMark would
 //            outlive the extension's 10 s, and in front of it nothing it waits for is shared.
-//   contacts `vani contacts` in the agent (up to 8 s for get/put/list/import, up to 45 s for choose).
-//            Its own async lane so slow `choose` calls never block the inline `.store` lane.
+//   contacts       short `vani contacts` ops in the agent (get/put/list/import, up to 15 s).
+//   contactsChoose slow `vani contacts` `choose` op in the agent (up to 55 s), isolated so slow
+//                  model-backed `choose` calls never block short contact lookups or `.store`.
 //
 // Every lane except store runs on its own serial queue; its reply is handed to `replyQueue` when one
 // is given (the appex's main queue, where Safari's requests have always been completed), else sent
@@ -29,19 +30,21 @@ import Foundation
 // Every request gets exactly one reply.
 public final class NativeLanes: @unchecked Sendable {
     public enum Lane: String, CaseIterable, Sendable {
-        case store, lookup, jobs, similar, ingest, contacts
+        case store, lookup, jobs, similar, ingest, contacts, contactsChoose
     }
 
     /// The lane of a request. Anything that is not an object with a known op (malformed, unknown, an op
     /// this side does not have) is answered from the request alone, so it goes to the store lane.
     public static func lane(for request: Any) -> Lane {
-        guard let op = (request as? [String: Any])?["op"] as? String else { return .store }
+        guard let dict = request as? [String: Any], let op = dict["op"] as? String else { return .store }
         switch op {
         case "jobFind", "jobMark": return .lookup
         case "jobStart", "jobResult": return .jobs
         case "similar": return .similar
         case "jobsIngest": return .ingest
-        case "contacts": return .contacts
+        case "contacts":
+            let innerOp = (dict["request"] as? [String: Any])?["op"] as? String
+            return innerOp == "choose" ? .contactsChoose : .contacts
         default: return .store
         }
     }
@@ -54,17 +57,18 @@ public final class NativeLanes: @unchecked Sendable {
     ///            job for the page, so this lane refuses only a runaway.
     ///   similar  2: 10 s against up to 9 s, but 1 to 4 s is usual; a refusal reads as "did not run".
     ///   ingest   2: a crawl sends one batch at a time and waits for it.
-    ///   contacts 16: a Fill asks several known keys plus up to 8 choose calls; refuses only a runaway.
-    ///   store    64: the extension's own bound on calls pending on one port (nativeport.ts maxQueued).
+    ///   contacts       16: a Fill asks several known keys; refuses only a runaway.
+    ///   contactsChoose  8: a Fill makes up to 8 choose calls; isolated from short contact ops.
+    ///   store          64: the extension's own bound on calls pending on one port (nativeport.ts maxQueued).
     public static let defaultLimits: [Lane: Int] = [
-        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16,
+        .store: 64, .lookup: 4, .jobs: 16, .similar: 2, .ingest: 2, .contacts: 16, .contactsChoose: 8,
     ]
 
     /// How long a request may wait in its lane before it starts: the extension's deadline for the op
     /// (background.ts: JOB_CALL_MS 10 s for the Jobs and job ops, SIMILAR_MS 10 s, INGEST_CALL_MS 40 s,
-    /// contacts choose 45 s). The store lane runs inline and never waits in a queue of its own.
+    /// contacts short ops 15 s, contacts choose 55 s). The store lane runs inline and never waits in a queue of its own.
     public static let defaultMaxWaits: [Lane: TimeInterval] = [
-        .lookup: 10, .jobs: 10, .similar: 10, .ingest: 40, .contacts: 45,
+        .lookup: 10, .jobs: 10, .similar: 10, .ingest: 40, .contacts: 15, .contactsChoose: 55,
     ]
 
     private final class Queue: @unchecked Sendable {
@@ -135,12 +139,22 @@ public final class NativeLanes: @unchecked Sendable {
          "code": "busy"]
     }
 
+    private static func withReqId(_ reply: [String: Any], _ reqId: String?) -> [String: Any] {
+        guard let reqId else { return reply }
+        var out = reply
+        out["reqId"] = reqId
+        return out
+    }
+
     /// Answer `request` through `reply`, exactly once. A store request and a refused one are answered on the
     /// caller's thread before this returns; any other is answered later on `replyQueue` (or its lane's queue).
     public func submit(_ request: Any, reply: @escaping @Sendable ([String: Any]) -> Void) {
         let lane = Self.lane(for: request)
-        guard let q = queues[lane] else { return reply(["error": "no lane for this request"]) }
-        guard q.admit() else { return reply(Self.busy(lane, limit: q.limit)) }
+        let dict = request as? [String: Any]
+        let reqId = dict.flatMap { NativeProtocol.validatedReqId($0["reqId"]) }
+        let reqDeadlineMs = dict.flatMap { NativeProtocol.validatedDeadlineMs($0["deadlineMs"]) }
+        guard let q = queues[lane] else { return reply(Self.withReqId(["error": "no lane for this request"], reqId)) }
+        guard q.admit() else { return reply(Self.withReqId(Self.busy(lane, limit: q.limit), reqId)) }
         let carried = Carried(request: request)
         let handle = self.handle
         if lane == .store {
@@ -153,11 +167,29 @@ public final class NativeLanes: @unchecked Sendable {
         let replyQueue = self.replyQueue
         q.queue.async {
             let waited = TimeInterval(DispatchTime.now().uptimeNanoseconds - admitted) / 1e9
-            let answer: Answer
-            if let maxWait = q.maxWait, waited > maxWait {
-                answer = Answer(reply: Self.stale(lane, waited: waited))
+            let effectiveMaxWait: TimeInterval?
+            if let laneMaxWait = q.maxWait, let reqDeadlineMs {
+                effectiveMaxWait = min(laneMaxWait, TimeInterval(reqDeadlineMs) / 1000.0)
+            } else if let laneMaxWait = q.maxWait {
+                effectiveMaxWait = laneMaxWait
+            } else if let reqDeadlineMs {
+                effectiveMaxWait = TimeInterval(reqDeadlineMs) / 1000.0
             } else {
-                answer = Answer(reply: handle(carried.request))
+                effectiveMaxWait = nil
+            }
+            let answer: Answer
+            if let maxWait = effectiveMaxWait, waited > maxWait {
+                answer = Answer(reply: Self.withReqId(Self.stale(lane, waited: waited), reqId))
+            } else {
+                let forwardedRequest: Any
+                if let reqDeadlineMs, var forwardedDict = carried.request as? [String: Any] {
+                    let remainingMs = max(1, reqDeadlineMs - Int((waited * 1000.0).rounded(.up)))
+                    forwardedDict["deadlineMs"] = remainingMs
+                    forwardedRequest = forwardedDict
+                } else {
+                    forwardedRequest = carried.request
+                }
+                answer = Answer(reply: handle(forwardedRequest))
             }
             q.leave()
             let send = { reply(answer.reply) }
