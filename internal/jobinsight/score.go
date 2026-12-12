@@ -169,6 +169,12 @@ type Inputs struct {
 	// the guess is held at Weights.NeutralFresh and does not age. A date the board
 	// gave (FromPosted) still counts.
 	AgeNeutral bool
+	// UndatedBoard is true when NewRankContext detected that this posting's board
+	// omits posted dates. When AgeKnown is false, SeenKnown is true, and
+	// AgeNeutral is false, Score uses a gentler assumed initial age
+	// (undatedBoardHalfLives) instead of unknownAgeHalfLives while still ageing
+	// from SeenDays. AgeNeutral takes precedence over UndatedBoard.
+	UndatedBoard bool
 
 	// KBMatch is a language model's read of whether the posting's work is the
 	// work in the owner's knowledge base (one of KBMatchOrder). Only the postings
@@ -375,6 +381,10 @@ const (
 const relevanceShrink = 0.10
 
 // Score ranks in by DefaultWeights.
+//
+// Deprecated: Score ignores fitted weights, Platt calibration, and marks.
+// Production code must score via RankContext.ScoreOf or RankContext.OrderOf
+// (or ScoreWith with explicit Weights).
 func Score(in Inputs) Result { return ScoreWith(in, DefaultWeights()) }
 
 // DefaultWeights are the shipped constants.
@@ -404,6 +414,14 @@ func DefaultWeights() Weights {
 // to have when first seen (Weights.UnknownAgeDays unset): 2^-1 puts its
 // freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
 const unknownAgeHalfLives = 1.0
+
+// undatedBoardHalfLives is the gentler assumed age, in half-lives, for an
+// initial-crawl posting on a board detected as omitting posted dates: 2^-0.75
+// puts its day-0 freshness at 0.35 + 0.65*0.595 = 0.736 at the default floor,
+// strictly below same-day dated (1.0) and DefaultNeutralFresh (0.78), above
+// unknownAgeHalfLives (0.675), while still decaying monotonically as SeenDays
+// grows.
+const undatedBoardHalfLives = 0.75
 
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

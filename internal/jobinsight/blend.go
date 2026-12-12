@@ -53,13 +53,15 @@ type Blend struct {
 func (b *Blend) FitReading() (backend, value string) { return b.fitBackend, b.fitReading }
 
 // Closing is what Blend.Close reads: the posting's age against the clock, the
-// half-life, whether its employer is age-neutral, and its company's marks.
+// half-life, whether its employer is age-neutral or its board undated, and its
+// company's marks.
 type Closing struct {
 	AgeKnown     bool
 	AgeDays      int
 	SeenKnown    bool
 	SeenDays     int
 	AgeNeutral   bool
+	UndatedBoard bool
 	HalfLifeDays float64
 	Company      CompanyMarks
 }
@@ -67,7 +69,7 @@ type Closing struct {
 // ClosingOf is the part of in that Blend.Close reads.
 func ClosingOf(in Inputs) Closing {
 	return Closing{AgeKnown: in.AgeKnown, AgeDays: in.AgeDays, SeenKnown: in.SeenKnown, SeenDays: in.SeenDays,
-		AgeNeutral: in.AgeNeutral, HalfLifeDays: in.HalfLifeDays, Company: in.Company}
+		AgeNeutral: in.AgeNeutral, UndatedBoard: in.UndatedBoard, HalfLifeDays: in.HalfLifeDays, Company: in.Company}
 }
 
 // ScoreWith ranks in by w. It is pure: the same inputs give the same Result,
@@ -338,6 +340,12 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 			fresh = DefaultNeutralFresh
 		}
 		fresh = max(fresh, floor)
+	case c.SeenKnown && c.UndatedBoard:
+		// The board omits posted dates, so an initial-crawl posting is not
+		// suspicious: give it a gentler assumed age than an isolated undated
+		// posting on a dated board, and still age it from when Vani first saw it.
+		assumed := undatedBoardHalfLives * half
+		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.SeenDays, 0))+assumed)/half)
 	case c.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a
 		// listed posting typically already is: a lower bound and a prior, so it

@@ -17,7 +17,6 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/digest"
-	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/jobview"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
@@ -643,13 +642,23 @@ func notRun(rep semanticReport, why string, err error) semanticReport {
 }
 
 // warmOrder is the order a warm embeds in, for a cfg: the best Score first
-// (jobinsight.Score with no semantic reading, the rank context the advance
+// (RankContext.OrderOf with no semantic reading, the rank context the advance
 // phase and kbmatch's candidates use, so the posting most worth reading is
 // scored first), freshness as the tiebreak. Order only (Rule 7): a warm that
 // the budget cuts short leaves the lowest-ranked postings for the next one.
 func warmOrder(cfg config.Config) []orderOption {
-	rules, titleRank := rankRules(cfg)
-	return []orderOption{withWarmPriority(), withAgeNeutral(jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies)), withRank(rules, titleRank), withEscalation(rankEscalateBelowP(cfg))}
+	return warmOrderFor(cfg, "", nil, nil)
+}
+
+// warmOrderFor is warmOrder backed by the shared RankContext factory so warm
+// ordering and vector-log eviction priorities apply fitted weights, calibration,
+// user marks, kbmatch, and manual readings alongside config rules.
+func warmOrderFor(cfg config.Config, stateDir string, mk map[posting.Key]marks.Mark, warnf func(string, ...any)) []orderOption {
+	built := newRankContext(cfg, stateDir, nil, mk, rankContextOpts{IncludeSemantic: false})
+	if warn := built.warningString(); warn != "" && warnf != nil {
+		warnf("warm order: %s", warn)
+	}
+	return []orderOption{withWarmPriority(), withRankContext(built.rc)}
 }
 
 // warmDocs are the postings the Jobs views can list (kept, or marked). With no
@@ -681,7 +690,12 @@ func warmRecords(recs []ledger.Record, mk map[posting.Key]marks.Mark, opts ...or
 // chunk-vector log keeps their vectors by: the same Score that ordered them, so
 // what a warm embeds first is what a full log evicts last.
 func warmRanked(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.Config) ([]semantic.Doc, map[string]float64) {
-	todo, scores := warmRecords(recs, mk, warmOrder(cfg)...)
+	return warmRankedIn(recs, mk, cfg, "", nil)
+}
+
+// warmRankedIn is warmRanked using stateDir for kbmatch and manual lookups.
+func warmRankedIn(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.Config, stateDir string, warnf func(string, ...any)) ([]semantic.Doc, map[string]float64) {
+	todo, scores := warmRecords(recs, mk, warmOrderFor(cfg, stateDir, mk, warnf)...)
 	return recordDocs(todo), vectorRanks(todo, scores)
 }
 
@@ -733,7 +747,7 @@ func openScoreCache(emb semantic.Embedder, p semantic.Profile, dir string) (m *s
 // owner's knowledge base and caches the scores under stateDir. It never returns
 // an error: whatever stopped it is in the report.
 func warmSemantic(ctx context.Context, cfg config.Config, stateDir string, recs []ledger.Record, mk map[posting.Key]marks.Mark, max int) semanticReport {
-	docs, ranks := warmRanked(recs, mk, cfg)
+	docs, ranks := warmRankedIn(recs, mk, cfg, stateDir, nil)
 	return warmSemanticWith(ctx, cfg, stateDir, docs, ranks, max)
 }
 
@@ -820,16 +834,17 @@ func postAdvanceBudget(limit int, pre *semanticReport) int {
 }
 
 // preAdvanceDocs are the live postings the title rule would not drop: the ones
-// the advance phase may hand to the decision model. They go freshest first, or
-// by warmOrder's opts best Score first.
-func preAdvanceDocs(recs []ledger.Record, drop func(ledger.Record) bool, opts ...orderOption) []semantic.Doc {
+// the advance phase may hand to the decision model. They go in titleRank and
+// opts order (matching advancePlan when called with titleRank, warmOrderFor,
+// and withUSFirst).
+func preAdvanceDocs(recs []ledger.Record, drop func(ledger.Record) bool, titleRank func(posting.Posting) int, opts ...orderOption) []semantic.Doc {
 	var todo []ledger.Record
 	for _, r := range recs {
 		if r.Status == posting.Live && (drop == nil || !drop(r)) {
 			todo = append(todo, r)
 		}
 	}
-	orderAdvance(todo, recs, nil, opts...)
+	orderAdvance(todo, recs, titleRank, opts...)
 	return recordDocs(todo)
 }
 
@@ -841,15 +856,28 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 	if !w.cfg.SemanticOn() || ctx.Err() != nil {
 		return
 	}
+	w.mu.Lock()
+	usFirst := w.tuned.USFirst || w.cfg.AdvanceUSFirst
+	w.mu.Unlock()
+	rank := w.titleRank()
+
 	// The live set (what a compaction of the vector log keeps first) is every
 	// browsable posting, ranked by Score, so it needs the marks. Marks that cannot
 	// be read give no live set at all, never a partial one: the log then evicts by
 	// age alone rather than treat a marked posting as closed.
-	var ranks map[string]float64
-	if mk, err := marks.ReadMarks(marks.Dir(w.stateDir)); err == nil {
-		_, ranks = warmRanked(recs, mk, w.cfg)
+	mk, merr := marks.ReadMarks(marks.Dir(w.stateDir))
+	if merr != nil {
+		w.warnf("before advance: marks could not be read: %s", oneLine(merr.Error(), maxStageNote))
+		mk = nil
 	}
-	rep := warmSemanticWith(ctx, w.cfg, w.stateDir, preAdvanceDocs(recs, drop, warmOrder(w.cfg)...), ranks, preAdvanceBudget(w.cfg.SemanticWarmLimit()))
+	warmOpts := warmOrderFor(w.cfg, w.stateDir, mk, w.warnf)
+	var ranks map[string]float64
+	if merr == nil {
+		todo, scores := warmRecords(recs, mk, warmOpts...)
+		ranks = vectorRanks(todo, scores)
+	}
+	preOpts := append(append([]orderOption(nil), warmOpts...), withUSFirst(usFirst))
+	rep := warmSemanticWith(ctx, w.cfg, w.stateDir, preAdvanceDocs(recs, drop, rank, preOpts...), ranks, preAdvanceBudget(w.cfg.SemanticWarmLimit()))
 	w.mu.Lock()
 	w.semPre = &rep
 	w.mu.Unlock()
@@ -864,18 +892,12 @@ func (w *wired) advanceOrder() orderOption {
 	if !w.cfg.SemanticOn() {
 		return nil
 	}
-	m, warning := semanticLookup(w.cfg, w.stateDir)
-	if warning != "" {
-		w.warnf("advance order: %s", warning)
+	mk := readMarksForRanking(w.stateDir, w.warnf)
+	built := newRankContext(w.cfg, w.stateDir, nil, mk, rankContextOpts{IncludeSemantic: true})
+	if warn := built.warningString(); warn != "" {
+		w.warnf("advance order: %s", warn)
 	}
-	neutral := jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
-	rules, titleRank := rankRules(w.cfg)
-	return func(s *orderSettings) {
-		withSemantic(semanticRank(m))(s)
-		withAgeNeutral(neutral)(s)
-		withRank(rules, titleRank)(s)
-		withEscalation(rankEscalateBelowP(w.cfg))(s)
-	}
+	return withRankContext(built.rc)
 }
 
 // warmSemanticDocs scores up to max of docs, naming no live set for the
@@ -1016,53 +1038,53 @@ func semanticRank(m *semantic.Matcher) func(ledger.Record) (float64, bool) {
 // digestOptions are the digest's ranking inputs for cfg; the warning is for the
 // caller to print.
 func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) {
-	m, warning := semanticLookup(cfg, stateDir)
-	rules, titleRank := rankRules(cfg)
-	kb, kbWarning := kbmatchLookup(cfg, stateDir)
-	weights, _, weightsWarning := rankWeights(cfg)
-	manual, manualWarning := manualLookup(stateDir)
-	for _, w := range []string{kbWarning, weightsWarning, manualWarning} {
-		if w == "" {
-			continue
-		}
-		if warning != "" {
-			warning += "; "
-		}
-		warning += w
-	}
-	return digest.Options{Semantic: semanticRank(m), Rules: rules, TitleRank: titleRank, KBMatch: kb,
-		AgeNeutral: jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies), HalfLifeDays: jobinsight.DefaultScoreHalfLifeDays,
-		Weights: weights, EscalateBelowP: rankEscalateBelowP(cfg), Manual: manual, TopOpen: cfg.DigestTopOpen(), ExploreBelowFold: cfg.DigestExploreBelowFold(),
-		ExploreDropped: cfg.DigestExploreDropped(), StaleBoards: readStaleBoardPrefixes(stateDir, cfg.Watchlist, now()),
-		WatchedBoards: pipeline.WatchedPrefixSet(cfg.Watchlist), PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
-		TopOpenMaxAge: cfg.DigestTopOpenMaxAge(), Companies: samecompany.NewCompanies(cfg.Watchlist)}, warning
+	built := newRankContext(cfg, stateDir, nil, nil, rankContextOpts{IncludeSemantic: true})
+	return digest.Options{
+		Semantic:            built.rc.Semantic,
+		Rules:               built.rc.DropRules,
+		TitleRank:           built.rc.TitleRank,
+		KBMatch:             built.rc.KBMatch,
+		AgeNeutral:          built.rc.AgeNeutral,
+		HalfLifeDays:        built.rc.HalfLifeDays,
+		Weights:             built.rc.Weights,
+		EscalateBelowP:      built.rc.EscalateBelowP,
+		Manual:              built.rc.Manual,
+		TopOpen:             cfg.DigestTopOpen(),
+		ExploreBelowFold:    cfg.DigestExploreBelowFold(),
+		ExploreDropped:      cfg.DigestExploreDropped(),
+		StaleBoards:         readStaleBoardPrefixes(stateDir, cfg.Watchlist, now()),
+		WatchedBoards:       pipeline.WatchedPrefixSet(cfg.Watchlist),
+		PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
+		TopOpenMaxAge:       cfg.DigestTopOpenMaxAge(),
+		Companies:           samecompany.NewCompanies(cfg.Watchlist),
+	}, built.warningString()
 }
 
-// attachSemantic opens the lookup matcher into in (jobsinsight.go newInsight)
-// and points the ranking at it. A failure is a warning on the listing and
-// leaves semantic unknown.
+// attachSemantic opens the lookup matcher into in and wires in.rc.Semantic.
 func (in *insight) attachSemantic(cfg config.Config, stateDir string, profile profileFunc) {
+	fn, warning := in.attachSemanticLookup(cfg, stateDir, profile)
+	in.warn(warning)
+	in.rc.Semantic = fn
+}
+
+// attachSemanticLookup opens the lookup matcher into in (jobsinsight.go
+// newInsightWith) and returns the RankContext.Semantic callback and any warning.
+// A failure leaves semantic unknown.
+func (in *insight) attachSemanticLookup(cfg config.Config, stateDir string, profile profileFunc) (func(ledger.Record) (float64, bool), string) {
 	var kept *semantic.Lookups
 	if in.res != nil {
 		kept = &in.res.lookups
 	}
 	m, warning := semanticLookupKept(cfg, stateDir, kept, profile)
-	if warning != "" {
-		if in.info.Warning != "" {
-			in.info.Warning += "; "
-		}
-		in.info.Warning += warning
-	}
 	in.sem = m
 	if m == nil {
-		in.rc.Semantic = nil
-		return
+		return nil, warning
 	}
 	// semanticRank's rule over the memoized match, which semanticInto shares.
-	in.rc.Semantic = func(r ledger.Record) (float64, bool) {
+	return func(r ledger.Record) (float64, bool) {
 		mt, ok := in.semanticMatch(r)
 		return mt.Score, ok && !mt.Thin
-	}
+	}, warning
 }
 
 // semanticInto fills j's semantic match when one is cached for r.

@@ -17,7 +17,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/localserver"
-	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -213,33 +212,16 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if len(todo) <= 1 {
 		return
 	}
-	mk, merr := marks.Read(marks.Dir(w.stateDir))
-	if merr != nil {
-		if w.warn != nil {
-			w.warnf("notes drain: marks unreadable, continuing without marks: %v", merr)
-		}
-		mk = nil
-	}
+	m := readMarkEntriesForRanking(w.stateDir, w.warnf)
 	var rc jobinsight.RankContext
-	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, mk); err == nil && in != nil {
+	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, m); err == nil && in != nil {
 		rc = in.rc
 	} else {
-		var marked map[posting.Key]marks.Mark
-		if len(mk) > 0 {
-			marked = make(map[posting.Key]marks.Mark, len(mk))
-			for k, e := range mk {
-				marked[k] = e.Mark
-			}
-		}
-		rc = jobinsight.NewRankContext(all, marked, now())
-		rc.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
-		rc.DropRules, rc.TitleRank = rankRules(w.cfg)
-		rc.EscalateBelowP = rankEscalateBelowP(w.cfg)
-		weights, _, warn := rankWeights(w.cfg)
-		rc.Weights = weights
-		if warn != "" && w.warn != nil {
+		built := newRankContext(w.cfg, w.stateDir, all, marksOnly(m), rankContextOpts{IncludeSemantic: true})
+		if warn := built.warningString(); warn != "" {
 			w.warnf("notes drain: %s", warn)
 		}
+		rc = built.rc
 	}
 	type rankKey struct {
 		known bool
