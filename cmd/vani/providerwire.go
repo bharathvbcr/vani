@@ -14,6 +14,8 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm/gemini"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/cover"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 )
 
 // budgetClock is the one clock the llm budget day comes from (a seam for tests).
@@ -79,7 +81,9 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm budget: %w", err)
 	}
-	return &budget.Provider{Inner: newPricedProvider(inner, w.cfg.LLM.Model, in, out), Ledger: l}, nil
+	ownerHeaders := cover.LetterheadLines(w.cfg.KB.BaseSelection, w.cfg.KB.Bank)
+	scrubbed := llmbackend.WrapScrubbing(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ownerHeaders)
+	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil
 }
 
 // pricedProvider meters the adapter at the configured prices for the configured

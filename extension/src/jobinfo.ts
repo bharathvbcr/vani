@@ -66,10 +66,99 @@ const RENDERED_DESCRIPTION = '[data-automation-id="jobPostingDescription"]';
 const RENDERED_ID = '[data-automation-id="requisitionId"] dd';
 // Description bodies of boards that render one, read when there is no JSON-LD posting
 // (modern Greenhouse's og:description is only the location) and they are longer.
-const DESCRIPTION_BODY = ".job__description, [class*='job__description'], .ashby-job-posting-description, .job-post-content, #content, [data-qa='job-description']";
-/** Interactive form/input subtrees stripped from fallback description wrappers (such as #content) so applicant inputs never enter job.description. */
-const FORM_SUBTREE = 'form, input, textarea, select, [role="textbox"], [contenteditable]';
-const FORM_TAGS: ReadonlySet<string> = new Set(["form", "input", "textarea", "select"]);
+// Specific posting containers are tried before the generic #content wrapper, which
+// frequently encloses both the posting and the application form or account chrome.
+const SPECIFIC_DESCRIPTION_BODY = ".job__description, [class*='job__description'], .ashby-job-posting-description, .job-post-content, [data-qa='job-description']";
+const GENERIC_DESCRIPTION_BODY = "#content";
+
+// Interactive form containers/controls, non-prose tags, and logged-in account chrome
+// stripped before extracting fallback description text from #content or generic containers.
+const EXCLUDED_TAGS: ReadonlySet<string> = new Set([
+  "form", "input", "textarea", "select", "option", "optgroup", "fieldset", "button",
+  "script", "style", "noscript", "template",
+  "nav", "header", "footer",
+]);
+const EXCLUDED_ROLES: ReadonlySet<string> = new Set(["form", "textbox", "navigation", "banner", "contentinfo"]);
+const ACCOUNT_CHROME_ATTR = /(?:^|[\s_-])(?:account(?:[-_ ]?(?:menu|bar|header|nav|info|badge|banner|dropdown|panel|controls))?|user[-_ ]?(?:menu|nav|info|bar|badge|avatar|profile)|profile[-_ ]?(?:menu|dropdown|badge|nav|bar)|signed[-_ ]?in|logged[-_ ]?in|sign[-_ ]?(?:in|out)|log[-_ ]?(?:in|out)|candidate[-_ ]?menu|applicant[-_ ]?menu)(?:$|[\s_-])/i;
+const EXCLUDED_DESCRIPTION_SELECTOR = [
+  "form", "input", "textarea", "select", "option", "optgroup", "fieldset", "button",
+  "script", "style", "noscript", "template",
+  "nav", "header", "footer",
+  '[role="form"]', '[role="textbox"]', '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
+  '[contenteditable]:not([contenteditable="false" i])',
+  '[id="account" i]', '[id*="account-menu" i]', '[id*="accountMenu" i]', '[id*="account-bar" i]', '[id*="accountBar" i]',
+  '[id*="user-menu" i]', '[id*="userMenu" i]', '[id*="user-profile" i]', '[id*="userProfile" i]', '[id*="logged-in" i]', '[id*="signed-in" i]',
+  '[class*="account-menu" i]', '[class*="accountMenu" i]', '[class*="account-bar" i]', '[class*="accountBar" i]',
+  '[class*="account-header" i]', '[class*="account-nav" i]', '[class*="account-info" i]', '[class*="account-badge" i]', '[class*="account-banner" i]', '[class*="account-dropdown" i]',
+  '[class*="user-menu" i]', '[class*="userMenu" i]', '[class*="user-nav" i]', '[class*="user-info" i]', '[class*="user-profile" i]', '[class*="userProfile" i]',
+  '[class*="profile-menu" i]', '[class*="profile-dropdown" i]', '[class*="profile-badge" i]',
+  '[class*="logged-in" i]', '[class*="signed-in" i]',
+  '[data-automation-id*="account" i]', '[data-automation-id*="signIn" i]', '[data-automation-id*="userMenu" i]', '[data-automation-id*="profile" i]',
+  '[data-testid*="account" i]', '[data-testid*="user-menu" i]', '[data-testid*="userMenu" i]', '[data-testid*="profile-menu" i]',
+  '[aria-label*="account" i]', '[aria-label*="user menu" i]', '[aria-label*="profile menu" i]', '[aria-label*="signed in" i]',
+].join(", ");
+
+function elementTag(el: Element): string {
+  const raw = (el as unknown as { tagName?: string; tag?: string }).tagName ?? (el as unknown as { tag?: string }).tag ?? "";
+  return raw.toLowerCase();
+}
+
+function isExcludedElement(el: Element): boolean {
+  if (EXCLUDED_TAGS.has(elementTag(el))) return true;
+  const role = el.getAttribute?.("role")?.trim().toLowerCase() ?? "";
+  if (role && EXCLUDED_ROLES.has(role)) return true;
+  const ce = el.getAttribute?.("contenteditable");
+  if (ce !== null && ce !== undefined && ce.toLowerCase() !== "false") return true;
+  for (const attr of ["id", "class", "data-automation-id", "data-testid", "aria-label"]) {
+    const val = el.getAttribute?.(attr);
+    if (val && ACCOUNT_CHROME_ATTR.test(val)) return true;
+  }
+  return false;
+}
+
+function collectSafeMockText(el: Element, chunks: string[], budget: { rem: number }): void {
+  if (budget.rem <= 0 || isExcludedElement(el)) return;
+  const kids = (el as unknown as { children?: readonly Element[] }).children;
+  if (Array.isArray(kids) && kids.length > 0) {
+    for (const child of kids) {
+      collectSafeMockText(child, chunks, budget);
+      if (budget.rem <= 0) return;
+    }
+    return;
+  }
+  const t = (el.textContent ?? "").slice(0, budget.rem);
+  if (t) {
+    chunks.push(t);
+    budget.rem -= t.length;
+  }
+}
+
+/**
+ * Extracts prose text from a fallback description container after removing interactive
+ * form elements (<form>, <input>, <textarea>, <select>, ...) and logged-in account chrome.
+ */
+function extractDescriptionText(el: Element | null, doc: Document): string {
+  if (!el || isExcludedElement(el)) return "";
+  if (typeof el.cloneNode === "function") {
+    const clone = el.cloneNode(true) as Element;
+    if (typeof clone.querySelectorAll === "function") {
+      for (const bad of Array.from(clone.querySelectorAll(EXCLUDED_DESCRIPTION_SELECTOR))) {
+        bad.remove();
+      }
+    }
+    if (typeof clone.innerHTML === "string" && clone.innerHTML !== "") {
+      return htmlToText(clone.innerHTML.slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
+    }
+    return clean((clone.textContent ?? "").slice(0, MAX_RENDERED_CHARS * 2)).slice(0, MAX_RENDERED_CHARS);
+  }
+  const chunks: string[] = [];
+  collectSafeMockText(el, chunks, { rem: MAX_RENDERED_CHARS * 2 });
+  return clean(chunks.join(" ")).slice(0, MAX_RENDERED_CHARS);
+}
+
+function findDescriptionBody(doc: Document): Element | null {
+  return doc.querySelector(SPECIFIC_DESCRIPTION_BODY) ?? doc.querySelector(GENERIC_DESCRIPTION_BODY);
+}
 /** Rendered text read from one element, so a huge page cannot stall a scan. */
 const MAX_RENDERED_CHARS = 200_000;
 
@@ -171,50 +260,6 @@ function renderedText(el: Element | null, doc: Document): string {
   return htmlToText((el.innerHTML ?? "").slice(0, MAX_RENDERED_CHARS * 4), doc).slice(0, MAX_RENDERED_CHARS);
 }
 
-/** Whether a DOM node (or lightweight test mock element) is a form or editable control subtree to exclude from posting prose. */
-function isFormSubtreeNode(node: unknown): boolean {
-  if (!node || typeof node !== "object") return false;
-  const el = node as { tagName?: string; tag?: string; getAttribute?: (n: string) => string | null };
-  const tag = (el.tagName ?? el.tag ?? "").toLowerCase();
-  if (FORM_TAGS.has(tag)) return true;
-  if (typeof el.getAttribute === "function") {
-    const role = el.getAttribute("role");
-    if (role !== null && role.toLowerCase() === "textbox") return true;
-    const ce = el.getAttribute("contenteditable");
-    if (ce !== null && ce.toLowerCase() !== "false") return true;
-  }
-  return false;
-}
-
-/** Collects text from a lightweight mock DOM tree without cloneNode, skipping form and editable subtrees. */
-function filteredMockText(node: unknown): string {
-  if (!node || typeof node !== "object" || isFormSubtreeNode(node)) return "";
-  const el = node as { children?: unknown[]; textContent?: string | null };
-  if (Array.isArray(el.children) && el.children.length > 0) {
-    return el.children.map(filteredMockText).filter(Boolean).join("\n");
-  }
-  return typeof el.textContent === "string" ? el.textContent : "";
-}
-
-/**
- * Reads posting prose from a fallback description wrapper (such as #content), excluding <form>, <input>, <textarea>,
- * <select>, [role="textbox"], and [contenteditable] subtrees so rendered application fields never leak into job.description.
- */
-function descriptionBodyText(el: Element | null, doc: Document): string {
-  if (!el || isFormSubtreeNode(el)) return "";
-  if (typeof el.cloneNode === "function" && typeof el.querySelectorAll === "function") {
-    const clone = el.cloneNode(true) as Element;
-    for (const bad of Array.from(clone.querySelectorAll(FORM_SUBTREE))) {
-      if (isFormSubtreeNode(bad) && typeof bad.remove === "function") bad.remove();
-    }
-    if (typeof clone.innerHTML === "string" && clone.innerHTML !== "") {
-      return renderedText(clone, doc);
-    }
-    return clean(clone.textContent).slice(0, MAX_RENDERED_CHARS);
-  }
-  return filteredMockText(el).replace(/[ \t\f\v]+/g, " ").replace(/\n\s*\n+/g, "\n").trim().slice(0, MAX_RENDERED_CHARS);
-}
-
 /** A title and enough description to rate: anything less is not a posting read from this page. */
 export function isReadableJob(j: JobInfo): boolean {
   return j.title.trim() !== "" && j.description.trim().length >= MIN_JOB_DESCRIPTION;
@@ -226,7 +271,7 @@ export function isReadableJob(j: JobInfo): boolean {
  * description. A read is reused only while this is unchanged.
  */
 export function postingKey(doc: Document, href: string): string {
-  const body = doc.querySelector(RENDERED_DESCRIPTION) ?? doc.querySelector(DESCRIPTION_BODY);
+  const body = doc.querySelector(RENDERED_DESCRIPTION) ?? findDescriptionBody(doc);
   const ld = doc.querySelectorAll('script[type="application/ld+json"]').length;
   const bodyText = body?.textContent ?? "";
   const meta = (p: string) => doc.querySelector(`meta[property="${p}"]`)?.getAttribute("content") ?? "";
@@ -324,7 +369,14 @@ export function readJobInfo(doc: Document, ctx: JobReadContext = {}): JobInfo {
   // The rendered posting (Workday) replaces a shorter description. A generic description
   // body only stands in for og/meta text (modern Greenhouse's og:description is only the
   // location), never for a JSON-LD posting: a wrapper such as #content can hold a whole form.
-  const bodies = jp ? [renderedBody] : [renderedBody, descriptionBodyText(doc.querySelector(DESCRIPTION_BODY), doc)];
+  // Even when falling back to a description body or #content, interactive form nodes and
+  // logged-in account chrome are stripped before reading text.
+  let fallbackBody = "";
+  if (!jp) {
+    fallbackBody = extractDescriptionText(doc.querySelector(SPECIFIC_DESCRIPTION_BODY), doc)
+      || extractDescriptionText(doc.querySelector(GENERIC_DESCRIPTION_BODY), doc);
+  }
+  const bodies = jp ? [renderedBody] : [renderedBody, fallbackBody];
   for (const body of bodies) {
     if (body.length > description.length) description = body;
   }

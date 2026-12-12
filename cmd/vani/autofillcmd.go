@@ -16,6 +16,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/contacts"
+	"github.com/bharathvbcr/Vani/internal/cover"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
@@ -222,6 +223,7 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 		if err != nil {
 			return nil, model, agentcli.CodeOf(err), err
 		}
+		p = llmbackend.WrapScrubbing(p, cover.LetterheadLines(cfg.KB.BaseSelection, cfg.KB.Bank))
 		return turnAsker(p, model, func(ctx context.Context) context.Context { return ctx }), model, "", nil
 	case config.AutofillManvi:
 		if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
