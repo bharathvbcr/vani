@@ -289,24 +289,29 @@ function settle(el: Element): Promise<void> {
  * can take the write and put its own state back a moment later, and the field then looks empty
  * while Fill reports it filled. `kept` says whether what the field holds now is a value the page
  * accepted. A reverted write is retried once the other way (setTextAsTyped); a second revert is
- * "lost", never "kept". "empty": the control itself refused the text (a number box given letters).
+ * "lost", never "kept". "empty": the control itself refused the text (a number box given letters). "drafted": a draft
+ * (insertDraft) took the field before the retry, which is then never written.
  *
  * In a hidden tab the check after a write is one turn of the event loop (see settle), too short for a page that
  * reverts in a timer or a frame. A "kept" there is only provisional: `recheck` reads the field again, and the
  * caller calls it once the whole pass is done (confirmLate), after one bounded wait shared by every field, so a
  * revert that lands later is reported "manual", never "filled".
  */
-interface WriteResult { verdict: "kept" | "empty" | "lost"; recheck?: () => boolean }
+interface WriteResult { verdict: "kept" | "empty" | "lost" | "drafted"; recheck?: () => boolean }
 
 async function writeKept(
   el: HTMLInputElement | HTMLTextAreaElement, v: string, kept: (now: string, wrote: string, before: string) => boolean,
 ): Promise<WriteResult> {
   const before = el.value;
+  const draft0 = draftSeq;
   let wrote = setText(el, v);
   if (wrote === "") return { verdict: "empty" };
   await settle(el);
   let ok = kept(el.value, wrote, before);
   if (!ok) {
+    // A draft inserted while the write settled owns the field now: retrying would write over it. Fill stops and leaves the
+    // draft as insertDraft left it (no fill record, tags and outline kept), as remember() does for a draft that comes later.
+    if ((draftAt.get(el) ?? 0) > draft0) return { verdict: "drafted" };
     wrote = setTextAsTyped(el, v);
     if (wrote === "") return { verdict: "empty" };
     await settle(el);
@@ -1824,9 +1829,11 @@ export function clearMarks(root: ParentNode = document, opts: { forget?: boolean
 
 type Result = { ok: boolean; review?: boolean; meaning?: true; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; /** The options a combobox showed while it was filled. */ options?: number; retryable?: boolean; recheck?: () => boolean };
 
-/** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it. */
+/** A write that was not kept is "manual" (never filled); one the control itself refused has no option for it; one a draft took over is "has_value". */
 function keptResult(w: WriteResult): Result {
   if (w.verdict === "kept") return { ok: true, ...(w.recheck ? { recheck: w.recheck } : {}) };
+  // A draft took the field while Fill waited to retry: the field holds a value that is not Fill's, as one that already held one.
+  if (w.verdict === "drafted") return { ok: false, reason: "has_value" };
   return w.verdict === "lost" ? { ok: false, reason: "manual", detail: KEPT_NOT } : { ok: false, reason: "no_option" };
 }
 

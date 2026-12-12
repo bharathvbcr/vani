@@ -1190,6 +1190,51 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     expect(undoCount()).toBe(1); // Undo puts back Colour only, never the draft
   });
 
+  // Review of 16f50958: an overwrite Fill writes, and a draft lands while the write settles. When what the draft leaves reads as
+  // a revert (here it reads the same as the field held before), Fill used to retry its write over the draft; the guard in
+  // remember() then left the retry unrecorded, so the field held Fill's value, its draft tags expected the draft (readback
+  // failed) and Undo did not know the write. Fill now stops before the retry: the draft keeps the field.
+  test("a draft inserted while an overwrite Fill settles is never written over by the retry", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) return;
+      drafted = true;
+      setTimeout(() => { expect(insertDraft(r, "Original", { overwrite: true })).toMatchObject({ filled: true }); }, 5);
+    });
+    const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
+    expect(out).toMatchObject({ filled: false, reason: "has_value" });
+    expect(el.value).toBe("Original");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(el.attrs["data-vani-draft-text"]).toBe("Original");
+    expect(el.attrs["data-vani-fill"]).toBe("review"); // the draft's outline, not Fill's
+    expect(held(r)).toBeUndefined();
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(0);
+  });
+
+  test("a page that puts the old value back while an overwrite Fill settles, with no draft, is still retried and recorded", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    const kinds: Array<string | undefined> = [];
+    el.on("input", e => {
+      kinds.push(e.inputType);
+      if (kinds.length === 1) setTimeout(() => { el.value = "Original"; }, 5);
+    });
+    const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
+    expect(out).toMatchObject({ filled: true, key: "why us" });
+    expect(kinds).toEqual([undefined, "insertText"]); // the plain write, then the retry as typing
+    expect(el.value).toBe("Saved");
+    expect(el.attrs["data-vani-draft"]).toBeUndefined();
+    expect(held(r)).toEqual({ key: "why us", review: false });
+    expect(undoCount()).toBe(1);
+  });
+
   test("a field with no record, or a record for another control, is never claimed", () => {
     expect(filledBy(undefined, ["x"])).toBeUndefined();
     expect(filledBy(new FakeEl(new FakeDoc(), "input") as unknown as Element, ["x"])).toBeUndefined();
