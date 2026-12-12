@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/localserver"
+	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -207,19 +208,38 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 }
 
 // orderNotesDrain sorts budget-deferred scored postings by relevance
-// descending, then jobinsight.Score descending, preserving ledger order on ties.
+// descending, then priority score descending, preserving ledger order on ties.
 func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if len(todo) <= 1 {
 		return
 	}
+	mk, merr := marks.Read(marks.Dir(w.stateDir))
+	if merr != nil {
+		if w.warn != nil {
+			w.warnf("notes drain: marks unreadable, continuing without marks: %v", merr)
+		}
+		mk = nil
+	}
 	var rc jobinsight.RankContext
-	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, nil); err == nil && in != nil {
+	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, mk); err == nil && in != nil {
 		rc = in.rc
 	} else {
-		rc = jobinsight.NewRankContext(all, nil, now())
+		var marked map[posting.Key]marks.Mark
+		if len(mk) > 0 {
+			marked = make(map[posting.Key]marks.Mark, len(mk))
+			for k, e := range mk {
+				marked[k] = e.Mark
+			}
+		}
+		rc = jobinsight.NewRankContext(all, marked, now())
 		rc.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 		rc.DropRules, rc.TitleRank = rankRules(w.cfg)
 		rc.EscalateBelowP = rankEscalateBelowP(w.cfg)
+		weights, _, warn := rankWeights(w.cfg)
+		rc.Weights = weights
+		if warn != "" && w.warn != nil {
+			w.warnf("notes drain: %s", warn)
+		}
 	}
 	type rankKey struct {
 		known bool
@@ -228,7 +248,7 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	}
 	keys := make(map[posting.Key]rankKey, len(todo))
 	for _, r := range todo {
-		res := jobinsight.Score(jobinsight.InputsFor(r, rc))
+		res := rc.OrderOf(r)
 		keys[r.Key] = rankKey{
 			known: res.RelevanceKnown > 0,
 			rel:   res.Relevance,
