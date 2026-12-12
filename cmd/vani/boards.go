@@ -193,6 +193,8 @@ func listBoards(ctx context.Context, watchlist []sources.Board, srcs map[posting
 			if errors.Is(res.err, srcutil.ErrRateLimited) {
 				e.Outcome = boardRateLimited
 				next = "left unchanged, will retry next run"
+			} else if errors.Is(res.err, srcutil.ErrBoardNotFound) {
+				e.BoardNotFound = true
 			}
 			// A later board can cancel the run after this listing returned, and a
 			// single board's HTTP timeout wraps context.DeadlineExceeded while the

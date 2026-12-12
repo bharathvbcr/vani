@@ -5,17 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
+	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 )
 
 // foldNotes is one run's reconcile of b after the adapter reported notes: a
@@ -300,4 +305,195 @@ func TestBoardFetchShortfall(t *testing.T) {
 			t.Errorf("%+v: shortfall %d, want %d", tc.f, got, tc.want)
 		}
 	}
+}
+
+// End-to-end wiring test: readBoards executes the real Remote OK adapter and
+// its Report hook through an injected srctest.Doer (zero network access),
+// propagating Windowed=true into reconcileBoard and the run record.
+func TestReadBoardsWindowedAdapterEndToEnd(t *testing.T) {
+	l := newTestLedger(t)
+	b := sources.Board{ATS: posting.RemoteOK, Token: remoteok.Token, Company: "Remote OK"}
+	t0 := time.Now().Add(-24 * time.Hour).UTC()
+	var keys []posting.Key
+	for i := 1; i <= 10; i++ {
+		id := strconv.Itoa(1000 + i)
+		k, err := posting.RemoteOKKey(b.Token, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := posting.Posting{Key: k, ATS: posting.RemoteOK, Company: "Acme", Title: fmt.Sprintf("Role %s", id), Description: "Body", URL: "https://remoteok.com/remote-jobs/role-" + id}
+		if err := l.Append(context.Background(), ledger.Event{V: ledger.SchemaVersion, At: t0, Key: k, Status: posting.Live, Posting: &p}); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+
+	body := `[{"legal":"API Terms of Service"},` +
+		`{"id":"1001","epoch":1794735000,"company":"Acme","position":"Role 1001","description":"<p>Body</p>","url":"https://remoteok.com/remote-jobs/role-1001"},` +
+		`{"id":"1002","epoch":1794735000,"company":"Acme","position":"Role 1002","description":"<p>Body</p>","url":"https://remoteok.com/remote-jobs/role-1002"}]`
+	d := srctest.New(map[string]srctest.Reply{
+		"https://remoteok.com/api": {Status: 200, Body: []byte(body)},
+	})
+
+	cfg := config.Default()
+	cfg.Watchlist = []sources.Board{b}
+	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
+	w.watch(cfg.Watchlist, time.Now())
+
+	counts, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Configured != 1 || counts.Read != 1 {
+		t.Fatalf("counts = %+v, want 1/1", counts)
+	}
+	if got := d.URLs(); len(got) != 1 || got[0] != "https://remoteok.com/api" {
+		t.Fatalf("requests = %v", got)
+	}
+	if w.boards == nil || w.boards.Windowed != 1 || w.boards.Mass != 0 || len(w.boards.Items) != 1 {
+		t.Fatalf("boards report = %+v", w.boards)
+	}
+	if it := w.boards.Items[0]; !it.Windowed || it.Short != 0 || it.Outcome != boardRead {
+		t.Fatalf("item = %+v, want Windowed=true Short=0 Outcome=read", it)
+	}
+	// An absent posting is held via ReconcileWindow (MassShortKey="short"), not mass-marked.
+	r, ok := l.Get(keys[9])
+	if !ok || r.Status != posting.Live || r.MissedRuns != 1 || r.Annotations[pipeline.MassShortKey] != "short" {
+		t.Fatalf("absent posting = %+v (ok=%v)", r, ok)
+	}
+}
+
+// End-to-end wiring test: readBoards executes the real Greenhouse adapter
+// through srctest.Doer across a 404 (ErrBoardNotFound) -> 429 (rate limited)
+// -> 200 (recovery) sequence, verifying sticky GoneSince persistence, status
+// goneAdvice output, and clearing on recovery.
+func TestReadBoardsGoneAdapterStickyAndRecoveryEndToEnd(t *testing.T) {
+	l := newTestLedger(t)
+	state := t.TempDir()
+	b := sources.Board{ATS: posting.Greenhouse, Token: "gonecorp", Company: "GoneCorp"}
+	cfg := config.Default()
+	cfg.Watchlist = []sources.Board{b}
+	const ghURL = "https://boards-api.greenhouse.io/v1/boards/gonecorp/jobs?content=true"
+
+	runWith := func(d egress.Doer) *wired {
+		t.Helper()
+		w := &wired{cfg: cfg, stateDir: state, led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
+		w.watch(cfg.Watchlist, time.Now())
+		if _, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+
+	// Run 1: 404 -> BoardNotFound=true and sticky GoneSince persisted in health.json.
+	w1 := runWith(srctest.New(map[string]srctest.Reply{ghURL: {Status: 404}}))
+	if len(w1.boards.Items) != 1 || !w1.boards.Items[0].BoardNotFound || w1.boards.Items[0].Outcome != boardFailed {
+		t.Fatalf("run 1 items = %+v", w1.boards.Items)
+	}
+	doc1, ok, warn := loadBoardHealth(boardHealthPath(state))
+	if !ok || warn != "" || doc1.Boards["gh:gonecorp"].GoneSince.IsZero() {
+		t.Fatalf("run 1 health: ok=%v warn=%q rec=%+v", ok, warn, doc1.Boards["gh:gonecorp"])
+	}
+	goneAt := doc1.Boards["gh:gonecorp"].GoneSince
+
+	// Run 2: 429 -> Outcome=rate_limited, but GoneSince stays sticky.
+	// Retry-After past the board retry budget fails fast without sleeping.
+	w2 := runWith(srctest.New(map[string]srctest.Reply{
+		ghURL: {Status: 429, Header: http.Header{"Retry-After": {"99999"}}},
+	}))
+	if len(w2.boards.Items) != 1 || w2.boards.Items[0].Outcome != boardRateLimited || w2.boards.Items[0].BoardNotFound {
+		t.Fatalf("run 2 items = %+v", w2.boards.Items)
+	}
+	doc2, ok, _ := loadBoardHealth(boardHealthPath(state))
+	if !ok || !doc2.Boards["gh:gonecorp"].GoneSince.Equal(goneAt) {
+		t.Fatalf("run 2 lost sticky GoneSince: %+v", doc2.Boards["gh:gonecorp"])
+	}
+	// Once past boardStaleAfter, vani status still prints goneAdvice.
+	e := &env{stateDir: state}
+	future := time.Now().Add(boardStaleAfter + time.Hour)
+	lines := strings.Join(boardHealthLines(e.boardHealthFacet(cfg, future), future), "\n")
+	if !strings.Contains(lines, "the ATS no longer has this board") || !strings.Contains(lines, "vani watchlist remove --ats gh --token gonecorp") {
+		t.Fatalf("status missing goneAdvice:\n%s", lines)
+	}
+
+	// Run 3: after the host cooldown expires, 200 with a valid job clears sticky GoneSince.
+	_ = os.Remove(filepath.Join(state, "hosts", "cooldown.json"))
+	d3 := srctest.NewFunc(func(req srctest.Request) (srctest.Reply, bool) {
+		if req.URL == ghURL {
+			return srctest.Reply{Status: 200, Body: []byte(`{"jobs":[{"id":42,"title":"Backend Engineer","absolute_url":"https://job-boards.greenhouse.io/gonecorp/jobs/42","content":"<p>Build systems.</p>"}]}`)}, true
+		}
+		// Greenhouse structured pay check for job 42.
+		return srctest.Reply{Status: 404}, true
+	})
+	w3 := runWith(d3)
+	if len(w3.boards.Items) != 1 || w3.boards.Items[0].Outcome != boardRead {
+		t.Fatalf("run 3 items = %+v", w3.boards.Items)
+	}
+	doc3, ok, _ := loadBoardHealth(boardHealthPath(state))
+	if !ok || !doc3.Boards["gh:gonecorp"].GoneSince.IsZero() {
+		t.Fatalf("run 3 did not clear GoneSince: %+v", doc3.Boards["gh:gonecorp"])
+	}
+}
+
+// End-to-end wiring test: when readBoards is given a non-*egress.Client Doer,
+// Apple uses the injected Doer (without constructing a real *egress.Client),
+// and careers-page boards are safely disabled unless pageSourceFn is provided.
+func TestReadBoardsAppleAndPageWithInjectedDoer(t *testing.T) {
+	l := newTestLedger(t)
+	cfg := config.Default()
+	cfg.Watchlist = []sources.Board{
+		{ATS: posting.Apple, Token: "apple", Company: "Apple", Searches: []string{"systems"}},
+		{ATS: posting.Page, Token: "example", Company: "Example", URL: "https://example.test/jobs"},
+	}
+	d := srctest.NewFunc(func(req srctest.Request) (srctest.Reply, bool) {
+		return srctest.Reply{Status: 404}, true
+	})
+
+	// Without pageSourceFn: Apple hits srctest.Doer (404 -> BoardNotFound),
+	// Page is disabled with a warning and skipped.
+	warn := &bytes.Buffer{}
+	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: warn, live: &liveNote{}}
+	w.watch(cfg.Watchlist, time.Now())
+	if _, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.URLs()) == 0 || !strings.Contains(d.URLs()[0], "jobs.apple.com") {
+		t.Fatalf("Apple did not use injected Doer: %v", d.URLs())
+	}
+	if !strings.Contains(warn.String(), "careers-page boards disabled") {
+		t.Fatalf("expected page disabled warning, got:\n%s", warn.String())
+	}
+	if len(w.boards.Items) != 2 || w.boards.Items[1].Outcome != boardSkipped {
+		t.Fatalf("items = %+v", w.boards.Items)
+	}
+
+	// With pageSourceFn: custom page source is wired and stopped.
+	stopped := false
+	w2 := &wired{
+		cfg:      cfg,
+		stateDir: t.TempDir(),
+		led:      l,
+		warn:     &bytes.Buffer{},
+		live:     &liveNote{},
+		pageSourceFn: func(_ context.Context, _ egress.Doer) (sources.Source, func(), error) {
+			return stubSource{ats: posting.Page}, func() { stopped = true }, nil
+		},
+	}
+	w2.watch(cfg.Watchlist, time.Now())
+	if _, err := w2.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !stopped {
+		t.Fatal("pageSourceFn stop callback was not called")
+	}
+	if len(w2.boards.Items) != 2 || w2.boards.Items[1].Outcome != boardRead {
+		t.Fatalf("items with pageSourceFn = %+v", w2.boards.Items)
+	}
+}
+
+type stubSource struct{ ats posting.ATS }
+
+func (s stubSource) ATS() posting.ATS { return s.ats }
+func (s stubSource) List(context.Context, sources.Board) ([]posting.Posting, error) {
+	return nil, nil
 }

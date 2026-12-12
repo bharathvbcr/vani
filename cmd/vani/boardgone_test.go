@@ -8,6 +8,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
 )
 
@@ -90,4 +91,20 @@ func TestEmptyBoardLineSaysWhenUnknownReadsEmpty(t *testing.T) {
 		t.Errorf("empty names: %q", empty)
 	}
 	_ = sources.Board{}
+}
+
+// TestUnknownReadsEmptyNoteParity verifies that unknownReadsEmptyNote stays in
+// sync with adapter-owned silent-empty constants (currently SmartRecruiters'
+// UnknownCompanyReadsEmpty) and carries no blank notes.
+func TestUnknownReadsEmptyNoteParity(t *testing.T) {
+	if smartrecruiters.UnknownCompanyReadsEmpty {
+		if note := unknownReadsEmptyNote[posting.SmartRecruiters]; note == "" {
+			t.Fatal("smartrecruiters.UnknownCompanyReadsEmpty is true, but unknownReadsEmptyNote has no entry")
+		}
+	}
+	for ats, note := range unknownReadsEmptyNote {
+		if strings.TrimSpace(note) == "" {
+			t.Errorf("unknownReadsEmptyNote[%q] is blank", ats)
+		}
+	}
 }
