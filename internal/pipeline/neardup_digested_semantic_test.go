@@ -275,6 +275,56 @@ func TestNearDupDigestedSemanticBuildBudgetExhaustion(t *testing.T) {
 	}
 }
 
+// A candidate walk too short to reach the 256-candidate budget check, but
+// that runs past the digested budget, still visited every candidate: its best
+// is the real best and is annotated. The spent budget then skips the next
+// posting before its search starts. The stage clock jumps past the budget while
+// the second posting's own vector is read, so its walk runs entirely over
+// budget.
+func TestNearDupDigestedSemanticWalkPastBudgetKeepsCompleteAnswer(t *testing.T) {
+	l := openLedger(t)
+	for i := range 5 {
+		ndPut(t, l, boardKey(t, "gh", fmt.Sprintf("emp-%03d", i)), fmt.Sprintf("EmpCo%d", i),
+			fmt.Sprintf("Role %d", i), "Austin, TX, USA", words(fmt.Sprintf("empword%d", i), 80),
+			t0.Add(time.Duration(i)*time.Second), posting.Digested)
+	}
+	oldest := ndPut(t, l, boardKey(t, "dc", "dice-0"), "StaffingZ", "Unmatched Z", "Austin, TX, USA", words("dicez", 80), t1.Add(-time.Minute), posting.Digested)
+	older := ndPut(t, l, boardKey(t, "dc", "dice-1"), "StaffingA", "Unmatched A", "Austin, TX, USA", words("dicea", 80), t1, posting.Digested)
+	newer := ndPut(t, l, boardKey(t, "dc", "dice-2"), "StaffingB", "Unmatched B", "Austin, TX, USA", words("diceb", 80), t1.Add(time.Minute), posting.Digested)
+
+	clk := newStepClock()
+	var queries int
+	cached := func(title, _ string) ([]float32, bool) {
+		if strings.HasPrefix(title, "Unmatched ") {
+			if queries++; queries == 2 {
+				clk.jump(2 * time.Hour)
+			}
+		}
+		return []float32{1, 0, 0}, true
+	}
+	rep := annotate(t, l, t1, NearDupOptions{
+		Deadline:                 100 * time.Hour,
+		DigestedSimilarityBudget: time.Hour,
+		CachedVector:             cached,
+		clock:                    clk.now,
+	})
+	if rep.Partial || queries != 2 {
+		t.Fatalf("queries=%d report=%+v", queries, rep)
+	}
+	if rep.DigestedSemanticCandidates != 2 || rep.DigestedSimilaritySkipped != 1 {
+		t.Fatalf("want two complete walks annotated and the third posting skipped, got %+v", rep)
+	}
+	want := string(boardKey(t, "gh", "emp-000"))
+	for _, k := range []posting.Key{newer, older} {
+		if r := rec(t, l, k); r.Annotations[AnnDupCandidateOf] != want {
+			t.Fatalf("posting %s: candidate %q, want the best employer %q: %v", k, r.Annotations[AnnDupCandidateOf], want, r.Annotations)
+		}
+	}
+	if r := rec(t, l, oldest); r.Annotations[AnnDupCandidateOf] != "" {
+		t.Fatalf("posting searched after the budget ran out was annotated: %v", r.Annotations)
+	}
+}
+
 func makeUnitVec(r *rand.Rand, dim int) []float32 {
 	v := make([]float32, dim)
 	var sum float64

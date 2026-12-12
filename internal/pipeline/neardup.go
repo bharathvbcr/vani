@@ -1984,6 +1984,10 @@ func (d *nearDup) semanticCandidate(i int) (bestJ int, bestCos float64, found, o
 		d.cut = true
 		return -1, 0, false, false
 	}
+	// A walk that ends without abortedBudget visited every candidate, so its
+	// best is the real best even when the walk itself ran past the budget (as
+	// a similarity reading taken past it is kept, digestedCosine): it is
+	// annotated, and the spent budget skips the postings after it.
 	if abortedBudget {
 		d.digestedSimSpent = max(d.digestedSimSpent, d.digestedSimBudget)
 		d.rep.DigestedSimilaritySkipped++
