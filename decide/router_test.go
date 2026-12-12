@@ -119,11 +119,11 @@ func TestRouterSkipsUnservedBackend(t *testing.T) {
 		t.Errorf("a = %+v", ra.Slots["a"])
 	}
 
-	// With nothing else to ask, the skip is recorded as NotAsked.
+	// With nothing else to ask, the skip is recorded as NotAsked with not_served.
 	only := answering("only", nil)
 	only.serves = false
 	ra, _ = NewRouter(only).Route(context.Background(), twoSlots())
-	if got := ra.Slots["a"]; got.Reading != NotAsked || got.Detail != "backend=only" {
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.Detail != "not_served;backend=only" {
 		t.Errorf("a = %+v", got)
 	}
 }
@@ -182,6 +182,49 @@ func TestRouterBackendErrorFallsThroughAndAuthDisables(t *testing.T) {
 	got := ra.Slots["a"]
 	if got.Reading != Unavailable || strings.Contains(got.Detail, "secret") {
 		t.Errorf("a = %+v", got)
+	}
+
+	// Alone after ErrAuth, subsequent calls skip the disabled backend with
+	// Detail "auth;backend=<name>" (transient, not structural).
+	authAlone := NewRouter(&fakeBackend{name: "authfail", serves: true, fn: func(context.Context, Question) (Answer, error) {
+		return Answer{}, fmt.Errorf("401: %w", ErrAuth)
+	}})
+	ra, _ = authAlone.Route(context.Background(), twoSlots())
+	if got := ra.Slots["a"]; got.Reading != Unavailable || got.Detail != "auth;backend=authfail" {
+		t.Errorf("first auth failure: a = %+v", got)
+	}
+	ra, _ = authAlone.Route(context.Background(), twoSlots())
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.Detail != "auth;backend=authfail" {
+		t.Errorf("disabled after auth failure: a = %+v", got)
+	}
+
+	// An unserved backend before an auth-disabled backend must not mask the
+	// transient auth skip with not_served.
+	unserved := answering("unserved", nil)
+	unserved.serves = false
+	authAfter := &fakeBackend{name: "remote", serves: true, fn: func(context.Context, Question) (Answer, error) {
+		return Answer{}, ErrAuth
+	}}
+	chain := NewRouter(unserved, authAfter)
+	_, _ = chain.Route(context.Background(), twoSlots()) // disables authAfter
+	ra, _ = chain.Route(context.Background(), twoSlots())
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.Detail != "auth;backend=remote" {
+		t.Errorf("unserved then auth-disabled: a = %+v", got)
+	}
+}
+
+// A rejected key can turn Serves off (jev does); the disabled backend is still
+// an auth outage, not a structural not_served skip.
+func TestRouterAuthDisabledBeatsUnserved(t *testing.T) {
+	b := &fakeBackend{name: "remote", serves: true, fn: func(context.Context, Question) (Answer, error) {
+		return Answer{}, ErrAuth
+	}}
+	r := NewRouter(b)
+	_, _ = r.Route(context.Background(), twoSlots()) // disables b
+	b.serves = false
+	ra, _ := r.Route(context.Background(), twoSlots())
+	if got := ra.Slots["a"]; got.Reading != NotAsked || got.Detail != "auth;backend=remote" {
+		t.Errorf("disabled and unserved: a = %+v", got)
 	}
 }
 

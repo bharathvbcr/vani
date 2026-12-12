@@ -208,10 +208,18 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 		if len(pending) == 0 || ctx.Err() != nil {
 			break
 		}
-		if r.isDisabled(i) || !b.Serves(q.Task) {
+		unserved := !b.Serves(q.Task)
+		disabled := r.isDisabled(i)
+		if unserved || disabled {
+			// An auth-disabled backend is a transient outage even when it also
+			// reports Serves=false (a rejected key turns Serves off): auth wins.
+			detail := "auth"
+			if unserved && !disabled {
+				detail = "not_served"
+			}
 			for _, s := range pending {
-				if _, has := final[s.Name]; !has {
-					final[s.Name] = SlotReading{Reading: NotAsked}
+				if prev, has := final[s.Name]; !has || (detail == "auth" && prev.Reading == NotAsked) {
+					final[s.Name] = SlotReading{Reading: NotAsked, Detail: detail}
 					owner[s.Name] = b.Name()
 				}
 			}
