@@ -282,9 +282,29 @@ type detailFetchOut struct {
 	err error
 }
 
+// isTerminalErr reports whether err from Fetch ends the step immediately
+// (ErrRateLimited or any non-Gone, non-BadRow, non-Transient error) rather
+// than being absorbable in commit order.
+func (d DetailStep) isTerminalErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrRateLimited) {
+		return true
+	}
+	if d.Gone != nil && errors.Is(err, d.Gone) {
+		return false
+	}
+	if d.BadRow != nil && d.BadRow(err) {
+		return false
+	}
+	return !Transient(err)
+}
+
 // runConcurrent fans Fetch calls across min(d.Concurrency, len(d.Plan.Fetch))
 // workers and delivers their answers to commit on the coordinator goroutine in
-// exact Plan.Fetch order. Any stop or error cancels the worker context
+// exact Plan.Fetch order. At most workers fetches are dispatched ahead of the
+// next uncommitted index. Any stop or terminal error cancels the worker context
 // immediately and waits for all workers to finish before returning.
 func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *posting.Posting, err error) (bool, error)) error {
 	if err := ctx.Err(); err != nil {
@@ -293,6 +313,10 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 	workers := min(d.Concurrency, len(d.Plan.Fetch))
 	workCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	slots := make(chan struct{}, workers)
+	for range workers {
+		slots <- struct{}{}
+	}
 	jobs := make(chan int)
 	results := make(chan detailFetchOut, workers)
 
@@ -320,6 +344,11 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		defer feederWG.Done()
 		defer close(jobs)
 		for n := range d.Plan.Fetch {
+			select {
+			case <-slots:
+			case <-workCtx.Done():
+				return
+			}
 			select {
 			case jobs <- n:
 			case <-workCtx.Done():
@@ -362,22 +391,49 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		close(results)
 	}()
 
-	var retErr error
+	var (
+		retErr       error
+		earlyStopN   = -1
+		earlyStopErr error
+	)
+	commitEarlyStop := func(next int) error {
+		if errors.Is(earlyStopErr, ErrRateLimited) {
+			_, err := commit(next, d.Plan.Fetch[next], nil, earlyStopErr)
+			return err
+		}
+		_, err := commit(earlyStopN, d.Plan.Fetch[earlyStopN], nil, earlyStopErr)
+		return err
+	}
 	pending := make(map[int]detailFetchOut)
 	for next := 0; next < len(d.Plan.Fetch); {
 		r, ok := pending[next]
 		if !ok {
 			got, open := <-results
 			if !open {
-				retErr = ctx.Err()
+				if err := ctx.Err(); err != nil {
+					retErr = err
+				} else if earlyStopN >= 0 {
+					retErr = commitEarlyStop(next)
+				}
 				break
 			}
 			pending[got.n] = got
+			if ctx.Err() == nil && d.isTerminalErr(got.err) {
+				if earlyStopN < 0 || (!errors.Is(got.err, context.Canceled) && got.n < earlyStopN) {
+					earlyStopN = got.n
+					earlyStopErr = got.err
+					cancel()
+				}
+			}
 			continue
 		}
 		delete(pending, next)
 		if err := ctx.Err(); err != nil {
 			retErr = err
+			break
+		}
+		if earlyStopN >= 0 && next < earlyStopN && errors.Is(r.err, context.Canceled) {
+			retErr = commitEarlyStop(next)
 			break
 		}
 		stop, ferr := commit(next, d.Plan.Fetch[next], r.p, r.err)
@@ -389,6 +445,7 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 			break
 		}
 		next++
+		slots <- struct{}{}
 	}
 	cleanup()
 	if panicked {
