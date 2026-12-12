@@ -63,7 +63,7 @@ const (
 )
 
 // Deadlines of each subcommand (the plan's table). Build's is rkbresume's own
-// (DefaultDeadline, 360 s) and render's are Render's own; the others bound the
+// (DefaultDeadline, 300 s) and render's are Render's own; the others bound the
 // whole command here. Variables only so tests need not wait.
 var (
 	resumeDryRunDeadline     = 45 * time.Second
