@@ -77,7 +77,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := srcutil.CheckTenant(b, posting.Breezy); err != nil {
 		return nil, err
 	}
-	var jobs []job
+	var jobs srcutil.DecodedSlice[job]
 	if err := srcutil.GetJSON(ctx, s.d, boardURL(b.Token), &jobs); err != nil {
 		return nil, fmt.Errorf("breezy %q: %w", b.Token, err)
 	}
@@ -91,7 +91,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	out := make([]posting.Posting, 0, len(jobs))
 	keys := make(map[posting.Key]int, len(jobs))
 	rows := srcutil.NewRows(ctx, b, len(jobs))
-	for i, j := range jobs {
+	for i, r := range jobs {
+		if r.Err != nil {
+			if ferr := rows.Bad(r.Err); ferr != nil {
+				return nil, fmt.Errorf("breezy %q: posting %d: %w", b.Token, i, ferr)
+			}
+			continue
+		}
+		j := r.Value
 		p, err := j.posting(b, seen)
 		if err != nil {
 			if ferr := rows.Bad(err); ferr != nil {

@@ -78,14 +78,15 @@ type DetailStep struct {
 	// Fetch is a malformed detail row (such as an empty title, invalid URL, or
 	// unparseable date) rather than a board or transport failure. Matching
 	// errors are passed to the step's Rows.Bad (requiring a BadRowSink and
-	// bounded by MaxGone); a rejection fails the board through FetchErr.
+	// bounded by MaxGone(len(Plan.Fetch))); a rejection, or every fetched row
+	// being bad with nothing reused, fails the board through FetchErr.
 	BadRow func(error) bool
 	// FetchErr words the error for a failed request of row i that fails the
 	// board. Nil leaves the error as it is. It receives, when the miss bound
 	// was what refused, an error wrapping ErrTooManyMisses.
 	FetchErr func(i int, err error) error
-	// DoneErr words the error of a step whose requests were all missed or
-	// gone, with nothing reused (ErrNothingAnswered). Nil leaves it as it is.
+	// DoneErr words the error of a step whose requests were all missed, gone,
+	// or bad, with nothing reused (ErrNothingAnswered). Nil leaves it as it is.
 	DoneErr func(err error) error
 	// LeftOut, when set, is asked before a missed new row is left out; an
 	// error fails the board. It is for a caller that knows the row may be one
@@ -166,7 +167,19 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		reuse(i)
 		res.Reused++
 	}
-	bad := NewRows(ctx, d.Board, d.Rows)
+	// The bad-row bound of this step is on the rows it fetches (a tenth of
+	// len(Plan.Fetch)), but the listing's counter (CountBadRows) must see every
+	// listed row: the run bounds the rows this step skipped and the rows it
+	// skips later (storableListing) together, out of the whole listing, and a
+	// listed row the step neither returns nor reports (deferred, prefiltered,
+	// skipped) still counts there. So the rows not fetched are added to the
+	// counter alone.
+	bad := NewRows(ctx, d.Board, len(d.Plan.Fetch))
+	if rest := d.Rows - len(d.Plan.Fetch); rest > 0 {
+		if c, _ := ctx.Value(countKey{}).(*listingCounter); c != nil {
+			c.total.Add(int64(rest))
+		}
+	}
 	if len(d.Plan.Held) > 0 && !bad.CanHold() {
 		return res, fmt.Errorf("%w (%d held)", ErrCannotHold, len(d.Plan.Held))
 	}
@@ -199,6 +212,9 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 				return false, d.fetchErr(i, ferr)
 			}
 			res.Bad++
+			if res.Bad == len(d.Plan.Fetch) && res.Reused == 0 {
+				return false, d.fetchErr(i, err)
+			}
 			return false, nil
 		case err != nil:
 			// A partial listing would age healthy postings as absent, so only a
@@ -265,6 +281,9 @@ func (d DetailStep) Run(ctx context.Context) (DetailResult, error) {
 		return res, d.fetchErr(d.Plan.Fetch[limitedAt], limited)
 	}
 	err := misses.Done(res.Fetched + res.Refreshed + res.Skipped)
+	if err == nil && res.Bad > 0 && res.Fetched+res.Refreshed+res.Skipped+res.Reused+cutStored == 0 {
+		err = fmt.Errorf("%w (%d bad)", ErrNothingAnswered, res.Bad)
+	}
 	if err != nil && d.DoneErr != nil {
 		err = d.DoneErr(err)
 	}
@@ -282,19 +301,101 @@ type detailFetchOut struct {
 	err error
 }
 
+// isTerminalErr reports whether err from Fetch ends the step immediately
+// (ErrRateLimited or any non-Gone, non-BadRow, non-Transient error) rather
+// than being absorbable in commit order.
+func (d DetailStep) isTerminalErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrRateLimited) {
+		return true
+	}
+	if d.Gone != nil && errors.Is(err, d.Gone) {
+		return false
+	}
+	if d.BadRow != nil && d.BadRow(err) {
+		return false
+	}
+	return !Transient(err)
+}
+
 // runConcurrent fans Fetch calls across min(d.Concurrency, len(d.Plan.Fetch))
 // workers and delivers their answers to commit on the coordinator goroutine in
-// exact Plan.Fetch order. Any stop or error cancels the worker context
-// immediately and waits for all workers to finish before returning.
+// exact Plan.Fetch order. At most workers fetches are dispatched ahead of the
+// next uncommitted index.
+//
+// A terminal error (isTerminalErr) from row N stops the step early, but only
+// past N: no request after N is started, and the requests after N already in
+// flight are canceled. The requests before N run to their own end and are
+// committed, so the answers in flight or already received before the terminal
+// row are kept, and the outcome is the sequential loop's whatever the order
+// the answers arrive in. (Canceling the whole step at the first terminal
+// answer made the count depend on scheduling: a row before N still in flight
+// came back canceled and the step was cut there, discarding the answers after
+// it.) A terminal answer from an earlier row moves the cut down to it. A stop
+// or error from commit cancels every request still in flight and waits for all
+// workers to finish before returning.
 func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *posting.Posting, err error) (bool, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	workers := min(d.Concurrency, len(d.Plan.Fetch))
+	total := len(d.Plan.Fetch)
+	workers := min(d.Concurrency, total)
 	workCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	slots := make(chan struct{}, workers)
+	for range workers {
+		slots <- struct{}{}
+	}
 	jobs := make(chan int)
 	results := make(chan detailFetchOut, workers)
+
+	// cut is the first Plan.Fetch index no request may start for: one past the
+	// earliest terminal answer seen, total until there is one. inflight holds
+	// the cancel of each request running, so a cut cancels only those past it.
+	var (
+		cutMu    sync.Mutex
+		cut      = total
+		inflight = make(map[int]context.CancelFunc, workers)
+	)
+	begin := func(n int) (context.Context, bool) {
+		cutMu.Lock()
+		defer cutMu.Unlock()
+		if n >= cut || workCtx.Err() != nil {
+			return nil, false
+		}
+		fctx, fcancel := context.WithCancel(workCtx)
+		inflight[n] = fcancel
+		return fctx, true
+	}
+	end := func(n int) {
+		cutMu.Lock()
+		fcancel := inflight[n]
+		delete(inflight, n)
+		cutMu.Unlock()
+		if fcancel != nil {
+			fcancel()
+		}
+	}
+	cutAfter := func(n int) {
+		cutMu.Lock()
+		defer cutMu.Unlock()
+		if n+1 >= cut {
+			return
+		}
+		cut = n + 1
+		for k, fcancel := range inflight {
+			if k > n {
+				fcancel()
+			}
+		}
+	}
+	dispatchable := func(n int) bool {
+		cutMu.Lock()
+		defer cutMu.Unlock()
+		return n < cut
+	}
 
 	var (
 		feederWG, workerWG sync.WaitGroup
@@ -319,8 +420,13 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 	go func() {
 		defer feederWG.Done()
 		defer close(jobs)
-		for n := range d.Plan.Fetch {
-			if workCtx.Err() != nil {
+		for n := range total {
+			select {
+			case <-slots:
+			case <-workCtx.Done():
+				return
+			}
+			if !dispatchable(n) {
 				return
 			}
 			select {
@@ -347,18 +453,21 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 				workerWG.Done()
 			}()
 			for n := range jobs {
-				if workCtx.Err() != nil {
-					return
+				fctx, ok := begin(n)
+				if !ok {
+					continue
 				}
-				p, err := d.Fetch(workCtx, d.Plan.Fetch[n])
+				p, err := func() (*posting.Posting, error) {
+					defer end(n)
+					return d.Fetch(fctx, d.Plan.Fetch[n])
+				}()
 				select {
 				case results <- detailFetchOut{n: n, p: p, err: err}:
 				case <-done:
 					return
 				}
-				if err != nil && ctx.Err() == nil && errors.Is(err, ErrRateLimited) {
-					cancel()
-					return
+				if ctx.Err() == nil && d.isTerminalErr(err) {
+					cutAfter(n)
 				}
 			}
 		}()
@@ -369,49 +478,43 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 		close(results)
 	}()
 
-	var (
-		retErr          error
-		firstLimitedN   = -1
-		firstLimitedErr error
-	)
+	var retErr error
+	stopAt := total // the earliest terminal row seen; rows past it are never committed
 	pending := make(map[int]detailFetchOut)
-	for next := 0; next < len(d.Plan.Fetch); {
+	for next := 0; next < total; {
+		if next > stopAt {
+			// commit of the terminal row returned neither a stop nor an error:
+			// the rows past it were canceled, so they have no answer to commit.
+			retErr = d.fetchErr(d.Plan.Fetch[stopAt], fmt.Errorf("detail step: terminal error at row %d did not end the step", stopAt))
+			break
+		}
 		r, ok := pending[next]
 		if !ok {
 			got, open := <-results
 			if !open {
-				panicMu.Lock()
-				hasPanic := panicked
-				panicMu.Unlock()
-				if !hasPanic && ctx.Err() == nil && firstLimitedN >= 0 {
-					r = detailFetchOut{n: next, err: firstLimitedErr}
-				} else {
-					retErr = ctx.Err()
-					break
+				if err := ctx.Err(); err != nil {
+					retErr = err
+				} else if !panicked {
+					retErr = fmt.Errorf("detail step: requests ended with row %d of %d unanswered", next, total)
 				}
-			} else {
-				if got.err != nil && ctx.Err() == nil && errors.Is(got.err, ErrRateLimited) {
-					if firstLimitedN == -1 || got.n < firstLimitedN {
-						firstLimitedN = got.n
-						firstLimitedErr = got.err
-					}
-					cancel()
-				}
-				pending[got.n] = got
-				continue
+				break
 			}
-		} else {
-			delete(pending, next)
+			if got.n > stopAt {
+				continue // canceled by the cut; never committed
+			}
+			pending[got.n] = got
+			if ctx.Err() == nil && d.isTerminalErr(got.err) && got.n < stopAt {
+				stopAt = got.n
+				cutAfter(got.n)
+			}
+			continue
 		}
+		delete(pending, next)
 		if err := ctx.Err(); err != nil {
 			retErr = err
 			break
 		}
-		err := r.err
-		if firstLimitedN >= 0 && next < firstLimitedN && errors.Is(err, context.Canceled) {
-			err = firstLimitedErr
-		}
-		stop, ferr := commit(next, d.Plan.Fetch[next], r.p, err)
+		stop, ferr := commit(next, d.Plan.Fetch[next], r.p, r.err)
 		if ferr != nil {
 			retErr = ferr
 			break
@@ -420,6 +523,7 @@ func (d DetailStep) runConcurrent(ctx context.Context, commit func(n, i int, p *
 			break
 		}
 		next++
+		slots <- struct{}{}
 	}
 	cleanup()
 	if panicked {
