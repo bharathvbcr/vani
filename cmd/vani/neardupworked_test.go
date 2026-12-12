@@ -575,6 +575,45 @@ func TestWorkedOnCarryOverEndToEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("descriptions differing past the rendered cut carry over without teacher provenance", func(t *testing.T) {
+		state := t.TempDir()
+		long := neardupTestJD("") + strings.Repeat(" shared filler words", 2000)
+		surv := posting.Posting{Key: "gh:acme:1", ATS: posting.Greenhouse, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: long}
+		copyP := posting.Posting{Key: "dc:dice:1", ATS: posting.Dice, Company: "Acme", Title: "Senior ML Engineer", Location: "Remote", Description: long + " Apply via Dice today."}
+		if manualtriage.TextSHA256(copyP) != manualtriage.TextSHA256(surv) {
+			t.Fatal("test setup: rendered hashes differ; the tail must sit past the rendered cut")
+		}
+		recs := []ledger.Record{
+			{Key: surv.Key, Status: posting.Digested, Posting: surv},
+			{Key: copyP.Key, Status: posting.Digested, Posting: copyP},
+		}
+		w := readWorkedOn(state, recs, nil)
+		w.readings[copyP.Key] = manualtriage.Reading{
+			Key:        copyP.Key,
+			Slots:      map[string]string{"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "not_stated", "work_mode": "remote"},
+			Model:      rtSonnet,
+			At:         t1,
+			Text:       manualtriage.TextSHA256(copyP),
+			Prompt:     manualtriage.PromptSHA256("test-prompt"),
+			TextSHA256: provHash,
+			FixtureSHA: fixHash,
+			PromptHash: promptHash,
+		}
+		if !w.carryOver(copyP.Key, surv.Key) {
+			t.Fatal("carryOver refused a reading whose rendered text matches the survivor")
+		}
+		got, ok := rtStored(t, state)[surv.Key]
+		if !ok {
+			t.Fatal("survivor has no carried-over reading")
+		}
+		if got.StateOf(surv, false) != manualtriage.Current {
+			t.Fatalf("carried reading state = %s, want current", got.StateOf(surv, false))
+		}
+		if got.TextSHA256 != "" || got.FixtureSHA != "" || got.PromptHash != "" {
+			t.Fatalf("teacher provenance copied although raw descriptions differ: %+v", got)
+		}
+	})
+
 	t.Run("two copies targeting same survivor do not overwrite", func(t *testing.T) {
 		state := t.TempDir()
 		led, err := ledger.Open(filepath.Join(state, "ledger"))

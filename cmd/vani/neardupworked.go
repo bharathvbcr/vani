@@ -419,15 +419,20 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		return false
 	}
 	transferred := manualtriage.Reading{
-		Key:        survivor,
-		Slots:      maps.Clone(rd.Slots),
-		Model:      rd.Model,
-		At:         rd.At,
-		Text:       rd.Text,
-		Prompt:     rd.Prompt,
-		TextSHA256: rd.TextSHA256,
-		FixtureSHA: rd.FixtureSHA,
-		PromptHash: rd.PromptHash,
+		Key:    survivor,
+		Slots:  maps.Clone(rd.Slots),
+		Model:  rd.Model,
+		At:     rd.At,
+		Text:   rd.Text,
+		Prompt: rd.Prompt,
+	}
+	// The rendered hash covers only the first jdtriage.MaxContextBytes of the
+	// description, while TextSHA256 is the raw description's hash: teacher
+	// provenance names the survivor's text only when the raw descriptions match.
+	if copyRec.Posting.Description == survRec.Posting.Description {
+		transferred.TextSHA256 = rd.TextSHA256
+		transferred.FixtureSHA = rd.FixtureSHA
+		transferred.PromptHash = rd.PromptHash
 	}
 	setFn := w.setReading
 	if setFn == nil {
