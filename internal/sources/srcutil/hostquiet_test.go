@@ -91,6 +91,58 @@ func TestStatedRetryAfterSilencesLaterRuns(t *testing.T) {
 	}
 }
 
+// Attempts 1-4 return 429 with no Retry-After and attempt 5 returns 429 with a
+// long Retry-After while retry budgets are attached: fetchLoop stops on attempt
+// 5 (no stretch wait, no 6th request), HostThrottle blocks the host for the
+// rest of the run, and HostCooldown.Until is persisted from attempt 5.
+func TestStatedRetryAfterOnFifthAttemptPersistsCooldown(t *testing.T) {
+	noWait(t)
+	noJitter(t)
+	p := cooldownPath(t)
+	clk := &fakeClock{t: t0}
+	useClock(t, clk)
+
+	f := newFakeHosts(func(_ string, call int) srctest.Reply {
+		if call == maxAttempts {
+			return retryAfterReply("22874")
+		}
+		return srctest.Reply{Status: 429}
+	})
+	run, th := coolRun(clk)
+
+	wantWhy(t, getFrom(boardCtx(run), f, "hq.test"), "asked to retry after 6h21m14s, over the 30s limit")
+	if got := f.count("hq.test"); got != maxAttempts {
+		t.Fatalf("first board sent %d requests, want %d (no 6th stretch request)", got, maxAttempts)
+	}
+
+	// HostThrottle blocks the host for the rest of the run.
+	rl := wantWhy(t, getFrom(boardCtx(run), f, "hq.test"), "asked to retry after 6h21m14s, over the 2m0s a run waits")
+	if !rl.noRequest || f.count("hq.test") != maxAttempts {
+		t.Errorf("second board: noRequest=%v requests=%d, want refused unsent at %d", rl.noRequest, f.count("hq.test"), maxAttempts)
+	}
+
+	// HostCooldown.Until is persisted from the fifth response.
+	if err := SaveCooldowns(p, th.Cooldowns(), clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	got, warn := LoadCooldowns(p, clk.now())
+	if warn != "" {
+		t.Fatal(warn)
+	}
+	wantUntil := t0.Add(maxStatedQuiet)
+	if g := got["hq.test"]; g.Runs != 1 || !g.Last.Equal(t0) || !g.Until.Equal(wantUntil) {
+		t.Fatalf("persisted %+v, want runs 1, last %v, until %v", g, t0, wantUntil)
+	}
+
+	// A later run inside the persisted window sends nothing.
+	clk.advance(time.Hour)
+	n, err := quietRun(t, p, clk, "hq.test", func(string, int) srctest.Reply { return ok200 })
+	if n != 0 {
+		t.Fatalf("next run inside stated window: %d requests, err %v", n, err)
+	}
+	wantWhy(t, err, "the host asked not to be asked before "+wantUntil.Format("2006-01-02 15:04:05 UTC"))
+}
+
 // useClock points the package clock (which reads a Retry-After date) at clk.
 func useClock(t *testing.T, clk *fakeClock) {
 	t.Helper()

@@ -307,12 +307,18 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 			}
 		}
 	}
+	repostOf := func(i int) (posting.Key, bool) {
+		key, ok := pathKey(tenant, site, rows[i].ExternalPath)
+		return key, ok && storedKeys[key]
+	}
 	plan := make([]srcutil.DetailRow, len(rows))
 	for i, row := range rows {
 		sp, ok := stored[row.ExternalPath]
 		plan[i] = srcutil.DetailRow{ID: row.ExternalPath, Stored: ok, Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, sp.Key)}
 		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(listedPosting(b, tenant, row))
+			if _, isRepost := repostOf(i); !isRepost {
+				plan[i].Drop = s.opt.DropListed(listedPosting(b, tenant, row))
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
@@ -339,17 +345,13 @@ func (s *source) details(ctx context.Context, b sources.Board, base, host, tenan
 	// instead (keptStored), as a stored row's missed re-read does: the listing
 	// shows the posting is open, and the next run requests the row again.
 	// (PANW, 2026-12-04: one 429 on such a row failed a board of 880 rows.)
-	repostOf := func(i int) (posting.Key, bool) {
-		key, ok := pathKey(tenant, site, rows[i].ExternalPath)
-		return key, ok && storedKeys[key]
-	}
 	if pl.Deferred > 0 {
 		inPlan := make([]bool, len(rows))
 		for _, i := range pl.Fetch {
 			inPlan[i] = true
 		}
 		for i := range rows {
-			if key, ok := repostOf(i); ok && !inPlan[i] && !plan[i].Stored && !plan[i].Drop {
+			if key, ok := repostOf(i); ok && !inPlan[i] && !plan[i].Stored {
 				return nil, fmt.Errorf("posting %q is deferred past the %d-request cap, but its path names stored posting %s (a repost), so leaving it out would age that posting",
 					rows[i].ExternalPath, MaxDetails, key)
 			}
