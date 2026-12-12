@@ -1596,7 +1596,11 @@ func atsBoardFromURL(raw string) (atsBoard, bool) {
 }
 
 var (
-	agencyLabeledReqRe  = regexp.MustCompile(`(?i)\b(?:requisition|req\.?\s*(?:id|#|no\.?|number)?|job\s*(?:id|#|code|req(?:uisition)?|number))\s*[:#-]?\s*([a-z0-9][a-z0-9_-]{2,24})\b`)
+	// agencyLabeledReqRe reads the identifier after a requisition label. The
+	// label is consumed whole ("Requisition ID:", "Job Requisition Number"),
+	// and "req" must end at a word boundary, so the rest of the word
+	// "requisition" is never read as the identifier.
+	agencyLabeledReqRe  = regexp.MustCompile(`(?i)\b(?:(?:job\s*)?(?:requisition|req\b\.?)(?:\s*(?:id|#|no\.?|number))?|job\s*(?:id|#|code|number))\s*[:#-]?\s*([a-z0-9][a-z0-9_-]{2,24})\b`)
 	agencyPrefixedReqRe = regexp.MustCompile(`(?i)\b([a-z]{1,4})([-_]?)(\d{4,10})\b`)
 )
 
