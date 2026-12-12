@@ -1,6 +1,6 @@
 // Background service worker: the single writer to the answer bank, and the
 // keyboard shortcut. It makes no network requests.
-import { createLock } from "./guards";
+import { createLock, isRecord } from "./guards";
 import { type Answer, type Bank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
@@ -18,7 +18,7 @@ import {
 import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
-import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
@@ -334,19 +334,20 @@ async function popupResumePreview(key: string | undefined, tabId: number | undef
   return opened;
 }
 
+const sessionStore = <T extends Record<string, unknown>>(key: string) => chrome.storage.session
+  ? {
+    load: async () => {
+      const r = (await chrome.storage.session!.get(key))[key];
+      return (isRecord(r) ? r : {}) as T;
+    },
+    save: (v: T) => chrome.storage.session!.set({ [key]: v }),
+  }
+  : undefined;
+
 // Offers to mark a job Applied are kept per tab in chrome.storage.session, so a stopped
 // worker still has them when the confirmation page loads (memory only where that API is
 // missing). Nothing is ever marked unasked.
-const OFFERS_KEY = "vani.appliedOffers";
-const offerStore: OfferStore | undefined = chrome.storage.session
-  ? {
-    load: async () => {
-      const r = (await chrome.storage.session!.get(OFFERS_KEY))[OFFERS_KEY];
-      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, StoredOffer> : {};
-    },
-    save: offers => chrome.storage.session!.set({ [OFFERS_KEY]: offers }),
-  }
-  : undefined;
+const offerStore: OfferStore | undefined = sessionStore<Record<string, StoredOffer>>("vani.appliedOffers");
 /** Every jobFind of this worker (the panel's row, the resume offer's key, the Submit signal) goes through one lookup per page. Exported for the tests to clear. */
 const rawFindCache = createFindCache({ native: url => native({ op: "jobFind", url }) });
 
@@ -513,16 +514,7 @@ async function resolveTabJobRow(ctx: SenderContext, primaryUrl: string): Promise
 
 // Pending/unconfirmed explicit submit records per tab in chrome.storage.session so full-page
 // HTTP POST redirects and MV3 service worker restarts stay coordinated and auto-expire cleanly.
-const SUBMIT_PENDING_KEY = "vani.submitPending";
-const submitStore: SubmitStore | undefined = chrome.storage.session
-  ? {
-    load: async () => {
-      const r = (await chrome.storage.session!.get(SUBMIT_PENDING_KEY))[SUBMIT_PENDING_KEY];
-      return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Record<string, SubmitRecord> : {};
-    },
-    save: records => chrome.storage.session!.set({ [SUBMIT_PENDING_KEY]: records }),
-  }
-  : undefined;
+const submitStore: SubmitStore | undefined = sessionStore<Record<string, SubmitRecord>>("vani.submitPending");
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
 
@@ -696,18 +688,78 @@ function ingested(reply: unknown): unknown {
 const applied = createBroker({ native: brokerNative, store: offerStore });
 
 // The frames of each tab whose content script started, for the popup to ask one by one (frames.ts).
-const FRAMES_KEY = "vani.frames";
 const frameRegistry = createFrameRegistry({
-  store: chrome.storage.session
-    ? {
-      load: async () => {
-        const r = (await chrome.storage.session!.get(FRAMES_KEY))[FRAMES_KEY];
-        return typeof r === "object" && r !== null && !Array.isArray(r) ? r as Awaited<ReturnType<FrameStore["load"]>> : {};
-      },
-      save: v => chrome.storage.session!.set({ [FRAMES_KEY]: v }),
-    }
-    : undefined,
+  store: sessionStore<Awaited<ReturnType<FrameStore["load"]>>>("vani.frames"),
 });
+
+// Frames whose bootContent was declined because a host was disabled; re-enabling the host injects them without a reload.
+type DeferredTab = { frames: Record<string, string[]>; at: number };
+const deferredBoot = (() => {
+  const io = sessionStore<Record<string, DeferredTab>>("vani.deferredBoot");
+  const run = createLock();
+  const okId = (x: number) => Number.isInteger(x) && x >= 0;
+  let cache: Record<string, DeferredTab> = {};
+  const read = async (): Promise<Record<string, DeferredTab>> => {
+    let raw: unknown = cache;
+    if (io) try { raw = await io.load(); } catch {}
+    const out: Record<string, DeferredTab> = {};
+    if (!isRecord(raw)) return out;
+    for (const [k, v] of Object.entries(raw)) {
+      if (!isRecord(v) || !isRecord(v.frames) || typeof v.at !== "number") continue;
+      const frames: Record<string, string[]> = {};
+      for (const [f, hosts] of Object.entries(v.frames)) {
+        const fid = Number(f);
+        if (okId(fid) && Array.isArray(hosts)) {
+          const clean = hosts.filter((h): h is string => typeof h === "string" && h.length > 0);
+          if (clean.length) frames[String(fid)] = clean;
+        }
+      }
+      if (Object.keys(frames).length) out[k] = { frames, at: v.at };
+    }
+    return out;
+  };
+  const write = async (m: Record<string, DeferredTab>) => {
+    cache = Object.fromEntries(Object.entries(m).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_TABS));
+    if (io) try { await io.save(cache); } catch {}
+  };
+  return {
+    record: (tabId: number, frameId: number, hosts: readonly string[]) => run(async () => {
+      if (!okId(tabId) || !okId(frameId) || !hosts.length) return;
+      const m = await read();
+      const k = String(tabId);
+      const entries = Object.entries(m[k]?.frames ?? {}).filter(([f]) => f !== String(frameId));
+      entries.push([String(frameId), [...hosts]]);
+      m[k] = { frames: Object.fromEntries(entries.slice(-MAX_FRAMES_PER_TAB)), at: Date.now() };
+      await write(m);
+    }),
+    forget: (tabId: number) => run(async () => {
+      if (!okId(tabId)) return;
+      const m = await read();
+      if (!(String(tabId) in m)) return;
+      delete m[String(tabId)];
+      await write(m);
+    }),
+    takeEnabled: (isDisabled: (hosts: readonly string[]) => boolean) => run(async () => {
+      const m = await read();
+      const ready: Array<{ tabId: number; frameId: number }> = [];
+      let changed = false;
+      for (const [tk, tab] of Object.entries(m)) {
+        const tabId = Number(tk);
+        if (!okId(tabId)) continue;
+        for (const [fk, hosts] of Object.entries(tab.frames)) {
+          const frameId = Number(fk);
+          if (!okId(frameId) || isDisabled(hosts)) continue;
+          ready.push({ tabId, frameId });
+          delete tab.frames[fk];
+          changed = true;
+        }
+        if (!Object.keys(tab.frames).length) delete m[tk];
+      }
+      if (changed) await write(m);
+      return ready;
+    }),
+  };
+})();
 
 /** Send to every frame of the active tab that runs Vani: the keyboard shortcut here, and the live check (test/live-bg.ts). */
 export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanOut<T>> {
@@ -974,7 +1026,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     }, () => undefined);
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
-  if (info.status === "loading") { clearFillGate(tabId); tabLoading.add(tabId); void frameRegistry.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
+  if (info.status === "loading") { clearFillGate(tabId); tabLoading.add(tabId); void frameRegistry.forget(tabId); void deferredBoot.forget(tabId); noFieldsTabs.delete(tabId); } // the browser clears the tab's badge on a navigation too
   if (info.status === "complete") {
     tabLoading.delete(tabId);
     void applied.pending(tabId).then(o => { if (o) return badge(tabId, true); }, () => undefined);
@@ -998,6 +1050,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
   noFieldsTabs.delete(tabId);
   void applied.dismiss(tabId);
   void frameRegistry.forget(tabId);
+  void deferredBoot.forget(tabId);
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
 });
@@ -1153,16 +1206,21 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       void logActivity({ event: "fill", counts: { filled: keys.length } });
       return { ok: true };
     }
-    case "setSettings":
-      await update(b => ({
+    case "setSettings": {
+      const updated = await update(b => ({
         ...b,
         settings: {
           captureSelfId: typeof msg.settings.captureSelfId === "boolean" ? msg.settings.captureSelfId : b.settings.captureSelfId,
           disabledHosts: Array.isArray(msg.settings.disabledHosts) ? msg.settings.disabledHosts.slice(0, 500).map(String) : b.settings.disabledHosts,
         },
       }));
+      const toInject = await deferredBoot.takeEnabled(hosts => hosts.some(h => hostDisabled(updated, h)));
+      await Promise.all(toInject.map(({ tabId, frameId }) =>
+        chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: ["content.js"] }).catch(() => undefined)
+      ));
       void logActivity({ event: "settings" });
       return { ok: true };
+    }
     case "deleteAnswer":
       await patchAnswers([], [msg.key]);
       void logActivity({ event: "delete" });
@@ -1328,7 +1386,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       if (ctx.hosts !== null) {
         try {
           const held = await loadBank();
-          if (ctx.hosts.some(h => hostDisabled(held, h))) return { ok: true, injected: false, disabled: true };
+          if (ctx.hosts.some(h => hostDisabled(held, h))) {
+            await deferredBoot.record(ctx.tabId, ctx.frameId, ctx.hosts);
+            return { ok: true, injected: false, disabled: true };
+          }
         } catch {
           // If the bank cannot be read yet, still inject content.js so the page can surface bank-unreadable UI.
         }
