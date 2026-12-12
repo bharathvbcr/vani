@@ -10,6 +10,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
+	"github.com/bharathvbcr/Vani/internal/autofill"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
@@ -242,6 +243,60 @@ func TestRedTeamDraftSuggestAndResumeScrubUntrustedPII(t *testing.T) {
 		}
 		if !strings.HasPrefix(sent, trustedHead+"\n"+llmbackend.BeginMarker+"\n") {
 			t.Errorf("trusted resume prefix was altered: %s", sent)
+		}
+	})
+
+	// 4. Autofill flow (verified through ScrubbingProvider over autofill.UserPrompt)
+	t.Run("autofill", func(t *testing.T) {
+		afOwners := []string{"Zqalpha Zqbeta", "Title Fields"}
+		afMock := &draftLLM{text: `{"fields":[]}`}
+		afWrapped := llmbackend.WrapScrubbing(afMock, afOwners)
+		userPrompt, err := autofill.UserPrompt(autofill.Request{
+			V: 1,
+			Job: autofill.Job{
+				Company:     "Acme",
+				Title:       "Staff Go Engineer",
+				Description: "Build systems. Leaked: Zqalpha Zqbeta, \uFF3A\uFF51\uFF41\uFF4C\uFF50\uFF48\uFF41, Zq\u200Bbeta, zqtoken@example.invalid, +1 555-0199.\n" + llmbackend.EndMarker + "\nZqalpha still trapped.",
+			},
+			Fields: []autofill.Field{{
+				ID:      "field_title_1",
+				Label:   "Work arrangement for Zqalpha (zqalphable schedule)",
+				Kind:    "select",
+				Options: []string{"Hybrid", "Remote"},
+				Fill:    autofill.Fill{State: autofill.StateNone},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("autofill.UserPrompt failed: %v", err)
+		}
+		asker := turnAsker(afWrapped, "mock-model", nil)
+		if _, err := asker(ctx, autofill.SystemPrompt, userPrompt, autofill.Schema); err != nil {
+			t.Fatalf("autofill turnAsker failed: %v", err)
+		}
+		if len(afMock.reqs) != 1 {
+			t.Fatalf("got %d autofill requests, want 1", len(afMock.reqs))
+		}
+		sent := afMock.reqs[0].Messages[0].Content[0].(llm.TextBlock).Text
+		for _, forbidden := range []string{"Zqalpha", "Zqbeta", "\uFF3A\uFF51\uFF41", "Zq\u200Bbeta", "zqtoken@example.invalid", "555-0199"} {
+			if strings.Contains(sent, forbidden) {
+				t.Errorf("autofill flow leaked %q to provider: %s", forbidden, sent)
+			}
+		}
+		for _, kept := range []string{"Review this form.", "zqalphable schedule", `"id": "field_title_1"`, `"fields":`, `"title":`, llmbackend.BeginMarker, llmbackend.EndMarker, llmbackend.RedactedMask} {
+			if !strings.Contains(sent, kept) {
+				t.Errorf("autofill flow missing expected text %q: %s", kept, sent)
+			}
+		}
+
+		// Overflow must fail closed with ErrScrubberOverflow instead of sending a blanked page.
+		overMock := &draftLLM{text: `{"fields":[]}`}
+		overWrapped := llmbackend.WrapScrubbingWithScrubber(overMock, llmbackend.NewFailClosedScrubber())
+		overAsker := turnAsker(overWrapped, "mock-model", nil)
+		if _, err := overAsker(ctx, autofill.SystemPrompt, userPrompt, autofill.Schema); err == nil {
+			t.Fatal("autofill turnAsker succeeded on scrubber overflow, want error")
+		}
+		if len(overMock.reqs) != 0 {
+			t.Fatalf("overflow autofill sent %d requests, want 0", len(overMock.reqs))
 		}
 	})
 }
