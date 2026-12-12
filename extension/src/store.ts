@@ -176,11 +176,16 @@ function checkedChunkCount(count: unknown, totalBytes: unknown): number {
 /** What one bank read spent in the Mac app: time inside its native calls (every get and getChunk, retries included) and how many replies came back. */
 export interface BankReadTiming { ms: number; chunks: number }
 
-interface Snapshot { rev: number; bank: Bank; native?: BankReadTiming }
+interface Snapshot { rev: number; bank: Bank; native?: BankReadTiming; contactsGeneration?: string }
+
+function contactsGen(r: Record<string, unknown>): string | undefined {
+  return typeof r.contacts_generation === "string" && r.contacts_generation.length > 0 ? r.contacts_generation : undefined;
+}
 
 function snapshot(r: Record<string, unknown>): Snapshot {
   if (!isRev(r.rev)) throw new NativeError("native reply has no valid rev");
-  return { rev: r.rev, bank: parseBank(JSON.stringify(r.bank)).bank };
+  const contactsGeneration = contactsGen(r);
+  return { rev: r.rev, bank: parseBank(JSON.stringify(r.bank)).bank, ...(contactsGeneration ? { contactsGeneration } : {}) };
 }
 
 function tooBig(bytes: number): Error {
@@ -243,6 +248,8 @@ export function createStore(opts: StoreOptions = {}) {
 
   const serializeWrite = createLock();
 
+  const nativeReplyObservers = new Set<(reply: Record<string, unknown>) => void>();
+
   /** One bounded request. Throws TransportError (unreachable) or NativeError (host said no). */
   async function call(msg: object): Promise<Record<string, unknown>> {
     let reply: unknown;
@@ -254,6 +261,9 @@ export function createStore(opts: StoreOptions = {}) {
       throw new TransportError(`Mac app unreachable: ${msgOf(e)}`);
     }
     if (!isRecord(reply)) { nativeUntil = 0; memo.invalidate(); throw new TransportError("Mac app sent no reply"); }
+    for (const observe of nativeReplyObservers) {
+      try { observe(reply); } catch { /* observer error never breaks store calls */ }
+    }
     if (typeof reply.error === "string") throw new NativeError(reply.error);
     return reply;
   }
@@ -307,7 +317,8 @@ export function createStore(opts: StoreOptions = {}) {
       if (typeof r.totalBytes !== "number" || r.totalBytes !== received) {
         throw new ChunkIntegrityError(`chunked bank is ${received} bytes but the host sent ${String(r.totalBytes)}`);
       }
-      return { rev, bank: parseBank(joined).bank };
+      const contactsGeneration = contactsGen(r);
+      return { rev, bank: parseBank(joined).bank, ...(contactsGeneration ? { contactsGeneration } : {}) };
     }
     return snapshot(r);
   }
@@ -532,23 +543,29 @@ export function createStore(opts: StoreOptions = {}) {
    * read from the Mac app in the last `freshMs` is served again without a native call, and concurrent
    * reads share one; `fresh` always asks (use it before a read-modify-write that sends no baseRev).
    */
-  async function loadSnapshot(o: { fresh?: boolean } = {}): Promise<{ bank: Bank; rev: number | null; native?: BankReadTiming }> {
+  async function loadSnapshot(o: { fresh?: boolean } = {}): Promise<{ bank: Bank; rev: number | null; native?: BankReadTiming; contactsGeneration?: string }> {
     if (!o.fresh) {
       // Held only because the Mac app answered moments ago. Not while a migration is owed: useNative() retries it.
       const held = migrated ? memo.peek() : undefined;
-      if (held) return { bank: held.bank, rev: held.rev };
+      if (held) return { bank: held.bank, rev: held.rev, ...(held.contactsGeneration ? { contactsGeneration: held.contactsGeneration } : {}) };
     }
     if (await useNative()) {
       // The read's own timing rides only on a read this call asked for: a memoised copy was timed for someone else.
-      if (o.fresh) { const s = await memo.fresh(); return { bank: s.bank, rev: s.rev, ...(s.native ? { native: s.native } : {}) }; }
+      if (o.fresh) { const s = await memo.fresh(); return { bank: s.bank, rev: s.rev, ...(s.native ? { native: s.native } : {}), ...(s.contactsGeneration ? { contactsGeneration: s.contactsGeneration } : {}) }; }
       const s = await memo.get();
-      return { bank: s.bank, rev: s.rev };
+      return { bank: s.bank, rev: s.rev, ...(s.contactsGeneration ? { contactsGeneration: s.contactsGeneration } : {}) };
     }
     return { bank: await serializeWrite(async () => localLoad()), rev: null };
   }
 
+  function onNativeReply(observer: (reply: Record<string, unknown>) => void): () => void {
+    nativeReplyObservers.add(observer);
+    return () => { nativeReplyObservers.delete(observer); };
+  }
+
   return {
     loadSnapshot,
+    onNativeReply,
 
     async loadBank(o: { fresh?: boolean } = {}): Promise<Bank> {
       return (await loadSnapshot(o)).bank;
@@ -665,3 +682,4 @@ export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
 export const logFillReport = store.logFillReport;
 export const patchAnswers = store.patchAnswers;
+export const onNativeReply = store.onNativeReply;

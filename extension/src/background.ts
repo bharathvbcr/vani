@@ -10,6 +10,7 @@ import {
   loadSnapshot,
   migrationNote,
   currentNativeTransport,
+  onNativeReply,
   patchAnswers,
   replaceBank,
   storageMode,
@@ -110,8 +111,33 @@ function frameKey(ctx: SenderContext): string | null {
 }
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
-/** The reply of a host that cannot answer contacts (`code === "unsupported"`, preserving `jarvis_owns_contacts`), kept for this worker's life; undefined until one answered so. */
-let contactsUnsupported: unknown;
+/**
+ * Cached negative reply from a host that cannot answer contacts (`code === "unsupported"`, preserving
+ * `jarvis_owns_contacts`), keyed on the host's `contacts_generation` token. Any native reply carrying a
+ * different generation invalidates it immediately. Older hosts that omit `contacts_generation` bypass
+ * the cache rather than caching forever.
+ */
+let contactsUnsupported: { reply: unknown; generation: string } | undefined;
+
+function contactsGenerationOf(reply: unknown): string | null {
+  const g = replyRecord(reply)?.contacts_generation;
+  return typeof g === "string" && g.length > 0 ? g : null;
+}
+
+function observeContactsGenerationValue(gen: string | undefined | null): void {
+  if (!gen) return;
+  if (contactsUnsupported && contactsUnsupported.generation !== gen) {
+    contactsUnsupported = undefined;
+  }
+}
+
+function observeContactsGeneration(reply: unknown): string | null {
+  const gen = contactsGenerationOf(reply);
+  observeContactsGenerationValue(gen);
+  return gen;
+}
+
+onNativeReply(reply => { observeContactsGeneration(reply); });
 
 function isContactsUnsupported(reply: unknown): boolean {
   const r = replyRecord(reply);
@@ -134,19 +160,25 @@ const CONTAINMENT_CONTACTS_BUDGET_MS = 15_000;
 async function loadBackgroundContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
   const until = Date.now() + CONTAINMENT_CONTACTS_BUDGET_MS;
   return loadReviewContacts(async key => {
-    if (contactsUnsupported) return readGet(contactsUnsupported);
     const reply = await askWithin(until, budgetMs => {
       const call = budgeted(native, budgetMs);
       return call({ op: "contacts", request: { op: "get", key } }, 8_000);
     });
-    if (isContactsUnsupported(reply)) contactsUnsupported = reply;
+    if (isContactsUnsupported(reply)) {
+      const gen = contactsGenerationOf(reply);
+      contactsUnsupported = gen !== null ? { reply, generation: gen } : undefined;
+    } else if (!isHostError(reply) && replyRecord(reply)?.status !== "not_run") {
+      contactsUnsupported = undefined;
+    }
     return readGet(reply);
   });
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
   try {
-    return await currentNativeTransport()(msg, ms);
+    const reply = await currentNativeTransport()(msg, ms);
+    observeContactsGeneration(reply);
+    return reply;
   } catch {
     return { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" };
   }
@@ -1084,7 +1116,8 @@ function jobPageURL(ctx: SenderContext, msg: object): string | { error: string; 
 async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
   switch (msg.type) {
     case "getBank": {
-      const { bank, rev, native } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
+      const { bank, rev, native, contactsGeneration } = await loadSnapshot(msg.fresh === true ? { fresh: true } : {});
+      observeContactsGenerationValue(contactsGeneration);
       // native: the time this read spent in the Mac app, only for a read this message asked for (fill report ms.bankNative).
       return { bank, mode: rev === null ? "browser" : "mac-app", note: migrationNote(), ...(rev === null ? {} : { rev }), ...(native ? { native } : {}) };
     }
@@ -1180,11 +1213,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      // A host that answers "unsupported" (with or without jarvis_owns_contacts) answers every list, get, put and choose the
-      // same way: once it has, they are answered here with the same reply. An import still reaches the host, and a successful
-      // import clears the cached reply (Jarvis may have been configured since).
-      const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
-      if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
+      // A host that answers "unsupported" with a `contacts_generation` token answers get and choose the same way
+      // until any native reply carries a different generation. AI Review (`fresh: true`), popup `list`/`put`, and
+      // `import` always bypass the cache and ask the host directly. Older hosts omitting `contacts_generation`
+      // never populate the cache.
+      const mayReadCache = (msg.op === "get" && msg.fresh !== true) || msg.op === "choose";
+      if (mayReadCache && contactsUnsupported !== undefined) return contactsUnsupported.reply;
       const ms = msg.op === "choose" ? 45_000 : 8_000;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
@@ -1194,8 +1228,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
       const reply = await call({ op: "contacts", request }, ms);
-      if (cacheUnsupported && isContactsUnsupported(reply)) contactsUnsupported = reply;
-      else if (msg.op === "import" && contactsImported(reply)) contactsUnsupported = undefined;
+      if (msg.op === "import") {
+        if (contactsImported(reply)) contactsUnsupported = undefined;
+      } else if (isContactsUnsupported(reply)) {
+        const gen = contactsGenerationOf(reply);
+        contactsUnsupported = gen !== null ? { reply, generation: gen } : undefined;
+      } else if (!isHostError(reply) && replyRecord(reply)?.status !== "not_run") {
+        contactsUnsupported = undefined;
+      }
       return reply;
     }
     case "contactsCopied": {

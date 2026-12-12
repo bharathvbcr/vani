@@ -48,6 +48,8 @@ public struct JarvisLocation: Equatable, Sendable {
 
 /// The reply field of a contacts op that did not run: whether Jarvis holds the contacts here.
 public let jarvisOwnsContactsKey = "jarvis_owns_contacts"
+/// The reply field carrying a lightweight fingerprint of `jarvis.json` and `ContactsMarker` in the store directory.
+public let contactsGenerationKey = "contacts_generation"
 
 /// Written after a contact import stored every value, so a later export of the
 /// answer bank leaves those values out.
@@ -156,6 +158,25 @@ public enum ContactsOp {
         ]
     }
 
+    /// Lightweight, opaque fingerprint of `jarvis.json` and `ContactsMarker` in `directory`.
+    /// Changes whenever either file is created, deleted, modified, or atomically replaced,
+    /// without reading file contents or exposing paths.
+    public static func generation(in directory: URL) -> String {
+        func stamp(_ name: String) -> String {
+            let path = directory.appendingPathComponent(name).path
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else {
+                return "0"
+            }
+            let mtimeUs = (attrs[.modificationDate] as? Date).map {
+                Int64(($0.timeIntervalSince1970 * 1_000_000).rounded())
+            } ?? 0
+            let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            return "1:\(mtimeUs):\(size):\(inode)"
+        }
+        return "j:\(stamp(JarvisLocation.fileName))|m:\(stamp(ContactsMarker.name))"
+    }
+
     /// Validates an untrusted XPC `contacts` payload and returns a clean JSON object
     /// containing only the allowed fields for the operation, or nil if invalid.
     public static func validatedRequest(from data: Data) -> [String: Any]? {
@@ -199,12 +220,13 @@ public enum ContactsOp {
         guard let validated = validatedRequest(from: data) else {
             return (nil, "not a contacts request")
         }
-        let replyObject: [String: Any]
+        var replyObject: [String: Any]
         if let jarvis = JarvisLocation.load(from: storeDir) {
             replyObject = ContactsClient(runner: runner(), jarvis: jarvis).run(validated)
         } else {
             replyObject = unsupportedReply
         }
+        replyObject[contactsGenerationKey] = generation(in: storeDir)
         guard let out = try? JSONSerialization.data(withJSONObject: replyObject) else {
             return (nil, "the reply could not be encoded")
         }
