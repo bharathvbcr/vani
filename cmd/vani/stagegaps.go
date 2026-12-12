@@ -23,7 +23,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/talentbrew"
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
-	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 )
 
 // explain modes (explainNote.Mode). A list-only pass still warns and does not
@@ -204,8 +203,8 @@ func adzunaFetch(st adzuna.Stats) boardFetch {
 	return boardFetch{Short: st.Short, Windowed: st.Windowed}
 }
 
-func zipRecruiterFetch(st ziprecruiter.Stats) boardFetch {
-	return boardFetch{Windowed: st.Windowed}
+func himalayasFetch(st himalayas.Stats) boardFetch {
+	return boardFetch{Short: st.Short, Windowed: st.Windowed}
 }
 
 func remoteOKFetch(st remoteok.Stats) boardFetch {
@@ -253,8 +252,6 @@ func appleFetch(st apple.Stats) boardFetch {
 }
 
 func ibmFetch(st ibm.Stats) boardFetch { return boardFetch{Short: st.Short} }
-
-func himalayasFetch(st himalayas.Stats) boardFetch { return boardFetch{Short: st.Short} }
 
 func detailFetch(st srcutil.DetailStats) boardFetch {
 	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}

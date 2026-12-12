@@ -68,10 +68,10 @@ commands:
                              what they no longer match; vani prefilter shows it first
   watchlist list [--json]    list boards
   watchlist add [--json] --ats CODE --token T --company C [--allow-host]
-                   CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|hm|ro|zr|dc|ad|fd|pg
+                   CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|hm|ro|dc|ad|fd|pg
                    [--region eu] (lv) [--board-name N] (ab) [--host H] (wd, oc, ef, jb, av, tb)
-                   [--search S]... (wd, oc, az, gg, ap, ef, jb, ib, tt, hm, zr, dc, ad)
-                   [--filter name=value]... (az, gg, ap, ef, jb, sr, tt, hm, zr, dc, ad)
+                   [--search S]... (wd, oc, az, gg, ap, ef, jb, ib, tt, hm, dc, ad)
+                   [--filter name=value]... (az, gg, ap, ef, jb, sr, tt, hm, dc, ad)
                    [--url U] (av, fd, pg) [--link-pattern RE] [--next-pattern RE]
                    [--scroll-steps N] [--wait-selector CSS]
                    [--extract-title CSS] [--extract-description CSS]
@@ -102,6 +102,9 @@ commands:
                              edits the watchlist
   logos refresh [--force]    fetch the icons of boards with a domain now (the daily run does it
                              too); --force refetches cached and recently failed ones
+  source verify ad [--country C] [--search S] [--json]
+                             opt-in live check of Adzuna response decoding, pagination past the
+                             last page, count drift, and redirect_url stability (never prints keys)
   daemon                     run the scheduler in the foreground
   run-once [--json] [--advance N] [--workers N] [--board ATS:TOKEN]... [--list-only] [--no-digest] [--us-first]
                              run the pipeline once and write the digest; the flags change this
@@ -684,6 +687,8 @@ func (e *env) dispatch(args []string) error {
 		cmdErr = e.cmdConfig(args[1:])
 	case "watchlist":
 		cmdErr = e.cmdWatchlist(args[1:])
+	case "source":
+		cmdErr = e.cmdSource(args[1:])
 	case "logos":
 		cmdErr = e.cmdLogos(args[1:])
 	case "daemon":

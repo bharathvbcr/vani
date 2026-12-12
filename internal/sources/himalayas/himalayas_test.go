@@ -261,9 +261,9 @@ func TestShapeFailures(t *testing.T) {
 	}
 }
 
-// Jobs closing mid-walk leave an empty trailing page just shy of totalCount:
-// within 1% shortfall (at least 1) is kept; anything larger or a non-empty
-// repeating page is still ErrShape.
+// Jobs closing mid-walk or an approximate totalCount leave an empty or
+// zero-growth trailing page just shy of totalCount: within 1% shortfall (at
+// least 1) is kept; anything larger is still ErrShape.
 func TestSmallShortfallOnEmptyTrailingPage(t *testing.T) {
 	serve := func(total, listed int, trailingDup bool) *srctest.Doer {
 		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
@@ -292,9 +292,13 @@ func TestSmallShortfallOnEmptyTrailingPage(t *testing.T) {
 	if _, err := withDoer(serve(205, 202, false)).List(context.Background(), board); !errors.Is(err, ErrShape) {
 		t.Fatalf("3 missing of 205: err = %v, want ErrShape", err)
 	}
-	// Duplicate non-empty trailing page even when within shortfall: ErrShape.
-	if _, err := withDoer(serve(205, 203, true)).List(context.Background(), board); !errors.Is(err, ErrShape) {
-		t.Fatalf("repeating trailing page: err = %v, want ErrShape", err)
+	// Duplicate non-empty trailing page within shortfall: stops cleanly with 203.
+	if got, err := withDoer(serve(205, 203, true)).List(context.Background(), board); err != nil || len(got) != 203 {
+		t.Fatalf("repeating trailing page within shortfall: got %d postings, err = %v; want 203", len(got), err)
+	}
+	// Duplicate non-empty trailing page past shortfall: ErrShape.
+	if _, err := withDoer(serve(205, 202, true)).List(context.Background(), board); !errors.Is(err, ErrShape) {
+		t.Fatalf("repeating trailing page past shortfall: err = %v, want ErrShape", err)
 	}
 }
 
@@ -630,7 +634,7 @@ func TestReportShortfall(t *testing.T) {
 		if err != nil || len(got) != 203 {
 			t.Fatalf("got %d postings, err %v; want 203", len(got), err)
 		}
-		if want := (Stats{Listed: 203, Short: 2}); len(reports) != 1 || reports[0] != want {
+		if want := (Stats{Listed: 203, Requests: 12, Matched: 205, Short: 2, Windowed: true}); len(reports) != 1 || reports[0] != want {
 			t.Fatalf("reports = %+v, want [%+v]", reports, want)
 		}
 	})
@@ -648,7 +652,7 @@ func TestReportShortfall(t *testing.T) {
 		if err != nil || len(got) != 302 {
 			t.Fatalf("got %d postings, err %v; want 302", len(got), err)
 		}
-		if want := (Stats{Listed: 302, Short: 3}); len(reports) != 1 || reports[0] != want {
+		if want := (Stats{Listed: 302, Requests: 18, Matched: 305, Short: 3, Windowed: true}); len(reports) != 1 || reports[0] != want {
 			t.Fatalf("reports = %+v, want [%+v]", reports, want)
 		}
 	})
@@ -661,7 +665,7 @@ func TestReportShortfall(t *testing.T) {
 		if err != nil || len(got) != 45 {
 			t.Fatalf("got %d postings, err %v; want 45", len(got), err)
 		}
-		if want := (Stats{Listed: 45, Short: 0}); len(reports) != 1 || reports[0] != want {
+		if want := (Stats{Listed: 45, Requests: 3, Matched: 45, Short: 0, Windowed: true}); len(reports) != 1 || reports[0] != want {
 			t.Fatalf("reports = %+v, want [%+v]", reports, want)
 		}
 	})

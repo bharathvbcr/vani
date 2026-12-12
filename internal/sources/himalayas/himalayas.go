@@ -25,13 +25,19 @@ package himalayas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -41,9 +47,12 @@ import (
 
 const (
 	// Token is the one board token: the API is one site.
-	Token     = "himalayas"
-	site      = "https://himalayas.app"
-	searchURL = site + "/jobs/api/search"
+	Token = "himalayas"
+	// Host is the API's one host; the optional API key is sent nowhere else.
+	Host      = "himalayas.app"
+	site      = "https://" + Host
+	apiPath   = "/jobs/api/"
+	searchURL = site + apiPath + "search"
 	// MaxPostings is the default board limit when Board.MaxPostings is zero,
 	// the union of its terms. At 20 rows a page it is 50 requests a term; a
 	// board may raise or lower it up to sources.MaxPostingsCeiling.
@@ -58,6 +67,10 @@ const (
 	// limit observed live (2026-11-24: 38 calls at 1/s hit HTTP 429 Retry-After 36s).
 	paceEvery  = 2 * time.Second
 	paceBudget = 45 * time.Minute
+	// maxCredential bounds an API key in bytes.
+	maxCredential = 128
+	// redacted replaces the API key in error text.
+	redacted = "REDACTED"
 )
 
 // capFor is the board's listing limit: its max_postings, or MaxPostings.
@@ -75,8 +88,47 @@ func capFor(b sources.Board) (int, error) {
 // last page ends empty (jobs closed mid-walk): a hundredth, at least one.
 func shortfall(count int) int { return max(1, count/100) }
 
-// ErrShape is a response whose layout is not the one this source knows.
-var ErrShape = errors.New("himalayas: unexpected search response")
+var (
+	// ErrShape is a response whose layout is not the one this source knows.
+	ErrShape = errors.New("himalayas: unexpected search response")
+	// ErrBadCredentials is an API key that cannot be one: whitespace or a
+	// control character inside, invalid UTF-8, or over 128 bytes. The value is
+	// never echoed.
+	ErrBadCredentials = errors.New("himalayas: the api key is malformed")
+	// ErrRedirected is an answer from an address other than the API path asked:
+	// a redirect the transport followed. The key went to no other host.
+	ErrRedirected = errors.New("himalayas: the API answered from another address (a redirect was followed); the answer is refused")
+)
+
+// Stats is one board listing's counts, for Options.Report.
+type Stats struct {
+	// Listed is the distinct postings the listing produced.
+	Listed int `json:"listed"`
+	// Requests is the HTTP search requests sent.
+	Requests int `json:"requests"`
+	// Matched is the sum of each search's totalCount on its first page.
+	Matched int `json:"matched"`
+	// Short is the rows short of a search's approximate totalCount that were
+	// accepted when paging reached the end, summed over its searches.
+	Short int `json:"short,omitempty"`
+	// Windowed is always true for Himalayas: search counts are approximate and
+	// search results shift between runs, so absent postings are held under the
+	// window rule.
+	Windowed bool `json:"windowed,omitempty"`
+}
+
+// Options configure the Himalayas source (NewWith).
+type Options struct {
+	// Credentials returns the optional Himalayas API key, called once per List
+	// before any request. Nil, or an empty key with nil error, sends keyless
+	// requests.
+	Credentials func(ctx context.Context) (string, error)
+	// Report, when set, receives a listed board's counts; a board that fails
+	// is not reported.
+	Report func(sources.Board, Stats)
+	// Wait spaces requests; nil is srcutil.Sleep. For tests.
+	Wait func(ctx context.Context, d time.Duration) error
+}
 
 // slug is one path segment of a job page: lower-case letters and digits,
 // with '-' and '_' inside (never first or last), at most 300 characters. A
@@ -93,32 +145,21 @@ var guidRE = regexp.MustCompile(`^https://himalayas\.app/companies/(` + slug + `
 
 type source struct {
 	d    egress.Doer
+	opt  Options
 	now  func() time.Time
 	wait func(ctx context.Context, d time.Duration) error
-	opt  Options
 }
 
-// Stats counts what one List of a board did.
-type Stats struct {
-	Listed int `json:"listed"`
-	// Short is the rows the board's searches counted and did not list, within
-	// the allowance that keeps a search (shortfall), summed over its searches.
-	Short int `json:"short,omitempty"`
-}
-
-// Options are what NewWith adds to New.
-type Options struct {
-	// Report, when set, receives a listed board's counts; a board that fails
-	// is not reported.
-	Report func(sources.Board, Stats)
-}
-
-// New returns the Himalayas source, sending requests through d.
+// New returns the Himalayas source, sending keyless requests through d.
 func New(d egress.Doer) sources.Source { return NewWith(d, Options{}) }
 
-// NewWith is New with Options.
+// NewWith returns the Himalayas source configured by o, sending requests through d.
 func NewWith(d egress.Doer, o Options) sources.Source {
-	return &source{d: d, now: time.Now, wait: srcutil.Sleep, opt: o}
+	wait := o.Wait
+	if wait == nil {
+		wait = srcutil.Sleep
+	}
+	return &source{d: d, opt: o, now: time.Now, wait: wait}
 }
 
 func (*source) ATS() posting.ATS { return posting.Himalayas }
@@ -151,6 +192,9 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if s.d == nil {
+		return nil, errors.New("himalayas: no http doer configured")
+	}
 	if err := srcutil.CheckBoard(b, posting.Himalayas); err != nil {
 		return nil, err
 	}
@@ -168,31 +212,40 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if err != nil {
 		return nil, fmt.Errorf("himalayas %q: %w", b.Token, err)
 	}
+	key, err := s.credentials(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("himalayas %q: %w", b.Token, err)
+	}
+	sec := newSecrets(key)
+	doer := s.d
+	if key != "" {
+		doer = &keyDoer{inner: s.d, key: key, sec: sec}
+	}
+	st := Stats{Windowed: true}
 	seen := s.now()
 	pace := &srcutil.Pacer{Every: paceEvery, Budget: paceBudget, Sleep: s.wait}
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
-	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
-		jobs, missed, err := s.search(ctx, pace, term, b.Filters, limit)
+		jobs, missed, err := s.search(ctx, doer, pace, term, b.Filters, limit, &st)
 		if err != nil {
-			return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err)
+			return nil, sec.scrub(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, err))
 		}
-		short += missed
+		st.Short += missed
 		rows.Add(len(jobs))
 		for _, r := range jobs {
 			if r.Err != nil {
-				if ferr := rows.Bad(r.Err); ferr != nil {
-					return nil, fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, ferr)
+				if ferr := rows.Bad(sec.scrub(r.Err)); ferr != nil {
+					return nil, sec.scrub(fmt.Errorf("himalayas %q: search %q: %w", b.Token, term, ferr))
 				}
 				continue
 			}
 			j := r.Value
 			p, keep, err := j.posting(b, seen)
 			if err != nil {
-				if ferr := rows.Bad(err); ferr != nil {
-					return nil, fmt.Errorf("himalayas %q: search %q: job %q: %w", b.Token, term, j.GUID, ferr)
+				if ferr := rows.Bad(sec.scrub(err)); ferr != nil {
+					return nil, sec.scrub(fmt.Errorf("himalayas %q: search %q: job %q: %w", b.Token, term, j.GUID, ferr))
 				}
 				continue
 			}
@@ -207,10 +260,11 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 	}
 	if err := rows.Done(); err != nil {
-		return nil, fmt.Errorf("himalayas %q: %w", b.Token, err)
+		return nil, sec.scrub(fmt.Errorf("himalayas %q: %w", b.Token, err))
 	}
+	st.Listed = len(out)
 	if s.opt.Report != nil {
-		s.opt.Report(b, Stats{Listed: len(out), Short: short})
+		s.opt.Report(b, st)
 	}
 	return out, nil
 }
@@ -239,14 +293,16 @@ func pageURL(term string, filters map[string][]string, page int) string {
 	return searchURL + "?" + q.Encode()
 }
 
-// search pages one term to its total. A total over limit fails before
-// any further page; terms that overlap are judged on their union by List.
+// search pages one term to its approximate totalCount. A total over limit fails
+// before any further page; terms that overlap are judged on their union by List.
 // Page 1's totalCount is a floor on the walk (target = max(want, total)), so a
 // later page with a lower totalCount cannot truncate the listing while a higher
 // totalCount still extends it: rows shifted onto a page already read are
-// dropped as repeats once their GUID validates, and a page that adds nothing
-// while target is still unmet is ErrShape.
-func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, filters map[string][]string, limit int) ([]srcutil.DecodedRow[job], int, error) {
+// dropped as repeats once their GUID validates. Because totalCount is
+// approximate, a trailing page that returns zero rows or adds zero new postings
+// within shortfall(target) ends the walk cleanly and returns the tolerated
+// shortfall; adding nothing further from target is ErrShape.
+func (s *source) search(ctx context.Context, d egress.Doer, pace *srcutil.Pacer, term string, filters map[string][]string, limit int, st *Stats) ([]srcutil.DecodedRow[job], int, error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
 	want := 0 // what page 1 promised
@@ -255,8 +311,9 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 		if err := pace.Wait(ctx); err != nil {
 			return nil, 0, err
 		}
+		st.Requests++
 		var resp response
-		if err := srcutil.GetJSON(ctx, s.d, pageURL(term, filters, page), &resp); err != nil {
+		if err := srcutil.GetJSON(ctx, d, pageURL(term, filters, page), &resp); err != nil {
 			return nil, 0, err
 		}
 		if resp.TotalCount == nil || *resp.TotalCount < 0 || resp.Jobs == nil {
@@ -265,6 +322,7 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 		total := *resp.TotalCount
 		if page == 1 {
 			want = total
+			st.Matched += total
 		}
 		if total > limit {
 			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the country, seniority and employment_type filters",
@@ -294,7 +352,7 @@ func (s *source) search(ctx context.Context, pace *srcutil.Pacer, term string, f
 		if len(out) >= target {
 			return out, 0, nil
 		}
-		if len(resp.Jobs) == 0 && target-len(out) <= shortfall(target) {
+		if (len(resp.Jobs) == 0 || added == 0) && target-len(out) <= shortfall(target) {
 			return out, target - len(out), nil
 		}
 		if added == 0 {
@@ -378,4 +436,207 @@ func (j job) description() string {
 	flags = append(flags, "remote")
 	lead, room := srcutil.Lead(srcutil.PayLine(j.Currency, j.MinSalary, j.MaxSalary, j.SalaryPeriod), srcutil.RoleLine(flags...))
 	return lead + srcutil.Sections(room, srcutil.Section{HTML: j.Description})
+}
+
+// credentials reads and validates the optional Himalayas API key.
+// An unset callback or empty string means keyless access ("", nil).
+func (s *source) credentials(ctx context.Context) (string, error) {
+	if s.opt.Credentials == nil {
+		return "", nil
+	}
+	raw, err := s.opt.Credentials(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the api key: %w", err)
+	}
+	return credential(raw)
+}
+
+func credential(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	switch {
+	case v == "":
+		return "", nil
+	case len(v) > maxCredential:
+		return "", fmt.Errorf("%w: the api key is over %d bytes", ErrBadCredentials, maxCredential)
+	case !utf8.ValidString(v):
+		return "", fmt.Errorf("%w: the api key is not valid UTF-8", ErrBadCredentials)
+	case strings.IndexFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
+		return "", fmt.Errorf("%w: the api key holds whitespace or a control character", ErrBadCredentials)
+	}
+	return v, nil
+}
+
+// keyDoer adds Authorization: Bearer to requests targeting
+// https://himalayas.app/jobs/api/ and scrubs the key from all errors.
+type keyDoer struct {
+	inner egress.Doer
+	key   string
+	sec   secrets
+}
+
+func (k *keyDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, errors.New("himalayas: nil request")
+	}
+	u := req.URL
+	if u.Scheme != "https" || u.Host != Host || u.User != nil || !strings.HasPrefix(u.Path, apiPath) {
+		return nil, fmt.Errorf("himalayas: refusing to send the api key to %s", u.Redacted())
+	}
+	r := req.Clone(ctx)
+	r.Header.Set("Authorization", "Bearer "+k.key)
+	r.Header.Set("Referer", site+"/")
+	resp, err := k.inner.Do(ctx, r)
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		return nil, k.sec.scrub(err)
+	}
+	if resp == nil {
+		return nil, nil
+	}
+	if fin := resp.Request; fin != nil && fin.URL != nil && (fin.URL.Scheme != "https" || fin.URL.Host != Host || !strings.HasPrefix(fin.URL.Path, apiPath)) {
+		if resp.Body != nil {
+			_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
+			resp.Body.Close()
+		}
+		return nil, ErrRedirected
+	}
+	resp.Request = req
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if resp.Body != nil {
+			resp.Body = &scrubBody{rc: resp.Body, sec: k.sec}
+		}
+		return resp, nil
+	}
+	resp.Header.Del("Location")
+	resp.Header.Del("Content-Location")
+	return resp, nil
+}
+
+type scrubBody struct {
+	rc  io.ReadCloser
+	sec secrets
+}
+
+func (b *scrubBody) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	if err != nil && err != io.EOF {
+		err = b.sec.scrub(err)
+	}
+	return n, err
+}
+
+func (b *scrubBody) Close() error { return b.sec.scrub(b.rc.Close()) }
+
+type secrets struct {
+	forms []string
+}
+
+var pctRE = regexp.MustCompile(`%[0-9A-F]{2}`)
+
+func newSecrets(vals ...string) secrets {
+	set := map[string]bool{}
+	var s secrets
+	for _, v := range vals {
+		if v == "" {
+			continue
+		}
+		q := strconv.Quote(v)
+		js, _ := json.Marshal(v)
+		for _, f := range []string{
+			v,
+			url.QueryEscape(v), url.PathEscape(v),
+			pctRE.ReplaceAllStringFunc(url.QueryEscape(v), strings.ToLower),
+			pctRE.ReplaceAllStringFunc(url.PathEscape(v), strings.ToLower),
+			q[1 : len(q)-1], string(js[1 : len(js)-1]),
+		} {
+			if f != "" && !set[f] {
+				set[f] = true
+				s.forms = append(s.forms, f)
+			}
+		}
+	}
+	slices.SortFunc(s.forms, func(a, b string) int { return len(b) - len(a) })
+	return s
+}
+
+func (s secrets) in(str string) bool {
+	for _, f := range s.forms {
+		if strings.Contains(str, f) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s secrets) clean(str string) string {
+	for _, f := range s.forms {
+		str = strings.ReplaceAll(str, f, redacted)
+	}
+	return str
+}
+
+func (s secrets) scrub(err error) error {
+	if err == nil || len(s.forms) == 0 || !s.in(err.Error()) {
+		return err
+	}
+	if ue, ok := err.(*url.Error); ok {
+		out := &url.Error{Op: s.clean(ue.Op), URL: s.clean(ue.URL), Err: s.scrub(ue.Err)}
+		if !s.in(out.Error()) {
+			return out
+		}
+	}
+	return &scrubbedError{msg: s.clean(err.Error()), orig: err, sec: s}
+}
+
+type scrubbedError struct {
+	msg  string
+	orig error
+	sec  secrets
+}
+
+func (e *scrubbedError) Error() string { return e.msg }
+
+func (e *scrubbedError) Unwrap() []error {
+	var inner []error
+	switch u := e.orig.(type) {
+	case interface{ Unwrap() error }:
+		if w := u.Unwrap(); w != nil {
+			inner = []error{w}
+		}
+	case interface{ Unwrap() []error }:
+		inner = u.Unwrap()
+	}
+	out := make([]error, 0, len(inner))
+	for _, w := range inner {
+		if w != nil {
+			out = append(out, e.sec.scrub(w))
+		}
+	}
+	return out
+}
+
+func (e *scrubbedError) Is(target error) bool { return errors.Is(e.orig, target) }
+
+func (e *scrubbedError) Timeout() bool { return timedOut(e.orig, 0) }
+
+func timedOut(err error, depth int) bool {
+	if err == nil || depth > 32 {
+		return false
+	}
+	if t, ok := err.(interface{ Timeout() bool }); ok && t.Timeout() {
+		return true
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		return timedOut(u.Unwrap(), depth+1)
+	case interface{ Unwrap() []error }:
+		for _, c := range u.Unwrap() {
+			if timedOut(c, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }

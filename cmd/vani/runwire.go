@@ -58,7 +58,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/tiktok"
 	"github.com/bharathvbcr/Vani/internal/sources/workable"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
-	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -407,7 +406,7 @@ func (w *wired) runOnce(ctx context.Context) error {
 // readBoards assembles the board sources of a run and lists and reconciles every
 // configured board through them. The careers-page browser and its proxy live
 // for this listing only. The board report is kept for the run record.
-func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
+func (w *wired) readBoards(ctx context.Context, d egress.Doer, policy pipeline.DropPolicy, protect func(posting.Key) bool) (pipeline.BoardCounts, error) {
 	// A board taken off the watchlist is never listed again, so its open
 	// postings close here, before the ledger is snapshotted for the listing.
 	removed, err := w.closeRemovedBoards(ctx, now())
@@ -490,15 +489,13 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 		return pipeline.BoardCounts{}, err
 	}
 	srcs[posting.SmartRecruiters] = sr
-	// ZipRecruiter's search serves at most 30 rows, so its listing is a window
-	// (ziprecruiter.Stats.Windowed): the report carries that to reconcileBoard.
-	zr, err := ziprecruiter.NewWith(d, ziprecruiter.Options{
-		Report: func(b sources.Board, st ziprecruiter.Stats) { w.noteBoardFetch(b, zipRecruiterFetch(st)) },
+	// Himalayas accepts an optional Bearer API key (himalayasCredentials:
+	// environment, else the login Keychain) and reports Stats.Windowed and any
+	// approximate-count shortfall to reconcileBoard.
+	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
+		Credentials: w.himalayasCredentials,
+		Report:      func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
 	})
-	if err != nil {
-		return pipeline.BoardCounts{}, err
-	}
-	srcs[posting.ZipRecruiter] = zr
 	// Remote OK's one page of recent jobs is a window (remoteok.Stats.Windowed),
 	// carried to reconcileBoard the same way.
 	ro, err := remoteok.NewWith(d, remoteok.Options{
@@ -510,8 +507,8 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	srcs[posting.RemoteOK] = ro
 	// Dice is SmartRecruiters' shape over MCP: a get_job_details call per new
 	// posting, bounded the same way (stored postings reused, listed rows
-	// prefiltered, at most dice.MaxDetails calls a board a run), and a window
-	// when the board limits it by age (dice.Stats.Windowed).
+	// prefiltered, at most dice.MaxDetails calls a board a run), and its search
+	// listing is always a window (dice.Stats.Windowed).
 	dc, err := dice.NewWith(d, dice.Options{
 		Stored:     storedFor,
 		Unusable:   unusable.has,
@@ -557,11 +554,6 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	// counted and did not list.
 	srcs[posting.IBM] = ibm.NewWith(d, ibm.Options{
 		Report: func(b sources.Board, st ibm.Stats) { w.noteBoardFetch(b, ibmFetch(st)) },
-	})
-	// Himalayas lists in one step; its report carries only the rows its
-	// searches counted and did not list.
-	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
-		Report: func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
 	})
 	// Rippling's list has no description either: the same bounds as
 	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
@@ -694,14 +686,20 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	})
 	var pageErr error
 	if w.hasPageBoard() {
-		src, stop, err := w.pageSource(ctx, d)
-		if err != nil {
-			// Page boards are skipped with a warning below; API boards still run.
-			w.warnf("careers-page boards disabled: %v", err)
-			pageErr = err
+		ec, ok := d.(*egress.Client)
+		if !ok {
+			pageErr = errors.New("careers-page boards require an egress client")
+			w.warnf("careers-page boards disabled: %v", pageErr)
 		} else {
-			defer stop()
-			srcs[posting.Page] = src
+			src, stop, err := w.pageSource(ctx, ec)
+			if err != nil {
+				// Page boards are skipped with a warning below; API boards still run.
+				w.warnf("careers-page boards disabled: %v", err)
+				pageErr = err
+			} else {
+				defer stop()
+				srcs[posting.Page] = src
+			}
 		}
 	}
 
@@ -1309,7 +1307,6 @@ func apiSources(d egress.Doer) map[posting.ATS]sources.Source {
 		posting.TalentBrew:      talentbrew.New(d),
 		posting.Himalayas:       himalayas.New(d),
 		posting.RemoteOK:        remoteok.New(d),
-		posting.ZipRecruiter:    ziprecruiter.New(d),
 		posting.Adzuna:          adzuna.New(d),
 		posting.Dice:            dice.New(d),
 		posting.Feed:            feed.New(d),

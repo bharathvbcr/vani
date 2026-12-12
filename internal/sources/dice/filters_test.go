@@ -12,20 +12,19 @@ import (
 func TestFilterMapping(t *testing.T) {
 	base := map[string]any{"keyword": "ml", "jobs_per_page": float64(100), "page_number": float64(1), "sort": "datePosted"}
 	for name, c := range map[string]struct {
-		filters  map[string][]string
-		add      map[string]any
-		windowed bool
+		filters map[string][]string
+		add     map[string]any
 	}{
-		"location":          {map[string][]string{"location": {"  Austin,   TX "}}, map[string]any{"location": "Austin, TX"}, false},
-		"radius":            {map[string][]string{"location": {"Austin, TX"}, "radius_miles": {"10"}}, map[string]any{"location": "Austin, TX", "radius": float64(10), "radius_unit": "mi"}, false},
-		"posted 1":          {map[string][]string{"posted_within_days": {"1"}}, map[string]any{"posted_date": "ONE"}, true},
-		"posted 3":          {map[string][]string{"posted_within_days": {"3"}}, map[string]any{"posted_date": "THREE"}, true},
-		"posted 7":          {map[string][]string{"posted_within_days": {" 7 "}}, map[string]any{"posted_date": "SEVEN"}, true},
-		"workplace":         {map[string][]string{"workplace_type": {"Hybrid", "REMOTE", "remote", "on-site"}}, map[string]any{"workplace_types": []any{"Remote", "On-Site", "Hybrid"}}, false},
-		"employment":        {map[string][]string{"employment_type": {"contracts", "FullTime", "parttime", "third_party", "internship"}}, map[string]any{"employment_types": []any{"FULLTIME", "CONTRACTS", "PARTTIME", "THIRD_PARTY", "INTERNSHIP"}}, false},
-		"employer":          {map[string][]string{"employer_type": {"other", "direct_hire", "Recruiter"}}, map[string]any{"employer_types": []any{"Direct Hire", "Recruiter", "Other"}}, false},
-		"sponsorship":       {map[string][]string{"sponsorship": {"TRUE"}}, map[string]any{"willing_to_sponsor": true}, false},
-		"windowed and more": {map[string][]string{"posted_within_days": {"3"}, "workplace_type": {"remote"}}, map[string]any{"posted_date": "THREE", "workplace_types": []any{"Remote"}}, true},
+		"location":          {map[string][]string{"location": {"  Austin,   TX "}}, map[string]any{"location": "Austin, TX"}},
+		"radius":            {map[string][]string{"location": {"Austin, TX"}, "radius_miles": {"10"}}, map[string]any{"location": "Austin, TX", "radius": float64(10), "radius_unit": "mi"}},
+		"posted 1":          {map[string][]string{"posted_within_days": {"1"}}, map[string]any{"posted_date": "ONE"}},
+		"posted 3":          {map[string][]string{"posted_within_days": {"3"}}, map[string]any{"posted_date": "THREE"}},
+		"posted 7":          {map[string][]string{"posted_within_days": {" 7 "}}, map[string]any{"posted_date": "SEVEN"}},
+		"workplace":         {map[string][]string{"workplace_type": {"Hybrid", "REMOTE", "remote", "on-site"}}, map[string]any{"workplace_types": []any{"Remote", "On-Site", "Hybrid"}}},
+		"employment":        {map[string][]string{"employment_type": {"contracts", "FullTime", "parttime", "third_party", "internship"}}, map[string]any{"employment_types": []any{"FULLTIME", "CONTRACTS", "PARTTIME", "THIRD_PARTY", "INTERNSHIP"}}},
+		"employer":          {map[string][]string{"employer_type": {"other", "direct_hire", "Recruiter"}}, map[string]any{"employer_types": []any{"Direct Hire", "Recruiter", "Other"}}},
+		"sponsorship":       {map[string][]string{"sponsorship": {"TRUE"}}, map[string]any{"willing_to_sponsor": true}},
+		"windowed and more": {map[string][]string{"posted_within_days": {"3"}, "workplace_type": {"remote"}}, map[string]any{"posted_date": "THREE", "workplace_types": []any{"Remote"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake(t, map[string][]string{"ml": guids(0, 2)})
@@ -45,8 +44,8 @@ func TestFilterMapping(t *testing.T) {
 			if got := f.toolCalls()[0].Args; !reflect.DeepEqual(got, want) {
 				t.Fatalf("arguments\n%v\nwant\n%v", got, want)
 			}
-			if st.Windowed != c.windowed {
-				t.Fatalf("windowed = %v, want %v", st.Windowed, c.windowed)
+			if !st.Windowed {
+				t.Fatalf("windowed = %v, want true", st.Windowed)
 			}
 		})
 	}

@@ -25,7 +25,8 @@
 // NOT VERIFIED LIVE WITH A KEY: no request with a real app id and key was
 // possible when this was written, so the 200 shape, paging past the last
 // page, whether count is exact, and whether redirect_url's v= value is stable
-// across calls are from the documentation only. Every doubt fails the board.
+// across calls are from the documentation only. Run `vani source verify ad`
+// with a real key to check those behaviors live before enabling scheduled runs.
 //
 // Terms (developer.adzuna.com/docs/terms_of_service, 2026-11-24): permitted use
 // includes personal job search; the key is free; the limits are shown in the
