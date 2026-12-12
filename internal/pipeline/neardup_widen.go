@@ -1178,8 +1178,12 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // so a long varied wrapper cannot supply all of them. Candidates in skip (ones
 // a caller already scored), same- or related-company postings, and
 // conflicting-location postings are left out before the
-// nearDupAgencyMaxCandidates cap.
-func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool) []dupMatch {
+// nearDupAgencyMaxCandidates cap. When more candidates remain than the cap
+// and prefer is set, the ones prefer accepts (positive repost evidence) take
+// the slots first, so candidates that only share a's preamble cannot crowd
+// out an evidenced employer; the rest of the cap still goes to evidence-less
+// candidates, in hit order, for candidate annotations.
+func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec) bool) []dupMatch {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil
 	}
@@ -1245,6 +1249,21 @@ func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes i
 	slices.SortFunc(list, func(x, y candHit) int {
 		return cmp.Or(cmp.Compare(y.n, x.n), cmp.Compare(x.j, y.j))
 	})
+	if len(list) > nearDupAgencyMaxCandidates && prefer != nil {
+		// Stable partition: evidenced candidates first, each group in hit
+		// order. list is bounded by the query fingerprints times
+		// nearDupAgencyMaxBucket, so prefer runs a bounded number of times.
+		evidenced := make([]candHit, 0, len(list))
+		var rest []candHit
+		for _, ch := range list {
+			if prefer(recs[ch.j]) {
+				evidenced = append(evidenced, ch)
+			} else {
+				rest = append(rest, ch)
+			}
+		}
+		list = append(evidenced, rest...)
+	}
 	if len(list) > nearDupAgencyMaxCandidates {
 		list = list[:nearDupAgencyMaxCandidates]
 	}
@@ -1495,6 +1514,13 @@ func atsBoardFromKey(k posting.Key) (atsBoard, bool) {
 	if len(parts) < 3 || parts[1] == "" {
 		return atsBoard{}, false
 	}
+	if ats == posting.Workday {
+		// wd:{tenant}:{site}:{id}: a Workday board is the tenant and site.
+		if len(parts) < 4 || parts[2] == "" {
+			return atsBoard{}, false
+		}
+		return atsBoard{ats: ats, token: strings.ToLower(parts[1] + "/" + parts[2])}, true
+	}
 	return atsBoard{ats: ats, token: strings.ToLower(parts[1])}, true
 }
 
@@ -1563,13 +1589,28 @@ func atsBoardFromURL(raw string) (atsBoard, bool) {
 			return atsBoard{ats: posting.Manatal, token: firstSeg}, true
 		}
 	}
-	if strings.HasSuffix(host, ".myworkdayjobs.com") {
-		if tenant, _, ok := strings.Cut(host, "."); ok && tenant != "" {
-			return atsBoard{ats: posting.Workday, token: tenant}, true
+	// A Workday board is tenant/site (the config token), so both routes name
+	// the site too: {tenant}.wdN.myworkdayjobs.com/[xx-xx/]{site}/... and
+	// wdN.myworkdaysite.com/[xx-xx/]recruiting/{tenant}/{site}/... A route
+	// that names no site is no board evidence.
+	if shared := sources.WorkdaySiteHost(host); shared || strings.HasSuffix(host, ".myworkdayjobs.com") {
+		wd := segs
+		if len(wd) > 0 && workdayLocaleSeg.MatchString(wd[0]) {
+			wd = wd[1:]
 		}
-	}
-	if sources.WorkdaySiteHost(host) && len(segs) >= 2 && segs[0] == "recruiting" {
-		return atsBoard{ats: posting.Workday, token: segs[1]}, true
+		tenant, site := "", ""
+		if shared {
+			if len(wd) >= 3 && wd[0] == "recruiting" {
+				tenant, site = wd[1], wd[2]
+			}
+		} else if len(wd) >= 1 {
+			tenant, _, _ = strings.Cut(host, ".")
+			site = wd[0]
+		}
+		if tenant == "" || site == "" {
+			return atsBoard{}, false
+		}
+		return atsBoard{ats: posting.Workday, token: tenant + "/" + site}, true
 	}
 	for _, sd := range []struct {
 		suffix string
@@ -1596,26 +1637,21 @@ func atsBoardFromURL(raw string) (atsBoard, bool) {
 }
 
 var (
-	agencyLabeledReqRe  = regexp.MustCompile(`(?i)\b(?:requisition|req\.?\s*(?:id|#|no\.?|number)?|job\s*(?:id|#|code|req(?:uisition)?|number))\s*[:#-]?\s*([a-z0-9][a-z0-9_-]{2,24})\b`)
-	agencyPrefixedReqRe = regexp.MustCompile(`(?i)\b([a-z]{1,4})([-_]?)(\d{4,10})\b`)
+	// agencyLabeledReqRe reads the identifier after a requisition label. The
+	// label is consumed whole ("Requisition ID:", "Job Requisition Number"),
+	// and "req" must end at a word boundary, so the rest of the word
+	// "requisition" is never read as the identifier.
+	agencyLabeledReqRe  = regexp.MustCompile(`(?i)\b(?:(?:job\s*)?(?:requisition|req\b\.?)(?:\s*(?:id|#|no\.?|number))?|job\s*(?:id|#|code|number))\s*[:#-]?\s*([a-z0-9][a-z0-9_-]{2,24})\b`)
+	agencyPrefixedReqRe = regexp.MustCompile(`(?i)\b([a-z]{1,4})[-_]?(\d{4,10})\b`)
+	// workdayLocaleSeg is a lowercased Workday locale path segment ("en-us").
+	workdayLocaleSeg = regexp.MustCompile(`^[a-z]{2}-[a-z]{2}$`)
 )
 
-// agencyNonReqPrefixes are common standards, currencies, and prose prefixes
-// that precede 4+ digits and must not count as requisition identifiers.
-var agencyNonReqPrefixes = map[string]bool{
-	"iso": true, "iec": true, "rfc": true, "cve": true, "ieee": true, "nist": true,
-	"usc": true, "cfr": true, "erc": true, "eip": true, "bip": true, "win": true,
-	"mac": true, "utf": true, "sha": true, "http": true, "port": true, "ext": true,
-	"tel": true, "fax": true, "zip": true, "box": true, "fy": true, "cy": true,
-	"usd": true, "eur": true, "gbp": true, "cad": true, "aud": true, "chf": true,
-	"jpy": true, "inr": true, "sgd": true, "hkd": true, "nzd": true, "sek": true,
-	"nok": true, "dkk": true, "pln": true, "brl": true, "mxn": true, "krw": true,
-	"cny": true, "rmb": true, "twd": true, "ils": true, "zar": true, "aed": true,
-	"sar": true,
-}
-
-// agencyTightReqPrefixes are short prefixes that denote a requisition id even
-// without a separator (e.g. "R20431", "JR0012345", "REQ12345").
+// agencyTightReqPrefixes are the short prefixes that denote a requisition id
+// in unlabeled text, with or without a separator ("R20431", "JR-12345",
+// "REQ_12345"). Any other prefix ("TCP-8080", "ISO-27001", "USD-5000") is
+// template or technical text, not repost evidence; an explicitly labeled id
+// ("Job Code: ABC-1234") is read by agencyLabeledReqRe instead.
 var agencyTightReqPrefixes = map[string]bool{
 	"r": true, "jr": true, "req": true, "job": true, "id": true, "ref": true,
 	"pos": true, "br": true, "ir": true, "tr": true, "cr": true,
@@ -1680,15 +1716,10 @@ func agencyRequisitionIDs(r *dupRec) []string {
 		}
 		for _, m := range agencyPrefixedReqRe.FindAllStringSubmatch(text, -1) {
 			prefix := strings.ToLower(m[1])
-			sep := m[2]
-			digits := m[3]
-			if agencyNonReqPrefixes[prefix] {
+			if !agencyTightReqPrefixes[prefix] {
 				continue
 			}
-			if sep == "" && !agencyTightReqPrefixes[prefix] {
-				continue
-			}
-			add(prefix + digits)
+			add(prefix + m[2])
 		}
 	}
 	scan(truncateBytes(r.rec.Posting.Title, maxLooseTitleBytes))

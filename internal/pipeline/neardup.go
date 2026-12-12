@@ -1287,7 +1287,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			return true
 		}
 		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
-		if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, nil), canRetry) {
+		if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, nil, ev.matches), canRetry) {
 			return false
 		}
 		// If the board posting wraps an employer posting past the 4 KiB window
@@ -1295,7 +1295,7 @@ func (d *nearDup) decide(i int, newest bool) bool {
 		// bounded full text. Candidates the first pass already scored are left
 		// out before the candidate cap, so they cannot crowd out new ones.
 		if !haveDup && canRetry {
-			if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, tried), false) {
+			if !scoreAgency(agencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, tried, ev.matches), false) {
 				return false
 			}
 		}
