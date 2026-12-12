@@ -58,6 +58,10 @@ func partialOutageSlots(a decide.Answer) []string {
 	var outaged []string
 	hasNonOutage := false
 	for name, sr := range a.Slots {
+		if structuralNotAsked(sr) {
+			// No backend is set up to read this slot: settled, not an outage.
+			continue
+		}
 		if outageReading(sr.Reading) {
 			outaged = append(outaged, name)
 		} else {
@@ -69,6 +73,21 @@ func partialOutageSlots(a decide.Answer) []string {
 	}
 	sort.Strings(outaged)
 	return outaged
+}
+
+// structuralNotAsked reports a NotAsked reading that no retry can change:
+// the backend chain has no route, no trained task or no backend for the slot
+// (Lappi's "no_route" and lappi.KindTaskNotTrained, the router's
+// "no_backend"). A Lappi-only setup reads category this way on every posting.
+func structuralNotAsked(sr decide.SlotReading) bool {
+	if sr.Reading != decide.NotAsked {
+		return false
+	}
+	switch sr.Detail {
+	case "no_route", "task_not_trained", "no_backend":
+		return true
+	}
+	return false
 }
 
 // Triager asks the decision backends about a posting. Its answer only

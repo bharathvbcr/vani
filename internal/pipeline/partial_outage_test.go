@@ -306,3 +306,36 @@ func TestPartialOutageAndRetriagePartial(t *testing.T) {
 		}
 	})
 }
+
+// A slot no backend in the chain is configured to read (Lappi's no_route or
+// task_not_trained, the router's no_backend) is settled, not an outage: a
+// Lappi-only setup must not mark every posting partial and trip the
+// partial-outage breaker. A transient NotAsked or Unavailable still counts.
+func TestPartialOutageSlotsIgnoresStructuralNotAsked(t *testing.T) {
+	ans := func(cat decide.SlotReading) decide.Answer {
+		return decide.Answer{Slots: map[string]decide.SlotReading{
+			"role_fit": {Reading: decide.Answered, Value: "strong_fit"},
+			"category": cat,
+		}}
+	}
+	for _, detail := range []string{"no_route", "task_not_trained", "no_backend"} {
+		if got := partialOutageSlots(ans(decide.SlotReading{Reading: decide.NotAsked, Detail: detail})); got != nil {
+			t.Errorf("NotAsked %q: partial slots = %v, want none", detail, got)
+		}
+	}
+	for _, sr := range []decide.SlotReading{
+		{Reading: decide.Unavailable, Detail: "no_route"},
+		{Reading: decide.NotAsked, Detail: "budget"},
+		{Reading: decide.NotAsked},
+	} {
+		if got := partialOutageSlots(ans(sr)); len(got) != 1 || got[0] != "category" {
+			t.Errorf("%+v: partial slots = %v, want [category]", sr, got)
+		}
+	}
+	// Only structural NotAsked slots besides answered ones: nothing partial, and
+	// not every slot an outage either.
+	only := decide.Answer{Slots: map[string]decide.SlotReading{"category": {Reading: decide.NotAsked, Detail: "no_route"}}}
+	if got := partialOutageSlots(only); got != nil {
+		t.Errorf("lone structural slot: %v, want none", got)
+	}
+}
