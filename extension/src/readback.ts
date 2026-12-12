@@ -3,7 +3,7 @@ import { hasUploadedPreview } from "./formaudit";
 import { isCoverField } from "./cover";
 import { uploadItems, uploadRoot } from "./wdupload";
 
-/** Attribute storing the serialized readRefValue(ref) written by Suggest's fillChoice. */
+/** Attribute storing the serialized readRefValue(ref) a draft is expected to hold: Suggest's fillChoice, and a text draft the page normalized (pinDraftValue). */
 export const DRAFT_VALUE_ATTR = "data-vani-draft-value";
 
 export interface ExpectedFile {
@@ -103,9 +103,29 @@ export function draftHeld(ref: FieldRef, userEdited: ElementSetLike = userEdited
     const want = parseDraftValue(draftValueRaw);
     return want !== null && sameValues(readRefValue(ref), want);
   }
-  const want = el.getAttribute("data-vani-draft-text") ?? "";
-  const now = ref.widget === "contenteditable" ? (el.textContent ?? "") : ((el as HTMLInputElement).value ?? "");
-  return now === want;
+  return draftTextNow(ref) === (el.getAttribute("data-vani-draft-text") ?? "");
+}
+
+/** What a drafted text field reads for draftHeld's text rule (data-vani-draft-text). */
+function draftTextNow(ref: FieldRef): string {
+  const el = ref.els[0]!;
+  return ref.widget === "contenteditable" ? (el.textContent ?? "") : ((el as HTMLInputElement).value ?? "");
+}
+
+/**
+ * Call right after insertDraft's write of `text` was accepted. A page may keep the draft in its own form (trimmed, reformatted), and
+ * the write still counts as kept; the field then no longer reads `text`, so draftHeld would call the accepted draft reverted. The
+ * value the field holds now becomes the draft's expected value (DRAFT_VALUE_ATTR), so draftHeld keeps ownership while the field reads
+ * it and drops it on any later change. A field that reads `text` exactly keeps the text rule, and a value too large to store
+ * (parseDraftValue's bounds) keeps it too.
+ */
+export function pinDraftValue(ref: FieldRef, text: string): void {
+  const el = ref.els[0];
+  if (!el) return;
+  el.removeAttribute(DRAFT_VALUE_ATTR);
+  if (draftTextNow(ref) === text) return;
+  const raw = JSON.stringify(readRefValue(ref));
+  if (parseDraftValue(raw) !== null) el.setAttribute(DRAFT_VALUE_ATTR, raw);
 }
 
 /** Pure pre-submit write readback check across scanned form refs. */

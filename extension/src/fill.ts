@@ -25,7 +25,7 @@ import { overLimit } from "./guards";
 import { fillAlreadyRecording, noteFillRecording } from "./frames";
 import { type SearchMemo, createSearchMemo, searchKey } from "./searchmemo";
 import { PROMPT_BOX, chipLabel, exactLabel, isPromptInput, knownPromptMode, notePromptMode, promptBox, promptChips, promptOptions, promptPopup, promptValue } from "./workdayprompt";
-import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld } from "./readback";
+import { DRAFT_VALUE_ATTR, clearDraftUserEdit, draftHeld, pinDraftValue } from "./readback";
 
 /** The detail text of the outcomes the cover and file paths report; the fill report maps them to its enum. */
 export const NO_COVER_CHOSEN = "no cover letter chosen for this job";
@@ -2529,7 +2529,7 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
   draftAt.set(el, { seq: ++draftSeq, ref });
   el.setAttribute("data-vani-draft", "1");
   el.setAttribute("data-vani-draft-text", text);
-  el.removeAttribute(DRAFT_VALUE_ATTR);
+  pinDraftValue(ref, text); // the value the page accepted, when it is not `text` as written: draftHeld compares against it
   mark(ref, true, "draft: review before you submit");
   return { label, filled: true, review: true };
 }

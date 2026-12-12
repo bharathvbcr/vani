@@ -4,7 +4,7 @@ import { emptyBank } from "../src/types";
 import { type FieldRef, filledBy, readRefValue } from "../src/extract";
 import { KEPT_NOT, beginFill, clearMarks, fillAll, fillRef, insertDraft, undoCount, undoFill, waitFor, widgetRoots } from "../src/fill";
 import { coverageOf } from "../src/coverage";
-import { evaluateWrites, noteDraftUserEdit } from "../src/readback";
+import { DRAFT_VALUE_ATTR, evaluateWrites, noteDraftUserEdit } from "../src/readback";
 import { FEvent, FakeDoc, FakeEl, FakeInput, FakeMO, later, mutate } from "./fakedom";
 
 // bun test has no DOM. These tests drive fill.ts against a small fake just big enough for it: elements
@@ -1214,6 +1214,65 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     expect(held(r)).toBeUndefined();
     expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
     expect(undoCount()).toBe(0);
+  });
+
+  // Review of c5947500 (CodeRabbit): a page may keep a draft in its own form (here trimmed). The write is accepted, but ownership
+  // compared the field with the requested text, so Fill took the accepted draft for a revert, wrote over it and put it in Undo.
+  // Ownership now compares against the value the page accepted; a later change from it still drops the draft.
+  test("a draft the page normalizes while an overwrite Fill settles keeps the field; a later revert still drops it", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) { el.value = el.value.trim(); return; } // the page's own normalizing of what it is given
+      drafted = true;
+      setTimeout(() => { expect(insertDraft(r, "  A draft.  ", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+    });
+    await fillRef(r, match("why us", ["Saved"]), { overwrite: true }); // Fill's write reads as kept (the field left "Original")
+    expect(el.value).toBe("A draft.");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(el.attrs["data-vani-draft-text"]).toBe("  A draft.  ");
+    expect(held(r)).toBeUndefined();
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(0);
+    el.value = "Original"; // the page puts its old value back
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: false }]);
+  });
+
+  test("a draft the page normalizes to the field's old value still stops the retry: the draft keeps the field", async () => {
+    fresh();
+    beginFill();
+    const { el, r } = textRef("Why us");
+    el.value = "Original";
+    let drafted = false;
+    el.on("input", () => {
+      if (drafted) { el.value = el.value.trim(); return; }
+      drafted = true;
+      setTimeout(() => { expect(insertDraft(r, " Original ", { overwrite: true })).toMatchObject({ filled: true }); }, 3);
+    });
+    const out = await fillRef(r, match("why us", ["Saved"]), { overwrite: true });
+    expect(out).toMatchObject({ filled: false, reason: "has_value" });
+    expect(el.value).toBe("Original");
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    expect(held(r)).toBeUndefined();
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(0);
+  });
+
+  test("a draft kept as written stores no expected value; one the page normalizes stores the accepted value", () => {
+    fresh();
+    const a = textRef("Why us");
+    expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+    expect(a.el.attrs[DRAFT_VALUE_ATTR]).toBeUndefined();
+    const b = textRef("Why now");
+    b.el.on("input", () => { b.el.value = b.el.value.trim(); });
+    expect(insertDraft(b.r, " Now. ", { overwrite: true })).toMatchObject({ filled: true });
+    expect(b.el.attrs[DRAFT_VALUE_ATTR]).toBe(JSON.stringify(["Now."]));
+    expect(evaluateWrites([b.r])).toEqual([{ label: "Why now", held: true }]);
+    b.el.value = "Now. Changed";
+    expect(evaluateWrites([b.r])).toEqual([{ label: "Why now", held: false }]);
   });
 
   // Review of 6072bf15: a draft lands while an overwrite Fill settles, and the page then puts its old value back over the draft. The
