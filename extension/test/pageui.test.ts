@@ -1334,3 +1334,89 @@ describe("accessible tooltips and closed shadow live region", () => {
   });
 });
 
+describe("stack vertical scrolling and symmetric margins", () => {
+  test(".stack uses symmetric 16px viewport margins, vertical scrolling, and non-shrinking children", () => {
+    const stackBlock = blockAfter(PAGE_CSS, 0, ".stack {");
+    expect(stackBlock).toContain("width: min(380px, calc(100vw - 32px));");
+    expect(stackBlock).toContain("max-height: calc(100vh - 32px);");
+    expect(stackBlock).toContain("overflow-y: auto;");
+    expect(stackBlock).toContain("overscroll-behavior: contain;");
+    expect(stackBlock).toContain("pointer-events: none;");
+    expect(PAGE_CSS).toContain(".stack > * { pointer-events: auto; width: 100%; flex-shrink: 0; }");
+  });
+
+  test("narrow viewports keep symmetric 16px left and right margins in decideDock", () => {
+    for (const vw of [320, 360, 404]) {
+      const stackWidth = Math.min(380, vw - 32);
+      for (const corner of ["br", "bl", "tr", "tl"] as const) {
+        const d = decideDock({
+          viewport: { width: vw, height: 600 },
+          size: { width: stackWidth, height: 240 },
+          stackWidth,
+          controls: [],
+          bars: [],
+          current: corner,
+          dragged: null
+        });
+        expect(d.action).toBe("place");
+        if (d.action !== "place") continue;
+        expect(d.placement.right).toBe(16);
+        const left = vw - d.placement.right - stackWidth;
+        expect(left).toBe(16);
+      }
+    }
+  });
+
+  test("footprint clamps overflowing cards to the visible stack rect for decideDock and moveToCorner", () => {
+    const pg = livePage(1280, 500);
+    try {
+      const saved: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const n = notice(pg.doc, "Applied to Acme?", { label: "Yes", onClick: noop }, { label: "No", onClick: noop });
+      const p = panel(pg.doc, opts());
+      ui.notices.append(n);
+      ui.dock.append(p.el);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      // Stack is capped at calc(100vh - 32px) = 468px tall; children overflow vertically to 900px total.
+      stack.rect = rectAt(884, 16, 380, 468);
+      asNode(n).rect = rectAt(884, 16, 380, 84);
+      asNode(p.el).rect = rectAt(884, 108, 380, 808);
+      ui.drag(p.dragHandle, p.move);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+
+      // Auto-placement (decideDock) keeps the 16px bottom margin instead of clamping to 0 from unclipped overflow.
+      pg.advance(100);
+      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+
+      // Moving to top-right (br -> bl -> tr) keeps 16px top/bottom inset (500 - 468 - 16 = 16).
+      asNode(p.move).click(); // bl
+      asNode(p.move).click(); // tr
+      expect(saved).toEqual([
+        { right: 884, bottom: 16 },
+        { right: 16, bottom: 16 }
+      ]);
+
+      // Even when scrolled so children extend both above and below the stack box, footprint stays clamped to 468px.
+      asNode(n).rect = rectAt(884, -184, 380, 84);
+      asNode(p.el).rect = rectAt(884, -92, 380, 808);
+      asNode(p.move).click(); // tl
+      expect(saved[2]).toEqual({ right: 884, bottom: 16 });
+    } finally { pg.end(); }
+  });
+
+  test("footprint skips clamping when stack.getBoundingClientRect() has zero dimensions", () => {
+    const pg = livePage(1280, 800);
+    try {
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      pg.lists.primary.push(btn("Next", 1150, 750, 100, 30));
+      pg.advance(100);
+      const rules = asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      expect(rules).toContain("right: 884px; bottom: 16px;");
+    } finally { pg.end(); }
+  });
+});
+
+
