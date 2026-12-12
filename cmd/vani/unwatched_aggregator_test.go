@@ -21,9 +21,16 @@ func TestScrapedKeyCountsEmployerPagesNotJobSites(t *testing.T) {
 		{"www.linkedin.com", false},
 		{"www.glassdoor.co.uk", false},
 		{"www.ziprecruiter.com", false},
+		{"www.dice.com", false},
+		{"sub.custom.dice.com", false},
+		{"www.monster.com", false},
 		{"careers.acme.com", true},
 		{"jobs.example.org", true},
 		{"notindeed.com", true}, // a different site, not a subdomain
+		{"acme-dice.com", true},
+		{"careers.acme-dice.com", true},
+		{"acme-monster.com", true},
+		{"www-dice.com", true},
 	}
 	for _, tc := range cases {
 		k, err := posting.PageKey(scrapeToken(tc.host), "https://"+tc.host+"/job/1")
@@ -32,6 +39,10 @@ func TestScrapedKeyCountsEmployerPagesNotJobSites(t *testing.T) {
 		}
 		if got := isScrapedKey(k); got != tc.want {
 			t.Errorf("%s (%s): isScrapedKey = %v, want %v", tc.host, k, got, tc.want)
+		}
+		wantAgg := !tc.want
+		if gotAgg := posting.SourceOf(k).Name != ""; gotAgg != wantAgg {
+			t.Errorf("%s (%s): SourceOf.Name!=empty = %v, want %v (Source=%+v)", tc.host, k, gotAgg, wantAgg, posting.SourceOf(k))
 		}
 	}
 	// Not a scrape at all.

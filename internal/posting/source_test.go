@@ -50,6 +50,19 @@ func TestSourceOf(t *testing.T) {
 		"pg:www-simplyhired-com-scrape:abc":  "SimplyHired",
 		"pg:naukri-com-scrape:abc":           "Naukri",
 		"pg:www-naukri-com-scrape:abc":       "Naukri",
+		// Explicit aggregator-prefixed scrape keys (including arbitrary subdomains).
+		"pg:agg-dice-com-scrape:abc":            "Dice",
+		"pg:agg-www-dice-com-scrape:abc":        "Dice",
+		"pg:agg-sub-custom-dice-com-scrape:abc": "Dice",
+		"pg:agg-uk-indeed-com-scrape:abc":       "Indeed",
+		"pg:agg-monster-com-scrape:abc":         "Monster",
+		// Employer domains ending in hyphenated aggregator names stay empty (employer tier).
+		"pg:acme-dice-com-scrape:abc":          "",
+		"pg:acme-monster-com-scrape:abc":       "",
+		"pg:careers-acme-dice-com-scrape:abc":  "",
+		"pg:red-monster-com-scrape:abc":        "",
+		"pg:emp-www-dice-com-scrape:abc":       "",
+		"pg:emp-uk-monster-com-scrape:abc":     "",
 		// Non-aggregator scrapes and employer boards stay empty.
 		"pg:notindeed-com-scrape:abc":    "",
 		"pg:notnaukri-com-scrape:abc":    "",
@@ -93,12 +106,15 @@ func TestAggregatorRegistryHelpers(t *testing.T) {
 			}
 		}
 	}
-	for _, host := range []string{"", "notindeed.com", "naukri.com.evil.io", "naukrigulf.com", "myglassdoor.com", "careers.acme.com"} {
+	for _, host := range []string{"", "notindeed.com", "naukri.com.evil.io", "naukrigulf.com", "myglassdoor.com", "careers.acme.com", "acme-dice.com", "acme-monster.com", "www-dice.com"} {
 		if IsAggregatorHost(host) {
 			t.Errorf("IsAggregatorHost(%q) = true, want false", host)
 		}
+		if src := AggregatorHostSource(host); src.Name != "" {
+			t.Errorf("AggregatorHostSource(%q) = %+v, want zero", host, src)
+		}
 	}
-	for _, slug := range []string{"", "notindeed-com", "naukrigulf-com", "myglassdoor-com", "careers-acme-com"} {
+	for _, slug := range []string{"", "notindeed-com", "naukrigulf-com", "myglassdoor-com", "careers-acme-com", "acme-dice-com", "acme-monster-com", "emp-www-dice-com", "agg-"} {
 		if IsAggregatorScrapeSlug(slug) {
 			t.Errorf("IsAggregatorScrapeSlug(%q) = true, want false", slug)
 		}

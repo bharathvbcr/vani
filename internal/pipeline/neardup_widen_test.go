@@ -1136,3 +1136,25 @@ func TestBuildRelIndexExcludesJobBoards(t *testing.T) {
 		t.Fatalf("relatedMatches returned %v capped=%v skipped=%v for cross-board pair", got, capped, skipped)
 	}
 }
+
+func TestSourceTitleCutRunes(t *testing.T) {
+	n, ok := sourceTitleCutRunes(posting.Himalayas)
+	if !ok || n != 80 || n > maxLooseTitleBytes {
+		t.Fatalf("sourceTitleCutRunes(Himalayas) = (%d, %v), want (80, true) bounded by %d", n, ok, maxLooseTitleBytes)
+	}
+	for _, ats := range []posting.ATS{
+		posting.Greenhouse,
+		posting.Lever,
+		posting.Dice,
+		posting.RemoteOK,
+		posting.ZipRecruiter,
+		posting.Adzuna,
+		posting.Page,
+		"",
+		posting.ATS("unknown"),
+	} {
+		if got, ok := sourceTitleCutRunes(ats); ok || got != 0 {
+			t.Errorf("sourceTitleCutRunes(%q) = (%d, %v), want (0, false)", ats, got, ok)
+		}
+	}
+}

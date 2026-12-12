@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -193,6 +194,48 @@ func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
 			t.Fatalf("report %+v, want DigestedEmployerKept=1 and no duplicates or carryover", rep)
 		}
 		rerunWritesNothing(t, l, opt)
+	})
+
+	t.Run("carryover not called when appendBatched fails", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		writeErr := errors.New("disk full")
+		failing := &failNth{Ledger: l, n: 1, err: writeErr}
+		calls := 0
+		_, err := AnnotateNearDuplicates(context.Background(), failing, t1, NearDupOptions{
+			WorkedOn:  allWorked,
+			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+		})
+		if !errors.Is(err, writeErr) {
+			t.Fatalf("err = %v, want %v", err, writeErr)
+		}
+		if calls != 0 {
+			t.Fatalf("CarryOver called %d times when appendBatched failed, want 0", calls)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+	})
+
+	t.Run("carryover not called when context cancelled before commit", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		_, err := AnnotateNearDuplicates(ctx, l, t1, NearDupOptions{
+			WorkedOn: func(posting.Key, posting.Key) bool {
+				cancel()
+				return true
+			},
+			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if calls != 0 {
+			t.Fatalf("CarryOver called %d times when context cancelled before commit, want 0", calls)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
 	})
 }
 

@@ -27,6 +27,15 @@ const (
 // (cmd/vani scrapeToken) or through skills/indeed-to-vani.
 const ScrapeSuffix = "-scrape"
 
+// AggregatorScrapePrefix marks newly ingested browser-scrape tokens whose
+// exact parsed host matched IsAggregatorHost. EmployerScrapePrefix marks
+// non-aggregator hosts whose slug would otherwise collide with a legacy
+// aggregator subdomain pattern (such as "www-dice.com").
+const (
+	AggregatorScrapePrefix = "agg-"
+	EmployerScrapePrefix   = "emp-"
+)
+
 type aggregatorHost struct {
 	domain string // lowercase registrable host, e.g. "linkedin.com"
 	slug   string // host with '.' replaced by '-', matching scrapeToken
@@ -57,31 +66,91 @@ var aggregatorHosts = []aggregatorHost{
 	{domain: "glassdoor.ie", slug: "glassdoor-ie", name: "Glassdoor"},
 }
 
-// IsAggregatorHost reports whether host is one of the known multi-employer job
-// sites or a subdomain of one.
-func IsAggregatorHost(host string) bool {
+// legacyAggregatorSubdomains are the known subdomain prefixes recognized on
+// legacy pg:*-scrape:* keys already stored on disk without AggregatorScrapePrefix.
+// Restricting legacy suffix matching to known aggregator subdomains prevents
+// employer domains like acme-dice.com or acme-monster.com from being
+// misclassified as job boards.
+var legacyAggregatorSubdomains = map[string]bool{
+	"www": true, "jobs": true, "m": true, "mobile": true, "app": true, "apply": true, "careers": true,
+	"in": true, "uk": true, "ca": true, "de": true, "fr": true, "au": true, "sg": true, "ie": true,
+	"us": true, "eu": true, "jp": true, "nl": true, "br": true, "es": true, "it": true, "se": true,
+	"ch": true, "pl": true, "mx": true, "za": true, "nz": true, "hk": true, "tw": true, "kr": true,
+	"cn": true, "ar": true, "cl": true, "co": true, "pe": true, "at": true, "be": true, "dk": true,
+	"fi": true, "pt": true, "cz": true, "hu": true, "ro": true, "gr": true, "tr": true, "il": true,
+	"ae": true, "sa": true, "ph": true, "id": true, "th": true, "vn": true, "pk": true, "ng": true,
+	"eg": true, "ke": true,
+}
+
+func matchAggregatorHost(host string) (aggregatorHost, bool) {
 	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if host == "" {
-		return false
+		return aggregatorHost{}, false
 	}
 	for _, a := range aggregatorHosts {
 		if host == a.domain || strings.HasSuffix(host, "."+a.domain) {
-			return true
+			return a, true
 		}
 	}
-	return false
+	return aggregatorHost{}, false
+}
+
+// AggregatorHostSource returns the board Source for an exact host or subdomain
+// in aggregatorHosts, or the zero Source otherwise.
+func AggregatorHostSource(host string) Source {
+	if a, ok := matchAggregatorHost(host); ok {
+		return Source{Name: a.name}
+	}
+	return Source{}
+}
+
+// AggregatorCanonicalSlug returns the canonical domain slug (e.g. "dice-com")
+// for host when IsAggregatorHost(host) is true.
+func AggregatorCanonicalSlug(host string) (string, bool) {
+	if a, ok := matchAggregatorHost(host); ok {
+		return a.slug, true
+	}
+	return "", false
+}
+
+// IsAggregatorHost reports whether host is one of the known multi-employer job
+// sites or a subdomain of one.
+func IsAggregatorHost(host string) bool {
+	_, ok := matchAggregatorHost(host)
+	return ok
 }
 
 // aggregatorScrapeSource returns the board Source for slug (a scrape token with
 // ScrapeSuffix removed), or the zero Source when slug does not match any
 // registered aggregator domain or subdomain.
+//
+// Newly ingested aggregator scrapes carry AggregatorScrapePrefix (set only
+// after exact IsAggregatorHost verification) and non-aggregator collisions
+// carry EmployerScrapePrefix. Legacy unprefixed keys already on disk match only
+// an exact apex domain slug or a known aggregator subdomain prefix, so employer
+// domains ending in hyphenated aggregator names (e.g. acme-dice.com) stay in
+// employer tier.
 func aggregatorScrapeSource(slug string) Source {
 	slug = strings.ToLower(strings.TrimSpace(slug))
-	if slug == "" {
+	if slug == "" || strings.HasPrefix(slug, EmployerScrapePrefix) {
+		return Source{}
+	}
+	if rest, prefixed := strings.CutPrefix(slug, AggregatorScrapePrefix); prefixed {
+		if rest == "" {
+			return Source{}
+		}
+		for _, a := range aggregatorHosts {
+			if rest == a.slug || strings.HasSuffix(rest, "-"+a.slug) {
+				return Source{Name: a.name}
+			}
+		}
 		return Source{}
 	}
 	for _, a := range aggregatorHosts {
-		if slug == a.slug || strings.HasSuffix(slug, "-"+a.slug) {
+		if slug == a.slug {
+			return Source{Name: a.name}
+		}
+		if prefix, ok := strings.CutSuffix(slug, "-"+a.slug); ok && legacyAggregatorSubdomains[prefix] {
 			return Source{Name: a.name}
 		}
 	}

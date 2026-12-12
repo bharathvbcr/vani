@@ -172,7 +172,10 @@ func placeFitOf(b, e *placeParse) placeFit {
 		return placeConflict
 	}
 	if slices.Equal(kb, ke) {
-		// looseLocation differs only by its remote mark (or one side omits a remote scope).
+		if (b.loc.RemoteScope != "") != (e.loc.RemoteScope != "") {
+			return placeConflict
+		}
+		// looseLocation differs only by its remote mark.
 		return placeRemoteFlag
 	}
 	for _, k := range kb {
