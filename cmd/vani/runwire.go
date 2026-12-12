@@ -102,15 +102,16 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 // holds; policy is the runner's drop policy (its title rules). The differences
 // between the two are all here:
 //
-//	field       kindRun                          kindInbox
-//	Limit       the tuned cap, else advance_per_run   advance_per_run (a tune is not read)
-//	Workers     the tuned --workers, else advance_concurrency   advance_concurrency
-//	Skip        the tuned --list-only            never
-//	Order       title rank, then the semantic    title rank only
-//	            knowledge-base order when on
-//	            US first: the tuned --us-first   US first: advance_us_first
-//	            or advance_us_first
-//	FillFunnel  yes (the run record + warnings)    yes (warnings; it keeps no record)
+//	field        kindRun                          kindInbox
+//	Limit        the tuned cap, else advance_per_run   advance_per_run (a tune is not read)
+//	Workers      the tuned --workers, else advance_concurrency   advance_concurrency
+//	Skip         the tuned --list-only            never
+//	StopAtScored yes (notes run in ExplainNotes)  no (single-pass explain)
+//	Order        title rank, then the semantic    title rank only
+//	             knowledge-base order when on
+//	             US first: the tuned --us-first   US first: advance_us_first
+//	             or advance_us_first
+//	FillFunnel   yes (the run record + warnings)  yes (warnings; it keeps no record)
 func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protect func(posting.Key) bool) pipeline.AdvancePlan {
 	w.mu.Lock()
 	limit, workers := w.cfg.AdvanceLimit(), w.cfg.AdvanceWorkers()
@@ -131,6 +132,7 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 			p.Workers = workersOverride
 		}
 		p.Skip = listOnly
+		p.StopAtScored = true
 		vis := w.visibilityOptions(now())
 		p.Visibility = &vis
 		// The semantic order reads the cache the warm before the advance phase
@@ -158,16 +160,15 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 	return p
 }
 
-// notesDrainLimit explicitly bounds the pre-advance drain pass for
-// budget-deferred notes per run so a misconfigured or nil Spend never runs
-// unbounded.
+// notesDrainLimit explicitly bounds the post-advance notes pass per run so a
+// misconfigured or nil Spend never runs unbounded.
 const notesDrainLimit = 1000
 
-// drainNotesPlan builds the AdvancePlan for the pre-advance notes drain pass:
-// only scored postings deferred by an earlier day's notes budget, ordered by
-// relevance and Score descending, stopping as soon as the notes gate sees
-// decide.ErrBudget.
-func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
+// explainNotesPlan builds the AdvancePlan for the post-advance notes stage:
+// all active scored postings (both newly scored and previously deferred),
+// ordered by relevance and Score descending, stopping as soon as the notes
+// gate sees decide.ErrBudget.
+func (w *wired) explainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	w.mu.Lock()
 	workers := w.cfg.AdvanceWorkers()
 	workersOverride := w.tuned.Workers
@@ -176,25 +177,29 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 	if workersOverride > 0 {
 		workers = workersOverride
 	}
-	sel := pipeline.NotesDeferredByBudget
+	sel := func(r ledger.Record) bool {
+		return r.Status == posting.Scored
+	}
 	if tuned.scoped() {
 		sc := tuned.scope()
 		sel = func(r ledger.Record) bool {
-			return pipeline.NotesDeferredByBudget(r) && sc.Keep(r.Posting)
+			return r.Status == posting.Scored && sc.Keep(r.Posting)
 		}
 	}
 	var stopEarly func() bool
-	if runner != nil && runner.Notes != nil {
+	if runner != nil && !runner.SkipExplain && runner.Notes != nil {
 		stopEarly = runner.Notes.Exhausted
 	}
+	vis := w.visibilityOptions(now())
 	p := pipeline.AdvancePlan{
-		Limit:     notesDrainLimit,
-		Workers:   workers,
-		Select:    sel,
-		Order:     w.orderNotesDrain,
-		QuietCap:  true,
-		Warn:      w.warnf,
-		StopEarly: stopEarly,
+		Limit:      notesDrainLimit,
+		Workers:    workers,
+		Select:     sel,
+		Visibility: &vis,
+		Order:      w.orderNotesDrain,
+		QuietCap:   true,
+		Warn:       w.warnf,
+		StopEarly:  stopEarly,
 	}
 	p.Progress = func(attempted, limit, eligible int) {
 		var activeWorkers int
@@ -247,43 +252,84 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	})
 }
 
-// drainDeferredNotes runs the bounded pre-advance drain pass over scored
-// postings deferred by an earlier day's notes budget. When the notes budget is
-// already exhausted or cannot be read, it fails closed and skips the pass with
-// zero postings attempted.
-func (w *wired) drainDeferredNotes(ctx context.Context, runner *pipeline.Runner) (pipeline.AdvanceReport, error) {
+// explainScoredNotes runs the bounded post-advance notes stage over all active
+// scored postings (both newly scored and previously deferred), ranked globally
+// by relevance. Non-cancellation failures (such as an OpenRouter outage or an
+// unreadable budget file) are best-effort: warnings are logged, explainPaused
+// is recorded, report counts are returned, and err is nil so Backfill and
+// publishDigest still run. Context cancellation is always propagated.
+func (w *wired) explainScoredNotes(ctx context.Context, runner *pipeline.Runner) (pipeline.AdvanceReport, error) {
+	return w.explainScoredNotesWith(ctx, runner, nil)
+}
+
+func (w *wired) explainScoredNotesWith(ctx context.Context, runner *pipeline.Runner, alreadyCounted map[posting.Key]bool) (pipeline.AdvanceReport, error) {
 	if err := ctx.Err(); err != nil {
 		return pipeline.AdvanceReport{}, err
 	}
-	if runner == nil || runner.SkipExplain || runner.Notes == nil || runner.Notes.Spend == nil {
+	if runner == nil {
 		return pipeline.AdvanceReport{}, nil
 	}
-	if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
-		if !errors.Is(err, decide.ErrBudget) {
-			w.warnf("notes drain skipped: budget unreadable: %v", err)
+	if !runner.SkipExplain && runner.Explainer == nil {
+		// Notes were already paused at startup (e.g. missing key or unreadable
+		// catalog); leave scored postings waiting for a later run.
+		return pipeline.AdvanceReport{}, nil
+	}
+	if !runner.SkipExplain && runner.Notes != nil && runner.Notes.Spend != nil {
+		if err := runner.Notes.Spend.Allow(ctx, runner.Notes.SpendKey); err != nil {
+			if ctx.Err() != nil {
+				return pipeline.AdvanceReport{}, ctx.Err()
+			}
+			if !errors.Is(err, decide.ErrBudget) {
+				msg := fmt.Sprintf("notes paused: budget unreadable: %v", err)
+				w.warnf("%s", msg)
+				w.noteExplain(explainPaused, msg)
+			}
+			return pipeline.AdvanceReport{}, nil
 		}
-		return pipeline.AdvanceReport{}, nil
 	}
-	plan := w.drainNotesPlan(runner)
+	plan := w.explainNotesPlan(runner)
 	recs := w.led.All()
-	hasDeferred := false
+	hasScored := false
 	for _, r := range recs {
 		if plan.Select(r) {
-			hasDeferred = true
+			hasScored = true
 			break
 		}
 	}
-	if !hasDeferred {
+	if !hasScored {
 		return pipeline.AdvanceReport{}, nil
 	}
-	rep, err := pipeline.Advance(ctx, plan, pipeline.AdvanceDeps{Records: recs, Advance: runner.Advance, Runner: runner})
-	if err != nil {
-		if plan.Workers > 1 {
-			rep.Workers = plan.Workers
+	var overlapMu sync.Mutex
+	overlap := 0
+	advFn := runner.Advance
+	if len(alreadyCounted) > 0 {
+		advFn = func(ctx context.Context, k posting.Key) error {
+			if alreadyCounted[k] {
+				overlapMu.Lock()
+				overlap++
+				overlapMu.Unlock()
+			}
+			return runner.Advance(ctx, k)
 		}
-		pipeline.FillFunnelReport(&rep, runner, w.warnf)
 	}
-	return rep, err
+	rep, err := pipeline.Advance(ctx, plan, pipeline.AdvanceDeps{Records: recs, Advance: advFn, Runner: runner})
+	if overlap > 0 {
+		rep.Attempted = max(0, rep.Attempted-overlap)
+	}
+	if plan.Workers > 1 {
+		rep.Workers = plan.Workers
+	}
+	pipeline.FillNotesReport(&rep, runner, w.warnf)
+	if err != nil {
+		if ctx.Err() != nil {
+			return rep, err
+		}
+		msg := fmt.Sprintf("notes paused: %v", err)
+		w.warnf("%s", msg)
+		w.noteExplain(explainPaused, msg)
+		return rep, nil
+	}
+	return rep, nil
 }
 
 // visibilityOptions builds the pipeline visibility options for this wired app
@@ -326,9 +372,11 @@ func (w *wired) skipsAdvance() bool {
 // pipeline.Run's; this assembles what each stage does.
 func (w *wired) runOnce(ctx context.Context) error {
 	var (
-		d       *egress.Client
-		runner  *pipeline.Runner
-		protect func(posting.Key) bool
+		d            *egress.Client
+		runner       *pipeline.Runner
+		protect      func(posting.Key) bool
+		scoredMu     sync.Mutex
+		scoredInMain = map[posting.Key]bool{}
 	)
 	return pipeline.Run(ctx, pipeline.RunStages{
 		Start: func(ctx context.Context) (func(), error) {
@@ -365,11 +413,25 @@ func (w *wired) runOnce(ctx context.Context) error {
 			w.noteLive(runProgress{Stage: progressWarm})
 			w.warmBeforeAdvance(ctx, w.led.All(), runner.Policy.PrefilterDropperProtected(protect))
 		},
-		DrainNotes: func(ctx context.Context) (pipeline.AdvanceReport, error) {
-			return w.drainDeferredNotes(ctx, runner)
-		},
 		Deps: func() pipeline.AdvanceDeps {
-			return pipeline.AdvanceDeps{Records: w.led.All(), Advance: runner.Advance, Runner: runner}
+			return pipeline.AdvanceDeps{
+				Records: w.led.All(),
+				Advance: func(ctx context.Context, k posting.Key) error {
+					err := runner.AdvanceToScored(ctx, k)
+					if err == nil {
+						if rec, ok := w.led.Get(k); ok && rec.Status == posting.Scored {
+							scoredMu.Lock()
+							scoredInMain[k] = true
+							scoredMu.Unlock()
+						}
+					}
+					return err
+				},
+				Runner: runner,
+			}
+		},
+		ExplainNotes: func(ctx context.Context) (pipeline.AdvanceReport, error) {
+			return w.explainScoredNotesWith(ctx, runner, scoredInMain)
 		},
 		Advanced: func(rep pipeline.AdvanceReport) {
 			w.mu.Lock()

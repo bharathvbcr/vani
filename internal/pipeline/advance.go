@@ -156,6 +156,10 @@ type AdvancePlan struct {
 	// in flight, and returns without error unless cancellation, a streak, or
 	// total failure also occurred.
 	StopEarly func() bool
+	// StopAtScored limits the phase to postings before the Scored stage
+	// (Live, Triaged, Unsure) so already-Scored postings do not consume Limit
+	// slots and are handled by a post-advance ExplainNotes stage.
+	StopAtScored bool
 }
 
 // AdvanceDeps is what an advance runs against: the records it may advance,
@@ -226,11 +230,12 @@ func (p AdvancePlan) warnf(format string, a ...any) {
 	}
 }
 
-// MergeAdvanceReports folds a pre-advance drain pass's counts into the main
+// MergeAdvanceReports folds an auxiliary notes pass's counts into the main
 // advance report so the run record reflects both passes without losing the
 // main pass's cap, remaining deferred count, or stop reason.
 func MergeAdvanceReports(drain, main AdvanceReport) AdvanceReport {
 	if drain.Attempted == 0 && drain.Failed == 0 && drain.Unread == 0 &&
+		drain.Paused == 0 && drain.PausedLive == 0 && drain.PausedScored == 0 &&
 		drain.Notes == (NotesCounts{}) && drain.FailOpen == (FailOpenCounts{}) {
 		return main
 	}
@@ -239,6 +244,9 @@ func MergeAdvanceReports(drain, main AdvanceReport) AdvanceReport {
 	out.Failed += drain.Failed
 	out.Unread += drain.Unread
 	out.Eligible += drain.Attempted
+	out.Paused += drain.Paused
+	out.PausedLive += drain.PausedLive
+	out.PausedScored += drain.PausedScored
 	if out.Limit == 0 {
 		out.Limit = drain.Limit
 	}
@@ -269,6 +277,19 @@ func FillFunnelReport(rep *AdvanceReport, r *Runner, warnf func(string, ...any))
 	}
 }
 
+// FillNotesReport copies the runner's notes-gate counts into rep and warns
+// when any notes were deferred, without copying or re-warning FailOpen counts
+// already reported by the main advance pass.
+func FillNotesReport(rep *AdvanceReport, r *Runner, warnf func(string, ...any)) {
+	if r == nil {
+		return
+	}
+	rep.Notes = r.Notes.Counts()
+	if n := rep.Notes.UnknownRelevance + rep.Notes.BudgetSpent; n > 0 && warnf != nil {
+		warnf("%d note(s) deferred (%d relevance unknown, %d notes budget spent); they stay scored for a later run", n, rep.Notes.UnknownRelevance, rep.Notes.BudgetSpent)
+	}
+}
+
 func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceReport, error) {
 	limit, workers, warnf := plan.Limit, plan.Workers, plan.warnf
 	if limit <= 0 {
@@ -293,6 +314,9 @@ func advance(ctx context.Context, plan AdvancePlan, deps AdvanceDeps) (AdvanceRe
 		}
 	}
 	for _, r := range recs {
+		if plan.StopAtScored && r.Status == posting.Scored {
+			continue
+		}
 		if plan.Select != nil {
 			if plan.Select(r) {
 				if plan.Visibility != nil && !IsActiveForSurface(r, *plan.Visibility) {

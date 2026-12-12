@@ -31,12 +31,13 @@ func TestAdvancePlanDifferencesBetweenCallers(t *testing.T) {
 	inbox := w.advancePlan(kindInbox, policy, nil)
 	resc := baseAdvancePlan(kindRescore, 3, 2, nil)
 
-	if run.Limit != 7 || !run.Skip || !run.FillFunnel || run.Select != nil || run.QuietCap {
+	if run.Limit != 7 || !run.Skip || !run.StopAtScored || !run.FillFunnel || run.Select != nil || run.QuietCap {
 		t.Errorf("run: %+v", run)
 	}
 	// The inbox poll reads neither the tuned cap nor --list-only (deliberate,
-	// see the table in runwire.go), but it does fill the funnel report.
-	if inbox.Limit != 40 || inbox.Skip || !inbox.FillFunnel || inbox.Select != nil || inbox.QuietCap {
+	// see the table in runwire.go), keeps single-pass explain (StopAtScored
+	// false), and fills the funnel report.
+	if inbox.Limit != 40 || inbox.Skip || inbox.StopAtScored || !inbox.FillFunnel || inbox.Select != nil || inbox.QuietCap {
 		t.Errorf("inbox: %+v", inbox)
 	}
 	if run.Workers != inbox.Workers || run.Workers != cfg.AdvanceWorkers() {

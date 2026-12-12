@@ -186,6 +186,17 @@ func (r *Runner) emit(ctx context.Context, key posting.Key, st posting.Status, r
 // error returns immediately and leaves the record at the last status that
 // was successfully recorded.
 func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
+	return r.advance(ctx, key, false)
+}
+
+// AdvanceToScored moves the record forward through triage and scoring,
+// stopping at Scored without calling Explainer.Explain. A record that is
+// already Scored is left unchanged.
+func (r *Runner) AdvanceToScored(ctx context.Context, key posting.Key) error {
+	return r.advance(ctx, key, true)
+}
+
+func (r *Runner) advance(ctx context.Context, key posting.Key, stopAtScored bool) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -269,6 +280,9 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 				return err
 			}
 		case posting.Scored:
+			if stopAtScored {
+				return nil
+			}
 			if r.SkipExplain {
 				return r.emit(ctx, key, posting.Explained, "explanations disabled", nil)
 			}

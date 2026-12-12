@@ -194,110 +194,195 @@ func TestAdvanceStopEarlyHaltsOnNotesGateExhausted(t *testing.T) {
 	}
 }
 
-type failingExplainer struct {
-	err error
+type countingExplainer struct {
+	calls atomic.Int32
+	err   error
 }
 
-func (f failingExplainer) Explain(context.Context, ledger.Record) (string, error) {
-	return "", f.err
+func (e *countingExplainer) Explain(context.Context, ledger.Record) (string, error) {
+	e.calls.Add(1)
+	if e.err != nil {
+		return "", e.err
+	}
+	return "good match", nil
 }
 
-func TestDrainFailStreakAndNoneAdvancedAbortRun(t *testing.T) {
-	t.Run("fail_streak", func(t *testing.T) {
+func TestRunnerAdvanceToScoredSkipsExplainer(t *testing.T) {
+	l := openLedger(t)
+	p := dupPost(t, "1", "Remote", longDesc+" #1")
+	reconcileFunnel(t, l, p)
+	ex := &countingExplainer{err: errors.New("openrouter down")}
+	r := &Runner{
+		Ledger:      l,
+		Triager:     &fakeTriager{ans: kept},
+		Explainer:   ex,
+		SkipScoring: true,
+		Now:         func() time.Time { return t0 },
+	}
+	if err := r.AdvanceToScored(ctx, p.Key); err != nil {
+		t.Fatalf("AdvanceToScored: %v", err)
+	}
+	if ex.calls.Load() != 0 {
+		t.Fatalf("Explainer called %d times, want 0", ex.calls.Load())
+	}
+	if got := rec(t, l, p.Key); got.Status != posting.Scored {
+		t.Fatalf("status = %s, want %s", got.Status, posting.Scored)
+	}
+	// Calling AdvanceToScored again on an already-Scored record is a no-op.
+	if err := r.AdvanceToScored(ctx, p.Key); err != nil {
+		t.Fatalf("second AdvanceToScored: %v", err)
+	}
+	if ex.calls.Load() != 0 {
+		t.Fatalf("Explainer called %d times on already-scored, want 0", ex.calls.Load())
+	}
+}
+
+func TestAdvanceStopAtScoredSkipsAlreadyScoredRecords(t *testing.T) {
+	l := openLedger(t)
+	seedDeferredBudget(t, l, 3)
+	p := dupPost(t, "live-1", "Remote", longDesc+" live")
+	reconcileFunnel(t, l, p)
+	ex := &countingExplainer{err: errors.New("openrouter down")}
+	r := &Runner{
+		Ledger:      l,
+		Triager:     &fakeTriager{ans: kept},
+		Explainer:   ex,
+		SkipScoring: true,
+		Now:         func() time.Time { return t0 },
+	}
+	rep, err := Advance(ctx, AdvancePlan{
+		Limit:        1,
+		Workers:      1,
+		StopAtScored: true,
+	}, AdvanceDeps{Records: l.All(), Advance: r.AdvanceToScored, Runner: r})
+	if err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if rep.Eligible != 1 || rep.Attempted != 1 || rep.Failed != 0 {
+		t.Fatalf("rep = %+v, want Eligible=1 Attempted=1 Failed=0", rep)
+	}
+	if ex.calls.Load() != 0 {
+		t.Fatalf("Explainer called %d times, want 0", ex.calls.Load())
+	}
+	if got := rec(t, l, p.Key); got.Status != posting.Scored {
+		t.Fatalf("live posting status = %s, want %s", got.Status, posting.Scored)
+	}
+}
+
+func TestRunExplainNotesBestEffortAndCancellation(t *testing.T) {
+	t.Run("best_effort_allows_backfill", func(t *testing.T) {
 		l := openLedger(t)
-		seedDeferredBudget(t, l, MaxConsecutiveFailed+5)
+		seedDeferredBudget(t, l, 2)
+		p := dupPost(t, "live-1", "Remote", longDesc+" live")
+		reconcileFunnel(t, l, p)
 		g := &NotesGate{MinRelevance: 10, Relevance: fromRank, Spend: fakeSpend{}, SpendKey: "notes"}
+		ex := &countingExplainer{err: errors.New("explainer down")}
 		r := &Runner{
-			Ledger:    l,
-			Explainer: failingExplainer{err: errors.New("explainer down")},
-			Now:       func() time.Time { return t0 },
-			Funnel:    Funnel{Notes: g},
+			Ledger:      l,
+			Triager:     &fakeTriager{ans: kept},
+			Explainer:   ex,
+			SkipScoring: true,
+			Now:         func() time.Time { return t0 },
+			Funnel:      Funnel{Notes: g},
 		}
-		var mainRan, backfillRan bool
+		var backfillRan bool
 		var gotRep AdvanceReport
 		err := Run(ctx, RunStages{
 			Start:    func(context.Context) (func(), error) { return nil, nil },
 			Boards:   func(context.Context) (BoardCounts, error) { return BoardCounts{Configured: 1, Read: 1}, nil },
 			NearDups: func(context.Context) error { return nil },
-			Plan:     func() AdvancePlan { return AdvancePlan{Limit: 10, Workers: 1} },
-			DrainNotes: func(ctx context.Context) (AdvanceReport, error) {
-				return Advance(ctx, AdvancePlan{
+			Plan:     func() AdvancePlan { return AdvancePlan{Limit: 10, Workers: 1, StopAtScored: true} },
+			Deps: func() AdvanceDeps {
+				return AdvanceDeps{Records: l.All(), Advance: r.AdvanceToScored, Runner: r}
+			},
+			ExplainNotes: func(ctx context.Context) (AdvanceReport, error) {
+				rep, err := Advance(ctx, AdvancePlan{
 					Limit:     100,
 					Workers:   1,
-					Select:    NotesDeferredByBudget,
+					Select:    func(rec ledger.Record) bool { return rec.Status == posting.Scored },
 					QuietCap:  true,
 					StopEarly: g.Exhausted,
 				}, AdvanceDeps{Records: l.All(), Advance: r.Advance, Runner: r})
-			},
-			Deps: func() AdvanceDeps {
-				mainRan = true
-				return AdvanceDeps{Advance: r.Advance, Runner: r}
+				if err != nil && ctx.Err() == nil {
+					return rep, nil // best-effort degradation
+				}
+				return rep, err
 			},
 			Advanced: func(rep AdvanceReport) { gotRep = rep },
 			Backfill: func(context.Context) { backfillRan = true },
 		})
-		if !errors.Is(err, ErrAdvanceFailing) {
-			t.Fatalf("err = %v, want ErrAdvanceFailing", err)
+		if err != nil {
+			t.Fatalf("Run err = %v, want nil on best-effort explain degradation", err)
 		}
-		if mainRan || backfillRan {
-			t.Fatalf("mainRan=%v backfillRan=%v, want both false on drain failure", mainRan, backfillRan)
+		if !backfillRan {
+			t.Fatal("expected Backfill to run after best-effort ExplainNotes")
 		}
-		if gotRep.Stopped != StopFailStreak || gotRep.Failed != MaxConsecutiveFailed {
-			t.Fatalf("report = %+v", gotRep)
+		if gotRep.Failed != 2 || gotRep.Attempted != 4 {
+			t.Fatalf("merged report = %+v, want Failed=2 Attempted=4", gotRep)
+		}
+		if got := rec(t, l, p.Key); got.Status != posting.Scored {
+			t.Fatalf("live posting status = %s, want %s", got.Status, posting.Scored)
 		}
 	})
 
-	t.Run("none_advanced", func(t *testing.T) {
-		l := openLedger(t)
-		seedDeferredBudget(t, l, 3)
-		g := &NotesGate{MinRelevance: 10, Relevance: fromRank, Spend: fakeSpend{}, SpendKey: "notes"}
-		r := &Runner{
-			Ledger:    l,
-			Explainer: failingExplainer{err: errors.New("explainer down")},
-			Now:       func() time.Time { return t0 },
-			Funnel:    Funnel{Notes: g},
+	t.Run("cancellation_aborts_run", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(context.Background())
+		var backfillRan bool
+		var gotRep AdvanceReport
+		r := &recorder{counts: BoardCounts{Configured: 1, Read: 1}, plan: AdvancePlan{Limit: 5, Workers: 1}}
+		st := r.stages()
+		st.ExplainNotes = func(ctx context.Context) (AdvanceReport, error) {
+			cancel()
+			return AdvanceReport{Attempted: 1, Stopped: StopCancelled}, ctx.Err()
 		}
-		rep, err := Advance(ctx, AdvancePlan{
-			Limit:     100,
-			Workers:   1,
-			Select:    NotesDeferredByBudget,
-			QuietCap:  true,
-			StopEarly: g.Exhausted,
-		}, AdvanceDeps{Records: l.All(), Advance: r.Advance, Runner: r})
-		if !errors.Is(err, ErrAdvanceFailing) || rep.Stopped != StopNoneAdvanced || rep.Failed != 3 {
-			t.Fatalf("err=%v rep=%+v", err, rep)
+		st.Advanced = func(rep AdvanceReport) { gotRep = rep }
+		st.Backfill = func(context.Context) { backfillRan = true }
+		err := Run(cctx, st)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if backfillRan {
+			t.Fatal("Backfill must not run when ExplainNotes is cancelled")
+		}
+		if gotRep.Attempted != 3 {
+			t.Fatalf("merged report = %+v, want Attempted=3", gotRep)
 		}
 	})
 }
 
 func TestMergeAdvanceReports(t *testing.T) {
 	main := AdvanceReport{
-		Eligible:  100,
-		Limit:     40,
-		Workers:   4,
-		Attempted: 40,
-		Unread:    1,
-		Failed:    2,
-		Deferred:  60,
-		Stopped:   StopCap,
-		Notes:     NotesCounts{Below: 3, BudgetSpent: 1},
+		Eligible:   100,
+		Paused:     2,
+		PausedLive: 2,
+		Limit:      40,
+		Workers:    4,
+		Attempted:  40,
+		Unread:     1,
+		Failed:     2,
+		Deferred:   60,
+		Stopped:    StopCap,
+		Notes:      NotesCounts{Below: 3, BudgetSpent: 1},
 	}
 	// Empty drain is a no-op.
 	if got := MergeAdvanceReports(AdvanceReport{}, main); got != main {
 		t.Fatalf("empty drain modified main: %+v", got)
 	}
 	drain := AdvanceReport{
-		Eligible:  25,
-		Limit:     1000,
-		Workers:   4,
-		Attempted: 15,
-		Failed:    1,
-		Deferred:  10,
-		Stopped:   StopEarly,
-		Notes:     NotesCounts{Below: 2, UnknownRelevance: 1, BudgetSpent: 4},
+		Eligible:     25,
+		Paused:       3,
+		PausedScored: 3,
+		Limit:        1000,
+		Workers:      4,
+		Attempted:    15,
+		Failed:       1,
+		Deferred:     10,
+		Stopped:      StopEarly,
+		Notes:        NotesCounts{Below: 2, UnknownRelevance: 1, BudgetSpent: 4},
 	}
 	got := MergeAdvanceReports(drain, main)
 	if got.Attempted != 55 || got.Failed != 3 || got.Unread != 1 || got.Eligible != 115 ||
+		got.Paused != 5 || got.PausedLive != 2 || got.PausedScored != 3 ||
 		got.Deferred != 60 || got.Limit != 40 || got.Stopped != StopCap {
 		t.Fatalf("merged counts wrong: %+v", got)
 	}
@@ -306,17 +391,20 @@ func TestMergeAdvanceReports(t *testing.T) {
 	}
 }
 
-func TestRunStageOrderWithDrainNotes(t *testing.T) {
+func TestRunStageOrderWithExplainNotes(t *testing.T) {
 	r := &recorder{counts: BoardCounts{Configured: 1, Read: 1}, plan: AdvancePlan{Limit: 5, Workers: 1}}
 	st := r.stages()
-	st.DrainNotes = func(context.Context) (AdvanceReport, error) {
-		r.log = append(r.log, "drain_notes")
+	st.ExplainNotes = func(context.Context) (AdvanceReport, error) {
+		r.log = append(r.log, "explain_notes")
 		return AdvanceReport{Eligible: 3, Limit: 1000, Attempted: 3, Notes: NotesCounts{Below: 1}}, nil
+	}
+	st.Backfill = func(context.Context) {
+		r.log = append(r.log, "backfill")
 	}
 	if err := Run(context.Background(), st); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"start", "drain", "boards", "neardups", "logos", "plan", "warm", "drain_notes", "deps", "advance gh:a:1", "advance gh:a:2", "advanced", "stop"}
+	want := []string{"start", "drain", "boards", "neardups", "logos", "plan", "warm", "deps", "advance gh:a:1", "advance gh:a:2", "explain_notes", "advanced", "backfill", "stop"}
 	if !slices.Equal(r.log, want) {
 		t.Fatalf("order\n got %v\nwant %v", r.log, want)
 	}
@@ -324,18 +412,18 @@ func TestRunStageOrderWithDrainNotes(t *testing.T) {
 		t.Fatalf("merged report = %+v", r.reports)
 	}
 
-	// --list-only (plan.Skip) skips DrainNotes too.
+	// --list-only (plan.Skip) skips ExplainNotes too.
 	r2 := &recorder{plan: AdvancePlan{Limit: 5, Workers: 1, Skip: true}}
 	st2 := r2.stages()
-	drainCalled := false
-	st2.DrainNotes = func(context.Context) (AdvanceReport, error) {
-		drainCalled = true
+	explainCalled := false
+	st2.ExplainNotes = func(context.Context) (AdvanceReport, error) {
+		explainCalled = true
 		return AdvanceReport{}, nil
 	}
 	if err := Run(context.Background(), st2); err != nil {
 		t.Fatal(err)
 	}
-	if drainCalled {
-		t.Fatal("DrainNotes ran when plan.Skip was true")
+	if explainCalled {
+		t.Fatal("ExplainNotes ran when plan.Skip was true")
 	}
 }
