@@ -69,7 +69,7 @@ func notesRelevance(cfg config.Config, stateDir string, all func() []ledger.Reco
 		if in == nil {
 			return 0, false
 		}
-		res := in.rc.ScoreOf(r)
+		res := in.rc.OrderOf(r)
 		return res.Relevance, res.RelevanceKnown > 0
 	}
 }

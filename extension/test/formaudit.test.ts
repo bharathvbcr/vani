@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { auditForm, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, watchUploads } from "../src/formaudit";
+import { auditForm, hasUploadedPreview, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, resetUploadedFields, watchUploads } from "../src/formaudit";
 import type { FieldRef } from "../src/extract";
 import type { FieldInfo } from "../src/types";
 
@@ -444,4 +444,120 @@ describe("an upload the page took and then cleared", () => {
     expect(hasValue(required(emptied("flood-0")))).toBe(false);
     expect(hasValue(required(emptied("flood-499")))).toBe(true);
   });
+
+  test("uploadedFields is scoped by origin and pathname across SPA routes", () => {
+    resetUploadedFields();
+    const onPage = (origin: string, pathname: string, name: string) => {
+      const el = emptied(name);
+      (el as any).ownerDocument = { location: { origin, pathname } };
+      return el;
+    };
+    const job1 = onPage("https://boards.greenhouse.io", "/acme/jobs/100", "resume");
+    withFiles(job1, 1);
+    noteFileChange(change(job1, true));
+    withFiles(job1, 0);
+
+    // Same page re-rendered input still matches
+    const job1Rerender = onPage("https://boards.greenhouse.io", "/acme/jobs/100", "resume");
+    expect(hasValue(required(job1Rerender))).toBe(true);
+
+    // Different pathname on same origin must NOT reuse job1's upload memory
+    const job2 = onPage("https://boards.greenhouse.io", "/acme/jobs/200", "resume");
+    expect(hasValue(required(job2))).toBe(false);
+    expect(auditForm([required(job2)]).missed.map(m => m.reason)).toEqual(["unattached_file"]);
+
+    // Different origin with same pathname must NOT reuse job1's upload memory
+    const otherOrigin = onPage("https://jobs.lever.co", "/acme/jobs/100", "resume");
+    expect(hasValue(required(otherOrigin))).toBe(false);
+  });
+
+  test("resetUploadedFields clears both element and field-identity upload memory", () => {
+    resetUploadedFields();
+    const el = emptied("reset-resume");
+    (el as any).ownerDocument = { location: { origin: "https://jobs.ashbyhq.com", pathname: "/acme/apply" } };
+    noteVaniAttach(el);
+    expect(hasValue(required(el))).toBe(true);
+
+    resetUploadedFields();
+    expect(hasValue(required(el))).toBe(false);
+    expect(auditForm([required(el)]).missed.map(m => m.reason)).toEqual(["unattached_file"]);
+  });
+
+  test("hasUploadedPreview detects single-input container previews and ignores multi-input containers", () => {
+    const singleContainer = document.createElement("div");
+    const singleInput = emptied("single-resume");
+    singleContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [singleInput] : []) as any;
+    singleContainer.querySelector = ((sel: string) => sel.includes("file-name") ? document.createElement("span") : null) as any;
+    singleInput.closest = () => singleContainer;
+    expect(hasUploadedPreview(singleInput)).toBe(true);
+
+    const emptyContainer = document.createElement("div");
+    const emptyInput = emptied("empty-resume");
+    emptyContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [emptyInput] : []) as any;
+    emptyContainer.querySelector = () => null;
+    emptyInput.closest = () => emptyContainer;
+    expect(hasUploadedPreview(emptyInput)).toBe(false);
+
+    const sharedContainer = document.createElement("div");
+    const a = emptied("shared-a");
+    const b = emptied("shared-b");
+    sharedContainer.querySelectorAll = ((sel: string) => sel.includes("file") ? [a, b] : []) as any;
+    sharedContainer.querySelector = ((sel: string) => sel.includes("file-name") ? document.createElement("span") : null) as any;
+    a.closest = () => sharedContainer;
+    expect(hasUploadedPreview(a)).toBe(false);
+  });
 });
+
+describe("form audit: aria-pressed toggle buttons", () => {
+  test("hasValue checks aria-pressed for radio groups and checkboxes", () => {
+    const yesBtn = document.createElement("button");
+    yesBtn.setAttribute("aria-pressed", "false");
+    const noBtn = document.createElement("button");
+    noBtn.setAttribute("aria-pressed", "false");
+    const radioRef: FieldRef = {
+      ...mockRef({ kind: "radio", label: "Need sponsorship?", options: ["Yes", "No"], required: true }, yesBtn),
+      els: [yesBtn, noBtn],
+      widget: "aria-radio",
+    };
+
+    expect(hasValue(radioRef)).toBe(false);
+    yesBtn.setAttribute("aria-pressed", "true");
+    expect(hasValue(radioRef)).toBe(true);
+
+    const toggle = document.createElement("button");
+    toggle.setAttribute("aria-pressed", "false");
+    const cbRef: FieldRef = {
+      ...mockRef({ kind: "checkbox", label: "Subscribe", required: true }, toggle),
+      els: [toggle],
+      widget: "aria-checkbox",
+    };
+    expect(hasValue(cbRef)).toBe(false);
+    toggle.setAttribute("aria-pressed", "true");
+    expect(hasValue(cbRef)).toBe(true);
+  });
+
+  test("auditForm counts required aria-pressed groups and flags unselected as empty_required", () => {
+    const yesBtn = document.createElement("button");
+    yesBtn.setAttribute("aria-pressed", "false");
+    const noBtn = document.createElement("button");
+    noBtn.setAttribute("aria-pressed", "false");
+    const radioRef: FieldRef = {
+      ...mockRef({ kind: "radio", label: "Authorized to work?", options: ["Yes", "No"], required: true }, yesBtn),
+      els: [yesBtn, noBtn],
+      widget: "aria-radio",
+    };
+
+    const before = auditForm([radioRef]);
+    expect(before.totalFields).toBe(1);
+    expect(before.missedCount).toBe(1);
+    expect(before.isReadyToSubmit).toBe(false);
+    expect(before.missed[0]?.reason).toBe("empty_required");
+
+    noBtn.setAttribute("aria-pressed", "true");
+    const after = auditForm([radioRef]);
+    expect(after.totalFields).toBe(1);
+    expect(after.missedCount).toBe(0);
+    expect(after.isReadyToSubmit).toBe(true);
+  });
+});
+

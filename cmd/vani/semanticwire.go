@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -411,21 +412,24 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 			openEmployer = append(openEmployer, r)
 		}
 	}
-	byNewest := func(xs []ledger.Record) {
-		for i := 1; i < len(xs); i++ {
-			for j := i; j > 0 && xs[j].FirstSeen.After(xs[j-1].FirstSeen); j-- {
-				xs[j], xs[j-1] = xs[j-1], xs[j]
-			}
+	byNewest := func(a, b ledger.Record) int {
+		if c := b.FirstSeen.Compare(a.FirstSeen); c != 0 {
+			return c
 		}
+		return cmp.Compare(a.Key, b.Key)
 	}
-	byNewest(openEmployer)
-	byNewest(digestedBoard)
+	slices.SortFunc(openEmployer, byNewest)
+	slices.SortFunc(digestedBoard, byNewest)
 	out := make([]semantic.Doc, 0, len(openEmployer)+len(digestedBoard))
-	for _, r := range openEmployer {
-		out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
-	}
-	for _, r := range digestedBoard {
-		out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+	for i := 0; i < len(digestedBoard) || i < len(openEmployer); i++ {
+		if i < len(digestedBoard) {
+			r := digestedBoard[i]
+			out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+		}
+		if i < len(openEmployer) {
+			r := openEmployer[i]
+			out = append(out, semantic.Doc{Key: string(r.Key), Title: r.Posting.Title, Description: srcutil.SourceText(r.Posting.Description)})
+		}
 	}
 	return out
 }

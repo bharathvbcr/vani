@@ -208,7 +208,7 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 }
 
 // orderNotesDrain sorts budget-deferred scored postings by relevance
-// descending, then Score descending, preserving ledger order on ties.
+// descending, then priority score descending, preserving ledger order on ties.
 func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if len(todo) <= 1 {
 		return
@@ -250,7 +250,7 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	}
 	keys := make(map[posting.Key]rankKey, len(todo))
 	for _, r := range todo {
-		res := rc.ScoreOf(r)
+		res := rc.OrderOf(r)
 		keys[r.Key] = rankKey{
 			known: res.RelevanceKnown > 0,
 			rel:   res.Relevance,
@@ -563,6 +563,11 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 	srcs[posting.IBM] = ibm.NewWith(d, ibm.Options{
 		Report: func(b sources.Board, st ibm.Stats) { w.noteBoardFetch(b, ibmFetch(st)) },
 	})
+	// Himalayas lists in one step; its report carries only the rows its
+	// searches counted and did not list.
+	srcs[posting.Himalayas] = himalayas.NewWith(d, himalayas.Options{
+		Report: func(b sources.Board, st himalayas.Stats) { w.noteBoardFetch(b, himalayasFetch(st)) },
+	})
 	// Rippling's list has no description either: the same bounds as
 	// SmartRecruiters (stored postings reused, listed rows prefiltered, at most
 	// rippling.MaxDetails requests a board a run).
@@ -814,17 +819,35 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
 	sim, cachedVec, finish := w.nearDupSemantic(ctx)
-	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, CarryOver: worked.carryOver, Similarity: sim, CachedVector: cachedVec})
+	repairedN, err := pipeline.RepairWrongWayFolds(ctx, w.led, now, protect)
+	var nd pipeline.NearDupReport
+	var worked *workedOn
+	if err == nil {
+		worked = readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+		nd, err = pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{
+			Protected:    protect,
+			WorkedOn:     worked.protects,
+			CarryOver:    worked.carryOver,
+			Similarity:   sim,
+			CachedVector: cachedVec,
+			SkipRepair:   true,
+		})
+	} else {
+		nd.SimilarityConfigured = sim != nil || cachedVec != nil
+	}
+	nd.WrongWayRepaired += repairedN
+	nd.Written += repairedN
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)
 	}
 	s := summarizeNearDup(nd, err)
-	if s.WorkedOnUnread = worked.note(); s.WorkedOnUnread != "" {
-		w.warnf("near-duplicates: %s", s.WorkedOnUnread)
+	if worked != nil {
+		if s.WorkedOnUnread = worked.note(); s.WorkedOnUnread != "" {
+			w.warnf("near-duplicates: %s", s.WorkedOnUnread)
+		}
+		s.WorkedOnTolerated = worked.tolerated()
 	}
-	s.WorkedOnTolerated = worked.tolerated()
 	w.finishSimilarity(s)
 	w.mu.Lock()
 	w.nearDup = s
