@@ -11,9 +11,13 @@ import (
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 )
 
-// maxHeaderFile is how much of a base selection or bank file is read for the
+// maxHeaderFile is how much of a base selection file is read for the
 // letterhead. A larger file is not stamped.
 const maxHeaderFile = 1 << 20
+
+// maxBankFile caps the bank read for a named header; it matches
+// kbsync.MaxBankBytes, the size the bank loader accepts.
+const maxBankFile = 8 << 20
 
 // preferredHeaderKeys is the order a header object is stamped in. Other keys
 // follow, sorted, so two reads of the same file draw the same lines.
@@ -35,7 +39,7 @@ func LetterheadLinesStrict(basePath, bankPath string) ([]string, error) {
 	if strings.TrimSpace(basePath) == "" {
 		return nil, nil
 	}
-	raw, ok := readRegular(basePath)
+	raw, ok := readRegular(basePath, maxHeaderFile)
 	if !ok {
 		return nil, errors.New("letterhead: base selection could not be read")
 	}
@@ -56,7 +60,7 @@ func LetterheadLinesStrict(basePath, bankPath string) ([]string, error) {
 		if strings.TrimSpace(bankPath) == "" {
 			return nil, errors.New("letterhead: named header requires bank path")
 		}
-		bank, bok := readRegular(bankPath)
+		bank, bok := readRegular(bankPath, maxBankFile)
 		if !bok {
 			return nil, errors.New("letterhead: bank file could not be read")
 		}
@@ -78,9 +82,9 @@ func LetterheadLinesStrict(basePath, bankPath string) ([]string, error) {
 	return stringsOf(v), nil
 }
 
-func readRegular(path string) ([]byte, bool) {
+func readRegular(path string, limit int64) ([]byte, bool) {
 	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxHeaderFile {
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > limit {
 		return nil, false
 	}
 	f, err := atomicfile.Open(path)
@@ -88,8 +92,8 @@ func readRegular(path string) ([]byte, bool) {
 		return nil, false
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxHeaderFile+1))
-	if err != nil || len(b) > maxHeaderFile {
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(b)) > limit {
 		return nil, false
 	}
 	return b, true
