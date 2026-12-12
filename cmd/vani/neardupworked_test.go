@@ -1093,14 +1093,26 @@ func TestAnnotateNearDupsRepairsBeforeReadingWorkedOn(t *testing.T) {
 			t.Fatalf("WrongWayRepaired = %d, want 1 (report %+v)", rep.WrongWayRepaired, rep)
 		}
 		// Because readWorkedOn ran after RepairWrongWayFolds, empRep's current
-		// manual-triage reading was loaded into openRecs, triage, survTriage, and
-		// readings and carried over to empOld rather than being silently lost.
+		// manual-triage reading was loaded into the owner-work state and
+		// protects it in the same run. CarryOver is limited to digested
+		// job-board copies (#252), so the reopened employer posting is kept
+		// (DigestedEmployerKept) with its own reading rather than folded onto
+		// empOld.
 		readings, err := manualtriage.Read(manualtriage.Dir(state))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := readings[empOld]; !ok {
-			t.Fatalf("empOld missing carried-over manual triage reading; readings keys=%v", readings)
+		if _, ok := readings[empOld]; ok {
+			t.Fatalf("empOld received a carried-over reading from an employer posting; readings=%v", readings)
+		}
+		if _, ok := readings[empRep]; !ok {
+			t.Fatalf("empRep lost its manual triage reading; readings=%v", readings)
+		}
+		if gotRep, ok := led.Get(empRep); !ok || gotRep.Status != posting.Digested {
+			t.Fatalf("empRep = %v (%v), want Digested (kept by its manual triage reading)", gotRep.Status, ok)
+		}
+		if rep.DigestedEmployerKept != 1 {
+			t.Fatalf("DigestedEmployerKept = %d, want 1 (report %+v)", rep.DigestedEmployerKept, rep)
 		}
 		gotJB, ok := led.Get(jbKey)
 		if !ok || gotJB.Status != posting.Duplicate {
