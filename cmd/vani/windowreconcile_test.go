@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -19,8 +20,11 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/sources/adzuna"
+	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/remoteok"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/sources/ziprecruiter"
 )
 
 // foldNotes is one run's reconcile of b after the adapter reported notes: a
@@ -495,4 +499,305 @@ type stubSource struct{ ats posting.ATS }
 func (s stubSource) ATS() posting.ATS { return s.ats }
 func (s stubSource) List(context.Context, sources.Board) ([]posting.Posting, error) {
 	return nil, nil
+}
+
+// TestReadBoardsWiredWindowedReportHooks exercises wired readBoards end to end
+// through a stub egress.Doer for every windowed source (Remote OK, ZipRecruiter,
+// Dice, Adzuna). Removing any adapter's Report hook in cmd/vani/runwire.go
+// breaks reconcileBoard's windowed routing and fails this test immediately.
+func TestReadBoardsWiredWindowedReportHooks(t *testing.T) {
+	oldNow := now
+	t0 := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(24 * time.Hour)
+	now = func() time.Time { return t1 }
+	t.Cleanup(func() { now = oldNow })
+
+	seed := func(t *testing.T, l ledger.Ledger, ps []posting.Posting) {
+		t.Helper()
+		for _, p := range ps {
+			cp := p
+			if err := l.Append(context.Background(), ledger.Event{
+				V: ledger.SchemaVersion, At: t0, Key: cp.Key, Status: posting.Live, Posting: &cp,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	newWired := func(t *testing.T, l *ledger.File, b sources.Board) *wired {
+		t.Helper()
+		cfg := config.Default()
+		cfg.Watchlist = []sources.Board{b}
+		return &wired{
+			cfg:      cfg,
+			stateDir: t.TempDir(),
+			led:      l,
+			warn:     &bytes.Buffer{},
+			live:     &liveNote{},
+		}
+	}
+
+	assertWindowed := func(t *testing.T, w *wired, absentKey posting.Key) {
+		t.Helper()
+		if w.boards == nil {
+			t.Fatal("w.boards is nil")
+		}
+		if w.boards.Read != 1 || w.boards.Windowed != 1 || w.boards.Mass != 0 {
+			t.Fatalf("boards report: read=%d windowed=%d mass=%d; want 1/1/0", w.boards.Read, w.boards.Windowed, w.boards.Mass)
+		}
+		r, ok := w.led.Get(absentKey)
+		if !ok {
+			t.Fatalf("absent key %s missing from ledger", absentKey)
+		}
+		if r.Status != posting.Live || r.MissedRuns != 1 || r.Annotations[pipeline.MassShortKey] != "short" {
+			t.Fatalf("absent posting %s: status=%s missed=%d ann=%v; want live/1/short", absentKey, r.Status, r.MissedRuns, r.Annotations)
+		}
+	}
+
+	t.Run("Remote OK", func(t *testing.T) {
+		l := newTestLedger(t)
+		b := sources.Board{ATS: posting.RemoteOK, Token: remoteok.Token, Company: "Remote OK"}
+		var all []posting.Posting
+		for i := 1; i <= 10; i++ {
+			id := strconv.Itoa(1000 + i)
+			k, err := posting.RemoteOKKey(b.Token, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, posting.Posting{
+				Key: k, ATS: posting.RemoteOK, Company: "Acme",
+				Title: fmt.Sprintf("Engineer %d", i), Description: "Build Go services.",
+				URL: fmt.Sprintf("https://remoteok.com/remote-jobs/role-%s", id),
+			})
+		}
+		seed(t, l, all)
+		body := `[{"last_updated":1794916000,"legal":"API Terms"},` +
+			`{"id":"1001","epoch":1794735000,"company":"Acme","position":"Engineer 1","description":"<p>Build Go services.</p>","url":"https://remoteok.com/remote-jobs/role-1001"},` +
+			`{"id":"1002","epoch":1794735000,"company":"Acme","position":"Engineer 2","description":"<p>Build Go services.</p>","url":"https://remoteok.com/remote-jobs/role-1002"}]`
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if strings.Contains(r.URL, "remoteok.com") {
+				return srctest.Reply{Status: 200, Body: []byte(body)}, true
+			}
+			return srctest.Reply{}, false
+		})
+		w := newWired(t, l, b)
+		if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
+			t.Fatalf("readBoards Remote OK: %v", err)
+		}
+		assertWindowed(t, w, all[9].Key)
+	})
+
+	t.Run("ZipRecruiter", func(t *testing.T) {
+		l := newTestLedger(t)
+		b := sources.Board{ATS: posting.ZipRecruiter, Token: ziprecruiter.Token, Company: "ZipRecruiter", Search: "golang"}
+		var all []posting.Posting
+		var lkList []string
+		for i := 1; i <= 10; i++ {
+			lk := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("zip-recruiter-id-%02d", i)))
+			lkList = append(lkList, lk)
+			k, err := posting.ZipRecruiterKey(b.Token, lk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, posting.Posting{
+				Key: k, ATS: posting.ZipRecruiter, Company: "Acme Corp",
+				Title: fmt.Sprintf("Engineer %d", i), Description: "Go backend role.",
+				URL: "https://www.ziprecruiter.com/job-redirect?match_token=abc" + lk,
+			})
+		}
+		seed(t, l, all)
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if r.URL != ziprecruiter.Endpoint {
+				return srctest.Reply{}, false
+			}
+			var msg struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if err := json.Unmarshal(r.Body, &msg); err != nil {
+				return srctest.Reply{}, false
+			}
+			switch msg.Method {
+			case "initialize":
+				return srctest.Reply{
+					Status: 200,
+					Header: http.Header{"Content-Type": {"application/json"}},
+					Body:   []byte(`{"jsonrpc":"2.0","id":` + string(msg.ID) + `,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"jobseeker-mcp","version":"1.0.0"}}}`),
+				}, true
+			case "notifications/initialized":
+				return srctest.Reply{Status: http.StatusAccepted}, true
+			case "tools/call":
+				row := func(lk, title string) string {
+					return fmt.Sprintf(`{"listing_key":%q,"title":%q,"company":"Acme Corp","location":"Austin, Texas","is_remote":false,"salary":{"min_annual":100000,"max_annual":120000},"company_logo":null,"job_redirect_url":"https://www.ziprecruiter.com/job-redirect?match_token=abc%s","job_type":"Full-time · On-site","benefits":"Medical","days_ago":3,"application_status":null,"is_external":false}`, lk, title, lk)
+				}
+				sc := fmt.Sprintf(`{"request":{"job_role":"golang","filters":{}},"results":[%s,%s],"status":"OK","meta":{"count":2,"limit":5,"total":2},"warnings":[],"conversation_id":"c"}`,
+					row(lkList[0], "Engineer 1"), row(lkList[1], "Engineer 2"))
+				return srctest.Reply{
+					Status: 200,
+					Header: http.Header{"Content-Type": {"application/json"}},
+					Body:   []byte(`{"jsonrpc":"2.0","id":` + string(msg.ID) + `,"result":{"content":[{"type":"text","text":"x"}],"structuredContent":` + sc + `}}`),
+				}, true
+			}
+			return srctest.Reply{}, false
+		})
+		w := newWired(t, l, b)
+		// ZipRecruiter starts quarantined (sources.DefaultJobBoardReadiness);
+		// a verified readiness record is what lets a run list it.
+		if err := saveBoardReadiness(w.stateDir, posting.ZipRecruiter, sources.ReadinessVerified, "test", t0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
+			t.Fatalf("readBoards ZipRecruiter: %v", err)
+		}
+		assertWindowed(t, w, all[9].Key)
+	})
+
+	t.Run("Dice", func(t *testing.T) {
+		l := newTestLedger(t)
+		b := sources.Board{
+			ATS:     posting.Dice,
+			Token:   dice.Token,
+			Company: "Dice",
+			Search:  "golang",
+			Filters: map[string][]string{"posted_within_days": {"7"}},
+		}
+		var all []posting.Posting
+		var guids []string
+		for i := 1; i <= 10; i++ {
+			g := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+			guids = append(guids, g)
+			k, err := posting.DiceKey(b.Token, g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, posting.Posting{
+				Key: k, ATS: posting.Dice, Company: "Example Corp",
+				Title: fmt.Sprintf("Engineer %d", i), Description: "Go distributed systems.",
+				URL: "https://www.dice.com/job-detail/" + g,
+			})
+		}
+		seed(t, l, all)
+		sseReply := func(msg any) srctest.Reply {
+			raw, _ := json.Marshal(msg)
+			return srctest.Reply{
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/event-stream"}},
+				Body:   []byte("event: message\ndata: " + string(raw) + "\n\n"),
+			}
+		}
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if r.URL != dice.Endpoint {
+				return srctest.Reply{}, false
+			}
+			var msg struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := json.Unmarshal(r.Body, &msg); err != nil {
+				return srctest.Reply{}, false
+			}
+			switch msg.Method {
+			case "initialize":
+				return sseReply(map[string]any{
+					"jsonrpc": "2.0", "id": msg.ID,
+					"result": map[string]any{
+						"protocolVersion": "2025-06-18",
+						"capabilities":    map[string]any{"tools": map[string]any{}},
+						"serverInfo":      map[string]any{"name": "dice-mcp", "version": "1.0.0"},
+					},
+				}), true
+			case "notifications/initialized":
+				return srctest.Reply{Status: http.StatusAccepted}, true
+			case "tools/call":
+				if msg.Params.Name == "search_jobs" {
+					rowObj := func(g string, idx int) map[string]any {
+						return map[string]any{
+							"id": strings.ReplaceAll(g, "-", ""), "guid": g,
+							"title": fmt.Sprintf("Engineer %d", idx), "summary": "Summary.",
+							"postedDate": "2026-11-30T12:00:00Z", "modifiedDate": "2026-12-01T12:00:00Z",
+							"jobLocation":    map[string]any{"displayName": "Austin, TX"},
+							"detailsPageUrl": "https://www.dice.com/job-detail/" + g,
+							"companyName":    "Example Corp", "employmentType": "Full-time",
+							"workplaceTypes": []any{"On-Site"}, "isRemote": false,
+						}
+					}
+					sc := map[string]any{
+						"data":     []any{rowObj(guids[0], 1), rowObj(guids[1], 2)},
+						"metadata": map[string]any{"page": 1, "pageSize": 100, "total": 2, "totalPages": 1, "totalJobCount": 2},
+					}
+					return sseReply(map[string]any{
+						"jsonrpc": "2.0", "id": msg.ID,
+						"result": map[string]any{
+							"content":           []any{map[string]any{"type": "text", "text": "ok"}},
+							"structuredContent": sc,
+						},
+					}), true
+				}
+				if msg.Params.Name == "get_job_details" {
+					return sseReply(map[string]any{
+						"jsonrpc": "2.0", "id": msg.ID,
+						"result": map[string]any{
+							"content": []any{map[string]any{"type": "text", "text": "ok"}},
+							"structuredContent": map[string]any{
+								"description": "<p>Go distributed systems.</p>",
+								"skills":      []any{map[string]any{"name": "Go"}},
+							},
+						},
+					}), true
+				}
+			}
+			return srctest.Reply{}, false
+		})
+		w := newWired(t, l, b)
+		if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
+			t.Fatalf("readBoards Dice: %v", err)
+		}
+		assertWindowed(t, w, all[9].Key)
+	})
+
+	t.Run("Adzuna", func(t *testing.T) {
+		t.Setenv(adzunaAppIDEnv, "test-app-id")
+		t.Setenv(adzunaAppKeyEnv, "test-app-key")
+		l := newTestLedger(t)
+		b := sources.Board{
+			ATS:     posting.Adzuna,
+			Token:   "us",
+			Company: "Adzuna",
+			Search:  "golang",
+			Filters: map[string][]string{"max_days_old": {"7"}},
+		}
+		var all []posting.Posting
+		for i := 1; i <= 10; i++ {
+			id := strconv.Itoa(5000 + i)
+			k, err := posting.AdzunaKey(b.Token, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, posting.Posting{
+				Key: k, ATS: posting.Adzuna, Company: "Acme",
+				Title: fmt.Sprintf("Engineer %d", i), Description: "Go backend role.",
+				URL: fmt.Sprintf("https://www.adzuna.com/details/%s", id),
+			})
+		}
+		seed(t, l, all)
+		adzRow := func(id string) string {
+			return fmt.Sprintf(`{"id":%q,"title":"Engineer %s","description":"Go backend role.","created":"2026-12-01T09:00:00Z","redirect_url":"https://www.adzuna.com/details/%s","location":{"display_name":"Austin, TX"},"category":{"tag":"it-jobs","label":"IT Jobs"},"company":{"display_name":"Acme"},"salary_is_predicted":"0"}`, id, id, id)
+		}
+		body := fmt.Sprintf(`{"count":2,"results":[%s,%s]}`, adzRow("5001"), adzRow("5002"))
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if strings.Contains(r.URL, adzuna.Host) {
+				return srctest.Reply{Status: 200, Body: []byte(body)}, true
+			}
+			return srctest.Reply{}, false
+		})
+		w := newWired(t, l, b)
+		if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
+			t.Fatalf("readBoards Adzuna: %v", err)
+		}
+		assertWindowed(t, w, all[9].Key)
+	})
 }
