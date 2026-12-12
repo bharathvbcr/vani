@@ -585,7 +585,7 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
   try {
     const r = await toFrames<{ sent?: boolean; code?: string; detail?: string; error?: string }>(
       { type: "submitPage", armed: true },
-      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000 },
+      { registered: id => frameRegistry.list(id), tabId, timeoutMs: CONFIRM_WAIT_MS + 3_000, idempotent: false },
     );
     const sentReply = r.answered.map(a => a.reply).find(x => x?.sent === true);
     if (sentReply) return { sent: true };
@@ -662,14 +662,61 @@ export function toTabFrames<T>(msg: ToContent, timeoutMs?: number): Promise<FanO
  * fillSettled clears a frame that did write, and top-level navigation or closing the tab clears the gate.
  */
 
-type FillGate = { pending: Set<number>; sealed: boolean };
+/** Hard upper bound on a fill gate (well above FRAME_REPLY_MS) so an unreachable frame can never hold a tab gate indefinitely. */
+export const FILL_GATE_TTL_MS = 120_000;
+
+type FillGate = { pending: Set<number>; sealed: boolean; createdAt: number; probing?: Promise<void> };
 const fillGates = new Map<number, FillGate>();
 
+function isFillGateExpired(gate: FillGate, now = Date.now()): boolean {
+  return now - gate.createdAt >= FILL_GATE_TTL_MS;
+}
+
 function claimFillGate(tabId: number): FillGate | null {
-  if (!Number.isInteger(tabId) || tabId < 0 || fillGates.has(tabId)) return null;
-  const gate: FillGate = { pending: new Set(), sealed: false };
+  if (!Number.isInteger(tabId) || tabId < 0) return null;
+  const existing = fillGates.get(tabId);
+  if (existing) {
+    if (!isFillGateExpired(existing)) return null;
+    fillGates.delete(tabId);
+  }
+  const gate: FillGate = { pending: new Set(), sealed: false, createdAt: Date.now() };
   fillGates.set(tabId, gate);
   return gate;
+}
+
+/**
+ * On-demand liveness probe against pending frames of a sealed gate before refusing a new fill with FILL_BUSY.
+ * Settles any frame that is gone, transport-failed, or reports `shown: false`. Frames that are still actively
+ * filling (`shown: true`), time out, or return an unrecognized reply remain protected.
+ */
+async function probeSealedGate(tabId: number, gate: FillGate): Promise<void> {
+  if (gate.probing) return gate.probing;
+  const ids = [...gate.pending];
+  if (ids.length === 0) {
+    clearFillGate(tabId, gate);
+    return;
+  }
+  const probe = (async () => {
+    try {
+      const r = await fanOut(
+        ids,
+        frameId => chrome.tabs.sendMessage(tabId, { type: "stillFilling" } satisfies ToContent, { frameId }),
+        (x: unknown): x is { shown: boolean } => ACCEPT.stillFilling(x),
+        STILL_FILLING_MS,
+      );
+      for (const id of r.gone) settleFillFrame(tabId, id, gate);
+      for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+      for (const a of r.answered) {
+        if (a.reply.shown === false) settleFillFrame(tabId, a.frameId, gate);
+      }
+    } catch { /* a probe error never clears a live gate */ }
+  })();
+  gate.probing = probe;
+  try {
+    await probe;
+  } finally {
+    if (gate.probing === probe) gate.probing = undefined;
+  }
 }
 
 function armFillFrames(tabId: number, gate: FillGate, frameIds: readonly number[]): void {
@@ -770,11 +817,13 @@ async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, tim
       registered: id => frameRegistry.list(id),
       tabId,
       timeoutMs,
+      idempotent: false,
       beforeAsk: ids => armFillFrames(tabId, gate, ids),
       ...(reopenFrame === undefined ? {} : { forFrame: (id: number): ToContent => ({ ...msg, reopen: id === reopenFrame }) }),
     });
     for (const id of r.gone) settleFillFrame(tabId, id, gate);
     for (const id of r.transportFailed) settleFillFrame(tabId, id, gate);
+    for (const id of r.replyFailed) settleFillFrame(tabId, id, gate);
     void reportSilentFrames(tabId, r.failed, r.timedOut);
     await noticeNoFields(tabId, r);
     return r;
@@ -788,8 +837,15 @@ async function dispatchFill(tabId: number, gate: FillGate, msg: FillMessage, tim
 }
 
 async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, reopenFrame?: number): Promise<FanOut<FillReply> | { error: string }> {
-  const gate = claimFillGate(tabId);
-  if (!gate) return { error: FILL_BUSY };
+  let gate = claimFillGate(tabId);
+  if (!gate) {
+    const existing = fillGates.get(tabId);
+    if (existing?.sealed) {
+      await probeSealedGate(tabId, existing);
+      gate = claimFillGate(tabId);
+    }
+    if (!gate) return { error: FILL_BUSY };
+  }
   try {
     return await dispatchFill(tabId, gate, msg, timeoutMs, reopenFrame);
   } catch (e) {
@@ -1197,6 +1253,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // Only a content script is in a frame; the popup has no tab and no frameId.
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
+      settleFillFrame(ctx.tabId, ctx.frameId);
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
       return { ok: true };
     }
@@ -1373,7 +1430,9 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         pdf: msg.pdf,
         pickedAt: msg.pickedAt.slice(0, 40),
       }, { registered: (tid, o) => frameRegistry.list(tid, o), tabId, origin });
-      return { outcomes: mergeFill(r) };
+      return r.transportFailed.length > 0
+        ? { outcomes: mergeFill(r), transportFailed: r.transportFailed, failed: r.failed }
+        : { outcomes: mergeFill(r) };
     }
     default:
       // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.

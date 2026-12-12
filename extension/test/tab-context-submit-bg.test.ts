@@ -18,6 +18,7 @@ let sessionData: Record<string, unknown> = {};
 let nativeSent: Array<Record<string, unknown>> = [];
 let nativeReply: (m: Record<string, unknown>) => unknown = () => ({ found: false });
 let tabSent: Array<{ tabId: number; msg: unknown; frameId: number | undefined }> = [];
+let injectCalls = 0;
 let tabReply: (tabId: number, msg: unknown, frameId: number) => unknown = () => undefined;
 let tabsById: Array<{ id: number; url?: string }> = [];
 let activeTabs: Array<{ id?: number; url?: string }> = [];
@@ -79,7 +80,12 @@ beforeAll(async () => {
       },
     },
     action: undefined,
-    scripting: { executeScript: async () => [] },
+    scripting: {
+      executeScript: async (d: { files?: string[] }) => {
+        if (d.files) injectCalls++;
+        return [];
+      },
+    },
     commands: { onCommand: on },
   };
   const bg = await import("../src/background.ts?tab-context-submit-bg");
@@ -93,6 +99,7 @@ beforeEach(async () => {
   sessionData = {};
   nativeSent = [];
   tabSent = [];
+  injectCalls = 0;
   tabsById = [];
   activeTabs = [];
   nativeReply = () => ({ found: false });
@@ -269,5 +276,56 @@ describe("redirect-aware submit tracking", () => {
     clock += SUBMIT_PENDING_TTL_MS + 1;
     const afterExpiry = await ask({ type: "submitBegin", url: APPLY_URL }, frameSender) as { ok: boolean };
     expect(afterExpiry.ok).toBe(true);
+  });
+
+  test("Chrome 102+ message channel closed during submitPage does not re-inject content.js or resend submitPage", async () => {
+    const ch102 = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
+    tabsById = [{ id: 7, url: CONFIRM_URL }];
+    nativeReply = m => (m.op === "jobFind" && m.url === APPLY_URL ? TRACKED : { found: false });
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 0, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+
+    tabReply = (_tabId, msg) => {
+      const m = msg as { type?: string };
+      if (m.type === "submitPage") {
+        return ask({ type: "submitBegin", url: APPLY_URL }, frameSender).then(() => {
+          throw new Error(ch102);
+        });
+      }
+      if (m.type === "checkConfirm") return { confirmed: true };
+      if (m.type === "appliedShow") return { shown: true };
+      return undefined;
+    };
+
+    const submitPromise = ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    await new Promise(r => setTimeout(r, 20));
+    for (const cb of updatedCbs) cb(7, { status: "loading", url: CONFIRM_URL });
+    for (const cb of updatedCbs) cb(7, { status: "complete" });
+
+    const res = await submitPromise;
+    expect(res).toEqual({ sent: true });
+    expect(injectCalls).toBe(0);
+    expect(tabSent.filter(s => (s.msg as { type?: string }).type === "submitPage").length).toBe(1);
+  });
+
+  test("attachResume returns a transport failure result instead of page-closed error on Chrome 102+ message channel closed", async () => {
+    const ch102 = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
+    const frameSender = { tab: { id: 7, url: APPLY_URL }, frameId: 4, url: APPLY_URL, origin: "https://careers.acme.com" };
+    await ask({ type: "frameReady" }, frameSender);
+    tabReply = (_tabId, msg) => {
+      if ((msg as { type?: string }).type === "attachResume") throw new Error(ch102);
+      return undefined;
+    };
+
+    const res = await ask(
+      { type: "attachResume", name: "Resume_Synthetic.pdf", pdf: Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n").toString("base64"), pickedAt: "" },
+      frameSender,
+    ) as { outcomes?: unknown[]; transportFailed?: number[]; failed?: Array<{ frameId: number; error: string }>; error?: string };
+
+    expect(res.error).toBeUndefined();
+    expect(res.outcomes).toEqual([]);
+    expect(res.transportFailed).toEqual([4]);
+    expect(res.failed).toEqual([{ frameId: 4, error: ch102 }]);
+    expect(injectCalls).toBe(0);
   });
 });

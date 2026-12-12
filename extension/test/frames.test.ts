@@ -309,10 +309,74 @@ describe("attachResume and tabId across frames", () => {
     expect(r.answered.map(a => a.frameId)).toEqual([0]);
     expect(r.failed.map(f => f.frameId)).toEqual([1, 2, 3]);
     expect(r.failed[0]!.error).toBe("content script failed");
+    expect(r.replyFailed).toEqual([1]);
     expect(r.timedOut).toEqual([2]);
     expect(r.transportFailed).toEqual([3]);
     expect(r.gone).toEqual([4]);
     expect(r.asked).toBe(4);
+  });
+
+  test("fanOut classifies Chrome 102+ message channel closed into failed/transportFailed and separates replyFailed from timedOut", async () => {
+    const ch102 = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
+    const r = await fanOut<FillReply>(
+      [0, 1, 2, 3, 4],
+      async frameId => {
+        if (frameId === 0) throw new Error(ch102);
+        if (frameId === 1) return { error: "a fill is already running" };
+        if (frameId === 2) return { malformed: true };
+        if (frameId === 3) return never();
+        throw new Error("Could not establish connection. Receiving end does not exist.");
+      },
+      (x): x is FillReply => ACCEPT.fill(x),
+      40,
+    );
+    expect(r.asked).toBe(4);
+    expect(r.answered).toEqual([]);
+    expect(r.failed.map(f => f.frameId)).toEqual([0, 1, 2, 3]);
+    expect(r.transportFailed).toEqual([0]);
+    expect(r.replyFailed).toEqual([1, 2]);
+    expect(r.timedOut).toEqual([3]);
+    expect(r.gone).toEqual([4]);
+  });
+
+  test("toFrames with idempotent: false does not re-inject or resend on Chrome 102+ channel closed or probed frame disconnect", async () => {
+    const ch102 = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
+    const calls1 = fakeChrome([
+      { id: 0, script: true, reply: async () => { throw new Error(ch102); } },
+    ]);
+    const r1 = await toFrames<CaptureReply>({ type: "capture" }, { ...reg([0]), idempotent: false });
+    expect(calls1.injected).toBe(0);
+    expect(calls1.sent).toEqual([0]);
+    expect(r1.asked).toBe(1);
+    expect(r1.transportFailed).toEqual([0]);
+    expect(r1.gone).toEqual([]);
+
+    // Even an unrecognized disconnect from a probed live frame must not re-inject/resend when idempotent: false.
+    const calls2 = fakeChrome([
+      { id: 0, script: true, reply: async () => { throw new Error("Unrecognized browser disconnect"); } },
+    ]);
+    const r2 = await toFrames<CaptureReply>({ type: "capture" }, { ...none, idempotent: false });
+    expect(calls2.injected).toBe(0);
+    expect(calls2.sent).toEqual([0]);
+    expect(r2.gone).toEqual([0]);
+
+    // A fresh page with no live frames still injects content.js once and sends.
+    const calls3 = fakeChrome([
+      { id: 0, script: false, reply: async () => ({ added: 1, updated: 0, skippedSecret: 0, skippedSelfId: 0, skippedEmpty: 0, unchanged: 0 }) },
+    ]);
+    const r3 = await toFrames<CaptureReply>({ type: "capture" }, { ...none, idempotent: false });
+    expect(calls3.injected).toBe(1);
+    expect(r3.asked).toBe(1);
+  });
+
+  test("pinned-origin toFrames treats Chrome 102+ message channel closed as transportFailed instead of throwing page-closed", async () => {
+    const ch102 = "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received";
+    twoTabs(() => { throw new Error(ch102); });
+    const r = await toFrames<FillReply>(attach, { registered: async () => [5], tabId: 7, origin: "https://a.example" });
+    expect(r.asked).toBe(1);
+    expect(r.transportFailed).toEqual([5]);
+    expect(r.gone).toEqual([]);
+    expect(r.failed).toEqual([{ frameId: 5, error: ch102 }]);
   });
 
   test("every ToContent type has an ACCEPT check, and the shape tables list the same types", () => {
