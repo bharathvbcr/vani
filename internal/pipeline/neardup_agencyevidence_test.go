@@ -58,3 +58,54 @@ func TestAgencyRequisitionIDsNeedsAKnownPrefixWhenUnlabeled(t *testing.T) {
 		}
 	}
 }
+
+// Workday boards are tenant/site: a link to one site of a tenant is not
+// evidence for a posting on another site of the same tenant, and a URL that
+// names no site is no board evidence at all.
+func TestAtsBoardWorkdayIncludesTheSite(t *testing.T) {
+	ext := atsBoard{ats: posting.Workday, token: "acme/external"}
+	for _, tc := range []struct {
+		raw  string
+		want atsBoard
+		ok   bool
+	}{
+		{"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Engineer_R123", ext, true},
+		{"https://acme.wd5.myworkdayjobs.com/External/job/Austin-TX/Engineer_R123", ext, true},
+		{"https://wd5.myworkdaysite.com/recruiting/acme/External/job/Austin-TX/Engineer_R123", ext, true},
+		{"https://wd5.myworkdaysite.com/en-US/recruiting/acme/External/job/Engineer_R123", ext, true},
+		{"https://acme.wd5.myworkdayjobs.com/Students/job/Austin-TX/Engineer_R123", atsBoard{ats: posting.Workday, token: "acme/students"}, true},
+		{"https://acme.wd5.myworkdayjobs.com/", atsBoard{}, false},
+		{"https://acme.wd5.myworkdayjobs.com/en-US", atsBoard{}, false},
+		{"https://wd5.myworkdaysite.com/recruiting/acme", atsBoard{}, false},
+	} {
+		got, ok := atsBoardFromURL(tc.raw)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("atsBoardFromURL(%q) = %+v, %v; want %+v, %v", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+	k, err := posting.WorkdayKey("acme", "External", "R123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := atsBoardFromKey(k); !ok || got != ext {
+		t.Errorf("atsBoardFromKey(%q) = %+v, %v; want %+v, true", k, got, ok, ext)
+	}
+
+	board := agencyEvidenceRec(boardKey(t, "dc", "1"), "Jobs Hub", "Software Engineer", "Build services.")
+	board.rec.Posting.ApplyURL = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Engineer_R123"
+	mkEmp := func(site string) *dupRec {
+		k, err := posting.WorkdayKey("acme", site, "R999")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := agencyEvidenceRec(k, "Globex", "Software Engineer", "Build services.")
+		e.rec.Posting.URL = "https://acme.wd5.myworkdayjobs.com/" + site + "/job/Austin-TX/Engineer_R999"
+		return e
+	}
+	if !newAgencyEvidenceCheck(board).matches(mkEmp("External")) {
+		t.Error("a link to acme/External is not evidence for an acme/External posting")
+	}
+	if newAgencyEvidenceCheck(board).matches(mkEmp("Students")) {
+		t.Error("a link to acme/External counted as evidence for an acme/Students posting")
+	}
+}

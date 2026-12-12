@@ -1495,6 +1495,13 @@ func atsBoardFromKey(k posting.Key) (atsBoard, bool) {
 	if len(parts) < 3 || parts[1] == "" {
 		return atsBoard{}, false
 	}
+	if ats == posting.Workday {
+		// wd:{tenant}:{site}:{id}: a Workday board is the tenant and site.
+		if len(parts) < 4 || parts[2] == "" {
+			return atsBoard{}, false
+		}
+		return atsBoard{ats: ats, token: strings.ToLower(parts[1] + "/" + parts[2])}, true
+	}
 	return atsBoard{ats: ats, token: strings.ToLower(parts[1])}, true
 }
 
@@ -1563,13 +1570,28 @@ func atsBoardFromURL(raw string) (atsBoard, bool) {
 			return atsBoard{ats: posting.Manatal, token: firstSeg}, true
 		}
 	}
-	if strings.HasSuffix(host, ".myworkdayjobs.com") {
-		if tenant, _, ok := strings.Cut(host, "."); ok && tenant != "" {
-			return atsBoard{ats: posting.Workday, token: tenant}, true
+	// A Workday board is tenant/site (the config token), so both routes name
+	// the site too: {tenant}.wdN.myworkdayjobs.com/[xx-xx/]{site}/... and
+	// wdN.myworkdaysite.com/[xx-xx/]recruiting/{tenant}/{site}/... A route
+	// that names no site is no board evidence.
+	if shared := sources.WorkdaySiteHost(host); shared || strings.HasSuffix(host, ".myworkdayjobs.com") {
+		wd := segs
+		if len(wd) > 0 && workdayLocaleSeg.MatchString(wd[0]) {
+			wd = wd[1:]
 		}
-	}
-	if sources.WorkdaySiteHost(host) && len(segs) >= 2 && segs[0] == "recruiting" {
-		return atsBoard{ats: posting.Workday, token: segs[1]}, true
+		tenant, site := "", ""
+		if shared {
+			if len(wd) >= 3 && wd[0] == "recruiting" {
+				tenant, site = wd[1], wd[2]
+			}
+		} else if len(wd) >= 1 {
+			tenant, _, _ = strings.Cut(host, ".")
+			site = wd[0]
+		}
+		if tenant == "" || site == "" {
+			return atsBoard{}, false
+		}
+		return atsBoard{ats: posting.Workday, token: tenant + "/" + site}, true
 	}
 	for _, sd := range []struct {
 		suffix string
@@ -1602,6 +1624,8 @@ var (
 	// "requisition" is never read as the identifier.
 	agencyLabeledReqRe  = regexp.MustCompile(`(?i)\b(?:(?:job\s*)?(?:requisition|req\b\.?)(?:\s*(?:id|#|no\.?|number))?|job\s*(?:id|#|code|number))\s*[:#-]?\s*([a-z0-9][a-z0-9_-]{2,24})\b`)
 	agencyPrefixedReqRe = regexp.MustCompile(`(?i)\b([a-z]{1,4})[-_]?(\d{4,10})\b`)
+	// workdayLocaleSeg is a lowercased Workday locale path segment ("en-us").
+	workdayLocaleSeg = regexp.MustCompile(`^[a-z]{2}-[a-z]{2}$`)
 )
 
 // agencyTightReqPrefixes are the short prefixes that denote a requisition id
