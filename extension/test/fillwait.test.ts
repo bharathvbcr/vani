@@ -4,6 +4,7 @@ import { emptyBank } from "../src/types";
 import { type FieldRef, filledBy, readRefValue } from "../src/extract";
 import { KEPT_NOT, beginFill, clearMarks, fillAll, fillRef, insertDraft, undoCount, undoFill, waitFor, widgetRoots } from "../src/fill";
 import { coverageOf } from "../src/coverage";
+import { evaluateWrites, noteDraftUserEdit } from "../src/readback";
 import { FEvent, FakeDoc, FakeEl, FakeInput, FakeMO, later, mutate } from "./fakedom";
 
 // bun test has no DOM. These tests drive fill.ts against a small fake just big enough for it: elements
@@ -1135,6 +1136,36 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     await fillAll([a.r, b.r], emptyBank(), "x.example", { matches });
     expect(held(a.r)).toEqual({ key: "a", review: false });
     expect(held(b.r)).toBeUndefined();
+  });
+
+  // PR #383 review: an ordinary Fill over an AI draft took the draft's ownership with it, so the Fill's value read as a draft
+  // (held while the person's earlier edit mark stood) and a page replacing it never blocked Submit.
+  test("a Fill over a draft the person edited owns the field: the draft tags and edit mark go, so a replaced value is not held", async () => {
+    fresh();
+    const { el, r } = textRef("Why us");
+    expect(insertDraft(r, "A draft.")).toMatchObject({ filled: true });
+    noteDraftUserEdit(el as unknown as Element);
+    expect(await fillRef(r, match("why us", ["Saved answer"]), { overwrite: true })).toMatchObject({ filled: true });
+    for (const a of ["data-vani-draft", "data-vani-draft-text", "data-vani-draft-value"]) expect(el.attrs[a]).toBeUndefined();
+    expect(held(r)).toEqual({ key: "why us", review: false });
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    el.value = "Something the page put there"; // an ATS replacing the value after the Fill
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: false }]);
+  });
+
+  test("a draft over a Fill drops the Fill's record: the draft alone decides", async () => {
+    fresh();
+    const { el, r } = textRef("Why us");
+    await fillRef(r, match("why us", ["Saved answer"]));
+    expect(held(r)).toBeDefined();
+    expect(insertDraft(r, "A draft.", { overwrite: true })).toMatchObject({ filled: true });
+    expect(el.attrs["data-vani-draft"]).toBe("1");
+    el.value = "Saved answer"; // the Fill's value back in the field: with the record gone it is not Fill's
+    expect(held(r)).toBeUndefined();
+    el.value = "A draft.";
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: true }]);
+    el.value = "";
+    expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: false }]);
   });
 
   test("a field with no record, or a record for another control, is never claimed", () => {

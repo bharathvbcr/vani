@@ -2303,6 +2303,10 @@ function remember(ws: Written[]): void {
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);
       w.after = recordFill(w.ref, w.key, w.review, w.meaning === true, theirs && w.wrote ? w.wrote.value : now);
     } catch { continue; } // an unreadable field is a field never claimed as Vani's own
+    // Fill's value replaced whatever draft the field held: it is Fill's now, so the draft tags and the person's edit of the draft
+    // go (as Undo does), or readback would judge Fill's value as that draft. Suggest's fillChoice re-tags its own draft after this.
+    for (const e of w.ref.els) for (const a of ["data-vani-draft", "data-vani-draft-text", DRAFT_VALUE_ATTR]) e.removeAttribute(a);
+    clearDraftUserEdit(w.ref);
     lastFill.push(w);
   }
   if (lastFill.length > MAX_UNDO) lastFill = lastFill.slice(lastFill.length - MAX_UNDO);
@@ -2476,6 +2480,8 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
       if (!textKept(input.value, again, before)) return { label, filled: false, reason: "manual", detail: KEPT_NOT };
     }
   }
+  // The draft replaced whatever an earlier Fill wrote: its record goes, so the draft alone decides readback and capture.
+  forgetFill(ref);
   clearDraftUserEdit(ref);
   el.setAttribute("data-vani-draft", "1");
   el.setAttribute("data-vani-draft-text", text);
