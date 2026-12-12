@@ -130,8 +130,9 @@ const (
 	// apart cannot.
 	OrdinaryHold = 20 * time.Hour
 	// MaxStampAhead is how far past now a stamp or an event may sit and still
-	// agree with the clock.
-	MaxStampAhead = time.Hour
+	// agree with the clock. It is the ledger's bound for a stored sighting, so
+	// the sighting fold repairs exactly what scrapeSighting rejects.
+	MaxStampAhead = ledger.MaxSeenAhead
 	// EmptyListingMinOpen is the fewest open postings from which a listing that
 	// shows none of them is a mass absence whatever the floor.
 	EmptyListingMinOpen = 2

@@ -33,6 +33,12 @@ const (
 	MaxBatchBytes = 16 << 20
 	// MissedRunsKey is the reserved annotation that carries Record.MissedRuns.
 	MissedRunsKey = "missed_runs"
+	// MaxSeenAhead is how far past an event's own time a stored sighting may
+	// sit and still agree with the clock that wrote the event. A stored
+	// LastSeenAt further ahead than that was written by a clock running fast,
+	// and a later sighting replaces it (newerSighting). pipeline.MaxStampAhead
+	// is this bound.
+	MaxSeenAhead = time.Hour
 
 	eventsName = "events.jsonl"
 	lockName   = "lock"
@@ -394,17 +400,27 @@ func (in interner) of(s string) string {
 	return s
 }
 
+// newerSighting reports whether a sighting at seen, recorded by an event
+// written at at, replaces the stored sighting. Sightings only move forward, so
+// an out-of-order older one is ignored, except that a stored sighting more
+// than MaxSeenAhead past the recording event's own time came from a clock
+// running fast: it would otherwise pin LastSeenAt in the future, where every
+// consumer rejects it, so the recorded sighting repairs it.
+func newerSighting(stored, seen, at time.Time) bool {
+	return stored.IsZero() || seen.After(stored) || stored.After(at.Add(MaxSeenAhead))
+}
+
 // fold applies a validated event to the in-memory state.
 func fold(r *Record, e Event, in interner) {
 	r.LastEvent = e.At
 	r.Status = e.Status
 	if !e.SeenAt.IsZero() {
-		if r.LastSeenAt.IsZero() || e.SeenAt.After(r.LastSeenAt) {
+		if newerSighting(r.LastSeenAt, e.SeenAt, e.At) {
 			r.LastSeenAt = e.SeenAt
 		}
 	} else if e.Posting != nil && e.Status != posting.Dropped {
 		// Legacy events without SeenAt still carried Posting on non-dropped sightings.
-		if r.LastSeenAt.IsZero() || e.At.After(r.LastSeenAt) {
+		if newerSighting(r.LastSeenAt, e.At, e.At) {
 			r.LastSeenAt = e.At
 		}
 	}
@@ -424,7 +440,7 @@ func fold(r *Record, e Event, in interner) {
 			continue
 		}
 		if k == AnnScrapeSeenAt && e.SeenAt.IsZero() {
-			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && (r.LastSeenAt.IsZero() || t.After(r.LastSeenAt)) {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && newerSighting(r.LastSeenAt, t, e.At) {
 				r.LastSeenAt = t
 			}
 		}
