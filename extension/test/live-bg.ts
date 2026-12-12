@@ -43,7 +43,7 @@ const stubBrowserObj = {
       const call: SimilarCall = { startedAt: Date.now(), resolvedAt: 0, texts: m.texts.length, split: m.split };
       similar.calls.push(call);
       await new Promise(r => setTimeout(r, similar.delayMs));
-      const reply = { available: true, split: m.split, private: m.private === true, pairs: m.private === true ? [] : pairsFor(m.texts as string[], m.split) };
+      const reply = { available: true, split: m.split, private: m.private === true, pairs: pairsFor(m.texts as string[], m.split) };
       call.resolvedAt = Date.now();
       return reply;
     },

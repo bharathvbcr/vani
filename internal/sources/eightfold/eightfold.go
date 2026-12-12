@@ -554,13 +554,14 @@ func (s *source) searchV2(ctx context.Context, a api, host, domain, term string,
 	return got, short, nil
 }
 
-// search pages one term to a monotonic count floor using a raw cursor offset:
-// it anchors on the first page total and follows upward updates while ignoring
-// lower counts on later pages; a count or distinct listing over the cap fails
-// first. probe marks the first search of a board over pcsx: its first page
-// answering 403 is a *pcsxForbidden rather than a plain error. Returns the
-// distinct listings and any tolerated shortfall (count - len(ids), never below
-// zero).
+// search pages one term to its count using a raw cursor offset; a count or
+// distinct listing over the cap fails first. The highest count reported so far
+// is a floor on the walk: later pages can raise the count (mid-walk additions)
+// but never lower it, so a later page answering a smaller or zero count cannot
+// truncate the listing. probe marks the first search of a board over pcsx: its
+// first page answering 403 is a *pcsxForbidden rather than a plain error.
+// Returns the distinct listings and any tolerated shortfall (count - len(ids),
+// never below zero).
 func (s *source) search(ctx context.Context, a api, domain, term string, filters map[string][]string, probe bool) ([]listing, int, error) {
 	var ids []listing
 	have := map[string]bool{}

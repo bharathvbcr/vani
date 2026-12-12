@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -23,7 +24,9 @@ const VectorCacheVersion = 1
 const (
 	vectorsFileName = "semantic-vectors.json"
 	// DefaultVectorEntries caps cached vectors; the oldest are evicted first.
-	DefaultVectorEntries = 10000
+	// Sized so large open employer backlogs and digested job-board postings fit
+	// together while staying well within MaxCacheBytes.
+	DefaultVectorEntries = 25000
 	// maxVectorDim bounds one cached vector's width.
 	maxVectorDim = 8192
 )
@@ -34,17 +37,18 @@ const (
 // similar-wording pass and the near-duplicate tiebreaker share it.
 //
 // It lives in one file under dir (the stateDir/semantic folder). Put changes
-// memory only; Save writes the file atomically, evicting the oldest vectors past
-// the entry cap and past MaxCacheBytes. A file that cannot be read, is too big,
-// has another version or holds a malformed vector is an ErrCache error at open:
-// nothing is guessed from it. Two processes saving at once leave the last
-// writer's file; a lost vector is only recomputed.
+// memory only; Save acquires semantic-vectors.lock, reloads on-disk entries,
+// merges only locally mutated keys, evicts the oldest vectors past the entry
+// cap and past MaxCacheBytes, and writes the file atomically. A file that
+// cannot be read, is too big, has another version or holds a malformed vector
+// is an ErrCache error at open: nothing is guessed from it.
 type VectorCache struct {
 	mu      sync.Mutex
 	path    string
 	max     int
 	nextSeq uint64
 	entries map[string]*vecEntry
+	mutated map[string]struct{} // keys added or updated locally since the last Save
 	dirty   bool
 }
 
@@ -74,35 +78,45 @@ func OpenVectorCache(dir string, maxEntries int) (*VectorCache, error) {
 	if maxEntries <= 0 {
 		maxEntries = DefaultVectorEntries
 	}
-	c := &VectorCache{path: filepath.Join(dir, vectorsFileName), max: maxEntries, entries: map[string]*vecEntry{}}
-	var vf vectorFile
-	missing, err := readCache(c.path, &vf)
+	path := filepath.Join(dir, vectorsFileName)
+	entries, nextSeq, _, err := loadVectorEntries(path)
 	if err != nil {
 		return nil, err
 	}
+	return &VectorCache{path: path, max: maxEntries, nextSeq: nextSeq, entries: entries}, nil
+}
+
+func loadVectorEntries(path string) (map[string]*vecEntry, uint64, bool, error) {
+	entries := map[string]*vecEntry{}
+	var vf vectorFile
+	missing, err := readCache(path, &vf)
+	if err != nil {
+		return nil, 0, false, err
+	}
 	if missing {
-		return c, nil
+		return entries, 0, true, nil
 	}
 	if vf.Version != VectorCacheVersion {
-		return nil, fmt.Errorf("%w: %s has version %d, want %d", ErrCache, c.path, vf.Version, VectorCacheVersion)
+		return nil, 0, false, fmt.Errorf("%w: %s has version %d, want %d", ErrCache, path, vf.Version, VectorCacheVersion)
 	}
+	var nextSeq uint64
 	for k, w := range vf.Entries {
 		if !validVectorKey(k) {
-			return nil, fmt.Errorf("%w: %s holds a malformed key", ErrCache, c.path)
+			return nil, 0, false, fmt.Errorf("%w: %s holds a malformed key", ErrCache, path)
 		}
 		v, err := decodeAnyVec(w.V)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s vector %q: %v", ErrCache, c.path, k, err)
+			return nil, 0, false, fmt.Errorf("%w: %s vector %q: %v", ErrCache, path, k, err)
 		}
-		c.entries[k] = &vecEntry{vec: v, seq: w.S}
-		if w.S >= c.nextSeq {
-			c.nextSeq = w.S + 1
+		entries[k] = &vecEntry{vec: v, seq: w.S}
+		if w.S >= nextSeq {
+			nextSeq = w.S + 1
 		}
 	}
-	if vf.NextSeq > c.nextSeq {
-		c.nextSeq = vf.NextSeq
+	if vf.NextSeq > nextSeq {
+		nextSeq = vf.NextSeq
 	}
-	return c, nil
+	return entries, nextSeq, false, nil
 }
 
 // vectorKey is model|kind|sha256(text). The model id and kind come from the
@@ -146,6 +160,45 @@ func (c *VectorCache) Get(model string, kind Kind, text string) ([]float32, bool
 	return append([]float32(nil), e.vec...), true
 }
 
+// Has reports whether a cached vector exists for (model, kind, text) without
+// copying the vector.
+func (c *VectorCache) Has(model string, kind Kind, text string) bool {
+	k, ok := vectorKey(model, kind, text)
+	if !ok {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.entries[k] != nil
+}
+
+// Models returns the sorted distinct model IDs present in the cache whose ID
+// starts with prefix (empty prefix matches all models).
+func (c *VectorCache) Models(prefix string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen := map[string]struct{}{}
+	for k := range c.entries {
+		m, _, ok := strings.Cut(k, "|")
+		if !ok || m == "" {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(m, prefix) {
+			continue
+		}
+		seen[m] = struct{}{}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for m := range seen {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Put stores v (normalized) for text in memory; Save writes it. A vector that
 // is the wrong shape, non-finite or zero is refused, never stored.
 func (c *VectorCache) Put(model string, kind Kind, text string, v []float32) error {
@@ -164,6 +217,10 @@ func (c *VectorCache) Put(model string, kind Kind, text string, v []float32) err
 	}
 	c.entries[k] = &vecEntry{vec: u, seq: c.nextSeq}
 	c.nextSeq++
+	if c.mutated == nil {
+		c.mutated = map[string]struct{}{}
+	}
+	c.mutated[k] = struct{}{}
 	c.dirty = true
 	return nil
 }
@@ -187,19 +244,57 @@ func (c *VectorCache) Len() int {
 	return len(c.entries)
 }
 
-// Save evicts the oldest vectors past the entry cap and writes the file
-// atomically, evicting more if the encoding would pass MaxCacheBytes. It writes
-// nothing when nothing changed since the last Save.
+// Save acquires semantic-vectors.lock, reloads the current on-disk cache,
+// merges only locally mutated entries while advancing nextSeq, evicts the
+// oldest vectors past the entry cap and MaxCacheBytes, and writes the file
+// atomically. It writes nothing when nothing changed since the last Save.
 func (c *VectorCache) Save() error {
+	return c.SaveContext(context.Background())
+}
+
+// SaveContext is Save whose wait for semantic-vectors.lock also ends with ctx
+// (it returns ctx's error then, and what it holds stays unsaved in memory for
+// a later Save).
+func (c *VectorCache) SaveContext(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.dirty {
 		return nil
 	}
-	c.evictLocked(c.max)
+	unlock, err := lockVectorCache(ctx, filepath.Dir(c.path), vectorLockWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	merged, nextSeq, _, err := loadVectorEntries(c.path)
+	if err != nil {
+		return err
+	}
+	if len(c.mutated) > 0 {
+		mutKeys := make([]string, 0, len(c.mutated))
+		for k := range c.mutated {
+			if c.entries[k] != nil {
+				mutKeys = append(mutKeys, k)
+			}
+		}
+		sort.Slice(mutKeys, func(i, j int) bool {
+			a, b := c.entries[mutKeys[i]], c.entries[mutKeys[j]]
+			if a.seq != b.seq {
+				return a.seq < b.seq
+			}
+			return mutKeys[i] < mutKeys[j]
+		})
+		for _, k := range mutKeys {
+			e := c.entries[k]
+			merged[k] = &vecEntry{vec: e.vec, seq: nextSeq}
+			nextSeq++
+		}
+	}
+	evictVectorEntries(merged, c.max)
 	for {
-		vf := vectorFile{Version: VectorCacheVersion, NextSeq: c.nextSeq, Entries: make(map[string]vecWire, len(c.entries))}
-		for k, e := range c.entries {
+		vf := vectorFile{Version: VectorCacheVersion, NextSeq: nextSeq, Entries: make(map[string]vecWire, len(merged))}
+		for k, e := range merged {
 			vf.Entries[k] = vecWire{V: encodeVec(e.vec), S: e.seq}
 		}
 		raw, err := json.Marshal(vf)
@@ -210,36 +305,38 @@ func (c *VectorCache) Save() error {
 			if err := atomicfile.Write(c.path, raw); err != nil {
 				return fmt.Errorf("%w: %v", ErrCache, err)
 			}
+			c.entries = merged
+			c.nextSeq = nextSeq
+			c.mutated = nil
 			c.dirty = false
 			return nil
 		}
-		if len(c.entries) == 0 {
+		if len(merged) == 0 {
 			return fmt.Errorf("%w: vector cache cannot fit in %d bytes", ErrCache, MaxCacheBytes)
 		}
-		c.evictLocked(len(c.entries) / 2)
+		evictVectorEntries(merged, len(merged)/2)
 	}
 }
 
-// evictLocked drops the oldest entries until at most max remain.
-func (c *VectorCache) evictLocked(max int) {
-	if len(c.entries) <= max {
+// evictVectorEntries drops the oldest entries until at most max remain.
+func evictVectorEntries(entries map[string]*vecEntry, max int) {
+	if len(entries) <= max {
 		return
 	}
-	keys := make([]string, 0, len(c.entries))
-	for k := range c.entries {
+	keys := make([]string, 0, len(entries))
+	for k := range entries {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool {
-		a, b := c.entries[keys[i]], c.entries[keys[j]]
+		a, b := entries[keys[i]], entries[keys[j]]
 		if a.seq != b.seq {
 			return a.seq < b.seq
 		}
 		return keys[i] < keys[j]
 	})
 	for _, k := range keys[:len(keys)-max] {
-		delete(c.entries, k)
+		delete(entries, k)
 	}
-	c.dirty = true
 }
 
 // ResetVectorCache removes the cache file under dir so OpenVectorCache starts

@@ -277,6 +277,133 @@ func TestMidWalkAdditionsUpdateLiveTotal(t *testing.T) {
 	})
 }
 
+// A later page reporting a smaller or zero count never lowers the count floor:
+// full rows still finish the walk, truncation past shortfall(count) fails
+// closed with ErrShape, and a shrink within shortfall(count) reports non-zero
+// Stats.Short across both PCSX and v2 paths.
+func TestCountFloorOnLaterPageShrink(t *testing.T) {
+	t.Run("shrunken count whose rows still arrive in full", func(t *testing.T) {
+		s, f, stats := sized(t, ids(25), 25, nil)
+		page := 0
+		s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+				if page >= 1 {
+					f.count["t"] = 10
+				}
+				page++
+			}
+			return f.handle(r)
+		})
+		ps, err := s.List(context.Background(), board("t"))
+		if err != nil {
+			t.Fatalf("shrunken count with full rows failed: %v", err)
+		}
+		st := (*stats)[0]
+		if len(ps) != 25 || st.Listed != 25 || st.Short != 0 || page != 3 {
+			t.Fatalf("got %d postings, %d search pages, stats %+v; want 25 listed, 3 pages, Short 0", len(ps), page, st)
+		}
+		if !accounted(st) {
+			t.Errorf("unaccounted: %+v", st)
+		}
+	})
+
+	t.Run("shrunken count ending short above shortfall fails with ErrShape", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			laterCount int
+			rowsServed int
+		}{
+			{name: "lower non-zero count", laterCount: 15, rowsServed: 15},
+			{name: "zero count", laterCount: 0, rowsServed: 10},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Page 0 reports count=30 (shortfall=1); later pages shrink count
+				// and stop short well above shortfall(30).
+				s, f, _ := sized(t, ids(tc.rowsServed), 30, nil)
+				page := 0
+				s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+					if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+						if page >= 1 {
+							f.count["t"] = tc.laterCount
+						}
+						page++
+					}
+					return f.handle(r)
+				})
+				ps, err := s.List(context.Background(), board("t"))
+				if !errors.Is(err, ErrShape) || ps != nil {
+					t.Fatalf("got %d postings, err %v; want ErrShape and no postings", len(ps), err)
+				}
+			})
+		}
+	})
+
+	t.Run("shrink within shortfall reports non-zero Short on PCSX", func(t *testing.T) {
+		// Page 0 reports count=25 (shortfall=1); 24 rows exist and later pages
+		// report count=24.
+		s, f, stats := sized(t, ids(24), 25, nil)
+		page := 0
+		s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/pcsx/search" {
+				if page >= 1 {
+					f.count["t"] = 24
+				}
+				page++
+			}
+			return f.handle(r)
+		})
+		ps, err := s.List(context.Background(), board("t"))
+		if err != nil {
+			t.Fatalf("shrink within shortfall failed on PCSX: %v", err)
+		}
+		st := (*stats)[0]
+		if len(ps) != 24 || st.Listed != 24 || st.Short != 1 {
+			t.Fatalf("got %d postings, stats %+v; want 24 listed and Short 1", len(ps), st)
+		}
+		if !accounted(st) {
+			t.Errorf("unaccounted: %+v", st)
+		}
+	})
+
+	t.Run("shrink within shortfall reports non-zero Short on v2", func(t *testing.T) {
+		// Page 0 reports count=25 (shortfall=1); 24 rows exist and later pages
+		// report count=24 through /api/apply/v2/jobs.
+		f := synthV2(t, 24)
+		count := 25
+		f.count = &count
+		var stats []Stats
+		s := f.source()
+		s.opt = &Options{
+			Report: func(_ sources.Board, st Stats) { stats = append(stats, st) },
+		}
+		inner := s.d.(*srctest.Doer).Handler
+		page := 0
+		s.d = srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			if u, err := url.Parse(r.URL); err == nil && u.Path == "/api/apply/v2/jobs" {
+				if page >= 1 {
+					count = 24
+				}
+				page++
+			}
+			return inner(r)
+		})
+		ps, err := s.List(context.Background(), nfBoard("t"))
+		if err != nil {
+			t.Fatalf("shrink within shortfall failed on v2: %v", err)
+		}
+		if len(stats) != 1 {
+			t.Fatalf("got %d stats reports, want 1", len(stats))
+		}
+		st := stats[0]
+		if len(ps) != 24 || st.Listed != 24 || st.Short != 1 {
+			t.Fatalf("got %d postings, stats %+v; want 24 listed and Short 1", len(ps), st)
+		}
+		if !accounted(st) {
+			t.Errorf("unaccounted: %+v", st)
+		}
+	})
+}
+
 // Closures within shortfall(count) keep the listing and report Stats.Short;
 // closures above shortfall(count) fail closed with ErrShape.
 func TestShortfallAllowance(t *testing.T) {
