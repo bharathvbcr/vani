@@ -249,7 +249,7 @@ func avatureFetch(st avature.Stats) boardFetch {
 }
 
 func appleFetch(st apple.Stats) boardFetch {
-	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Unanswered: st.Unanswered}
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Short: st.Short, Unanswered: st.Unanswered}
 }
 
 func ibmFetch(st ibm.Stats) boardFetch { return boardFetch{Short: st.Short} }
