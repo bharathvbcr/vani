@@ -272,6 +272,20 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     expect(res.code).toBe("readback");
   });
 
+  test("cleared non-Workday resume input Vani attached earlier, with no preview now, fails readback: history is not proof", async () => {
+    resetUploadedFields();
+    bodyText = "Application form";
+    const resume = new FakeFileInput(doc, "Resume", "resume", false);
+    resume.setAttribute("data-vani-file", `${RESUME_NAME}\t${PDF.length}`);
+    attachNonWorkdayContainer(resume, false);
+    noteVaniAttach(resume); // Vani attached it; the page's Remove button then cleared the input and the preview, untrusted
+    currentElements = [resume];
+
+    const res = await submitPage();
+    expect(res.sent).toBe(false);
+    expect(res.code).toBe("readback");
+  });
+
   test("cleared non-Workday cover letter input stamped with matching data-vani-file and preview passes coverGate", async () => {
     resetUploadedFields();
     bodyText = "Application form";
@@ -322,12 +336,12 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     const cover = new FakeFileInput(doc, "Cover Letter", "cover_letter", true);
     cover.setAttribute("data-vani-file", `${COVER_NAME}\t${PDF.length}`);
     attachNonWorkdayContainer(cover, false);
-    noteVaniAttach(cover); // tracked attach satisfies audit/writesOf, but coverGate requires preview or uploadItems
+    noteVaniAttach(cover); // a tracked attach satisfies the audit, but neither readback (writesOf) nor coverGate takes history as proof
     currentElements = [cover];
 
     const res = await submitPage();
     expect(res.sent).toBe(false);
-    expect(res.code).toBe("cover");
+    expect(res.code).toBe("readback"); // writesOf refuses first; coverGate would refuse too (no preview, no Workday item)
   });
 
   test("SPA route change through tracker clears uploadedFields so empty required file input on next page fails audit", async () => {

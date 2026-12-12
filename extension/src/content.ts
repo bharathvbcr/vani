@@ -49,7 +49,7 @@ import {
   fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
-import { auditForm, hasUploadedPreview, isTrackedUpload, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { auditForm, hasUploadedPreview, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
@@ -2650,10 +2650,12 @@ function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
       const matches = !!f && f.name === name && String(f.size) === size;
       // A Workday widget takes the file and may empty its input: it holds the file while the widget shows an item.
       if (uploadRoot(el)) { out.push({ label: ref.info.label, held: uploadItems(el) > 0 || matches }); continue; }
+      // A widget that took the file and emptied its input holds it while it shows the upload. What Vani once attached is no
+      // proof: a page's Remove button can clear the input and the preview without a trusted change, so history never passes here.
       const cleared = !files || files.length === 0;
       out.push({
         label: ref.info.label,
-        held: matches || (cleared && (hasUploadedPreview(el) || isTrackedUpload(el, ref.info))),
+        held: matches || (cleared && hasUploadedPreview(el)),
       });
       continue;
     }
