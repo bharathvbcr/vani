@@ -71,6 +71,7 @@ func seedSavedCompanyMarks(t *testing.T, stateDir string, keys ...posting.Key) {
 //   - warmRanked (order and vector-log eviction priorities)
 //   - orderNotesDrain
 //   - notesRelevance (threshold decision)
+//
 // and that all surfaces agree with newInsightWith and digestOptions.
 func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) {
 	fixedNow(t)
