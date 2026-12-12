@@ -76,7 +76,7 @@ describe("a host that answers contacts unsupported is asked once", () => {
     }
   });
 
-  test("the first unsupported reply (jarvis_owns_contacts: false) is cached for get and choose, preserving its shape", async () => {
+  test("the first unsupported reply reaches the page as sent; list, get, put and choose are then answered here, in the same shape, with no host call", async () => {
     nativeReply = () => unsupported(false);
     const before = contactCalls();
     expect(await ask(get, page)).toEqual(unsupported(false));
@@ -85,17 +85,53 @@ describe("a host that answers contacts unsupported is asked once", () => {
     expect(await ask(get, page)).toEqual(unsupported(false));
     expect(await ask(choose, page)).toEqual(unsupported(false));
     expect(await ask({ ...get, key: "phone" }, page)).toEqual(unsupported(false));
+    expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
+    expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup)).toEqual(unsupported(false));
     expect(contactCalls() - before).toBe(1);
   });
 
-  test("put, list and import still reach the host: only get and choose are cached", async () => {
-    nativeReply = () => ({ stored: true, status: "ok" });
+  test("import still reaches the host even after noJarvis is cached", async () => {
+    nativeReply = () => ({ stored: ["email"], failed: [] });
     const before = contactCalls();
-    await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup);
-    await ask({ type: "contacts", op: "list" }, popup);
     await ask({ type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] }, popup);
-    expect(natives.slice(-3).map(n => n.request?.op)).toEqual(["put", "list", "import"]);
-    expect(contactCalls() - before).toBe(3);
+    expect(natives.slice(-1).map(n => n.request?.op)).toEqual(["import"]);
+    expect(contactCalls() - before).toBe(1);
+  });
+
+  test("list or put receiving unsupported(false) first caches noJarvis for all of list, get, put, and choose", async () => {
+    for (const first of [
+      { tag: "list", msg: { type: "contacts", op: "list" }, sender: popup },
+      { tag: "put", msg: { type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, sender: popup },
+    ]) {
+      let freshListener: Listener | undefined;
+      const freshNatives: Array<{ op?: string; request?: { op?: string } }> = [];
+      let freshReply: (m: object) => unknown = () => unsupported(false);
+      (g.chrome as Record<string, unknown>).runtime = {
+        onMessage: { addListener(cb: Listener) { freshListener = cb; } },
+        sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
+          freshNatives.push(m as never);
+          cb(freshReply(m));
+        },
+        connectNative() { throw new Error("no host"); },
+        lastError: undefined,
+      };
+      await import(`../src/background.ts?fillflowcontacts-${first.tag}`);
+      const askFresh = async (msg: unknown, sender: object): Promise<unknown> => {
+        let out: unknown;
+        let done: () => void = () => undefined;
+        const answered = new Promise<void>(r => { done = r; });
+        freshListener!(msg, sender, r => { out = r; done(); });
+        await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
+        return out;
+      };
+      expect(await askFresh(first.msg, first.sender)).toEqual(unsupported(false));
+      freshReply = () => { throw new Error(`host asked again after ${first.tag}`); };
+      expect(await askFresh({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
+      expect(await askFresh(get, page)).toEqual(unsupported(false));
+      expect(await askFresh({ type: "contacts", op: "put", key: "phone", text: "555-0100" }, popup)).toEqual(unsupported(false));
+      expect(await askFresh(choose, page)).toEqual(unsupported(false));
+      expect(freshNatives.filter(n => n.op === "contacts").length).toBe(1);
+    }
   });
 
   test("an unsupported reply with jarvis_owns_contacts: true is also cached and preserves jarvis_owns_contacts", async () => {

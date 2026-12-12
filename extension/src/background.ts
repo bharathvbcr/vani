@@ -727,8 +727,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      // A host that answers "unsupported" cannot answer get or choose: once it has, they are answered here with the same reply.
-      if (contactsUnsupported && (msg.op === "get" || msg.op === "choose")) return contactsUnsupported;
+      // A host that answers "unsupported" (with or without jarvis_owns_contacts) answers every list, get, put and choose the
+      // same way: once it has, they are answered here with the same reply. An import still reaches the host.
+      const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
+      if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
       const ms = msg.op === "choose" ? 45_000 : 8_000;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
@@ -738,7 +740,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
       const reply = await call({ op: "contacts", request }, ms);
-      if ((msg.op === "get" || msg.op === "choose") && isContactsUnsupported(reply)) contactsUnsupported = reply;
+      if (cacheUnsupported && isContactsUnsupported(reply)) contactsUnsupported = reply;
       return reply;
     }
     case "contactsCopied": {
