@@ -6,6 +6,7 @@ import {
   boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
+import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -122,13 +123,122 @@ describe("design tokens match the popup", () => {
   test("the kit follows the system colour scheme", () => {
     expect(PAGE_CSS).toContain("color-scheme: light dark");
   });
+
+  test("popup.html token block stays synced with extension/src/tokens.ts", () => {
+    expect(injectPopupTokens(popup)).toBe(popup);
+  });
+
+  test("WCAG 2.2 contrast: all text pairings reach >= 4.5:1 and focus indicators reach >= 3:1 in light and dark modes", () => {
+    type Rgba = [number, number, number, number];
+    const parseColor = (raw: string): Rgba => {
+      const c = raw.trim();
+      if (c.startsWith("#")) {
+        const h = c.length === 4 ? `${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}` : c.slice(1);
+        return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+      }
+      const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(c);
+      if (!m) throw new Error(`Unsupported color format: ${raw}`);
+      return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+    };
+    const composite = (fg: Rgba, bg: Rgba): Rgba => {
+      const a = fg[3];
+      return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+    };
+    const luminance = (c: Rgba): number => {
+      const lin = (ch: number) => {
+        const s = ch / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    };
+    const contrast = (fg: string, bg: string, under?: string): number => {
+      const base = under ? composite(parseColor(bg), parseColor(under)) : parseColor(bg);
+      const top = composite(parseColor(fg), base);
+      const l1 = luminance(top);
+      const l2 = luminance(base);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const themes: Array<{ name: string; t: Record<string, string> }> = [
+      { name: "light", t: { ...LIGHT_TOKENS } },
+      { name: "dark", t: { ...LIGHT_TOKENS, ...DARK_TOKENS } },
+    ];
+
+    for (const { name, t } of themes) {
+      const textPairings: Array<[string, string, string, string?]> = [
+        ["text on bg", t["--text"]!, t["--bg"]!],
+        ["text on surface", t["--text"]!, t["--surface"]!],
+        ["text on surface-card", t["--text"]!, t["--surface-card"]!],
+        ["muted on bg", t["--muted"]!, t["--bg"]!],
+        ["muted on surface", t["--muted"]!, t["--surface"]!],
+        ["muted on surface-card", t["--muted"]!, t["--surface-card"]!],
+        ["muted on surface-hover", t["--muted"]!, t["--surface-hover"]!],
+        ["muted on surface-active (badge-muted, th, chip)", t["--muted"]!, t["--surface-active"]!],
+        ["accent-text on surface-card", t["--accent-text"]!, t["--surface-card"]!],
+        ["accent-text on ok-bg over surface", t["--accent-text"]!, t["--ok-bg"]!, t["--surface"]!],
+        ["accent-text on ok-bg over surface-card", t["--accent-text"]!, t["--ok-bg"]!, t["--surface-card"]!],
+        ["rev-text on surface-card (#missed-card title)", t["--rev-text"]!, t["--surface-card"]!],
+        ["rev-text on rev-bg over surface", t["--rev-text"]!, t["--rev-bg"]!, t["--surface"]!],
+        ["rev-text on rev-bg over surface-card", t["--rev-text"]!, t["--rev-bg"]!, t["--surface-card"]!],
+        ["ai-text on ai-bg over surface", t["--ai-text"]!, t["--ai-bg"]!, t["--surface"]!],
+        ["ai-text on ai-bg over surface-card", t["--ai-text"]!, t["--ai-bg"]!, t["--surface-card"]!],
+        ["danger-text on danger-bg over surface", t["--danger-text"]!, t["--danger-bg"]!, t["--surface"]!],
+        ["danger-text on danger-bg over surface-card", t["--danger-text"]!, t["--danger-bg"]!, t["--surface-card"]!],
+        ["white on accent (primary/hero-cta)", "#ffffff", t["--accent"]!],
+        ["white on accent-hover (primary:hover)", "#ffffff", t["--accent-hover"]!],
+        ["white on ai (button.accent)", "#ffffff", t["--ai"]!],
+        ["white on danger-fill (button.danger:hover)", "#ffffff", t["--danger-fill"]!],
+        ["white on kbd-bg over accent", "#ffffff", t["--kbd-bg"]!, t["--accent"]!],
+        ["white on kbd-bg over accent-hover", "#ffffff", t["--kbd-bg"]!, t["--accent-hover"]!],
+      ];
+
+      for (const [label, fg, bg, under] of textPairings) {
+        const ratio = contrast(fg, bg, under);
+        expect({ theme: name, label, ok: ratio >= 4.5, ratio: Number(ratio.toFixed(2)) }).toEqual({
+          theme: name,
+          label,
+          ok: true,
+          ratio: Number(ratio.toFixed(2)),
+        });
+      }
+
+      const focusPairings: Array<[string, string, string]> = [
+        ["accent-text focus on bg", t["--accent-text"]!, t["--bg"]!],
+        ["accent-text focus on surface", t["--accent-text"]!, t["--surface"]!],
+        ["accent-text focus on surface-card", t["--accent-text"]!, t["--surface-card"]!],
+        ["ai-text focus on bg", t["--ai-text"]!, t["--bg"]!],
+        ["ai-text focus on surface", t["--ai-text"]!, t["--surface"]!],
+      ];
+
+      for (const [label, fg, bg] of focusPairings) {
+        const ratio = contrast(fg, bg);
+        expect({ theme: name, label, ok: ratio >= 3.0, ratio: Number(ratio.toFixed(2)) }).toEqual({
+          theme: name,
+          label,
+          ok: true,
+          ratio: Number(ratio.toFixed(2)),
+        });
+      }
+    }
+  });
+
+  test("semantic text and fill tokens replace bright fill tokens across popup.html and PAGE_CSS", () => {
+    expect(popup).not.toMatch(/(?<![a-z-])color:\s*var\(--(ok|danger|ai|rev-dark)\)/);
+    expect(PAGE_CSS).not.toMatch(/(?<![a-z-])color:\s*var\(--(ok|danger|ai|rev-dark)\)/);
+    expect(popup).toContain("background: var(--danger-fill);");
+    expect(PAGE_CSS).toContain("background: var(--danger-fill);");
+    expect(popup).toContain("background: var(--kbd-bg);");
+    expect(PAGE_CSS).toContain("background: var(--kbd-bg);");
+  });
 });
 
 describe("source hygiene", () => {
   test("PAGE_CSS and the module source are ASCII only", () => {
     const src = readFileSync(join(import.meta.dir, "../src/pageui.ts"), "utf8");
+    const tok = readFileSync(join(import.meta.dir, "../src/tokens.ts"), "utf8");
     expect(/[^\x00-\x7f]/.test(PAGE_CSS)).toBe(false);
     expect(/[^\x00-\x7f]/.test(src)).toBe(false);
+    expect(/[^\x00-\x7f]/.test(tok)).toBe(false);
   });
 
   test("no web accessible resource is referenced", () => {
