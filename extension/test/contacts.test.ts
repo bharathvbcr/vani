@@ -4,7 +4,7 @@ import type { FieldRef } from "../src/extract";
 import { CONTACT_FROM_BANK, clearMarks, fillAll } from "../src/fill";
 import { mergeCapture } from "../src/bank";
 import {
-  ANSWER_KEY_BY_JARVIS, MAX_CONTACT_ASKS, NOT_RUN_NOTE, contactItems, jarvisKeyOf, mayAskContactKey,
+  ANSWER_KEY_BY_JARVIS, MAX_CONTACT_ASKS, NOT_RUN_NOTE, contactItems, createFillContacts, jarvisKeyOf, mayAskContactKey,
   contactFallback, noJarvisHere, omitContactAnswers, putStored, readChoice, readGet, readImport,
 } from "../src/contacts";
 import { exportBank } from "../src/bank";
@@ -631,5 +631,98 @@ describe("a host with no Jarvis behind it (unsupported, jarvis_owns_contacts fal
     });
     expect(out[0]).toMatchObject({ filled: true, review: false });
     expect(el.value).toBe(secret);
+  });
+});
+
+describe("per-Fill contacts short-circuiting (createFillContacts)", () => {
+  const unsupported = (owns: boolean) => ({
+    status: "not_run",
+    note: NOT_RUN_NOTE,
+    code: "unsupported",
+    error: "contacts are not available here",
+    jarvis_owns_contacts: owns,
+  });
+
+  test("when host returns unsupported(false), prefetch + get + choose send at most 1 native call total", async () => {
+    const calls: string[] = [];
+    const client = createFillContacts(
+      async key => { calls.push(`get:${key}`); return unsupported(false); },
+      async label => { calls.push(`choose:${label}`); return unsupported(false); },
+    );
+
+    const p = client.prefetch(["given_name", "family_name", "email", "phone"]);
+    const [g1, g2, c1, c2] = await Promise.all([
+      client.get("given_name"),
+      client.get("email"),
+      client.choose("Hobby", "text"),
+      client.choose("Favorite color", "text"),
+    ]);
+    await p;
+
+    expect(calls).toEqual(["get:given_name"]);
+    expect(client.stats().sends).toBe(1);
+    expect(g1).toMatchObject({ status: "not_run", absent: true, owned: false });
+    expect(g2).toMatchObject({ status: "not_run", absent: true, owned: false });
+    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true });
+    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true });
+  });
+
+  test("when choose receives not_run first (no catalog keys), subsequent choose and get short-circuit with 0 extra calls", async () => {
+    const calls: string[] = [];
+    const client = createFillContacts(
+      async key => { calls.push(`get:${key}`); return unsupported(false); },
+      async label => { calls.push(`choose:${label}`); return unsupported(false); },
+    );
+
+    await client.prefetch([]);
+    const c1 = await client.choose("Hobby", "text");
+    const c2 = await client.choose("Favorite color", "text");
+    const g1 = await client.get("email");
+
+    expect(calls).toEqual(["choose:Hobby"]);
+    expect(client.stats().sends).toBe(0);
+    expect(c1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true });
+    expect(c2).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true });
+    expect(g1).toEqual({ status: "not_run", note: NOT_RUN_NOTE, absent: true, owned: false });
+  });
+
+  test("when choose receives non-absent not_run, down does not set absent or owned: false", async () => {
+    const calls: string[] = [];
+    const client = createFillContacts(
+      async key => { calls.push(`get:${key}`); return { status: "missing" }; },
+      async label => { calls.push(`choose:${label}`); return { status: "not_run", code: "unreachable", error: "host down" }; },
+    );
+
+    const c1 = await client.choose("Hobby", "text");
+    const g1 = await client.get("email");
+    expect(calls).toEqual(["choose:Hobby"]);
+    expect(c1.status).toBe("not_run");
+    expect(c1.absent).toBeUndefined();
+    expect(g1.status).toBe("not_run");
+    expect(g1.absent).toBeUndefined();
+    expect(g1.owned).toBeUndefined();
+  });
+
+  test("when Jarvis is present, prefetch fetches remaining keys in parallel and deduplicates repeated gets", async () => {
+    const calls: string[] = [];
+    const values: string[] = [];
+    const client = createFillContacts(
+      async key => {
+        calls.push(`get:${key}`);
+        return key === "email" ? { text: "zqfill@example.invalid" } : { status: "missing" };
+      },
+      async label => {
+        calls.push(`choose:${label}`);
+        return { status: "none" };
+      },
+      { onValue: v => values.push(v) },
+    );
+
+    await client.prefetch(["given_name", "email", "phone"]);
+    expect(await client.get("email")).toEqual({ status: "value", text: "zqfill@example.invalid" });
+    expect(await client.choose("Hobby", "text")).toEqual({ status: "none", note: undefined });
+    expect(calls).toEqual(["get:given_name", "get:email", "get:phone", "choose:Hobby"]);
+    expect(client.stats().sends).toBe(3);
+    expect(values).toEqual(["zqfill@example.invalid"]);
   });
 });
