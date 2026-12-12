@@ -132,14 +132,41 @@ let note: string | null = null;
 let activeFilter = "all";
 let activeSort = "recent";
 
+function iconSpan(symbol: string): HTMLSpanElement {
+  const s = document.createElement("span");
+  s.setAttribute("aria-hidden", "true");
+  s.textContent = symbol;
+  return s;
+}
+
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let toastFrame: number | undefined;
 function toast(msg: string): void {
   const el = $("#toast");
   if (!el) return;
-  el.textContent = msg;
-  el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+  if (toastFrame !== undefined && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(toastFrame);
+    toastFrame = undefined;
+  }
+  if (el.textContent === msg) {
+    el.textContent = "";
+    if (typeof requestAnimationFrame === "function") {
+      toastFrame = requestAnimationFrame(() => {
+        toastFrame = undefined;
+        el.textContent = msg;
+      });
+    } else {
+      el.textContent = msg;
+    }
+  } else {
+    el.textContent = msg;
+  }
+  el.classList.add("show");
+  toastTimer = setTimeout(() => {
+    el.classList.remove("show");
+    el.textContent = "";
+  }, 2400);
 }
 
 function flashCopied(btn: HTMLButtonElement | null, text = "✓ Copied"): void {
@@ -564,9 +591,10 @@ async function saveBasics(): Promise<void> {
   const allFields = basicsFields(values, saved);
   const groupOf = (f: FieldInfo) => BASICS.find(b => b.label === f.label);
   let fields = allFields.filter(f => groupOf(f)?.group !== "contact");
+  const basicsVisible = (): boolean => !!out && ($("#tab-basics")?.classList?.contains("active") ?? false);
   if (fields.length === 0 && edits.puts.length === 0 && edits.cleared.length === 0) {
     if (out) out.textContent = "Nothing new to save.";
-    toast("No changes in basics.");
+    if (!basicsVisible()) toast("No changes in basics.");
     return;
   }
   savingBasics = true;
@@ -597,7 +625,7 @@ async function saveBasics(): Promise<void> {
     if (button) button.disabled = false;
     const why = putNotes[0] ?? NOT_RUN_NOTE;
     if (out) out.textContent = why;
-    toast(why);
+    if (!basicsVisible()) toast(why);
     return;
   }
   let reply: unknown;
@@ -612,7 +640,7 @@ async function saveBasics(): Promise<void> {
   const o = basicsSaveOutcome(reply);
   const extra = putNotes.length ? ` ${putNotes[0]}` : storedPuts ? ` Saved ${storedPuts} contact ${storedPuts === 1 ? "value" : "values"} in Jarvis.` : "";
   if (out) out.textContent = `${o.status}${extra}`;
-  toast(o.toast + extra);
+  if (!basicsVisible()) toast(o.toast + extra);
   if (!o.saved) return; // what was typed stays in the boxes for another try
   basicsTyped = false;
   // The save landed; a failure to redraw from the bank is reported as that, not as a failed save.
@@ -1113,7 +1141,12 @@ function renderJobDetails(job?: JobInfo, pageUrl?: string): void {
 
   const compEl = $("#job-company-text");
   if (compEl) {
-    compEl.textContent = company ? `🏢 ${company}` : (host ? `🌐 ${host}` : "");
+    compEl.textContent = "";
+    if (company) {
+      compEl.append(iconSpan("🏢"), ` ${company}`);
+    } else if (host) {
+      compEl.append(iconSpan("🌐"), ` ${host}`);
+    }
   }
 
   const snippetEl = $("#job-desc-snippet");
@@ -1209,15 +1242,24 @@ function renderRelevance(rel?: RelevanceResult): void {
   $("#rel-fit-label").textContent = rel.fitLabel;
   const wpEl = $("#rel-workplace");
   if (wpEl) {
-    const parts: string[] = [];
+    wpEl.textContent = "";
+    const items: Array<{ icon?: string; text: string }> = [];
     if (rel.workplaceType && rel.workplaceType !== "Unknown") {
-      parts.push(rel.workplaceType === "Remote" ? "🏡 Remote" : rel.workplaceType === "Hybrid" ? "🏢 Hybrid" : `📍 ${rel.workplaceType}`);
+      const icon = rel.workplaceType === "Remote" ? "🏡" : rel.workplaceType === "Hybrid" ? "🏢" : "📍";
+      items.push({ icon, text: rel.workplaceType });
     }
     if (rel.salaryRange) {
-      parts.push(`💰 ${rel.salaryRange}`);
+      items.push({ icon: "💰", text: rel.salaryRange });
     }
-    wpEl.textContent = parts.length > 0 ? parts.join(" · ") : (rel.workplaceType ?? "");
-    wpEl.style.display = wpEl.textContent ? "inline-flex" : "none";
+    if (items.length === 0 && rel.workplaceType) {
+      items.push({ text: rel.workplaceType });
+    }
+    items.forEach((item, idx) => {
+      if (idx > 0) wpEl.append(" · ");
+      if (item.icon) wpEl.append(iconSpan(item.icon), ` ${item.text}`);
+      else wpEl.append(item.text);
+    });
+    wpEl.style.display = items.length > 0 ? "inline-flex" : "none";
   }
 
   const skillsRow = $("#rel-skills-row");
@@ -1248,7 +1290,8 @@ function renderRelevance(rel?: RelevanceResult): void {
   const dbEl = $("#rel-dealbreaker");
   if (dbEl) {
     if (rel.dealbreakers.length > 0) {
-      dbEl.textContent = `⛔ Dealbreaker: ${rel.dealbreakers.join("; ")}`;
+      dbEl.textContent = "";
+      dbEl.append(iconSpan("⛔"), ` Dealbreaker: ${rel.dealbreakers.join("; ")}`);
       dbEl.style.display = "block";
     } else {
       dbEl.style.display = "none";
@@ -1285,8 +1328,7 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     const descWrap = document.createElement("div");
     descWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex:1;overflow:hidden;";
 
-    const icon = document.createElement("span");
-    icon.textContent = m.reason === "invalid" || m.reason === "too_long" ? "❌" : "⚠️";
+    const icon = iconSpan(m.reason === "invalid" || m.reason === "too_long" ? "❌" : "⚠️");
     icon.style.cssText = "font-size:12px;flex-shrink:0;";
 
     const desc = document.createElement("span");
