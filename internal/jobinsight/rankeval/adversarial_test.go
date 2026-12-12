@@ -37,9 +37,11 @@ func ageVia(posted, firstSeen, boardFirstCrawl time.Time) int {
 
 // setAge sets an observed age where a negative n is the harness's "unknown"
 // sentinel: the age is then marked unknown rather than read as a skewed
-// known one.
+// known one, and any prior first-seen sighting is cleared consistently with
+// RankContext.ClosingFor.
 func setAge(in *jobinsight.Inputs, n int) {
 	in.AgeKnown, in.AgeDays = n >= 0, n
+	in.SeenKnown, in.SeenDays = false, 0
 }
 
 func with(f func(in *jobinsight.Inputs)) jobinsight.Inputs {

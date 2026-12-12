@@ -310,7 +310,7 @@ func (g grades) sample(max int, seed uint64) []pair {
 
 // utility is the order key the fit and the evaluation share.
 func utility(it *Item, b blend, s *[NumParts]float64, gateExp, freshExp float64) float64 {
-	return b.logMatch(it, s, nil) + gateExp*math.Log(max(it.Gate, logFloor)) + freshExp*math.Log(max(it.Fresh, logFloor))
+	return b.logMatch(it, s, nil) + gateExp*math.Log(max(it.Gate, logFloor)) + freshExp*math.Log(max(b.freshBlend(it.Fresh), logFloor))
 }
 
 // model is the penalized pair loss over x = (log-shares..., log tau[,
@@ -386,7 +386,7 @@ func (m *model) objective(x, g []float64) float64 {
 	lg, lf := make([]float64, n), make([]float64, n)
 	for i := range m.items {
 		it := &m.items[i]
-		lg[i], lf[i] = math.Log(max(it.Gate, logFloor)), math.Log(max(it.Fresh, logFloor))
+		lg[i], lf[i] = math.Log(max(it.Gate, logFloor)), math.Log(max(m.b.freshBlend(it.Fresh), logFloor))
 		u[i] = m.b.logMatch(it, &s, &du[i]) + ge*lg[i] + fe*lf[i]
 	}
 	coef := make([]float64, n) // d loss / d u_i

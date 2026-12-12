@@ -43,18 +43,22 @@ func TestLogMatchHandComputed(t *testing.T) {
 	}
 }
 
-// The pair loss at the hand weights, by hand: u_A = ln .624191867 = -.471297479,
-// u_B = ln(.293778452 * .5 * .25) = -3.304370901, so the gap is 2.833073422 and
-// softplus(-gap) = ln(1 + e^-2.833073422) = .057166188. One pair, two training
-// items: the loss is scaled by 2/1, and every prior term is 0 at the start.
+// The pair loss at the hand weights, by hand: u_A = ln(.5986/.959),
+// u_B = ln((.1936/.659) * .5 * freshBlend(.25)), so gap = u_A - u_B and
+// softplus(-gap) = ln(1 + e^-gap). One pair, two training items: the loss is
+// scaled by 2/1, and every prior term is 0 at the start.
 func TestPairLossHandComputed(t *testing.T) {
 	t.Parallel()
 	items := handItems()
 	base := jobinsight.DefaultWeights()
-	m := newModel(items, []pair{{0, 1}}, blendOf(base), SharesOf(base).Array(), 1, 2, false)
+	b := blendOf(base)
+	m := newModel(items, []pair{{0, 1}}, b, SharesOf(base).Array(), 1, 2, false)
 	x := m.start()
 	g := make([]float64, len(x))
-	if got, want := m.objective(x, g), 0.11433237561621286; math.Abs(got-want) > 1e-12 {
+	uA := math.Log(0.5986 / 0.959)
+	uB := math.Log((0.1936 / 0.659) * 0.5 * b.freshBlend(0.25))
+	want := 2 * math.Log1p(math.Exp(-(uA-uB)))
+	if got := m.objective(x, g); math.Abs(got-want) > 1e-12 {
 		t.Fatalf("loss %.17g, want %.17g", got, want)
 	}
 }
@@ -176,8 +180,8 @@ func TestLogMatchIsScoreWithsMatch(t *testing.T) {
 			if want := max(r.Match, logFloor); math.Abs(got-want) > 1e-12 {
 				t.Fatalf("base %d case %d: match %.17g, ScoreWith %.17g (inputs %+v, shares %v)", bi, n, got, want, in, s)
 			}
-			if u, want := math.Exp(utility(&it, b, &s, 1, 1)), max(r.Match, logFloor)*max(r.Gate, logFloor)*max(r.Fresh, logFloor); math.Abs(u-want) > 1e-12 {
-				t.Fatalf("base %d case %d: utility %.17g, ScoreWith match*gate*fresh %.17g", bi, n, u, want)
+			if u, want := math.Exp(utility(&it, b, &s, 1, 1)), max(r.Match, logFloor)*max(r.Gate, logFloor)*max(b.freshBlend(r.Fresh), logFloor); math.Abs(u-want) > 1e-12 {
+				t.Fatalf("base %d case %d: utility %.17g, ScoreWith match*gate*freshBlend %.17g", bi, n, u, want)
 			}
 		}
 	}

@@ -83,7 +83,7 @@ func randWeights(r *rand.Rand) Weights {
 	w.Keyword, w.Title, w.Employer, w.KBMatch = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
 	w.UnknownPrior, w.AnsweredConf, w.DisagreeConf = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
 	w.PenaltyStrength, w.Mismatch, w.ExcludedTitle, w.UnsureGate = randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1), randFloat(r, 0, 1)
-	w.FreshFloor, w.HalfLifeDays, w.UnknownAgeDays, w.NeutralFresh = randFloat(r, 0, 1), randFloat(r, 0, 60), randFloat(r, -5, 60), randFloat(r, -0.5, 1.5)
+	w.FreshFloor, w.HalfLifeDays, w.FreshWeight, w.UnknownAgeDays, w.NeutralFresh = randFloat(r, 0, 1), randFloat(r, 0, 60), randFloat(r, -0.5, 1.5), randFloat(r, -5, 60), randFloat(r, -0.5, 1.5)
 	w.CompanyMinMarks, w.CompanySmoothing, w.CompanySpan = r.IntN(4), randFloat(r, -2, 20), randFloat(r, -0.5, 1.5)
 	w.KnownMatch, w.MatchShrink = r.IntN(2) == 0, randFloat(r, -0.5, 2)
 	if r.IntN(3) == 0 {

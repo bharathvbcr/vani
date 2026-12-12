@@ -271,7 +271,7 @@ func (b *Blend) Close(c Closing, w Weights) Result {
 	fresh, freshNote := b.fresh(c, w)
 	company := b.company(c, w)
 	r := Result{
-		Score:          round1(clamp(100*b.match*b.gate*fresh*company, 0, 100)),
+		Score:          round1(clamp(100*b.match*b.gate*w.FreshBlend(fresh)*company, 0, 100)),
 		Relevance:      round1(clamp(100*b.relMatch*b.gate*company, 0, 100)),
 		RelevanceKnown: b.relKnown,
 		Match:          b.match, Gate: b.gate, Fresh: fresh, Company: company,
@@ -305,7 +305,7 @@ func (b *Blend) Order(c Closing, w Weights) Result {
 	fresh, _ := b.fresh(c, w)
 	company := b.company(c, w)
 	return Result{
-		Score:          round1(clamp(100*b.match*b.gate*fresh*company, 0, 100)),
+		Score:          round1(clamp(100*b.match*b.gate*w.FreshBlend(fresh)*company, 0, 100)),
 		Relevance:      round1(clamp(100*b.relMatch*b.gate*company, 0, 100)),
 		RelevanceKnown: b.relKnown,
 		Match:          b.match, Gate: b.gate, Fresh: fresh, Company: company,

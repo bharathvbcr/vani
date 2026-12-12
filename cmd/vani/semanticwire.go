@@ -644,7 +644,8 @@ func notRun(rep semanticReport, why string, err error) semanticReport {
 // the budget cuts short leaves the lowest-ranked postings for the next one.
 func warmOrder(cfg config.Config) []orderOption {
 	rules, titleRank := rankRules(cfg)
-	return []orderOption{withWarmPriority(), withAgeNeutral(jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies)), withRank(rules, titleRank), withEscalation(rankEscalateBelowP(cfg))}
+	w, _, _ := rankWeights(cfg)
+	return []orderOption{withWarmPriority(), withAgeNeutral(jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies)), withRank(rules, titleRank), withEscalation(rankEscalateBelowP(cfg)), withRankWeights(w)}
 }
 
 // warmDocs are the postings the Jobs views can list (kept, or marked). With no
@@ -676,7 +677,8 @@ func warmRecords(recs []ledger.Record, mk map[posting.Key]marks.Mark, opts ...or
 // chunk-vector log keeps their vectors by: the same Score that ordered them, so
 // what a warm embeds first is what a full log evicts last.
 func warmRanked(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.Config) ([]semantic.Doc, map[string]float64) {
-	todo, scores := warmRecords(recs, mk, warmOrder(cfg)...)
+	opts := append(warmOrder(cfg), withRankMarks(mk))
+	todo, scores := warmRecords(recs, mk, opts...)
 	return recordDocs(todo), vectorRanks(todo, scores)
 }
 
@@ -841,10 +843,13 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 	// be read give no live set at all, never a partial one: the log then evicts by
 	// age alone rather than treat a marked posting as closed.
 	var ranks map[string]float64
+	var preOpts []orderOption
+	preOpts = warmOrder(w.cfg)
 	if mk, err := marks.ReadMarks(marks.Dir(w.stateDir)); err == nil {
 		_, ranks = warmRanked(recs, mk, w.cfg)
+		preOpts = append(preOpts, withRankMarks(mk))
 	}
-	rep := warmSemanticWith(ctx, w.cfg, w.stateDir, preAdvanceDocs(recs, drop, warmOrder(w.cfg)...), ranks, preAdvanceBudget(w.cfg.SemanticWarmLimit()))
+	rep := warmSemanticWith(ctx, w.cfg, w.stateDir, preAdvanceDocs(recs, drop, preOpts...), ranks, preAdvanceBudget(w.cfg.SemanticWarmLimit()))
 	w.mu.Lock()
 	w.semPre = &rep
 	w.mu.Unlock()
@@ -865,11 +870,18 @@ func (w *wired) advanceOrder() orderOption {
 	}
 	neutral := jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 	rules, titleRank := rankRules(w.cfg)
+	_, mk := readMarksForRank(w.stateDir, w.warnf)
+	weights, _, wwarn := rankWeights(w.cfg)
+	if wwarn != "" {
+		w.warnf("advance order: %s", wwarn)
+	}
 	return func(s *orderSettings) {
 		withSemantic(semanticRank(m))(s)
 		withAgeNeutral(neutral)(s)
 		withRank(rules, titleRank)(s)
 		withEscalation(rankEscalateBelowP(w.cfg))(s)
+		withRankMarks(mk)(s)
+		withRankWeights(weights)(s)
 	}
 }
 

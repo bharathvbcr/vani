@@ -140,6 +140,49 @@ func TestRTSharpRecencyBuriesExcellent(t *testing.T) {
 	}
 }
 
+// Strong-fit undated roles (match >= 0.85) must strictly outrank mediocre
+// Day-0 dated roles (match <= 0.45) even when SeenKnown is false.
+func TestRTUndatedStrongFitBeatsMediocreDay0(t *testing.T) {
+	strong := solid(-1)
+	strong.RoleFit = fit("strong_fit", 0.99)
+	strong.Coverage, strong.Semantic = 100, 1.0
+	strong.TitleRank, strong.TitleHits, strong.BodyHits = 3, 5, 15
+	strong.PreferredEmployer = true
+	strong.KBMatch = fit("core", 0.99)
+
+	mediocre := solid(0)
+	mediocre.RoleFit = fit("adjacent", 0.85)
+	mediocre.Coverage, mediocre.Semantic = 35, 0.35
+	mediocre.TitleRank, mediocre.TitleHits, mediocre.BodyHits = 0, 0, 1
+
+	if strong.SeenKnown {
+		t.Fatalf("test setup: expected SeenKnown=false")
+	}
+
+	// DefaultWeights (with MatchShrink) case:
+	rs, rm := def(strong), def(mediocre)
+	if rm.Match > 0.45 {
+		t.Fatalf("test setup: mediocre match %.3f > 0.45", rm.Match)
+	}
+	if !(rs.Score > rm.Score) {
+		t.Fatalf("DefaultWeights: strong undated (match %.3f, score %.1f) did not outrank mediocre Day-0 (match %.3f, score %.1f)", rs.Match, rs.Score, rm.Match, rm.Score)
+	}
+
+	// Unshrunk case where match >= 0.85 directly holds:
+	w := jobinsight.DefaultWeights()
+	w.KnownMatch = false
+	rs2, rm2 := jobinsight.ScoreWith(strong, w), jobinsight.ScoreWith(mediocre, w)
+	if rs2.Match < 0.85 {
+		t.Fatalf("test setup: strong match %.3f < 0.85", rs2.Match)
+	}
+	if rm2.Match > 0.45 {
+		t.Fatalf("test setup: mediocre match %.3f > 0.45", rm2.Match)
+	}
+	if !(rs2.Score > rm2.Score) {
+		t.Fatalf("unshrunk: strong undated (match %.3f, score %.1f) did not outrank mediocre Day-0 (match %.3f, score %.1f)", rs2.Match, rs2.Score, rm2.Match, rm2.Score)
+	}
+}
+
 // An unknown age must not beat a known-fresh posting of the same quality.
 func TestRTUnknownAgeBelowFreshSameQuality(t *testing.T) {
 	for _, age := range []int{0, 1, 3, 7, 14, 30} {
@@ -161,8 +204,8 @@ func TestRTNumericAbuse(t *testing.T) {
 	}
 	cases := map[string]jobinsight.Weights{
 		"zero":        {},
-		"all-nan":     {Fit: nan, Coverage: nan, Semantic: nan, Keyword: nan, Title: nan, Employer: nan, UnknownPrior: nan, AnsweredConf: nan, DisagreeConf: nan, PenaltyStrength: nan, ExcludedTitle: nan, UnsureGate: nan, FreshFloor: nan, HalfLifeDays: nan, CompanySpan: nan, CompanySmoothing: nan},
-		"all-inf":     {Fit: inf, Coverage: inf, Semantic: inf, Keyword: inf, Title: inf, Employer: inf, UnknownPrior: inf, AnsweredConf: inf, DisagreeConf: inf, PenaltyStrength: inf, ExcludedTitle: inf, UnsureGate: inf, FreshFloor: inf, HalfLifeDays: inf, CompanySpan: inf, CompanySmoothing: inf},
+		"all-nan":     {Fit: nan, Coverage: nan, Semantic: nan, Keyword: nan, Title: nan, Employer: nan, UnknownPrior: nan, AnsweredConf: nan, DisagreeConf: nan, PenaltyStrength: nan, ExcludedTitle: nan, UnsureGate: nan, FreshFloor: nan, HalfLifeDays: nan, FreshWeight: nan, CompanySpan: nan, CompanySmoothing: nan},
+		"all-inf":     {Fit: inf, Coverage: inf, Semantic: inf, Keyword: inf, Title: inf, Employer: inf, UnknownPrior: inf, AnsweredConf: inf, DisagreeConf: inf, PenaltyStrength: inf, ExcludedTitle: inf, UnsureGate: inf, FreshFloor: inf, HalfLifeDays: inf, FreshWeight: inf, CompanySpan: inf, CompanySmoothing: inf},
 		"weights-neg": set(func(w *jobinsight.Weights) { w.Fit, w.Coverage, w.Semantic = -1, -2, -3 }),
 		"weights-sum0": set(func(w *jobinsight.Weights) {
 			w.Fit, w.Coverage, w.Semantic, w.Keyword, w.Title, w.Employer = 0, 0, 0, 0, 0, 0
@@ -172,8 +215,13 @@ func TestRTNumericAbuse(t *testing.T) {
 		"half-max":   set(func(w *jobinsight.Weights) { w.HalfLifeDays = jobinsight.MaxHalfLifeDays }),
 		"smooth-neg": set(func(w *jobinsight.Weights) { w.CompanySmoothing = -1e6; w.CompanyMinMarks = -9 }),
 		"span-huge":  set(func(w *jobinsight.Weights) { w.CompanySpan = 1e9 }),
-		"floor-1":    set(func(w *jobinsight.Weights) { w.FreshFloor = 1 }),
-		"floor-neg":  set(func(w *jobinsight.Weights) { w.FreshFloor = -5 }),
+		"floor-1":         set(func(w *jobinsight.Weights) { w.FreshFloor = 1 }),
+		"floor-neg":       set(func(w *jobinsight.Weights) { w.FreshFloor = -5 }),
+		"freshweight-0":   set(func(w *jobinsight.Weights) { w.FreshWeight = 0 }),
+		"freshweight-neg": set(func(w *jobinsight.Weights) { w.FreshWeight = -2 }),
+		"freshweight-hi":  set(func(w *jobinsight.Weights) { w.FreshWeight = 5 }),
+		"freshweight-nan": set(func(w *jobinsight.Weights) { w.FreshWeight = nan }),
+		"freshweight-inf": set(func(w *jobinsight.Weights) { w.FreshWeight = inf }),
 	}
 	for name, w := range cases {
 		for _, in := range []jobinsight.Inputs{

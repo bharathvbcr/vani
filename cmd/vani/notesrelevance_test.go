@@ -33,7 +33,7 @@ func TestNotesRelevanceIsTheRankingsRelevance(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range recs {
-		want := jobinsight.Score(jobinsight.InputsFor(r, in.rc))
+		want := in.rc.OrderOf(r)
 		got, ok := rel(r)
 		if got != want.Relevance || ok != (want.RelevanceKnown > 0) {
 			t.Errorf("%s: gate reads %v %v, ranking says %v known %v", r.Key, got, ok, want.Relevance, want.RelevanceKnown)

@@ -29,7 +29,7 @@ func oracleObjective(m *model, x, g []float64) float64 {
 	lg, lf := make([]float64, n), make([]float64, n)
 	for i := range m.items {
 		it := &m.items[i]
-		lg[i], lf[i] = math.Log(max(it.Gate, logFloor)), math.Log(max(it.Fresh, logFloor))
+		lg[i], lf[i] = math.Log(max(it.Gate, logFloor)), math.Log(max(m.b.freshBlend(it.Fresh), logFloor))
 		u[i] = m.b.logMatch(it, &s, &du[i]) + ge*lg[i] + fe*lf[i]
 	}
 	coef := make([]float64, n)

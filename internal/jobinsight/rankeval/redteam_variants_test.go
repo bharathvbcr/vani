@@ -174,7 +174,13 @@ var rtVariants = []rtVariant{
 				pu = 0.8 // the best matches are the undated ones
 			}
 			if r.Float64() < pu {
-				setAge(&rw.in[i], -1)
+				p := &w.postings[i]
+				if !p.firstCrawl {
+					setAge(&rw.in[i], p.firstSeenAge)
+				} else {
+					setAge(&rw.in[i], -1)
+					rw.in[i].SeenKnown, rw.in[i].SeenDays = true, p.firstSeenAge
+				}
 			} else {
 				setAge(&rw.in[i], rw.age[i])
 			}

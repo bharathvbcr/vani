@@ -212,6 +212,11 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 		fresh = floor + (1-floor)*math.Exp2(-(float64(max(in.SeenDays, 0))+assumed)/half)
 	}
 	fresh = clamp01(fresh)
+	fw := w.FreshWeight
+	if !(fw > 0 && fw <= 1) {
+		fw = DefaultFreshWeight
+	}
+	freshMult := (1 - fw) + fw*fresh
 
 	// Saves and applies lift the company's other postings. Hides do not sink
 	// them: a hidden posting says that posting was wrong, not the company.
@@ -226,7 +231,7 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	}
 
 	r := Result{
-		Score:          round1(clamp(100*match*gate*fresh*company, 0, 100)),
+		Score:          round1(clamp(100*match*gate*freshMult*company, 0, 100)),
 		Relevance:      round1(clamp(100*relMatch*gate*company, 0, 100)),
 		RelevanceKnown: relKnown,
 		Match:          match, Gate: gate, Fresh: fresh, Company: company,
