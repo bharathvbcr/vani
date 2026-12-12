@@ -94,7 +94,10 @@ type File struct {
 	// mismatch. Set by the owner (`vani rankfit --spare-seniority`), never by a
 	// fit; it only loosens.
 	SpareSeniorityMismatch []string `json:"spare_seniority_mismatch,omitempty"`
-	Report                 *Report  `json:"report,omitempty"`
+	// UseDomainFit is jobinsight.Weights.UseDomainFit: score the additive
+	// domain_fit slot as the fit part and gate only on mismatch_domain.
+	UseDomainFit bool    `json:"use_domain_fit,omitempty"`
+	Report       *Report `json:"report,omitempty"`
 	// ReportIgnored is what Load ignored of the report: the unknown fields a
 	// newer vani wrote there, which an older one reads past (the report is
 	// provenance, and no part of ranking reads it). It is "" for a clean report
@@ -146,7 +149,7 @@ func (f File) Validate() error {
 	if f.FittedAt.IsZero() {
 		return partErr("file", errors.New("rankfit: file has no fitted_at"))
 	}
-	if f.Shares == nil && len(f.Calibration) == 0 && len(f.SpareSeniorityMismatch) == 0 {
+	if f.Shares == nil && len(f.Calibration) == 0 && len(f.SpareSeniorityMismatch) == 0 && !f.UseDomainFit {
 		return partErr("file", errors.New("rankfit: file has no shares, calibration or spared seniority"))
 	}
 	if err := checkSpareSeniority(f.SpareSeniorityMismatch); err != nil {
@@ -211,6 +214,7 @@ type fileWire struct {
 	Shares                 json.RawMessage `json:"shares"`
 	Calibration            json.RawMessage `json:"calibration"`
 	SpareSeniorityMismatch []string        `json:"spare_seniority_mismatch"`
+	UseDomainFit           bool            `json:"use_domain_fit"`
 	Report                 json.RawMessage `json:"report"`
 }
 
@@ -230,7 +234,7 @@ func decodeFile(path string, b []byte) (File, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return File{}, partErr("file", fmt.Errorf("rankfit: %s has data after the file", path))
 	}
-	f := File{V: w.V, FittedAt: w.FittedAt, SpareSeniorityMismatch: w.SpareSeniorityMismatch}
+	f := File{V: w.V, FittedAt: w.FittedAt, SpareSeniorityMismatch: w.SpareSeniorityMismatch, UseDomainFit: w.UseDomainFit}
 	if err := decodePart(path, "shares", w.Shares, &f.Shares, true); err != nil {
 		return File{}, err
 	}
@@ -360,6 +364,9 @@ func (f File) Apply(base jobinsight.Weights) jobinsight.Weights {
 	if len(f.SpareSeniorityMismatch) > 0 {
 		w.SpareSeniorityMismatch = slices.Clone(f.SpareSeniorityMismatch)
 	}
+	if f.UseDomainFit {
+		w.UseDomainFit = true
+	}
 	return w
 }
 
@@ -392,6 +399,7 @@ type fileEnc struct {
 	Shares                 *Shares                           `json:"shares,omitempty"`
 	Calibration            map[string]jobinsight.Calibration `json:"calibration,omitempty"`
 	SpareSeniorityMismatch []string                          `json:"spare_seniority_mismatch,omitempty"`
+	UseDomainFit           bool                              `json:"use_domain_fit,omitempty"`
 	Report                 json.RawMessage                   `json:"report,omitempty"`
 }
 
@@ -401,7 +409,7 @@ func Write(path string, f File) error {
 		return err
 	}
 	out := fileEnc{V: f.V, FittedAt: f.FittedAt, Shares: f.Shares, Calibration: f.Calibration,
-		SpareSeniorityMismatch: f.SpareSeniorityMismatch}
+		SpareSeniorityMismatch: f.SpareSeniorityMismatch, UseDomainFit: f.UseDomainFit}
 	if f.Report != nil {
 		rep, err := json.Marshal(f.Report)
 		if err != nil {
