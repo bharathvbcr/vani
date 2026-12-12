@@ -86,6 +86,95 @@ func TestNearDupWorkedOnProtectsOnlyDigestedJobBoardPostings(t *testing.T) {
 	}
 }
 
+// CarryOver is called only for digested job-board duplicates blocked by
+// WorkedOn (and not Protected, and not waiting on an undigested survivor).
+// Returning true folds the copy and counts it under DigestedBoardCarriedOver;
+// returning false keeps it open under DigestedBoardKept.
+func TestNearDupCarryOverFoldsWorkedOnDigestedBoardCopy(t *testing.T) {
+	jd := words("duty", 100)
+	all := func(posting.Key) bool { return true }
+	allWorked := func(posting.Key, posting.Key) bool { return true }
+
+	t.Run("carryover succeeds", func(t *testing.T) {
+		l := openLedger(t)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		var got [2]posting.Key
+		calls := 0
+		rep := annotate(t, l, t1, NearDupOptions{
+			WorkedOn: allWorked,
+			CarryOver: func(c, s posting.Key) bool {
+				calls++
+				got = [2]posting.Key{c, s}
+				return true
+			},
+		})
+		if calls != 1 || got != [2]posting.Key{copyK, own} {
+			t.Fatalf("CarryOver calls=%d got=%v, want 1 (%s, %s)", calls, got, copyK, own)
+		}
+		wantDuplicate(t, l, copyK, own)
+		if rep.DigestedBoardDuplicates != 1 || rep.DigestedBoardCarriedOver != 1 || rep.DigestedBoardKept != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+	})
+
+	t.Run("carryover fails closed", func(t *testing.T) {
+		l := openLedger(t)
+		own := ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		calls := 0
+		rep := annotate(t, l, t1, NearDupOptions{
+			WorkedOn:  allWorked,
+			CarryOver: func(posting.Key, posting.Key) bool { calls++; return false },
+		})
+		if calls != 1 {
+			t.Fatalf("CarryOver calls=%d, want 1", calls)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+		if rep.DigestedBoardDuplicates != 0 || rep.DigestedBoardCarriedOver != 0 || rep.DigestedBoardKept != 1 {
+			t.Fatalf("report %+v", rep)
+		}
+		wantNoDupAnnotations(t, l, own)
+	})
+
+	t.Run("protected skips carryover", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Digested)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		calls := 0
+		rep := annotate(t, l, t1, NearDupOptions{
+			Protected: all,
+			WorkedOn:  allWorked,
+			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+		})
+		if calls != 0 {
+			t.Fatalf("CarryOver called %d times for a Protected copy", calls)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+		if rep.DigestedBoardKept != 1 || rep.DigestedBoardCarriedOver != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+	})
+
+	t.Run("waiting on undigested survivor skips carryover", func(t *testing.T) {
+		l := openLedger(t)
+		ndPut(t, l, boardKey(t, "gh", "1"), "Acme", "Engineer", "Remote", jd, t0, posting.Live)
+		copyK := ndPut(t, l, boardKey(t, "dc", "1"), "Acme", "Engineer", "Remote", jd, t1, posting.Digested)
+		calls := 0
+		rep := annotate(t, l, t1, NearDupOptions{
+			WorkedOn:  allWorked,
+			CarryOver: func(posting.Key, posting.Key) bool { calls++; return true },
+		})
+		if calls != 0 {
+			t.Fatalf("CarryOver called %d times while waiting", calls)
+		}
+		wantStatus(t, l, copyK, posting.Digested)
+		if rep.DigestedBoardWaiting != 1 || rep.DigestedBoardCarriedOver != 0 {
+			t.Fatalf("report %+v", rep)
+		}
+	})
+}
+
 // A digested job-board posting takes no similarity reading (the budget is
 // the open postings'), keeps a reading it already has while its candidate is
 // the same, and forgets it when the candidate changes.

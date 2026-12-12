@@ -577,8 +577,9 @@ func (w *wired) readBoards(ctx context.Context, d *egress.Client, policy pipelin
 func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) bool, at time.Time) error {
 	w.mu.Lock()
 	maxAge := w.cfg.Liveness.ScrapeExpiry()
+	labelDirs := w.cfg.EvalLabelsDirs
 	w.mu.Unlock()
-	worked := readWorkedOn(w.stateDir)
+	worked := readWorkedOn(w.stateDir, w.led.All(), labelDirs)
 	rep, err := pipeline.ExpireScrapes(ctx, w.led, at, pipeline.ScrapeExpiryOptions{
 		MaxAge:    maxAge,
 		Protected: protect,
@@ -609,8 +610,8 @@ func (w *wired) expireScrapes(ctx context.Context, protect func(posting.Key) boo
 // and is named on the summary (WorkedOnUnread).
 func (w *wired) annotateNearDups(ctx context.Context, protect func(posting.Key) bool, now time.Time) (pipeline.NearDupReport, error) {
 	sim, finish := w.nearDupSimilarity(ctx)
-	worked := readWorkedOn(w.stateDir)
-	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, Similarity: sim})
+	worked := readWorkedOn(w.stateDir, w.led.All(), w.cfg.EvalLabelsDirs)
+	nd, err := pipeline.AnnotateNearDuplicates(ctx, w.led, now, pipeline.NearDupOptions{Protected: protect, WorkedOn: worked.protects, CarryOver: worked.carryOver, Similarity: sim})
 	finish() // saves the vector cache once, whatever the stage returned
 	if err != nil {
 		err = fmt.Errorf("near-duplicates: %w", err)
