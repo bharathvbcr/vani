@@ -160,6 +160,126 @@ func TestSurfaceVisibilityAdversarial(t *testing.T) {
 	}
 }
 
+func TestSurfaceVisibilityScrapeSeenAt(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	opts := VisibilityOptions{
+		Now:                 now,
+		PartialFreshnessTTL: DefaultPartialFreshnessTTL,
+	}
+
+	cases := []struct {
+		name string
+		rec  ledger.Record
+		want VisibilityReason
+	}{
+		{
+			name: "stale ScrapeSeenAtKey wins over fresh LastEvent (day-30 deferral)",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:deferred",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour),
+				LastEvent: now,
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: stampOf(now.Add(-31 * 24 * time.Hour)),
+				},
+			},
+			want: VisibilityPartialStale,
+		},
+		{
+			name: "fresh ScrapeSeenAtKey stays active",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:fresh",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour),
+				LastEvent: now.Add(-5 * 24 * time.Hour),
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: stampOf(now.Add(-5 * 24 * time.Hour)),
+				},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "malformed ScrapeSeenAtKey fails safe without falling back to old LastEvent",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:malformed",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour),
+				LastEvent: now.Add(-31 * 24 * time.Hour),
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: "not-a-timestamp",
+				},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "future ScrapeSeenAtKey beyond MaxStampAhead fails safe without falling back",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:future",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour),
+				LastEvent: now.Add(-31 * 24 * time.Hour),
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: stampOf(now.Add(MaxStampAhead + time.Hour)),
+				},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "pre-FirstSeen ScrapeSeenAtKey fails safe without falling back",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:prefirst",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-20 * 24 * time.Hour),
+				LastEvent: now.Add(-20 * 24 * time.Hour),
+				Annotations: map[string]string{
+					ScrapeSeenAtKey: stampOf(now.Add(-20*24*time.Hour - MaxStampAhead - time.Hour)),
+				},
+			},
+			want: VisibleOK,
+		},
+		{
+			name: "legacy empty ScrapeSeenAtKey falls back to LastEvent",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:legacy-last",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-20 * 24 * time.Hour),
+				LastEvent: now.Add(-15 * 24 * time.Hour),
+			},
+			want: VisibilityPartialStale,
+		},
+		{
+			name: "legacy empty ScrapeSeenAtKey falls back to FirstSeen",
+			rec: ledger.Record{
+				Key:       "pg:www-linkedin-com-scrape:legacy-first",
+				Status:    posting.Live,
+				FirstSeen: now.Add(-15 * 24 * time.Hour),
+			},
+			want: VisibilityPartialStale,
+		},
+		{
+			name: "legacy empty ScrapeSeenAtKey falls back to Posting.SeenAt",
+			rec: ledger.Record{
+				Key:     "pg:www-linkedin-com-scrape:legacy-seenat",
+				Status:  posting.Live,
+				Posting: posting.Posting{SeenAt: now.Add(-15 * 24 * time.Hour)},
+			},
+			want: VisibilityPartialStale,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SurfaceVisibility(tc.rec, opts)
+			if got != tc.want {
+				t.Fatalf("SurfaceVisibility = %q, want %q", got, tc.want)
+			}
+			if IsActiveForSurface(tc.rec, opts) != (tc.want == VisibleOK) {
+				t.Fatalf("IsActiveForSurface inconsistent with SurfaceVisibility(%q)", got)
+			}
+		})
+	}
+}
+
 func TestAdvanceSkipsUnverifiedAndCountsPaused(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	recs := []ledger.Record{

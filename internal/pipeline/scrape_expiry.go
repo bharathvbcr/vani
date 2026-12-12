@@ -64,12 +64,14 @@ type ScrapeExpiryReport struct {
 	ClockAhead   time.Time
 }
 
-// scrapeSighting returns the latest trusted sighting timestamp of r at now.
-// When ScrapeSeenAtKey is set, it is validated with readStamp (rejecting
-// malformed, ahead-of-clock, or pre-FirstSeen stamps). Otherwise it falls back
-// to r.LastEvent (or r.FirstSeen if LastEvent is zero), rejecting stamps more
-// than MaxStampAhead past now.
-func scrapeSighting(r ledger.Record, now time.Time) (time.Time, bool) {
+// resolveSighting returns the latest trusted sighting timestamp of r at now.
+// When ScrapeSeenAtKey is non-empty, it is validated strictly with readStamp
+// (rejecting malformed, ahead-of-clock, or pre-FirstSeen stamps) and never
+// falls back to r.LastEvent. When ScrapeSeenAtKey is empty (legacy pre-fix
+// records), it falls back to r.LastEvent, then r.FirstSeen, and (when
+// allowPostingSeenAt is true) r.Posting.SeenAt, rejecting zero timestamps and
+// timestamps more than MaxStampAhead past now.
+func resolveSighting(r ledger.Record, now time.Time, allowPostingSeenAt bool) (time.Time, bool) {
 	if r.Annotations[ScrapeSeenAtKey] != "" {
 		return readStamp(r, ScrapeSeenAtKey, now)
 	}
@@ -77,10 +79,20 @@ func scrapeSighting(r ledger.Record, now time.Time) (time.Time, bool) {
 	if t.IsZero() {
 		t = r.FirstSeen
 	}
+	if t.IsZero() && allowPostingSeenAt {
+		t = r.Posting.SeenAt
+	}
 	if t.IsZero() || t.After(now.Add(MaxStampAhead)) {
 		return time.Time{}, false
 	}
 	return t, true
+}
+
+// scrapeSighting returns the latest trusted sighting timestamp of r at now for
+// scrape staleness expiry (falling back to r.LastEvent then r.FirstSeen on
+// legacy records without ScrapeSeenAtKey).
+func scrapeSighting(r ledger.Record, now time.Time) (time.Time, bool) {
+	return resolveSighting(r, now, false)
 }
 
 // scrapeClockEvidence checks the ledger's history for evidence that now is

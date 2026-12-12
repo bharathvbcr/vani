@@ -116,17 +116,6 @@ func isPartialIngest(r ledger.Record, watched map[string]bool) bool {
 	return true
 }
 
-// lastSightingOf returns the best available sighting timestamp for r.
-func lastSightingOf(r ledger.Record) time.Time {
-	if !r.LastEvent.IsZero() {
-		return r.LastEvent
-	}
-	if !r.FirstSeen.IsZero() {
-		return r.FirstSeen
-	}
-	return r.Posting.SeenAt
-}
-
 // SurfaceVisibility checks whether r is currently verified as active for
 // advancement and digest surfacing, without mutating r or the ledger.
 // It returns VisibleOK when active, or the primary reason it is paused.
@@ -147,7 +136,7 @@ func SurfaceVisibility(r ledger.Record, opts VisibilityOptions) VisibilityReason
 		if ttl == 0 {
 			ttl = DefaultPartialFreshnessTTL
 		}
-		if seen := lastSightingOf(r); !seen.IsZero() && !seen.After(opts.Now) && opts.Now.Sub(seen) > ttl {
+		if seen, ok := resolveSighting(r, opts.Now, true); ok && !seen.After(opts.Now) && opts.Now.Sub(seen) > ttl {
 			return VisibilityPartialStale
 		}
 	}
