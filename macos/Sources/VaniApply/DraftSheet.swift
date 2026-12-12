@@ -14,6 +14,7 @@ struct DraftSheet: View {
     @State private var draft = ""
     @State private var running = false
     @State private var status: String?
+    @State private var errorMessage: String?
 
     /// Opens with the job's fields filled in (the Apply kit); no arguments opens it empty.
     init(company: String = "", title: String = "", posting: String = "") {
@@ -62,6 +63,9 @@ struct DraftSheet: View {
             if let status {
                 Text(status).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
+            if let errorMessage {
+                InlineErrorBanner(message: errorMessage) { errorMessage = nil }
+            }
             Text("Draft (edit before saving)").font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $draft).frame(minHeight: 150).border(.separator)
             HStack {
@@ -69,6 +73,7 @@ struct DraftSheet: View {
                 Spacer()
                 Button("Close", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save as Answer") {
+                    errorMessage = nil
                     let q = question
                     let text = draft
                     Task { if await model.saveDraft(question: q, text: text) { dismiss() } }
@@ -79,11 +84,13 @@ struct DraftSheet: View {
         }
         .padding(20)
         .frame(width: 620)
+        .sheetErrorScope($errorMessage)
     }
 
     private func run() async {
         running = true
         status = nil
+        errorMessage = nil
         defer { running = false }
         let job = DraftRequest.Job(company: company.isEmpty ? nil : company,
                                    title: title.isEmpty ? nil : title,
@@ -93,7 +100,7 @@ struct DraftSheet: View {
             draft = text
             status = "Drafted with \(reply.model ?? "Claude") from \(reply.evidence_items ?? 0) knowledge-base entries."
         } else {
-            status = message(for: reply)
+            errorMessage = message(for: reply)
         }
     }
 

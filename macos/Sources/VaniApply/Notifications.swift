@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let pipeline: PipelineModel
     let doctor: DoctorModel
     let exclusions: ExclusionsEditor
+    let feedback: FeedbackCoordinator
     private var pollTask: Task<Void, Never>?
 
     override init() {
@@ -23,7 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if let problem = launch.problem {
             FileHandle.standardError.write(Data("Vani Apply: \(problem)\n".utf8))
         }
+        let feedback = FeedbackCoordinator()
+        self.feedback = feedback
         let model = AppModel(autoRegisterAgent: launch.mode == .register)
+        model.feedback = feedback
         self.model = model
         let jobs = JobsModel(client: { model.jobsClient }, retriage: { model.retriageClient },
                              resume: { model.resumeStudioClient }, cover: { model.coverClient }, bankStore: { model.store })
