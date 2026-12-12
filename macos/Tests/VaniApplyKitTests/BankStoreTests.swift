@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import VaniApplyKit
 
@@ -462,5 +463,214 @@ final class BankStoreTests: XCTestCase {
     func testRestorePreImportBackupRefusesMissingBackup() throws {
         let store = BankStore(directory: try tempDir(self))
         XCTAssertThrowsError(try store.restorePreImportBackup())
+    }
+
+    private func sqliteRowIDs(at databaseURL: URL) throws -> [String: Int64] {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(databaseURL.path, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let db { sqlite3_close(db) } }
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT key, rowid FROM answers;", -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        var out: [String: Int64] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let k = sqlite3_column_text(stmt, 0) {
+                out[String(cString: k)] = sqlite3_column_int64(stmt, 1)
+            }
+        }
+        return out
+    }
+
+    /// Single-row patch, update, and put mirror via row-level SQLite deltas: untouched rows keep
+    /// their SQLite rowid while settings changes, deletes, and secret screening stay in parity.
+    func testDeltaMirrorPreservesUntouchedRowIDsAcrossPatchPutAndUpdate() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let dbURL = try XCTUnwrap(store.sqlite).databaseURL
+
+        let seed = (0..<5).map { i in answerJSON("row \(i)", value: ["v\(i)"]) }
+        XCTAssertEqual(try store.put(baseRev: 0, bank: bankJSON(seed)), .stored(rev: 1, droppedSecret: 0))
+        let initialRowIDs = try sqliteRowIDs(at: dbURL)
+        XCTAssertEqual(initialRowIDs.count, 5)
+
+        // Single-row patch: update row 1, delete row 0, screen a secret.
+        let secret = Answer(key: "passport number", labels: ["passport number"], kind: .text, value: ["X9999999"],
+                            sensitivity: .standard, signatures: [], uses: 1, fills: 0,
+                            updatedAt: "2026-10-18T00:00:00.000Z", review: false)
+        let patchRes = try store.patch(upsert: [answer("row 1", "v1-patched"), secret], deleteKeys: ["row 0"], baseRev: 1)
+        XCTAssertEqual(patchRes.rev, 2)
+        XCTAssertEqual(patchRes.droppedSecret, 1)
+        let snap2 = try store.read()
+        let mirror2 = try XCTUnwrap(store.sqlite).read()
+        XCTAssertEqual(mirror2, snap2)
+        let rowIDsAfterPatch = try sqliteRowIDs(at: dbURL)
+        for untouched in ["row 2", "row 3", "row 4"] {
+            XCTAssertEqual(rowIDsAfterPatch[untouched], initialRowIDs[untouched], "\(untouched) rowid must not change on patch")
+        }
+
+        // Single-row update with settings change.
+        let snap3 = try store.update { bank in
+            bank.answers["row 2"]?.value = ["v2-updated"]
+            bank.settings.captureSelfId = true
+            bank.settings.disabledHosts = ["skip.example"]
+        }
+        XCTAssertEqual(snap3.rev, 3)
+        let mirror3 = try XCTUnwrap(store.sqlite).read()
+        XCTAssertEqual(mirror3, snap3)
+        let rowIDsAfterUpdate = try sqliteRowIDs(at: dbURL)
+        for untouched in ["row 3", "row 4"] {
+            XCTAssertEqual(rowIDsAfterUpdate[untouched], initialRowIDs[untouched], "\(untouched) rowid must not change on update")
+        }
+
+        // Single-row put with settings change and secret screening.
+        var bankForPut = snap3.bank
+        bankForPut.answers["row 3"] = answer("row 3", "v3-put")
+        bankForPut.answers["passport number"] = secret
+        bankForPut.settings.captureSelfId = false
+        XCTAssertEqual(try store.put(baseRev: 3, bank: bankForPut), .stored(rev: 4, droppedSecret: 1))
+        let snap4 = try store.read()
+        let mirror4 = try XCTUnwrap(store.sqlite).read()
+        XCTAssertEqual(mirror4, snap4)
+        XCTAssertNil(mirror4.bank.answers["passport number"])
+        let rowIDsAfterPut = try sqliteRowIDs(at: dbURL)
+        XCTAssertEqual(rowIDsAfterPut["row 4"], initialRowIDs["row 4"], "row 4 rowid must not change on put")
+    }
+
+    /// When SQLite drifts, is deleted on disk, or becomes unwritable, delta mirroring falls back
+    /// to resync (recreating schema when needed) and never fails the authoritative bank.json write.
+    func testDeltaMirrorRecoversFromDriftDeletedSQLiteAndLogsWhenUnavailable() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let sqlite = try XCTUnwrap(store.sqlite)
+        XCTAssertEqual(try store.put(baseRev: 0, bank: bankJSON([
+            answerJSON("row 0", value: ["v0"]),
+            answerJSON("row 1", value: ["v1"]),
+        ])), .stored(rev: 1, droppedSecret: 0))
+
+        // 1. Drift: external write moves SQLite ahead of bank.json; update falls back to resync.
+        _ = try SQLiteBankStore(directory: dir).patch(upsert: [answer("stray row", "drift")], deleteKeys: [])
+        let snap2 = try store.update { $0.answers["row 1"]?.value = ["v1-healed"] }
+        XCTAssertEqual(snap2.rev, 2)
+        let mirror2 = try sqlite.read()
+        XCTAssertEqual(mirror2, snap2)
+        XCTAssertNil(mirror2.bank.answers["stray row"])
+
+        // 2. Deleted SQLite file on disk: patch falls back to resync and recreates schema.
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: sqlite.databaseURL.path + suffix)
+        }
+        let patchRes = try store.patch(upsert: [answer("row 2", "v2")], deleteKeys: [], baseRev: 2)
+        XCTAssertEqual(patchRes.rev, 3)
+        let snap3 = try store.read()
+        XCTAssertEqual(try sqlite.read(), snap3)
+
+        // 3. Unwritable SQLite path: fallback resync logs to stderr and leaves bank.json unaffected.
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: sqlite.databaseURL.path + suffix)
+        }
+        try FileManager.default.createDirectory(at: sqlite.databaseURL, withIntermediateDirectories: true)
+        let err = try captureStderr {
+            let res = try store.patch(upsert: [answer("row 3", "v3")], deleteKeys: [], baseRev: 3)
+            XCTAssertEqual(res.rev, 4)
+        }
+        XCTAssertTrue(err.contains("bank.sqlite mirror not updated"), "expected stderr warning, got: \(err)")
+        XCTAssertEqual(try store.read().bank.answers["row 3"]?.value, ["v3"])
+    }
+
+    /// A bank.json with an overflowing counter skips that row on migration; the next BankStore.patch
+    /// heals it via resync fallback, and subsequent patches resume delta updates.
+    func testPatchHealsSkippedOverflowCounterMigrationAndResumesDeltaPatches() throws {
+        let dir = try tempDir(self)
+        let file = dir.appendingPathComponent("bank.json")
+        let huge = Int(Int32.max) + 1
+        let wrapped: [String: Any] = [
+            "rev": 3,
+            "bank": bankJSON([
+                answerJSON("city name", value: ["Paris"], extra: ["uses": 1, "fills": huge]),
+                answerJSON("role title", value: ["engineer"], extra: ["uses": 2, "fills": 1]),
+            ]),
+        ]
+        try JSONSerialization.data(withJSONObject: wrapped).write(to: file)
+
+        var store: BankStore!
+        _ = try captureStderr {
+            store = BankStore(directory: dir)
+        }
+        let sqlite = try XCTUnwrap(store.sqlite)
+        XCTAssertNil(try sqlite.read().bank.answers["city name"])
+
+        // First patch heals the skipped overflow row via resync fallback.
+        let res1 = try store.patch(upsert: [answer("extra row", "added")], deleteKeys: [], baseRev: 3)
+        XCTAssertEqual(res1.rev, 4)
+        let snap4 = try store.read()
+        let mirror4 = try sqlite.read()
+        XCTAssertEqual(mirror4, snap4)
+        XCTAssertEqual(mirror4.bank.answers["city name"]?.fills, 0)
+
+        // Second patch uses delta update and preserves untouched rowids.
+        let rowIDsBefore = try sqliteRowIDs(at: sqlite.databaseURL)
+        let res2 = try store.patch(upsert: [answer("extra row", "edited")], deleteKeys: [], baseRev: 4)
+        XCTAssertEqual(res2.rev, 5)
+        let rowIDsAfter = try sqliteRowIDs(at: sqlite.databaseURL)
+        XCTAssertEqual(rowIDsAfter["city name"], rowIDsBefore["city name"])
+        XCTAssertEqual(rowIDsAfter["role title"], rowIDsBefore["role title"])
+    }
+
+    /// Benchmark and regression check on a 500-answer bank: single-row patch and update preserve
+    /// untouched SQLite rowids and maintain exact parity while avoiding full-table rebuilds.
+    func testSingleRowPatchAndUpdateBenchmarkOn500Answers() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let sqlite = try XCTUnwrap(store.sqlite)
+
+        let totalRows = 500
+        let seed = (0..<totalRows).map { i in
+            answerJSON(String(format: "question %03d", i), value: ["answer value \(i)"])
+        }
+        XCTAssertEqual(try store.put(baseRev: 0, bank: bankJSON(seed)), .stored(rev: 1, droppedSecret: 0))
+        let baselineRowIDs = try sqliteRowIDs(at: sqlite.databaseURL)
+        XCTAssertEqual(baselineRowIDs.count, totalRows)
+
+        let iterations = 10
+        let patchStart = Date()
+        for i in 0..<iterations {
+            _ = try store.patch(
+                upsert: [answer("question 000", "patched-\(i)")],
+                deleteKeys: [],
+                baseRev: 1 + i
+            )
+        }
+        let patchElapsed = Date().timeIntervalSince(patchStart)
+
+        let updateStart = Date()
+        for i in 0..<iterations {
+            _ = try store.update { bank in
+                bank.answers["question 001"]?.value = ["updated-\(i)"]
+            }
+        }
+        let updateElapsed = Date().timeIntervalSince(updateStart)
+
+        let finalSnap = try store.read()
+        let finalMirror = try sqlite.read()
+        XCTAssertEqual(finalMirror, finalSnap)
+        XCTAssertEqual(finalSnap.rev, 1 + iterations * 2)
+
+        // Untouched rows (question 002 .. question 499) must keep their original SQLite rowids.
+        let afterRowIDs = try sqliteRowIDs(at: sqlite.databaseURL)
+        for i in 2..<totalRows {
+            let key = String(format: "question %03d", i)
+            XCTAssertEqual(afterRowIDs[key], baselineRowIDs[key], "\(key) rowid changed unexpectedly")
+        }
+
+        // Baseline comparison: full resync of the same 500-answer snapshot.
+        let resyncStart = Date()
+        for _ in 0..<iterations {
+            try sqlite.resync(finalSnap)
+        }
+        let resyncElapsed = Date().timeIntervalSince(resyncStart)
+
+        XCTAssertGreaterThan(patchElapsed, 0)
+        XCTAssertGreaterThan(updateElapsed, 0)
+        XCTAssertGreaterThan(resyncElapsed, 0)
     }
 }

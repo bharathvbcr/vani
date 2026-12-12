@@ -176,8 +176,10 @@ public final class BankStore: @unchecked Sendable {
             let current = try readUnlocked()
             if current.rev != baseRev { return .conflict(current) }
             let rev = current.rev + 1
+            let next = Snapshot(rev: rev, bank: checked.bank)
             try writeUnlocked(StoredFile(rev: rev, bank: checked.bank))
-            mirror(Snapshot(rev: rev, bank: checked.bank))
+            let delta = Self.diff(from: current.bank, to: checked.bank)
+            mirrorDelta(baseRev: current.rev, upsert: delta.upsert, deleteKeys: delta.deleteKeys, settings: delta.settings, fallback: next)
             return .stored(rev: rev, droppedSecret: checked.droppedSecret)
         }
     }
@@ -194,10 +196,11 @@ public final class BankStore: @unchecked Sendable {
             var bank = current.bank
             try change(&bank)
             let checked = try BankValidator.validate(bank)
-            let next = StoredFile(rev: current.rev + 1, bank: checked.bank)
-            try writeUnlocked(next)
-            mirror(Snapshot(rev: next.rev, bank: next.bank))
-            return Snapshot(rev: next.rev, bank: next.bank)
+            let next = Snapshot(rev: current.rev + 1, bank: checked.bank)
+            try writeUnlocked(StoredFile(rev: next.rev, bank: next.bank))
+            let delta = Self.diff(from: current.bank, to: checked.bank)
+            mirrorDelta(baseRev: current.rev, upsert: delta.upsert, deleteKeys: delta.deleteKeys, settings: delta.settings, fallback: next)
+            return next
         }
     }
 
@@ -266,9 +269,32 @@ public final class BankStore: @unchecked Sendable {
             let checked = try BankValidator.validate(bank)
             let next = Snapshot(rev: current.rev + 1, bank: checked.bank)
             try writeUnlocked(StoredFile(rev: next.rev, bank: next.bank))
-            mirror(next)
+            var seen = Set<String>()
+            var validatedUpserts: [Answer] = []
+            validatedUpserts.reserveCapacity(kept.count)
+            for a in kept where seen.insert(a.key).inserted {
+                if let validated = checked.bank.answers[a.key] {
+                    validatedUpserts.append(validated)
+                }
+            }
+            mirrorDelta(baseRev: current.rev, upsert: validatedUpserts, deleteKeys: deleteKeys, fallback: next)
             return SQLiteBankStore.PatchResult(rev: next.rev, droppedSecret: droppedSecret)
         }
+    }
+
+    /// Compute the row and settings delta between two validated banks so the SQLite mirror only
+    /// touches changed rows.
+    private static func diff(from old: Bank, to new: Bank) -> (upsert: [Answer], deleteKeys: [String], settings: Settings?) {
+        var upsert: [Answer] = []
+        for (key, answer) in new.answers where old.answers[key] != answer {
+            upsert.append(answer)
+        }
+        var deleteKeys: [String] = []
+        for key in old.answers.keys where new.answers[key] == nil {
+            deleteKeys.append(key)
+        }
+        let settings = old.settings != new.settings ? new.settings : nil
+        return (upsert, deleteKeys, settings)
     }
 
     /// Bring the SQLite mirror to the snapshot just written to bank.json (callers hold the lock).
@@ -278,6 +304,17 @@ public final class BankStore: @unchecked Sendable {
         guard let sqlite else { return }
         do { try sqlite.resync(snapshot) } catch {
             FileHandle.standardError.write(Data("vani: bank.sqlite mirror not updated (\(error)); bank.json is unaffected\n".utf8))
+        }
+    }
+
+    /// Apply a row-level delta to the SQLite mirror (callers hold the lock), falling back to a full
+    /// resync if the mirror has drifted, skipped migration rows, or lost its schema.
+    private func mirrorDelta(baseRev: Int, upsert: [Answer], deleteKeys: [String], settings: Settings? = nil, fallback: Snapshot) {
+        guard let sqlite else { return }
+        do {
+            _ = try sqlite.patch(upsert: upsert, deleteKeys: deleteKeys, baseRev: baseRev, settings: settings)
+        } catch {
+            mirror(fallback)
         }
     }
 
