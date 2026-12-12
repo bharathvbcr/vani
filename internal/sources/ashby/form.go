@@ -187,15 +187,32 @@ func (r *formReader) read(ctx context.Context, s *source, b sources.Board, out [
 		return nil
 	}
 	var (
-		mu sync.Mutex
-		wg sync.WaitGroup
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		panicked any
 	)
+	// A panic in a worker (an injected Doer, say) is carried back to this
+	// goroutine and re-raised once every worker has stopped, so the board's
+	// own recovery (cmd/vani listOneBoard) still turns it into one board's
+	// error instead of ending the process.
+	feedCtx, stopFeed := context.WithCancel(ctx)
+	defer stopFeed()
 	work := make(chan int)
 	workers := min(max(formFanOut, 1), len(need))
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if v := recover(); v != nil {
+					mu.Lock()
+					if panicked == nil {
+						panicked = v
+					}
+					mu.Unlock()
+					stopFeed()
+				}
+			}()
 			for i := range work {
 				if ctx.Err() != nil {
 					return
@@ -247,12 +264,15 @@ feed:
 	for _, i := range need {
 		select {
 		case work <- i:
-		case <-ctx.Done():
+		case <-feedCtx.Done():
 			break feed
 		}
 	}
 	close(work)
 	wg.Wait()
+	if panicked != nil {
+		panic(panicked)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
