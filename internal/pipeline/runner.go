@@ -30,28 +30,26 @@ var ErrStageMissing = errors.New("pipeline: stage not configured")
 // next run asks again; only a real reading can make it Unsure.
 var ErrTriageUnavailable = errors.New("pipeline: no decision backend could read the posting")
 
-// noReading is true when a non-empty answer has at least one non-structural
-// outage reading (Unavailable or non-structural NotAsked) and zero real
-// readings: no backend that could read the posting did, so it stays Live and
-// the next run asks again. An answer whose slots are all structural NotAsked
-// skips is settled rather than an outage. A Failed slot is a backend's unusable
-// reading, not an outage (see outageReading); an answer with one goes to the
-// DropPolicy and becomes Unsure.
+// noReading is true when every slot of a non-empty answer is an outage reading
+// (Unavailable or NotAsked, structural skips included): no backend read the
+// posting, so it stays Live and the next run asks again. An answer made only
+// of structural skips (an empty router's no_backend, a chain that serves
+// nothing) is still no reading: recording it would turn a misconfigured chain
+// into a run of Unsure postings instead of tripping the unread breaker, and
+// only a real reading may make a posting Unsure. Structural skips matter only
+// beside a real reading (partialOutageSlots). A Failed slot is a backend's
+// unusable reading, not an outage (see outageReading); an answer with one
+// goes to the DropPolicy and becomes Unsure.
 func noReading(a decide.Answer) bool {
 	if len(a.Slots) == 0 {
 		return false
 	}
-	hasOutage := false
 	for _, sr := range a.Slots {
-		if structuralNotAsked(sr) {
-			continue
-		}
 		if !outageReading(sr.Reading) {
 			return false
 		}
-		hasOutage = true
 	}
-	return hasOutage
+	return true
 }
 
 // partialOutageSlots returns the sorted slot names in a that had an outage

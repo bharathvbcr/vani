@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -358,8 +359,8 @@ func TestPartialOutageSlotsIgnoresStructuralNotAsked(t *testing.T) {
 	if got := partialOutageSlots(only); got != nil {
 		t.Errorf("lone structural slot: %v, want none", got)
 	}
-	if noReading(only) {
-		t.Errorf("noReading(lone structural slot) = true, want false")
+	if !noReading(only) {
+		t.Errorf("noReading(lone structural slot) = false, want true: no backend read the posting")
 	}
 }
 
@@ -657,9 +658,12 @@ func TestRoutedStructuralSkipAdvanceReadCacheRetriageAndKeepReading(t *testing.T
 		}
 	})
 
-	t.Run("all-structural NotAsked settles without ErrTriageUnavailable and is not Unread", func(t *testing.T) {
-		// All slots structurally skipped: noReading is false, Runner.Advance settles
-		// the record, Unread is false, and ReadCache considers it inheritable.
+	t.Run("all-structural NotAsked is no reading: the posting stays Live and is asked again", func(t *testing.T) {
+		// All slots structurally skipped (a chain that serves nothing): no backend
+		// read the posting, so noReading is true, Advance returns
+		// ErrTriageUnavailable and writes nothing, and nothing is cached for
+		// another posting to inherit. Recording it would settle a posting no
+		// backend read (status Explained under an empty DropPolicy).
 		allStructural := decide.Answer{
 			Backend: "lappi",
 			Slots: map[string]decide.SlotReading{
@@ -667,8 +671,8 @@ func TestRoutedStructuralSkipAdvanceReadCacheRetriageAndKeepReading(t *testing.T
 				"category": {Reading: decide.NotAsked, NotAskedReason: decide.ReasonNoRoute, Detail: "no_route;backend=lappi"},
 			},
 		}
-		if noReading(allStructural) {
-			t.Fatal("noReading(allStructural) = true, want false")
+		if !noReading(allStructural) {
+			t.Fatal("noReading(allStructural) = false, want true")
 		}
 		// Mixed structural skip + transient outage with no real reading: still an outage.
 		mixedOutage := decide.Answer{
@@ -699,31 +703,25 @@ func TestRoutedStructuralSkipAdvanceReadCacheRetriageAndKeepReading(t *testing.T
 			Funnel: Funnel{Cache: NewReadCache(), ModelID: "unserved-v1"},
 			Now:    func() time.Time { return t0.Add(time.Minute) },
 		}
-		if err := r1.Advance(ctx, p1.Key); err != nil {
-			t.Fatalf("Advance(all-structural) err = %v, want nil (not ErrTriageUnavailable)", err)
+		before := rec(t, l, p1.Key)
+		if err := r1.Advance(ctx, p1.Key); !errors.Is(err, ErrTriageUnavailable) {
+			t.Fatalf("Advance(all-structural) err = %v, want ErrTriageUnavailable", err)
 		}
-		got1 := rec(t, l, p1.Key)
-		if got1.Status != posting.Explained {
-			t.Fatalf("status = %s, want explained", got1.Status)
+		if got := rec(t, l, p1.Key); got.Status != posting.Live || !reflect.DeepEqual(got.Annotations, before.Annotations) {
+			t.Fatalf("all-structural answer was recorded: status %s, annotations %v", got.Status, got.Annotations)
 		}
-		if Unread(got1) {
-			t.Fatalf("Unread(all-structural) = true, want false")
-		}
-		if reopened, err := RetriageUnread(ctx, l, t0.Add(time.Hour), false); err != nil || len(reopened) != 0 {
-			t.Fatalf("RetriageUnread reopened all-structural record: %v, %v", reopened, err)
-		}
-		// Fresh ReadCache inherits the settled all-structural record.
+		// A fresh run asks again: nothing was cached to inherit.
 		r2 := &Runner{
 			Ledger: l, Triager: rt, Policy: DropPolicy{},
 			SkipScoring: true, SkipExplain: true,
 			Funnel: Funnel{Cache: NewReadCache(), ModelID: "unserved-v1"},
 			Now:    func() time.Time { return t0.Add(2 * time.Minute) },
 		}
-		if err := r2.Advance(ctx, p2.Key); err != nil {
-			t.Fatalf("Advance(p2) err = %v", err)
+		if err := r2.Advance(ctx, p2.Key); !errors.Is(err, ErrTriageUnavailable) {
+			t.Fatalf("Advance(p2) err = %v, want ErrTriageUnavailable", err)
 		}
-		if rt.calls != 1 {
-			t.Fatalf("rt.calls = %d, want 1 (seeded ReadCache should inherit settled structural skip)", rt.calls)
+		if rt.calls != 2 {
+			t.Fatalf("rt.calls = %d, want 2 (an unread posting is never inherited)", rt.calls)
 		}
 		// Unread still returns true for mixed structural + transient outage records.
 		mixedRec := ledger.Record{Annotations: map[string]string{
