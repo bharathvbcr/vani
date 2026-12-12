@@ -26,7 +26,7 @@ import {
 } from "./suggest";
 import { isReadableJob, navigationHref, postingKey, readJobInfo } from "./jobinfo";
 import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, DRAFT_HELP, MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
-import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import { isPersonalQuestion, loadPrivacyIdents, scrubJobInfo } from "./privacy";
 import { classify } from "./classify";
 import { BANK_FULL, hostDisabled } from "./bank";
 import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, pageKey, postingKey as applicationKey } from "./applied";
@@ -1201,9 +1201,19 @@ function jobInfo(): JobInfo {
   return jobCache.job;
 }
 
+/** Load bank + Jarvis identifying words locally with a bounded timeout before sending page text. */
+function loadPagePrivacyIdents(b: Pick<Bank, "answers"> | null = lastBank): Promise<{ ok: true; idents: string[]; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const contactsUntil = Date.now() + REVIEW_CONTACTS_BUDGET_MS;
+  return loadPrivacyIdents(b, key =>
+    askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })).then(readGet),
+  );
+}
+
 /** One draft. The request is the question and the posting; the field's text never leaves the page. */
 async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
-  const idents = bankIdentifyingWords(lastBank);
+  const loaded = await loadPagePrivacyIdents(lastBank);
+  if (!loaded.ok) return { ok: false, code: "unreachable", error: `Draft cancelled: could not read your Jarvis contacts (${loaded.note}).` };
+  const idents = loaded.idents;
   if (isPersonalQuestion(question, idents)) return { ok: false, code: "not_drafted", error: DRAFT_HELP.not_drafted };
   const scrubbedJob = scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
   let r: DraftResponse;
@@ -1214,7 +1224,7 @@ async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: 
   }
   if (!r || typeof r !== "object" || !("ok" in r)) r = { ok: false, code: "bad_reply", error: "No reply from the extension." };
   // Safari's extension cannot start vani: the same draft runs as a job in the agent.
-  if (!r.ok && r.code === "unsupported") r = await draftJob(question, scrubbedJob, attempt, maxWords);
+  if (!r.ok && r.code === "unsupported") r = await draftJob(question, scrubbedJob, attempt, maxWords, idents);
   return r;
 }
 
@@ -1351,10 +1361,16 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
 }
 
 /** One draft through the agent (Safari's path). Never throws. */
-async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
+async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number, preloadedIdents?: readonly string[]): Promise<DraftReply> {
+  let idents = preloadedIdents;
+  if (idents === undefined) {
+    const loaded = await loadPagePrivacyIdents(lastBank);
+    if (!loaded.ok) return { ok: false, code: "unreachable", error: `Draft cancelled: could not read your Jarvis contacts (${loaded.note}).` };
+    idents = loaded.idents;
+  }
   let request: object;
   try {
-    request = buildDraftRequest(question, job, maxWords, attempt, lastBank).request;
+    request = buildDraftRequest(question, job, maxWords, attempt, idents).request;
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
@@ -1386,42 +1402,47 @@ async function suggestAll(): Promise<void> {
   if (helpBusy) { toast("Finish or close the open draft in the list first, then Suggest."); return; }
   if (reviewing || reviewOpen) { toast("Close Review's list first, then Suggest."); return; }
   const job = jobInfo();
-  const idents = bankIdentifyingWords(lastBank);
-  // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
-  // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
-  const split = splitUnknown(lastUnknown, idents);
-  const refs = split.eligible;
-  const asks = split.choiceAsk;
-  // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
-  const tooShort = refs.length + asks.length > 0 ? postingTooShort(job.description.trim().length) : null;
-  if (tooShort) { toast(tooShort); return; }
-  // `max_chars` goes with a field only when the page gives it a limit, so an essay is written to fit. A choice question
-  // goes with its option labels and nothing else (never the field's current value, which is empty).
-  const fields: SuggestField[] = [
-    ...refs.map((r, i): SuggestField => ({
-      id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
-      ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
-    })),
-    ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r, idents) ?? [] })),
-  ];
-  let request: SuggestRequest;
-  try {
-    request = buildSuggestRequest(fields, job, lastBank);
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    // Counts only, never labels or values: enough to tell which filter emptied the list.
-    console.warn("Vani Suggest:", why, { unknown: lastUnknown.length, eligible: refs.length, posting: job.description.length });
-    toast(`Suggest: ${why} (${lastUnknown.length} new questions: ${split.choice} choice, ${split.prefilled} already have text, ${split.byHand} self-identification or by hand, ${split.other} other).`);
-    return;
-  }
-  const byId = new Map<string, FieldRef>([...refs.map((r, i): [string, FieldRef] => [`f${i}`, r]), ...asks.map((r, i): [string, FieldRef] => [`c${i}`, r])]);
   suggesting = true;
   helpBusy = true;
   const b = suggestButton();
   if (b) b.disabled = true;
-  const count = request.fields.length;
-  toast(`Asking Vani about ${count} questions...`);
   try {
+    const loaded = await loadPagePrivacyIdents(lastBank);
+    if (!loaded.ok) {
+      toast(`Suggest cancelled: could not read your Jarvis contacts (${loaded.note}).`);
+      return;
+    }
+    const idents = loaded.idents;
+    // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
+    // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
+    const split = splitUnknown(lastUnknown, idents);
+    const refs = split.eligible;
+    const asks = split.choiceAsk;
+    // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
+    const tooShort = refs.length + asks.length > 0 ? postingTooShort(job.description.trim().length) : null;
+    if (tooShort) { toast(tooShort); return; }
+    // `max_chars` goes with a field only when the page gives it a limit, so an essay is written to fit. A choice question
+    // goes with its option labels and nothing else (never the field's current value, which is empty).
+    const fields: SuggestField[] = [
+      ...refs.map((r, i): SuggestField => ({
+        id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
+        ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
+      })),
+      ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r, idents) ?? [] })),
+    ];
+    let request: SuggestRequest;
+    try {
+      request = buildSuggestRequest(fields, job, idents);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      // Counts only, never labels or values: enough to tell which filter emptied the list.
+      console.warn("Vani Suggest:", why, { unknown: lastUnknown.length, eligible: refs.length, posting: job.description.length });
+      toast(`Suggest: ${why} (${lastUnknown.length} new questions: ${split.choice} choice, ${split.prefilled} already have text, ${split.byHand} self-identification or by hand, ${split.other} other).`);
+      return;
+    }
+    const byId = new Map<string, FieldRef>([...refs.map((r, i): [string, FieldRef] => [`f${i}`, r]), ...asks.map((r, i): [string, FieldRef] => [`c${i}`, r])]);
+    const count = request.fields.length;
+    toast(`Asking Vani about ${count} questions...`);
     // An older vani refuses the newer request shape whole; runSuggest resends it once in the old one (suggestjob.ts).
     const run = await runSuggest(request, req => ({
       start: () => send({ type: "jobStart", kind: "suggest", request: req }),
@@ -2547,6 +2568,7 @@ function pickPdf(): Promise<PickedFile | null> {
 const resumeOffer = createResumeOffer({
   ui: resumeUi,
   job: () => jobInfo(),
+  loadIdents: () => loadPagePrivacyIdents(lastBank),
   find: async () => {
     try {
       const r = await send<{ key: string | null; ambiguous?: boolean } | { error: string } | undefined>({ type: "jobKey", url: location.href });

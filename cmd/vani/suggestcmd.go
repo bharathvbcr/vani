@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
@@ -90,7 +91,14 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	// One metered provider for triage and drafts: one budget ledger per process.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
+		if errors.Is(err, errJarvisUnavailable) {
+			return nil, jarvisio.CodeUnavailable, err
+		}
 		return nil, codeConfig, err
+	}
+	jarvisStrings, err := loadJarvisOwnerStrings(ctx)
+	if err != nil {
+		return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
 	}
 	var d pageDrafter
 	dr, code, err := e.drafterWith(ctx, cfg, p, 0)
@@ -114,7 +122,7 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, HasIdentifying: ownerWordsMatcher(words), Record: e.recordOutcome}.Run(ctx, req)
+	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, HasIdentifying: ownerWordsMatcher(words, jarvisStrings...), Record: e.recordOutcome}.Run(ctx, req)
 	if err != nil {
 		code := draft.CodeProvider
 		if errors.Is(err, suggest.ErrBadRequest) {

@@ -373,7 +373,7 @@ func (b *builder) load(ctx context.Context) *Error {
 	}
 	b.base = base
 	b.fp.BaseSelection = base.sha
-	hdrs := headerStrings(base, b.bankPath)
+	hdrs := append(headerStrings(base, b.bankPath), b.cfg.ExtraOwnerStrings...)
 	b.scrub = newScrubber(hdrs)
 	b.frameScrub = llmbackend.NewScrubber(hdrs)
 	claims, err := kbsync.RKB{Binary: b.cfg.RKB, CodeRoot: b.cfg.CodeRoot, Timeout: exportTimeout, Runner: claimsRunner{b.cfg.Runner, b.env, b.scrub}}.Claims(ctx)

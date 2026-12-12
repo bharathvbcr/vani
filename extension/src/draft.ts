@@ -4,7 +4,7 @@
 // field values and nothing from the answer bank. A draft is never filled as a
 // confident answer; the page shows it yellow, for review.
 import { clean, clip } from "./guards";
-import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import { isPersonalQuestion, resolveIdentifyingWords, scrubJobInfo } from "./privacy";
 import type { Transport } from "./store";
 import { NATIVE_HOST } from "./store";
 import type { Bank } from "./types";
@@ -174,11 +174,11 @@ export const draftTransport: Transport = msg =>
  */
 export function createDrafter(transport: Transport = draftTransport, timeoutMs = DRAFT_TIMEOUT_MS) {
   let inFlight = false;
-  return async (question: string, job: JobInfo, maxWords?: number, attempt?: number, bank?: Pick<Bank, "answers"> | null): Promise<DraftReply> => {
+  return async (question: string, job: JobInfo, maxWords?: number, attempt?: number, bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null): Promise<DraftReply> => {
     if (inFlight) return { ok: false, code: "busy", error: DRAFT_HELP.busy };
     inFlight = true;
     try {
-      return await requestDraft(question, job, { maxWords, attempt, transport, timeoutMs, bank });
+      return await requestDraft(question, job, { maxWords, attempt, transport, timeoutMs, ...(Array.isArray(bankOrIdents) ? { idents: bankOrIdents } : { bank: bankOrIdents as Pick<Bank, "answers"> | null | undefined }) });
     } finally {
       inFlight = false;
     }
@@ -191,9 +191,9 @@ export function buildDraftRequest(
   job: JobInfo,
   maxWords = DEFAULT_WORDS,
   attempt = 0,
-  bank?: Pick<Bank, "answers"> | null,
+  bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
 ): { op: "draft"; request: object } {
-  const idents = bankIdentifyingWords(bank);
+  const idents = resolveIdentifyingWords(bankOrIdents);
   const q = clip(clean(question), MAX_QUESTION_CHARS);
   if (q.length < 3) throw new Error("this field has no readable question to draft an answer for");
   if (isPersonalQuestion(q, idents)) throw new Error("Vani does not draft personal or contact questions.");
@@ -231,11 +231,11 @@ export function parseDraftReply(x: unknown): DraftReply {
 export async function requestDraft(
   question: string,
   job: JobInfo,
-  opts: { maxWords?: number; attempt?: number; transport?: Transport; timeoutMs?: number; bank?: Pick<Bank, "answers"> | null } = {},
+  opts: { maxWords?: number; attempt?: number; transport?: Transport; timeoutMs?: number; bank?: Pick<Bank, "answers"> | null; idents?: readonly string[] } = {},
 ): Promise<DraftReply> {
   let msg: { op: "draft"; request: object };
   try {
-    msg = buildDraftRequest(question, job, opts.maxWords, opts.attempt ?? 0, opts.bank);
+    msg = buildDraftRequest(question, job, opts.maxWords, opts.attempt ?? 0, opts.idents ?? opts.bank);
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }

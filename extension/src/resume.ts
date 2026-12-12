@@ -12,6 +12,7 @@ import { isRecord } from "./guards";
 import type { FieldInfo } from "./types";
 import type { JobInfo } from "./draft";
 import { pageKey, postingKey } from "./applied";
+import { scrubJobInfo } from "./privacy";
 import { JOB_HELP } from "./suggestjob";
 
 /**
@@ -258,12 +259,11 @@ export const RESUME_KEYED_TIMEOUT_MS = 415_000;
 const MAX_JOB_DESCRIPTION = 100_000;
 const MAX_JOB_LINE = 300;
 
-/** The stateless `vani resume` request; throws when the page has no job description to build from. */
-export function buildResumeRequest(job: JobInfo): object {
-  const description = job.description.trim().slice(0, MAX_JOB_DESCRIPTION);
-  if (!description) throw new Error("this page has no job description to build a resume from");
-  const one = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, MAX_JOB_LINE);
-  return { job: { company: one(job.company), title: one(job.title), description } };
+/** The stateless `vani resume` request; scrubs identifying words and contact tokens and throws when no description remains. */
+export function buildResumeRequest(job: JobInfo, idents: readonly string[] = []): object {
+  const scrubbed = scrubJobInfo(job, idents, MAX_JOB_LINE, MAX_JOB_LINE, MAX_JOB_DESCRIPTION);
+  if (!scrubbed.description.trim()) throw new Error("this page has no job description to build a resume from");
+  return { job: scrubbed };
 }
 
 /** The keyed request for a tracked posting: its key and nothing else (the agent refuses any other field). */

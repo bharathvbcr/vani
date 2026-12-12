@@ -20,7 +20,7 @@ const RedactedMask = "[redacted]"
 const (
 	minOwnerScrubRunes = 3
 	maxOwnerScrubRunes = 300
-	maxOwnerScrubItems = 64
+	maxOwnerScrubItems = 256
 )
 
 // Scrubber redacts contact-shaped tokens (fieldtriage.ContactShape) and

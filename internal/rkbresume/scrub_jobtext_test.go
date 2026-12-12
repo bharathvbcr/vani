@@ -1,6 +1,8 @@
 package rkbresume
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -41,3 +43,46 @@ func TestJobTextAndKeywordTextAlignWithTransportScrubber(t *testing.T) {
 		t.Errorf("jobText(req) leaked contact shape: %q", plainJT)
 	}
 }
+
+func TestBuildExtraOwnerStringsRedactsJarvisOnlyContacts(t *testing.T) {
+	// 1. Outbound prompt framing (b.frameScrub) must redact ExtraOwnerStrings.
+	f := newFixture(t)
+	f.cfg.ExtraOwnerStrings = []string{"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle"}
+	f.provider.replies = []string{validReply()}
+	_, err := Build(context.Background(), f.cfg, Request{
+		Company:     "Example AI for Zqjarvisgiven",
+		Title:       "Inference Engineer (zqjarvishandle)",
+		Description: testJD + "\nPrepared for Zqjarvisfamily.",
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(f.provider.reqs) == 0 {
+		t.Fatal("expected at least one model request")
+	}
+	prompt := f.provider.reqs[0].Messages[0].Text()
+	for _, forbidden := range []string{"Zqjarvisgiven", "Zqjarvisfamily", "zqjarvishandle"} {
+		if strings.Contains(strings.ToLower(prompt), strings.ToLower(forbidden)) {
+			t.Errorf("resume prompt leaked ExtraOwnerStrings value %q:\n%s", forbidden, prompt)
+		}
+	}
+
+	// 2. rkb stderr/error scrubbing (b.scrub) must also redact ExtraOwnerStrings.
+	f2 := newFixture(t)
+	f2.cfg.ExtraOwnerStrings = []string{"Zqjarvisgiven", "zqjarvishandle"}
+	f2.rkb.runErr = map[string]error{"claims-used": errors.New("rkb failed for Zqjarvisgiven (zqjarvishandle)")}
+	_, err = Build(context.Background(), f2.cfg, Request{
+		Company:     "Example AI",
+		Title:       "Inference Engineer",
+		Description: testJD,
+	})
+	if err == nil {
+		t.Fatal("expected error from failing rkb")
+	}
+	for _, forbidden := range []string{"Zqjarvisgiven", "zqjarvishandle"} {
+		if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(forbidden)) {
+			t.Errorf("rkb error leaked ExtraOwnerStrings value %q: %v", forbidden, err)
+		}
+	}
+}
+

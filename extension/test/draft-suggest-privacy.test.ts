@@ -214,4 +214,117 @@ describe("Draft and Suggest extension privacy boundary", () => {
     expect(req!.job.description).not.toContain("recruiter@acme.example");
     expect(req!.job.description).not.toContain("415-555-0199");
   });
+
+  test("scrubs Jarvis-only names, addresses, and profile URLs after bank contact deletion", async () => {
+    const { omitContactAnswers } = await import("../src/contacts");
+    const { loadPrivacyIdents } = await import("../src/privacy");
+    const migratedBank = omitContactAnswers({
+      version: 1,
+      settings: { captureSelfId: false, disabledHosts: [] },
+      answers: {
+        "first name": ans("first name", "Zqjarvisgiven", ["First Name"]),
+        "last name": ans("last name", "Zqjarvisfamily", ["Last Name"]),
+        email: ans("email", "zqjarvis@example.invalid", ["Email"]),
+        linkedin: ans("linkedin", "https://linkedin.com/in/zqjarvislink", ["LinkedIn"]),
+        "street address": ans("street address", "742 Evergreen Terrace", ["Street Address"]),
+        years_go: ans("years_go", "6", ["Years of Go"]),
+      },
+    });
+    // Catalog contact keys were removed from the bank after Jarvis migration; only non-catalog answers remain.
+    expect(migratedBank.answers["first name"]).toBeUndefined();
+    expect(migratedBank.answers["linkedin"]).toBeUndefined();
+
+    const jarvisValues: Record<string, string> = {
+      given_name: "Zqjarvisgiven",
+      family_name: "Zqjarvisfamily",
+      email: "zqjarvis@example.invalid",
+      linkedin: "https://linkedin.com/in/zqjarvislink",
+      github: "https://github.com/zqjarvishandle",
+      website: "https://zqjarvissite.example",
+    };
+    const loaded = await loadPrivacyIdents(migratedBank, async key => (
+      key in jarvisValues ? { status: "value", text: jarvisValues[key]! } : { status: "missing" }
+    ));
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) return;
+
+    const dirtyJob = {
+      company: "Acme for Zqjarvisgiven",
+      title: "Staff Engineer (https://github.com/zqjarvishandle)",
+      description: [
+        "Build reliable Go services for high-throughput workloads.",
+        "Signed in as Zqjarvisgiven Zqjarvisfamily.",
+        "Mailing address: 742 Evergreen Terrace.",
+        "Profile: https://linkedin.com/in/zqjarvislink and https://zqjarvissite.example.",
+        "Learn more at https://acme.example/careers.",
+      ].join("\n"),
+    };
+
+    const draftReq = buildDraftRequest("Why do you want to work at Acme?", dirtyJob, undefined, 0, loaded.idents)
+      .request as { question: string; job: { company: string; title: string; description: string } };
+    expect(draftReq.job.company).toBe("");
+    expect(draftReq.job.title).toBe("");
+    expect(draftReq.job.description).toContain("Build reliable Go services");
+    expect(draftReq.job.description).toContain("https://acme.example/careers");
+    for (const leaked of ["Zqjarvisgiven", "Zqjarvisfamily", "742 Evergreen Terrace", "zqjarvislink", "zqjarvishandle", "zqjarvissite"]) {
+      expect(draftReq.job.description).not.toContain(leaked);
+    }
+    expect(() => buildDraftRequest("Why Acme, Zqjarvisgiven?", dirtyJob, undefined, 0, loaded.idents)).toThrow();
+    expect(() => buildDraftRequest("Confirm https://linkedin.com/in/zqjarvislink", dirtyJob, undefined, 0, loaded.idents)).toThrow();
+
+    const suggestReq = buildSuggestRequest([
+      { id: "q1", label: "Why Acme?", kind: "textarea" },
+      { id: "q2", label: "Hello Zqjarvisgiven, why this role?", kind: "textarea" },
+      { id: "q3", label: "Pick profile", kind: "choice", options: ["Yes", "https://github.com/zqjarvishandle"] },
+      { id: "q4", label: "Pick address", kind: "choice", options: ["Yes", "742 Evergreen Terrace"] },
+      { id: "q5", label: "Have you built Go services?", kind: "choice", options: ["Yes", "No"] },
+    ], dirtyJob, loaded.idents);
+    expect(suggestReq.fields.map(f => f.id)).toEqual(["q1", "q5"]);
+    expect(suggestReq.job.company).toBe("");
+    expect(suggestReq.job.title).toBe("");
+    for (const leaked of ["Zqjarvisgiven", "Zqjarvisfamily", "742 Evergreen Terrace", "zqjarvislink", "zqjarvishandle", "zqjarvissite"]) {
+      expect(suggestReq.job.description).not.toContain(leaked);
+    }
+  });
+
+  test("loadPrivacyIdents fails closed when Jarvis is unreachable and uses bank-only when Jarvis is absent", async () => {
+    const { loadPrivacyIdents } = await import("../src/privacy");
+    const unreachable = await loadPrivacyIdents(bank, async () => ({ status: "not_run", note: "jarvis down" }));
+    expect(unreachable).toEqual({ ok: false, note: "jarvis down" });
+
+    const rejected = await loadPrivacyIdents(bank, async () => { throw new Error("timeout"); });
+    expect(rejected.ok).toBe(false);
+
+    const absent = await loadPrivacyIdents(bank, async () => ({ status: "not_run", absent: true, note: "unsupported" }));
+    expect(absent.ok).toBe(true);
+    if (!absent.ok) return;
+    expect(isPersonalQuestion("Why Acme, Jordan Rivera?", absent.idents)).toBe(true);
+  });
+
+  test("content.ts wires fail-closed Jarvis contact loading into askDraft, draftJob, suggestAll, and resumeOffer", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const src = readFileSync(join(import.meta.dir, "../src/content.ts"), "utf8");
+    const slice = (start: string, end: string) => {
+      const a = src.indexOf(start);
+      const b = src.indexOf(end, a + start.length);
+      if (a < 0 || b < 0) throw new Error(`missing slice ${start} .. ${end}`);
+      return src.slice(a, b);
+    };
+    const askDraftSrc = slice("async function askDraft(", "async function startDraft(");
+    expect(askDraftSrc).toContain("loadPagePrivacyIdents(");
+    expect(askDraftSrc).toContain("if (!loaded.ok)");
+
+    const draftJobSrc = slice("async function draftJob(", "const suggestNotes =");
+    expect(draftJobSrc).toContain("loadPagePrivacyIdents(");
+    expect(draftJobSrc).toContain("buildDraftRequest(question, job, maxWords, attempt, idents)");
+
+    const suggestAllSrc = slice("async function suggestAll(", "async function fillChoice(");
+    expect(suggestAllSrc).toContain("loadPagePrivacyIdents(");
+    expect(suggestAllSrc).toContain("if (!loaded.ok)");
+    expect(suggestAllSrc).toContain("buildSuggestRequest(fields, job, idents)");
+
+    const resumeOfferSrc = slice("const resumeOffer = createResumeOffer(", "find: async () =>");
+    expect(resumeOfferSrc).toContain("loadIdents: () => loadPagePrivacyIdents(");
+  });
 });

@@ -2,6 +2,7 @@
 // The background worker is the only writer to storage.
 import { isRecord } from "./guards";
 import { scrubContactTokens } from "./legal";
+import { holdsIdentifying } from "./privacy";
 import type { Bank, FieldInfo, Settings } from "./types";
 import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
@@ -546,13 +547,26 @@ const SANITIZE_SKIP_KEYS: ReadonlySet<string> = new Set([
   "id", "kind", "provider", "state", "via", "updated_at", "url", "key",
 ]);
 
-function sanitizeValue(v: unknown, skipKeys: ReadonlySet<string>): unknown {
-  if (typeof v === "string") return scrubContactTokens(v);
-  if (Array.isArray(v)) return v.map(item => sanitizeValue(item, skipKeys));
+function sanitizeString(s: string, idents: readonly string[]): string {
+  if (idents.length === 0) return scrubContactTokens(s);
+  if (!s.includes("\n") && !s.includes("\r")) {
+    return holdsIdentifying(s, idents) ? "" : scrubContactTokens(s);
+  }
+  return s
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .filter(line => !holdsIdentifying(line, idents))
+    .map(line => scrubContactTokens(line))
+    .join("\n");
+}
+
+function sanitizeValue(v: unknown, skipKeys: ReadonlySet<string>, idents: readonly string[]): unknown {
+  if (typeof v === "string") return sanitizeString(v, idents);
+  if (Array.isArray(v)) return v.map(item => sanitizeValue(item, skipKeys, idents));
   if (isRecord(v)) {
     const out: Record<string, unknown> = {};
     for (const [k, val] of Object.entries(v)) {
-      out[k] = skipKeys.has(k) ? val : sanitizeValue(val, skipKeys);
+      out[k] = skipKeys.has(k) ? val : sanitizeValue(val, skipKeys, idents);
     }
     return out;
   }
@@ -561,25 +575,26 @@ function sanitizeValue(v: unknown, skipKeys: ReadonlySet<string>): unknown {
 
 /**
  * Request-boundary sanitizer for direct `draft` messages: strips contact-shaped tokens
- * (emails and phone numbers) from the question and posting before leaving the browser.
+ * (emails and phone numbers) and merged identifying words from the question and posting
+ * before leaving the browser.
  */
-export function sanitizeDraftPayload(question: string, job: JobInfo): { question: string; job: JobInfo } {
+export function sanitizeDraftPayload(question: string, job: JobInfo, idents: readonly string[] = []): { question: string; job: JobInfo } {
   return {
-    question: scrubContactTokens(question),
+    question: sanitizeString(question, idents),
     job: {
-      company: scrubContactTokens(job.company),
-      title: scrubContactTokens(job.title),
-      description: scrubContactTokens(job.description),
+      company: sanitizeString(job.company, idents),
+      title: sanitizeString(job.title, idents),
+      description: sanitizeString(job.description, idents),
     },
   };
 }
 
 /**
- * Request-boundary sanitizer for `jobStart` payloads: strips contact-shaped tokens from
- * outbound request strings before leaving the browser. `resumeJob` carries only a tracked
- * posting key (no page text) and is left intact.
+ * Request-boundary sanitizer for `jobStart` payloads: strips contact-shaped tokens and
+ * merged identifying words from outbound request strings before leaving the browser.
+ * `resumeJob` carries only a tracked posting key (no page text) and is left intact.
  */
-export function sanitizeJobStartPayload(kind: JobKind, request: object): object {
+export function sanitizeJobStartPayload(kind: JobKind, request: object, idents: readonly string[] = []): object {
   if (kind === "resumeJob") return request;
-  return sanitizeValue(request, SANITIZE_SKIP_KEYS) as object;
+  return sanitizeValue(request, SANITIZE_SKIP_KEYS, idents) as object;
 }

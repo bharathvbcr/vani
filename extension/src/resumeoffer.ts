@@ -54,6 +54,11 @@ export interface OfferDeps {
    * page is showing the PDF itself.
    */
   open(r: Extract<ResumeFetch, { ok: true }>): Promise<{ error?: string }>;
+  /**
+   * Load merged identifying words (bank + Jarvis contacts) before building a stateless resume.
+   * Fails closed if Jarvis is configured and unreachable; succeeds with bank-only words when absent.
+   */
+  loadIdents?(): Promise<{ ok: true; idents: readonly string[] } | { ok: false; note: string }>;
 }
 
 export const OFFER_TEXT =
@@ -156,7 +161,21 @@ export function createResumeOffer(d: OfferDeps) {
         if (key) {
           job = { kind: "resumeJob", request: buildResumeJobRequest(key) };
         } else {
-          try { job = { kind: "resume", request: buildResumeRequest(d.job()) }; } catch (e) {
+          let idents: readonly string[] = [];
+          if (d.loadIdents) {
+            let loaded: { ok: true; idents: readonly string[] } | { ok: false; note: string };
+            try {
+              loaded = await d.loadIdents();
+            } catch (e) {
+              loaded = { ok: false, note: e instanceof Error ? e.message : String(e) };
+            }
+            if (!loaded.ok) {
+              ask(`Cannot build a resume here: could not read your Jarvis contacts (${loaded.note}).${notSaved}`, ["choose", "dismiss"]);
+              return;
+            }
+            idents = loaded.idents;
+          }
+          try { job = { kind: "resume", request: buildResumeRequest(d.job(), idents) }; } catch (e) {
             ask(`Cannot build one here: ${e instanceof Error ? e.message : String(e)}.${notSaved}`, ["choose", "dismiss"]);
             return;
           }

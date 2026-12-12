@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
 	"github.com/bharathvbcr/Vani/internal/resume"
 	"github.com/bharathvbcr/Vani/internal/rkbresume"
@@ -206,12 +207,17 @@ func (e *env) resumeConfig(ctx context.Context, withModel bool) (resumeWiring, e
 	if err != nil {
 		return resumeWiring{}, coded(codeConfig, "resume: %v", err)
 	}
+	jarvisStrings, err := loadJarvisOwnerStrings(ctx)
+	if err != nil {
+		return resumeWiring{}, coded(jarvisio.CodeUnavailable, "resume: %v", err)
+	}
 	rc := rkbresume.Config{
 		RKB: cfg.KB.RKB, CodeRoot: cfg.KB.CodeRoot, Bank: cfg.KB.Bank,
 		Selections: cfg.KB.Selections, BaseSelection: cfg.KB.BaseSelection,
-		VMReport: vmReport,
-		Runner:   resumeRunner,
-		MaxPDF:   maxResumePDF,
+		VMReport:          vmReport,
+		Runner:            resumeRunner,
+		MaxPDF:            maxResumePDF,
+		ExtraOwnerStrings: jarvisStrings,
 	}
 	// Builds are exclusive per state dir, and their temp folders swept.
 	rc.WorkDir, rc.LockDir = filepath.Join(e.stateDir, "resumes", ".tmp"), e.stateDir

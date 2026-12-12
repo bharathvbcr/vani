@@ -364,3 +364,56 @@ describe("the one-click recent resume", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("stateless resume privacy boundary", () => {
+  test("scrubs bank and Jarvis identifying words from stateless build requests", async () => {
+    const { mergedIdentifyingWords } = await import("../src/privacy");
+    const idents = mergedIdentifyingWords(null, {
+      given_name: "Zqjarvisgiven",
+      family_name: "Zqjarvisfamily",
+      website: "https://zqjarvissite.example",
+    });
+    const h = harness({
+      job: () => ({
+        company: "Acme for Zqjarvisgiven",
+        title: "Staff Engineer",
+        description: [
+          "Design distributed Go services.",
+          "Logged in as Zqjarvisgiven Zqjarvisfamily (https://zqjarvissite.example).",
+          "Remote-friendly engineering team.",
+        ].join("\n"),
+      }),
+      loadIdents: async () => ({ ok: true, idents }),
+    });
+    await h.offer.build();
+    expect(h.requests.length).toBe(1);
+    const req = h.requests[0]!.request as { job: { company: string; title: string; description: string } };
+    expect(req.job.company).toBe("");
+    expect(req.job.title).toBe("Staff Engineer");
+    expect(req.job.description).toContain("Design distributed Go services.");
+    expect(req.job.description).toContain("Remote-friendly engineering team.");
+    expect(req.job.description).not.toContain("Zqjarvisgiven");
+    expect(req.job.description).not.toContain("Zqjarvisfamily");
+    expect(req.job.description).not.toContain("zqjarvissite.example");
+  });
+
+  test("fails closed on stateless builds when Jarvis contacts cannot be read", async () => {
+    const h = harness({
+      loadIdents: async () => ({ ok: false, note: "the check did not run" }),
+    });
+    await h.offer.build();
+    expect(h.requests.length).toBe(0);
+    expect(h.saves.length + h.attached.length).toBe(0);
+    expect(h.log.at(-1)).toMatch(/could not read your Jarvis contacts/);
+    expect(h.asked.at(-1)).toEqual(["choose", "dismiss"]);
+  });
+
+  test("fails closed when loadIdents throws", async () => {
+    const h = harness({
+      loadIdents: async () => { throw new Error("jarvis timed out"); },
+    });
+    await h.offer.build();
+    expect(h.requests.length).toBe(0);
+    expect(h.log.at(-1)).toMatch(/could not read your Jarvis contacts \(jarvis timed out\)/);
+  });
+});

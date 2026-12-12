@@ -202,3 +202,24 @@ func TestScrubRedactsWholeContactWhenOwnerStringOverlapsIt(t *testing.T) {
 		t.Errorf("ScrubFrames leaked the local part: %q", got)
 	}
 }
+
+func TestScrubberRetainsShortOwnerStringPastPreviousCap(t *testing.T) {
+	// Combine more than 64 long letterhead/contact strings with a short 3-rune
+	// Jarvis first name so we verify maxOwnerScrubItems does not truncate short
+	// critical owner strings when letterhead + Jarvis values are merged.
+	owners := make([]string, 0, 80)
+	for i := 0; i < 72; i++ {
+		owners = append(owners, "long-letterhead-segment-number-"+string(rune('a'+i%26))+string(rune('a'+(i/26)%26))+"-extra-padding-for-sort-order")
+	}
+	owners = append(owners, "Zoe", "Zqjarvishandle")
+
+	sc := NewScrubber(owners)
+	in := "Welcome Zoe, please verify Zqjarvishandle for the role."
+	got := sc.Scrub(in)
+	for _, forbidden := range []string{"Zoe", "Zqjarvishandle"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("Scrub dropped %q past 64 owner items: %q", forbidden, got)
+		}
+	}
+}
+

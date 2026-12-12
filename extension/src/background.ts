@@ -19,7 +19,9 @@ import { type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, sim
 import { ACCEPT, FILL_BUSY, type FanOut, type FrameStore, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
-import { createDrafter, draftHelp } from "./draft";
+import { DRAFT_HELP, createDrafter, draftHelp } from "./draft";
+import { readGet } from "./contacts";
+import { isPersonalQuestion, loadPrivacyIdents } from "./privacy";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey } from "./applied";
 import { type FindRow, parseFindRow } from "./jobrow";
 import { createFindCache, isFindFailure } from "./jobfind";
@@ -121,6 +123,34 @@ function contactsImported(reply: unknown): boolean {
   const r = replyRecord(reply);
   if (r === null || typeof r.code === "string" || typeof r.error === "string") return false;
   return Array.isArray(r.stored) ? r.stored.length > 0 : r.stored === true;
+}
+
+/** Bounded total budget for reading Jarvis contacts at the background privacy boundary. */
+const PRIVACY_CONTACTS_BUDGET_MS = 15_000;
+
+/**
+ * Load the local bank and Jarvis contacts for outbound request scrubbing in the background worker.
+ * Fails closed if the bank cannot be read or if Jarvis is configured and unreachable;
+ * succeeds with bank-only identifying words when Jarvis is absent. Contact values are never logged.
+ */
+async function loadBackgroundPrivacyIdents(): Promise<{ ok: true; idents: string[] } | { ok: false; note: string }> {
+  let held: Bank;
+  try {
+    held = await loadBank();
+  } catch {
+    return { ok: false, note: "the answer bank could not be read" };
+  }
+  const until = Date.now() + PRIVACY_CONTACTS_BUDGET_MS;
+  const loaded = await loadPrivacyIdents(held, async key => {
+    if (contactsUnsupported) return readGet(contactsUnsupported);
+    const remaining = until - Date.now();
+    if (remaining <= 0) return { status: "not_run", note: "timed out" };
+    const reply = await native({ op: "contacts", request: { op: "get", key } }, Math.min(8_000, remaining));
+    if (isContactsUnsupported(reply)) contactsUnsupported = reply;
+    return readGet(reply);
+  });
+  if (!loaded.ok) return loaded;
+  return { ok: true, idents: loaded.idents };
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -1097,12 +1127,17 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "draft": {
       // Messages cross a trust boundary (a compromised page can't send these,
       // but a buggy content script can): re-check the shape here and scrub
-      // contact-shaped tokens before leaving the browser.
+      // contact-shaped tokens and bank + Jarvis identifying words before leaving the browser.
+      const loaded = await loadBackgroundPrivacyIdents();
+      if (!loaded.ok) return { ok: false, code: "unreachable", error: `Draft cancelled: could not read your Jarvis contacts (${loaded.note}).` };
+      const question = str(msg.question);
+      if (isPersonalQuestion(question, loaded.idents)) return { ok: false, code: "not_drafted", error: DRAFT_HELP.not_drafted };
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
-      const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
+      const safe = sanitizeDraftPayload(question, { company: str(job.company), title: str(job.title), description: str(job.description) }, loaded.idents);
       const r = await draft(safe.question, safe.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
-        typeof msg.attempt === "number" ? msg.attempt : 0);
+        typeof msg.attempt === "number" ? msg.attempt : 0,
+        loaded.idents);
       // The user sees our explanation; the host's own text is kept only where it adds detail.
       if (!r.ok && r.code !== "provider" && r.code !== "bad_request") return { ...r, error: draftHelp(r) };
       return r;
@@ -1110,7 +1145,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
-      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) });
+      if (msg.kind === "resumeJob") return native({ op: "jobStart", kind: msg.kind, request: msg.request });
+      const loaded = await loadBackgroundPrivacyIdents();
+      if (!loaded.ok) return { error: `Could not read your Jarvis contacts (${loaded.note}).`, code: "jarvis_unavailable" };
+      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request, loaded.idents) });
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
