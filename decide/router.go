@@ -16,6 +16,20 @@ import (
 // the rest of the process; retrying cannot help.
 var ErrAuth = errors.New("decide: backend credentials rejected")
 
+// DetailPrivacyRefused is the SlotReading.Detail prefix for a privacy refusal.
+// When a backend returns Refused with this detail, the Router stops fallback
+// for that slot so a refused question never reaches a subsequent backend.
+const DetailPrivacyRefused = "privacy_refused"
+
+func isPrivacyRefusal(rd SlotReading) bool {
+	if rd.Reading != Refused {
+		return false
+	}
+	return rd.Detail == DetailPrivacyRefused ||
+		strings.HasPrefix(rd.Detail, DetailPrivacyRefused+":") ||
+		strings.HasPrefix(rd.Detail, DetailPrivacyRefused+";")
+}
+
 // RouterAnswer is the Router's merged result. Answer.Slots carry each slot's
 // reading with Detail "backend=<name>"; SlotBackend repeats that as a map for
 // callers that do not want to parse Detail.
@@ -247,6 +261,9 @@ func (r *Router) Route(ctx context.Context, q Question) (RouterAnswer, error) {
 			owner[s.Name] = b.Name()
 			if rd.Reading == Answered {
 				got = true
+				continue
+			}
+			if isPrivacyRefusal(rd) {
 				continue
 			}
 			still = append(still, s)

@@ -79,6 +79,11 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 	return &Scrubber{ownerRE: regexp.MustCompile(`(?i)` + strings.Join(parts, "|"))}
 }
 
+// HasOwner reports whether text matches any configured owner identity string.
+func (s *Scrubber) HasOwner(text string) bool {
+	return s != nil && s.ownerRE != nil && s.ownerRE.MatchString(text)
+}
+
 // Scrub redacts contact shapes and owner header strings from untrusted text.
 // It is idempotent: Scrub(Scrub(x)) == Scrub(x).
 func (s *Scrubber) Scrub(text string) string {

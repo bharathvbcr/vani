@@ -436,3 +436,45 @@ func TestBackendsListsTheChainInOrder(t *testing.T) {
 		t.Fatal("empty router lists backends")
 	}
 }
+
+func TestRouterPrivacyRefusalStopsFallback(t *testing.T) {
+	privacyRefuser := &fakeBackend{name: "first", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		slots := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			slots[s.Name] = SlotReading{Reading: Refused, Detail: DetailPrivacyRefused}
+		}
+		return Answer{Backend: "first", Slots: slots}, nil
+	}}
+	second := answering("second", map[string]string{"a": "a1", "b": "b1"})
+	ra, err := NewRouter(privacyRefuser, second).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.callCount() != 0 {
+		t.Fatalf("second backend was called %d times after privacy refusal, want 0", second.callCount())
+	}
+	for _, name := range []string{"a", "b"} {
+		got := ra.Slots[name]
+		if got.Reading != Refused || got.Detail != DetailPrivacyRefused+";backend=first" {
+			t.Errorf("%s = %+v, want Refused with privacy_refused;backend=first", name, got)
+		}
+	}
+
+	// Non-privacy refusals (such as task_not_trained) still fall through.
+	normalRefuser := &fakeBackend{name: "lappi", serves: true, fn: func(_ context.Context, q Question) (Answer, error) {
+		slots := make(map[string]SlotReading, len(q.Slots))
+		for _, s := range q.Slots {
+			slots[s.Name] = SlotReading{Reading: Refused, Detail: "task_not_trained"}
+		}
+		return Answer{Backend: "lappi", Slots: slots}, nil
+	}}
+	fallback := answering("jev", map[string]string{"a": "a2", "b": "b2"})
+	ra, err = NewRouter(normalRefuser, fallback).Route(context.Background(), twoSlots())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.callCount() != 1 || ra.Slots["a"].Value != "a2" || ra.Slots["b"].Value != "b2" {
+		t.Fatalf("normal Refused did not fall through: calls=%d slots=%+v", fallback.callCount(), ra.Slots)
+	}
+}
+

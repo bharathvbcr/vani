@@ -94,16 +94,12 @@ var (
 			if err != nil {
 				return nil, err
 			}
-			jc, err := w.decisionJev(jev.Config{
+			jb, err := w.newDecisionBackend(ctx, jev.Config{
 				Descriptions: kbmatch.Descriptions(),
 				Instructions: kbmatch.Instructions(),
 				Spend:        spend,
 				SpendKey:     openRouterSpendKey,
-			}, kbmatchEndpoint)
-			var jb *jev.Backend
-			if err == nil {
-				jb, err = jev.New(jc, d)
-			}
+			}, kbmatchEndpoint, d)
 			if err != nil {
 				return nil, fmt.Errorf("decision model: %w", err)
 			}

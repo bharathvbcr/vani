@@ -151,8 +151,9 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 // when configured, then the LLM. Lappi is not trained on this
 // task and the local model is only ever a shadow, so neither is asked.
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
+	ctx := context.Background()
 	var backends []decide.Backend
-	backends = append(backends, logErrors(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), w.warnf, nil))
+	backends = append(backends, logErrors(w.newFMBackend(ctx, fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), w.warnf, nil))
 	if w.cfg.DecisionConfigured() {
 		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
@@ -162,15 +163,11 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 		if err != nil {
 			return nil, err
 		}
-		jc, err := w.decisionJev(jev.Config{
+		jb, err := w.newDecisionBackend(ctx, jev.Config{
 			Descriptions: fieldtriage.Descriptions(),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
-		}, "")
-		var jb *jev.Backend
-		if err == nil {
-			jb, err = jev.New(jc, d)
-		}
+		}, "", d)
 		if err != nil {
 			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
 		} else {
@@ -181,6 +178,6 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm backend: %w", err)
 	}
-	backends = append(backends, logErrors(lb, w.warnf, nil))
+	backends = append(backends, logErrors(w.wrapDecisionBackend(ctx, lb), w.warnf, nil))
 	return decide.NewRouter(backends...), nil
 }

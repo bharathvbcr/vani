@@ -1,12 +1,21 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/contacts"
+	"github.com/bharathvbcr/Vani/internal/cover"
+	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jobcategory"
+	"github.com/bharathvbcr/Vani/internal/track"
+	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
 
@@ -59,6 +68,80 @@ func (w *wired) decisionJev(c jev.Config, endpoint string) (jev.Config, error) {
 	}
 	c.Key = key
 	return c, nil
+}
+
+// jarvisScrubTimeout bounds reading available Jarvis catalog entries once per
+// wired host instance for decision-transport scrubbing.
+const jarvisScrubTimeout = 5 * time.Second
+
+// decisionScrubConfig loads owner identity strings once per wired host
+// instance from track.LoadWords, cover.LetterheadLines, and available Jarvis
+// catalog entries. Raw owner strings are never logged.
+func (w *wired) decisionScrubConfig(ctx context.Context) llmbackend.ScrubBackendConfig {
+	w.ownerOnce.Do(func() {
+		var cfg llmbackend.ScrubBackendConfig
+		if words, err := track.LoadWords(track.Dir(w.cfg, w.stateDir)); err != nil {
+			if w.warn != nil {
+				w.warnf("decision scrub: %v", err)
+			}
+		} else if owner := words.OwnerOnly(); owner.Personal {
+			cfg.HasOwner = func(s string) bool { return len(owner.Found(s)) > 0 }
+			cfg.ScrubOwner = func(s string) string {
+				out, _ := owner.Redact(s)
+				return out
+			}
+		}
+		if lines := cover.LetterheadLines(w.cfg.KB.BaseSelection, w.cfg.KB.Bank); len(lines) > 0 {
+			cfg.OwnerStrings = append(cfg.OwnerStrings, lines...)
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		jctx, cancel := context.WithTimeout(ctx, jarvisScrubTimeout)
+		defer cancel()
+		if cat := openCatalog(); cat != nil {
+			if keys, err := cat.List(jctx); err == nil {
+				seen := map[string]bool{}
+				for _, k := range keys {
+					if !contacts.Known(k) || seen[k] {
+						continue
+					}
+					seen[k] = true
+					if val, err := cat.Get(jctx, k); err == nil && strings.TrimSpace(val) != "" {
+						cfg.OwnerStrings = append(cfg.OwnerStrings, val)
+					}
+				}
+			}
+		}
+		w.ownerScrub = cfg
+	})
+	return w.ownerScrub
+}
+
+// wrapDecisionBackend wraps b in a ScrubbingBackend configured with this
+// wired host's owner identity strings.
+func (w *wired) wrapDecisionBackend(ctx context.Context, b decide.Backend) decide.Backend {
+	return llmbackend.NewScrubbingBackend(b, w.decisionScrubConfig(ctx))
+}
+
+// newDecisionBackend configures and constructs a jev.Backend wrapped in
+// ScrubbingBackend so every command that builds a decision client via
+// decisionJev inherits transport privacy protection automatically.
+func (w *wired) newDecisionBackend(ctx context.Context, c jev.Config, endpoint string, d egress.Doer) (decide.Backend, error) {
+	jc, err := w.decisionJev(c, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	jb, err := jev.New(jc, d)
+	if err != nil {
+		return nil, err
+	}
+	return w.wrapDecisionBackend(ctx, jb), nil
+}
+
+// newFMBackend constructs an fmbackend.Backend wrapped in ScrubbingBackend.
+func (w *wired) newFMBackend(ctx context.Context, c fmbackend.Config) decide.Backend {
+	return w.wrapDecisionBackend(ctx, fmbackend.New(c))
 }
 
 // triageInstructions is the per-slot question map for the run's unified

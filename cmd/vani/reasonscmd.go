@@ -221,16 +221,12 @@ func (w *wired) notes(d egress.Doer, capUSD *decide.DailyCap) (pipeline.Explaine
 	if capUSD != nil {
 		spend = capUSD
 	}
-	jc, err := w.decisionJev(jev.Config{
+	jb, err := w.newDecisionBackend(context.Background(), jev.Config{
 		Descriptions: c.Descriptions(),
 		Instructions: jdreasons.Instructions(),
 		Spend:        spend,
 		SpendKey:     openRouterSpendKey,
-	}, notesEndpoint)
-	var jb *jev.Backend
-	if err == nil {
-		jb, err = jev.New(jc, d)
-	}
+	}, notesEndpoint, d)
 	if err != nil {
 		msg := fmt.Sprintf("notes paused: %v", err)
 		w.warnf("%s", msg)

@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -18,9 +22,11 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/jdreasons"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/Vani/internal/vault"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -304,5 +310,208 @@ func TestTriageInstructionsPerProvider(t *testing.T) {
 			t.Errorf("slot %s sent %q", name, qq.Instructions)
 		}
 		asked[qq.Instructions] = true
+	}
+}
+
+// Every production jev.New and fmbackend.New call in cmd/vani/ must live in
+// one of the centralized scrubbing constructors (decisionwire.go's
+// newDecisionBackend/newFMBackend or wire.go's localBackendNamedWithScrub) and
+// wrap the backend in ScrubbingBackend.
+func TestEveryDecisionBackendIsWrapped(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	allowedJev := map[string]string{
+		"decisionwire.go": "newDecisionBackend",
+		"wire.go":         "localBackendNamedWithScrub",
+	}
+	allowedFM := map[string]string{
+		"decisionwire.go": "newFMBackend",
+	}
+	foundJev := 0
+	foundFM := 0
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			hasWrap := false
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if sel.Sel.Name == "wrapDecisionBackend" || sel.Sel.Name == "NewScrubbingBackend" || sel.Sel.Name == "WrapBackend" {
+					hasWrap = true
+				}
+				return true
+			})
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				ident, ok := sel.X.(*ast.Ident)
+				if !ok || sel.Sel.Name != "New" {
+					return true
+				}
+				switch ident.Name {
+				case "jev":
+					foundJev++
+					if allowedJev[name] != fn.Name.Name {
+						t.Errorf("%s:%s calls jev.New directly; use w.newDecisionBackend", name, fn.Name.Name)
+					} else if !hasWrap {
+						t.Errorf("%s:%s calls jev.New without wrapping in ScrubbingBackend", name, fn.Name.Name)
+					}
+				case "fmbackend":
+					foundFM++
+					if allowedFM[name] != fn.Name.Name {
+						t.Errorf("%s:%s calls fmbackend.New directly; use w.newFMBackend", name, fn.Name.Name)
+					} else if !hasWrap {
+						t.Errorf("%s:%s calls fmbackend.New without wrapping in ScrubbingBackend", name, fn.Name.Name)
+					}
+				}
+				return true
+			})
+		}
+	}
+	if foundJev == 0 || foundFM == 0 {
+		t.Fatalf("expected to inspect production constructors: foundJev=%d foundFM=%d", foundJev, foundFM)
+	}
+}
+
+type countingCatalog struct {
+	fakeCatalog
+	listCalls int
+}
+
+func (c *countingCatalog) List(ctx context.Context) ([]string, error) {
+	c.listCalls++
+	return c.fakeCatalog.List(ctx)
+}
+
+// A wired host loads owner identity strings once from track.LoadWords,
+// cover.LetterheadLines, and available Jarvis catalog entries, refuses PII on
+// form-label tasks with zero outbound HTTP requests, and scrubs PII on non-form
+// tasks.
+func TestDecisionWireLoadsOwnerIdentityOnceAndProtectsTransport(t *testing.T) {
+	w := providerWired(t, config.DecisionOpenRouter)
+	t.Setenv("OPENROUTER_API_KEY", providerKeySentinel)
+
+	// 1. track.LoadWords source
+	tdir := track.Dir(w.cfg, w.stateDir)
+	if err := os.MkdirAll(tdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tdir, track.WordsFile), []byte("ZephyrOwnerTerm\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. cover.LetterheadLines source
+	basePath := filepath.Join(t.TempDir(), "base.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":{"lines":["Jordan Rivera | San Francisco, CA"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.cfg.KB.BaseSelection = basePath
+
+	// 3. Jarvis catalog source
+	cat := &countingCatalog{
+		fakeCatalog: fakeCatalog{
+			keys: []string{"given_name", "phone", "website"},
+			text: map[string]string{
+				"given_name": "JarvisAlias",
+				"phone":      "415-555-0199",
+				"website":    "https://jarvis-owner.example.dev",
+			},
+		},
+	}
+	prevCat := openCatalog
+	openCatalog = func() catalog { return cat }
+	t.Cleanup(func() { openCatalog = prevCat })
+
+	spy := &recordingDoer{body: `{"answers":{"kind":{"choice":"essay","confidence":0.9},"key":{"choice":"email","confidence":0.9},"work_mode":{"choice":"remote","confidence":0.9}},"usage":{"input_tokens":10,"total_input_tokens":10}}`}
+	ctx := context.Background()
+
+	// Build two backends on the same wired host: owner identity must load once.
+	b1, err := w.newDecisionBackend(ctx, jev.Config{}, "", spy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b1.(*llmbackend.ScrubbingBackend); !ok {
+		t.Fatalf("newDecisionBackend returned %T, want *llmbackend.ScrubbingBackend", b1)
+	}
+	b2, err := w.newDecisionBackend(ctx, jev.Config{}, "", spy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b2
+	if cat.listCalls != 1 {
+		t.Fatalf("Jarvis catalog List called %d times, want 1 (loaded once per wired host)", cat.listCalls)
+	}
+
+	// Form-label tasks with PII from any of the three sources or contact shapes must send 0 HTTP requests.
+	for _, label := range []string{
+		"Confirm ada@example.com",
+		"Call 415-555-0199",
+		"Visit https://example.com/cv",
+		"About ZephyrOwnerTerm",
+		"Why Jordan Rivera?",
+		"Notes for JarvisAlias",
+	} {
+		q := fieldtriage.Question(fieldtriage.Field{ID: "f1", Label: label, Kind: fieldtriage.KindText})
+		ans, err := b1.Decide(ctx, q)
+		if err != nil {
+			t.Fatalf("form label %q err: %v", label, err)
+		}
+		rd := ans.Slots[fieldtriage.Slot]
+		if rd.Reading != decide.Refused || rd.Detail != decide.DetailPrivacyRefused {
+			t.Errorf("form label %q: got %+v, want Refused/%s", label, rd, decide.DetailPrivacyRefused)
+		}
+	}
+	if len(spy.reqs) != 0 {
+		t.Fatalf("HTTP spy received %d requests for refused PII form labels, want 0", len(spy.reqs))
+	}
+
+	// Non-form task scrubs all owner identity strings and contact shapes before sending.
+	jdQ := decide.Question{
+		Task:    "career.jd_triage",
+		Prompt:  "Classify work mode.",
+		Context: []byte("Contact hr@acme.example or 415-555-0199. Owner: Jordan Rivera, ZephyrOwnerTerm, JarvisAlias."),
+		Slots:   []decide.Slot{{Name: "work_mode", Options: []string{"remote", "onsite"}}},
+	}
+	ans, err := b1.Decide(ctx, jdQ)
+	if err != nil || ans.Slots["work_mode"].Reading != decide.Answered {
+		t.Fatalf("non-form task: err=%v ans=%+v", err, ans)
+	}
+	if len(spy.bodies) != 1 {
+		t.Fatalf("HTTP spy bodies = %d, want 1", len(spy.bodies))
+	}
+	sent := string(spy.bodies[0])
+	for _, secret := range []string{"hr@acme.example", "415-555-0199", "Jordan Rivera", "ZephyrOwnerTerm", "JarvisAlias"} {
+		if strings.Contains(sent, secret) {
+			t.Errorf("non-form outbound payload leaked %q: %s", secret, sent)
+		}
+	}
+	if !strings.Contains(sent, llmbackend.RedactedMask) {
+		t.Errorf("non-form outbound payload missing %q: %s", llmbackend.RedactedMask, sent)
 	}
 }

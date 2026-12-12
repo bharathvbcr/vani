@@ -247,6 +247,10 @@ type wired struct {
 	keychains map[string]*keychainCache
 	// live is shared with App. Nil on a wired value a test built by hand.
 	live *liveNote
+	// ownerOnce loads owner identity strings once per wired host instance for
+	// decision-transport scrubbing (decisionScrubConfig).
+	ownerOnce  sync.Once
+	ownerScrub llmbackend.ScrubBackendConfig
 }
 
 // runReport is what the last runOnce left for the run record.
@@ -307,6 +311,10 @@ func localBackend(l *config.Local, endpoint string) (decide.Backend, error) {
 // localBackendNamed is localBackend under an explicit backend name, for callers
 // (`vani bench`) whose backend name never reaches the ledger.
 func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, error) {
+	return localBackendNamedWithScrub(l, endpoint, name, llmbackend.ScrubBackendConfig{})
+}
+
+func localBackendNamedWithScrub(l *config.Local, endpoint, name string, scrub llmbackend.ScrubBackendConfig) (decide.Backend, error) {
 	if name == "" {
 		return nil, errors.New("the local model leaves no shadow backend name")
 	}
@@ -328,7 +336,7 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 			instr[f.Slot.Name] = f.Question
 		}
 	}
-	return jev.New(jev.Config{
+	jb, err := jev.New(jev.Config{
 		Name:         name,
 		Endpoint:     endpoint,
 		Model:        l.Model,
@@ -338,6 +346,10 @@ func localBackendNamed(l *config.Local, endpoint, name string) (decide.Backend, 
 		Descriptions: jobcategory.UnifiedDescriptions(),
 		Instructions: instr,
 	}, d)
+	if err != nil {
+		return nil, err
+	}
+	return llmbackend.NewScrubbingBackend(jb, scrub), nil
 }
 
 // runner assembles today's pipeline stages. The LLM pieces are rebuilt per
@@ -370,16 +382,12 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		if err != nil {
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
-		jc, err := w.decisionJev(jev.Config{
+		jb, err := w.newDecisionBackend(ctx, jev.Config{
 			Descriptions: jobcategory.UnifiedDescriptions(),
 			Instructions: triageInstructions(w.cfg.Decide),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
-		}, "")
-		var jb *jev.Backend
-		if err == nil {
-			jb, err = jev.New(jc, d)
-		}
+		}, "", d)
 		if err != nil {
 			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
 		} else {
@@ -464,7 +472,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		if l.Server != nil {
 			endpoint = w.localEndpoint // set by startRun when it started the server
 		}
-		lb, err := localBackend(l, endpoint)
+		lb, err := localBackendNamedWithScrub(l, endpoint, l.BackendName(), w.decisionScrubConfig(ctx))
 		switch {
 		case err != nil && l.Server != nil && !advance:
 			// A pass that asks nothing starts no server (startRun): no endpoint

@@ -239,7 +239,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
 	desc := map[string]map[string]string{contacts.Slot: contacts.Descriptions}
 	var backends []decide.Backend
-	backends = append(backends, fmbackend.New(fmbackend.Config{Descriptions: desc}))
+	backends = append(backends, w.newFMBackend(ctx, fmbackend.Config{Descriptions: desc}))
 	if w.cfg.DecisionConfigured() {
 		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
@@ -251,15 +251,11 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 			if err != nil {
 				return nil, nil, err
 			}
-			jc, err := w.decisionJev(jev.Config{
+			jb, err := w.newDecisionBackend(ctx, jev.Config{
 				Descriptions: desc,
 				Spend:        spend,
 				SpendKey:     openRouterSpendKey,
-			}, "")
-			var jb *jev.Backend
-			if err == nil {
-				jb, err = jev.New(jc, d)
-			}
+			}, "", d)
 			if err != nil {
 				w.warnf("contacts: %s disabled: %v", w.cfg.Decide.ProviderID(), err)
 			} else {
@@ -276,7 +272,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	} else if lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()}); err != nil {
 		w.warnf("contacts: claude is not available: %v", err)
 	} else {
-		claude = slotAsker{lb}
+		claude = slotAsker{w.wrapDecisionBackend(ctx, lb)}
 	}
 	return slotAsker{rt}, claude, nil
 }

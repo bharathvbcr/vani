@@ -160,6 +160,18 @@ func latinByte(b byte, r rune) string {
 	return string(b)
 }
 
+// HasMixedScript reports whether any folded form of s contains a word mixing
+// Latin letters with letters of a script that has Latin lookalikes (Cyrillic,
+// Greek, Armenian, Cherokee, Coptic, Georgian).
+func HasMixedScript(s string) bool {
+	for _, form := range folds(s) {
+		if mixedScript(form) {
+			return true
+		}
+	}
+	return false
+}
+
 // mixedScript reports whether any word of s mixes Latin letters with letters
 // of a script that has Latin lookalikes (Cyrillic, Greek, Armenian, Cherokee,
 // Coptic, Georgian). A person types "Gеnder" with a Cyrillic "е" only to get
