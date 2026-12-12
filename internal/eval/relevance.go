@@ -105,10 +105,10 @@ type BackendRow struct {
 	SparedSeniority   int                             `json:"spared_seniority,omitempty"`
 	MismatchDomain    int                             `json:"mismatch_domain,omitempty"`
 	Scored            int                             `json:"scored"`
-	Count                                    // would_apply among Scored
-	SumP     float64                         `json:"sum_p"`
-	SumSq    float64                         `json:"sum_sq"` // sum of (p - wanted)^2
-	Bins     [reliabilityBins]ReliabilityBin `json:"bins"`
+	Count                                             // would_apply among Scored
+	SumP              float64                         `json:"sum_p"`
+	SumSq             float64                         `json:"sum_sq"` // sum of (p - wanted)^2
+	Bins              [reliabilityBins]ReliabilityBin `json:"bins"`
 }
 
 // Brier is the mean squared error of p as a forecast of "wanted"; ok is false

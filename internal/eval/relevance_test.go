@@ -170,19 +170,19 @@ func TestBuildRelevanceSeparatesSparedSeniorityWithoutDistortingBrier(t *testing
 	lab(m, "p4", "no", "decile:6", 0.5)
 	senRec := func(key, roleFit, seniority, p string) ledger.Record {
 		ann := map[string]string{
-			"triage.role_fit":           roleFit,
-			"triage.role_fit.reading":   "answered",
-			"triage.role_fit.backend":   "d1-ultra",
-			"triage.role_fit.p":         p,
-			"triage.seniority":          seniority,
-			"triage.seniority.reading":  "answered",
-			"triage.seniority.backend":  "d1-ultra",
+			"triage.role_fit":          roleFit,
+			"triage.role_fit.reading":  "answered",
+			"triage.role_fit.backend":  "d1-ultra",
+			"triage.role_fit.p":        p,
+			"triage.seniority":         seniority,
+			"triage.seniority.reading": "answered",
+			"triage.seniority.backend": "d1-ultra",
 		}
 		return mkRec(key, posting.Scored, ann)
 	}
 	recs := []ledger.Record{
 		senRec("p1", "strong_fit", "mid", "0.80"),
-		senRec("p2", "mismatch_seniority", "senior", "0.95"), // spared
+		senRec("p2", "mismatch_seniority", "senior", "0.95"),  // spared
 		senRec("p3", "mismatch_seniority", "manager", "0.95"), // unspared
 		senRec("p4", "mismatch_domain", "senior", "0.95"),     // domain mismatch
 	}

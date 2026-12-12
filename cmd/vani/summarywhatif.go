@@ -68,10 +68,10 @@ type summaryWhatIf struct {
 	DraftTerms int             `json:"draft_terms"`
 	Added      []string        `json:"added"`
 	Removed    []string        `json:"removed"`
-	Semantic whatIfSemantic  `json:"semantic"`
-	Variants []shadowVariant `json:"variants"`
-	Triage   *whatIfTriage   `json:"triage,omitempty"`
-	Error    string          `json:"error,omitempty"`
+	Semantic   whatIfSemantic  `json:"semantic"`
+	Variants   []shadowVariant `json:"variants"`
+	Triage     *whatIfTriage   `json:"triage,omitempty"`
+	Error      string          `json:"error,omitempty"`
 }
 
 // whatIfSemantic is how the semantic arm went. Computed false gives the reason;
