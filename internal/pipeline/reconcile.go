@@ -186,14 +186,25 @@ func (rc *Reconciler) ReconcileWindow(ctx context.Context, b sources.Board, list
 	return rc.reconcile(ctx, b, listed, now, true, shortWindow)
 }
 
+// ReconcileSearchBoard folds a non-windowed multi-employer search board listing
+// (Dice, Himalayas, Adzuna without a recency filter): search results drift
+// across runs even when the underlying roles remain open, so absent postings
+// wait out Liveness.SearchBoardHold (default 7 days) rather than OrdinaryHold
+// (20 hours), and routine search drift never triggers a false mass death. Any
+// existing mass or unreadable mark from an earlier listing is preserved.
+func (rc *Reconciler) ReconcileSearchBoard(ctx context.Context, b sources.Board, listed []posting.Posting, now time.Time) (Summary, error) {
+	return rc.reconcile(ctx, b, listed, now, true, shortSearchBoard)
+}
+
 // shortKind is what a full listing says about the postings it leaves out.
 type shortKind int
 
 const (
-	shortNone       shortKind = iota // it is the board's whole word
-	shortCounted                     // it counted more rows than it listed
-	shortUnreadable                  // ... and some rows it skipped could not be read
-	shortWindow                      // it is a window of the board by design (ReconcileWindow)
+	shortNone        shortKind = iota // it is the board's whole word
+	shortCounted                      // it counted more rows than it listed
+	shortUnreadable                   // ... and some rows it skipped could not be read
+	shortWindow                       // it is a window of the board by design (ReconcileWindow)
+	shortSearchBoard                  // it is a non-windowed multi-employer search board (ReconcileSearchBoard)
 )
 
 // ReconcilePartial folds postings that are part of a board's listing, not the

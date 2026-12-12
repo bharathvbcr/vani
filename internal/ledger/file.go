@@ -410,7 +410,7 @@ func fold(r *Record, e Event, in interner) {
 	}
 	if e.Posting != nil {
 		r.Posting = *e.Posting
-		r.Posting.Company, r.Posting.Location, r.Posting.Department = in.of(r.Posting.Company), in.of(r.Posting.Location), in.of(r.Posting.Department)
+		r.Posting.Company, r.Posting.Location, r.Posting.Department, r.Posting.SourceHost = in.of(r.Posting.Company), in.of(r.Posting.Location), in.of(r.Posting.Department), in.of(r.Posting.SourceHost)
 		r.BodyEvicted = false
 		r.MissedRuns = 0
 	}

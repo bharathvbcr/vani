@@ -93,6 +93,10 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.RemoteOK }
 
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{Windowed: true}
+}
+
 type job struct {
 	// ID is a string ("1137796") in every row seen; a number is read too.
 	ID          json.RawMessage `json:"id"`

@@ -255,9 +255,6 @@ type wired struct {
 	jarvisStrings []string
 	// live is shared with App. Nil on a wired value a test built by hand.
 	live *liveNote
-	// pageSourceFn, when set in tests, builds the careers-page source in place
-	// of pageSource (which requires a real *egress.Client for its CONNECT proxy).
-	pageSourceFn func(context.Context, egress.Doer) (sources.Source, func(), error)
 }
 
 // jarvisOwnerStrings returns the Jarvis contact scrubbing strings for this

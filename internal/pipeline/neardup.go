@@ -621,7 +621,7 @@ func AnnotateNearDuplicates(ctx context.Context, led ledger.Ledger, now time.Tim
 	recs := make([]*dupRec, len(raw))
 	buildRec := func(i int) {
 		r := raw[i]
-		tier := tierOf(r.Key)
+		tier := tierOfPosting(r.Key, r.Posting.SourceHost)
 		pl := parsePlace(r.Posting)
 		recs[i] = &dupRec{
 			rec: r, company: looseCompany(r.Posting.Company),

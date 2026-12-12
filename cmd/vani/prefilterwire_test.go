@@ -138,7 +138,7 @@ func TestReadBoardsOpensAndSavesThePrefilterSample(t *testing.T) {
 	}
 	state := t.TempDir()
 	w := &wired{cfg: cfg, stateDir: state, led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
-	if _, err := w.readBoards(t.Context(), d, prefilterPolicy(), nil); err != nil {
+	if _, err := w.readBoards(t.Context(), SourceDeps{Doer: d}, prefilterPolicy(), nil); err != nil {
 		t.Fatal(err)
 	}
 	w.mu.Lock()

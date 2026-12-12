@@ -32,7 +32,7 @@ func runBoardsOffline(t *testing.T, cfg config.Config, l *ledger.File) (*wired, 
 	})
 	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
 	w.watch(cfg.Watchlist, time.Now())
-	_, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil)
+	_, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil)
 	if err == nil && len(d.URLs()) == 0 {
 		t.Fatal("readBoards did not invoke the injected srctest.Doer")
 	}
@@ -165,7 +165,7 @@ func TestRunReconcilerHasTheConfigsLivenessAndThePendingReopens(t *testing.T) {
 	})
 	w = &wired{cfg: cfg, stateDir: stateDir, led: l, warn: warn, live: &liveNote{}}
 	w.watch(cfg.Watchlist, marked)
-	if _, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+	if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.URLs()) == 0 {

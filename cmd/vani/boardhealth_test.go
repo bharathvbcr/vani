@@ -420,7 +420,7 @@ func TestBoardHealthKeyNormalizationAndLegacyMerge(t *testing.T) {
 	}
 	_ = goneAdvice("gh", "")
 	_, _ = staleOf(boardHealthDoc{Boards: map[string]boardHealthRec{"gh:": {LastOK: bhNow.Add(-48 * time.Hour)}}}, []sources.Board{emptyBoard}, bhNow)
-	_ = emptyCandidatesOf(boardHealthDoc{Boards: map[string]boardHealthRec{"gh:": {ZeroReads: 2, ZeroSince: bhNow.Add(-48 * time.Hour)}}}, []sources.Board{emptyBoard}, bhNow)
+	_ = evaluateBoardHealth(boardHealthDoc{Boards: map[string]boardHealthRec{"gh:": {ZeroReads: 2, ZeroSince: bhNow.Add(-48 * time.Hour)}}}, []sources.Board{emptyBoard}, nil, true, bhNow)
 
 	// Legacy mixed-case duplicate keys merge deterministically to the newest record.
 	state := t.TempDir()

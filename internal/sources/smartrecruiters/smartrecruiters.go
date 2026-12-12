@@ -218,6 +218,12 @@ func NewWith(d egress.Doer, o Options) (sources.Source, error) {
 
 func (*source) ATS() posting.ATS { return posting.SmartRecruiters }
 
+// Capabilities declares that SmartRecruiters answers an unknown company token
+// the same way as a valid company with zero open postings.
+func (*source) Capabilities() sources.BoardCapabilities {
+	return sources.BoardCapabilities{UnknownReadsEmpty: UnknownCompanyReadsEmpty}
+}
+
 // location is the structured place of a posting, listing and detail alike.
 type location struct {
 	City         string `json:"city"`

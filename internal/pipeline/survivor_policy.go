@@ -35,8 +35,8 @@ func (p survivorPolicy) isProtected(k posting.Key) bool {
 // Digested records where WorkedOn reports owner work retain survivor status.
 // Unworked Digested job-board records return false so employer postings stay
 // live (or reopen) for the digested handoff in AnnotateNearDuplicates.
-func (p survivorPolicy) jobBoardRetainsSurvivor(jbKey posting.Key, jbStatus posting.Status, empKey posting.Key) bool {
-	if tierOf(jbKey) != tierJobBoard {
+func (p survivorPolicy) jobBoardRetainsSurvivor(jbKey posting.Key, jbStatus posting.Status, jbSourceHost string, empKey posting.Key) bool {
+	if tierOfPosting(jbKey, jbSourceHost) != tierJobBoard {
 		return false
 	}
 	if p.isProtected(jbKey) {
@@ -49,13 +49,13 @@ func (p survivorPolicy) jobBoardRetainsSurvivor(jbKey posting.Key, jbStatus post
 }
 
 // identityTier returns the exact-identity survivor tier of an existing open
-// record k (with status) when ranked against rival:
+// record k (with status and its Posting.SourceHost) when ranked against rival:
 //   - tierJobBoard for a job-board record that does not retain immutable
 //     survivor status (unprotected Live/Triaged/Scored, or unworked Digested);
 //   - tierEmployer for an employer record, or a Protected / WorkedOn job-board
 //     record that exact-identity must never outrank or flip.
-func (p survivorPolicy) identityTier(k posting.Key, status posting.Status, rival posting.Key) int8 {
-	if tierOf(k) == tierJobBoard && !p.jobBoardRetainsSurvivor(k, status, rival) {
+func (p survivorPolicy) identityTier(k posting.Key, status posting.Status, sourceHost string, rival posting.Key) int8 {
+	if tierOfPosting(k, sourceHost) == tierJobBoard && !p.jobBoardRetainsSurvivor(k, status, sourceHost, rival) {
 		return tierJobBoard
 	}
 	return tierEmployer

@@ -221,8 +221,8 @@ func urlKeys(p posting.Posting) []string {
 // tierJobBoard for a job-board record that does not retain immutable survivor
 // status (unprotected non-terminal, or unworked Digested), and tierEmployer for
 // an employer record or an owner-protected / worked-on job-board record.
-func identityTier(k posting.Key, status posting.Status, rival posting.Key, policy survivorPolicy) int8 {
-	return policy.identityTier(k, status, rival)
+func identityTier(k posting.Key, status posting.Status, sourceHost string, rival posting.Key, policy survivorPolicy) int8 {
+	return policy.identityTier(k, status, sourceHost, rival)
 }
 
 // twinOf says which existing record the new posting p repeats, and why. now is
@@ -307,7 +307,7 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 	if !ok {
 		return "", false
 	}
-	if !weakKey(p.Key) && tierOf(p.Key) < identityTier(found, idx.info[found].status, p.Key, policy) {
+	if !weakKey(p.Key) && tierOfPosting(p.Key, p.SourceHost) < identityTier(found, idx.info[found].status, idx.info[found].sourceHost, p.Key, policy) {
 		return "", false
 	}
 	return found, true
@@ -319,15 +319,15 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 // job-board records are left untouched here so handoff waits until p is
 // Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
-	if weakKey(p.Key) || tierOf(p.Key) != tierEmployer {
+	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
 	claim, ok := urlClaim(p, idx)
-	if !ok || tierOf(p.Key) >= identityTier(claim, idx.info[claim].status, p.Key, policy) {
+	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTier(claim, idx.info[claim].status, idx.info[claim].sourceHost, p.Key, policy) {
 		return 0, nil
 	}
 	r, ok := l.Get(claim)
-	if !ok || r.Status.Terminal() || policy.isProtected(claim) || policy.jobBoardRetainsSurvivor(claim, r.Status, p.Key) {
+	if !ok || r.Status.Terminal() || policy.isProtected(claim) || policy.jobBoardRetainsSurvivor(claim, r.Status, r.Posting.SourceHost, p.Key) {
 		return 0, nil
 	}
 	evs := []ledger.Event{{
@@ -371,10 +371,10 @@ func crossSurvivor(p posting.Posting, now time.Time, idx *ledgerIndex, policy su
 	if len(cands) == 0 {
 		return "", false
 	}
-	best, bestTier, bestAt := p.Key, tierOf(p.Key), now
+	best, bestTier, bestAt := p.Key, tierOfPosting(p.Key, p.SourceHost), now
 	for _, k := range cands {
 		in := idx.info[k]
-		tier := identityTier(k, in.status, p.Key, policy)
+		tier := identityTier(k, in.status, in.sourceHost, p.Key, policy)
 		if cmp.Or(cmp.Compare(tier, bestTier), in.firstSeen.Compare(bestAt), cmp.Compare(k, best)) < 0 {
 			best, bestTier, bestAt = k, tier, in.firstSeen
 		}
@@ -399,7 +399,7 @@ func markCrossTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, ran
 	seen := map[posting.Key]bool{}
 	for _, k := range crossCandidates(p, idx) {
 		r, ok := l.Get(k)
-		if !ok || r.Status.Terminal() || policy.isProtected(k) || policy.jobBoardRetainsSurvivor(k, r.Status, p.Key) {
+		if !ok || r.Status.Terminal() || policy.isProtected(k) || policy.jobBoardRetainsSurvivor(k, r.Status, r.Posting.SourceHost, p.Key) {
 			continue
 		}
 		evs = append(evs, ledger.Event{V: ledger.SchemaVersion, At: now, Key: k, Status: posting.Duplicate,

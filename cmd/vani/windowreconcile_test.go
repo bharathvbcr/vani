@@ -340,7 +340,7 @@ func TestReadBoardsWindowedAdapterEndToEnd(t *testing.T) {
 	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
 	w.watch(cfg.Watchlist, time.Now())
 
-	counts, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil)
+	counts, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestReadBoardsGoneAdapterStickyAndRecoveryEndToEnd(t *testing.T) {
 		t.Helper()
 		w := &wired{cfg: cfg, stateDir: state, led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
 		w.watch(cfg.Watchlist, time.Now())
-		if _, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+		if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		return w
@@ -435,9 +435,10 @@ func TestReadBoardsGoneAdapterStickyAndRecoveryEndToEnd(t *testing.T) {
 	}
 }
 
-// End-to-end wiring test: when readBoards is given a non-*egress.Client Doer,
-// Apple uses the injected Doer (without constructing a real *egress.Client),
-// and careers-page boards are safely disabled unless pageSourceFn is provided.
+// End-to-end wiring test: when readBoards is given SourceDeps with only an
+// injected Doer, Apple uses that Doer (without constructing a real
+// *egress.Client), and careers-page boards are safely disabled unless a
+// PageFactory is provided.
 func TestReadBoardsAppleAndPageWithInjectedDoer(t *testing.T) {
 	l := newTestLedger(t)
 	cfg := config.Default()
@@ -449,12 +450,12 @@ func TestReadBoardsAppleAndPageWithInjectedDoer(t *testing.T) {
 		return srctest.Reply{Status: 404}, true
 	})
 
-	// Without pageSourceFn: Apple hits srctest.Doer (404 -> BoardNotFound),
+	// Without a PageFactory: Apple hits srctest.Doer (404 -> BoardNotFound),
 	// Page is disabled with a warning and skipped.
 	warn := &bytes.Buffer{}
 	w := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: warn, live: &liveNote{}}
 	w.watch(cfg.Watchlist, time.Now())
-	if _, err := w.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+	if _, err := w.readBoards(context.Background(), SourceDeps{Doer: d}, pipeline.DropPolicy{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.URLs()) == 0 || !strings.Contains(d.URLs()[0], "jobs.apple.com") {
@@ -467,32 +468,25 @@ func TestReadBoardsAppleAndPageWithInjectedDoer(t *testing.T) {
 		t.Fatalf("items = %+v", w.boards.Items)
 	}
 
-	// With pageSourceFn: custom page source receives the injected Doer and is stopped.
-	stopped := false
-	var gotDoer egress.Doer
-	w2 := &wired{
-		cfg:      cfg,
-		stateDir: t.TempDir(),
-		led:      l,
-		warn:     &bytes.Buffer{},
-		live:     &liveNote{},
-		pageSourceFn: func(_ context.Context, doer egress.Doer) (sources.Source, func(), error) {
-			gotDoer = doer
-			return stubSource{ats: posting.Page}, func() { stopped = true }, nil
-		},
-	}
+	// With a PageFactory: the custom page source is used and is stopped.
+	stopped, built := false, 0
+	w2 := &wired{cfg: cfg, stateDir: t.TempDir(), led: l, warn: &bytes.Buffer{}, live: &liveNote{}}
 	w2.watch(cfg.Watchlist, time.Now())
-	if _, err := w2.readBoards(context.Background(), d, pipeline.DropPolicy{}, nil); err != nil {
+	deps := SourceDeps{Doer: d, PageFactory: func(context.Context) (sources.Source, func(), error) {
+		built++
+		return stubSource{ats: posting.Page}, func() { stopped = true }, nil
+	}}
+	if _, err := w2.readBoards(context.Background(), deps, pipeline.DropPolicy{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if gotDoer != d {
-		t.Fatalf("pageSourceFn received doer %T, want injected srctest.Doer", gotDoer)
+	if built != 1 {
+		t.Fatalf("PageFactory called %d times, want 1", built)
 	}
 	if !stopped {
-		t.Fatal("pageSourceFn stop callback was not called")
+		t.Fatal("PageFactory stop callback was not called")
 	}
 	if len(w2.boards.Items) != 2 || w2.boards.Items[1].Outcome != boardRead {
-		t.Fatalf("items with pageSourceFn = %+v", w2.boards.Items)
+		t.Fatalf("items with PageFactory = %+v", w2.boards.Items)
 	}
 }
 

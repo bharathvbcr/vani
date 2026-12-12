@@ -10,7 +10,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
-	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 )
 
 // emptyBoard is a watched board that used to list and now lists none: it read
@@ -50,28 +49,6 @@ func emptyBoardsOf(recs []ledger.Record, tried []boardReport) ([]emptyBoard, int
 	}
 	if len(want) == 0 {
 		return nil, 0
-	}
-	return emptyBoardsForPrefixes(recs, want, order)
-}
-
-// emptyBoardsFromHealth names the boards among cands (watched boards with an
-// active zero-listing streak in health.json) whose ledger records hold dead or
-// mass-held postings. At most maxStaleListed are returned, in watchlist order,
-// with the exact count.
-func emptyBoardsFromHealth(recs []ledger.Record, cands []emptyBoard) ([]emptyBoard, int) {
-	if len(cands) == 0 {
-		return nil, 0
-	}
-	want := make(map[string]*emptyBoard, len(cands))
-	order := make([]string, 0, len(cands))
-	for _, c := range cands {
-		prefix := sources.Board{ATS: posting.ATS(c.ATS), Token: c.Token}.KeyPrefix()
-		if _, dup := want[prefix]; dup {
-			continue
-		}
-		b := c
-		want[prefix] = &b
-		order = append(order, prefix)
 	}
 	return emptyBoardsForPrefixes(recs, want, order)
 }
@@ -122,30 +99,16 @@ func emptyBoardLine(b emptyBoard) string {
 	}
 	line := fmt.Sprintf("%s: lists no postings now but listed some before (%s); remove it from the watchlist if it closed for good",
 		name, strings.Join(parts, ", "))
-	if note := unknownReadsEmptyNote[posting.ATS(b.ATS)]; note != "" {
-		line += "; " + note
+	if sourceCapabilities(posting.ATS(b.ATS)).UnknownReadsEmpty {
+		line += "; " + unknownReadsEmptyNoteText
 	}
 	return line
 }
 
-// unknownReadsEmptyNote is, per ATS whose adapter documents that an unknown
-// board answers HTTP 200 empty like a board with no openings, what an empty
-// board there may also mean. The fact itself is owned by the adapter package
-// (its constant), so a new adapter with the property adds one entry here and
-// nothing else.
-//
-// Parity audit across internal/sources adapters: SmartRecruiters
-// (smartrecruiters.UnknownCompanyReadsEmpty) is the only board-token adapter
-// whose API returns HTTP 200 with totalFound=0 for an unknown company token.
-// All other board-token adapters return HTTP 404 mapped to
-// srcutil.ErrBoardNotFound (verified by TestUnknownReadsEmptyNoteParity).
-var unknownReadsEmptyNote = func() map[posting.ATS]string {
-	m := map[posting.ATS]string{}
-	if smartrecruiters.UnknownCompanyReadsEmpty {
-		m[posting.SmartRecruiters] = "this API answers an unknown company the same way, so the company may have moved to another job board"
-	}
-	return m
-}()
+// unknownReadsEmptyNoteText explains that an ATS whose adapter declares
+// BoardCapabilities.UnknownReadsEmpty answers an unknown board token the same
+// way as a valid board with zero postings.
+const unknownReadsEmptyNoteText = "this API answers an unknown company the same way, so the company may have moved to another job board"
 
 // emptyBoardLines are the lines for a person, bounded by what was kept; count is
 // the exact number.

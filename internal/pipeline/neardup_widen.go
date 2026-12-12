@@ -423,7 +423,7 @@ func markCutTitles(recs []*dupRec, closedRecs []ledger.Record) {
 		}
 	}
 	for _, r := range closedRecs {
-		if tierOf(r.Key) != tierEmployer && titleCutRunes[r.Key.ATS()] != 0 {
+		if tierOfPosting(r.Key, r.Posting.SourceHost) != tierEmployer && titleCutRunes[r.Key.ATS()] != 0 {
 			continue
 		}
 		if co := looseCompany(r.Posting.Company); need[co] != nil {

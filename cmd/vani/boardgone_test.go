@@ -93,18 +93,15 @@ func TestEmptyBoardLineSaysWhenUnknownReadsEmpty(t *testing.T) {
 	_ = sources.Board{}
 }
 
-// TestUnknownReadsEmptyNoteParity verifies that unknownReadsEmptyNote stays in
-// sync with adapter-owned silent-empty constants (currently SmartRecruiters'
-// UnknownCompanyReadsEmpty) and carries no blank notes.
+// TestUnknownReadsEmptyNoteParity verifies that the adapter capability the
+// empty-board line reads (BoardCapabilities.UnknownReadsEmpty) stays in sync
+// with adapter-owned silent-empty constants (currently SmartRecruiters'
+// UnknownCompanyReadsEmpty), and that the note it adds is not blank.
 func TestUnknownReadsEmptyNoteParity(t *testing.T) {
-	if smartrecruiters.UnknownCompanyReadsEmpty {
-		if note := unknownReadsEmptyNote[posting.SmartRecruiters]; note == "" {
-			t.Fatal("smartrecruiters.UnknownCompanyReadsEmpty is true, but unknownReadsEmptyNote has no entry")
-		}
+	if smartrecruiters.UnknownCompanyReadsEmpty && !sourceCapabilities(posting.SmartRecruiters).UnknownReadsEmpty {
+		t.Fatal("smartrecruiters.UnknownCompanyReadsEmpty is true, but its capability does not declare UnknownReadsEmpty")
 	}
-	for ats, note := range unknownReadsEmptyNote {
-		if strings.TrimSpace(note) == "" {
-			t.Errorf("unknownReadsEmptyNote[%q] is blank", ats)
-		}
+	if strings.TrimSpace(unknownReadsEmptyNoteText) == "" {
+		t.Error("unknownReadsEmptyNoteText is blank")
 	}
 }

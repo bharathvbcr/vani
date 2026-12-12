@@ -323,6 +323,31 @@ func TestIngestSaveSearch(t *testing.T) {
 		t.Errorf("size check asked %+v, want the saved board once", *asked)
 	}
 
+	// Previously excluded ATSs (Workable, Rippling, per-tenant subdomain ATSs)
+	// plus newly added JazzHR and classic iCIMS now map to native adapters via
+	// the unified registry instead of falling back to Lightpanda `pg`.
+	for _, tc := range []struct {
+		pageURL string
+		ats     posting.ATS
+		token   string
+		host    string
+	}{
+		{"https://apply.workable.com/huggingface/", posting.Workable, "huggingface", "apply.workable.com"},
+		{"https://ats.rippling.com/aalo/jobs", posting.Rippling, "aalo", "api.rippling.com"},
+		{"https://syrve.recruitee.com/", posting.Recruitee, "syrve", "syrve.recruitee.com"},
+		{"https://brightvisiontechnologies.applytojob.com/apply", posting.JazzHR, "brightvisiontechnologies", "brightvisiontechnologies.applytojob.com"},
+		{"https://careers-simventions.icims.com/jobs/search", posting.ICIMS, "careers-simventions", "careers-simventions.icims.com"},
+	} {
+		out, _, _ = ingestCLI(t, 0, ingestPayload(t, tc.pageURL, true, ingestJobs("careers.example.com", 2)))
+		if out.Search.Status != searchAdded || out.Search.ATS != tc.ats || out.Search.Token != tc.token {
+			t.Fatalf("%s: got %+v, want added %s/%s", tc.pageURL, out.Search, tc.ats, tc.token)
+		}
+		cfg = watchlistOf(t, cfgPath)
+		if !slices.Contains(cfg.AllowedHosts, tc.host) {
+			t.Errorf("%s: allowed_hosts %v missing %q", tc.pageURL, cfg.AllowedHosts, tc.host)
+		}
+	}
+
 	// An aggregator is unsupported, and its jobs are still queued.
 	n := len(cfg.Watchlist)
 	out, _, _ = ingestCLI(t, 0, ingestPayload(t, "https://www.linkedin.com/jobs/search?keywords=go", true, ingestJobs("www.linkedin.com", 2)))
