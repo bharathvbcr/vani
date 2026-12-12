@@ -17,7 +17,7 @@ import { codeDigits, monthIndex, parseDate, parsePhone, pickPhoneCode } from "./
 import { type ResumeFetch, isResumeField } from "./resume";
 import type { Detail } from "./fillreportwire";
 import { noteVaniAttach } from "./formaudit";
-import { UPLOAD_CONFIRM_MS, forgetUploadSent, noteUploadSent, uploadChanged, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
+import { UPLOAD_CONFIRM_MS, UPLOAD_SETTLE_MS, forgetUploadSent, hasUploadedFile, isUploadPending, noteUploadSent, noteUploadVerified, uploadChanged, uploadContainer, uploadItems, uploadRoot, uploadSnapshot, uploadWaitMs, uploadWasSent, uploadWidget } from "./wdupload";
 import { type CoverFetch, isCoverField, isCoverText } from "./cover";
 import { observeRoots } from "./rounds";
 import { overLimit } from "./guards";
@@ -1691,8 +1691,8 @@ function hasValue(ref: FieldRef): boolean {
   const k = ref.info.kind;
   if (k === "radio" || (k === "checkbox" && ref.els.length > 1)) return ref.els.some(e => (e as HTMLInputElement).checked);
   if (k === "checkbox") return (first as HTMLInputElement).checked;
-  // A Workday widget shows its file as an item, and may have emptied the input once it had it.
-  if (k === "file") return ((first as HTMLInputElement).files?.length ?? 0) > 0 || uploadItems(first) > 0;
+  // An upload widget may show its file as an item and empty the native input once uploaded.
+  if (k === "file") return hasUploadedFile(first);
   return ((first as HTMLInputElement).value ?? "") !== "";
 }
 
@@ -2386,12 +2386,19 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
   return { label, filled: true, review: true };
 }
 
+function fileMatches(el: HTMLInputElement, name: string, size: number): boolean {
+  const got = el.files?.[0];
+  return el.files?.length === 1 && !!got && got.name === name && got.size === size;
+}
+
 /**
  * Put a file into an input through DataTransfer, the way a drop does, and read it back. "refused": the page dropped it.
- * A Workday upload widget takes the file as a request to its server and may empty the input, so there the input proves nothing: the
- * send is "taken" when the widget shows it (wdupload.uploadChanged, within the wait, which ends by opts.until and is off the rounds'
- * clock), "refused" when the page emptied the input and showed nothing new, and otherwise "unconfirmed": it was sent, so it is for the
- * person to check and is never sent again (wdupload.uploadWasSent).
+ * Async upload widgets (Workday and non-Workday portals) take the file as a request to their server and may empty the input,
+ * so the send is "taken" when the widget shows an attachment indicator (wdupload.uploadChanged, within the wait bounded by
+ * opts.until and off the rounds' clock), "refused" when the page emptied the input and showed nothing new, and otherwise
+ * "unconfirmed": it was sent, so it is for the person to check and is never sent again (wdupload.uploadWasSent).
+ * Synchronous non-Workday native inputs confirm promptly after a short settle check when el.files[0] still matches and no
+ * pending upload activity is shown.
  */
 async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, opts: FillOptions): Promise<"taken" | "unconfirmed" | "refused"> {
   const w = winOf(el);
@@ -2402,18 +2409,80 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   } catch {
     return "refused";
   }
-  const got = el.files?.[0];
-  if (el.files?.length !== 1 || !got || got.name !== name || got.size !== bytes.length) return "refused";
-  const widget = uploadRoot(el);
-  const before = widget ? uploadSnapshot(widget) : null;
+  const meta = { name, size: bytes.length };
+  if (!fileMatches(el, name, bytes.length)) return "refused";
+  const wdRoot = uploadRoot(el);
+  const container = wdRoot ?? uploadContainer(el);
+  const before = container ? uploadSnapshot(container) : null;
   fire(el, "input");
   fire(el, "change");
-  if (!widget || !before) return "taken";
-  noteUploadSent(el);
-  const wait = waitFor(() => { const root = widget.isConnected ? widget : uploadRoot(el); return root !== null && uploadChanged(root, before, el); }, uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now()), el.ownerDocument);
-  if (await (opts.excluding ? opts.excluding(wait) : wait)) return "taken";
-  const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
-  if (kept() === 0) { forgetUploadSent(el); return "refused"; }
+
+  const budget = (): number => uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now());
+  const runWait = (p: Promise<boolean>): Promise<boolean> => (opts.excluding ? opts.excluding(p) : p);
+
+  if (wdRoot && before) {
+    noteUploadSent(el, meta);
+    const wait = waitFor(() => {
+      const root = wdRoot.isConnected ? wdRoot : uploadRoot(el);
+      return root !== null && uploadChanged(root, before, el);
+    }, budget(), el.ownerDocument);
+    if (await runWait(wait)) {
+      noteUploadVerified(el, meta, { async: true, saw: true });
+      return "taken";
+    }
+    if (!fileMatches(el, name, bytes.length)) { forgetUploadSent(el); return "refused"; }
+    return "unconfirmed";
+  }
+
+  const resolveRoot = (): Element | null => (container && container.isConnected ? container : uploadContainer(el));
+  const confirmedNow = (): boolean => {
+    const root = resolveRoot();
+    return root !== null && before !== null && uploadChanged(root, before, el);
+  };
+  const pendingNow = (): boolean => {
+    const root = resolveRoot();
+    return root !== null && isUploadPending(root, before ?? undefined);
+  };
+
+  if (confirmedNow()) {
+    noteUploadVerified(el, meta, { async: true, saw: true });
+    return "taken";
+  }
+
+  if (fileMatches(el, name, bytes.length) && !pendingNow()) {
+    const settleMs = Math.min(UPLOAD_SETTLE_MS, budget());
+    if (settleMs > 0) {
+      const settleWait = waitFor(
+        () => confirmedNow() || !fileMatches(el, name, bytes.length) || pendingNow(),
+        settleMs,
+        el.ownerDocument,
+      );
+      await runWait(settleWait);
+    }
+    if (confirmedNow()) {
+      noteUploadVerified(el, meta, { async: true, saw: true });
+      return "taken";
+    }
+    if (fileMatches(el, name, bytes.length) && !pendingNow()) {
+      noteUploadVerified(el, meta, { async: false, saw: false });
+      return "taken";
+    }
+  }
+
+  // The page cleared el.files or showed pending upload activity: wait up to the bounded timeout if there is a widget container.
+  if (!container || !before) {
+    if (!fileMatches(el, name, bytes.length)) return "refused";
+    noteUploadVerified(el, meta, { async: false, saw: false });
+    return "taken";
+  }
+
+  noteUploadSent(el, meta);
+  const wait = waitFor(confirmedNow, budget(), el.ownerDocument);
+  if (await runWait(wait)) {
+    noteUploadVerified(el, meta, { async: true, saw: true });
+    return "taken";
+  }
+  if (!fileMatches(el, name, bytes.length)) { forgetUploadSent(el); return "refused"; }
   return "unconfirmed";
 }
 

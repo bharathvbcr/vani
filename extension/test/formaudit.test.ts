@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { auditForm, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, watchUploads } from "../src/formaudit";
+import { auditForm, hasValue, isInvalid, jumpToField, noteFileChange, noteVaniAttach, resetUploadedFields, watchUploads } from "../src/formaudit";
 import type { FieldRef } from "../src/extract";
 import type { FieldInfo } from "../src/types";
 
@@ -443,5 +443,34 @@ describe("an upload the page took and then cleared", () => {
     }
     expect(hasValue(required(emptied("flood-0")))).toBe(false);
     expect(hasValue(required(emptied("flood-499")))).toBe(true);
+  });
+
+  test("uploadedFields and uploadedEls are scoped by origin + pathname and cleared by resetUploadedFields", () => {
+    resetUploadedFields();
+    const loc = { origin: "https://jobs.ashbyhq.com", pathname: "/acme/job-1/application" };
+    const scopedEl = (name: string) => {
+      const el = emptied(name);
+      (el as any).ownerDocument = { location: loc };
+      return el;
+    };
+
+    const job1 = scopedEl("resume");
+    noteVaniAttach(job1);
+    expect(hasValue(required(job1))).toBe(true);
+    expect(auditForm([required(job1)]).missed).toEqual([]);
+
+    // Navigating to a second job in the same SPA tab isolates prior upload memory
+    loc.pathname = "/acme/job-2/application";
+    const job2 = scopedEl("resume");
+    expect(hasValue(required(job2))).toBe(false);
+    expect(hasValue(required(job1))).toBe(false);
+    expect(auditForm([required(job2)]).missed.map(m => m.reason)).toEqual(["unattached_file"]);
+
+    // Recording on job-2 works on job-2, and resetUploadedFields clears it immediately
+    noteVaniAttach(job2);
+    expect(hasValue(required(job2))).toBe(true);
+    resetUploadedFields();
+    expect(hasValue(required(job2))).toBe(false);
+    expect(auditForm([required(job2)]).missed.map(m => m.reason)).toEqual(["unattached_file"]);
   });
 });
