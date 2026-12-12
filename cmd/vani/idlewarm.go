@@ -216,6 +216,7 @@ type idleState struct {
 	Reason       string     `json:"reason,omitempty"`
 	CheckedAt    time.Time  `json:"checked_at,omitzero"`    // the last backlog check
 	Backlog      int        `json:"backlog"`                // postings without a current score at that check
+	DupBacklog   int        `json:"dup_backlog,omitempty"`  // postings without a cached KindSimilarity vector
 	LastChunkAt  time.Time  `json:"last_chunk_at,omitzero"` // the last chunk that ran
 	Last         idleCounts `json:"last,omitzero"`          // the last window
 	Total        idleCounts `json:"total,omitzero"`         // every window since the file began
@@ -231,16 +232,18 @@ type idleState struct {
 }
 
 type idleCounts struct {
-	Chunks   int `json:"chunks,omitempty"`
-	Scored   int `json:"scored,omitempty"`
-	Rescored int `json:"rescored,omitempty"`
-	Failed   int `json:"failed,omitempty"`
+	Chunks    int `json:"chunks,omitempty"`
+	Scored    int `json:"scored,omitempty"`
+	Rescored  int `json:"rescored,omitempty"`
+	DupWarmed int `json:"dup_warmed,omitempty"`
+	Failed    int `json:"failed,omitempty"`
 }
 
 func (c *idleCounts) add(o idleCounts) {
 	c.Chunks += o.Chunks
 	c.Scored += o.Scored
 	c.Rescored += o.Rescored
+	c.DupWarmed += o.DupWarmed
 	c.Failed += o.Failed
 }
 
@@ -307,11 +310,19 @@ func idleLines(stateDir string, at time.Time) []string {
 		lines[0] = "idle warm: " + st.Kind
 	}
 	if !st.CheckedAt.IsZero() {
-		lines = append(lines, fmt.Sprintf("  last check: %s, %d posting(s) without a current score", ago(at, st.CheckedAt), st.Backlog))
+		checkLine := fmt.Sprintf("  last check: %s, %d posting(s) without a current score", ago(at, st.CheckedAt), st.Backlog)
+		if st.DupBacklog > 0 {
+			checkLine += fmt.Sprintf(", %d without a duplicate vector", st.DupBacklog)
+		}
+		lines = append(lines, checkLine)
 	}
 	if !st.LastChunkAt.IsZero() {
-		lines = append(lines, fmt.Sprintf("  last chunk: %s; last window scored %d, rescored %d, failed %d; all windows scored %d, rescored %d",
-			ago(at, st.LastChunkAt), st.Last.Scored, st.Last.Rescored, st.Last.Failed, st.Total.Scored, st.Total.Rescored))
+		chunkLine := fmt.Sprintf("  last chunk: %s; last window scored %d, rescored %d, failed %d; all windows scored %d, rescored %d",
+			ago(at, st.LastChunkAt), st.Last.Scored, st.Last.Rescored, st.Last.Failed, st.Total.Scored, st.Total.Rescored)
+		if st.Last.DupWarmed > 0 || st.Total.DupWarmed > 0 {
+			chunkLine += fmt.Sprintf("; dup vectors last %d, total %d", st.Last.DupWarmed, st.Total.DupWarmed)
+		}
+		lines = append(lines, chunkLine)
 	}
 	if st.NextEligible.After(at) {
 		lines = append(lines, fmt.Sprintf("  next eligible: in %s (backoff %s)", st.NextEligible.Sub(at).Round(time.Second), time.Duration(st.BackoffSec)*time.Second))
@@ -483,8 +494,17 @@ func (w *idleWarmer) step(ctx context.Context) time.Duration {
 		w.record(&st, idleCheckFailed, "backlog could not be counted: "+oneLine(err.Error(), 200))
 		return idleCheckInterval
 	}
+	dupDocs, err := w.dupBacklog(cfg, w.led.All())
+	if ctx.Err() != nil {
+		return idleCheckInterval
+	}
+	if err != nil {
+		w.record(&st, idleCheckFailed, "duplicate vector backlog could not be counted: "+oneLine(err.Error(), 200))
+		return idleCheckInterval
+	}
 	st.Backlog = len(docs)
-	if len(docs) == 0 {
+	st.DupBacklog = len(dupDocs)
+	if len(docs) == 0 && len(dupDocs) == 0 {
 		w.record(&st, idleNothing, "nothing to warm: every browsable posting has a current score")
 		return idleCheckInterval
 	}
@@ -494,7 +514,7 @@ func (w *idleWarmer) step(ctx context.Context) time.Duration {
 		w.record(&st, kind, reason)
 		return idleCheckInterval
 	}
-	return w.window(ctx, cfg, prof, docs, ranks, &st)
+	return w.window(ctx, cfg, prof, docs, dupDocs, ranks, &st)
 }
 
 // idlePower reads the power source: ok when on AC power. Otherwise it says which
@@ -548,14 +568,56 @@ func (w *idleWarmer) backlog(ctx context.Context, cfg config.Config) (docs []sem
 	return docs, ranks, prof, nil
 }
 
-// window loads the model once and warms docs in chunks until they are done, a
-// run pauses the gate, the Mac leaves AC power, the model is unavailable or the
-// window's time is up. It waits for an Embed that callEmbed has already
-// abandoned, then closes the embedder, and only then ends the window, so a run
-// that paused the gate finds the model and the lock both free. If that Embed
-// is still inside when the wait expires, Close is deferred until it returns and
-// the window still ends, so Pause cannot hang past idleYieldWait.
-func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semantic.Profile, docs []semantic.Doc, ranks map[string]float64, st *idleState) time.Duration {
+// dupBacklog returns the interleaved dupWarmDocs postings that lack a cached
+// KindSimilarity vector under the configured model prefix. It loads no model.
+func (w *idleWarmer) dupBacklog(cfg config.Config, recs []ledger.Record) ([]semantic.Doc, error) {
+	candidates := dupWarmDocs(recs)
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	vc, err := semantic.OpenVectorCache(semanticDir(w.stateDir), 0)
+	if errors.Is(err, semantic.ErrCache) {
+		vc = nil // unreadable cache is rebuilt when the window runs
+	} else if err != nil {
+		return nil, err
+	}
+	var models []string
+	if vc != nil {
+		models = vc.Models(semanticModelPrefix(cfg))
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	var out []semantic.Doc
+	for _, d := range candidates {
+		if strings.TrimSpace(d.Description) == "" {
+			continue
+		}
+		text := semantic.DupText(d.Title, d.Description)
+		if _, dup := seen[text]; dup {
+			continue
+		}
+		seen[text] = struct{}{}
+		cached := false
+		for _, m := range models {
+			if vc.Has(m, semantic.KindSimilarity, text) {
+				cached = true
+				break
+			}
+		}
+		if !cached {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// window loads the model once and warms docs and dupDocs in chunks until they
+// are done, a run pauses the gate, the Mac leaves AC power, the model is
+// unavailable or the window's time is up. It waits for an Embed that callEmbed
+// has already abandoned, then closes the embedder, and only then ends the
+// window, so a run that paused the gate finds the model and the lock both free.
+// If that Embed is still inside when the wait expires, Close is deferred until
+// it returns and the window still ends, so Pause cannot hang past idleYieldWait.
+func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semantic.Profile, docs, dupDocs []semantic.Doc, ranks map[string]float64, st *idleState) time.Duration {
 	wctx, end, ok := w.gate.open(ctx)
 	if !ok {
 		if ctx.Err() == nil {
@@ -582,27 +644,32 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 			fmt.Fprintf(w.stderr, "vani: idle warm: %s\n", closeNote(err))
 		}
 	}()
-	m, _, err := openScoreCache(emb, prof, semanticDir(w.stateDir))
-	if err != nil {
-		return w.stopped(ctx, wctx, st, "the score cache could not be opened: "+oneLine(err.Error(), 200))
-	}
-	m.SetVectorPriority(pinLabelled(ranks, w.stateDir))
-	// The chunks below defer their score saves (the file is about 22 MB and a
-	// full rewrite per 16 postings ran all day); whichever way the window ends,
-	// a run's pause, a power stop, a failure or the daemon stopping, what they
-	// still hold is saved here, before the gate is released.
-	defer func() {
-		fctx, fcancel := context.WithTimeout(context.Background(), idleFlushWait)
-		defer fcancel()
-		if ferr := m.FlushWarm(fctx); ferr != nil {
-			fmt.Fprintf(w.stderr, "vani: idle warm: saving the deferred scores failed (the next warm rebuilds them from the vector log): %s\n", oneLine(ferr.Error(), 160))
+
+	var m *semantic.Matcher
+	if len(docs) > 0 {
+		m, _, err = openScoreCache(emb, prof, semanticDir(w.stateDir))
+		if err != nil {
+			return w.stopped(ctx, wctx, st, "the score cache could not be opened: "+oneLine(err.Error(), 200))
 		}
-	}()
-	fmt.Fprintf(w.stderr, "vani: idle warm: %d posting(s) without a current score; warming in chunks of %d\n", len(docs), idleChunkDocs)
+		m.SetVectorPriority(pinLabelled(ranks, w.stateDir))
+		// The chunks below defer their score saves (the file is about 22 MB and a
+		// full rewrite per 16 postings ran all day); whichever way the window ends,
+		// a run's pause, a power stop, a failure or the daemon stopping, what they
+		// still hold is saved here, before the gate is released.
+		defer func() {
+			fctx, fcancel := context.WithTimeout(context.Background(), idleFlushWait)
+			defer fcancel()
+			if ferr := m.FlushWarm(fctx); ferr != nil {
+				fmt.Fprintf(w.stderr, "vani: idle warm: saving the deferred scores failed (the next warm rebuilds them from the vector log): %s\n", oneLine(ferr.Error(), 160))
+			}
+		}()
+		fmt.Fprintf(w.stderr, "vani: idle warm: %d posting(s) without a current score; warming in chunks of %d\n", len(docs), idleChunkDocs)
+	}
 
 	var win idleCounts
 	rebuilt := false
 	bad := 0
+	dupCached := 0
 	// modelMiss is a zero-score chunk that was not the chunk's own deadline.
 	// Deadline-only windows are not a failed model and do not back off.
 	modelMiss := false
@@ -613,14 +680,18 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 		st.Total.add(win)
 		st.VectorsRebuilt = rebuilt
 		if win.Chunks > 0 {
-			fmt.Fprintf(w.stderr, "vani: idle warm: scored %d, rescored %d, failed %d in %d chunk(s)\n", win.Scored, win.Rescored, win.Failed, win.Chunks)
+			if win.DupWarmed > 0 {
+				fmt.Fprintf(w.stderr, "vani: idle warm: scored %d, rescored %d, dup-warmed %d, failed %d in %d chunk(s)\n", win.Scored, win.Rescored, win.DupWarmed, win.Failed, win.Chunks)
+			} else {
+				fmt.Fprintf(w.stderr, "vani: idle warm: scored %d, rescored %d, failed %d in %d chunk(s)\n", win.Scored, win.Rescored, win.Failed, win.Chunks)
+			}
 		}
 	}
 	for i := 0; i < len(docs); i += idleChunkDocs {
 		if wctx.Err() != nil {
 			break
 		}
-		if i > 0 { // the first chunk follows the check made a moment ago
+		if win.Chunks > 0 { // the first chunk follows the check made a moment ago
 			if ok, kind, reason := idlePower(wctx); !ok && wctx.Err() == nil {
 				commit()
 				w.record(st, kind, reason)
@@ -675,18 +746,88 @@ func (w *idleWarmer) window(ctx context.Context, cfg config.Config, prof semanti
 			st.BackoffSec, st.NextEligible = 0, time.Time{} // progress ends a backoff
 		}
 	}
+
+	if wctx.Err() == nil && len(dupDocs) > 0 {
+		dir := semanticDir(w.stateDir)
+		vc, vcErr := semantic.OpenVectorCache(dir, 0)
+		if errors.Is(vcErr, semantic.ErrCache) {
+			if rerr := semantic.ResetVectorCache(dir); rerr == nil {
+				vc, vcErr = semantic.OpenVectorCache(dir, 0)
+			}
+		}
+		if vcErr != nil {
+			commit()
+			return w.stopped(ctx, wctx, st, "the vector cache could not be opened: "+oneLine(vcErr.Error(), 200))
+		}
+		fmt.Fprintf(w.stderr, "vani: idle warm: %d posting(s) without a duplicate vector; warming in chunks of %d\n", len(dupDocs), idleChunkDocs)
+		bad = 0
+		for i := 0; i < len(dupDocs); i += idleChunkDocs {
+			if wctx.Err() != nil {
+				break
+			}
+			if win.Chunks > 0 {
+				if ok, kind, reason := idlePower(wctx); !ok && wctx.Err() == nil {
+					commit()
+					w.record(st, kind, reason)
+					return idleCheckInterval
+				}
+			}
+			chunk := dupDocs[i:min(i+idleChunkDocs, len(dupDocs))]
+			cctx, ccancel := context.WithTimeout(wctx, idleChunkTime)
+			r, werr := semantic.WarmDupVectors(cctx, emb, vc, chunk, len(chunk))
+			chunkDeadline := errors.Is(cctx.Err(), context.DeadlineExceeded) && errors.Is(werr, context.DeadlineExceeded)
+			ccancel()
+			win.Chunks++
+			win.DupWarmed += r.Scored
+			win.Failed += r.Failed
+			dupCached += r.Cached
+			st.LastChunkAt = now()
+			st.Kind, st.Reason = idleWarming, fmt.Sprintf("warming duplicate vectors: %d of %d posting(s) tried", min(i+len(chunk), len(dupDocs)), len(dupDocs))
+			cur := *st
+			cur.Last = win
+			cur.Total.add(win)
+			cur.VectorsRebuilt = rebuilt
+			w.persist(&cur)
+			switch {
+			case wctx.Err() != nil:
+			case errors.Is(werr, semantic.ErrVectorCacheBusy):
+				commit()
+				w.record(st, idleBusy, "another process holds the vector cache; will retry")
+				return idleBusyRetry
+			case werr != nil && (r.Unavailable || errors.Is(werr, semantic.ErrUnavailable)):
+				commit()
+				return w.backoff(st, "the embedding model is unavailable: "+oneLine(werr.Error(), 160))
+			case r.Scored == 0 && chunkDeadline:
+			case r.Scored == 0 && r.Cached == 0:
+				modelMiss = true
+				if bad++; bad >= idleBadChunks {
+					commit()
+					return w.backoff(st, fmt.Sprintf("%d chunks in a row warmed no duplicate vectors (%d failed)", bad, win.Failed))
+				}
+			default:
+				bad = 0
+				modelMiss = false
+				st.BackoffSec, st.NextEligible = 0, time.Time{}
+			}
+		}
+	}
+
 	commit()
 	if wctx.Err() != nil {
 		return w.stopped(ctx, wctx, st, "")
 	}
-	if win.Scored+win.Rescored == 0 {
+	if win.Scored+win.Rescored+win.DupWarmed == 0 && dupCached == 0 {
 		if !modelMiss {
 			w.record(st, idleLimit, fmt.Sprintf("a chunk's %s limit ended scoring before a score was written; the next check continues", idleChunkTime))
 			return idleNudgeGap
 		}
 		return w.backoff(st, fmt.Sprintf("the window scored nothing (%d failed)", win.Failed))
 	}
-	w.record(st, idleDone, fmt.Sprintf("caught up for now: the last window scored %d, rescored %d, failed %d", win.Scored, win.Rescored, win.Failed))
+	doneReason := fmt.Sprintf("caught up for now: the last window scored %d, rescored %d, failed %d", win.Scored, win.Rescored, win.Failed)
+	if win.DupWarmed > 0 {
+		doneReason += fmt.Sprintf(", dup-warmed %d", win.DupWarmed)
+	}
+	w.record(st, idleDone, doneReason)
 	return idleCheckInterval
 }
 
