@@ -76,8 +76,12 @@ func TestBoardsFromTheFixture(t *testing.T) {
 		{posting.Greenhouse, "defcon", 1, "", "", "DEFCON AI"},
 		// A careers page on the company's own domain: the board is the id's.
 		{posting.Greenhouse, "nebius", 1, "", "", "Nebius"},
-		// An EU-hosted board (job-boards.eu.greenhouse.io): also named by the id.
+		// An EU-hosted board (job-boards.eu.greenhouse.io): resolved directly via BoardFromURL.
 		{posting.Greenhouse, "prolificacademicltd", 21, "", "", "Prolific Academic Ltd"},
+		// Radancy TalentBrew postings: resolved with Host and slug Token.
+		{posting.TalentBrew, "careers-unitedhealthgroup-com", 3, "careers.unitedhealthgroup.com", "", "UnitedHealth Group"},
+		// Himalayas job board postings: resolved with Search attached.
+		{posting.Himalayas, "himalayas", 4, "", "", "Himalayas"},
 		{posting.Lever, "entefy", 2, "", "", "Entefy"},
 		{posting.Lever, "makpar", 1, "", "", "Makpar"},
 		{posting.Ashby, "pika", 1, "", "", "Pika"},
@@ -103,17 +107,22 @@ func TestBoardsFromTheFixture(t *testing.T) {
 		}
 	}
 
-	// Workday boards take the search that found them; the others do not.
+	// Workday and Himalayas boards take the search that found them; the others do not.
 	for _, b := range c.Boards {
-		if want := b.Board.ATS == posting.Workday; (b.Board.Search == "ml engineer") != want || (!want && b.Board.Search != "") {
+		if want := searchesBoard(b.Board.ATS); (b.Board.Search == "ml engineer") != want || (!want && b.Board.Search != "") {
 			t.Errorf("%s/%s search %q", b.Board.ATS, b.Board.Token, b.Board.Search)
 		}
 	}
 
 	// Sources Vani has no adapter for are named, with counts.
-	for source, n := range map[string]int{"aijobs": 6, "jazzhr": 6, "himalayas": 4, "radancy": 3, "loxo": 3, "icims": 2, "adp": 1} {
+	for source, n := range map[string]int{"aijobs": 6, "jazzhr": 6, "loxo": 3, "icims": 2, "adp": 1} {
 		if got := unreadableCount(c, source, ReasonNoAdapter); got != n {
 			t.Errorf("unreadable %s = %d, want %d", source, got, n)
+		}
+	}
+	for _, mapped := range []string{"radancy", "himalayas"} {
+		if got := unreadableCount(c, mapped, ReasonNoAdapter); got != 0 {
+			t.Errorf("mapped source %s still reported %d ReasonNoAdapter", mapped, got)
 		}
 	}
 
@@ -138,11 +147,11 @@ func TestBoardsFromTheFixture(t *testing.T) {
 
 // IDBoard is only as sound as the id's shape: in the live fixture the part of
 // a Greenhouse or Lever external_id before the first ':' is the board the URL
-// names, whenever the URL names one. Most of the fixture's Greenhouse results
-// are on job-boards.eu.greenhouse.io, which sources.BoardFromURL does not read
-// (so the id names their board): there the URL's first path segment is the board.
+// names, whenever the URL names one — including all 21 EU Greenhouse URLs on
+// job-boards.eu.greenhouse.io, which sources.BoardFromURL resolves directly.
 func TestFixtureExternalIDMatchesURLBoard(t *testing.T) {
 	checked := 0
+	euChecked := 0
 	for _, j := range fixtureJobs(t) {
 		if j.Source != "greenhouse" && j.Source != "lever" {
 			continue
@@ -151,22 +160,23 @@ func TestFixtureExternalIDMatchesURLBoard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		urlToken := ""
-		if b, known, err := sources.BoardFromURL(u); known && err == nil {
-			urlToken = b.Token
-		} else if strings.HasSuffix(u.Hostname(), ".greenhouse.io") {
-			urlToken, _, _ = strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
-		}
-		if urlToken == "" {
+		b, known, err := sources.BoardFromURL(u)
+		if !known || err != nil {
 			continue
 		}
+		if strings.EqualFold(u.Hostname(), "job-boards.eu.greenhouse.io") {
+			euChecked++
+		}
 		checked++
-		if token, _, _ := strings.Cut(j.ExternalID, ":"); !strings.EqualFold(token, urlToken) {
-			t.Errorf("%s: external id %q names %q, the URL names %q", j.Source, j.ExternalID, token, urlToken)
+		if token, _, _ := strings.Cut(j.ExternalID, ":"); !strings.EqualFold(token, b.Token) {
+			t.Errorf("%s: external id %q names %q, the URL names %q", j.Source, j.ExternalID, token, b.Token)
 		}
 	}
 	if checked < 38 {
 		t.Errorf("only %d Greenhouse and Lever results compared", checked)
+	}
+	if euChecked != 21 {
+		t.Errorf("only %d EU Greenhouse URLs resolved directly via BoardFromURL, want 21", euChecked)
 	}
 }
 
@@ -182,7 +192,11 @@ func TestBoardsReasons(t *testing.T) {
 		token  string
 	}{
 		"unknown source":                {job("jazzhr", "x:1", "https://x.applytojob.com/apply/1", "X"), ReasonNoAdapter, "", ""},
-		"an aggregator":                 {job("himalayas", ":https://himalayas.app/c/a", "https://himalayas.app/c/a", "X"), ReasonNoAdapter, "", ""},
+		"unmapped aggregator":           {job("aijobs", "1", "https://aijobs.net/job/1", "X"), ReasonNoAdapter, "", ""},
+		"himalayas":                     {job("himalayas", ":https://himalayas.app/companies/acme/jobs/eng", "https://himalayas.app/companies/acme/jobs/eng", "Acme"), "", posting.Himalayas, "himalayas"},
+		"himalayas non-job URL":         {job("himalayas", ":https://himalayas.app/c/a", "https://himalayas.app/c/a", "X"), ReasonNoBoard, "", ""},
+		"radancy":                       {job("radancy", "jobs.intuit.com:123", "https://jobs.intuit.com/job/san-diego/eng/27595/102521439872", "Intuit"), "", posting.TalentBrew, "jobs-intuit-com"},
+		"radancy non-job URL":           {job("radancy", "jobs.intuit.com:123", "https://jobs.intuit.com/search-jobs", "Intuit"), ReasonNoBoard, "", ""},
 		"source names are exact":        {job("greenhouse-eu", "x:1", "https://boards.greenhouse.io/x/jobs/1", "X"), ReasonNoAdapter, "", ""},
 		"lever":                         {job("lever", "x:1", "https://jobs.lever.co/x/uuid", "X"), "", posting.Lever, "x"},
 		"lever eu":                      {job("lever", "x:1", "https://jobs.eu.lever.co/x/uuid", "X"), "", posting.Lever, "x"},
@@ -312,14 +326,14 @@ func TestSourceTable(t *testing.T) {
 		"recruitee": posting.Recruitee, "pinpoint": posting.Pinpoint, "bamboohr": posting.BambooHR, "personio": posting.Personio,
 		"breezy": posting.Breezy, "teamtailor": posting.Teamtailor,
 		"hirehive": posting.HireHive, "hibob": posting.HiBob,
-		"manatal": posting.Manatal,
+		"manatal": posting.Manatal, "radancy": posting.TalentBrew, "himalayas": posting.Himalayas,
 	} {
 		i := slices.IndexFunc(sourceATS, func(r sourceRow) bool { return r.Source == source })
 		if i < 0 || sourceATS[i].ATS != ats {
 			t.Errorf("source %q does not map to %s", source, ats)
 		}
 	}
-	if len(sourceATS) != 18 {
+	if len(sourceATS) != 20 {
 		t.Errorf("%d rows: a new row needs a case here and a host in sources.BoardFromURL", len(sourceATS))
 	}
 }

@@ -429,26 +429,43 @@ func TestDiscoverQuotesHostileCompanyNames(t *testing.T) {
 	}
 }
 
-// jobs ingest shares BoardFromURL with discover, but a saved Workable,
-// Rippling or per-tenant (Recruitee, Pinpoint, BambooHR, Personio, Breezy,
-// Teamtailor, HireHive, HiBob) page has always been a page board (its filters live in the
-// URL), and still is.
-func TestDeriveBoardLeavesWorkableAndRipplingPagesAsPageBoards(t *testing.T) {
-	for _, page := range []string{
-		"https://apply.workable.com/acme/", "https://ats.rippling.com/acme/jobs",
-		"https://acme.recruitee.com/", "https://acme.pinpointhq.com/", "https://acme.bamboohr.com/careers",
-		"https://acme.jobs.personio.com/",
-		"https://acme.breezy.hr/", "https://acme.teamtailor.com/jobs",
-		"https://acme.hirehive.com/", "https://acme.careers.hibob.com/jobs",
+// jobs ingest shares BoardFromURL with discover and routes Workable, Rippling,
+// and all 8 TenantHostSuffix ATSs to their native API adapters, falling back to
+// posting.Page only for unrecognized career pages.
+func TestDeriveBoardRoutesNativeATSs(t *testing.T) {
+	for _, tc := range []struct {
+		page string
+		ats  posting.ATS
+	}{
+		{"https://apply.workable.com/acme/", posting.Workable},
+		{"https://ats.rippling.com/acme/jobs", posting.Rippling},
+		{"https://acme.recruitee.com/", posting.Recruitee},
+		{"https://acme.pinpointhq.com/", posting.Pinpoint},
+		{"https://acme.bamboohr.com/careers", posting.BambooHR},
+		{"https://acme.jobs.personio.com/", posting.Personio},
+		{"https://acme.breezy.hr/", posting.Breezy},
+		{"https://acme.teamtailor.com/jobs", posting.Teamtailor},
+		{"https://acme.hirehive.com/", posting.HireHive},
+		{"https://acme.careers.hibob.com/jobs", posting.HiBob},
 	} {
-		host := strings.Split(strings.TrimPrefix(page, "https://"), "/")[0]
+		host := strings.Split(strings.TrimPrefix(tc.page, "https://"), "/")[0]
 		jobs := []inbox.Job{
 			{Title: "Engineer", URL: "https://" + host + "/jobs/1"},
 			{Title: "Engineer", URL: "https://" + host + "/jobs/2"},
 		}
-		b, res := deriveBoard(page, jobs, "Acme", nil)
-		if res.Status != "" || b.ATS != posting.Page {
-			t.Errorf("%s: board %+v result %+v, want a page board", page, b, res)
+		b, res := deriveBoard(tc.page, jobs, "Acme", nil)
+		if res.Status != "" || b.ATS != tc.ats || b.Token != "acme" || b.Company != "Acme" {
+			t.Errorf("%s: board %+v result %+v, want native %s/acme", tc.page, b, res, tc.ats)
 		}
+	}
+
+	// Unrecognized career pages still fall back to posting.Page.
+	jobs := []inbox.Job{
+		{Title: "Engineer", URL: "https://careers.unknown-co.example/jobs/1"},
+		{Title: "Engineer", URL: "https://careers.unknown-co.example/jobs/2"},
+	}
+	b, res := deriveBoard("https://careers.unknown-co.example/jobs", jobs, "Unknown Co", nil)
+	if res.Status != "" || b.ATS != posting.Page {
+		t.Errorf("unrecognized careers page: board %+v result %+v, want pg board", b, res)
 	}
 }

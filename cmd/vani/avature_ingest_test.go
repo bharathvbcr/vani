@@ -31,21 +31,22 @@ func TestDeriveBoardKnownAvaturePortal(t *testing.T) {
 			t.Errorf("%s: board %+v result %+v, want the avature board", name, b, res)
 		}
 	}
+	// Non-Avature paths (even on the same host) never become an Avature board.
 	for name, u := range map[string]string{
-		"other portal, same host": "https://careers.twosigma.com/events/OpenRoles",
-		"unknown host":            "https://careers.acme.example/careers/OpenRoles",
-		"broken board's host":     "https://careers.broken.example/careers/OpenRoles",
-		"host suffix":             "https://evil.careers.twosigma.com/careers/OpenRoles",
-		"host prefix":             "https://careers.twosigma.com.evil.example/careers/OpenRoles",
-		"no path":                 "https://careers.twosigma.com/",
+		"no path":              "https://careers.twosigma.com/",
+		"non-avature path":     "https://careers.acme.example/careers/jobs",
+		"other portal, detail": "https://careers.twosigma.com/events/JobDetail/role/123",
 	} {
 		b, res := deriveBoard(u, nil, "Co", wl)
 		if b.ATS == posting.Avature || (res.Status == "" && b.ATS != posting.Page) {
 			t.Errorf("%s: board %+v result %+v, want a careers page (or a refusal), never avature", name, b, res)
 		}
 	}
-	// With no board on the list, the same page is no Avature board either.
-	if b, res := deriveBoard("https://careers.twosigma.com/careers/OpenRoles", nil, "Co", nil); b.ATS == posting.Avature {
-		t.Errorf("an Avature board was invented: %+v %+v", b, res)
+	// With no board on the list, an Avature /{portal}/OpenRoles listing URL is
+	// recognized via shared BoardFromURL rules.
+	if b, res := deriveBoard("https://careers.twosigma.com/careers/OpenRoles", nil, "Two Sigma", nil); res.Status != "" ||
+		b.ATS != posting.Avature || b.Token != "careers-twosigma-com" || b.Host != "careers.twosigma.com" ||
+		b.URL != "https://careers.twosigma.com/careers/OpenRoles" {
+		t.Errorf("unlisted Avature listing page: got %+v %+v", b, res)
 	}
 }

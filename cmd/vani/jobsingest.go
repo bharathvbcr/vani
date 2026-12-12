@@ -381,23 +381,8 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 	if isAggregator(host) {
 		return fail(searchUnsupported, "%s", aggregatorReason(host))
 	}
-	// Workable, Rippling and per-tenant (Recruitee, Pinpoint, BambooHR,
-	// Personio, Breezy, Teamtailor, HireHive, HiBob) pages are left to the page board below:
-	// they were never saved-search boards, and a saved page keeps the filters
-	// in its URL.
-	b, known, err := sources.BoardFromURL(u)
-	_, perTenant := sources.TenantHostSuffix[b.ATS]
-	if known && b.ATS != posting.Workable && b.ATS != posting.Rippling && !perTenant {
-		if err != nil {
-			return fail(searchInvalid, "%v", err)
-		}
-		b.Company = company
-		return b, ingestSearchJSON{}
-	}
-
-	// A page of an Avature portal already on the watchlist is that board. An
-	// Avature portal has no host of its own to recognise, so a host the owner
-	// has not added is a careers page like any other.
+	// A page of an Avature portal already on the watchlist is that board
+	// (preserving the owner's chosen token).
 	for _, x := range wl {
 		if x.ATS != posting.Avature || !strings.EqualFold(strings.TrimSpace(x.Host), host) {
 			continue
@@ -405,6 +390,14 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 		if lp, err := avature.ParseListURL(x.URL, x.Host); err == nil && lp.Portal == first {
 			return x, ingestSearchJSON{}
 		}
+	}
+	b, known, err := sources.BoardFromURL(u)
+	if known {
+		if err != nil {
+			return fail(searchInvalid, "%v", err)
+		}
+		b.Company = company
+		return b, ingestSearchJSON{}
 	}
 
 	// Any other https page is a careers page, read by the pg adapter.
