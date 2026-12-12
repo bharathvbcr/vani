@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -367,5 +368,52 @@ func TestConfigCheckAndStatusExposeReadiness(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "zr ZipRecruiter") || !strings.Contains(stdout.String(), "quarantined") {
 		t.Fatalf("expected zr readiness line in status output, got:\n%s", stdout.String())
+	}
+}
+
+// Redirect stability is proven only by comparing at least one URL: an empty
+// search, or two first pages that share no id, compare nothing, and that is
+// inconclusive, not a pass that promotes the board.
+func TestVerifyAdzunaStabilityNeedsAComparison(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		page1 func(call int) string
+	}{
+		{"empty search", func(int) string { return `{"count":0,"results":[]}` }},
+		{"no shared ids", func(call int) string {
+			id := 2001 + call
+			return fmt.Sprintf(`{"count":1,"results":[{"id":"%d","title":"Go Engineer","redirect_url":"https://www.adzuna.com/land/ad/%d"}]}`, id, id)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			page1Calls := 0
+			doer := funcDoer(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/search/1") {
+					page1Calls++
+					return jsonResp(200, tc.page1(page1Calls)), nil
+				}
+				return jsonResp(200, `{"count":0,"results":[]}`), nil
+			})
+			res := verifySourceWith(context.Background(), posting.Adzuna, doer, verifyOptions{
+				StateDir:    stateDir,
+				AdzunaCreds: func(context.Context) (string, string, error) { return "id-1", "key-1", nil },
+			})
+			if res.OK || res.Tier == sources.ReadinessVerified {
+				t.Fatalf("verify passed with nothing compared: %+v", res)
+			}
+			var stab *verifyCheck
+			for i := range res.Checks {
+				if res.Checks[i].Name == "redirect_url_stability" {
+					stab = &res.Checks[i]
+				}
+			}
+			if stab == nil || stab.OK || !strings.Contains(stab.Detail, "inconclusive") {
+				t.Errorf("redirect_url_stability = %+v, want an inconclusive failure", stab)
+			}
+			if got, ok := readinessOf(stateDir, posting.Adzuna); ok && got.Tier == sources.ReadinessVerified {
+				t.Errorf("persisted tier = %q, want the current tier kept", got.Tier)
+			}
+		})
 	}
 }

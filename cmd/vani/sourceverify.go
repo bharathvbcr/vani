@@ -386,13 +386,22 @@ func verifyAdzuna(ctx context.Context, d egress.Doer, opts verifyOptions, res *v
 			drifted++
 		}
 	}
-	if drifted > 0 {
+	switch {
+	case compared == 0:
+		// Nothing to compare (an empty search, or two first pages sharing no
+		// id) proves nothing: inconclusive, so the board keeps its tier.
+		res.Checks = append(res.Checks, verifyCheck{
+			Name:   "redirect_url_stability",
+			OK:     false,
+			Detail: fmt.Sprintf("inconclusive: no overlapping redirect_url values to compare (page 1 rows %d, then %d)", len(p1.Results), len(p1Again.Results)),
+		})
+	case drifted > 0:
 		res.Checks = append(res.Checks, verifyCheck{
 			Name:   "redirect_url_stability",
 			OK:     false,
 			Detail: fmt.Sprintf("%d of %d overlapping redirect_url values changed across calls", drifted, compared),
 		})
-	} else {
+	default:
 		res.Checks = append(res.Checks, verifyCheck{
 			Name:   "redirect_url_stability",
 			OK:     true,
