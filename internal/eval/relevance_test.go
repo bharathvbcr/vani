@@ -162,6 +162,55 @@ func TestBuildRelevanceBackendReliability(t *testing.T) {
 	}
 }
 
+func TestBuildRelevanceSeparatesSparedSeniorityWithoutDistortingBrier(t *testing.T) {
+	m := map[posting.Key]Entry{}
+	lab(m, "p1", "yes", "decile:9", 0.5)
+	lab(m, "p2", "yes", "decile:8", 0.5)
+	lab(m, "p3", "no", "decile:7", 0.5)
+	lab(m, "p4", "no", "decile:6", 0.5)
+	senRec := func(key, roleFit, seniority, p string) ledger.Record {
+		ann := map[string]string{
+			"triage.role_fit":           roleFit,
+			"triage.role_fit.reading":   "answered",
+			"triage.role_fit.backend":   "d1-ultra",
+			"triage.role_fit.p":         p,
+			"triage.seniority":          seniority,
+			"triage.seniority.reading":  "answered",
+			"triage.seniority.backend":  "d1-ultra",
+		}
+		return mkRec(key, posting.Scored, ann)
+	}
+	recs := []ledger.Record{
+		senRec("p1", "strong_fit", "mid", "0.80"),
+		senRec("p2", "mismatch_seniority", "senior", "0.95"), // spared
+		senRec("p3", "mismatch_seniority", "manager", "0.95"), // unspared
+		senRec("p4", "mismatch_domain", "senior", "0.95"),     // domain mismatch
+	}
+	withoutSpared := BuildRelevance(m, recs, nil, nil, Names{})
+	withSpared := BuildRelevance(m, recs, nil, nil, Names{SparedSeniority: []string{"mid", "senior"}})
+
+	b0, ok0 := withoutSpared.Backends[0].Brier()
+	b1, ok1 := withSpared.Backends[0].Brier()
+	if !ok0 || !ok1 || b0 != b1 {
+		t.Fatalf("Brier changed when SparedSeniority set: %v (%v) vs %v (%v)", b0, ok0, b1, ok1)
+	}
+	lo0, hi0, _ := withoutSpared.Backends[0].Count.Interval()
+	lo1, hi1, _ := withSpared.Backends[0].Count.Interval()
+	if lo0 != lo1 || hi0 != hi1 {
+		t.Fatalf("Wilson interval changed: (%v,%v) vs (%v,%v)", lo0, hi0, lo1, hi1)
+	}
+	row := withSpared.Backends[0]
+	if row.Judged != 4 || row.Positive != 1 || row.Scored != 1 || row.MismatchSeniority != 2 || row.SparedSeniority != 1 || row.MismatchDomain != 1 {
+		t.Errorf("unexpected backend row counts: %+v", row)
+	}
+	md := withSpared.Markdown()
+	for _, want := range []string{"Mismatch breakdown by backend", "| d1-ultra | 4 | 1 | 1 | 1 | 1 |"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q:\n%s", want, md)
+		}
+	}
+}
+
 func TestBuildRelevanceLegacyBackendNameIsFiledUnderTheCurrentOne(t *testing.T) {
 	m := map[posting.Key]Entry{}
 	lab(m, "a", "yes", "decile:9", 0.5)

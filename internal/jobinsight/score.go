@@ -287,6 +287,15 @@ type Weights struct {
 	// nothing. Empty (the default) spares nothing. It only loosens: a spared
 	// posting can rank higher, never lower, and nothing is dropped by it.
 	SpareSeniorityMismatch []string
+	// NeutralizeSparedFit, when true alongside SpareSeniorityMismatch, zeroes
+	// the fit part's nominal weight (w.Fit -> 0) for spared mismatch_seniority
+	// postings instead of leaving that 0.30 share in the denominator as an
+	// unknown part. That prevents MatchShrink and relevanceShrink from pulling
+	// spared engineering postings toward UnknownPrior and lets title, coverage,
+	// semantic, and keyword signals carry the blend without inverted fit
+	// ordering against non-engineering roles. Off by default; display-only
+	// (Rule 7).
+	NeutralizeSparedFit bool
 	// ExcludedTitle and UnsureGate are the gates for an excluded title and
 	// an unsure triage.
 	ExcludedTitle, UnsureGate float64
