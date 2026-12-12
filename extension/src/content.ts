@@ -2719,7 +2719,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
   submitInFlight = true;
   try {
     const startHref = location.href;
-    const scan = scanForm(document);
+    let scan = scanForm(document);
     const refs = scan.refs;
     const audit = auditForm(refs);
     const decision = decideSubmit({
@@ -2749,9 +2749,9 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     };
 
     // Revalidate navigation, target connectedness, and submit gates after async coverGate / submitBegin awaits.
-    const reScan = scanForm(document);
-    const reAudit = auditForm(reScan.refs);
-    const reCover = await coverGate(reScan.refs);
+    scan = scanForm(document);
+    const reAudit = auditForm(scan.refs);
+    const reCover = await coverGate(scan.refs);
     if (location.href !== startHref) {
       await cancelPending();
       return { sent: false, code: "controls", detail: "The page navigated before submit could be clicked." };
@@ -2759,8 +2759,8 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     const reDecision = decideSubmit({
       armed: true,
       missed: reAudit.missedCount,
-      finals: finalLabels(reScan.roots),
-      writes: writesOf(reScan.refs),
+      finals: finalLabels(scan.roots),
+      writes: writesOf(scan.refs),
       cover: reCover,
       unconfirmed: false,
     });
@@ -2768,7 +2768,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       await cancelPending();
       return { sent: false, code: reDecision.code, detail: reDecision.detail };
     }
-    const reTarget = findSubmitTarget(reScan.roots, reDecision.label, appliedFinal, controlText);
+    const reTarget = findSubmitTarget(scan.roots, reDecision.label, appliedFinal, controlText);
     if (target.isConnected === false || !reTarget || reTarget !== target) {
       await cancelPending();
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
@@ -2783,9 +2783,9 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     // A same-origin child frame can show the confirmation (#168). The top document can show it after an async
     // render, an ARIA live region or an SPA route change (#159), bounded by CONFIRM_WAIT_MS so the background's
     // submitPage wait (#195, CONFIRM_WAIT_MS + 3 s) outlasts it.
-    const confirmed = confirmedInDocuments(document, reScan.roots, looksConfirmed)
-      || await waitForSubmitConfirmation({ doc: document, win: window, roots: reScan.roots, startHref, timeoutMs: CONFIRM_WAIT_MS })
-      || confirmedInDocuments(document, reScan.roots, looksConfirmed);
+    const confirmed = confirmedInDocuments(document, scan.roots, looksConfirmed)
+      || await waitForSubmitConfirmation({ doc: document, win: window, roots: scan.roots, startHref, timeoutMs: CONFIRM_WAIT_MS })
+      || confirmedInDocuments(document, scan.roots, looksConfirmed);
     if (confirmed) {
       submitMayBeUnconfirmed = false;
       // The background turns the confirmation into the Applied offer (notifyAppliedAfterConfirm); the top frame shows it.
