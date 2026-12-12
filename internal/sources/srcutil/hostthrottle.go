@@ -174,6 +174,11 @@ type hostEntry struct {
 	// out (within its budgets) instead of being refused. A loaded cooldown's
 	// window is hours long and is never waited on.
 	cooling bool
+	// coolingWait is non-nil while one caller is waiting out the in-run
+	// cooldown; other concurrent callers wait on it without spending their
+	// retry budgets. It is closed when the wait ends, is abandoned, or the
+	// host answers 200.
+	coolingWait chan struct{}
 	// fails counts the in-run probes answered 429.
 	fails int
 	// probing is non-nil while the probe is out; it is closed when it is
@@ -366,13 +371,25 @@ func admitHost(ctx context.Context, host, method, rawURL string, waitProbe bool)
 				return fmt.Errorf("sources: %s %s: waiting for the probe of %s: %w", method, path, host, ctx.Err())
 			}
 		case e.probing == nil && e.cooling && t.clock().Before(e.until):
+			if e.coolingWait != nil {
+				wait := e.coolingWait
+				t.mu.Unlock()
+				select {
+				case <-wait:
+					continue
+				case <-ctx.Done():
+					return fmt.Errorf("sources: %s %s: waiting for %s to cool: %w", method, path, host, ctx.Err())
+				}
+			}
 			// A host cooling in this run is waited for, as a request through
 			// admit waits: a board that reads robots.txt first would otherwise
 			// be refused here, never send the probe, and leave the host cooling
 			// for every board after it. The next request through is the probe.
 			wait, deadline := e.until.Sub(t.clock()), e.until
+			ch := make(chan struct{})
+			e.coolingWait = ch
 			t.mu.Unlock()
-			if err := t.coolWait(ctx, host, method, path, e, wait, deadline); err != nil {
+			if err := t.coolWait(ctx, host, method, path, e, wait, deadline, ch); err != nil {
 				return err
 			}
 			continue
@@ -453,20 +470,37 @@ func (t *HostThrottle) notifyBlockedLocked(host string) {
 // coolWait waits out the in-run cooldown e had (until deadline, wait from now
 // when the caller looked, with t.mu released), charged to ctx's retry budgets,
 // and then opens the host to a probe: the next request through admit is it. A
-// wait the budgets cannot cover is refused as rate limited, and the host stays
-// cooling; ctx ending ends the wait with its error.
-func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, e *hostEntry, wait time.Duration, deadline time.Time) error {
+// wait the budgets or ctx's deadline cannot cover is refused as rate limited
+// without spending budget, and the host stays cooling; ctx ending ends the
+// wait with its error. ch is the e.coolingWait channel the caller claimed;
+// closing it wakes any concurrent callers waiting on the same cooldown.
+func (t *HostThrottle) coolWait(ctx context.Context, host, method, path string, e *hostEntry, wait time.Duration, deadline time.Time, ch chan struct{}) error {
+	waited := false
+	defer func() {
+		t.mu.Lock()
+		if waited {
+			if cur := t.hosts[host]; cur == e && e.until.Equal(deadline) {
+				e.until = time.Time{} // waited: the next request through is the probe
+			}
+		}
+		if e.coolingWait == ch {
+			close(ch)
+			e.coolingWait = nil
+		}
+		t.mu.Unlock()
+	}()
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := dl.Sub(now()); rem < wait {
+			return refusal(host, method, path, fmt.Sprintf("host rate limited earlier this run; cooling for %s more, over the request's %s deadline", wait.Round(time.Second), max(rem, 0).Round(time.Second)))
+		}
+	}
 	if ok, spent := spend(ctx, wait); !ok {
 		return refusal(host, method, path, fmt.Sprintf("host rate limited earlier this run; cooling for %s more, and the %s's retry budget is spent", wait.Round(time.Second), spent))
 	}
 	if err := sleep(ctx, wait); err != nil {
 		return fmt.Errorf("sources: %s %s: waiting for %s to cool: %w", method, path, host, err)
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if cur := t.hosts[host]; cur == e && e.until.Equal(deadline) {
-		e.until = time.Time{} // waited: the next request through is the probe
-	}
+	waited = true
 	return nil
 }
 
@@ -501,12 +535,24 @@ func (t *HostThrottle) admit(ctx context.Context, host, method, rawURL string) (
 				return "", fmt.Errorf("sources: %s %s: waiting for the probe of %s: %w", method, path, host, ctx.Err())
 			}
 		case e.cooling && t.clock().Before(e.until):
+			if e.coolingWait != nil {
+				wait := e.coolingWait
+				t.mu.Unlock()
+				select {
+				case <-wait:
+					continue
+				case <-ctx.Done():
+					return "", fmt.Errorf("sources: %s %s: waiting for %s to cool: %w", method, path, host, ctx.Err())
+				}
+			}
 			// An in-run cooldown is short: wait it out, charged to the
 			// retry budgets, and let this request be the probe. A request the
 			// budgets cannot cover is refused and the host stays cooling.
 			wait, deadline := e.until.Sub(t.clock()), e.until
+			ch := make(chan struct{})
+			e.coolingWait = ch
 			t.mu.Unlock()
-			if err := t.coolWait(ctx, host, method, path, e, wait, deadline); err != nil {
+			if err := t.coolWait(ctx, host, method, path, e, wait, deadline, ch); err != nil {
 				return "", err
 			}
 			continue
@@ -540,6 +586,10 @@ func (t *HostThrottle) answered(host string) {
 	delete(t.silent, host)
 	if e := t.hosts[host]; e != nil {
 		e.settle()
+		if e.coolingWait != nil {
+			close(e.coolingWait)
+			e.coolingWait = nil
+		}
 		e.phase, e.seen, e.prior = hostOpen, sawAnswer, 0
 		e.cooling, e.fails, e.until, e.stated = false, 0, time.Time{}, time.Time{}
 	}

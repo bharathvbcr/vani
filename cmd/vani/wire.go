@@ -205,6 +205,10 @@ type wired struct {
 	// runOnce started one; empty otherwise.
 	localEndpoint string
 
+	// ownerIdent holds the unified owner identity loaded for this command when
+	// already computed, so fieldRouter reuses it without re-reading Jarvis.
+	ownerIdent *ownerIdentity
+
 	// backendErrs collects the current run's decision-backend errors; runOnce
 	// replaces it at the start of every run. boards and advance are the last
 	// run's board and advance reports. All are read by runReport, under mu.
