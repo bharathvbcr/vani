@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -36,12 +37,29 @@ type Options struct {
 	// judgments the auditor may have learned from (made before its exemplar
 	// freeze, or shown to it), which must not grade it.
 	TrainOnly func(key string) bool
+	// PoolCounts gives the current ledger pool size per audit cell
+	// (eval.CellKept for score deciles, "dropped:<class>" for each drop class).
+	// When non-nil, each sampled audit item's post-stratified weight is
+	// PoolCounts[cell] / n_cell (0 if PoolCounts[cell] == 0), normalized so the
+	// mean weight across active sampled items is 1.0. When nil, each present
+	// cell receives equal unit pool weight (1 / n_cell, normalized to mean 1.0).
+	PoolCounts map[string]int
+	// MarkWeight is the training item weight for explicit marks (Saved,
+	// Applied, Hidden). 0 means DefaultMarkWeight; negative, NaN, or Inf is an
+	// error. Marks never enter held-out evaluation.
+	MarkWeight float64
+	// PassedWeight is the training item weight for passed impressions (shown
+	// and left unmarked). 0 means DefaultPassedWeight; negative, NaN, or Inf is
+	// an error. Passed impressions never enter held-out evaluation.
+	PassedWeight float64
 }
 
 const (
-	DefaultLambda     = 1.0
-	DefaultHoldoutPct = 30
-	DefaultMaxPairs   = 200_000
+	DefaultLambda       = 1.0
+	DefaultHoldoutPct   = 30
+	DefaultMaxPairs     = 200_000
+	DefaultMarkWeight   = 1.0
+	DefaultPassedWeight = 0.5
 	// MaxPairsLimit bounds Options.MaxPairs and MaxItems the items one fit
 	// takes, so a fit's memory and time stay bounded.
 	MaxPairsLimit = 5_000_000
@@ -72,6 +90,23 @@ func (o Options) withDefaults() (Options, error) {
 	if o.MaxPairs < 1 || o.MaxPairs > MaxPairsLimit {
 		return o, fmt.Errorf("rankfit: max pairs %d must be within 1..%d", o.MaxPairs, MaxPairsLimit)
 	}
+	if math.IsNaN(o.MarkWeight) || math.IsInf(o.MarkWeight, 0) || o.MarkWeight < 0 {
+		return o, fmt.Errorf("rankfit: mark weight %v must be finite and >= 0", o.MarkWeight)
+	}
+	if o.MarkWeight == 0 {
+		o.MarkWeight = DefaultMarkWeight
+	}
+	if math.IsNaN(o.PassedWeight) || math.IsInf(o.PassedWeight, 0) || o.PassedWeight < 0 {
+		return o, fmt.Errorf("rankfit: passed weight %v must be finite and >= 0", o.PassedWeight)
+	}
+	if o.PassedWeight == 0 {
+		o.PassedWeight = DefaultPassedWeight
+	}
+	for cell, count := range o.PoolCounts {
+		if count < 0 {
+			return o, fmt.Errorf("rankfit: pool count for %q is %d, must be >= 0", cell, count)
+		}
+	}
 	return o, nil
 }
 
@@ -82,12 +117,20 @@ type FitResult struct {
 	Hand   Shares `json:"hand"`
 	// FitAccuracy and HandAccuracy are the share of held-out judged pairs
 	// (two judgments of different verdicts) each ranks the right way round (a tie
-	// counts half), each pair weighted by its postings' Horvitz-Thompson weights
-	// (1/PSelect). HeldOutPairs is how many there were: the n of the gain.
+	// counts half), each pair weighted by its postings' normalized
+	// post-stratified stratum weights. HeldOutPairs is how many there were: the
+	// n of the gain.
 	FitAccuracy  float64 `json:"fit_accuracy"`
 	HandAccuracy float64 `json:"hand_accuracy"`
 	HeldOutPairs int     `json:"held_out_pairs"`
 	HeldOutItems int     `json:"held_out_items"`
+	// TrainNEff and HeldOutNEff are the Kish effective sample sizes
+	// ((sum w)^2 / sum(w^2)) of the training and held-out item weights.
+	TrainNEff   float64 `json:"train_n_eff,omitempty"`
+	HeldOutNEff float64 `json:"held_out_n_eff,omitempty"`
+	// ZeroPoolSkipped counts sampled items whose audit cell had zero current
+	// pool count and were therefore excluded (weight 0).
+	ZeroPoolSkipped int `json:"zero_pool_skipped,omitempty"`
 	// GainLo and GainHi are the 95% percentile-bootstrap interval of
 	// FitAccuracy - HandAccuracy, resampling held-out items Resamples times.
 	GainLo    float64 `json:"gain_lo"`
@@ -102,6 +145,12 @@ type FitResult struct {
 	// ScoredItems is how many held-out postings are from the scored stratum.
 	ScoredItems int  `json:"scored_items"`
 	Stratified  bool `json:"stratified"`
+	// ScoredGainLo and ScoredGainHi are the 95% percentile-bootstrap interval
+	// of FitAccuracy - HandAccuracy over the scored-stratum pairs alone,
+	// resampling held-out scored items Resamples times when Stratified is true
+	// and ScoredPairs > 0.
+	ScoredGainLo float64 `json:"scored_gain_lo,omitempty"`
+	ScoredGainHi float64 `json:"scored_gain_hi,omitempty"`
 	// TrainPairs were fitted, out of TrainPairsTotal possible (sampled above
 	// MaxPairs).
 	TrainItems      int `json:"train_items"`
@@ -198,11 +247,22 @@ func Fit(items []Item, base jobinsight.Weights, opt Options) (FitResult, error) 
 		return res, fmt.Errorf("rankfit: %d held-out pairs, max %d (lower --holdout)", n, MaxHeldOutPairs)
 	}
 	test := testBy.sample(math.MaxInt, 0)
-	var testItems []int
+	var trainItems, testItems []int
+	for _, g := range trainBy {
+		trainItems = append(trainItems, g...)
+	}
+	slices.Sort(trainItems)
 	for _, g := range testBy {
 		testItems = append(testItems, g...)
 	}
 	slices.Sort(testItems)
+
+	trainWeights, trainSkipped := computeItemWeights(items, trainItems, opt.PoolCounts, opt.MarkWeight, opt.PassedWeight)
+	heldWeights, heldSkipped := computeItemWeights(items, testItems, opt.PoolCounts, 1, 1)
+	res.ZeroPoolSkipped = trainSkipped + heldSkipped
+	res.TrainNEff = kishEffectiveN(trainWeights, trainItems)
+	res.HeldOutNEff = kishEffectiveN(heldWeights, testItems)
+	activeTrainItems := float64(res.TrainItems - trainSkipped)
 
 	b := blendOf(base)
 	hand := res.Hand.Array()
@@ -210,25 +270,32 @@ func Fit(items []Item, base jobinsight.Weights, opt Options) (FitResult, error) 
 	if err != nil {
 		return res, err
 	}
-	m := newModel(items, train, b, center, opt.Lambda, float64(res.TrainItems), false)
+	m, err := newModel(items, train, trainWeights, b, center, opt.Lambda, activeTrainItems, false)
+	if err != nil {
+		return FitResult{}, err
+	}
 	x, iters, conv := minimize(m.objective, m.start())
 	res.Iterations, res.Converged = iters, conv
 	fitted := m.shares(x)
 	res.Shares = sharesFrom(fitted)
 	res.Temperature = math.Exp(x[NumParts])
 
-	diag := newModel(items, train, b, center, opt.Lambda, float64(res.TrainItems), true)
-	dx, _, dconv := minimize(diag.objective, diag.start())
-	res.GateExp, res.FreshExp, res.DiagConverged = dx[NumParts+1], dx[NumParts+2], dconv
-
-	ev, err := evaluateHeldOut(items, testItems, test, b, fitted, hand, opt.Seed)
+	diag, err := newModel(items, train, trainWeights, b, center, opt.Lambda, activeTrainItems, true)
 	if err != nil {
 		return FitResult{}, err
 	}
-	res.HeldOutPairs = len(test)
+	dx, _, dconv := minimize(diag.objective, diag.start())
+	res.GateExp, res.FreshExp, res.DiagConverged = dx[NumParts+1], dx[NumParts+2], dconv
+
+	ev, err := evaluateHeldOut(items, testItems, test, heldWeights, b, fitted, hand, opt.Seed)
+	if err != nil {
+		return FitResult{}, err
+	}
+	res.HeldOutPairs = ev.pairs
 	res.ScoredItems = ev.scoredItems
 	res.HandAccuracy, res.FitAccuracy = ev.hand, ev.fit
 	res.GainLo, res.GainHi, res.Resamples = ev.gainLo, ev.gainHi, ev.bootstrapSamples
+	res.ScoredGainLo, res.ScoredGainHi = ev.scoredGainLo, ev.scoredGainHi
 	res.Strata, res.ScoredPairs, res.Stratified = ev.strata, ev.scoredPairs, ev.stratified
 	return res, nil
 }
@@ -236,6 +303,11 @@ func Fit(items []Item, base jobinsight.Weights, opt Options) (FitResult, error) 
 func (it *Item) check() error {
 	if err := checkInclusion(it.Key, it.Source, it.PSelect); err != nil {
 		return err
+	}
+	switch it.Signal {
+	case "", SignalJudged, SignalMark, SignalPassed:
+	default:
+		return fmt.Errorf("rankfit: %s unknown signal kind %q", it.Key, it.Signal)
 	}
 	if it.Grade < GradeNo || it.Grade > GradeYes {
 		return fmt.Errorf("rankfit: %s grade %d, want %d..%d", it.Key, it.Grade, GradeNo, GradeYes)
@@ -249,6 +321,86 @@ func (it *Item) check() error {
 		return fmt.Errorf("rankfit: %s gate %v or fresh %v outside 0..1", it.Key, it.Gate, it.Fresh)
 	}
 	return nil
+}
+
+// computeItemWeights computes normalized post-stratified item weights for
+// subset (indices into items). Sampled audit items are post-stratified by
+// CellOf(Source): when poolCounts is non-nil, cell c's item weight is
+// poolCounts[c]/n_c (0 if poolCounts[c] <= 0, counted in skippedZeroPool);
+// when poolCounts is nil, each present cell receives unit pool weight 1/n_c.
+// Active sampled weights are then normalized so their mean across active
+// sampled items in subset equals 1.0. Unsampled items receive 1.0 (manual
+// judgment), markWeight (explicit mark or unspecified unjudged item), or
+// passedWeight (SignalPassed).
+func computeItemWeights(items []Item, subset []int, poolCounts map[string]int, markWeight, passedWeight float64) (weights []float64, skippedZeroPool int) {
+	weights = make([]float64, len(items))
+	cellCount := map[string]int{}
+	for _, idx := range subset {
+		if c := items[idx].cell(); c != "" {
+			cellCount[c]++
+		}
+	}
+	var rawSampledSum float64
+	activeSampled := 0
+	for _, c := range slices.Sorted(maps.Keys(cellCount)) {
+		if poolCounts == nil {
+			rawSampledSum += 1.0
+			activeSampled += cellCount[c]
+		} else if pool := poolCounts[c]; pool > 0 {
+			rawSampledSum += float64(pool)
+			activeSampled += cellCount[c]
+		}
+	}
+	norm := 0.0
+	if activeSampled > 0 && rawSampledSum > 0 {
+		norm = float64(activeSampled) / rawSampledSum
+	}
+	for _, idx := range subset {
+		it := &items[idx]
+		if c := it.cell(); c != "" {
+			n := cellCount[c]
+			var raw float64
+			if poolCounts == nil {
+				raw = 1.0 / float64(n)
+			} else {
+				pool := poolCounts[c]
+				if pool <= 0 {
+					skippedZeroPool++
+					continue
+				}
+				raw = float64(pool) / float64(n)
+			}
+			weights[idx] = raw * norm
+			continue
+		}
+		switch {
+		case it.Judged:
+			weights[idx] = 1.0
+		case it.Signal == SignalPassed:
+			weights[idx] = passedWeight
+		default:
+			weights[idx] = markWeight
+		}
+	}
+	return weights, skippedZeroPool
+}
+
+// kishEffectiveN returns Kish's effective sample size (sum w)^2 / sum(w^2)
+// over positive weights in subset, or 0 when none are positive.
+func kishEffectiveN(weights []float64, subset []int) float64 {
+	var sum, sumSq float64
+	for _, idx := range subset {
+		w := weights[idx]
+		if w <= 0 || math.IsNaN(w) || math.IsInf(w, 0) {
+			continue
+		}
+		sum += w
+		sumSq += w * w
+	}
+	if !(sum > 0) || !(sumSq > 0) {
+		return 0
+	}
+	return (sum * sum) / sumSq
 }
 
 // grades holds item indexes by grade.
@@ -318,7 +470,7 @@ func utility(it *Item, b blend, s *[NumParts]float64, gateExp, freshExp float64)
 type model struct {
 	items  []Item
 	pairs  []pair
-	pw     []float64 // each pair's Horvitz-Thompson weight, once, not per evaluation
+	pw     []float64 // each pair's post-stratified weight, once, not per evaluation
 	b      blend
 	theta0 [NumParts]float64
 	free   [NumParts]bool
@@ -327,23 +479,40 @@ type model struct {
 	diag   bool
 }
 
-func newModel(items []Item, pairs []pair, b blend, hand [NumParts]float64, lambda, trainItems float64, diag bool) *model {
-	// A pair counts the product of its postings' Horvitz-Thompson weights; the
-	// loss is scaled so those weights total as many pairs-worth as training
-	// items, as before when every weight is 1.
+func newModel(items []Item, pairs []pair, weights []float64, b blend, hand [NumParts]float64, lambda, trainItems float64, diag bool) (*model, error) {
+	// A pair counts the product of its postings' post-stratified item weights;
+	// the loss is scaled so those weights total as many pairs-worth as active
+	// training items, as before when every weight is 1.
 	var total float64
 	pw := make([]float64, len(pairs))
 	for k, p := range pairs {
-		pw[k] = items[p.win].weight() * items[p.lose].weight()
+		wWin, wLose := 1.0, 1.0
+		if weights != nil {
+			wWin, wLose = weights[p.win], weights[p.lose]
+		}
+		if !finiteAll(wWin, wLose) || wWin < 0 || wLose < 0 {
+			return nil, errNonFinite
+		}
+		pw[k] = wWin * wLose
+		if !finiteAll(pw[k]) {
+			return nil, errNonFinite
+		}
 		total += pw[k]
 	}
-	m := &model{items: items, pairs: pairs, pw: pw, b: b, lambda: lambda, diag: diag, scale: trainItems / total}
+	if !(total > 0) || !finiteAll(total, trainItems) {
+		return nil, fmt.Errorf("rankfit: no training pairs have positive finite weight")
+	}
+	scale := trainItems / total
+	if !finiteAll(scale) {
+		return nil, errNonFinite
+	}
+	m := &model{items: items, pairs: pairs, pw: pw, b: b, lambda: lambda, diag: diag, scale: scale}
 	for i, s := range hand {
 		if s > 0 {
 			m.theta0[i], m.free[i] = math.Log(s), true
 		}
 	}
-	return m
+	return m, nil
 }
 
 func (m *model) start() []float64 {

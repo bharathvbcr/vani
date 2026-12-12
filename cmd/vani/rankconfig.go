@@ -110,7 +110,7 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			r.parts = append(r.parts, rankPart{Part: "shares", Reason: reason})
 			f.Shares = nil
 			switch {
-			case len(f.Calibration) > 0:
+			case f.HasCalibration():
 				r.used += " (calibration only; shares refused)"
 			case len(f.SpareSeniorityMismatch) > 0:
 				r.used += " (shares refused)"
@@ -123,7 +123,7 @@ func readRankWeights(cfg config.Config) rankWeightsRead {
 			r.parts = append(r.parts, rankPart{Part: "shares", InUse: true})
 		}
 	}
-	if len(f.Calibration) > 0 {
+	if f.HasCalibration() {
 		r.parts = append(r.parts, rankPart{Part: "calibration", InUse: true})
 	}
 	if len(f.SpareSeniorityMismatch) > 0 {
@@ -213,6 +213,12 @@ func sharesGate(f rankfit.File) string {
 	// NoGainReason reads none of these.
 	if !unitInterval(r.FitAccuracy) || !unitInterval(r.HandAccuracy) || !(r.FitAccuracy > 0) || r.FitAccuracy < r.HandAccuracy {
 		return lead + fmt.Sprintf("the held-out result's accuracies (fit %v, hand %v) are not a result any fit writes; the file is damaged or edited", r.FitAccuracy, r.HandAccuracy)
+	}
+	if r.Stratified {
+		sc, ok := r.Stratum(rankfit.StratumScored)
+		if !ok || !unitInterval(sc.FitAccuracy) || !unitInterval(sc.HandAccuracy) || !(sc.FitAccuracy > 0) || sc.FitAccuracy < sc.HandAccuracy {
+			return lead + fmt.Sprintf("the scored-stratum accuracies (fit %v, hand %v) are not a result any fit writes; the file is damaged or edited", sc.FitAccuracy, sc.HandAccuracy)
+		}
 	}
 	return ""
 }

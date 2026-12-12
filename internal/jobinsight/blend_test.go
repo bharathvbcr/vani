@@ -94,6 +94,12 @@ func randWeights(r *rand.Rand) Weights {
 	if r.IntN(3) == 0 {
 		w.Calibration = map[string]Calibration{backends[r.IntN(len(backends))]: {A: randFloat(r, -3, 3), B: randFloat(r, -3, 3), UsesP: r.IntN(2) == 0}}
 	}
+	if r.IntN(3) == 0 {
+		slots := []string{"role_fit", "seniority", "work_mode", "sponsorship", "kb_match"}
+		w.SlotCalibration = map[CalibrationKey]Calibration{
+			{Backend: backends[r.IntN(len(backends))], Slot: slots[r.IntN(len(slots))]}: {A: randFloat(r, -3, 3), B: randFloat(r, -3, 3), UsesP: r.IntN(2) == 0},
+		}
+	}
 	return w
 }
 
