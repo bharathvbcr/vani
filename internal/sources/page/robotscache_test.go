@@ -388,6 +388,125 @@ func TestRobotsCacheSingleFlightAllCallersCancelAbortsFetch(t *testing.T) {
 	}
 }
 
+func TestRobotsCacheDetachesCancelledFlightForImmediateReplacement(t *testing.T) {
+	firstStarted := make(chan struct{})
+	firstCtxCanceled := make(chan struct{})
+	firstRelease := make(chan struct{})
+	firstExited := make(chan struct{})
+
+	secondStarted := make(chan struct{})
+	secondRelease := make(chan struct{})
+
+	var calls atomic.Int32
+	d := &robotsDoer{handle: func(ctx context.Context, req *http.Request) (*http.Response, error) {
+		switch calls.Add(1) {
+		case 1:
+			close(firstStarted)
+			<-ctx.Done()
+			close(firstCtxCanceled)
+			// Stay blocked after cancellation to simulate a slow-exiting fetch.
+			<-firstRelease
+			close(firstExited)
+			return nil, ctx.Err()
+		case 2:
+			close(secondStarted)
+			<-secondRelease
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader("User-agent: *\nDisallow: /private/\n")),
+				Request:    req,
+			}, nil
+		default:
+			return nil, errors.New("unexpected third fetch")
+		}
+	}}
+
+	cache := NewRobotsCache(16, 1<<20)
+	ctx1, cancel1 := context.WithCancel(WithRobotsCache(context.Background(), cache))
+	res1 := make(chan error, 1)
+	go func() {
+		_, err := RobotsAllows(ctx1, d, "detach.example.com", "/jobs")
+		res1 <- err
+	}()
+	<-firstStarted
+
+	// Cancel the sole waiter; flight 1 must be cancelled and detached from
+	// c.inflight immediately, even before its goroutine exits.
+	cancel1()
+	if err := <-res1; !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller 1 err = %v, want context.Canceled", err)
+	}
+	<-firstCtxCanceled
+
+	cache.mu.Lock()
+	detached := cache.inflight["detach.example.com"] == nil
+	cache.mu.Unlock()
+	if !detached {
+		t.Fatal("cancelled flight still attached to cache.inflight")
+	}
+
+	// A live caller arriving while flight 1 is still exiting must start a fresh
+	// flight (flight 2) rather than joining the cancelled one.
+	ctx2 := WithRobotsCache(context.Background(), cache)
+	type result struct {
+		ok  bool
+		err error
+	}
+	res2 := make(chan result, 1)
+	go func() {
+		ok, err := RobotsAllows(ctx2, d, "detach.example.com", "/jobs")
+		res2 <- result{ok, err}
+	}()
+	select {
+	case <-secondStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("live caller did not start a fresh flight after previous flight detached")
+	}
+
+	// Let flight 1 exit while flight 2 is still in flight; flight 1 must not
+	// remove flight 2 from c.inflight.
+	close(firstRelease)
+	<-firstExited
+
+	// A third caller arriving now must join flight 2 rather than starting a 3rd HTTP call.
+	res3 := make(chan result, 1)
+	go func() {
+		ok, err := RobotsAllows(ctx2, d, "detach.example.com", "/private/x")
+		res3 <- result{ok, err}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cache.mu.Lock()
+		f := cache.inflight["detach.example.com"]
+		w := 0
+		if f != nil {
+			w = f.waiters
+		}
+		cache.mu.Unlock()
+		if w == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("caller 3 did not join replacement flight 2")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	close(secondRelease)
+	got2 := <-res2
+	if got2.err != nil || !got2.ok {
+		t.Fatalf("caller 2: got %v, %v; want true, nil", got2.ok, got2.err)
+	}
+	got3 := <-res3
+	if got3.err != nil || got3.ok {
+		t.Fatalf("caller 3: got %v, %v; want false, nil", got3.ok, got3.err)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("HTTP calls = %d, want 2", n)
+	}
+}
+
 func TestRobotsCacheBoundsMaxHostsAndMaxBytes(t *testing.T) {
 	t.Run("maxHosts evicts LRU", func(t *testing.T) {
 		d := robotsReply(http.StatusOK, "User-agent: *\nAllow: /\n")

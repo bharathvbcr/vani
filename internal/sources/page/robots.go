@@ -70,12 +70,14 @@ func crawlDelay(ctx context.Context, d egress.Doer, host string, timeout time.Du
 }
 
 // readRobots fetches https://host/robots.txt through d (sharing a run-scoped
-// RobotsCache when ctx carries one). found is false for a non-429 4xx
-// (RFC 9309 §2.3.1: there is no robots.txt). HTTP 429 retries through
-// srcutil.GetExchange, updates HostThrottle, and fails closed with
-// srcutil.ErrRateLimited. A 5xx, a refused or failed request, a timeout or a
-// body over maxRobotsBytes is an error; unknown names what the caller could
-// not learn, for the non-2xx/4xx status message.
+// RobotsCache when ctx carries one). It checks ctx's HostThrottle first via
+// srcutil.AdmitHost so cached policy also honors live host blocks and
+// in-run cooldowns. found is false for a non-429 4xx (RFC 9309 §2.3.1: there
+// is no robots.txt). HTTP 429 retries through srcutil.GetExchange, updates
+// HostThrottle, and fails closed with srcutil.ErrRateLimited. A 5xx, a refused
+// or failed request, a timeout or a body over maxRobotsBytes is an error;
+// unknown names what the caller could not learn, for the non-2xx/4xx status
+// message.
 func readRobots(ctx context.Context, d egress.Doer, host string, timeout time.Duration, unknown string) (body []byte, found bool, err error) {
 	host = strings.ToLower(host)
 	robotsURL := (&url.URL{Scheme: "https", Host: host, Path: "/robots.txt"}).String()
