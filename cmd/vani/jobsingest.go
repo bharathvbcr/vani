@@ -382,18 +382,15 @@ func deriveBoard(pageURL string, jobs []inbox.Job, company string, wl []sources.
 	if isAggregator(host) {
 		return fail(searchUnsupported, "%s", aggregatorReason(host))
 	}
-	// Workable, Rippling and per-tenant (Recruitee, Pinpoint, BambooHR,
-	// Personio, Breezy, Teamtailor, HireHive, HiBob) pages are left to the page board below:
-	// they were never saved-search boards, and a saved page keeps the filters
-	// in its URL.
 	b, known, err := sources.BoardFromURL(u)
-	_, perTenant := sources.TenantHostSuffix[b.ATS]
-	if known && b.ATS != posting.Workable && b.ATS != posting.Rippling && !perTenant {
+	if known {
 		if err != nil {
 			return fail(searchInvalid, "%v", err)
 		}
-		b.Company = company
-		return b, ingestSearchJSON{}
+		if sources.SupportsSavedSearch(b.ATS) {
+			b.Company = company
+			return b, ingestSearchJSON{}
+		}
 	}
 
 	// A page of an Avature portal already on the watchlist is that board. An

@@ -48,18 +48,9 @@ func TenantLabelProblem(token string) string {
 }
 
 // TenantHostSuffix is what follows the token in a per-tenant board host. It is
-// the one table config.BoardHost builds the host from and BoardFromURL reads a
-// tenant back out of.
-var TenantHostSuffix = map[posting.ATS]string{
-	posting.Recruitee:  ".recruitee.com",
-	posting.Pinpoint:   ".pinpointhq.com",
-	posting.BambooHR:   ".bamboohr.com",
-	posting.Personio:   ".jobs.personio.com",
-	posting.Breezy:     ".breezy.hr",
-	posting.Teamtailor: ".teamtailor.com",
-	posting.HireHive:   ".hirehive.com",
-	posting.HiBob:      ".careers.hibob.com",
-}
+// populated from the unified adapter registry (registry.go) so every subsystem
+// shares one table.
+var TenantHostSuffix = map[posting.ATS]string{}
 
 // regionalTenantHostSuffixes lists regional per-tenant host suffixes in
 // addition to the default TenantHostSuffix table.
