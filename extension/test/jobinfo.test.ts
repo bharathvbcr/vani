@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatJobDetails, postingKey, readJobInfo } from "../src/jobinfo";
+import { formatJobDetails, htmlToText, postingKey, readJobInfo } from "../src/jobinfo";
 
 interface MEl {
   tag: string;
@@ -344,5 +344,160 @@ describe("postingKey LinkedIn scoping", () => {
     postingKey(doc, "https://www.linkedin.com/jobs/view/4400001111/");
     expect(selectors).not.toContain("[id]");
     expect(selectors).toContain('[id^="JobDetails_AboutTheJob_"]');
+  });
+});
+
+describe("readJobInfo hidden-element filtering", () => {
+  test("filters live computed-style hidden nodes across Workday renderedText, .job__description, and #content", () => {
+    const hiddenComputed = el("span", { class: "ext-hidden" }, "PROMPT INJECTION VIA EXTERNAL CSS");
+    const visibleWorkday = el("p", { style: "backface-visibility: hidden; --display: none" }, "Design fault-tolerant Go microservices and distributed pipelines.");
+    const workdayDoc = makeDoc([
+      el("h2", { "data-automation-id": "jobPostingHeader" }, "Staff Infrastructure Engineer"),
+      el("div", { "data-automation-id": "jobPostingDescription" }, "", [
+        visibleWorkday,
+        hiddenComputed,
+        el("span", { style: "opacity: 0; font-size: 0" }, "INLINE HIDDEN INJECTION"),
+        el("span", { hidden: "" }, "HIDDEN ATTR INJECTION"),
+      ]),
+    ], "Staff Infrastructure Engineer at Acme") as unknown as Document & { defaultView: Window };
+
+    workdayDoc.defaultView = {
+      getComputedStyle: (node: unknown) =>
+        node === hiddenComputed
+          ? { display: "none", visibility: "visible", opacity: "1", fontSize: "16px", color: "rgb(0, 0, 0)" }
+          : { display: "block", visibility: "visible", opacity: "1", fontSize: "16px", color: "rgb(0, 0, 0)" },
+    } as unknown as Window;
+
+    const wdInfo = readJobInfo(workdayDoc, { portal: "workday" });
+    expect(wdInfo.description).toContain("Design fault-tolerant Go microservices");
+    expect(wdInfo.description).not.toContain("PROMPT INJECTION VIA EXTERNAL CSS");
+    expect(wdInfo.description).not.toContain("INLINE HIDDEN INJECTION");
+    expect(wdInfo.description).not.toContain("HIDDEN ATTR INJECTION");
+
+    // .job__description with computed-style transparent color and sr-only utility class
+    const transparentNode = el("span", { class: "ghost" }, "TRANSPARENT COMPUTED INJECTION");
+    const ghDoc = makeDoc([
+      el("meta", { property: "og:title", content: "Systems Engineer" }),
+      el("div", { class: "job__description" }, "", [
+        el("p", {}, "Build high-reliability storage engines in Rust and Go."),
+        transparentNode,
+        el("span", { class: "sr-only" }, "SR-ONLY INJECTION"),
+      ]),
+    ], "Systems Engineer at Acme") as unknown as Document & { defaultView: Window };
+    ghDoc.defaultView = {
+      getComputedStyle: (node: unknown) =>
+        node === transparentNode
+          ? { display: "inline", visibility: "visible", opacity: "1", fontSize: "14px", color: "rgba(0, 0, 0, 0)" }
+          : { display: "block", visibility: "visible", opacity: "1", fontSize: "14px", color: "rgb(17, 17, 17)" },
+    } as unknown as Window;
+
+    const ghInfo = readJobInfo(ghDoc);
+    expect(ghInfo.description).toContain("Build high-reliability storage engines in Rust and Go.");
+    expect(ghInfo.description).not.toContain("TRANSPARENT COMPUTED INJECTION");
+    expect(ghInfo.description).not.toContain("SR-ONLY INJECTION");
+
+    // #content fallback with visibility: collapse and zero font-size
+    const collapsedNode = el("div", { class: "collapsed" }, "COLLAPSED INJECTION");
+    const contentDoc = makeDoc([
+      el("div", { id: "content" }, "", [
+        el("p", {}, "Own core search ranking systems and query infrastructure."),
+        collapsedNode,
+        el("span", { style: "font-size: 0px" }, "ZERO FONT INJECTION"),
+      ]),
+    ], "Search Engineer at Acme") as unknown as Document & { defaultView: Window };
+    contentDoc.defaultView = {
+      getComputedStyle: (node: unknown) =>
+        node === collapsedNode
+          ? { display: "block", visibility: "collapse", opacity: "1", fontSize: "14px", color: "rgb(0, 0, 0)" }
+          : { display: "block", visibility: "visible", opacity: "1", fontSize: "14px", color: "rgb(0, 0, 0)" },
+    } as unknown as Window;
+
+    const contentInfo = readJobInfo(contentDoc);
+    expect(contentInfo.description).toContain("Own core search ranking systems and query infrastructure.");
+    expect(contentInfo.description).not.toContain("COLLAPSED INJECTION");
+    expect(contentInfo.description).not.toContain("ZERO FONT INJECTION");
+  });
+
+  test("filters static inline-hidden elements in JSON-LD htmlToText while keeping backface-visibility/--display", () => {
+    const jsonLd = JSON.stringify({
+      "@type": "JobPosting",
+      title: "Staff Security Engineer",
+      hiringOrganization: { name: "Acme" },
+      description:
+        '<div style="backface-visibility: hidden; --display: none"><p>Build secure distributed systems.</p></div>' +
+        '<span style="display: none">DISPLAY NONE TRAP</span>' +
+        '<span style="opacity: 0">OPACITY ZERO TRAP</span>' +
+        '<span style="color: transparent">TRANSPARENT TRAP</span>' +
+        '<div hidden>HIDDEN ATTR TRAP</div>' +
+        '<span class="sr-only">SR ONLY TRAP</span>',
+    });
+    const doc = makeDoc([el("script", { type: "application/ld+json" }, jsonLd)], "Staff Security Engineer at Acme");
+    const info = readJobInfo(doc);
+    expect(info.description).toContain("Build secure distributed systems.");
+    expect(info.description).not.toContain("DISPLAY NONE TRAP");
+    expect(info.description).not.toContain("OPACITY ZERO TRAP");
+    expect(info.description).not.toContain("TRANSPARENT TRAP");
+    expect(info.description).not.toContain("HIDDEN ATTR TRAP");
+    expect(info.description).not.toContain("SR ONLY TRAP");
+  });
+
+  test("htmlToText uses inert DOMParser when available and decodes entities in fallback without innerHTML", () => {
+    let createElementCalls = 0;
+    const noParserDoc = {
+      createElement: () => {
+        createElementCalls++;
+        throw new Error("createElement should not be called by htmlToText");
+      },
+    } as unknown as Document;
+
+    const fallbackText = htmlToText(
+      '<p>Build Go &amp; TypeScript &#x2014; fast &lt;10ms&gt; &quot;services&quot; &#39;today&#39;.</p>' +
+        '<span title="a > b" style="display: none">QUOTED GT TRAP</span>' +
+        "<p>Second paragraph.<br>Third line.</p>",
+      noParserDoc,
+    );
+    expect(createElementCalls).toBe(0);
+    expect(fallbackText).toBe("Build Go & TypeScript \u2014 fast <10ms> \"services\" 'today'.\nSecond paragraph.\nThird line.");
+
+    let parserCalls = 0;
+    const parserDoc = {
+      createElement: () => {
+        createElementCalls++;
+        throw new Error("createElement should not be called by htmlToText");
+      },
+      defaultView: {
+        DOMParser: class {
+          parseFromString(_input: string, mime: string) {
+            parserCalls++;
+            expect(mime).toBe("text/html");
+            const visibleP = {
+              nodeType: 1,
+              tagName: "P",
+              getAttribute: () => null,
+              childNodes: [{ nodeType: 3, textContent: "Parsed via DOMParser." }],
+            };
+            const hiddenSpan = {
+              nodeType: 1,
+              tagName: "SPAN",
+              getAttribute: (name: string) => (name === "style" ? "opacity: 0" : null),
+              childNodes: [{ nodeType: 3, textContent: "HIDDEN DOMPARSER TRAP" }],
+            };
+            return {
+              body: {
+                nodeType: 1,
+                tagName: "BODY",
+                getAttribute: () => null,
+                childNodes: [visibleP, hiddenSpan],
+              },
+            };
+          }
+        },
+      },
+    } as unknown as Document;
+
+    const parsedText = htmlToText("<p>Parsed via DOMParser.</p><span style='opacity:0'>HIDDEN</span>", parserDoc);
+    expect(parserCalls).toBe(1);
+    expect(createElementCalls).toBe(0);
+    expect(parsedText).toBe("Parsed via DOMParser.");
   });
 });

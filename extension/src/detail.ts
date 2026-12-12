@@ -4,6 +4,7 @@
 
 import { clean, isRecord } from "./guards";
 import { MAX_SNIPPET } from "./ingest";
+import { type HiddenSelectors, collectHiddenSelectors, isHiddenStatic } from "./visibility";
 
 export const MAX_DETAIL_NODES = 8000;
 export const MAX_DETAIL_DEPTH = 40;
@@ -284,18 +285,11 @@ function attrLower(e: Element, name: string): string {
   return typeof e.getAttribute === "function" ? (e.getAttribute(name) ?? "").toLowerCase() : "";
 }
 
-function isHiddenElement(e: Element): boolean {
-  if (typeof e.getAttribute === "function" && e.getAttribute("hidden") !== null) return true;
-  if (attrLower(e, "aria-hidden") === "true") return true;
-  const style = attrLower(e, "style");
-  return style !== "" && /\bdisplay\s*:\s*none\b|\bvisibility\s*:\s*hidden\b/i.test(style);
-}
-
-function isBoilerplateElement(e: Element, inSection: boolean): boolean {
+function isBoilerplateElement(e: Element, inSection: boolean, hiddenSelectors: HiddenSelectors): boolean {
   const tag = tagOf(e);
   if (ALWAYS_SKIP_TAGS.has(tag) || CHROME_TAGS.has(tag)) return true;
   if (tag === "header" && !inSection) return true;
-  if (isHiddenElement(e)) return true;
+  if (isHiddenStatic(e, hiddenSelectors)) return true;
   if (attrLower(e, "data-testid") === "expandable-text-button") return true;
   const elId = attrLower(e, "id");
   if (elId === "jobright-linkedin-banner-mount" || elId === "jobright-linkedin-popup-mount" || attrLower(e, "class").includes("simplify-jobs-shadow-root")) return true;
@@ -356,7 +350,14 @@ function wrapElementText(tag: string, inner: string): string {
   return inner;
 }
 
-function walkPruned(node: Node, budget: Budget, depth: number, inAnchor: boolean, inSection: boolean): WalkRes {
+function walkPruned(
+  node: Node,
+  budget: Budget,
+  depth: number,
+  inAnchor: boolean,
+  inSection: boolean,
+  hiddenSelectors: HiddenSelectors,
+): WalkRes {
   if (depth > MAX_DETAIL_DEPTH || --budget.left < 0) return EMPTY_WALK;
   const nt = node.nodeType;
   if (nt === TEXT_NODE) return leafTextRes(node.textContent ?? "", inAnchor);
@@ -364,8 +365,8 @@ function walkPruned(node: Node, budget: Budget, depth: number, inAnchor: boolean
 
   const e = node as Element;
   const tag = tagOf(e);
-  if (depth > 0 && isBoilerplateElement(e, inSection)) return EMPTY_WALK;
-  if (depth === 0 && (ALWAYS_SKIP_TAGS.has(tag) || isHiddenElement(e))) return EMPTY_WALK;
+  if (depth > 0 && isBoilerplateElement(e, inSection, hiddenSelectors)) return EMPTY_WALK;
+  if (depth === 0 && (ALWAYS_SKIP_TAGS.has(tag) || isHiddenStatic(e, hiddenSelectors))) return EMPTY_WALK;
   if (tag === "br") return { text: "\n", totalBytes: 0, anchorBytes: 0, nonAnchorWords: 0 };
 
   const childAnchor = inAnchor || tag === "a";
@@ -380,7 +381,7 @@ function walkPruned(node: Node, budget: Budget, depth: number, inAnchor: boolean
   if (nodes.length > 0) {
     for (const c of nodes) {
       if (budget.left < 0) break;
-      const r = walkPruned(c, budget, depth + 1, childAnchor, childSection);
+      const r = walkPruned(c, budget, depth + 1, childAnchor, childSection, hiddenSelectors);
       if (r.text) {
         if (elementOnly && parts.length > 0) parts.push(" ");
         parts.push(r.text);
@@ -420,7 +421,7 @@ function walkPruned(node: Node, budget: Budget, depth: number, inAnchor: boolean
   };
 }
 
-function walkRaw(node: Node, budget: Budget, depth: number): string {
+function walkRaw(node: Node, budget: Budget, depth: number, hiddenSelectors: HiddenSelectors): string {
   if (depth > MAX_DETAIL_DEPTH || --budget.left < 0) return "";
   const nt = node.nodeType;
   if (nt === TEXT_NODE) return node.textContent ?? "";
@@ -429,7 +430,7 @@ function walkRaw(node: Node, budget: Budget, depth: number): string {
   const e = node as Element;
   const tag = tagOf(e);
   if (ALWAYS_SKIP_TAGS.has(tag)) return "";
-  if (isHiddenElement(e)) return "";
+  if (isHiddenStatic(e, hiddenSelectors)) return "";
   if (tag === "br") return "\n";
 
   const { nodes, elementOnly } = childList(e);
@@ -438,7 +439,7 @@ function walkRaw(node: Node, budget: Budget, depth: number): string {
   const parts: string[] = [];
   for (const c of nodes) {
     if (budget.left < 0) break;
-    const t = walkRaw(c, budget, depth + 1);
+    const t = walkRaw(c, budget, depth + 1, hiddenSelectors);
     if (t) {
       if (elementOnly && parts.length > 0) parts.push(" ");
       parts.push(t);
@@ -447,16 +448,16 @@ function walkRaw(node: Node, budget: Budget, depth: number): string {
   return wrapElementText(tag, parts.join(""));
 }
 
-function pruneContainer(el: Element, inSection: boolean): string {
-  const res = walkPruned(el as unknown as Node, { left: MAX_DETAIL_NODES }, 0, false, inSection);
+function pruneContainer(el: Element, inSection: boolean, hiddenSelectors: HiddenSelectors): string {
+  const res = walkPruned(el as unknown as Node, { left: MAX_DETAIL_NODES }, 0, false, inSection, hiddenSelectors);
   return normalizeProse(res.text);
 }
 
-function rawContainerText(el: Element): string {
-  return normalizeProse(walkRaw(el as unknown as Node, { left: MAX_DETAIL_NODES }, 0));
+function rawContainerText(el: Element, hiddenSelectors: HiddenSelectors): string {
+  return normalizeProse(walkRaw(el as unknown as Node, { left: MAX_DETAIL_NODES }, 0, hiddenSelectors));
 }
 
-function pickArticle(articles: Element[]): Element | null {
+function pickArticle(articles: Element[], hiddenSelectors: HiddenSelectors): Element | null {
   if (articles.length === 0) return null;
   if (articles.length === 1) return articles[0]!;
   let best: Element | null = null;
@@ -464,7 +465,7 @@ function pickArticle(articles: Element[]): Element | null {
   const budget: Budget = { left: MAX_DETAIL_NODES };
   for (const a of articles.slice(0, 10)) {
     if (budget.left <= 0) break;
-    const len = bytes(normalizeProse(walkPruned(a as unknown as Node, budget, 0, false, true).text));
+    const len = bytes(normalizeProse(walkPruned(a as unknown as Node, budget, 0, false, true, hiddenSelectors).text));
     if (len > bestLen) {
       bestLen = len;
       best = a;
@@ -474,6 +475,7 @@ function pickArticle(articles: Element[]): Element | null {
 }
 
 function extractDomDetail(doc: Document): DetailExtract {
+  const hiddenSelectors = collectHiddenSelectors(doc);
   const bodyEl =
     doc.body ??
     doc.querySelector?.("body") ??
@@ -500,21 +502,21 @@ function extractDomDetail(doc: Document): DetailExtract {
   addCandidate(doc.querySelector?.("main"), true, false);
   addCandidate(doc.querySelector?.('[role="main"]'), true, false);
   const articles = doc.querySelectorAll ? Array.from(doc.querySelectorAll("article")) : [];
-  addCandidate(pickArticle(articles), true, false);
+  addCandidate(pickArticle(articles, hiddenSelectors), true, false);
   addCandidate(doc.querySelector?.('[class*="job-description"]'), true, false);
   addCandidate(doc.querySelector?.('[class*="posting-description"]'), true, false);
   addCandidate(bodyEl, false, true);
 
   if (candidates.length === 0) return { description: "", shortened: false };
 
-  const rawBody = bodyEl ? rawContainerText(bodyEl) : "";
+  const rawBody = bodyEl ? rawContainerText(bodyEl, hiddenSelectors) : "";
   let chosen = "";
 
   // First pass: prefer the first candidate whose pruned text passes the >65% retention check.
   for (const c of candidates) {
     if (c.isBody) continue;
-    const pruned = pruneContainer(c.el, c.inSection);
-    const raw = rawContainerText(c.el);
+    const pruned = pruneContainer(c.el, c.inSection, hiddenSelectors);
+    const raw = rawContainerText(c.el, hiddenSelectors);
     if (bytes(pruned) < 40 && bytes(raw) < 40) continue;
     if (bytes(pruned) >= 20 && (bytes(raw) < 100 || bytes(pruned) * 100 >= bytes(raw) * 35)) {
       chosen = pruned;
@@ -524,7 +526,7 @@ function extractDomDetail(doc: Document): DetailExtract {
 
   // Second pass: fall back to body pruning, applying the >65% text-loss safety fallback to raw body text.
   if (!chosen) {
-    const prunedBody = bodyEl ? pruneContainer(bodyEl, false) : "";
+    const prunedBody = bodyEl ? pruneContainer(bodyEl, false, hiddenSelectors) : "";
     if (bytes(rawBody) >= 100 && bytes(prunedBody) * 100 < bytes(rawBody) * 35) {
       chosen = rawBody;
     } else if (prunedBody) {
@@ -532,7 +534,7 @@ function extractDomDetail(doc: Document): DetailExtract {
     } else {
       // Tiny specific container (< 80 bytes) with empty body fallback.
       for (const c of candidates) {
-        const raw = c.isBody ? rawBody : rawContainerText(c.el);
+        const raw = c.isBody ? rawBody : rawContainerText(c.el, hiddenSelectors);
         if (raw) { chosen = raw; break; }
       }
     }
