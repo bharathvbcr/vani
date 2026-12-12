@@ -131,14 +131,50 @@ export function collectSameOriginDocuments(
   return docs;
 }
 
-/** Check whether confirmation text appears in the top document or any same-origin iframe document body. */
+/**
+ * Return the clicked submit target's ownerDocument and its enclosing same-origin ancestor
+ * documents up to `topDoc`, excluding unrelated sibling iframes.
+ */
+export function scopedSubmitDocuments(topDoc: Document, target: Element | null): Document[] {
+  const docs: Document[] = [];
+  const seen = new Set<Document>();
+  const add = (doc: Document | null | undefined): void => {
+    if (doc && !seen.has(doc)) {
+      seen.add(doc);
+      docs.push(doc);
+    }
+  };
+  let cur: Document | null = target?.ownerDocument ?? null;
+  let depth = 0;
+  while (cur && depth < MAX_FRAME_DEPTH) {
+    add(cur);
+    if (cur === topDoc) break;
+    depth++;
+    let frameEl: Element | null = null;
+    try {
+      frameEl = cur.defaultView?.frameElement ?? null;
+    } catch {
+      break;
+    }
+    if (!frameEl) break;
+    cur = frameEl.ownerDocument ?? null;
+  }
+  add(topDoc);
+  return docs;
+}
+
+/** Check whether confirmation appears in any document in `scopedDocs` (or `topDoc` if omitted). */
 export function confirmedInDocuments(
   topDoc: Document,
-  roots: readonly ParentNode[],
-  isConfirmed: (text: string) => boolean,
+  isConfirmed: (doc: Document) => boolean,
+  scopedDocs?: readonly Document[],
 ): boolean {
-  for (const doc of collectSameOriginDocuments(topDoc, roots)) {
-    if (isConfirmed(visibleText(doc.body))) return true;
+  const checked = new Set<Document>();
+  const list = scopedDocs && scopedDocs.length > 0 ? scopedDocs : [topDoc];
+  for (const doc of list) {
+    if (!doc || checked.has(doc)) continue;
+    checked.add(doc);
+    if (isConfirmed(doc)) return true;
   }
   return false;
 }
