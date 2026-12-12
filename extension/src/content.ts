@@ -28,7 +28,7 @@ import { isReadableJob, navigationHref, postingKey, readJobInfo } from "./jobinf
 import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, MAX_ATTEMPT, type DraftReply, type JobInfo, buildDraftRequest, draftHelp, maxWordsFor, parseDraftReply } from "./draft";
 import { classify } from "./classify";
 import { BANK_FULL, hostDisabled } from "./bank";
-import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, postingKey as applicationKey } from "./applied";
+import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, pageKey, postingKey as applicationKey } from "./applied";
 import {
   DRAFT_JOB_TIMEOUT_MS, type FieldSuggestion, OLDER_VANI, SUGGEST_TIMEOUT_MS, type SuggestField, type SuggestRequest,
   buildSuggestRequest, runJob, runSuggest,
@@ -52,7 +52,7 @@ import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { decideSubmit, looksConfirmed } from "./submit";
+import { SUBMIT_CONFIRM_TIMEOUT_MS, decideSubmit, waitForSubmitConfirmation } from "./submit";
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
 import { isHttpUrl } from "./joblink";
@@ -184,8 +184,8 @@ function vaniRowResult(): FindRow | { error: string } | undefined {
  * and the owner has not closed the panel. An arriving row starts no lookup: the redraw finds it held.
  */
 function requestVaniRow(): Promise<void> | undefined {
-  if (window.top !== window) return undefined;
   const url = location.href;
+  if (window.top !== window && (coveredByParent() || pageKey(url) === null)) return undefined;
   if (vaniRow?.url !== url) vaniRow = { url, at: 0, ttl: 0 };
   const entry = vaniRow;
   if (entry.inflight) return entry.inflight;
@@ -260,11 +260,13 @@ async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnread
   const estimate = isReadableJob(job)
     ? evaluateRelevance({ title: job.title, company: job.company, description: job.description }, targetProfileFromBank(b))
     : undefined;
-  if (estimate) void requestVaniRow(); // no scan waits for the row: the popup follows it with getRelevance
+  const disabled = disabledHere(b);
+  const shouldLookupRow = !disabled && (Boolean(estimate) || portal.isATS || coverage.found >= MIN_FORM_FIELDS);
+  if (shouldLookupRow) void requestVaniRow(); // no scan waits for the row: the popup follows it with getRelevance
   const relevance = estimate ? vaniRelevance(estimate) : undefined;
   lastRelevance = relevance;
-  const repeatApply = relevance ? vaniRepeatApply() : undefined;
-  const formNote = relevance ? vaniFormNote() : undefined;
+  const repeatApply = shouldLookupRow ? vaniRepeatApply() : undefined;
+  const formNote = shouldLookupRow ? vaniFormNote() : undefined;
 
   return {
     bankUnreadable: b === null,
@@ -272,7 +274,7 @@ async function scanRead(cached: boolean): Promise<{ reply: ScanReply; bankUnread
       fields: coverage.found,
       matched: coverage.known,
       host: location.hostname,
-      disabled: disabledHere(b),
+      disabled,
       coverage,
       audit,
       relevance,
@@ -2111,13 +2113,13 @@ async function scheduleScan(): Promise<void> {
   const c = s.coverage;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
   const isJobPage = s.portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
-  if (s.disabled || (!isJobPage && (!c || c.found < MIN_FORM_FIELDS))) {
+  const note = noticeOf(s.repeatApply, s.formNote);
+  if (s.disabled || (!isJobPage && (!c || c.found < MIN_FORM_FIELDS) && !(s.portal?.isATS && note))) {
     // An in-app navigation away from a posting: its score must not stay on a panel left open.
     showRelevance(undefined);
     showRepeat(undefined, location.href);
     return;
   }
-  const note = noticeOf(s.repeatApply, s.formNote);
   // The owner closed the panel: nothing of it is drawn again until the route changes or Vani is asked for (popup, shortcut, Fill).
   if (panelDismissed) { showRepeat(undefined, location.href); return; }
   ensurePanel();
@@ -2449,6 +2451,13 @@ const resumeOffer = createResumeOffer({
 watchUploads(document); // the owner's own uploads count as attached in the audit even when the page clears the input
 
 let submitUnconfirmed = false;
+let submitUnconfirmedUrl: string | null = null;
+let submitInFlight = false;
+
+function clearSubmitUnconfirmed(): void {
+  submitUnconfirmed = false;
+  submitUnconfirmedUrl = null;
+}
 
 function controlText(el: Element): string {
   const input = el as HTMLInputElement;
@@ -2505,6 +2514,12 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
 
 /** The explicit Submit this page action. Fill, Draft and scan do not call it, and it does not mark a job. */
 async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?: string }> {
+  if (submitInFlight) {
+    return { sent: false, code: "unconfirmed", detail: "A submit is already in progress." };
+  }
+  if (submitUnconfirmed && submitUnconfirmedUrl !== null && location.href !== submitUnconfirmedUrl) {
+    clearSubmitUnconfirmed();
+  }
   const refs = scanForm(document).refs;
   const audit = auditForm(refs);
   const decision = decideSubmit({
@@ -2519,16 +2534,32 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
   const buttons = [...document.querySelectorAll("button, input[type='submit'], [role='button']")];
   const target = buttons.find(el => appliedFinal(controlText(el)) && controlText(el) === decision.label);
   if (!(target instanceof HTMLElement)) return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
-  target.setAttribute("data-vani-suppress-applied", "1");
-  target.click();
-  target.removeAttribute("data-vani-suppress-applied");
-  const text = document.body?.innerText || document.body?.textContent || "";
-  if (looksConfirmed(text)) {
-    submitUnconfirmed = false;
-    return { sent: true };
+  const startHref = location.href;
+  submitInFlight = true;
+  try {
+    target.setAttribute("data-vani-suppress-applied", "1");
+    try {
+      target.click();
+    } finally {
+      target.removeAttribute("data-vani-suppress-applied");
+    }
+    const confirmed = await waitForSubmitConfirmation({
+      doc: document,
+      win: window,
+      startHref,
+      timeoutMs: SUBMIT_CONFIRM_TIMEOUT_MS,
+    });
+    if (confirmed) {
+      clearSubmitUnconfirmed();
+      void applied?.submitted();
+      return { sent: true };
+    }
+    submitUnconfirmed = true;
+    submitUnconfirmedUrl = location.href;
+    return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
+  } finally {
+    submitInFlight = false;
   }
-  submitUnconfirmed = true;
-  return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
 }
 
 if (!window.__vaniApply && !coveredByParent()) {
@@ -2549,7 +2580,10 @@ if (!window.__vaniApply && !coveredByParent()) {
     onResult: r => announce(r),
     onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
     onStep: reason => {
-      if (reason === "route change") panelDismissed = false; // a new page: a panel the owner closed may come back
+      if (reason === "route change") {
+        panelDismissed = false; // a new page: a panel the owner closed may come back
+        clearSubmitUnconfirmed();
+      }
       reportStep("step", reason === "route change");
     },
     onCorrection: noteCorrection,
@@ -2673,7 +2707,10 @@ if (!window.__vaniApply && !coveredByParent()) {
 
   // Real-time reactivity as user types or selects options in form controls
   let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
-  const onLiveInput = (): void => {
+  const onLiveInput = (ev?: Event): void => {
+    const target = ev?.target;
+    const fromPanel = typeof Node !== "undefined" && target instanceof Node && !!panelH?.el?.contains?.(target);
+    if (submitUnconfirmed && !fromPanel) clearSubmitUnconfirmed();
     clearTimeout(liveInputTimer);
     liveInputTimer = setTimeout(() => { void scheduleScan(); }, 300);
   };
