@@ -509,3 +509,111 @@ func TestRateLimitedPredicateRetriesAndRecordsThrottle(t *testing.T) {
 		}
 	})
 }
+
+func TestOpenPreservesHostThrottleProbeState(t *testing.T) {
+	nowT := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	is429 := func(text string) bool { return strings.Contains(text, "429") }
+
+	t.Run("rate-limited Call after Open fails after one probe and advances Runs", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			reply func(id string) srctest.Reply
+		}{
+			{
+				name: "HTTP 429",
+				reply: func(string) srctest.Reply {
+					return srctest.Reply{Status: http.StatusTooManyRequests}
+				},
+			},
+			{
+				name: "tool error 429 predicate",
+				reply: func(id string) srctest.Reply {
+					return jsonReply(`{"jsonrpc":"2.0","id":` + id + `,"result":{"content":[{"type":"text","text":"upstream status 429"}],"isError":true}}`)
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				calls := 0
+				s := &server{callReply: func(id string, _ map[string]any) srctest.Reply {
+					calls++
+					return tc.reply(id)
+				}}
+				th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+					"mcp.example.test": {Runs: 2, Last: nowT.Add(-24 * time.Hour)},
+				}, func() time.Time { return nowT })
+				ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+				c, err := New(s.doer(), endpoint)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.RateLimited = is429
+				if err := c.Open(ctx); err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				if entry := th.Cooldowns()["mcp.example.test"]; entry.Runs != 2 {
+					t.Fatalf("cooldowns after Open = %+v, want Runs=2", th.Cooldowns())
+				}
+
+				err = c.Call(ctx, "search_jobs", nil, &out{})
+				var rl *srcutil.RateLimitedError
+				if !errors.As(err, &rl) || !errors.Is(err, srcutil.ErrRateLimited) {
+					t.Fatalf("err = %v, want *srcutil.RateLimitedError", err)
+				}
+				if calls != 1 || rl.Attempts != 1 {
+					t.Fatalf("calls=%d rl.Attempts=%d, want 1 probe attempt", calls, rl.Attempts)
+				}
+				if !strings.Contains(rl.Why, "host in cooldown after 3 rate-limited runs; probed once") {
+					t.Fatalf("why = %q, want cooldown probe message", rl.Why)
+				}
+				if entry := th.Cooldowns()["mcp.example.test"]; entry.Runs != 3 {
+					t.Fatalf("cooldowns after Call = %+v, want Runs=3", th.Cooldowns())
+				}
+			})
+		}
+	})
+
+	t.Run("successful Call after Open clears saved cooldown", func(t *testing.T) {
+		s := &server{callReply: func(id string, _ map[string]any) srctest.Reply {
+			return okResult(id, `{"rows":["ok"]}`)
+		}}
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"mcp.example.test": {Runs: 2, Last: nowT.Add(-24 * time.Hour)},
+		}, func() time.Time { return nowT })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		c, err := New(s.doer(), endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Open(ctx); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		var o out
+		if err := c.Call(ctx, "search_jobs", nil, &o); err != nil {
+			t.Fatalf("Call: %v", err)
+		}
+		if cd := th.Cooldowns(); len(cd) != 0 {
+			t.Fatalf("cooldowns after successful Call = %+v, want empty", cd)
+		}
+	})
+
+	t.Run("Open is refused immediately while host is inside backoff window", func(t *testing.T) {
+		s := &server{callReply: func(id string, _ map[string]any) srctest.Reply {
+			return okResult(id, `{"rows":[]}`)
+		}}
+		th := srcutil.NewHostThrottle(map[string]srcutil.HostCooldown{
+			"mcp.example.test": {Runs: 2, Last: nowT.Add(-time.Minute)},
+		}, func() time.Time { return nowT })
+		ctx := srcutil.WithHostThrottle(context.Background(), th)
+
+		c, err := New(s.doer(), endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.Open(ctx)
+		if !errors.Is(err, srcutil.ErrRateLimited) || len(s.seen) != 0 {
+			t.Fatalf("Open inside backoff: err=%v requests=%d", err, len(s.seen))
+		}
+	})
+}

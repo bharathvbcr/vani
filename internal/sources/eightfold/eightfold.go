@@ -554,11 +554,14 @@ func (s *source) searchV2(ctx context.Context, a api, host, domain, term string,
 	return got, short, nil
 }
 
-// search pages one term to its live count using a raw cursor offset; a count or
-// distinct listing over the cap fails first. probe marks the first search of a
-// board over pcsx: its first page answering 403 is a *pcsxForbidden rather than
-// a plain error. Returns the distinct listings and any tolerated shortfall
-// (count - len(ids), never below zero).
+// search pages one term to its count using a raw cursor offset; a count or
+// distinct listing over the cap fails first. The highest count reported so far
+// is a floor on the walk: later pages can raise the count (mid-walk additions)
+// but never lower it, so a later page answering a smaller or zero count cannot
+// truncate the listing. probe marks the first search of a board over pcsx: its
+// first page answering 403 is a *pcsxForbidden rather than a plain error.
+// Returns the distinct listings and any tolerated shortfall (count - len(ids),
+// never below zero).
 func (s *source) search(ctx context.Context, a api, domain, term string, filters map[string][]string, probe bool) ([]listing, int, error) {
 	var ids []listing
 	have := map[string]bool{}
@@ -579,7 +582,7 @@ func (s *source) search(ctx context.Context, a api, domain, term string, filters
 		if sd.Count == nil || *sd.Count < 0 {
 			return nil, 0, fmt.Errorf("%w: no result count", ErrShape)
 		}
-		count = *sd.Count
+		count = max(count, *sd.Count)
 		if count > MaxPostings {
 			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the location filter",
 				srcutil.ErrTooManyPostings, count, MaxPostings)

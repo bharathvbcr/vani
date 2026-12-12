@@ -2,7 +2,7 @@ import { type Answer, type Bank, type FieldInfo, type FieldKind, type Sensitivit
 import { AUTOCOMPLETE_MEANINGS, autocompleteKey, contactOf, dialCodeOnly, normalizeLabel, signature, tokens } from "./normalize";
 import { classify, untouchable } from "./classify";
 import { intentByKey, intentOf } from "./intents";
-import { canonicalYesNo, polarityOf } from "./polarity";
+import { polarityOf } from "./polarity";
 import { personalValueText, personalWording } from "./legal";
 import { sectionLabel, sectionOf, stripEntryMark } from "./sections";
 
@@ -480,11 +480,11 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     const foundPrev = ai ? own : hinted ?? owners.find(f, sens);
     const want = ai || page ? "" : intentOf(f.label);
     const wantIntent = want ? intentByKey(want) : undefined;
-    const yesNoPol = wantIntent?.answer === "yesno" && value.length === 1 ? polarityOf(value[0]!) : null;
+    const yesNoPol = wantIntent?.answer === "yesno" && value.length === 1 ? polarityOf(value[0]!, f.label) : null;
     // For yes/no intents, a verbose ("No, I will not require sponsorship") or caveated/non-polarity capture
     // keeps its own wording row instead of overwriting a differently-keyed sibling (such as the canonical
-    // "visa sponsorship" basic): literal rematching stays intact on this portal while siblings receive only
-    // canonical Yes/No (or remain untouched when polarity is ambiguous).
+    // "visa sponsorship" basic): literal rematching stays intact on this portal while cross-wording resolution
+    // derives canonical polarity at read time (match.ts, basics.ts).
     const prev = !f.filledBy && !ai && !hinted && wantIntent?.answer === "yesno" && foundPrev && foundPrev.key !== key && (!yesNoPol || yesNoPol.verbose)
       ? undefined
       : foundPrev;
@@ -550,21 +550,18 @@ export function mergeCapture(bank: Bank, fields: FieldInfo[], host: string, now:
     // One host|id names one question: the answer that just took the signature is its only holder.
     if (sig) takeSignature(out.answers, target, sig);
 
-    // Every other answer that shares this intent (a basic or a captured wording) takes the new value. Not an AI value.
-    if (want) {
-      const propagated = wantIntent?.answer === "yesno"
-        ? (yesNoPol ? [canonicalYesNo(yesNoPol.polarity)] : null)
-        : value;
-      if (propagated !== null) {
-        for (const [k, a] of Object.entries(out.answers)) {
-          if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
-            out.answers[k] = {
-              ...a,
-              value: propagated,
-              updatedAt: now.toISOString(),
-              review: host === BASICS_HOST ? false : long,
-            };
-          }
+    // Every other answer that shares a non-yes/no intent (a basic or a captured wording) takes the new value. Not an AI value.
+    // Yes/no intents are resolved at read time from the newest direct capture (match.ts, basics.ts) so sibling rows keep
+    // their own values and timestamps and never shadow exact portal captures.
+    if (want && wantIntent?.answer !== "yesno") {
+      for (const [k, a] of Object.entries(out.answers)) {
+        if (k !== target && [a.key, ...a.labels].some(l => intentOf(l) === want)) {
+          out.answers[k] = {
+            ...a,
+            value,
+            updatedAt: now.toISOString(),
+            review: host === BASICS_HOST ? false : long,
+          };
         }
       }
     }

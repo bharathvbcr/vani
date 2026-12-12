@@ -44,16 +44,18 @@ func baseRT(w *world) rtWorld {
 	return rw
 }
 
-// observedAge is the age a board shows for a posting of true age a.
-func observedAge(w *world, p *posting, a int) int {
+// observedAge is the age a board shows for a posting of true age a, plus its
+// first-seen age when the posting is undated and predates the first crawl
+// (matching RankContext.ClosingFor).
+func observedAge(w *world, p *posting, a int) (ageDays, seenDays int) {
 	co := w.companies[p.company]
 	switch {
 	case p.dated:
-		return a
+		return a, -1
 	case a <= co.crawlAge:
-		return a
+		return a, -1
 	}
-	return -1
+	return -1, co.crawlAge
 }
 
 func rtGrades(adj []float64, age []int, h float64) []int {
@@ -76,13 +78,8 @@ func rtGrades(adj []float64, age []int, h float64) []int {
 func cloneAt(w *world, rw *rtWorld, i, a int, adjScale float64) {
 	in := rw.in[i]
 	in.Penalties = append([]jobinsight.Penalty(nil), in.Penalties...)
-	obsAge := observedAge(w, &w.postings[i], a)
-	setAge(&in, obsAge)
-	if obsAge < 0 {
-		in.SeenKnown, in.SeenDays = true, w.companies[w.postings[i].company].crawlAge
-	} else {
-		in.SeenKnown, in.SeenDays = false, 0
-	}
+	aObs, sObs := observedAge(w, &w.postings[i], a)
+	setAge(&in, aObs, sObs)
 	rw.in = append(rw.in, in)
 	rw.adj = append(rw.adj, rw.adj[i]*adjScale)
 	rw.age = append(rw.age, a)
@@ -124,13 +121,8 @@ var rtVariants = []rtVariant{
 				a = r.IntN(15)
 			}
 			rw.age[i] = a
-			obsAge := observedAge(w, &w.postings[i], a)
-			setAge(&rw.in[i], obsAge)
-			if obsAge < 0 {
-				rw.in[i].SeenKnown, rw.in[i].SeenDays = true, w.companies[w.postings[i].company].crawlAge
-			} else {
-				rw.in[i].SeenKnown, rw.in[i].SeenDays = false, 0
-			}
+			aObs, sObs := observedAge(w, &w.postings[i], a)
+			setAge(&rw.in[i], aObs, sObs)
 		}
 		return rw
 	}},
@@ -213,21 +205,32 @@ var rtVariants = []rtVariant{
 				if rw.age[i] <= co.crawlAge {
 					// Appeared after the board's first crawl: FreshAge knows its age from FirstSeen.
 					setAge(&rw.in[i], rw.age[i])
-					rw.in[i].SeenKnown = false
-					rw.in[i].SeenDays = 0
-					rw.in[i].BoardUndated = boardDates[ci].Undated()
 				} else {
 					// Present on the board's first crawl: age unknown, bounded below by crawlAge.
-					setAge(&rw.in[i], -1)
-					rw.in[i].SeenKnown = true
-					rw.in[i].SeenDays = co.crawlAge
-					rw.in[i].BoardUndated = boardDates[ci].Undated()
+					setAge(&rw.in[i], -1, co.crawlAge)
 				}
+				rw.in[i].BoardUndated = boardDates[ci].Undated()
 			} else {
 				setAge(&rw.in[i], rw.age[i])
-				rw.in[i].SeenKnown = false
-				rw.in[i].SeenDays = 0
 				rw.in[i].BoardUndated = false
+			}
+		}
+		return rw
+	}},
+	{"e2-undated-no-seen", defaultHs, func(w *world, r *rand.Rand) rtWorld {
+		rw := baseRT(w)
+		cut := append([]float64(nil), rw.adj...)
+		sort.Float64s(cut)
+		top := cut[len(cut)*8/10]
+		for i := range rw.in {
+			pu := 0.55
+			if rw.adj[i] >= top {
+				pu = 0.8 // the best matches are the undated ones
+			}
+			if r.Float64() < pu {
+				setAge(&rw.in[i], -1)
+			} else {
+				setAge(&rw.in[i], rw.age[i])
 			}
 		}
 		return rw
