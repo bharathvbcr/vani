@@ -60,8 +60,8 @@ func New(d egress.Doer) sources.Source { return &source{d: d, now: time.Now} }
 func (*source) ATS() posting.ATS { return posting.HireHive }
 
 type pageDoc struct {
-	Meta  *meta   `json:"meta"`
-	Items *[]item `json:"items"`
+	Meta  *meta                       `json:"meta"`
+	Items *srcutil.DecodedSlice[item] `json:"items"`
 }
 
 type meta struct {
@@ -144,7 +144,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		}
 		rows.Add(len(items))
 		now := s.now()
-		for i, it := range items {
+		for i, r := range items {
+			if r.Err != nil {
+				if ferr := rows.Bad(r.Err); ferr != nil {
+					return nil, fmt.Errorf("hirehive %q: page %d item %d: %w", b.Token, page, i, ferr)
+				}
+				continue
+			}
+			it := r.Value
 			p, err := it.posting(b, now)
 			if err != nil {
 				if ferr := rows.Bad(err); ferr != nil {
@@ -178,7 +185,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	return nil, fmt.Errorf("hirehive %q: more than %d pages", b.Token, maxPages)
 }
 
-func (p pageDoc) checked() ([]item, int, bool, error) {
+func (p pageDoc) checked() (srcutil.DecodedSlice[item], int, bool, error) {
 	if p.Meta == nil || p.Meta.TotalItems == nil || p.Meta.HasNext == nil {
 		return nil, 0, false, errors.New("payload is missing meta.total_items or meta.has_next_page")
 	}

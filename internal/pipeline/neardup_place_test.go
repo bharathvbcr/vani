@@ -52,6 +52,11 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"same places, only the remote flag differs", "Austin, TX", "Austin, TX", true, false, placeRemoteFlag},
 		{"same city with conflicting country remote scopes", "Portland; Remote - US", "Portland; Remote - Canada", false, false, placeConflict},
 		{"same city with conflicting region remote scopes", "Portland; Remote - Europe", "Portland; Remote - APAC", false, false, placeConflict},
+		{"subset cities with conflicting country remote scopes", "Toronto, ON; Remote - Canada", "Toronto, ON; Austin, TX; Remote - US", false, false, placeConflict},
+		{"area fit with conflicting country remote scopes", "Mountain View, California (HQ); Remote - US", "Mountain View, CA; Remote (US, Canada)", false, false, placeConflict},
+		{"area fit with conflicting region remote scopes", "Portland; Remote - Europe", "Portland (HQ); Remote - APAC", false, false, placeConflict},
+		{"state fit with conflicting remote scopes", "Washington, USA; Remote (US, Canada)", "Seattle, WA; Remote - US", false, false, placeConflict},
+		{"country-only remote with differing multi-country remote scope", "Remote - US", "Remote (US, Canada)", false, false, placeConflict},
 		{"reordered multi-country remote scopes", "Remote (US, Canada)", "Remote (Canada, US)", false, false, placeEqual},
 		{"same city with reordered multi-country remote scopes", "Portland; Remote (US, Canada)", "Portland; Remote (Canada, US)", false, false, placeEqual},
 		{"same city, board remote-scoped vs onsite employer", "Austin, TX; Remote - US", "Austin, TX", false, false, placeRemoteFlag},
@@ -198,6 +203,13 @@ func TestNearDupCrossBoardPlaceFit(t *testing.T) {
 		{"same city name different states", "hm", "Springfield, IL", "dc", "Springfield, MO", false, ""},
 		{"different countries", "hm", "Germany", "dc", "Austin, TX", false, ""},
 		{"remote in different countries", "hm", "Remote - Canada", "dc", "Remote - US", false, ""},
+		{"single city then multi-city", "dc", "Seattle, WA", "hm", "Seattle, WA; Austin, TX; New York, NY", false, ""},
+		{"multi-city then single city", "hm", "Seattle, WA; Austin, TX; New York, NY", "dc", "Seattle, WA", true, DupMethodShingleBoard},
+		{"state then multi-state cities", "hm", "Washington, USA", "dc", "Seattle, WA; Austin, TX", false, ""},
+		{"state then multi-state", "hm", "Washington, USA", "dc", "Washington, USA; Oregon, USA", false, ""},
+		{"state then multiple cities in same state", "hm", "Washington, USA", "dc", "Seattle, WA; Bellevue, WA", true, DupMethodShingleBoard},
+		{"state with conflicting remote scope then city", "hm", "Washington, USA; Remote (US, Canada)", "dc", "Seattle, WA; Remote - US", false, ""},
+		{"state plus city survivor then two cities", "hm", "Washington, USA; Austin, TX", "dc", "Seattle, WA; Austin, TX", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := openLedger(t)

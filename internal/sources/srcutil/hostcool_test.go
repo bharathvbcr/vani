@@ -358,3 +358,261 @@ func TestCoolFor(t *testing.T) {
 		}
 	}
 }
+
+// Four concurrent workers sharing one BoardRetryBudget during an in-run
+// cooldown pay the cooldown wait once across both admit and HostBlocked.
+func TestInRunCooldownSingleFlightChargesBudgetOnce(t *testing.T) {
+	for _, via := range []string{"admit", "HostBlocked"} {
+		t.Run(via, func(t *testing.T) {
+			clk := &fakeClock{t: t0}
+			noJitter(t)
+			f := newFakeHosts(func(_ string, n int) srctest.Reply {
+				if n == 1 {
+					return retryAfterReply("35") // over maxRetryWait: fails fast, cools 35s
+				}
+				return ok200
+			})
+			run, _ := coolRun(clk)
+			wantWhy(t, getFrom(boardCtx(run), f, "gh.test"), "")
+			runBefore, _ := RunRetryBudgetLeft(run)
+
+			oldSleep := sleep
+			t.Cleanup(func() { sleep = oldSleep })
+			entered := make(chan struct{}, 4)
+			release := make(chan struct{})
+			var sleepMu sync.Mutex
+			var waits []time.Duration
+			sleep = func(ctx context.Context, d time.Duration) error {
+				sleepMu.Lock()
+				waits = append(waits, d)
+				sleepMu.Unlock()
+				entered <- struct{}{}
+				select {
+				case <-release:
+					clk.advance(d)
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+
+			board := boardCtx(run)
+			const workers = 4
+			errs := make([]error, workers)
+			var wg sync.WaitGroup
+			for i := range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if via == "admit" {
+						errs[i] = getFrom(board, f, "gh.test")
+					} else {
+						errs[i] = HostBlocked(board, "gh.test", "GET", "https://gh.test/robots.txt")
+					}
+				}()
+			}
+
+			<-entered
+			// Let the other three workers enter admit/HostBlocked and park on e.coolingWait.
+			time.Sleep(10 * time.Millisecond)
+			close(release)
+			wg.Wait()
+
+			for i, err := range errs {
+				if err != nil {
+					t.Errorf("worker %d: %v", i, err)
+				}
+			}
+			sleepMu.Lock()
+			gotWaits := append([]time.Duration(nil), waits...)
+			sleepMu.Unlock()
+			const wantWait = 35 * time.Second
+			if len(gotWaits) != 1 || gotWaits[0] != wantWait {
+				t.Fatalf("sleep calls %v; want one wait of %v", gotWaits, wantWait)
+			}
+			if left, _ := RetryBudgetLeft(board); left != BoardRetryBudget-wantWait {
+				t.Errorf("board budget left %v; want %v (charged once)", left, BoardRetryBudget-wantWait)
+			}
+			if left, _ := RunRetryBudgetLeft(run); left != runBefore-wantWait {
+				t.Errorf("run budget left %v; want %v (charged once)", left, runBefore-wantWait)
+			}
+			if via == "admit" && f.count("gh.test") != 1+workers {
+				t.Errorf("%d requests; want 1 initial 429 plus %d after cooldown", f.count("gh.test"), workers)
+			}
+		})
+	}
+}
+
+// When the leader waiting out an in-run cooldown is cancelled mid-sleep, its
+// coolingWait closes without clearing e.until, so a waiting follower claims
+// the remaining cooldown and sends the probe.
+func TestInRunCooldownLeaderCancelHandsOffToFollower(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	noJitter(t)
+	f := newFakeHosts(func(_ string, n int) srctest.Reply {
+		if n == 1 {
+			return retryAfterReply("35")
+		}
+		return ok200
+	})
+	run, _ := coolRun(clk)
+	wantWhy(t, getFrom(boardCtx(run), f, "gh.test"), "")
+
+	oldSleep := sleep
+	t.Cleanup(func() { sleep = oldSleep })
+	leaderInSleep := make(chan struct{})
+	var sleepMu sync.Mutex
+	var waits []time.Duration
+	sleep = func(ctx context.Context, d time.Duration) error {
+		sleepMu.Lock()
+		call := len(waits)
+		waits = append(waits, d)
+		sleepMu.Unlock()
+		if call == 0 {
+			clk.advance(10 * time.Second)
+			close(leaderInSleep)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		clk.advance(d)
+		return nil
+	}
+
+	leaderCtx, cancelLeader := context.WithCancel(boardCtx(run))
+	followerBoard := boardCtx(run)
+	leaderErr := make(chan error, 1)
+	followerErr := make(chan error, 1)
+	go func() { leaderErr <- getFrom(leaderCtx, f, "gh.test") }()
+	<-leaderInSleep
+	go func() { followerErr <- getFrom(followerBoard, f, "gh.test") }()
+	// Let the follower park on e.coolingWait before cancelling the leader.
+	time.Sleep(10 * time.Millisecond)
+	cancelLeader()
+
+	if err := <-leaderErr; !errors.Is(err, context.Canceled) || errors.Is(err, ErrRateLimited) {
+		t.Fatalf("leader err = %v; want context.Canceled", err)
+	}
+	if err := <-followerErr; err != nil {
+		t.Fatalf("follower err = %v; want nil after claiming remaining cooldown", err)
+	}
+	sleepMu.Lock()
+	gotWaits := append([]time.Duration(nil), waits...)
+	sleepMu.Unlock()
+	if len(gotWaits) != 2 || gotWaits[0] != 35*time.Second || gotWaits[1] != 25*time.Second {
+		t.Fatalf("waits = %v; want [35s 25s]", gotWaits)
+	}
+	if left, _ := RetryBudgetLeft(followerBoard); left != BoardRetryBudget-25*time.Second {
+		t.Errorf("follower board budget left %v; want %v", left, BoardRetryBudget-25*time.Second)
+	}
+}
+
+// A caller whose context deadline is shorter than the remaining in-run
+// cooldown is refused without spending retry budget or sleeping, and leaves
+// e.until intact for a caller that can wait.
+func TestInRunCooldownShortDeadlineRefusesWithoutSpendingBudget(t *testing.T) {
+	clk := &fakeClock{t: t0} // past clock: verifies ctx.Deadline is compared against now()
+	waits := clockedWait(t, clk)
+	noJitter(t)
+	f := newFakeHosts(func(_ string, n int) srctest.Reply {
+		if n == 1 {
+			return retryAfterReply("35")
+		}
+		return ok200
+	})
+	run, th := coolRun(clk)
+	wantWhy(t, getFrom(boardCtx(run), f, "gh.test"), "")
+	runBefore, _ := RunRetryBudgetLeft(run)
+	beforeWaits, beforeReqs := len(*waits), f.count("gh.test")
+
+	board := boardCtx(run)
+	shortCtx, cancel := context.WithTimeout(board, 15*time.Second)
+	defer cancel()
+
+	rl := wantWhy(t, getFrom(shortCtx, f, "gh.test"), "deadline")
+	if !rl.noRequest {
+		t.Errorf("short deadline refusal had noRequest=false")
+	}
+	if left, _ := RetryBudgetLeft(board); left != BoardRetryBudget {
+		t.Errorf("board budget left %v; want %v (no budget spent)", left, BoardRetryBudget)
+	}
+	if left, _ := RunRetryBudgetLeft(run); left != runBefore {
+		t.Errorf("run budget left %v; want %v (no budget spent)", left, runBefore)
+	}
+	if len(*waits) != beforeWaits || f.count("gh.test") != beforeReqs {
+		t.Errorf("waits %v, requests %d; want no sleep and no request", *waits, f.count("gh.test"))
+	}
+	if e := th.hosts["gh.test"]; e == nil || !e.cooling || !clk.now().Before(e.until) {
+		t.Fatalf("cooldown lost after short-deadline refusal: %+v", e)
+	}
+
+	// HostBlocked also refuses short deadlines without spending budget.
+	rl2 := wantWhy(t, HostBlocked(shortCtx, "gh.test", "GET", "https://gh.test/robots.txt"), "deadline")
+	if !rl2.noRequest {
+		t.Errorf("HostBlocked short deadline refusal had noRequest=false")
+	}
+	if left, _ := RetryBudgetLeft(board); left != BoardRetryBudget {
+		t.Errorf("board budget left %v after HostBlocked; want %v", left, BoardRetryBudget)
+	}
+
+	// A subsequent caller with no short deadline still waits out the intact cooldown.
+	if err := getFrom(board, f, "gh.test"); err != nil {
+		t.Fatalf("caller without short deadline: %v", err)
+	}
+	if got := *waits; len(got) != beforeWaits+1 || got[beforeWaits] != 35*time.Second {
+		t.Fatalf("waits %v; want one 35s wait", got)
+	}
+}
+
+// If an in-flight request answers 200 while callers are waiting on
+// e.coolingWait, answered closes e.coolingWait so followers resume right away
+// and the leader's deferred cleanup does not double-close the channel.
+func TestInRunCooldownAnsweredWakesWaiters(t *testing.T) {
+	clk := &fakeClock{t: t0}
+	noJitter(t)
+	f := newFakeHosts(func(_ string, n int) srctest.Reply {
+		if n == 1 {
+			return retryAfterReply("35")
+		}
+		return ok200
+	})
+	run, th := coolRun(clk)
+	wantWhy(t, getFrom(boardCtx(run), f, "gh.test"), "")
+
+	oldSleep := sleep
+	t.Cleanup(func() { sleep = oldSleep })
+	leaderInSleep := make(chan struct{})
+	releaseLeader := make(chan struct{})
+	sleep = func(ctx context.Context, d time.Duration) error {
+		close(leaderInSleep)
+		select {
+		case <-releaseLeader:
+			clk.advance(d)
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	leaderDone := make(chan error, 1)
+	followerDone := make(chan error, 1)
+	go func() { leaderDone <- getFrom(boardCtx(run), f, "gh.test") }()
+	<-leaderInSleep
+	go func() { followerDone <- getFrom(boardCtx(run), f, "gh.test") }()
+	time.Sleep(10 * time.Millisecond)
+
+	th.answered("gh.test")
+
+	select {
+	case err := <-followerDone:
+		if err != nil {
+			t.Fatalf("follower after answered: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("follower did not wake up when answered closed coolingWait")
+	}
+
+	close(releaseLeader)
+	if err := <-leaderDone; err != nil {
+		t.Fatalf("leader after release: %v", err)
+	}
+}
