@@ -251,7 +251,7 @@ func TestRedTeamDraftSuggestAndResumeScrubUntrustedPII(t *testing.T) {
 
 	// 4. Autofill flow (verified through ScrubbingProvider over autofill.UserPrompt)
 	t.Run("autofill", func(t *testing.T) {
-		afOwners := []string{"Zqalpha Zqbeta", "Title Fields"}
+		afOwners := append(jarvisContactStrings(map[string]string{"given_name": "Zqalpha", "family_name": "Zqbeta"}), "Title Fields")
 		afMock := &draftLLM{text: `{"fields":[]}`}
 		afWrapped := llmbackend.WrapScrubbing(afMock, afOwners)
 		userPrompt, err := autofill.UserPrompt(autofill.Request{

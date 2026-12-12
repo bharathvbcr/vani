@@ -207,7 +207,9 @@ func TestScrubRedactsWholeContactWhenOwnerStringOverlapsIt(t *testing.T) {
 }
 
 func TestScrubberSplitsMultiWordAndPunctuationJoinedOwnerStrings(t *testing.T) {
-	sc := NewScrubber([]string{"Zqalpha-Zqbeta Zqgamma", "Al Bo"}) // "Al" and "Bo" are < minOwnerScrubRunes
+	// The name parts come from the caller (cmd/vani jarvisContactStrings lists a
+	// name's parts); NewScrubber itself never splits a string into words.
+	sc := NewScrubber([]string{"Zqalpha-Zqbeta Zqgamma", "Zqalpha", "Zqbeta", "Zqgamma", "Al Bo"}) // "Al" and "Bo" are < minOwnerScrubRunes
 	in := "Thanks, Zqalpha! Also Zqbeta and Zqgamma were here. Zqalphable and xzqbeta stay intact; al and bo separately too, but Al Bo together goes."
 	got := sc.Scrub(in)
 
@@ -227,7 +229,7 @@ func TestScrubberSplitsMultiWordAndPunctuationJoinedOwnerStrings(t *testing.T) {
 }
 
 func TestScrubberFoldsUnicodeAccentsAndFormatCharsPreservingOffsets(t *testing.T) {
-	sc := NewScrubber([]string{"Zqéda Zqgarcía", "Zqowner"})
+	sc := NewScrubber([]string{"Zqéda Zqgarcía", "Zqéda", "Zqgarcía", "Zqowner"})
 	// Includes precomposed accents, NFD combining marks, fullwidth ASCII, mathematical bold, and U+200B zero-width space.
 	in := "Hello Zq\u00e9da, Zqe\u0301da, Zqgarc\u00eda, Zqgarci\u0301a, \uFF3A\uFF51\uFF4F\uFF57\uFF4E\uFF45\uFF52, \U0001D419\U0001D42A\U0001D428\U0001D430\U0001D427\U0001D41E\U0001D42B, and Zq\u200Bow\u200Bner. Keep café and 東京."
 	got := sc.Scrub(in)
@@ -253,7 +255,7 @@ func TestScrubberFoldsUnicodeAccentsAndFormatCharsPreservingOffsets(t *testing.T
 func TestScrubFramesPreservesPageJSONKeysAndFieldIDsAndDecodesUnicodeEscapes(t *testing.T) {
 	// Owner tokens deliberately collide with JSON member names ("title", "name", "fields")
 	// and a field ID ("field_title_1") to verify JSON structure and IDs are preserved.
-	sc := NewScrubber([]string{"Title Name", "Fields Zqowner"})
+	sc := NewScrubber([]string{"Title Name", "Fields Zqowner", "Title", "Name", "Fields", "Zqowner"})
 	pageJSON := "{\n" +
 		" \"today\": \"2026-12-02\",\n" +
 		" \"posting\": {\n" +
@@ -379,5 +381,29 @@ func TestNewScrubberPrioritizesPrimaryEntriesOverManyLetterheadSegments(t *testi
 		if strings.Contains(got, forbidden) {
 			t.Errorf("Scrub truncated primary entry %q: %q", forbidden, got)
 		}
+	}
+}
+
+// An owner string is redacted whole, and is never broken into its words: a
+// letterhead location ("New York, NY") or a Jarvis country ("United States")
+// would otherwise redact every "new" or "united" in a posting. Name parts are
+// redacted when the source that knows a value is a name lists them
+// (jarvisContactStrings in cmd/vani).
+func TestScrubberDoesNotSplitOwnerStringsIntoCommonWords(t *testing.T) {
+	sc := NewScrubber([]string{"Zqada Zqlove | New York, NY", "United States", "Zqada", "Zqlove"})
+	in := "We ship new features weekly. United applies to us. Zqada works in New York, NY."
+	got := sc.Scrub(in)
+	for _, kept := range []string{"We ship new features weekly.", "United applies to us."} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("Scrub redacted common words of an owner string: %q missing from %q", kept, got)
+		}
+	}
+	for _, forbidden := range []string{"Zqada", "New York, NY"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("Scrub left owner text %q: %q", forbidden, got)
+		}
+	}
+	if sc.MatchesOwner("Build new tools") {
+		t.Error("MatchesOwner matched a common word taken from an owner string")
 	}
 }

@@ -78,9 +78,11 @@ func isASCIILetter(b byte) bool {
 // ownerStrings (longest first, case-insensitive, compatibility- and
 // accent-folded). Strings shorter than 3 runes or longer than 300 runes are
 // ignored so ordinary short tokens are not mangled. Pipe/bullet-separated
-// header lines are split into segments, and non-contact multi-word segments
-// are also split into individual letter-only word tokens so standalone name
-// parts are matched independently. If the distinct owner terms exceed
+// header lines are split into segments, each matched on its own. A segment is
+// never split into its words: a location ("New York, NY") or a country would
+// then redact every "new" or "united" in a posting. Name parts are listed by
+// the caller that knows a value is a name (cmd/vani jarvisContactStrings).
+// If the distinct owner terms exceed
 // maxOwnerScrubItems, NewScrubber fails closed (Overflow() == true) so
 // non-empty text is always redacted/matched.
 func NewScrubber(ownerStrings []string) *Scrubber {
@@ -109,41 +111,12 @@ func NewScrubber(ownerStrings []string) *Scrubber {
 		seen[key] = true
 		keep = append(keep, s)
 	}
-	addWords := func(seg string) {
-		if overflow || !utf8.ValidString(seg) {
-			return
-		}
-		trimmed := strings.TrimSpace(seg)
-		if trimmed == "" || fieldtriage.PersonalShape(trimmed) {
-			return
-		}
-		tokens := strings.FieldsFunc(textfold.Fold(trimmed), func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsNumber(r)
-		})
-		if len(tokens) <= 1 {
-			return
-		}
-		for _, tok := range tokens {
-			if strings.ContainsFunc(tok, func(r rune) bool { return !unicode.IsLetter(r) }) {
-				continue
-			}
-			add(tok)
-		}
-	}
 	for _, raw := range ownerStrings {
 		add(raw)
-		for _, sep := range []string{"|", "•", "·"} {
-			if strings.Contains(raw, sep) {
-				for _, seg := range strings.Split(raw, sep) {
-					add(seg)
-				}
-			}
-		}
 		for _, seg := range strings.FieldsFunc(raw, func(r rune) bool {
 			return r == '|' || r == '•' || r == '·'
 		}) {
 			add(seg)
-			addWords(seg)
 		}
 	}
 	if overflow {
