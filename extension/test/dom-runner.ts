@@ -116,7 +116,9 @@ async function core(): Promise<void> {
   check("fuzzy fills marked for review", val("input[name='cards[yrs]']") === "6" && q(lv, "input[name='cards[yrs]']").getAttribute("data-vani-fill") === "review",
     JSON.stringify(outcomes.find(o => o.label.startsWith("How many years"))));
   const reworded = outcomes.find(o => o.label.startsWith("Do you require visa sponsorship"));
-  check("a reworded sponsorship question fills from the other wording by intent, confidently", reworded?.filled === true && reworded.via === "intent" && reworded.review === false, JSON.stringify(reworded));
+  // Sponsorship is a legal question (legal.ts): since #232 (19660c61, "legal review gates") a saved plain "No" mapped onto a
+  // reworded option ("No, I will not") fills but is held for review, as choicemap.test.ts pins for mapChoiceFor and matchField.
+  check("a reworded sponsorship question fills from the other wording by intent, held for review as a legal question", reworded?.filled === true && reworded.via === "intent" && reworded.review === true, JSON.stringify(reworded));
   check("confident fills marked ok", document.querySelectorAll("[data-vani-fill=ok]").length >= 2);
   check("never submitted", submits === 0, `submits ${submits}`);
 
