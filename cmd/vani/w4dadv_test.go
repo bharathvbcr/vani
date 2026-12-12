@@ -57,3 +57,26 @@ func TestW4dAdvRenamedGateFieldFailsClosed(t *testing.T) {
 		t.Errorf("a held-out result with unreadable gate fields passed: used %q warn %q", used, warn)
 	}
 }
+
+// Tampered per-stratum accuracies (out of [0,1], scored fit_accuracy 0 or below
+// hand_accuracy, or duplicate strata) must be refused by sharesGate.
+func TestW4dAdvTamperedStratifiedResultsDoNotRank(t *testing.T) {
+	base := `"fit_accuracy":0.66,"hand_accuracy":0.6,"held_out_pairs":300,"gain_lo":0.01,"gain_hi":0.1,"resamples":1000,"stratified":true,"scored_pairs":80`
+	for name, strata := range map[string]string{
+		"scored fit above 1":     `[{"stratum":"scored","pairs":80,"fit_accuracy":1.2,"hand_accuracy":0.6,"gain_lo":0.05,"gain_hi":0.2}]`,
+		"scored hand negative":   `[{"stratum":"scored","pairs":80,"fit_accuracy":0.7,"hand_accuracy":-0.1,"gain_lo":0.05,"gain_hi":0.2}]`,
+		"scored fit zero":        `[{"stratum":"scored","pairs":80,"fit_accuracy":0,"hand_accuracy":0,"gain_lo":0.05,"gain_hi":0.2}]`,
+		"scored fit below hand":  `[{"stratum":"scored","pairs":80,"fit_accuracy":0.5,"hand_accuracy":0.6,"gain_lo":0.05,"gain_hi":0.2}]`,
+		"dropped fit above 1":    `[{"stratum":"scored","pairs":80,"fit_accuracy":0.7,"hand_accuracy":0.6,"gain_lo":0.05,"gain_hi":0.2},{"stratum":"dropped","pairs":80,"fit_accuracy":1.5,"hand_accuracy":0.6,"gain_lo":0.01,"gain_hi":0.1}]`,
+		"mixed hand negative":    `[{"stratum":"scored","pairs":80,"fit_accuracy":0.7,"hand_accuracy":0.6,"gain_lo":0.05,"gain_hi":0.2},{"stratum":"mixed","pairs":80,"fit_accuracy":0.6,"hand_accuracy":-0.2,"gain_lo":0.01,"gain_hi":0.1}]`,
+		"duplicate scored entry": `[{"stratum":"scored","pairs":80,"fit_accuracy":0.7,"hand_accuracy":0.6,"gain_lo":0.05,"gain_hi":0.2},{"stratum":"scored","pairs":80,"fit_accuracy":0.7,"hand_accuracy":0.6,"gain_lo":0.05,"gain_hi":0.2}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			weights := `{` + base + `,"strata":` + strata + `}`
+			w, used, warn := rankWeights(w4dadvCfg(t, w4dadvFile(weights)))
+			if w != nil || used != rankWeightsHand {
+				t.Errorf("shares ranked from tampered strata: used %q warn %q", used, warn)
+			}
+		})
+	}
+}

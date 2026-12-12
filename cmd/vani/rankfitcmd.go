@@ -453,13 +453,29 @@ func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entr
 		res.TrainItems, res.TrainPairs, res.TrainPairsTotal, res.HeldOutItems, res.HeldOutPairs)
 	fmt.Fprintf(w, "held-out pairwise accuracy: fitted %.4f, hand %.4f (pairs weighted by 1/p_select); n = %d held-out pairs\n",
 		res.FitAccuracy, res.HandAccuracy, res.HeldOutPairs)
-	fmt.Fprintf(w, "gain interval (95%%, %d item resamples): [%+.4f, %+.4f]; a gain needs n >= %d and the lower end above 0\n",
-		res.Resamples, res.GainLo, res.GainHi, rankfit.MinHeldOutPairs)
+	if res.Stratified {
+		fmt.Fprintf(w, "pooled gain interval (95%%, %d item resamples): [%+.4f, %+.4f] (diagnostic only for stratified fits)\n",
+			res.Resamples, res.GainLo, res.GainHi)
+	} else {
+		fmt.Fprintf(w, "gain interval (95%%, %d item resamples): [%+.4f, %+.4f]; a gain needs n >= %d and the lower end above 0\n",
+			res.Resamples, res.GainLo, res.GainHi, rankfit.MinHeldOutPairs)
+	}
 	for _, s := range res.Strata {
-		fmt.Fprintf(w, "  stratum %-12s %6d pairs: fitted %.4f, hand %.4f\n", s.Stratum, s.Pairs, s.FitAccuracy, s.HandAccuracy)
+		role := ""
+		if res.Stratified {
+			switch s.Stratum {
+			case rankfit.StratumScored:
+				role = " [primary gate]"
+			case rankfit.StratumMixed, rankfit.StratumDropped:
+				role = " [diagnostic]"
+			}
+		}
+		fmt.Fprintf(w, "  stratum %-12s %6d pairs: fitted %.4f, hand %.4f, gain [%+.4f, %+.4f]%s\n",
+			s.Stratum, s.Pairs, s.FitAccuracy, s.HandAccuracy, s.GainLo, s.GainHi, role)
 	}
 	if res.Stratified {
-		fmt.Fprintf(w, "scored-stratum pairs: %d (a gain needs %d)\n", res.ScoredPairs, rankfit.MinScoredStratumPairs)
+		fmt.Fprintf(w, "primary gate (scored stratum): %d pairs (needs >= %d and lower end above 0); diagnostic bounds (mixed, dropped): max drop %.4f when pairs >= %d\n",
+			res.ScoredPairs, rankfit.MinScoredStratumPairs, rankfit.MaxDiagnosticStratumDrop, rankfit.MinDiagnosticStratumPairs)
 	}
 	hand, fit := res.Hand.Array(), res.Shares.Array()
 	for i, n := range rankfit.PartNames {

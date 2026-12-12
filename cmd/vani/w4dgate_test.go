@@ -66,6 +66,66 @@ func TestW4dReadGateIsBeats(t *testing.T) {
 	}
 }
 
+// Stratified results gate on StratumScored and diagnostic bounds, not pooled GainLo.
+func TestW4dStratifiedSharesGate(t *testing.T) {
+	stratOK := func() *rankfit.FitResult {
+		return &rankfit.FitResult{
+			Shares:       gateShares,
+			FitAccuracy:  0.58, // pooled below hand is allowed when scored wins and diagnostic is within tolerance
+			HandAccuracy: 0.60,
+			HeldOutPairs: 300,
+			GainLo:       -0.04,
+			GainHi:       0.02,
+			Resamples:    rankfit.BootstrapResamples,
+			Stratified:   true,
+			ScoredPairs:  80,
+			ScoredItems:  20,
+			Strata: []rankfit.StratumAccuracy{
+				{Stratum: rankfit.StratumScored, Pairs: 80, FitAccuracy: 0.72, HandAccuracy: 0.60, GainLo: 0.04, GainHi: 0.20},
+				{Stratum: rankfit.StratumMixed, Pairs: 100, FitAccuracy: 0.58, HandAccuracy: 0.60, GainLo: -0.06, GainHi: 0.02},
+				{Stratum: rankfit.StratumDropped, Pairs: 120, FitAccuracy: 0.56, HandAccuracy: 0.60, GainLo: -0.08, GainHi: 0.01},
+			},
+		}
+	}
+
+	cfg := gateFile(t, "strat-ok.json", rankfit.File{Shares: &gateShares, Report: &rankfit.Report{Weights: stratOK()}})
+	if w, _, warn, checked := rankWeightsChecked(cfg); w == nil || warn != "" || !checked {
+		t.Fatalf("passing stratified result rejected: w=%v warn=%q checked=%v", w, warn, checked)
+	}
+
+	for name, tc := range map[string]struct {
+		mod    func(*rankfit.FitResult)
+		reason string
+	}{
+		"scored interval spans 0": {
+			func(r *rankfit.FitResult) { r.Strata[0].GainLo = -0.01 },
+			"scored-stratum",
+		},
+		"missing scored stratum": {
+			func(r *rankfit.FitResult) { r.Strata = r.Strata[1:] },
+			"scored-stratum",
+		},
+		"mixed regression": {
+			func(r *rankfit.FitResult) { r.Strata[1].FitAccuracy = 0.50 },
+			rankfit.StratumMixed,
+		},
+		"dropped regression": {
+			func(r *rankfit.FitResult) { r.Strata[2].FitAccuracy = 0.50 },
+			rankfit.StratumDropped,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := stratOK()
+			tc.mod(r)
+			cfg := gateFile(t, "bad.json", rankfit.File{Shares: &gateShares, Report: &rankfit.Report{Weights: r}})
+			w, used, warn := rankWeights(cfg)
+			if w != nil || used != rankWeightsHand || !strings.Contains(warn, w4dGateMsg) || !strings.Contains(warn, tc.reason) {
+				t.Errorf("w=%v used=%q warn=%q, want hand weights and reason containing %q", w, used, warn, tc.reason)
+			}
+		})
+	}
+}
+
 // Shares with no held-out result at all (a platt-only write drops it) stay
 // unused, with the same message; the calibration the file also carries ranks.
 func TestW4dUncheckedSharesAreNotUsed(t *testing.T) {

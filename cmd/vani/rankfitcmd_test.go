@@ -281,7 +281,19 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 	mustCode(t, 0, "init")
 	seedJudgments(t, stateDir, 400)
 	o, e := mustCode(t, 0, "rankfit", "--part", "weights")
-	for _, want := range []string{"audit judgments: ", "400 labelled postings with the scores recorded when judged or shown, 0 scored now", "held-out pairwise accuracy: fitted", "held-out pairs", "gain interval (95%, 1000 item resamples): [+", "stratum scored", "stratum dropped", "wrote "} {
+	for _, want := range []string{
+		"audit judgments: ",
+		"400 labelled postings with the scores recorded when judged or shown, 0 scored now",
+		"held-out pairwise accuracy: fitted",
+		"held-out pairs",
+		"gain interval (95%, 1000 item resamples): [+",
+		"stratum scored",
+		"[primary gate]",
+		"stratum dropped",
+		"[diagnostic]",
+		"primary gate (scored stratum):",
+		"wrote ",
+	} {
 		if !strings.Contains(o, want) {
 			t.Errorf("output lacks %q:\n%s", want, o)
 		}
@@ -304,5 +316,75 @@ func TestRankfitWeightsFromAuditJudgments(t *testing.T) {
 	}
 	if s := f.Shares; !(s.Coverage/s.Fit > 0.2/0.3) {
 		t.Errorf("coverage did not gain on fit: %+v", s)
+	}
+}
+
+// A stratified dataset where dropped postings have strong coverage signal while
+// scored postings follow the hand weights (role_fit) must fail the scored-stratum
+// primary gate and write no weights file.
+func TestRankfitStratifiedScoredRegressionWritesNothing(t *testing.T) {
+	_, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fits := []string{"strong_fit", "partial_fit", "adjacent"}
+	rows := make([]feedback.Impression, 0, 360)
+	// 120 scored postings: verdicts follow role_fit (hand weights win, coverage is anti-correlated).
+	for i := range 120 {
+		fit := fits[i%3]
+		var cov float64
+		var v string
+		switch fit {
+		case "strong_fit":
+			v, cov = "yes", 10
+		case "partial_fit":
+			v, cov = "maybe", 50
+		default:
+			v, cov = "no", 90
+		}
+		in := jobinsight.Inputs{RoleFit: jobinsight.Slot{Value: fit, Answered: true, HasP: true, P: 0.9}, Coverage: cov, HasCoverage: true, AgeKnown: true, AgeDays: 2}
+		k := posting.Key(fmt.Sprintf("gh:sr:sc:%04d", i))
+		if err := s.Put(eval.Entry{Key: k, Labels: map[string]string{eval.WouldApply: v}, Source: "decile:5", PSelect: 0.8}); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, feedback.Impression{At: jobsT0, SlateID: "audit-sr", Surface: feedback.SurfaceAudit, Key: k, Position: i + 1,
+			Source: "decile:5", PSelect: 0.8, Scores: feedback.ScoresOf(jobinsight.Score(in))})
+	}
+	// 240 dropped postings: verdicts follow coverage strongly, with low PSelect so dropped dominates training & pooled accuracy.
+	for i := range 240 {
+		fit := fits[(i*7)%3]
+		cov := float64((i * 37) % 101)
+		v := "no"
+		switch {
+		case cov >= 66:
+			v = "yes"
+		case cov >= 33:
+			v = "maybe"
+		}
+		in := jobinsight.Inputs{RoleFit: jobinsight.Slot{Value: fit, Answered: true, HasP: true, P: 0.7}, Coverage: cov, HasCoverage: true, AgeKnown: true, AgeDays: 2}
+		k := posting.Key(fmt.Sprintf("gh:sr:dr:%04d", i))
+		if err := s.Put(eval.Entry{Key: k, Labels: map[string]string{eval.WouldApply: v}, Source: "dropped:d1-ultra:sponsorship", PSelect: 0.1}); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, feedback.Impression{At: jobsT0, SlateID: "audit-sr", Surface: feedback.SurfaceAudit, Key: k, Position: 121 + i,
+			Source: "dropped:d1-ultra:sponsorship", PSelect: 0.1, Scores: feedback.ScoresOf(jobinsight.Score(in))})
+	}
+	for len(rows) > 0 {
+		m := min(len(rows), feedback.MaxAppend)
+		if _, err := feedback.AppendImpressions(context.Background(), stateDir, rows[:m]); err != nil {
+			t.Fatal(err)
+		}
+		rows = rows[m:]
+	}
+
+	o, e := mustCode(t, 1, "rankfit", "--part", "weights")
+	if !strings.Contains(o, "no gain:") || !strings.Contains(o, "scored-stratum") {
+		t.Errorf("expected scored-stratum no-gain reason in stdout:\n%s\nstderr:\n%s", o, e)
+	}
+	if _, err := os.Stat(weightsPath(stateDir)); !os.IsNotExist(err) {
+		t.Fatalf("failed stratified fit wrote a weights file: %v", err)
 	}
 }
