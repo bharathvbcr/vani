@@ -831,7 +831,7 @@ function getUi(): Ui {
 /** Tear down the shadow host, timers, and observers once dock, notices, and overlay are all empty. */
 function destroyIdleUi(): void {
   if (!ui) return;
-  if ((ui.dock?.children?.length ?? 0) > 0 || (ui.notices?.children?.length ?? 0) > 0 || (ui.overlay?.children?.length ?? 0) > 0) return;
+  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0) return;
   ui.destroy();
   ui = null;
 }
