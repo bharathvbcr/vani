@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -411,11 +412,9 @@ func dupWarmDocs(recs []ledger.Record) []semantic.Doc {
 		}
 	}
 	byNewest := func(xs []ledger.Record) {
-		for i := 1; i < len(xs); i++ {
-			for j := i; j > 0 && xs[j].FirstSeen.After(xs[j-1].FirstSeen); j-- {
-				xs[j], xs[j-1] = xs[j-1], xs[j]
-			}
-		}
+		slices.SortStableFunc(xs, func(a, b ledger.Record) int {
+			return b.FirstSeen.Compare(a.FirstSeen)
+		})
 	}
 	byNewest(openEmployer)
 	byNewest(digestedBoard)
