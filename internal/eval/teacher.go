@@ -135,8 +135,8 @@ type TeacherTask struct {
 }
 
 // JDTriageTask is the triage question (jdtriage.Triager) for the normalized
-// target summary: the teacher's original task, with the identity rows written
-// before tasks existed already carry.
+// target summary using the default v2 fixture: the teacher's original task,
+// with the identity rows written before tasks existed already carry.
 func JDTriageTask(summary string) TeacherTask {
 	return TeacherTask{
 		Fixture: FixtureSHA(), Prompt: PromptHash(summary),
@@ -144,6 +144,25 @@ func JDTriageTask(summary string) TeacherTask {
 			return jdtriage.Triager{D: d, TargetSummary: summary}.Triage(ctx, p)
 		},
 	}
+}
+
+// JDTriageTaskFor is JDTriageTask for the requested triage fixture version
+// (0 defaults to jdtriage.DefaultFixtureVersion = 2; 3 selects fixture_v3.json).
+func JDTriageTaskFor(version int, summary string) (TeacherTask, error) {
+	fx, err := FixtureSHAFor(version)
+	if err != nil {
+		return TeacherTask{}, err
+	}
+	ph, err := PromptHashFor(version, summary)
+	if err != nil {
+		return TeacherTask{}, err
+	}
+	return TeacherTask{
+		Fixture: fx, Prompt: ph,
+		Ask: func(ctx context.Context, d decide.Decider, p posting.Posting) (decide.Answer, error) {
+			return jdtriage.Triager{D: d, TargetSummary: summary, FixtureVersion: version}.Triage(ctx, p)
+		},
+	}, nil
 }
 
 // Row is the stored row for d's answer a to q, the question a real run of t sent
@@ -165,17 +184,52 @@ func (t TeacherTask) validate() error {
 	return nil
 }
 
-// FixtureSHA is the sha256 of the shared triage fixture the question comes from.
+// FixtureSHA is the sha256 of the shared v2 triage fixture.
 func FixtureSHA() string {
 	sum := sha256.Sum256(jdtriage.FixtureJSON)
 	return hex.EncodeToString(sum[:])
 }
 
+// FixtureSHAFor returns the sha256 of the requested triage fixture version
+// (0 defaults to jdtriage.DefaultFixtureVersion = 2).
+func FixtureSHAFor(version int) (string, error) {
+	raw, err := jdtriage.FixtureBytes(version)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// FixtureVersionOfSHA reports the embedded fixture version matching sha
+// (2 for v2, 3 for v3, or 0 if unknown).
+func FixtureVersionOfSHA(sha string) int {
+	if sha == FixtureSHA() {
+		return jdtriage.FixtureVersionV2
+	}
+	if v3, err := FixtureSHAFor(jdtriage.FixtureVersionV3); err == nil && sha == v3 {
+		return jdtriage.FixtureVersionV3
+	}
+	return 0
+}
+
 // PromptHash fingerprints everything the model is asked apart from the
-// posting: the system prompt, the question and its slots with the context
-// empty, and the target summary the context will carry.
+// posting using the default v2 fixture: the system prompt, the question and
+// its slots with the context empty, and the target summary the context will
+// carry.
 func PromptHash(summary string) string {
-	q := jdtriage.Question(posting.Posting{})
+	h, _ := PromptHashFor(jdtriage.DefaultFixtureVersion, summary)
+	return h
+}
+
+// PromptHashFor fingerprints the triage prompt for the requested fixture
+// version (0 defaults to jdtriage.DefaultFixtureVersion) and normalized target
+// summary.
+func PromptHashFor(version int, summary string) (string, error) {
+	q, err := jdtriage.QuestionFor(version, posting.Posting{})
+	if err != nil {
+		return "", err
+	}
 	q.Context = nil
 	sys, user := llmbackend.Messages(q)
 	h := sha256.New()
@@ -183,7 +237,7 @@ func PromptHash(summary string) string {
 		fmt.Fprintf(h, "%d:", len(s))
 		io.WriteString(h, s)
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (i TeacherIdent) key(k posting.Key) string {
@@ -270,6 +324,42 @@ func (r TeacherRow) validate() error {
 		return errors.New("no slots")
 	}
 	return nil
+}
+
+// PromptGroup identifies one teacher cohort in the readings log by model,
+// fixture sha256, and prompt hash.
+type PromptGroup struct {
+	Model      string
+	FixtureSHA string
+	PromptHash string
+}
+
+// LatestByPrompt returns, for each distinct (model, fixture_sha, prompt_hash)
+// in task ("" is jd_triage), the newest row per posting key. Unlike
+// LatestByModel, readings from different fixture versions or prompt hashes
+// never overwrite each other.
+func (s *TeacherStore) LatestByPrompt(task string) map[PromptGroup]map[posting.Key]TeacherRow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[PromptGroup]map[posting.Key]TeacherRow{}
+	for k, rows := range s.byKey {
+		for _, r := range rows {
+			if r.Task != task {
+				continue
+			}
+			g := PromptGroup{Model: r.Model, FixtureSHA: r.FixtureSHA, PromptHash: r.PromptHash}
+			byKey := out[g]
+			if byKey == nil {
+				byKey = map[posting.Key]TeacherRow{}
+				out[g] = byKey
+			}
+			if prev, ok := byKey[k]; ok && r.At.Before(prev.At) {
+				continue // file order breaks ties: a later line with the same time wins
+			}
+			byKey[k] = r
+		}
+	}
+	return out
 }
 
 // LatestByModel returns k's newest row of task per model ("" is jd_triage),
@@ -374,6 +464,20 @@ func (s *TeacherStore) CurrentOf(model string, t TeacherTask) CurrentReadings {
 // description keeps its reading; it only reorders the queue, never a label.
 func (s *TeacherStore) Current(model, summary string) CurrentReadings {
 	return s.CurrentOf(model, TeacherTask{Fixture: FixtureSHA(), Prompt: PromptHash(summary)})
+}
+
+// CurrentFor is Current for the requested triage fixture version (0 defaults
+// to jdtriage.DefaultFixtureVersion = 2).
+func (s *TeacherStore) CurrentFor(model, summary string, fixtureVersion int) (CurrentReadings, error) {
+	fx, err := FixtureSHAFor(fixtureVersion)
+	if err != nil {
+		return CurrentReadings{}, err
+	}
+	ph, err := PromptHashFor(fixtureVersion, summary)
+	if err != nil {
+		return CurrentReadings{}, err
+	}
+	return s.CurrentOf(model, TeacherTask{Fixture: fx, Prompt: ph}), nil
 }
 
 // Len is how many rows of the store have the current identity (model, task,

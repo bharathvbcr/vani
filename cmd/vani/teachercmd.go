@@ -163,6 +163,7 @@ func (e *env) cmdTeacher(args []string) error {
 	pairsN := fs.Int("pairs", defaultTeacherPairs, fmt.Sprintf("with --task %s: the most pairs to ask about this run (1-%d)", teacherTaskPair, eval.MaxPairsPerRun))
 	bothOrders := fs.Bool("both-orders", false, fmt.Sprintf("with --task %s: ask each pair in both orders (doubles the questions; position bias averages out)", teacherTaskPair))
 	keysFile := fs.String("keys", "", "ask only about the posting keys this file lists, one per line (an unknown or duplicate key is refused); without --sample they are asked in the file's order")
+	fixtureVer := fs.Int("fixture-version", 0, "with --task jd_triage: triage fixture version to run (0: config's triage_fixture_version, default 2; 3: target-relative role_fit v3)")
 	allowMissing := fs.Bool(kbAllowMissingFlag, false, "proceed with the built-in identifying-words list alone when the tracks directory has no "+track.WordsFile+", or one with no terms, for the target_summary check and with --task kb_match for what is sent (without it, either refuses)")
 	drawOut := fs.String("draw-out", "", "save the drawn keys, in the order they are asked, to this file (default: a new file under the state directory's teacher_draws/); pass it back with --keys to resume the same sample")
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout: the plan, the estimate and what the run did (the text goes to stderr)")
@@ -187,6 +188,14 @@ func (e *env) cmdTeacher(args []string) error {
 	})
 	if err := checkTeacherPairFlags(*taskFlag, given); err != nil {
 		return err
+	}
+	if given["fixture-version"] {
+		if *taskFlag != teacherTaskJD {
+			return usagef("teacher: --fixture-version applies to --task %s only", teacherTaskJD)
+		}
+		if *fixtureVer != 0 && !jdtriage.ValidFixtureVersion(*fixtureVer) {
+			return usagef("teacher: --fixture-version %d must be 0 (config default), %d or %d", *fixtureVer, jdtriage.FixtureVersionV2, jdtriage.FixtureVersionV3)
+		}
 	}
 	if sampleSet && *sampleN < 1 {
 		return usagef("teacher: --sample must be at least 1")
@@ -213,7 +222,7 @@ func (e *env) cmdTeacher(args []string) error {
 	}
 	o := teacherOpts{dry: *dry, budgetUSD: *budgetUSD, model: *modelFlag, of: *of, conc: *conc, maxN: *maxN,
 		sample: sampleSet, sampleN: *sampleN, seed: *seed, readingsOf: *readingsOf, task: *taskFlag, keys: *keysFile, drawOut: *drawOut,
-		pairs: *pairsN, bothOrders: *bothOrders, seedSet: seedSet, allowMissingWords: *allowMissing}
+		pairs: *pairsN, bothOrders: *bothOrders, seedSet: seedSet, allowMissingWords: *allowMissing, fixtureVersion: *fixtureVer}
 	jr := &teacherReply{DryRun: *dry}
 	run := e.teacherRun
 	if o.task == teacherTaskPair {
@@ -242,6 +251,8 @@ type teacherOpts struct {
 	// allowMissingWords is --allow-missing-identifying-words: the target_summary
 	// check for every task, and the knowledge-base redaction for kb_match.
 	allowMissingWords bool
+	// fixtureVersion is --fixture-version for --task jd_triage (0: config default).
+	fixtureVersion int
 }
 
 // The --task names.
@@ -330,8 +341,10 @@ type teacherReply struct {
 type teacherPlanJSON struct {
 	// Task is the --task asked; DigestSHA256 is the knowledge-base digest's
 	// hash a kb_match question carries (never its text).
-	Task         string `json:"task"`
-	DigestSHA256 string `json:"kb_digest_sha256,omitempty"`
+	Task           string `json:"task"`
+	FixtureVersion int    `json:"fixture_version,omitempty"`
+	FixtureSHA     string `json:"fixture_sha,omitempty"`
+	DigestSHA256   string `json:"kb_digest_sha256,omitempty"`
 	First        string `json:"first"`
 	Model        string `json:"model"`
 	Provider     string `json:"provider"`
@@ -406,7 +419,14 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 	if err != nil {
 		return err
 	}
-	task := eval.JDTriageTask(summary)
+	fv := o.fixtureVersion
+	if fv == 0 {
+		fv = cfg.EffectiveTriageFixtureVersion()
+	}
+	task, err := eval.JDTriageTaskFor(fv, summary)
+	if err != nil {
+		return err
+	}
 	var digestBytes int
 	if o.task == teacherTaskKB {
 		// The knowledge base only through eligibleBank, which fails closed: with
@@ -529,6 +549,10 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 	jr.Plan = e.teacherReport(cfg, model, first, source, prices, sel, already, toks, capNano, o.task, digestBytes)
 	jr.Plan.KeptWithReadings, jr.Plan.Sampled, jr.Plan.KeptByKeys = kept, sampled, keptByKeys
 	jr.Plan.Task = o.task
+	if o.task == teacherTaskJD {
+		jr.Plan.FixtureVersion = fv
+		jr.Plan.FixtureSHA = task.Fixture
+	}
 	if o.task == teacherTaskKB {
 		jr.Plan.DigestSHA256 = task.Digest
 	}

@@ -148,6 +148,10 @@ func (e *env) cmdRelevance(args []string) error {
 	eng := engineeringOf(b.snap)
 	sens := buildSensitivity(sampled, b.snap.Records, store, status, names, items, itemsErr, base, eng)
 	out.Sensitivity = &sens
+	if store != nil {
+		cands, _ := b.auditCandidates(rules, false)
+		out.FixtureShadow = buildFixtureShadow(done, sampled, store, cands, eng)
+	}
 	// One setup (the open pool's Score inputs under the live weights) for both shadows.
 	setup, setupErr := e.newShadowSetup(b.snap)
 	shadow := buildSeniorityShadow(sampled, setup, setupErr)
@@ -183,6 +187,9 @@ func (e *env) cmdRelevance(args []string) error {
 			fmt.Fprint(e.stdout, out.Taste.Markdown())
 		}
 		fmt.Fprint(e.stdout, sens.Markdown())
+		if out.FixtureShadow != nil {
+			fmt.Fprint(e.stdout, out.FixtureShadow.Markdown())
+		}
 		fmt.Fprint(e.stdout, shadow.Markdown())
 		fmt.Fprint(e.stdout, weights.Markdown())
 		if out.SummaryWhatIf != nil {
@@ -287,6 +294,11 @@ type relevanceReply struct {
 	// Sensitivity repeats Readers and the all-postings PartAUC under each
 	// eval.LabelMode, so a verdict that holds in one reading only shows as such.
 	Sensitivity *sensitivityReply `json:"sensitivity,omitempty"`
+	// FixtureShadow compares teacher jd_triage cohorts grouped by
+	// (model, fixture_sha, prompt_hash) so v2 and v3 rubrics are measured
+	// separately (role_fit sensitivity, engineering-title fit AUC, mismatch
+	// share, and CellTeacherWants pool size).
+	FixtureShadow *fixtureShadow `json:"fixture_shadow,omitempty"`
 	// SeniorityShadow is what sparing mismatch_seniority at some levels would
 	// do to the judged postings' order (measurement only).
 	SeniorityShadow *seniorityShadow `json:"seniority_shadow,omitempty"`

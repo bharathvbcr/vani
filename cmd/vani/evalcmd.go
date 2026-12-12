@@ -209,7 +209,10 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 	if store.Len() == 0 {
 		return eval.TeacherSource{Status: eval.TeacherProxyEmpty}
 	}
-	cur := store.Current(model, summary)
+	cur, err := store.CurrentFor(model, summary, cfg.EffectiveTriageFixtureVersion())
+	if err != nil {
+		return eval.TeacherSource{Status: eval.TeacherProxyBadConfig, Detail: err.Error()}
+	}
 	if cur.Len() == 0 {
 		return eval.TeacherSource{Status: eval.TeacherProxyNoCurrent}
 	}

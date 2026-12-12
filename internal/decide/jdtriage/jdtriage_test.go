@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -131,17 +132,87 @@ func TestTriagerRendersTargetSummaryIntoContext(t *testing.T) {
 	}
 }
 
-// fixtureSHA256 pins fixture.json. Lappi-decision's generator pins the same
-// hash; a change here is a contract change that needs a retrain.
+// fixtureSHA256 pins fixture.json (v2). Lappi-decision's generator pins the
+// same hash; a change here is a contract change that needs a retrain.
 const fixtureSHA256 = "0cf04ad791d67fb04bf4e1c5be9b3206f61cf356dddf0a3054c9a8b5a13be47d"
+
+// fixtureV3SHA256 pins fixture_v3.json (v3, target-relative role_fit).
+// Lappi-decision pins the same hash when retraining career.jd_role_fit.
+const fixtureV3SHA256 = "6508f2e2ae8053e11c35e1aa2d7a2f893eeb7a0f19e98c9300dca7151f980567"
 
 func TestFixturePinned(t *testing.T) {
 	sum := sha256.Sum256(FixtureJSON)
 	if got := hex.EncodeToString(sum[:]); got != fixtureSHA256 {
 		t.Fatalf("fixture.json sha256 = %s, pinned %s: a contract change (update Lappi-decision's copy too)", got, fixtureSHA256)
 	}
+	sum3 := sha256.Sum256(FixtureV3JSON)
+	if got := hex.EncodeToString(sum3[:]); got != fixtureV3SHA256 {
+		t.Fatalf("fixture_v3.json sha256 = %s, pinned %s: a contract change (update Lappi-decision's copy too)", got, fixtureV3SHA256)
+	}
+	if fixtureSHA256 == fixtureV3SHA256 {
+		t.Fatal("v2 and v3 fixture hashes must differ")
+	}
 	if Prompt == "" || len(Slots) != 4 {
 		t.Fatalf("fixture not loaded: prompt %q, %d slots", Prompt, len(Slots))
+	}
+}
+
+func TestFixtureV3TargetRelativeContract(t *testing.T) {
+	f2, err := FixtureFor(FixtureVersionV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f3, err := FixtureFor(FixtureVersionV3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f3.Version != FixtureVersionV3 {
+		t.Fatalf("v3 version = %d, want %d", f3.Version, FixtureVersionV3)
+	}
+	if strings.Contains(strings.ToLower(string(FixtureV3JSON)), "early-career") {
+		t.Error("fixture_v3.json must not contain an early-career anchor")
+	}
+	if f2.Context != f3.Context {
+		t.Errorf("v3 context contract differs from v2:\nv2=%+v\nv3=%+v", f2.Context, f3.Context)
+	}
+	if len(f2.Families) != len(f3.Families) {
+		t.Fatalf("v3 families = %d, want %d", len(f3.Families), len(f2.Families))
+	}
+	// Non-role_fit families must be identical so Lappi v2 only retrains career.jd_role_fit.
+	for i := 1; i < len(f2.Families); i++ {
+		if !reflect.DeepEqual(f2.Families[i], f3.Families[i]) {
+			t.Errorf("family %s changed in v3:\nv2=%+v\nv3=%+v", f2.Families[i].Task, f2.Families[i], f3.Families[i])
+		}
+	}
+	// role_fit family in v3 must keep the exact same option values in order and not mention content markers.
+	rf2, rf3 := f2.Families[0], f3.Families[0]
+	if rf3.Task != "career.jd_role_fit" || rf3.Slot.Name != "role_fit" {
+		t.Fatalf("v3 family 0 = %s/%s", rf3.Task, rf3.Slot.Name)
+	}
+	if strings.Contains(rf3.Question, "content markers") {
+		t.Error("v3 career.jd_role_fit question mentions content markers")
+	}
+	if len(rf2.Slot.Options) != len(rf3.Slot.Options) {
+		t.Fatalf("v3 role_fit options = %d, want %d", len(rf3.Slot.Options), len(rf2.Slot.Options))
+	}
+	for i := range rf2.Slot.Options {
+		if rf2.Slot.Options[i].Value != rf3.Slot.Options[i].Value {
+			t.Errorf("option %d value = %q, want %q", i, rf3.Slot.Options[i].Value, rf2.Slot.Options[i].Value)
+		}
+	}
+	// QuestionFor(3) produces a valid question with v3's prompt and identical 4 slots.
+	q3, err := QuestionFor(FixtureVersionV3, posting.Posting{Key: "gh:acme:3", Title: "Staff Engineer", Location: "Remote", Description: "Build systems."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decide.ValidateQuestion(q3); err != nil {
+		t.Fatal(err)
+	}
+	if q3.Prompt != f3.Question || q3.Prompt == Prompt {
+		t.Errorf("v3 prompt mismatch: got %q", q3.Prompt)
+	}
+	if len(q3.Slots) != 4 {
+		t.Fatalf("v3 slots = %d, want 4", len(q3.Slots))
 	}
 }
 
@@ -198,6 +269,58 @@ func TestParseFixtureRejectsBrokenFiles(t *testing.T) {
 	}
 	if _, err := parseFixture(FixtureJSON); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := parseFixture(FixtureV3JSON); err != nil {
+		t.Fatal(err)
+	}
+	// Adversarial checks on v3 fixture as well: empty, oversized family question, wrong version, malformed.
+	good3 := string(FixtureV3JSON)
+	for name, bad := range map[string]string{
+		"empty":              "",
+		"v3 wrong version 4": strings.Replace(good3, `"fixture_version": 3`, `"fixture_version": 4`, 1),
+		"v3 unknown field":   strings.Replace(good3, `"fixture_version": 3,`, `"fixture_version": 3, "extra": true,`, 1),
+		"v3 oversized q":     strings.Replace(good3, `"Where does this job posting say the work is done?"`, `"`+strings.Repeat("x", 4097)+`"`, 1),
+	} {
+		if _, err := parseFixture([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestTriagerFixtureVersionSelection(t *testing.T) {
+	p := posting.Posting{Key: "gh:acme:10", Title: "Senior Systems Engineer", Location: "Remote", Description: "Build distributed storage."}
+	// Zero defaults to v2.
+	c2 := &capture{}
+	if _, err := (Triager{D: c2, TargetSummary: "Senior systems roles"}).Triage(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if c2.q.Prompt != Prompt {
+		t.Errorf("default prompt = %q, want v2 Prompt", c2.q.Prompt)
+	}
+	// Version 3 uses v3 prompt.
+	c3 := &capture{}
+	if _, err := (Triager{D: c3, TargetSummary: "Senior systems roles", FixtureVersion: FixtureVersionV3}).Triage(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	p3, err := PromptFor(FixtureVersionV3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c3.q.Prompt != p3 || c3.q.Prompt == Prompt {
+		t.Errorf("v3 prompt = %q, want %q", c3.q.Prompt, p3)
+	}
+	// Unsupported fixture versions are rejected without calling the Decider.
+	for _, bad := range []int{-1, 1, 4, 99} {
+		cb := &capture{}
+		if _, err := (Triager{D: cb, FixtureVersion: bad}).Triage(context.Background(), p); err == nil || cb.q.Task != "" {
+			t.Errorf("version %d: err=%v asked=%q", bad, err, cb.q.Task)
+		}
+		if _, err := FixtureBytes(bad); err == nil {
+			t.Errorf("FixtureBytes(%d) accepted", bad)
+		}
+		if _, err := DescriptionsFor(bad); err == nil {
+			t.Errorf("DescriptionsFor(%d) accepted", bad)
+		}
 	}
 }
 

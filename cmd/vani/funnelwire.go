@@ -35,7 +35,11 @@ const notesBudgetFile = "jev-notes.json"
 // today.
 func triageModelID(cfg config.Config) string {
 	h := sha256.New()
-	h.Write(jdtriage.FixtureJSON)
+	fixtureBytes, err := jdtriage.FixtureBytes(cfg.EffectiveTriageFixtureVersion())
+	if err != nil {
+		fixtureBytes = jdtriage.FixtureJSON
+	}
+	h.Write(fixtureBytes)
 	h.Write([]byte{0})
 	h.Write([]byte(cfg.TargetSummary))
 	h.Write([]byte{0})

@@ -79,6 +79,10 @@ type Config struct {
 	// application form (autofill.go).
 	Autofill      Autofill `json:"autofill,omitzero"`
 	TargetSummary string   `json:"target_summary"`
+	// TriageFixtureVersion selects which embedded jdtriage fixture contract
+	// to use (0 defaults to jdtriage.DefaultFixtureVersion = 2; 3 opts into
+	// the target-relative role_fit fixture while Lappi v2 routes stay on v2).
+	TriageFixtureVersion int `json:"triage_fixture_version,omitempty"`
 	// MotivationNotes is the owner's own note on what they care about in
 	// their work. `vani draft` gives it to motivation questions ("Why
 	// <company>?") as trusted text in the prompt, so it must be
@@ -248,6 +252,15 @@ const (
 	DefaultSemanticWarmPerRun = 1000
 	MaxSemanticWarmPerRun     = 5000
 )
+
+// EffectiveTriageFixtureVersion returns TriageFixtureVersion with zero read as
+// jdtriage.DefaultFixtureVersion (v2).
+func (c Config) EffectiveTriageFixtureVersion() int {
+	if c.TriageFixtureVersion == 0 {
+		return jdtriage.DefaultFixtureVersion
+	}
+	return c.TriageFixtureVersion
+}
 
 // SemanticOn reports whether semantic matching is configured: a snapshot and
 // a bank to build the profile from.
@@ -1971,6 +1984,10 @@ func (c Config) Validate() error {
 		}
 	}
 
+	if c.TriageFixtureVersion != 0 && !jdtriage.ValidFixtureVersion(c.TriageFixtureVersion) {
+		add("triage_fixture_version %d must be 0 (default %d), %d or %d",
+			c.TriageFixtureVersion, jdtriage.DefaultFixtureVersion, jdtriage.FixtureVersionV2, jdtriage.FixtureVersionV3)
+	}
 	if n := len(strings.Join(strings.Fields(c.MotivationNotes), " ")); n > draft.MaxMotivationNotesBytes {
 		add("motivation_notes is %d bytes after whitespace collapse, max %d", n, draft.MaxMotivationNotesBytes)
 	}
