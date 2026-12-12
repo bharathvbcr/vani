@@ -459,7 +459,7 @@ func GetExchange(ctx context.Context, d egress.Doer, rawURL string, header http.
 	if ok == nil {
 		ok = onlyOK
 	}
-	return fetchX(ctx, d, http.MethodGet, rawURL, nil, header, accept, limit, ok)
+	return fetchX(ctx, d, http.MethodGet, rawURL, nil, header, accept, limit, ok, nil)
 }
 
 // GetBody GETs rawURL and returns the body under DoJSON's status, body-cap
