@@ -14,7 +14,7 @@
 // and prefilled user input values; validates that no forbidden scripts, remote URLs,
 // secrets, or PII remain; writes the clean HTML fixture and updates the fixture manifest.
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
 export type AtsPortal = "greenhouse" | "workday" | "lever" | "ashby" | "icims" | "successfactors";
@@ -30,6 +30,8 @@ export interface SanitizeOptions {
   capturedAt?: string;
   /** If true (default), throw when residual PII or forbidden patterns remain after sanitization. */
   rejectViolations?: boolean;
+  /** Optional allowlist of exact email addresses (e.g. corporate legal contact in a fixture). */
+  allowedEmails?: string[];
 }
 
 export interface SanitizeResult {
@@ -80,9 +82,51 @@ const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const PHONE_RE = /(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)/g;
 
 function attrValue(tag: string, name: string): string | null {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>"'=]+))`, "i");
   const m = tag.match(re);
   return m ? (m[1] ?? m[2] ?? m[3] ?? "") : null;
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  colon: ":",
+  tab: "\t",
+  newline: "\n",
+  sol: "/",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&#(\d+);?/g, (_, dec: string) => {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/&([a-z]+);/gi, (whole, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? whole);
+}
+
+function normalizeUriForSchemeCheck(rawVal: string): string {
+  // Decode character references and strip ASCII control chars/whitespace that browsers ignore in schemes.
+  return decodeHtmlEntities(rawVal).replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+}
+
+function isDangerousScriptUri(rawVal: string): boolean {
+  const norm = normalizeUriForSchemeCheck(rawVal);
+  return norm.startsWith("javascript:") || norm.startsWith("vbscript:") || norm.startsWith("data:text/html");
+}
+
+function isRemoteAssetUrl(rawVal: string, allowEmbedded = false): boolean {
+  const decoded = decodeHtmlEntities(rawVal).trim();
+  const norm = normalizeUriForSchemeCheck(rawVal);
+  if (norm.startsWith("http:") || norm.startsWith("https:") || norm.startsWith("//")) return true;
+  return allowEmbedded && /https?:\/\//i.test(decoded);
 }
 
 /**
@@ -143,14 +187,23 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     return tag;
   });
 
-  // 4. Remove third-party captcha / tracking iframes.
+  // 4. Remove third-party captcha / tracking iframes and any iframe carrying srcdoc.
   html = html.replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe\s*>/gi, tag => {
     const src = attrValue(tag, "src") ?? "";
-    if (/recaptcha|hcaptcha|turnstile|googletagmanager|doubleclick|analytics|^(?:https?:|\/\/)/i.test(src.trim())) {
+    if (
+      /\bsrcdoc\s*=/i.test(tag) ||
+      /recaptcha|hcaptcha|turnstile|googletagmanager|doubleclick|analytics/i.test(src) ||
+      isRemoteAssetUrl(src) ||
+      isDangerousScriptUri(src)
+    ) {
       stats.remoteUrlsStripped++;
       return "";
     }
     return tag;
+  });
+  html = html.replace(/<iframe\b[^>]*\bsrcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*\/?>/gi, () => {
+    stats.scriptsRemoved++;
+    return "";
   });
 
   // 5. Remove hidden CSRF/captcha/session <input> elements and clear prefilled values on non-choice <input>s.
@@ -199,23 +252,29 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     return "";
   });
 
-  // 8. Neutralize javascript:/vbscript:/data:text/html URIs and remote asset URLs in HTML attributes.
-  html = html.replace(/\b(href|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (whole, attr: string, dq?: string, sq?: string) => {
-    const val = (dq ?? sq ?? "").trim();
-    if (/^(?:https?:|\/\/|javascript:|vbscript:|data:text\/html)/i.test(val)) {
-      stats.remoteUrlsStripped++;
-      return `${attr}="#"`;
-    }
-    return whole;
-  });
-  html = html.replace(/\s+\b(src|srcset|poster|data-src|background)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (whole, _attr: string, dq?: string, sq?: string) => {
-    const val = (dq ?? sq ?? "").trim();
-    if (/^(?:https?:|\/\/|javascript:|vbscript:|data:text\/html)/i.test(val) || /https?:\/\//i.test(val)) {
-      stats.remoteUrlsStripped++;
-      return "";
-    }
-    return whole;
-  });
+  // 8. Neutralize javascript:/vbscript:/data:text/html URIs and remote asset URLs in HTML attributes (quoted or unquoted).
+  html = html.replace(
+    /\b(href|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))/gi,
+    (whole, attr: string, dq?: string, sq?: string, uq?: string) => {
+      const val = (dq ?? sq ?? uq ?? "").trim();
+      if (isDangerousScriptUri(val) || isRemoteAssetUrl(val)) {
+        stats.remoteUrlsStripped++;
+        return `${attr}="#"`;
+      }
+      return whole;
+    },
+  );
+  html = html.replace(
+    /\s+\b(src|srcset|poster|data-src|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))/gi,
+    (whole, _attr: string, dq?: string, sq?: string, uq?: string) => {
+      const val = (dq ?? sq ?? uq ?? "").trim();
+      if (isDangerousScriptUri(val) || isRemoteAssetUrl(val, true)) {
+        stats.remoteUrlsStripped++;
+        return "";
+      }
+      return whole;
+    },
+  );
 
   // 9. Strip remote CSS url(...) and @import rules inside <style> blocks or style attributes.
   html = html.replace(/@import\s+(?:url\()?\s*['"]?(?:https?:|\/\/)[^'")\s;]+['"]?\s*\)?\s*;?/gi, () => {
@@ -227,17 +286,18 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeOptions = {}): Sa
     return "none";
   });
 
-  // 10. Prepend provenance comment header when portal metadata is provided.
+  // 10. Strip pre-existing HTML comments (which may contain PII/tokens) before prepending provenance header.
+  html = html.replace(/<!--[\s\S]*?-->/g, "");
+
+  // 11. Prepend provenance comment header when portal metadata is provided.
   if (options.portal) {
     const hostPart = options.host ? ` (${options.host})` : "";
     const datePart = options.capturedAt ?? new Date().toISOString().slice(0, 10);
     const header = `<!-- Sanitized ${options.portal} application form fixture${hostPart}, captured ${datePart} via extension/scripts/sanitize-fixture.ts. Scripts, remote URLs, CSRF tokens, and personal data removed. -->\n`;
-    if (!html.startsWith("<!-- Sanitized ")) {
-      html = header + html.trimStart();
-    }
+    html = header + html.trimStart();
   }
 
-  const violations = scanFixtureViolations(html);
+  const violations = scanFixtureViolations(html, { allowedEmails: options.allowedEmails });
   if ((options.rejectViolations ?? true) && violations.length > 0) {
     const summary = violations.map(v => `[${v.kind}] ${v.detail}`).join("; ");
     throw new Error(`Sanitized fixture failed validation (${violations.length} violation(s)): ${summary}`);
@@ -254,33 +314,40 @@ export function scanFixtureViolations(html: string, opts: ScanViolationOptions =
   const violations: FixtureViolation[] = [];
   const allowedEmails = new Set((opts.allowedEmails ?? []).map(e => e.toLowerCase()));
 
-  // Strip HTML comments before scanning markup/text for active content & asset URLs.
+  // Strip HTML comments only for active-markup checks; secrets & PII are scanned across the full HTML including comments.
   const withoutComments = html.replace(/<!--[\s\S]*?-->/g, "");
 
-  // 1. Forbidden <script> tags, inline event handlers, and javascript: URIs.
+  // 1. Forbidden <script> tags, iframe srcdoc, inline event handlers, and dangerous script URIs (including entity-encoded).
   if (/<script\b/i.test(withoutComments)) {
     violations.push({ kind: "script", detail: "contains <script> tag" });
+  }
+  if (/<iframe\b[^>]*\bsrcdoc\s*=/i.test(withoutComments)) {
+    violations.push({ kind: "script", detail: "contains iframe srcdoc attribute" });
   }
   const inlineHandler = withoutComments.match(/\s\bon(?:click|load|error|mouseover|mouseenter|focus|blur|change|input|submit|keydown|keyup|keypress)\s*=/i);
   if (inlineHandler) {
     violations.push({ kind: "script", detail: `contains inline event handler ${inlineHandler[0].trim()}` });
   }
-  if (/\b(?:href|src|action|formaction)\s*=\s*["']?\s*javascript:/i.test(withoutComments)) {
-    violations.push({ kind: "script", detail: "contains javascript: URI" });
+  const uriAttrRe = /\b(href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))/gi;
+  for (const m of withoutComments.matchAll(uriAttrRe)) {
+    const val = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+    if (isDangerousScriptUri(val)) {
+      violations.push({ kind: "script", detail: `contains dangerous script URI in ${m[1]}` });
+    }
   }
 
-  // 2. Remote asset URLs in HTML attributes or CSS.
-  const remoteAttrRe = /\b(src|srcset|poster|data-src|background|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  // 2. Remote asset URLs in HTML attributes (quoted or unquoted) or CSS.
+  const remoteAttrRe = /\b(src|srcset|poster|data-src|background|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))/gi;
   for (const m of withoutComments.matchAll(remoteAttrRe)) {
-    const val = (m[2] ?? m[3] ?? "").trim();
-    if (/^(?:https?:|\/\/)/i.test(val) || /https?:\/\//i.test(val)) {
+    const val = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+    if (isRemoteAssetUrl(val, true)) {
       violations.push({ kind: "remote_url", detail: `remote URL in ${m[1]}=${JSON.stringify(val.slice(0, 80))}` });
     }
   }
-  const remoteLinkHrefRe = /<(?:link|base|a)\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  const remoteLinkHrefRe = /<(?:link|base|a)\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))/gi;
   for (const m of withoutComments.matchAll(remoteLinkHrefRe)) {
-    const val = (m[1] ?? m[2] ?? "").trim();
-    if (/^(?:https?:|\/\/)/i.test(val)) {
+    const val = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+    if (isRemoteAssetUrl(val)) {
       violations.push({ kind: "remote_url", detail: `remote href=${JSON.stringify(val.slice(0, 80))}` });
     }
   }
@@ -312,32 +379,32 @@ export function scanFixtureViolations(html: string, opts: ScanViolationOptions =
     }
   }
 
-  // 4. Secrets (JWT, AWS keys, GitHub tokens, API keys, Bearer tokens).
+  // 4. Secrets (JWT, AWS keys, GitHub tokens, API keys, Bearer tokens) — scanned across full HTML including comments.
   for (const { name, re } of SECRET_PATTERNS) {
     re.lastIndex = 0;
-    if (re.test(withoutComments)) {
+    if (re.test(html)) {
       violations.push({ kind: "secret", detail: `contains ${name} pattern` });
     }
   }
 
-  // 5. PII patterns (SSN, credit card, phone number, email address).
+  // 5. PII patterns (SSN, credit card, phone number, email address) — scanned across full HTML including comments.
   SSN_RE.lastIndex = 0;
-  if (SSN_RE.test(withoutComments)) {
+  if (SSN_RE.test(html)) {
     violations.push({ kind: "pii", detail: "contains SSN-like pattern" });
   }
   CREDIT_CARD_RE.lastIndex = 0;
-  if (CREDIT_CARD_RE.test(withoutComments)) {
+  if (CREDIT_CARD_RE.test(html)) {
     violations.push({ kind: "pii", detail: "contains credit-card-like pattern" });
   }
   PHONE_RE.lastIndex = 0;
-  for (const m of withoutComments.matchAll(PHONE_RE)) {
+  for (const m of html.matchAll(PHONE_RE)) {
     // Allow RFC-style synthetic 555-01xx numbers only if explicitly present; otherwise reject.
     if (!/555[-.\s]?01\d{2}/.test(m[0])) {
       violations.push({ kind: "pii", detail: `contains phone number pattern ${JSON.stringify(m[0])}` });
     }
   }
   EMAIL_RE.lastIndex = 0;
-  for (const m of withoutComments.matchAll(EMAIL_RE)) {
+  for (const m of html.matchAll(EMAIL_RE)) {
     const email = m[0].toLowerCase();
     if (!allowedEmails.has(email)) {
       violations.push({ kind: "pii", detail: `contains email address ${JSON.stringify(m[0])}` });
@@ -347,29 +414,52 @@ export function scanFixtureViolations(html: string, opts: ScanViolationOptions =
   return violations;
 }
 
-/** Read, update, and deterministically write the fixture manifest JSON file. */
-export async function updateFixtureManifest(manifestPath: string, entry: FixtureManifestEntry): Promise<FixtureManifest> {
-  let manifest: FixtureManifest = { version: 1, fixtures: [] };
-  try {
-    const existing = JSON.parse(await readFile(manifestPath, "utf8")) as Partial<FixtureManifest>;
-    if (Array.isArray(existing.fixtures)) {
-      manifest = { version: existing.version ?? 1, fixtures: existing.fixtures };
+async function acquireLock(lockPath: string, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      const fh = await open(lockPath, "wx");
+      await fh.close();
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST" || Date.now() >= deadline) throw err;
+      await new Promise(r => setTimeout(r, 20));
     }
-  } catch {
-    // Manifest does not exist yet; start a fresh one.
   }
+}
 
-  const idx = manifest.fixtures.findIndex(f => f.file === entry.file);
-  if (idx >= 0) {
-    manifest.fixtures[idx] = entry;
-  } else {
-    manifest.fixtures.push(entry);
-  }
-  manifest.fixtures.sort((a, b) => a.portal.localeCompare(b.portal) || a.file.localeCompare(b.file));
-
+/** Read, update, and atomically write the fixture manifest JSON file with file-lock serialization. */
+export async function updateFixtureManifest(manifestPath: string, entry: FixtureManifestEntry): Promise<FixtureManifest> {
   await mkdir(dirname(manifestPath), { recursive: true });
-  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
-  return manifest;
+  const lockPath = `${manifestPath}.lock`;
+  await acquireLock(lockPath);
+  try {
+    let manifest: FixtureManifest = { version: 1, fixtures: [] };
+    try {
+      const existing = JSON.parse(await readFile(manifestPath, "utf8")) as Partial<FixtureManifest>;
+      if (Array.isArray(existing.fixtures)) {
+        manifest = { version: existing.version ?? 1, fixtures: existing.fixtures };
+      }
+    } catch {
+      // Manifest does not exist yet; start a fresh one.
+    }
+
+    const idx = manifest.fixtures.findIndex(f => f.file === entry.file);
+    if (idx >= 0) {
+      manifest.fixtures[idx] = entry;
+    } else {
+      manifest.fixtures.push(entry);
+    }
+    manifest.fixtures.sort((a, b) => a.portal.localeCompare(b.portal) || a.file.localeCompare(b.file));
+
+    const tmpPath = `${manifestPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    await writeFile(tmpPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+    await rename(tmpPath, manifestPath);
+    return manifest;
+  } finally {
+    await unlink(lockPath).catch(() => {});
+  }
 }
 
 function parseArgs(argv: string[]): Record<string, string | boolean> {
@@ -409,8 +499,15 @@ export async function runCli(argv: string[]): Promise<number> {
   const inputPath = resolve(String(args.input));
   const rawHtml = await readFile(inputPath, "utf8");
 
+  const allowedEmails = args["allow-email"]
+    ? String(args["allow-email"])
+        .split(",")
+        .map(s => s.trim())
+        .filter(Boolean)
+    : undefined;
+
   if (args.check) {
-    const violations = scanFixtureViolations(rawHtml);
+    const violations = scanFixtureViolations(rawHtml, { allowedEmails });
     if (violations.length > 0) {
       for (const v of violations) console.error(`FAIL [${v.kind}] ${v.detail}`);
       return 1;
@@ -431,7 +528,7 @@ export async function runCli(argv: string[]): Promise<number> {
   const host = String(args.host ?? "");
   const manifestPath = resolve(args.manifest ? String(args.manifest) : join(dirname(outPath), "manifest.json"));
 
-  const result = sanitizeHtml(rawHtml, { portal, host, capturedAt, rejectViolations: true });
+  const result = sanitizeHtml(rawHtml, { portal, host, capturedAt, rejectViolations: true, allowedEmails });
 
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, result.html, "utf8");

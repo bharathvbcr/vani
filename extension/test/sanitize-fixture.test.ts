@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCli, sanitizeHtml, scanFixtureViolations } from "../scripts/sanitize-fixture";
+import { runCli, sanitizeHtml, scanFixtureViolations, updateFixtureManifest } from "../scripts/sanitize-fixture";
 
 describe("sanitize-fixture", () => {
   test("strips <script>, <noscript>, inline event handlers, and javascript: URIs", () => {
@@ -105,8 +105,9 @@ describe("sanitize-fixture", () => {
     expect(() => sanitizeHtml("<form><p>SSN: 123-45-6789</p></form>")).toThrow(/pii/i);
     expect(() => sanitizeHtml("<form><p>Contact: candidate@realdomain.com</p></form>")).toThrow(/pii/i);
     expect(() => sanitizeHtml("<form><p>Call (415) 867-5309</p></form>")).toThrow(/pii/i);
+    const fakeJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "abc123def456ghi789"].join(".");
     expect(() =>
-      sanitizeHtml("<form><p>Token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789</p></form>"),
+      sanitizeHtml(`<form><p>Token: ${fakeJwt}</p></form>`),
     ).toThrow(/secret/i);
     expect(() => sanitizeHtml("<form><p>Key: AKIAIOSFODNN7EXAMPLE</p></form>")).toThrow(/secret/i);
     expect(() => sanitizeHtml("<form><p>Auth: Bearer abcdefghijklmnopqrstuvwxyz123456</p></form>")).toThrow(/secret/i);
@@ -163,6 +164,67 @@ describe("sanitize-fixture", () => {
       await expect(
         runCli(["--input", piiFile, "--portal", "lever", "--out", join(dir, "should-not-exist.html"), "--manifest", manifestFile]),
       ).rejects.toThrow(/pii/i);
+
+      // --allow-email allows an explicitly allowlisted corporate email in both --check and sanitization
+      const legalOut = join(dir, "legal-test.html");
+      expect(
+        await runCli([
+          "--input", piiFile,
+          "--portal", "lever",
+          "--out", legalOut,
+          "--manifest", manifestFile,
+          "--allow-email", "personal@domain.org",
+        ]),
+      ).toBe(0);
+      expect(await runCli(["--check", legalOut, "--allow-email", "personal@domain.org"])).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("strips and flags iframe srcdoc, entity-encoded script URIs, unquoted remote URLs, and sensitive comments", () => {
+    // 1. iframe srcdoc
+    const withSrcdoc = `<div><iframe srcdoc="<script>alert(1)</script>"></iframe><form><input id="a"></form></div>`;
+    expect(scanFixtureViolations(withSrcdoc).some(v => v.kind === "script" && /srcdoc/i.test(v.detail))).toBe(true);
+    const cleanedSrcdoc = sanitizeHtml(withSrcdoc);
+    expect(cleanedSrcdoc.html).not.toContain("srcdoc");
+    expect(cleanedSrcdoc.violations).toEqual([]);
+
+    // 2. Entity-encoded javascript: URI
+    const encodedJs = `<a href="java&#x73;cript:alert(1)">Click</a><a href="&#106;avascript&colon;alert(2)">Click2</a>`;
+    expect(scanFixtureViolations(encodedJs).some(v => v.kind === "script")).toBe(true);
+    const cleanedJs = sanitizeHtml(encodedJs);
+    expect(cleanedJs.html).not.toContain("&#x73;");
+    expect(cleanedJs.html).not.toContain("&#106;");
+    expect(cleanedJs.violations).toEqual([]);
+
+    // 3. Unquoted remote URLs
+    const unquoted = `<form action=https://evil.example/post><a href=https://evil.example/x>x</a><img src=https://evil.example/a.png></form>`;
+    const unquotedViolations = scanFixtureViolations(unquoted).filter(v => v.kind === "remote_url");
+    expect(unquotedViolations.length).toBeGreaterThanOrEqual(3);
+    const cleanedUnquoted = sanitizeHtml(unquoted);
+    expect(cleanedUnquoted.html).not.toContain("evil.example");
+    expect(cleanedUnquoted.violations).toEqual([]);
+
+    // 4. Sensitive HTML comments
+    const commentPii = `<!-- applicant SSN 123-45-6789 --><form><input id="x"></form>`;
+    expect(scanFixtureViolations(commentPii).some(v => v.kind === "pii")).toBe(true);
+    const cleanedComment = sanitizeHtml(commentPii);
+    expect(cleanedComment.html).not.toContain("123-45-6789");
+    expect(cleanedComment.violations).toEqual([]);
+  });
+
+  test("updateFixtureManifest preserves all entries under concurrent updates", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vani-manifest-lock-"));
+    try {
+      const manifestFile = join(dir, "manifest.json");
+      await Promise.all([
+        updateFixtureManifest(manifestFile, { portal: "lever", file: "lever-1.html", host: "jobs.lever.co", capturedAt: "2026-12-11", sanitizedBy: "cli" }),
+        updateFixtureManifest(manifestFile, { portal: "ashby", file: "ashby-1.html", host: "jobs.ashbyhq.com", capturedAt: "2026-12-11", sanitizedBy: "cli" }),
+        updateFixtureManifest(manifestFile, { portal: "icims", file: "icims-1.html", host: "careers.icims.com", capturedAt: "2026-12-11", sanitizedBy: "cli" }),
+      ]);
+      const manifest = JSON.parse(await readFile(manifestFile, "utf8")) as { fixtures: Array<{ portal: string; file: string }> };
+      expect(manifest.fixtures.map(f => f.portal)).toEqual(["ashby", "icims", "lever"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
