@@ -357,7 +357,7 @@ func TestRepairWrongWayFoldsExportedAndSkipRepair(t *testing.T) {
 		}
 
 		t2 := t1.Add(time.Hour)
-		n, err := RepairWrongWayFolds(ctx, l, t2, nil)
+		n, err := RepairWrongWayFolds(ctx, l, t2, nil, nil)
 		if err != nil || n != 1 {
 			t.Fatalf("RepairWrongWayFolds = %d, %v; want 1, nil", n, err)
 		}
