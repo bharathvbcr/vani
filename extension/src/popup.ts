@@ -609,6 +609,11 @@ $("#modal-edit-save").onclick = async () => {
   const val = kind === "checkbox" || kind === "select" || kind === "radio"
     ? next.split(",").map(s => s.trim()).filter(Boolean)
     : [next];
+  if (!next || val.length === 0) {
+    showModalError("#modal-edit-error", { line: "Answer value is required.", detail: "" });
+    ($("#edit-value") as HTMLTextAreaElement).focus();
+    return;
+  }
   const done = busy(saveBtn, "Saving…");
   try {
     const res = await bgMutate(
@@ -662,7 +667,11 @@ $("#modal-add-save").onclick = async () => {
   const val = ($("#add-value") as HTMLTextAreaElement).value.trim();
   const review = ($("#add-review") as HTMLInputElement).checked;
   if (!label || !val) {
-    toast("Question label and answer value are required.");
+    showModalError("#modal-add-error", { line: "Question label and answer value are required.", detail: "" });
+    const target = !label
+      ? ($("#add-label") as HTMLInputElement)
+      : ($("#add-value") as HTMLTextAreaElement);
+    target.focus();
     return;
   }
   const f: FieldInfo = {

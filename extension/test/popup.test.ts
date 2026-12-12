@@ -155,11 +155,11 @@ describe("popup.html home page UI and UX structure", () => {
   });
 
   test("renders #modal-edit and #modal-add as native <dialog> elements with accessible titles and close buttons", () => {
-    expect(html).toContain('<dialog id="modal-edit" class="modal-overlay" aria-labelledby="modal-edit-title">');
+    expect(html).toContain('<dialog id="modal-edit" class="modal-overlay" aria-modal="true" aria-labelledby="modal-edit-title">');
     expect(html).toContain('<span id="modal-edit-title">Edit Answer</span>');
     expect(html).toContain('id="modal-edit-close" type="button" class="sm" aria-label="Close Edit Answer dialog"');
 
-    expect(html).toContain('<dialog id="modal-add" class="modal-overlay" aria-labelledby="modal-add-title">');
+    expect(html).toContain('<dialog id="modal-add" class="modal-overlay" aria-modal="true" aria-labelledby="modal-add-title">');
     expect(html).toContain('<span id="modal-add-title">Add Saved Answer</span>');
     expect(html).toContain('id="modal-add-close" type="button" class="sm" aria-label="Close Add Saved Answer dialog"');
 
