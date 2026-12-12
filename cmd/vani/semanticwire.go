@@ -1011,26 +1011,14 @@ func semanticRank(m *semantic.Matcher) func(ledger.Record) (float64, bool) {
 // digestOptions are the digest's ranking inputs for cfg; the warning is for the
 // caller to print.
 func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) {
-	m, warning := semanticLookup(cfg, stateDir)
-	rules, titleRank := rankRules(cfg)
-	kb, kbWarning := kbmatchLookup(cfg, stateDir)
-	weights, _, weightsWarning := rankWeights(cfg)
-	manual, manualWarning := manualLookup(stateDir)
-	for _, w := range []string{kbWarning, weightsWarning, manualWarning} {
-		if w == "" {
-			continue
-		}
-		if warning != "" {
-			warning += "; "
-		}
-		warning += w
-	}
-	return digest.Options{Semantic: semanticRank(m), Rules: rules, TitleRank: titleRank, KBMatch: kb,
-		AgeNeutral: jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies), HalfLifeDays: jobinsight.DefaultScoreHalfLifeDays,
-		Weights: weights, EscalateBelowP: rankEscalateBelowP(cfg), Manual: manual, TopOpen: cfg.DigestTopOpen(), ExploreBelowFold: cfg.DigestExploreBelowFold(),
+	rcOpts := loadRankContextOptions(cfg, stateDir)
+	return digest.Options{Semantic: rcOpts.semantic, Rules: rcOpts.rules, TitleRank: rcOpts.titleRank, KBMatch: rcOpts.kbMatch,
+		AgeNeutral: rcOpts.ageNeutral, HalfLifeDays: rcOpts.halfLifeDays,
+		Weights: rcOpts.weights, EscalateBelowP: rcOpts.escalateBelowP, Manual: rcOpts.manual, RankContext: rcOpts.build,
+		TopOpen: cfg.DigestTopOpen(), ExploreBelowFold: cfg.DigestExploreBelowFold(),
 		ExploreDropped: cfg.DigestExploreDropped(), StaleBoards: readStaleBoardPrefixes(stateDir, cfg.Watchlist, now()),
 		WatchedBoards: pipeline.WatchedPrefixSet(cfg.Watchlist), PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
-		TopOpenMaxAge: cfg.DigestTopOpenMaxAge(), Companies: samecompany.NewCompanies(cfg.Watchlist)}, warning
+		TopOpenMaxAge: cfg.DigestTopOpenMaxAge(), Companies: samecompany.NewCompanies(cfg.Watchlist)}, rcOpts.warning
 }
 
 // attachSemantic opens the lookup matcher into in (jobsinsight.go newInsight)

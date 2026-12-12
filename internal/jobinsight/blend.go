@@ -53,13 +53,15 @@ type Blend struct {
 func (b *Blend) FitReading() (backend, value string) { return b.fitBackend, b.fitReading }
 
 // Closing is what Blend.Close reads: the posting's age against the clock, the
-// half-life, whether its employer is age-neutral, and its company's marks.
+// half-life, whether its employer is age-neutral, whether its board
+// predominantly omits posted dates, and its company's marks.
 type Closing struct {
 	AgeKnown     bool
 	AgeDays      int
 	SeenKnown    bool
 	SeenDays     int
 	AgeNeutral   bool
+	BoardUndated bool
 	HalfLifeDays float64
 	Company      CompanyMarks
 }
@@ -67,7 +69,7 @@ type Closing struct {
 // ClosingOf is the part of in that Blend.Close reads.
 func ClosingOf(in Inputs) Closing {
 	return Closing{AgeKnown: in.AgeKnown, AgeDays: in.AgeDays, SeenKnown: in.SeenKnown, SeenDays: in.SeenDays,
-		AgeNeutral: in.AgeNeutral, HalfLifeDays: in.HalfLifeDays, Company: in.Company}
+		AgeNeutral: in.AgeNeutral, BoardUndated: in.BoardUndated, HalfLifeDays: in.HalfLifeDays, Company: in.Company}
 }
 
 // ScoreWith ranks in by w. It is pure: the same inputs give the same Result,
@@ -338,6 +340,15 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 			fresh = DefaultNeutralFresh
 		}
 		fresh = max(fresh, floor)
+	case c.SeenKnown && c.BoardUndated:
+		// The board predominantly omits posted dates, so an undated first-crawl
+		// posting gets a softer crawl-anchored prior that still decays smoothly
+		// with SeenDays rather than sitting at the steep isolated-unknown penalty.
+		assumed := boardUndatedAgeHalfLives * half
+		if w.UnknownAgeDays > 0 && w.UnknownAgeDays <= MaxHalfLifeDays && w.UnknownAgeDays < assumed {
+			assumed = w.UnknownAgeDays
+		}
+		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.SeenDays, 0))+assumed)/half)
 	case c.SeenKnown:
 		// An undated posting is no older than when Vani first saw it plus what a
 		// listed posting typically already is: a lower bound and a prior, so it

@@ -5,10 +5,16 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/jobview"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // rankRules is what the ranking reads from the config, for `vani jobs` and
@@ -40,6 +46,146 @@ func rankEscalateBelowP(cfg config.Config) float64 {
 		return 0
 	}
 	return cfg.Decide.EscalateBelowP()
+}
+
+// readMarksForRanking reads the Jobs marks store for ranking callers that fail
+// open (notes drain and notes relevance gating). If marks are unreadable, it
+// warns via warnf and returns nil so ranking continues without company marks.
+func readMarksForRanking(stateDir string, warnf func(string, ...any)) map[posting.Key]marks.Mark {
+	entries, err := marks.Read(marks.Dir(stateDir))
+	if err != nil {
+		if warnf != nil {
+			warnf("marks unreadable, ranking without company marks: %v", err)
+		}
+		return nil
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make(map[posting.Key]marks.Mark, len(entries))
+	for k, e := range entries {
+		out[k] = e.Mark
+	}
+	return out
+}
+
+// rankContextOptions holds the config- and state-derived ranking lookups
+// shared by digestOptions, wired.orderNotesDrain, and notesRelevance so all
+// three construct identical jobinsight.RankContext values.
+type rankContextOptions struct {
+	semantic       func(ledger.Record) (float64, bool)
+	rules          []jobinsight.DropRule
+	titleRank      func(string) int
+	kbMatch        func(ledger.Record) (jobinsight.Slot, bool)
+	ageNeutral     map[string]bool
+	weights        *jobinsight.Weights
+	escalateBelowP float64
+	manual         func(ledger.Record, string) (string, bool)
+	halfLifeDays   float64
+	vocab          *jobinsight.Vocab
+	target         map[string]bool
+	warning        string
+}
+
+func loadRankContextOptions(cfg config.Config, stateDir string) rankContextOptions {
+	m, warning := semanticLookup(cfg, stateDir)
+	rules, titleRank := rankRules(cfg)
+	kb, kbWarning := kbmatchLookup(cfg, stateDir)
+	weights, _, weightsWarning := rankWeights(cfg)
+	manual, manualWarning := manualLookup(stateDir)
+	for _, w := range []string{kbWarning, weightsWarning, manualWarning} {
+		if w == "" {
+			continue
+		}
+		if warning != "" {
+			warning += "; "
+		}
+		warning += w
+	}
+	var vocab *jobinsight.Vocab
+	var target map[string]bool
+	if !track.Blank(cfg.TargetSummary) {
+		if v, err := jobinsight.Default(); err == nil {
+			vocab = v
+			target = v.Terms(cfg.TargetSummary)
+		}
+	}
+	return rankContextOptions{
+		semantic:       semanticRank(m),
+		rules:          rules,
+		titleRank:      titleRank,
+		kbMatch:        kb,
+		ageNeutral:     jobinsight.AgeNeutralSet(cfg.AgeNeutralCompanies),
+		weights:        weights,
+		escalateBelowP: rankEscalateBelowP(cfg),
+		manual:         manual,
+		halfLifeDays:   jobinsight.DefaultScoreHalfLifeDays,
+		vocab:          vocab,
+		target:         target,
+		warning:        warning,
+	}
+}
+
+func (o rankContextOptions) build(all []ledger.Record, m map[posting.Key]marks.Mark, at time.Time) jobinsight.RankContext {
+	c := jobinsight.NewRankContext(all, m, at)
+	c.Semantic = o.semantic
+	c.DropRules = o.rules
+	c.TitleRank = o.titleRank
+	c.AgeNeutral = o.ageNeutral
+	c.KBMatch = o.kbMatch
+	c.HalfLifeDays = o.halfLifeDays
+	c.Weights = o.weights
+	c.EscalateBelowP = o.escalateBelowP
+	c.Manual = o.manual
+	if o.vocab != nil && o.target != nil {
+		hits := make(map[posting.Key][]jobinsight.Hit, len(all))
+		var companies []string
+		var allHits [][]jobinsight.Hit
+		for _, r := range all {
+			if !jobview.InView("all", r, m[r.Key]) {
+				continue
+			}
+			h := o.vocab.Extract(r.Posting.Title + "\n" + r.Posting.Description)
+			hits[r.Key] = h
+			companies = append(companies, r.Posting.Company)
+			allHits = append(allHits, h)
+		}
+		boiler := jobinsight.Boilerplate(companies, allHits)
+		c.Target = true
+		c.Hits = func(r ledger.Record) (title, body int) {
+			b := boiler[companyKey(r.Posting.Company)]
+			inTitle := map[string]bool{}
+			for _, h := range jobinsight.Without(o.vocab.Extract(r.Posting.Title), b) {
+				if o.target[h.Term] {
+					inTitle[h.Term] = true
+				}
+			}
+			whole, ok := hits[r.Key]
+			if !ok {
+				whole = o.vocab.Extract(r.Posting.Title + "\n" + r.Posting.Description)
+			}
+			for _, h := range jobinsight.Without(whole, b) {
+				if o.target[h.Term] && !inTitle[h.Term] {
+					body++
+				}
+			}
+			return len(inTitle), body
+		}
+	}
+	return c
+}
+
+// newRankContext builds the unified digest-parity RankContext for cfg and
+// stateDir over all records at now(). Marks are loaded via marks.Read (failing
+// open with a warning via warnf if unreadable) and fitted weights are attached
+// via rankWeights(cfg).
+func newRankContext(cfg config.Config, stateDir string, all []ledger.Record, warnf func(string, ...any)) jobinsight.RankContext {
+	marked := readMarksForRanking(stateDir, warnf)
+	opts := loadRankContextOptions(cfg, stateDir)
+	if opts.warning != "" && warnf != nil {
+		warnf("ranking context: %s", opts.warning)
+	}
+	return opts.build(all, marked, now())
 }
 
 // rankWeightsHand is what rankWeights reports when Score uses the hand weights.

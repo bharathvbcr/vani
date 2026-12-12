@@ -169,6 +169,12 @@ type Inputs struct {
 	// the guess is held at Weights.NeutralFresh and does not age. A date the board
 	// gave (FromPosted) still counts.
 	AgeNeutral bool
+	// BoardUndated is true when the posting's board predominantly omits posted
+	// dates (RankContext.BoardDates[board].Undated()). When AgeKnown is false,
+	// SeenKnown is true, and AgeNeutral is false, Blend.fresh uses a softer
+	// crawl-anchored freshness prior instead of the steep unknown-age penalty
+	// reserved for isolated missing dates on normally-dated boards.
+	BoardUndated bool
 
 	// KBMatch is a language model's read of whether the posting's work is the
 	// work in the owner's knowledge base (one of KBMatchOrder). Only the postings
@@ -404,6 +410,13 @@ func DefaultWeights() Weights {
 // to have when first seen (Weights.UnknownAgeDays unset): 2^-1.5 puts its
 // freshness at 0.25 + 0.75*0.354 = 0.52 at the default floor.
 const unknownAgeHalfLives = 1.5
+
+// boardUndatedAgeHalfLives is the softer assumed age, in half-lives, for a
+// first-crawl undated posting from a board that predominantly omits posted
+// dates (Inputs.BoardUndated): 2^-1.25 puts Day-0 freshness at 0.25 + 0.75*0.420
+// = 0.565 at the default floor (vs 0.515 for an isolated undated posting),
+// decaying smoothly from SeenDays thereafter.
+const boardUndatedAgeHalfLives = 1.25
 
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }

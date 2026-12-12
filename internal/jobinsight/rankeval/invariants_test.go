@@ -91,6 +91,29 @@ func invariantViolations(w jobinsight.Weights) []string {
 			}
 		}
 	}
+	// A first-crawl undated posting on a predominantly-undated board decays
+	// monotonically with SeenDays, never scores below an isolated undated
+	// posting seen as long ago, and never above a posting known to be that old.
+	{
+		prev := math.Inf(1)
+		for _, seen := range []int{0, 1, 5, 10, 30, 60, 400} {
+			bu, plain, known := good(), good(), good()
+			bu.AgeKnown, bu.AgeDays, bu.SeenKnown, bu.SeenDays, bu.BoardUndated = false, -1, true, seen, true
+			plain.AgeKnown, plain.AgeDays, plain.SeenKnown, plain.SeenDays = false, -1, true, seen
+			known.AgeKnown, known.AgeDays = true, seen
+			cur := s(bu)
+			if cur > prev+eps {
+				bad("board-undated posting seen %d days ago scores %.4f above earlier %.4f", seen, cur, prev)
+			}
+			if cur < s(plain)-eps {
+				bad("board-undated posting seen %d days ago scores %.4f below isolated undated %.4f", seen, cur, s(plain))
+			}
+			if cur > s(known)+eps {
+				bad("board-undated posting seen %d days ago scores %.4f above known age %d %.4f", seen, cur, seen, s(known))
+			}
+			prev = cur
+		}
+	}
 	// A language model's read of the work orders by how close it says the work is
 	// (no option scores above a closer one) and never gates.
 	{

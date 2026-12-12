@@ -14,7 +14,6 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/inbox"
-	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/localserver"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
@@ -207,20 +206,12 @@ func (w *wired) drainNotesPlan(runner *pipeline.Runner) pipeline.AdvancePlan {
 }
 
 // orderNotesDrain sorts budget-deferred scored postings by relevance
-// descending, then jobinsight.Score descending, preserving ledger order on ties.
+// descending, then priority score descending, preserving ledger order on ties.
 func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if len(todo) <= 1 {
 		return
 	}
-	var rc jobinsight.RankContext
-	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, nil); err == nil && in != nil {
-		rc = in.rc
-	} else {
-		rc = jobinsight.NewRankContext(all, nil, now())
-		rc.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
-		rc.DropRules, rc.TitleRank = rankRules(w.cfg)
-		rc.EscalateBelowP = rankEscalateBelowP(w.cfg)
-	}
+	rc := newRankContext(w.cfg, w.stateDir, all, w.warnf)
 	type rankKey struct {
 		known bool
 		rel   float64
@@ -228,7 +219,7 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	}
 	keys := make(map[posting.Key]rankKey, len(todo))
 	for _, r := range todo {
-		res := jobinsight.Score(jobinsight.InputsFor(r, rc))
+		res := rc.OrderOf(r)
 		keys[r.Key] = rankKey{
 			known: res.RelevanceKnown > 0,
 			rel:   res.Relevance,
