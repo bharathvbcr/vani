@@ -237,7 +237,7 @@ func metaFetch(st meta.Stats) boardFetch {
 }
 
 func eightfoldFetch(st eightfold.Stats) boardFetch {
-	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Unanswered: st.Unanswered}
+	return boardFetch{Deferred: st.Deferred, Gone: st.Gone, Prefiltered: st.Prefiltered, Short: st.Short, Unanswered: st.Unanswered}
 }
 
 func avatureFetch(st avature.Stats) boardFetch {
