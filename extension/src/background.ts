@@ -108,19 +108,48 @@ function frameKey(ctx: SenderContext): string | null {
 }
 
 /** One bounded native call. `ms` is the transport's only timer for this call; an unreachable host is a coded reply, never a throw. */
-/** The reply of a host that cannot answer contacts (`code === "unsupported"`, preserving `jarvis_owns_contacts`), kept for this worker's life; undefined until one answered so. */
-let contactsUnsupported: unknown;
+/** How long a `code === "unsupported"` contacts reply is cached in memory for rapid non-fresh Fill get/choose calls. */
+export const CONTACTS_UNSUPPORTED_TTL_MS = 30_000;
+
+export interface ContactsUnsupportedCache {
+  get(): unknown;
+  set(reply: unknown): void;
+  clear(): void;
+}
+
+/** In-memory only negative cache for contacts `code === "unsupported"` replies with a bounded TTL. Never persisted. */
+export function createContactsUnsupportedCache(
+  now: () => number = () => Date.now(),
+  ttlMs = CONTACTS_UNSUPPORTED_TTL_MS,
+): ContactsUnsupportedCache {
+  let entry: { reply: unknown; expiresAt: number } | undefined;
+  return {
+    get() {
+      if (!entry) return undefined;
+      if (now() < entry.expiresAt) return entry.reply;
+      entry = undefined;
+      return undefined;
+    },
+    set(reply: unknown) {
+      entry = { reply, expiresAt: now() + ttlMs };
+    },
+    clear() {
+      entry = undefined;
+    },
+  };
+}
+
+let contactsClock: () => number = () => Date.now();
+/** The reply of a host that cannot answer contacts (`code === "unsupported"`, preserving `jarvis_owns_contacts`),
+ *  kept in memory only for CONTACTS_UNSUPPORTED_TTL_MS. Exported for tests to clear or drive with a fake clock. */
+export const contactsUnsupported = createContactsUnsupportedCache(() => contactsClock());
+export function setContactsClock(now: () => number): void {
+  contactsClock = now;
+}
 
 function isContactsUnsupported(reply: unknown): boolean {
   const r = replyRecord(reply);
   return r !== null && r.code === "unsupported";
-}
-
-/** An import reply that stored at least one value and carries no error code: the host has contacts now. */
-function contactsImported(reply: unknown): boolean {
-  const r = replyRecord(reply);
-  if (r === null || typeof r.code === "string" || typeof r.error === "string") return false;
-  return Array.isArray(r.stored) ? r.stored.length > 0 : r.stored === true;
 }
 
 export async function native(msg: object, ms = JOB_CALL_MS): Promise<unknown> {
@@ -1065,11 +1094,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "contacts": {
       // The value, when this is a put or an import, is inside `request` for the host.
       // It is not written to the activity log.
-      // A host that answers "unsupported" (with or without jarvis_owns_contacts) answers every list, get, put and choose the
-      // same way: once it has, they are answered here with the same reply. An import still reaches the host, and a successful
-      // import clears the cached reply (Jarvis may have been configured since).
-      const cacheUnsupported = msg.op === "get" || msg.op === "choose" || msg.op === "list" || msg.op === "put";
-      if (contactsUnsupported && cacheUnsupported) return contactsUnsupported;
+      // Only non-fresh get and choose calls read or write the short-lived negative cache:
+      // popup list/put/import and AI Review's fresh: true reads always query the host live,
+      // and any non-unsupported live reply clears the cache immediately.
+      const useNegativeCache = (msg.op === "get" || msg.op === "choose") && msg.fresh !== true;
+      if (useNegativeCache) {
+        const cached = contactsUnsupported.get();
+        if (cached !== undefined) return cached;
+      }
       const ms = msg.op === "choose" ? 45_000 : 8_000;
       const request = msg.op === "put" ? { op: "put", key: msg.key, text: msg.text }
         : msg.op === "get" ? { op: "get", key: msg.key }
@@ -1079,8 +1111,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // A Fill's get or choose carries the time the Fill has left (nativewait.ts): the wait ends with it.
       const call = budgeted(native, msg.op === "get" || msg.op === "choose" ? msg.budgetMs : undefined);
       const reply = await call({ op: "contacts", request }, ms);
-      if (cacheUnsupported && isContactsUnsupported(reply)) contactsUnsupported = reply;
-      else if (msg.op === "import" && contactsImported(reply)) contactsUnsupported = undefined;
+      if (isContactsUnsupported(reply)) {
+        if (useNegativeCache) contactsUnsupported.set(reply);
+      } else {
+        contactsUnsupported.clear();
+      }
       return reply;
     }
     case "contactsCopied": {

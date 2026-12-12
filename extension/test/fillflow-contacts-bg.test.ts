@@ -1,15 +1,17 @@
-// The background stops asking a host that answers contacts with code "unsupported" (whether jarvis_owns_contacts
-// is false, true, or omitted), for the rest of its life: those calls cannot succeed, and a choose is a 45 s call.
-// Anything else that did not run (unreachable, unavailable, silent, uncoded) is asked again next time.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+// Non-fresh Fill contacts get/choose calls cache a host's code "unsupported" reply in memory for a short TTL
+// (CONTACTS_UNSUPPORTED_TTL_MS), preserving jarvis_owns_contacts. Popup list/put/import and AI Review's fresh: true
+// calls always bypass the negative cache, never populate it, and clear it on any non-unsupported live reply.
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 
 const g = globalThis as Record<string, unknown>;
 const savedGlobals = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
-const natives: Array<{ op?: string; request?: { op?: string } }> = [];
+const natives: Array<{ op?: string; request?: { op?: string; key?: string } }> = [];
 let nativeReply: (m: object) => unknown = () => undefined;
+let now = 1_000_000;
+let bgMod: typeof import("../src/background");
 
 function installChrome(): void {
   g.browser = undefined;
@@ -37,9 +39,19 @@ function installChrome(): void {
 
 beforeAll(async () => {
   installChrome();
-  await import("../src/background.ts?fillflowcontacts");
+  bgMod = await import("../src/background.ts?fillflowcontacts");
 });
-afterAll(() => { g.chrome = savedGlobals.chrome; g.browser = savedGlobals.browser; });
+beforeEach(() => {
+  now = 1_000_000;
+  bgMod.setContactsClock(() => now);
+  bgMod.contactsUnsupported.clear();
+});
+afterAll(() => {
+  bgMod?.setContactsClock(() => Date.now());
+  bgMod?.contactsUnsupported.clear();
+  g.chrome = savedGlobals.chrome;
+  g.browser = savedGlobals.browser;
+});
 
 async function ask(msg: unknown, sender: object): Promise<unknown> {
   let out: unknown;
@@ -57,7 +69,7 @@ const choose = { type: "contacts", op: "choose", label: "Hobby", kind: "text" };
 const contactCalls = (op?: string) => natives.filter(n => n.op === "contacts" && (op === undefined || n.request?.op === op)).length;
 const unsupported = (owns: boolean | undefined) => ({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", ...(owns === undefined ? {} : { jarvis_owns_contacts: owns }) });
 
-describe("a host that answers contacts unsupported is asked once", () => {
+describe("contacts unsupported negative cache with bounded TTL and live bypass", () => {
   test("replies without code unsupported stay askable: uncoded, unavailable, unreachable, silent", async () => {
     // Each is asked twice, so a memo set by any of them would show as a missing second call.
     const replies: unknown[] = [
@@ -76,92 +88,138 @@ describe("a host that answers contacts unsupported is asked once", () => {
     }
   });
 
-  test("the first unsupported reply reaches the page as sent; list, get, put and choose are then answered here, in the same shape, with no host call", async () => {
+  test("non-fresh get and choose reuse cached unsupported within TTL and query the host again once TTL expires", async () => {
     nativeReply = () => unsupported(false);
     const before = contactCalls();
     expect(await ask(get, page)).toEqual(unsupported(false));
     expect(contactCalls() - before).toBe(1);
-    nativeReply = () => { throw new Error("the host must not be asked again"); };
+
+    // Within TTL: non-fresh get and choose return cached reply without invoking native host.
+    nativeReply = () => { throw new Error("the host must not be asked within TTL"); };
+    now += bgMod.CONTACTS_UNSUPPORTED_TTL_MS - 1;
     expect(await ask(get, page)).toEqual(unsupported(false));
     expect(await ask(choose, page)).toEqual(unsupported(false));
     expect(await ask({ ...get, key: "phone" }, page)).toEqual(unsupported(false));
-    expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
-    expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup)).toEqual(unsupported(false));
     expect(contactCalls() - before).toBe(1);
-  });
 
-  test("import still reaches the host even after noJarvis is cached; only a successful import clears the cache", async () => {
-    const importMsg = { type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] };
-    // An import that is itself refused, or stores nothing, leaves the cached reply in place.
-    for (const refused of [unsupported(false), { stored: [], failed: ["email"] }, { error: "x", code: "unreachable" }]) {
-      nativeReply = () => refused;
-      const before = contactCalls();
-      await ask(importMsg, popup);
-      expect(contactCalls() - before).toBe(1);
-      nativeReply = () => { throw new Error("the host must not be asked while the cache holds"); };
-      expect(await ask(get, page)).toEqual(unsupported(false));
-    }
-    nativeReply = () => ({ stored: ["email"], failed: [] });
-    const before = contactCalls();
-    await ask(importMsg, popup);
-    expect(natives.slice(-1).map(n => n.request?.op)).toEqual(["import"]);
-    expect(contactCalls() - before).toBe(1);
-    // Jarvis answered the import, so contacts are asked again.
-    nativeReply = () => ({ status: "ok", value: "synthetic@example.test" });
-    expect(await ask(get, page)).toEqual({ status: "ok", value: "synthetic@example.test" });
+    // At expiresAt (now === start + TTL): cache expires automatically and next call hits the host.
+    now += 1;
+    nativeReply = () => ({ text: "synthetic@example.test" });
+    expect(await ask(get, page)).toEqual({ text: "synthetic@example.test" });
     expect(contactCalls() - before).toBe(2);
-    // Re-seed the cache for the tests that follow on this module instance.
+
+    // Re-seed via choose, verify choose also expires after TTL.
     nativeReply = () => unsupported(false);
-    await ask(get, page);
+    expect(await ask(choose, page)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(3);
+    now += bgMod.CONTACTS_UNSUPPORTED_TTL_MS;
+    nativeReply = () => ({ status: "none" });
+    expect(await ask(choose, page)).toEqual({ status: "none" });
+    expect(contactCalls() - before).toBe(4);
   });
 
-  test("list or put receiving unsupported(false) first caches noJarvis for all of list, get, put, and choose", async () => {
-    for (const first of [
-      { tag: "list", msg: { type: "contacts", op: "list" }, sender: popup },
-      { tag: "put", msg: { type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, sender: popup },
-    ]) {
-      let freshListener: Listener | undefined;
-      const freshNatives: Array<{ op?: string; request?: { op?: string } }> = [];
-      let freshReply: (m: object) => unknown = () => unsupported(false);
-      (g.chrome as Record<string, unknown>).runtime = {
-        onMessage: { addListener(cb: Listener) { freshListener = cb; } },
-        sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
-          freshNatives.push(m as never);
-          cb(freshReply(m));
-        },
-        connectNative() { throw new Error("no host"); },
-        lastError: undefined,
-      };
-      await import(`../src/background.ts?fillflowcontacts-${first.tag}`);
-      const askFresh = async (msg: unknown, sender: object): Promise<unknown> => {
-        let out: unknown;
-        let done: () => void = () => undefined;
-        const answered = new Promise<void>(r => { done = r; });
-        freshListener!(msg, sender, r => { out = r; done(); });
-        await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
-        return out;
-      };
-      expect(await askFresh(first.msg, first.sender)).toEqual(unsupported(false));
-      freshReply = () => { throw new Error(`host asked again after ${first.tag}`); };
-      expect(await askFresh({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
-      expect(await askFresh(get, page)).toEqual(unsupported(false));
-      expect(await askFresh({ type: "contacts", op: "put", key: "phone", text: "555-0100" }, popup)).toEqual(unsupported(false));
-      expect(await askFresh(choose, page)).toEqual(unsupported(false));
-      expect(freshNatives.filter(n => n.op === "contacts").length).toBe(1);
+  test("fresh: true on get and choose bypasses active cache, never populates it, and clears it on a non-unsupported reply", async () => {
+    // With an empty cache, fresh: true receiving unsupported does not populate the cache.
+    nativeReply = () => unsupported(false);
+    const before = contactCalls();
+    expect(await ask({ ...get, fresh: true }, page)).toEqual(unsupported(false));
+    expect(await ask({ ...choose, fresh: true }, page)).toEqual(unsupported(false));
+    expect(await ask(get, page)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(3); // all 3 hit the host; only the 3rd (non-fresh) seeded the cache
+
+    // Active cache now holds unsupported(false). fresh: true bypasses it; still unsupported keeps cache intact.
+    expect(await ask({ ...get, fresh: true }, page)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(4);
+    nativeReply = () => { throw new Error("non-fresh get should still hit active cache"); };
+    expect(await ask(get, page)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(4);
+
+    // Live non-unsupported reply on fresh: true get clears the cache immediately.
+    nativeReply = () => ({ text: "synthetic@example.test" });
+    expect(await ask({ ...get, fresh: true }, page)).toEqual({ text: "synthetic@example.test" });
+    expect(contactCalls() - before).toBe(5);
+    expect(await ask(get, page)).toEqual({ text: "synthetic@example.test" });
+    expect(contactCalls() - before).toBe(6);
+
+    // Same for fresh: true choose clearing an active cache.
+    nativeReply = () => unsupported(false);
+    expect(await ask(get, page)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(7);
+    nativeReply = () => ({ status: "none" });
+    expect(await ask({ ...choose, fresh: true }, page)).toEqual({ status: "none" });
+    expect(contactCalls() - before).toBe(8);
+    nativeReply = () => ({ text: "synthetic@example.test" });
+    expect(await ask(get, page)).toEqual({ text: "synthetic@example.test" });
+    expect(contactCalls() - before).toBe(9);
+  });
+
+  test("list, put, and import always bypass the negative cache, never populate it, and clear it on any non-unsupported reply", async () => {
+    const listMsg = { type: "contacts", op: "list" };
+    const putMsg = { type: "contacts", op: "put", key: "email", text: "synthetic@example.test" };
+    const importMsg = { type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] };
+
+    // Starting from empty cache: list or put receiving unsupported never populates contactsUnsupported.
+    nativeReply = () => unsupported(false);
+    let before = contactCalls();
+    expect(await ask(listMsg, popup)).toEqual(unsupported(false));
+    expect(await ask(putMsg, popup)).toEqual(unsupported(false));
+    expect(await ask(get, page)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(3);
+
+    // Cache is now seeded by non-fresh get. list, put, and import still reach the host.
+    before = contactCalls();
+    expect(await ask(listMsg, popup)).toEqual(unsupported(false));
+    expect(await ask(putMsg, popup)).toEqual(unsupported(false));
+    expect(await ask(importMsg, popup)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(3);
+    // Because they returned unsupported, the non-fresh cache entry is still active.
+    nativeReply = () => { throw new Error("non-fresh get should still hit cache"); };
+    expect(await ask(get, page)).toEqual(unsupported(false));
+    expect(contactCalls() - before).toBe(3);
+
+    // Popup list receiving a live non-unsupported reply clears the cache so subsequent get/copyContactsOnce succeed.
+    nativeReply = () => ({ keys: ["email"] });
+    expect(await ask(listMsg, popup)).toEqual({ keys: ["email"] });
+    nativeReply = () => ({ text: "synthetic@example.test" });
+    expect(await ask(get, page)).toEqual({ text: "synthetic@example.test" });
+    expect(contactCalls() - before).toBe(5);
+
+    // Re-seed cache; popup put receiving a live non-unsupported reply clears the cache.
+    nativeReply = () => unsupported(false);
+    expect(await ask(get, page)).toEqual(unsupported(false));
+    nativeReply = () => ({ stored: true });
+    expect(await ask(putMsg, popup)).toEqual({ stored: true });
+    nativeReply = () => ({ text: "synthetic@example.test" });
+    expect(await ask(get, page)).toEqual({ text: "synthetic@example.test" });
+
+    // Re-seed cache; any non-unsupported reply (including import or transient error) clears the cache.
+    for (const liveReply of [{ stored: ["email"], failed: [] }, { stored: [], failed: ["email"] }, { error: "x", code: "unreachable" }]) {
+      nativeReply = () => unsupported(false);
+      await ask(get, page);
+      nativeReply = () => liveReply;
+      const beforeImport = contactCalls();
+      await ask(importMsg, popup);
+      expect(contactCalls() - beforeImport).toBe(1);
+      nativeReply = () => ({ text: "synthetic@example.test" });
+      expect(await ask(get, page)).toEqual({ text: "synthetic@example.test" });
+      expect(contactCalls() - beforeImport).toBe(2);
     }
   });
 
-  test("an unsupported reply with jarvis_owns_contacts: true is also cached and preserves jarvis_owns_contacts", async () => {
-    // Load a fresh background module instance to test caching independently of the previous test.
-    installChrome();
-    await import("../src/background.ts?fillflowcontacts-owned");
+  test("an unsupported reply with jarvis_owns_contacts: true is also cached for non-fresh get/choose and preserves jarvis_owns_contacts", async () => {
     nativeReply = () => unsupported(true);
     const before = contactCalls();
     expect(await ask(get, page)).toEqual(unsupported(true));
     expect(contactCalls() - before).toBe(1);
-    nativeReply = () => { throw new Error("the host must not be asked again"); };
+    nativeReply = () => { throw new Error("the host must not be asked again within TTL"); };
     expect(await ask(get, page)).toEqual(unsupported(true));
     expect(await ask(choose, page)).toEqual(unsupported(true));
     expect(contactCalls() - before).toBe(1);
+
+    // Expires after TTL.
+    now += bgMod.CONTACTS_UNSUPPORTED_TTL_MS;
+    nativeReply = () => ({ text: "synthetic@example.test" });
+    expect(await ask(get, page)).toEqual({ text: "synthetic@example.test" });
+    expect(contactCalls() - before).toBe(2);
   });
 });
