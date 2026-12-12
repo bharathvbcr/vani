@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/filelock"
@@ -344,6 +345,8 @@ func validate(e Event) error {
 		return fmt.Errorf("%w: status %q", ErrInvalidEvent, e.Status)
 	case e.At.IsZero():
 		return fmt.Errorf("%w: zero time", ErrInvalidEvent)
+	case !e.SeenAt.IsZero() && (e.SeenAt.Year() < 1 || e.SeenAt.Year() > 9999):
+		return fmt.Errorf("%w: seen_at out of range %v", ErrInvalidEvent, e.SeenAt)
 	case e.Posting != nil && e.Posting.Key != e.Key:
 		// A posting filed under another key would silently merge two postings.
 		return fmt.Errorf("%w: posting key %q under event key %q", ErrInvalidEvent, e.Posting.Key, e.Key)
@@ -395,6 +398,16 @@ func (in interner) of(s string) string {
 func fold(r *Record, e Event, in interner) {
 	r.LastEvent = e.At
 	r.Status = e.Status
+	if !e.SeenAt.IsZero() {
+		if r.LastSeenAt.IsZero() || e.SeenAt.After(r.LastSeenAt) {
+			r.LastSeenAt = e.SeenAt
+		}
+	} else if e.Posting != nil && e.Status != posting.Dropped {
+		// Legacy events without SeenAt still carried Posting on non-dropped sightings.
+		if r.LastSeenAt.IsZero() || e.At.After(r.LastSeenAt) {
+			r.LastSeenAt = e.At
+		}
+	}
 	if e.Posting != nil {
 		r.Posting = *e.Posting
 		r.Posting.Company, r.Posting.Location, r.Posting.Department = in.of(r.Posting.Company), in.of(r.Posting.Location), in.of(r.Posting.Department)
@@ -409,6 +422,11 @@ func fold(r *Record, e Event, in interner) {
 		if v == "" {
 			delete(r.Annotations, k) // an empty value forgets the key
 			continue
+		}
+		if k == AnnScrapeSeenAt && e.SeenAt.IsZero() {
+			if t, err := time.Parse(time.RFC3339Nano, v); err == nil && !t.IsZero() && (r.LastSeenAt.IsZero() || t.After(r.LastSeenAt)) {
+				r.LastSeenAt = t
+			}
 		}
 		r.Annotations[in.of(k)] = in.of(v)
 	}

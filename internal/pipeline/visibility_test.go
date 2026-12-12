@@ -109,6 +109,22 @@ func TestSurfaceVisibilityReasons(t *testing.T) {
 			want: VisibilityPartialStale,
 		},
 		{
+			name: "stale partial ingest with recent internal LastEvent",
+			rec: ledger.Record{
+				Key: "pg:www-indeed-com-scrape:deferred", Status: posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour), LastSeenAt: now.Add(-31 * 24 * time.Hour), LastEvent: now,
+			},
+			want: VisibilityPartialStale,
+		},
+		{
+			name: "fresh partial ingest LastSeenAt",
+			rec: ledger.Record{
+				Key: "pg:www-indeed-com-scrape:resighted", Status: posting.Live,
+				FirstSeen: now.Add(-31 * 24 * time.Hour), LastSeenAt: now.Add(-2 * 24 * time.Hour), LastEvent: now.Add(-2 * 24 * time.Hour),
+			},
+			want: VisibleOK,
+		},
+		{
 			name: "watched page board exempt from partial TTL",
 			rec:  ledger.Record{Key: "pg:chroma-careers:old", Status: posting.Digested, FirstSeen: now.Add(-45 * 24 * time.Hour), LastEvent: now.Add(-45 * 24 * time.Hour)},
 			want: VisibleOK,
@@ -152,6 +168,24 @@ func TestSurfaceVisibilityAdversarial(t *testing.T) {
 	pgFuture := ledger.Record{Key: "pg:ext:future", Status: posting.Live, LastEvent: now.Add(48 * time.Hour)}
 	if !IsActiveForSurface(pgFuture, VisibilityOptions{Now: now}) {
 		t.Fatal("future timestamp (clock skew) must fail safe as active")
+	}
+
+	// Future LastSeenAt (clock skew: not expired even with old LastEvent).
+	pgFutureSeen := ledger.Record{
+		Key: "pg:ext:future-seen", Status: posting.Live,
+		FirstSeen: now.Add(-30 * 24 * time.Hour), LastEvent: now.Add(-30 * 24 * time.Hour), LastSeenAt: now.Add(48 * time.Hour),
+	}
+	if !IsActiveForSurface(pgFutureSeen, VisibilityOptions{Now: now}) {
+		t.Fatal("future LastSeenAt (clock skew) must fail safe as active")
+	}
+
+	// Pre-FirstSeen LastSeenAt (clock setback: fails safe as active).
+	pgPreFirstSeen := ledger.Record{
+		Key: "pg:ext:pre-first-seen", Status: posting.Live,
+		FirstSeen: now.Add(-5 * 24 * time.Hour), LastEvent: now.Add(-5 * 24 * time.Hour), LastSeenAt: now.Add(-20 * 24 * time.Hour),
+	}
+	if !IsActiveForSurface(pgPreFirstSeen, VisibilityOptions{Now: now}) {
+		t.Fatal("pre-FirstSeen LastSeenAt must fail safe as active")
 	}
 
 	// Negative TTL disables partial-ingest expiration.

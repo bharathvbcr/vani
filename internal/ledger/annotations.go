@@ -109,6 +109,10 @@ const (
 	AnnEmployer = "employer.badge"
 	// AnnDescHash is the normalised description hash used for change detection.
 	AnnDescHash = "desc_hash"
+	// AnnScrapeSeenAt is the legacy annotation that stamped a scraped posting's
+	// latest sighting before Event.SeenAt / Record.LastSeenAt existed. Kept so
+	// replay seeds Record.LastSeenAt from existing JSONL ledgers.
+	AnnScrapeSeenAt = "scrape_seen_at"
 	// AnnCategory is the job category folder / career track classification.
 	AnnCategory = "category"
 )
