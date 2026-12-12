@@ -13,6 +13,8 @@
   "host_permissions": [
     "https://boards.greenhouse.io/*",
     "https://job-boards.greenhouse.io/*",
+    "https://boards.eu.greenhouse.io/*",
+    "https://job-boards.eu.greenhouse.io/*",
     "https://jobs.lever.co/*",
     "https://jobs.eu.lever.co/*",
     "https://jobs.ashbyhq.com/*",
@@ -22,7 +24,11 @@
     "https://apply.workable.com/*",
     "https://*.icims.com/*",
     "https://*.bamboohr.com/*",
-    "https://jobs.jobvite.com/*"
+    "https://jobs.jobvite.com/*",
+    "https://*.successfactors.com/*",
+    "https://*.successfactors.eu/*",
+    "https://*.sapsf.com/*",
+    "https://*.sapsf.eu/*"
   ],
   "action": {
     "default_popup": "popup.html",

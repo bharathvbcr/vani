@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type BootWindow, bootContent, coveredByParent } from "../src/content-boot";
+import { BOOT_ATTEMPTS, type BootWindow, bootContent, coveredByParent } from "../src/content-boot";
 import { checkSender, checkToBackground, senderContext } from "../src/messages";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -110,6 +110,53 @@ describe("content-boot frame gating", () => {
   });
 });
 
+describe("content-boot retries a failed injection", () => {
+  const top = (): BootWindow => { const w: BootWindow = { parent: {} }; w.parent = w; return w; };
+  const settle = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+  test("an { error } reply is asked again, at most BOOT_ATTEMPTS times", async () => {
+    const sent: unknown[] = [];
+    const warn = console.warn;
+    const warned: unknown[] = [];
+    console.warn = (...a: unknown[]) => { warned.push(a.join(" ")); };
+    try {
+      expect(bootContent(top(), m => { sent.push(m); return Promise.resolve({ error: "Cannot access contents of the page" }); }, 1)).toBe(true);
+      await settle(50);
+    } finally {
+      console.warn = warn;
+    }
+    expect(sent.length).toBe(BOOT_ATTEMPTS);
+    expect(warned.length).toBe(1);
+    expect(String(warned[0])).toContain("Cannot access contents");
+  });
+
+  test("a rejected send is retried and stops once one succeeds", async () => {
+    let calls = 0;
+    bootContent(top(), () => { calls++; return calls === 1 ? Promise.reject(new Error("receiving end does not exist")) : Promise.resolve({ ok: true, injected: true }); }, 1);
+    await settle(50);
+    expect(calls).toBe(2);
+  });
+
+  test("a disabled-host decline is final, not retried", async () => {
+    let calls = 0;
+    bootContent(top(), () => { calls++; return Promise.resolve({ ok: true, injected: false, disabled: true }); }, 1);
+    await settle(30);
+    expect(calls).toBe(1);
+  });
+
+  test("a frame that started content.js meanwhile stops retrying", async () => {
+    let calls = 0;
+    const w = top();
+    bootContent(w, () => { calls++; w.__vaniApply = true; return Promise.resolve(undefined); }, 1);
+    await settle(30);
+    expect(calls).toBe(1);
+  });
+
+  test("a send that throws synchronously ends quietly", () => {
+    expect(bootContent(top(), () => { throw new Error("Extension context invalidated."); }, 1)).toBe(true);
+  });
+});
+
 describe("bootContent sender validation", () => {
   const own = "chrome-extension://clhaobdmkmapebgnmpcfmakbfakmgfip/";
 
@@ -207,7 +254,7 @@ describe("background bootContent handler", () => {
 });
 
 describe("manifest bootstrap invariants", () => {
-  test("content_scripts uses content-boot.js and host_permissions matches the exact 12 ATS hosts", () => {
+  test("content_scripts uses content-boot.js and host_permissions matches the exact ATS hosts", () => {
     const manifest = JSON.parse(readFileSync(join(import.meta.dir, "../static/manifest.json"), "utf8")) as {
       host_permissions: string[];
       content_scripts: Array<{ matches: string[]; js: string[]; run_at: string; all_frames: boolean }>;
@@ -217,7 +264,7 @@ describe("manifest bootstrap invariants", () => {
     expect(cs.js).toEqual(["content-boot.js"]);
     expect(cs.run_at).toBe("document_idle");
     expect(cs.all_frames).toBe(true);
-    expect(cs.matches.length).toBe(12);
+    expect(cs.matches.length).toBe(18); // the 12 original ATS hosts plus EU Greenhouse and SuccessFactors (#147)
     expect(manifest.host_permissions).toEqual(cs.matches);
   });
 });
