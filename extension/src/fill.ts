@@ -2177,10 +2177,20 @@ interface Written {
   wrote?: { value: string[]; seq: number };
   /** The person-event count as Fill began writing the field (stampWrite). */
   seq0?: number;
+  /** The draft count (draftSeq) as Fill began writing the field: a draft inserted since replaced the write (remember). */
+  draft0?: number;
   /** The person edited the field while Fill was writing it: it is theirs (stampWrite, remember). */
   during?: true;
   /** Set for a write made in a hidden tab, whose "kept" is provisional until confirmLate has read it again. */
   recheck?: () => boolean;
+}
+
+/** Drafts inserted so far, and the count at each element's latest one (insertDraft): remember's test for a draft newer than Fill's write. */
+let draftSeq = 0;
+const draftAt = new WeakMap<Element, number>();
+/** Whether insertDraft wrote into `ref` after the draft count was `seq`. */
+function draftedSince(ref: FieldRef, seq: number): boolean {
+  return ref.els.some(e => (draftAt.get(e) ?? 0) > seq);
 }
 
 /** The last fill's writes, so "Undo fill" can put them back. Bounded to one fill (beginFill) and to the scan's field cap. */
@@ -2298,6 +2308,9 @@ function remember(ws: Written[]): void {
   for (const w of ws) {
     // The person typed in it while Fill wrote it: it is theirs. Not recorded as Fill's, not Undo's to put back, and unoutlined.
     if (w.during) { const target = markTarget(w.ref); unmark(target); marked.delete(target); continue; }
+    // A draft inserted after Fill began writing (Draft while the pass held on another field) replaced Fill's value: the field is
+    // the draft's, as insertDraft left it (tags, outline, no fill record). Not recorded as Fill's, and not Undo's to put back.
+    if (w.draft0 !== undefined && draftedSince(w.ref, w.draft0)) continue;
     try {
       const now = readRefValue(w.ref);
       const theirs = w.wrote !== undefined && personSince(w.ref, w.wrote.seq) && !sameValues(now, w.wrote.value);
@@ -2409,6 +2422,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     // From here Fill writes the field: a field it only visits and leaves (above) is never marked as one it is writing.
     fillTouching(ref);
     const seq0 = personSeq;
+    const draft0 = draftSeq;
     let before: string[] = [];
     let restore: Restore | null = null;
     try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* nothing to put back: undo reports it by hand */ }
@@ -2432,7 +2446,7 @@ async function fillTracked(ref: FieldRef, m: Match, opts: FillOptions): Promise<
     // not already yellow): the answer behind it is not demoted when the fill comes back unchanged (bank.mergeCapture).
     const meaning = m.meaning === true || (r.meaning === true && !m.review);
     mark(ref, review, r.detail ?? `${m.via} ${m.score.toFixed(2)}: ${key}` + (m.note ? `. ${m.note}` : "")); // a part left out for its limit, or why an answer needs a look, says so on the page
-    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], seq0, ...(r.recheck ? { recheck: r.recheck } : {}) } };
+    return { outcome: { label, filled: true, via: m.via, score: m.score, review, key, ...(r.review === true ? { check: true } : {}), ...(r.options !== undefined ? { options: r.options } : {}) }, written: { ref, key, review, ...(meaning ? { meaning: true as const } : {}), before, restore, after: [], seq0, draft0, ...(r.recheck ? { recheck: r.recheck } : {}) } };
   } catch {
     // An exception anywhere in the drive: the field is left as it was, and the report says so (never the page's own message).
     return no({ label, filled: false, reason: "manual", code: "fill_error", key });
@@ -2483,6 +2497,7 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
   // The draft replaced whatever an earlier Fill wrote: its record goes, so the draft alone decides readback and capture.
   forgetFill(ref);
   clearDraftUserEdit(ref);
+  draftAt.set(el, ++draftSeq);
   el.setAttribute("data-vani-draft", "1");
   el.setAttribute("data-vani-draft-text", text);
   el.removeAttribute(DRAFT_VALUE_ATTR);
@@ -2661,6 +2676,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   if (!overwrite && hasValue(ref)) return no({ label, filled: false, reason: "has_value", key });
   fillTouching(ref);
   const seq0 = personSeq;
+  const draft0 = draftSeq;
   let before: string[] = [];
   let restore: Restore | null = null;
   try { before = readRefValue(ref); restore = restoreFor(ref); } catch { /* undo will say so */ }
@@ -2679,7 +2695,7 @@ async function writeSupplied(ref: FieldRef, text: string, review: boolean, key: 
   mark(ref, review, review ? "a model chose this contact key" : "contact");
   return {
     outcome: { label, filled: true, via: "autocomplete", review, key },
-    written: { ref, key, review, before, restore, after: [], seq0, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
+    written: { ref, key, review, before, restore, after: [], seq0, draft0, ...(kept.recheck ? { recheck: kept.recheck } : {}) },
   };
 }
 

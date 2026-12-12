@@ -1168,6 +1168,28 @@ describe("what Fill wrote is remembered, until the person changes it", () => {
     expect(evaluateWrites([r])).toEqual([{ label: "Why us", held: false }]);
   });
 
+  // PR #383 review: a draft inserted into a field while fillAll held on another (the meaning phase) replaced Fill's write,
+  // yet remember() at the end of the pass recorded the draft as Fill's and stripped its draft tags, so the person's edit of
+  // the draft then failed Fill's readback and blocked Submit.
+  test("a draft inserted after the field's Fill write, while the pass holds, keeps the field: not recorded, tags kept", async () => {
+    fresh();
+    beginFill();
+    const a = textRef("Why us"), b = textRef("Colour");
+    const matches = new Map<FieldRef, Match | null>([[a.r, match("why us", ["Saved answer"])], [b.r, match("colour", ["Blue"])]]);
+    await fillAll([a.r, b.r], emptyBank(), "x.example", {
+      matches, early: r => r === a.r,
+      hold: async () => { expect(insertDraft(a.r, "A draft.", { overwrite: true })).toMatchObject({ filled: true }); },
+    });
+    expect(a.el.attrs["data-vani-draft"]).toBe("1");
+    expect(a.el.attrs["data-vani-draft-text"]).toBe("A draft.");
+    expect(held(a.r)).toBeUndefined();
+    expect(held(b.r)).toEqual({ key: "colour", review: false });
+    a.el.value = "A draft, edited by the person.";
+    noteDraftUserEdit(a.el as unknown as Element);
+    expect(evaluateWrites([a.r])).toEqual([{ label: "Why us", held: true }]);
+    expect(undoCount()).toBe(1); // Undo puts back Colour only, never the draft
+  });
+
   test("a field with no record, or a record for another control, is never claimed", () => {
     expect(filledBy(undefined, ["x"])).toBeUndefined();
     expect(filledBy(new FakeEl(new FakeDoc(), "input") as unknown as Element, ["x"])).toBeUndefined();
