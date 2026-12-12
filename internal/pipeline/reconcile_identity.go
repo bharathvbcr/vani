@@ -27,11 +27,11 @@ const minIDDigits = 3
 // joburl form (tracking parameters, fragment and default port gone, Greenhouse
 // hosts folded) with http read as https, application sub-page tails stripped
 // (joburl.ApplyBase), and Workday routes folded (joburl.WorkdayPosting) when
-// the normalized URL carries no job-naming query parameter that WorkdayPosting
-// would drop and the posting slug itself carries a posting id. On a Workday
-// route only the posting segments count (workdayIdentity): the site segment
-// names a board, so a numeric site such as recruiting/acme/1234 is not an id.
-// ok is false for a
+// the normalized URL carries no job-naming query parameter and no ID-bearing
+// non-final posting segment that WorkdayPosting would drop, and the posting
+// slug itself carries a posting id. On a Workday route only the posting
+// segments count (workdayIdentity): the site segment names a board, so a
+// numeric site such as recruiting/acme/1234 is not an id. ok is false for a
 // link that does not parse, and for one that names no posting: a careers
 // homepage is shared by every job a company lists, so only a link whose path
 // holds an id segment (at least minIDDigits digits or a structured short
@@ -57,18 +57,17 @@ func identityURL(raw string) (string, bool) {
 }
 
 // workdayIdentity is identityURL for a recognised Workday posting route: n is
-// the normalised link with no query, wd its WorkdayPosting fold. A slug that
-// carries an id gives the folded URL. Otherwise n keeps its literal form only
-// when one of its posting segments (those after the job or details segment
-// that follows the site) carries an id; the locale, tenant and site segments
-// never do, since every posting on the board shares them.
+// the normalised link with no query, wd its WorkdayPosting fold. Only the
+// posting segments (those after the job or details segment that follows the
+// site) can carry a posting id; the locale, tenant and site segments never do,
+// since every posting on the board shares them. When any non-final posting
+// segment carries an id, WorkdayPosting would drop it, so n keeps its literal
+// form. Otherwise a final slug that carries an id gives the folded URL wd, and
+// a slug-only posting with no id returns ("", false).
 func workdayIdentity(n, wd string) (string, bool) {
 	slugAt := strings.LastIndex(wd, "/job/")
 	if slugAt < 0 {
 		return "", false
-	}
-	if segmentID(wd[slugAt+len("/job/"):], true) {
-		return wd, true
 	}
 	// wd[:slugAt] is scheme://host/site; n holds the same site path, possibly
 	// after a locale segment, followed by job/ or details/.
@@ -85,10 +84,17 @@ func workdayIdentity(n, wd string) (string, bool) {
 		if route := segs[i+len(siteSegs)]; route != "job" && route != "details" {
 			continue
 		}
-		for _, seg := range segs[i+len(siteSegs)+1:] {
+		postingSegs := segs[i+len(siteSegs)+1:]
+		if len(postingSegs) == 0 {
+			return "", false
+		}
+		for _, seg := range postingSegs[:len(postingSegs)-1] {
 			if segmentID(seg, true) {
 				return n, true
 			}
+		}
+		if segmentID(postingSegs[len(postingSegs)-1], true) {
+			return wd, true
 		}
 		return "", false
 	}
