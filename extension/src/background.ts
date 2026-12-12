@@ -509,6 +509,8 @@ export const submitTracker = createSubmitTracker({ store: submitStore });
 const tabLoading = new Set<number>();
 /** Active popup submitPage requests waiting for a tab's post-redirect document to finish loading. */
 const pendingSubmitWaiters = new Map<number, () => void>();
+/** Deduplicates concurrent post-redirect confirmation checks per tab (e.g. tabs.onUpdated + frameReady). */
+const inFlightConfirmChecks = new Map<number, Promise<{ sent: boolean; code?: string; detail?: string } | null>>();
 
 /**
  * Create the passive Mark Applied offer for a confirmed submission and ask the top frame
@@ -533,20 +535,44 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
   return { shownInTop: false };
 }
 
-/** Check the loaded post-redirect document for visible confirmation text and resolve pending submit state. */
-async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+/** Check the loaded post-redirect frames for visible confirmation text and resolve pending submit state. */
+async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
   const rec = await submitTracker.get(tabId);
   if (!rec || rec.status !== "pending") return null;
+  const timeoutMs = POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
   let confirmed = false;
-  try {
-    const r = await toFrames<{ confirmed: boolean }>(
-      { type: "checkConfirm" },
-      { registered: async () => [0], tabId, frameId: 0, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS + 1_500 },
-    );
-    confirmed = r.answered.some(a => a.reply.confirmed === true);
-  } catch {
-    confirmed = false;
+
+  // Prioritize the recorded submitting frame first so iframe confirmations resolve without waiting on other frames.
+  if (rec.frameId !== undefined) {
+    try {
+      const primary = await toFrames<{ confirmed: boolean }>(
+        { type: "checkConfirm" },
+        { registered: async () => [rec.frameId!], tabId, frameId: rec.frameId, timeoutMs },
+      );
+      confirmed = primary.answered.some(a => a.reply.confirmed === true);
+    } catch {
+      confirmed = false;
+    }
   }
+
+  if (!confirmed) {
+    try {
+      const registered = await frameRegistry.list(tabId).catch((): number[] => []);
+      const others = [...new Set([...registered, 0])].filter(id => id !== rec.frameId);
+      if (others.length > 0) {
+        const results = await Promise.all(others.map(frameId =>
+          toFrames<{ confirmed: boolean }>(
+            { type: "checkConfirm" },
+            { registered: async () => [frameId], tabId, frameId, timeoutMs },
+          ).catch(() => null),
+        ));
+        confirmed = results.some(r => r?.answered.some(a => a.reply.confirmed === true) === true);
+      }
+    } catch {
+      confirmed = false;
+    }
+  }
+
   if (confirmed) {
     const done = await submitTracker.confirm(tabId);
     if (done) {
@@ -555,12 +581,22 @@ async function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean;
     }
     return { sent: true };
   }
-  await submitTracker.markUnconfirmed(tabId);
+  await submitTracker.markUnconfirmed(tabId, rec.url, rec.tabURL, rec.frameId);
   return {
     sent: false,
     code: "unconfirmed",
     detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again.",
   };
+}
+
+function checkPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
+  const existing = inFlightConfirmChecks.get(tabId);
+  if (existing) return existing;
+  const p = runPostRedirectConfirm(tabId).finally(() => {
+    if (inFlightConfirmChecks.get(tabId) === p) inFlightConfirmChecks.delete(tabId);
+  });
+  inFlightConfirmChecks.set(tabId, p);
+  return p;
 }
 
 async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string; error?: string }> {
@@ -592,9 +628,11 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
 
     const pending = await submitTracker.get(tabId);
     if (pending?.status === "pending") {
-      // The frame clicked Submit and unloaded during a full-page HTTP POST redirect.
-      const remaining = Math.max(250, pending.expires - Date.now());
-      if (!loadCompleted) {
+      // The frame clicked Submit and unloaded during a full-page or iframe HTTP POST redirect.
+      // Wait up to waitUntil (strictly before expires) so slow redirects still transition to unconfirmed.
+      const deadline = pending.waitUntil ?? pending.expires;
+      const remaining = Math.max(0, deadline - Date.now());
+      if (!loadCompleted && remaining > 0) {
         await new Promise<void>(resolve => {
           const timer = setTimeout(resolve, remaining);
           wakeWaiter = () => { clearTimeout(timer); resolve(); };
@@ -1198,6 +1236,17 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The page URL is the browser's sender.url; a message carries none (checkSender refuses one that does).
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       await frameRegistry.add(ctx.tabId, ctx.frameId, ctx.origin ?? undefined, ctx.url);
+      // If a submit is pending on this tab (e.g. an embedded ATS iframe reloaded inside a static host page),
+      // wake an active waiter or check confirmation directly (e.g. after popup close or MV3 worker restart).
+      const pending = await submitTracker.get(ctx.tabId);
+      if (pending?.status === "pending") {
+        const waiter = pendingSubmitWaiters.get(ctx.tabId);
+        if (waiter) {
+          waiter();
+        } else {
+          void checkPostRedirectConfirm(ctx.tabId).catch(() => undefined);
+        }
+      }
       return { ok: true };
     }
     case "frames": {
@@ -1338,7 +1387,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "submitBegin": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return { ok: false, code: "bad_request", detail: url.error };
-      return submitTracker.begin(ctx.tabId, url, ctx.tabURL);
+      return submitTracker.begin(ctx.tabId, url, ctx.tabURL, ctx.frameId);
     }
     case "submitConfirm": {
       const url = pageURL(ctx, msg);
@@ -1347,7 +1396,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return { ok: true, shownInTop };
     }
     case "submitUnconfirmed": {
-      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL);
+      await submitTracker.markUnconfirmed(ctx.tabId, ctx.url, ctx.tabURL, ctx.frameId);
       return { ok: true };
     }
     case "submitClear": {
