@@ -1181,6 +1181,316 @@ func TestListRejectsBotWallsAndUnresolvedShells(t *testing.T) {
 	})
 }
 
+func TestTieredBotWallClassifier(t *testing.T) {
+	cases := []struct {
+		name        string
+		doc         string
+		wantBotWall bool
+	}{
+		{
+			name: "concise security role mentioning bot protection",
+			doc: `<html><head><title>Senior Engineer, Bot Protection</title></head><body><main>` +
+				`<h1>Senior Engineer, Bot Protection</h1>` +
+				`<p>Join our edge security team to build bot protection and abuse detection services in Go. Design telemetry pipelines, tune detection rules, and work with platform teams across US and EU regions.</p>` +
+				`</main></body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name: "concise security role mentioning CAPTCHA",
+			doc: `<html><head><title>Security Engineer — Trust &amp; Safety</title></head><body><main>` +
+				`<h1>Security Engineer</h1>` +
+				`<p>Own our CAPTCHA service and login abuse mitigations. Collaborate with product and infrastructure engineers to reduce friction for legitimate users while blocking credential stuffing.</p>` +
+				`</main></body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name: "concise security role mentioning DDoS protection",
+			doc: `<html><head><title>Infrastructure Security Engineer</title></head><body><main>` +
+				`<h1>Infrastructure Security Engineer</h1>` +
+				`<p>Architect our global edge network and DDoS protection pipeline. Operate BGP anycast PoPs, tune L3/L4/L7 mitigations, and partner with SRE on incident response.</p>` +
+				`</main></body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name: "concise security role mentioning automated access",
+			doc: `<html><head><title>Anti-Abuse Engineer</title></head><body><main>` +
+				`<h1>Anti-Abuse Engineer</h1>` +
+				`<p>Build signals and rate-limiting controls to detect abusive automated access across our public APIs. 5+ years of backend engineering experience in Go or Rust.</p>` +
+				`</main></body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name: "concise security role without main tag over 300 bytes",
+			doc: `<html><head><title>Senior Engineer, Bot Protection</title></head><body>` +
+				`<h1>Senior Engineer, Bot Protection</h1>` +
+				`<p>Join our edge security engineering team to design and operate scalable bot protection services in Go and Rust. ` +
+				`You will partner with infrastructure, product, and data science teams to build low-latency telemetry, evaluate false positives, and ship resilient defenses across global edge regions.</p>` +
+				`</body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name:        "challenge script marker under 1024 bytes",
+			doc:         `<html><head><title>Careers</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></head><body><main><h1>Careers</h1><p>Please stand by while we prepare your session for careers.example.com and verify your connection settings.</p></main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "turnstile widget class under 1024 bytes",
+			doc:         `<html><head><title>Security Check</title></head><body><main><h1>Security Check</h1><div class="cf-turnstile" data-sitekey="0x4AAA"></div><p>Complete the verification below to continue browsing open roles at Example Inc.</p></main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "px-captcha element id under 1024 bytes",
+			doc:         `<html><head><title>Security</title></head><body><div id="px-captcha"></div><p>Please confirm you are a real visitor to view this page.</p></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "meta refresh challenge marker under 1024 bytes",
+			doc:         `<html><head><title>Redirecting</title><meta http-equiv="refresh" content="5"></head><body><main><p>Preparing your browser session for careers.example.com. You will be redirected automatically in a few seconds.</p></main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name: "challenge widget on long posting over 1024 bytes passes",
+			doc: `<html><head><title>Staff Security Engineer</title></head><body><main>` +
+				`<h1>Staff Security Engineer</h1><p>` +
+				strings.Repeat("Build distributed security systems, threat models, and resilient edge infrastructure in Go and Rust. ", 14) +
+				`</p><form><div class="cf-turnstile"></div></form></main></body></html>`,
+			wantBotWall: false,
+		},
+		{
+			name: "ambiguous term corroborated by second distinct ambiguous phrase",
+			doc: `<html><head><title>Attention Required</title></head><body><main>` +
+				`<h1>Access Denied</h1>` +
+				`<p>Your request was flagged due to unusual traffic from your network. Contact the site administrator with your reference identifier if you believe this is an error.</p>` +
+				`</main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name: "ambiguous term corroborated by WAF vendor token in title",
+			doc: `<html><head><title>Access Denied | Akamai</title></head><body><main>` +
+				`<h1>Access Denied</h1>` +
+				`<p>You do not have permission to view this resource on this server. Please check your network settings or contact support with your reference ID.</p>` +
+				`</main></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "ambiguous term corroborated by minimal body without job structure",
+			doc:         `<html><head><title>Access Denied</title></head><body><div class="error"><p>Access Denied. You don't have permission to access "https://careers.example.com/jobs/1" on this server. Reference #18.9d351002.1700000000.12345678</p></div></body></html>`,
+			wantBotWall: true,
+		},
+		{
+			name:        "truncated script tag with challenge src remains safe",
+			doc:         `<html><head><script src="/cdn-cgi/challenge-platform/main.js">var x = 1;`,
+			wantBotWall: true,
+		},
+		{
+			name:        "unterminated attribute on div remains safe",
+			doc:         `<html><body><div class="cf-turnstile`,
+			wantBotWall: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := looksLikeBotWall(tc.doc); got != tc.wantBotWall {
+				t.Errorf("looksLikeBotWall = %v, want %v", got, tc.wantBotWall)
+			}
+		})
+	}
+}
+
+func TestMCPLoadPageConciseSecurityPostingSkipsHydrationWait(t *testing.T) {
+	secPosting := `<html><head><title>Senior Engineer, Bot Protection</title></head><body><main>` +
+		`<h1>Senior Engineer, Bot Protection</h1>` +
+		`<p>Join our edge security team to build bot protection and abuse detection services in Go. Design telemetry pipelines, tune detection rules, and collaborate with platform teams across US and EU regions.</p>` +
+		`<a href="/apply/1">Apply now</a>` +
+		`</main></body></html>`
+	m := inspectShell(secPosting)
+	if m.nonChromeBytes > botWallMaxBytes {
+		t.Fatalf("precondition failed: nonChromeBytes=%d, want <= %d", m.nonChromeBytes, botWallMaxBytes)
+	}
+	if m.isShell() || m.isBotWall() || m.isPlaceholderShell() {
+		t.Fatalf("precondition failed: shell=%v botWall=%v placeholder=%v, want all false", m.isShell(), m.isBotWall(), m.isPlaceholderShell())
+	}
+
+	b, log := fakeLP(t, map[string]fakePage{
+		pageA: {HTML: secPosting},
+	}, 5*time.Second)
+
+	pd, err := b.LoadPage(context.Background(), pageA, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pd.HTML) != secPosting {
+		t.Fatalf("HTML mismatch")
+	}
+	wantCalls := []string{"goto " + pageA, "html"}
+	if got := toolCalls(t, log); !slices.Equal(got, wantCalls) {
+		t.Fatalf("calls = %q, want %q (must skip waitForState)", got, wantCalls)
+	}
+}
+
+func TestMCPLoadPageChallengeDOMMarkerTriggersHydrationWait(t *testing.T) {
+	domWall := `<html><head><title>Security</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></head><body><main>` +
+		`<p>Please stand by while we prepare your browser session and validate the connection to careers.example.com before loading open positions.</p>` +
+		`<a href="https://careers.example.com/status">Status</a>` +
+		`</main></body></html>`
+	m := inspectShell(domWall)
+	if m.isShell() || !m.isBotWall() {
+		t.Fatalf("precondition failed: shell=%v botWall=%v, want false true", m.isShell(), m.isBotWall())
+	}
+	hydrated := `<html><head><title>Staff Engineer</title></head><body><main><h1>Staff Engineer</h1><p>` + strings.Repeat("Build distributed systems in Go. ", 8) + `</p></main></body></html>`
+
+	b, log := fakeLP(t, map[string]fakePage{
+		pageA: {HTML: domWall, HydrateHTML: hydrated},
+	}, 5*time.Second)
+
+	pd, err := b.LoadPage(context.Background(), pageA, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pd.HTML) != hydrated {
+		t.Fatalf("HTML = %q, want hydrated page", pd.HTML)
+	}
+	wantCalls := []string{"goto " + pageA, "html", "waitForState", "html"}
+	if got := toolCalls(t, log); !slices.Equal(got, wantCalls) {
+		t.Fatalf("calls = %q, want %q", got, wantCalls)
+	}
+}
+
+func TestListConciseSecurityPostingsAndPostExtractValidation(t *testing.T) {
+	const (
+		goodURL = "https://careers.example.com/jobs/good-1"
+		secURL  = "https://careers.example.com/jobs/sec-2"
+	)
+	goodPage := ldPage("Good Role", `{"@type":"JobPosting","title":"Good Role","description":"Real job"}`)
+
+	t.Run("two-posting board with JSON-LD role and 327-byte Bot Protection posting succeeds", func(t *testing.T) {
+		// Construct a <main> posting whose visible non-chrome text is ~327 bytes
+		// (well under botWallMaxBytes) without JSON-LD or b.Extract.
+		shortSecHTML := `<html><head><title>Senior Engineer, Bot Protection</title></head><body><main>` +
+			`<h1>Senior Engineer, Bot Protection</h1>` +
+			`<p>Own our edge bot protection services and telemetry pipelines in Go. ` +
+			`Design low-latency traffic classification rules, reduce false positives on real customers, ` +
+			`and partner with platform engineers on resilient distributed systems across global PoPs. ` +
+			`Remote US or EU.</p>` +
+			`</main></body></html>`
+		if n := inspectShell(shortSecHTML).nonChromeBytes; n >= botWallMaxBytes || n < 250 || n > 400 {
+			t.Fatalf("precondition: shortSecHTML nonChromeBytes=%d, want ~327 (< %d)", n, botWallMaxBytes)
+		}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/sec-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			secURL:  {HTML: []byte(shortSecHTML)},
+		}}
+		got, err := newSrc(r).List(context.Background(), board())
+		if err != nil {
+			t.Fatalf("List failed: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("got %d postings, want 2: %+v", len(got), got)
+		}
+		if got[0].Title != "Good Role" || got[1].Title != "Senior Engineer, Bot Protection" {
+			t.Fatalf("unexpected titles: %q, %q", got[0].Title, got[1].Title)
+		}
+		if !strings.Contains(got[1].Description, "bot protection") {
+			t.Fatalf("short security description missing expected text: %q", got[1].Description)
+		}
+	})
+
+	t.Run("concise security posting with b.Extract succeeds even with multiple ambiguous terms", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: ".job-title", Description: ".job-desc"}
+		secHTML := `<html><head><title>Senior Security Engineer — Bot Protection</title></head><body>` +
+			`<div class="job-title">Senior Security Engineer — Bot Protection</div>` +
+			`<div class="job-desc">Lead our CAPTCHA, DDoS protection, and bot protection engineering team. Design resilient edge defenses and low-latency abuse detection systems in Go.</div>` +
+			`</body></html>`
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/sec-2"))},
+			secURL: {
+				HTML: []byte(secHTML),
+				Extracted: map[string]string{
+					"title":       "Senior Security Engineer — Bot Protection",
+					"description": "Lead our CAPTCHA, DDoS protection, and bot protection engineering team. Design resilient edge defenses and low-latency abuse detection systems in Go.",
+				},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if err != nil {
+			t.Fatalf("List with b.Extract failed: %v", err)
+		}
+		if len(got) != 1 || got[0].Title != "Senior Security Engineer — Bot Protection" {
+			t.Fatalf("unexpected posting: %+v", got)
+		}
+	})
+
+	t.Run("WAF page with generic h1/p extract and WAF vendor title fails with ErrBotChallenge", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: "h1", Description: "p"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/good-1", "/jobs/sec-2"))},
+			goodURL: {HTML: []byte(goodPage)},
+			secURL: {
+				HTML: []byte(`<html><head><title>Access Denied | Cloudflare</title></head><body><main><h1>Access Denied</h1><p>You do not have permission to access this resource on careers.example.com. Contact support with your Ray ID if this persists.</p></main></body></html>`),
+				Extracted: map[string]string{
+					"title":       "Access Denied",
+					"description": "You do not have permission to access this resource on careers.example.com. Contact support with your Ray ID if this persists.",
+				},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if n := countRichCalls(r, secURL); n != 1 {
+			t.Fatalf("WAF posting fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+
+	t.Run("WAF page with challenge DOM marker and generic h1/p extract fails with ErrBotChallenge", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: "h1", Description: "p"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/sec-2"))},
+			secURL: {
+				HTML: []byte(`<html><head><title>Security</title><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></head><body><main><h1>Security Check</h1><p>Please stand by while your browser completes verification to reach careers.example.com.</p></main></body></html>`),
+				Extracted: map[string]string{
+					"title":       "Security Check",
+					"description": "Please stand by while your browser completes verification to reach careers.example.com.",
+				},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if n := countRichCalls(r, secURL); n != 1 {
+			t.Fatalf("WAF posting fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+
+	t.Run("loading placeholder shell with generic h1/p extract fails with ErrBotChallenge", func(t *testing.T) {
+		b := board()
+		b.Extract = &sources.PageExtract{Title: "h1", Description: "p"}
+		r := &fakeRichBrowser{pages: map[string]PageDoc{
+			listURL: {HTML: []byte(listing("/jobs/sec-2"))},
+			secURL: {
+				HTML: []byte(`<html><head><title>Careers</title></head><body><main><h1>Careers</h1><p>Loading jobs...</p></main></body></html>`),
+				Extracted: map[string]string{
+					"title":       "Careers",
+					"description": "Loading jobs...",
+				},
+			},
+		}}
+		got, err := newSrc(r).List(context.Background(), b)
+		if !errors.Is(err, ErrBotChallenge) || got != nil {
+			t.Fatalf("got=%+v err=%v, want nil and ErrBotChallenge", got, err)
+		}
+		if n := countRichCalls(r, secURL); n != 1 {
+			t.Fatalf("placeholder posting fetched %d times, want 1 (must not retry)", n)
+		}
+	})
+}
+
 func countRichCalls(r *fakeRichBrowser, u string) int {
 	n := 0
 	for _, c := range r.calls {

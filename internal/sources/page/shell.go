@@ -65,7 +65,7 @@ var strongBotWallPhrases = []string{
 	"turn on javascript",
 	"just a moment",
 	"checking your browser",
-	// Common WAF and bot-challenge interstitials.
+	// Unambiguous WAF and bot-challenge interstitials.
 	"verify you are human",
 	"verifying you are human",
 	"verify that you are human",
@@ -105,8 +105,9 @@ var strongBotWallPhrases = []string{
 }
 
 // ambiguousBotWallPhrases can legitimately appear in concise security or web
-// engineering postings and therefore require corroboration (a challenge title
-// or a second distinct challenge indicator) before isBotWall returns true.
+// engineering postings and therefore require corroboration (a challenge title,
+// WAF vendor token, loading placeholder, or a second distinct challenge
+// indicator) before isBotWall returns true.
 var ambiguousBotWallPhrases = []string{
 	"captcha",
 	"ddos protection",
@@ -141,8 +142,87 @@ var botWallTitlePhrases = []string{
 	"captcha challenge",
 }
 
+// wafTitleTokens are WAF/bot-mitigation vendor names in <title> that
+// corroborate an ambiguous bot-wall phrase.
+var wafTitleTokens = []string{
+	"cloudflare",
+	"akamai",
+	"perimeterx",
+	"datadome",
+	"incapsula",
+	"imperva",
+	"sucuri",
+	"aws waf",
+	"ddos-guard",
+	"kasada",
+}
+
+var challengeScriptSubstrings = []string{
+	"/cdn-cgi/challenge-platform",
+	"/cdn-cgi/bm/cv/",
+	"challenges.cloudflare.com/turnstile",
+	"challenges.cloudflare.com/cdn-cgi",
+	"recaptcha/api.js",
+	"js.hcaptcha.com",
+	"captcha.px-cdn.net",
+	"geo.captcha-delivery.com",
+	"ct.captcha-delivery.com",
+	"awswaf.com/challenge",
+	"client.perimeterx.net",
+}
+
+var challengeIframeSubstrings = []string{
+	"/cdn-cgi/challenge-platform",
+	"challenges.cloudflare.com",
+	"geo.captcha-delivery.com",
+	"recaptcha/api2",
+	"hcaptcha.com",
+	"arkoselabs.com",
+}
+
+var challengeIDPrefixes = []string{
+	"cf-challenge",
+	"cf-turnstile",
+	"px-captcha",
+	"g-recaptcha",
+	"h-captcha",
+	"aws-waf-captcha",
+	"dd-captcha",
+	"datadome-",
+}
+
+var challengeIDExact = map[string]bool{
+	"cf-wrapper":            true,
+	"cf-error-details":      true,
+	"challenge-running":     true,
+	"challenge-form":        true,
+	"challenge-stage":       true,
+	"challenge-body-text":   true,
+	"challenge-error-title": true,
+	"turnstile-wrapper":     true,
+	"datadome":              true,
+	"captcha-container":     true,
+	"captcha-box":           true,
+}
+
+var challengeClassTokens = map[string]bool{
+	"cf-turnstile":      true,
+	"cf-challenge":      true,
+	"challenge-running": true,
+	"challenge-form":    true,
+	"g-recaptcha":       true,
+	"h-captcha":         true,
+	"frc-captcha":       true,
+	"px-captcha":        true,
+	"aws-waf-captcha":   true,
+	"dd-captcha":        true,
+	"datadome":          true,
+	"turnstile":         true,
+}
+
 type shellMetrics struct {
 	hasLink          bool
+	hasChallengeDOM  bool
 	totalBytes       int
 	chromeBytes      int
 	mainArticleBytes int
@@ -181,6 +261,7 @@ func inspectShell(doc string) shellMetrics {
 		footerDepth      int
 		mainDepth        int
 		hasLink          bool
+		hasChallengeDOM  bool
 		totalBytes       int
 		chromeBytes      int
 		mainArticleBytes int
@@ -192,6 +273,7 @@ func inspectShell(doc string) shellMetrics {
 	finish := func() shellMetrics {
 		return shellMetrics{
 			hasLink:          hasLink,
+			hasChallengeDOM:  hasChallengeDOM,
 			totalBytes:       totalBytes,
 			chromeBytes:      chromeBytes,
 			mainArticleBytes: mainArticleBytes,
@@ -315,9 +397,13 @@ func inspectShell(doc string) shellMetrics {
 			k++
 		}
 		name := htmltext.LowerASCII(doc[i+1 : k])
-		attrs, end, ok := parseAttrs(doc, k, name == "a")
+		keepAttrs := name == "a" || (!hasChallengeDOM && wantsChallengeAttrs(name))
+		attrs, end, ok := parseAttrs(doc, k, keepAttrs)
 		if !ok {
 			break
+		}
+		if !hasChallengeDOM && len(attrs) > 0 && hasChallengeElementAttr(attrs) {
+			hasChallengeDOM = true
 		}
 		sc := selfClosed(doc, k, end)
 		switch name {
@@ -336,7 +422,30 @@ func inspectShell(doc string) shellMetrics {
 				}
 				return finish()
 			}
-		case "script", "style", "noscript", "template", "svg", "math":
+		case "meta":
+			if !hasChallengeDOM && strings.EqualFold(strings.TrimSpace(attrs["http-equiv"]), "refresh") {
+				hasChallengeDOM = true
+			}
+		case "iframe":
+			if !hasChallengeDOM && isChallengeIframeSrc(attrs["src"]) {
+				hasChallengeDOM = true
+			}
+		case "script":
+			if !hasChallengeDOM && isChallengeScriptSrc(attrs["src"]) {
+				hasChallengeDOM = true
+			}
+			if !sc {
+				closeAt := htmltext.IndexFold(doc[end:], "</"+name)
+				if closeAt < 0 {
+					return finish()
+				}
+				if closeEnd := strings.IndexByte(doc[end+closeAt:], '>'); closeEnd >= 0 {
+					i = end + closeAt + closeEnd + 1
+					continue
+				}
+				return finish()
+			}
+		case "style", "noscript", "template", "svg", "math":
 			if !sc {
 				closeAt := htmltext.IndexFold(doc[end:], "</"+name)
 				if closeAt < 0 {
@@ -412,6 +521,9 @@ func (m shellMetrics) isBotWall() bool {
 	if m.nonChromeBytes > botWallMaxBytes {
 		return false
 	}
+	if m.hasChallengeDOM {
+		return true
+	}
 	if hasStrongBotWallPhrase(m.nonChromeText) || hasStrongBotWallPhrase(m.titleText) {
 		return true
 	}
@@ -425,15 +537,70 @@ func (m shellMetrics) isBotWall() bool {
 		return true
 	}
 	if bodyAmbig == 1 {
-		if hasChallengeTitle(m.titleText) || hasLoadingPlaceholder(m.nonChromeText) || hasLoadingPlaceholder(m.titleText) {
+		if hasChallengeTitle(m.titleText) || hasWAFVendorToken(m.titleText) || hasLoadingPlaceholder(m.nonChromeText) || hasLoadingPlaceholder(m.titleText) {
 			return true
 		}
 		if countDistinctAmbiguousBotWallPhrases(m.nonChromeText, m.titleText) >= 2 {
 			return true
 		}
 	}
-	if bodyAmbig == 0 && hasChallengeTitle(m.titleText) && countAmbiguousBotWallPhrases(m.titleText) >= 2 {
+	if bodyAmbig == 0 {
+		titleAmbig := countAmbiguousBotWallPhrases(m.titleText)
+		if titleAmbig >= 1 && hasWAFVendorToken(m.titleText) {
+			return true
+		}
+		if hasChallengeTitle(m.titleText) && titleAmbig >= 2 {
+			return true
+		}
+	}
+	return false
+}
+
+// isExtractedBotWall validates owner-declared CSS-extracted title/description
+// fields against bot-wall and placeholder-shell signals so generic selectors
+// (such as h1/p) on a WAF interstitial or loading shell still fail with
+// ErrBotChallenge while legitimate concise security postings pass.
+func isExtractedBotWall(dm shellMetrics, docTitle, extTitle, extDesc string) bool {
+	if dm.nonChromeBytes <= botWallMaxBytes && dm.hasChallengeDOM {
 		return true
+	}
+	// Placeholder evidence is weighed where it comes from: the extracted
+	// fields against their own size, and the document's <title> against the
+	// document's size. A loading title on a page whose body rendered says
+	// nothing about a short extracted description.
+	xm := shellMetrics{titleText: extTitle, nonChromeText: extDesc, nonChromeBytes: len(extDesc)}
+	if xm.isPlaceholderShell() {
+		return true
+	}
+	if extTitle == "" {
+		if (shellMetrics{titleText: docTitle, nonChromeBytes: dm.nonChromeBytes}).isPlaceholderShell() {
+			return true
+		}
+	}
+	effectiveTitle := firstNonEmpty(extTitle, docTitle)
+	if hasStrongBotWallPhrase(effectiveTitle) {
+		return true
+	}
+	if len(extDesc) <= botWallMaxBytes && hasStrongBotWallPhrase(extDesc) {
+		return true
+	}
+	if isExactDenialTitle(effectiveTitle) {
+		return true
+	}
+	if extTitle != "" && hasChallengeTitle(extTitle) && dm.isBotWall() {
+		return true
+	}
+	if len(extDesc) <= botWallMaxBytes {
+		descAmbig := countAmbiguousBotWallPhrases(extDesc)
+		titleAmbig := countAmbiguousBotWallPhrases(effectiveTitle)
+		if descAmbig > 0 || titleAmbig > 0 {
+			if hasChallengeTitle(effectiveTitle) || hasWAFVendorToken(effectiveTitle) || hasWAFVendorToken(docTitle) {
+				return true
+			}
+			if descAmbig >= 2 && len(extDesc) < shellMinVisibleBytes {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -564,6 +731,87 @@ func hasChallengeTitle(s string) bool {
 	for _, pat := range botWallTitlePhrases {
 		if strings.Contains(lc, pat) {
 			return true
+		}
+	}
+	return false
+}
+
+func hasWAFVendorToken(s string) bool {
+	lc := strings.ToLower(strings.TrimSpace(s))
+	if lc == "" {
+		return false
+	}
+	for _, tok := range wafTitleTokens {
+		if strings.Contains(lc, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func wantsChallengeAttrs(name string) bool {
+	switch name {
+	case "script", "meta", "iframe", "div", "form", "section", "main", "article", "body", "span", "p", "button":
+		return true
+	}
+	return false
+}
+
+func isChallengeScriptSrc(src string) bool {
+	if src == "" {
+		return false
+	}
+	if strings.IndexByte(src, '&') >= 0 {
+		src = html.UnescapeString(src)
+	}
+	lc := strings.ToLower(strings.TrimSpace(src))
+	for _, sub := range challengeScriptSubstrings {
+		if strings.Contains(lc, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func isChallengeIframeSrc(src string) bool {
+	if src == "" {
+		return false
+	}
+	if strings.IndexByte(src, '&') >= 0 {
+		src = html.UnescapeString(src)
+	}
+	lc := strings.ToLower(strings.TrimSpace(src))
+	for _, sub := range challengeIframeSubstrings {
+		if strings.Contains(lc, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasChallengeElementAttr(attrs map[string]string) bool {
+	if id := strings.TrimSpace(attrs["id"]); id != "" {
+		if strings.IndexByte(id, '&') >= 0 {
+			id = html.UnescapeString(id)
+		}
+		lc := strings.ToLower(id)
+		if challengeIDExact[lc] {
+			return true
+		}
+		for _, pref := range challengeIDPrefixes {
+			if strings.HasPrefix(lc, pref) {
+				return true
+			}
+		}
+	}
+	if cls := strings.TrimSpace(attrs["class"]); cls != "" {
+		if strings.IndexByte(cls, '&') >= 0 {
+			cls = html.UnescapeString(cls)
+		}
+		for _, tok := range strings.Fields(strings.ToLower(cls)) {
+			if challengeClassTokens[tok] {
+				return true
+			}
 		}
 	}
 	return false

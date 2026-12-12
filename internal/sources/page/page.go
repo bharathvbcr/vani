@@ -234,9 +234,9 @@ func (s *source) list(ctx context.Context, b sources.Board, listURL, docURL stri
 // build turns one posting page into a Posting. keep is false when the
 // JobPosting chosen for this page is expired. A page with no chosen
 // JobPosting prefers Lightpanda structuredData, then owner-declared Extract
-// CSS fields (validated so challenge text is still rejected with
-// ErrBotChallenge), and finally rejects unresolved bot walls or loading
-// placeholder shells before falling back to its <title> and MainText body.
+// CSS fields validated against bot-wall and placeholder-shell signals, and
+// finally rejects unresolved bot walls or loading placeholder shells before
+// falling back to its <title> and MainText body.
 func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) (posting.Posting, bool, error) {
 	doc := string(pd.HTML)
 	sc := scanHTML(doc)
@@ -267,36 +267,20 @@ func (s *source) build(b sources.Board, u target, pd PageDoc, seenAt time.Time) 
 			extLoc = htmltext.Plain(pd.Extracted["location"], 400)
 			extComp = htmltext.Plain(pd.Extracted["company"], 200)
 		}
+		dm := inspectShell(doc)
 		if extDesc != "" {
-			em := shellMetrics{
-				titleText:      firstNonEmpty(extTitle, sc.title),
-				nonChromeText:  extDesc,
-				nonChromeBytes: len(extDesc),
-			}
-			// Placeholder evidence is weighed where it comes from: the
-			// extracted fields against their own size, and the document's
-			// <title> against the document's size. A loading title on a page
-			// whose body rendered says nothing about a short extracted
-			// description.
-			xm := shellMetrics{titleText: extTitle, nonChromeText: extDesc, nonChromeBytes: len(extDesc)}
-			placeholder := xm.isPlaceholderShell()
-			if extTitle == "" && !placeholder {
-				dm := inspectShell(doc)
-				placeholder = shellMetrics{titleText: sc.title, nonChromeBytes: dm.nonChromeBytes}.isPlaceholderShell()
-			}
-			if em.isBotWall() || placeholder || (extTitle != "" && hasChallengeTitle(extTitle) && inspectShell(doc).isBotWall()) {
+			if isExtractedBotWall(dm, sc.title, extTitle, extDesc) {
 				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
 		} else {
-			m := inspectShell(doc)
-			if m.isBotWall() || m.isPlaceholderShell() {
+			if dm.isBotWall() || dm.isPlaceholderShell() {
 				return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
 			}
 			if extTitle != "" {
 				em := shellMetrics{
 					titleText:      extTitle,
-					nonChromeText:  m.nonChromeText,
-					nonChromeBytes: m.nonChromeBytes,
+					nonChromeText:  dm.nonChromeText,
+					nonChromeBytes: dm.nonChromeBytes,
 				}
 				if em.isBotWall() || em.isPlaceholderShell() {
 					return posting.Posting{}, false, fmt.Errorf("page: %s: %w", u.canon, ErrBotChallenge)
