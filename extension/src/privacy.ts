@@ -164,9 +164,12 @@ export function jarvisContactAnswers(contacts?: Readonly<Record<string, string>>
   return out;
 }
 
-/** Identifying words extracted from a bank, or an empty list when no bank is loaded. */
-export function bankIdentifyingWords(bank?: Pick<Bank, "answers"> | null): string[] {
-  return mergedIdentifyingWords(bank);
+/** Identifying words extracted from a bank and optional Jarvis contacts, or an empty list when neither is loaded. */
+export function bankIdentifyingWords(
+  bank?: Pick<Bank, "answers"> | null,
+  contacts?: Readonly<Record<string, string>> | null,
+): string[] {
+  return mergedIdentifyingWords(bank, contacts);
 }
 
 /** Identifying words merged from a bank and optional Jarvis contacts using the same rules across every workflow. */
@@ -182,10 +185,13 @@ export function mergedIdentifyingWords(
   return identifyingWords([...bankAnswers, ...jarvisAnswers]);
 }
 
-/** Resolve either a pre-merged identifying-words list or a Bank into identifying words. */
-export function resolveIdentifyingWords(bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null): readonly string[] {
+/** Resolve either a pre-merged identifying-words list or a Bank (with optional Jarvis contacts) into identifying words. */
+export function resolveIdentifyingWords(
+  bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
+  contacts?: Readonly<Record<string, string>> | null,
+): readonly string[] {
   if (Array.isArray(bankOrIdents)) return bankOrIdents;
-  return bankIdentifyingWords(bankOrIdents as Pick<Bank, "answers"> | null | undefined);
+  return mergedIdentifyingWords(bankOrIdents as Pick<Bank, "answers"> | null | undefined, contacts);
 }
 
 /**

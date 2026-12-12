@@ -278,7 +278,7 @@ func TestBadRows(t *testing.T) {
 		raw, _ := json.Marshal(r)
 		return string(raw)
 	}
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: listPayload(t),
 		Payload: func(n int, badRows map[int]string) string {
 			var parts []string
@@ -304,7 +304,8 @@ func TestBadRows(t *testing.T) {
 			"direct-apply wrong id": bad(func(r map[string]any) {
 				r["detailsPageUrl"] = "https://www.dice.com/direct-apply/00000000-0000-4000-8000-ffffffffffff"
 			}),
-			"script page": bad(func(r map[string]any) { r["detailsPageUrl"] = "javascript:alert(1)" }),
+			"script page":       bad(func(r map[string]any) { r["detailsPageUrl"] = "javascript:alert(1)" }),
+			"isRemote a string": bad(func(r map[string]any) { r["isRemote"] = "yes" }),
 		},
 	})
 }

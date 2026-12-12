@@ -312,17 +312,17 @@ describe("Draft and Suggest extension privacy boundary", () => {
       return src.slice(a, b);
     };
     const askDraftSrc = slice("async function askDraft(", "async function startDraft(");
-    expect(askDraftSrc).toContain("loadPagePrivacyIdents(");
-    expect(askDraftSrc).toContain("if (!loaded.ok)");
+    expect(askDraftSrc).toContain("loadContainmentContacts()");
+    expect(askDraftSrc).toContain("if (!loadedContacts.ok)");
 
     const draftJobSrc = slice("async function draftJob(", "const suggestNotes =");
-    expect(draftJobSrc).toContain("loadPagePrivacyIdents(");
-    expect(draftJobSrc).toContain("buildDraftRequest(question, job, maxWords, attempt, idents)");
+    expect(draftJobSrc).toContain("loadContainmentContacts()");
+    expect(draftJobSrc).toContain("buildDraftRequest(question, job, maxWords, attempt, lastBank, contacts)");
 
     const suggestAllSrc = slice("async function suggestAll(", "async function fillChoice(");
-    expect(suggestAllSrc).toContain("loadPagePrivacyIdents(");
-    expect(suggestAllSrc).toContain("if (!loaded.ok)");
-    expect(suggestAllSrc).toContain("buildSuggestRequest(fields, job, idents)");
+    expect(suggestAllSrc).toContain("loadContainmentContacts()");
+    expect(suggestAllSrc).toContain("if (!loadedContacts.ok)");
+    expect(suggestAllSrc).toContain("buildSuggestRequest(fields, job, lastBank, contacts)");
 
     const resumeOfferSrc = slice("const resumeOffer = createResumeOffer(", "find: async () =>");
     expect(resumeOfferSrc).toContain("loadIdents: () => loadPagePrivacyIdents(");

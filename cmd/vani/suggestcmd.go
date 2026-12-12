@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
@@ -19,7 +20,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
-	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
@@ -32,6 +32,14 @@ var suggestInput io.Reader = os.Stdin
 
 // suggestDecider builds the field-triage router. Tests replace it.
 var suggestDecider = func(w *wired, p llm.Provider) (decide.Decider, error) { return w.fieldRouter(p) }
+
+// Test seams matching kbmatchEndpoint/kbmatchDoer for loopback HTTP spy tests.
+var (
+	suggestDecisionEndpoint string
+	suggestDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
+		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+	}
+)
 
 // suggestReply is the one JSON object `vani suggest` writes.
 type suggestReply struct {
@@ -87,7 +95,11 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
+	}
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
 	// One metered provider for triage and drafts: one budget ledger per process.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
@@ -96,12 +108,16 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 		}
 		return nil, codeConfig, err
 	}
-	jarvisStrings, err := loadJarvisOwnerStrings(ctx)
+	jarvisMatch, code, err := e.loadIdentifyingMatcher(ctx, cfg, "suggest")
 	if err != nil {
-		return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
+		return nil, code, err
 	}
+	// Owner identity (track words, letterhead, Jarvis catalog via loadOwnerIdentity)
+	// and the Jarvis contact identifying words (loadIdentifyingMatcher) both gate
+	// the drafts and the engine: a field either one flags is not sent.
+	hasIdentifying := combineIdentifyingMatchers(jarvisMatch, ident.HasIdentifying)
 	var d pageDrafter
-	dr, code, err := e.drafterWith(ctx, cfg, p, 0)
+	dr, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying)
 	switch {
 	case err == nil:
 		d = dr
@@ -114,15 +130,11 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	default:
 		return nil, code, err
 	}
-	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
-	if err != nil {
-		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
-	}
 	router, err := suggestDecider(w, p)
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, HasIdentifying: ownerWordsMatcher(words, jarvisStrings...), Record: e.recordOutcome}.Run(ctx, req)
+	out, err := suggest.Engine{D: router, Drafter: d, Answerer: d, HasIdentifying: hasIdentifying, Record: e.recordOutcome}.Run(ctx, req)
 	if err != nil {
 		code := draft.CodeProvider
 		if errors.Is(err, suggest.ErrBadRequest) {
@@ -159,14 +171,23 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 // when configured, then the LLM. Lappi is not trained on this
 // task and the local model is only ever a shadow, so neither is asked.
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
+	ident := w.ownerIdent
+	if ident == nil {
+		var err error
+		ident, err = loadOwnerIdentity(context.Background(), w.cfg, w.stateDir, openCatalog())
+		if err != nil {
+			return nil, fmt.Errorf("suggest: %w", err)
+		}
+	}
+	sc := ident.Scrubber()
 	var backends []decide.Backend
-	backends = append(backends, logErrors(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), w.warnf, nil))
+	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), sc, llmbackend.ScrubModeAuto), w.warnf, nil))
 	if w.cfg.DecisionConfigured() {
 		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
 		if err != nil {
 			return nil, fmt.Errorf("openrouter budget: %w", err)
 		}
-		d, err := egress.New(egress.Config{AllowedHosts: w.cfg.AllowedHosts})
+		d, err := suggestDecisionDoer(w.cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +195,7 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 			Descriptions: fieldtriage.Descriptions(),
 			Spend:        spend,
 			SpendKey:     openRouterSpendKey,
-		}, "")
+		}, suggestDecisionEndpoint)
 		var jb *jev.Backend
 		if err == nil {
 			jb, err = jev.New(jc, d)
@@ -182,13 +203,13 @@ func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 		if err != nil {
 			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
 		} else {
-			backends = append(backends, logErrors(jb, w.warnf, nil))
+			backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(jb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
 		}
 	}
 	lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()})
 	if err != nil {
 		return nil, fmt.Errorf("llm backend: %w", err)
 	}
-	backends = append(backends, logErrors(lb, w.warnf, nil))
+	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
 	return decide.NewRouter(backends...), nil
 }

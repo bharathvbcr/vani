@@ -11,8 +11,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bharathvbcr/Vani/internal/autofill"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // errJarvisUnavailable is wrapped by Jarvis contact load errors so commands
@@ -20,7 +23,8 @@ import (
 var errJarvisUnavailable = errors.New("jarvis contacts unavailable")
 
 // autofillJarvisTimeout bounds all Jarvis contact reads (List + Gets) for one
-// command run so a hung jarvis serve cannot push the job past its ceiling.
+// run (autofill, draft, suggest, or resume) so a hung jarvis serve cannot push
+// a job past its ceiling. Tests replace it.
 var autofillJarvisTimeout = 15 * time.Second
 
 // autofillJarvisStore returns the Jarvis contact store when any VANI_JARVIS_*
@@ -69,6 +73,21 @@ func loadJarvisContactMap(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// loadJarvisContacts reads stored Jarvis contact values for local PII
+// containment when Jarvis is configured. Returns (nil, nil) when Jarvis is not
+// configured. Fails closed on any List or Get error other than a missing key
+// (jarvisio.NotStored). Contact values are never logged or included in errors.
+func loadJarvisContacts(ctx context.Context, caller string) ([]autofill.Answer, error) {
+	values, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", caller, err)
+	}
+	if len(values) == 0 {
+		return nil, nil
+	}
+	return autofill.ContactAnswers(values), nil
 }
 
 // jarvisOwnerStrings returns deduplicated owner scrub strings extracted from a
@@ -172,4 +191,36 @@ func jarvisWordMatcher(extra []string) func(string) bool {
 		}
 		return false
 	}
+}
+
+// combineIdentifyingMatchers returns a predicate matching either a or b, or nil
+// when neither predicate is set.
+func combineIdentifyingMatchers(a, b func(string) bool) func(string) bool {
+	switch {
+	case a == nil:
+		return b
+	case b == nil:
+		return a
+	default:
+		return func(s string) bool { return a(s) || b(s) }
+	}
+}
+
+// loadIdentifyingMatcher combines owner identifying words from
+// identifying-words.txt (when present) with Jarvis contact identifying words
+// (when VANI_JARVIS_* is configured). Fails closed with jarvisio.CodeUnavailable
+// when Jarvis is configured and unreadable, and with codeConfig when
+// identifying-words.txt is unreadable.
+func (e *env) loadIdentifyingMatcher(ctx context.Context, cfg config.Config, caller string) (func(string) bool, string, error) {
+	words, err := track.LoadWords(track.Dir(cfg, e.stateDir))
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("%s: %w", caller, err)
+	}
+	values, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return nil, jarvisio.CodeUnavailable, fmt.Errorf("%s: %w", caller, err)
+	}
+	ownerMatch := ownerWordsMatcher(words, jarvisOwnerStrings(values)...)
+	jarvisMatch := autofill.IdentifyingMatcher(autofill.ContactAnswers(values))
+	return combineIdentifyingMatchers(ownerMatch, jarvisMatch), "", nil
 }

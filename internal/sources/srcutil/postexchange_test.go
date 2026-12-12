@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +159,99 @@ func TestPostBodyLimitCheckRetriesAndRecordsThrottle(t *testing.T) {
 		body, err = PostBodyLimitCheck(context.Background(), d2, exURL, []byte("req"), nil, "", 0, nil)
 		if err != nil || len(d2.Requests()) != 1 {
 			t.Fatalf("nil predicate: body=%q err=%v reqs=%d", body, err, len(d2.Requests()))
+		}
+	})
+}
+
+func TestWithKeepHostProbePreservesProbeState(t *testing.T) {
+	noWait(t)
+	nowT := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("preserves prior probe until next request fails as single probe", func(t *testing.T) {
+		th := NewHostThrottle(map[string]HostCooldown{
+			"example.test": {Runs: 2, Last: nowT.Add(-24 * time.Hour)},
+		}, func() time.Time { return nowT })
+		ctx := WithHostThrottle(context.Background(), th)
+		keepCtx := WithKeepHostProbe(ctx)
+
+		d := exchangeDoer(
+			srctest.Reply{Status: 200, Body: []byte(`{"ok":true}`)},
+			srctest.Reply{Status: 202},
+			srctest.Reply{Status: 429},
+			srctest.Reply{Status: 200, Body: []byte(`{"never":"reached"}`)},
+		)
+		if _, err := PostExchange(keepCtx, d, exURL, []byte("init"), nil, "", 0); err != nil {
+			t.Fatalf("init PostExchange: %v", err)
+		}
+		if _, err := PostExchange(keepCtx, d, exURL, []byte("notify"), nil, "", 0); err != nil {
+			t.Fatalf("notify PostExchange: %v", err)
+		}
+		// Cooldown must still reflect the saved prior state after handshake replies.
+		if c := th.Cooldowns()["example.test"]; c.Runs != 2 {
+			t.Fatalf("cooldowns after handshake = %+v, want Runs=2", th.Cooldowns())
+		}
+
+		// The next request without WithKeepHostProbe acts as the single probe.
+		_, err := PostBodyLimitCheck(ctx, d, exURL, []byte("call"), nil, "", 0, nil)
+		var rl *RateLimitedError
+		if !errors.As(err, &rl) {
+			t.Fatalf("err = %v, want *RateLimitedError", err)
+		}
+		if rl.Attempts != 1 || len(d.Requests()) != 3 {
+			t.Fatalf("attempts=%d requests=%d, want 1 attempt (3 total)", rl.Attempts, len(d.Requests()))
+		}
+		if !strings.Contains(rl.Why, "host in cooldown after 3 rate-limited runs; probed once") {
+			t.Fatalf("why = %q, want cooldown probe message", rl.Why)
+		}
+		if c := th.Cooldowns()["example.test"]; c.Runs != 3 {
+			t.Fatalf("cooldowns after probe 429 = %+v, want Runs=3", th.Cooldowns())
+		}
+	})
+
+	t.Run("normal request after kept probe clears cooldown", func(t *testing.T) {
+		th := NewHostThrottle(map[string]HostCooldown{
+			"example.test": {Runs: 2, Last: nowT.Add(-24 * time.Hour)},
+		}, func() time.Time { return nowT })
+		ctx := WithHostThrottle(context.Background(), th)
+
+		d := exchangeDoer(
+			srctest.Reply{Status: 200, Body: []byte(`{"ok":true}`)},
+			srctest.Reply{Status: 200, Body: []byte(`{"data":1}`)},
+		)
+		if _, err := PostExchange(WithKeepHostProbe(ctx), d, exURL, []byte("init"), nil, "", 0); err != nil {
+			t.Fatalf("init PostExchange: %v", err)
+		}
+		if _, err := PostBodyLimitCheck(ctx, d, exURL, []byte("call"), nil, "", 0, nil); err != nil {
+			t.Fatalf("call PostBodyLimitCheck: %v", err)
+		}
+		if cd := th.Cooldowns(); len(cd) != 0 {
+			t.Fatalf("cooldowns after answered call = %+v, want empty", cd)
+		}
+	})
+
+	t.Run("blocked host is still refused and 429 on kept request still blocks", func(t *testing.T) {
+		// Inside cross-run backoff window -> refused before any request is sent.
+		thBlocked := NewHostThrottle(map[string]HostCooldown{
+			"example.test": {Runs: 2, Last: nowT.Add(-time.Minute)},
+		}, func() time.Time { return nowT })
+		dBlocked := exchangeDoer(srctest.Reply{Status: 200, Body: []byte(`{}`)})
+		_, err := PostExchange(WithKeepHostProbe(WithHostThrottle(context.Background(), thBlocked)), dBlocked, exURL, []byte("init"), nil, "", 0)
+		if !errors.Is(err, ErrRateLimited) || len(dBlocked.Requests()) != 0 {
+			t.Fatalf("blocked host: err=%v requests=%d", err, len(dBlocked.Requests()))
+		}
+
+		// A 429 on the kept request itself still records limitedBy and increments Runs.
+		th429 := NewHostThrottle(map[string]HostCooldown{
+			"example.test": {Runs: 2, Last: nowT.Add(-24 * time.Hour)},
+		}, func() time.Time { return nowT })
+		d429 := exchangeDoer(srctest.Reply{Status: 429})
+		_, err = PostExchange(WithKeepHostProbe(WithHostThrottle(context.Background(), th429)), d429, exURL, []byte("init"), nil, "", 0)
+		var rl *RateLimitedError
+		if !errors.As(err, &rl) || rl.Attempts != 1 {
+			t.Fatalf("429 on kept request: err=%v, want single-attempt RateLimitedError", err)
+		}
+		if c := th429.Cooldowns()["example.test"]; c.Runs != 3 {
+			t.Fatalf("cooldowns = %+v, want Runs=3", th429.Cooldowns())
 		}
 	})
 }

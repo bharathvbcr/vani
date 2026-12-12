@@ -81,12 +81,17 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm budget: %w", err)
 	}
-	jarvisStrings, err := loadJarvisOwnerStrings(ctx)
-	if err != nil {
-		return nil, err
+	var scrubbed *llmbackend.ScrubbingProvider
+	if w.ownerIdent != nil {
+		scrubbed = llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, w.cfg.LLM.Model, in, out), w.ownerIdent.Scrubber())
+	} else {
+		jarvisStrings, err := loadJarvisOwnerStrings(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ownerHeaders := append(cover.LetterheadLines(w.cfg.KB.BaseSelection, w.cfg.KB.Bank), jarvisStrings...)
+		scrubbed = llmbackend.WrapScrubbing(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ownerHeaders)
 	}
-	ownerHeaders := append(cover.LetterheadLines(w.cfg.KB.BaseSelection, w.cfg.KB.Bank), jarvisStrings...)
-	scrubbed := llmbackend.WrapScrubbing(newPricedProvider(inner, w.cfg.LLM.Model, in, out), ownerHeaders)
 	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil
 }
 

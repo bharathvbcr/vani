@@ -87,7 +87,7 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	if b.Token == "." || b.Token == ".." {
 		return nil, fmt.Errorf("gem %q: token is a path segment, not a board name", b.Token)
 	}
-	var posts []gpost
+	var posts srcutil.DecodedSlice[gpost]
 	if err := srcutil.GetJSON(ctx, s.d, baseURL+url.PathEscape(b.Token)+"/job_posts/", &posts); err != nil {
 		return nil, fmt.Errorf("gem %q: %w", b.Token, err)
 	}
@@ -104,7 +104,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	out := make([]posting.Posting, 0, len(posts))
 	keys := make(map[posting.Key]int, len(posts))
 	rows := srcutil.NewRows(ctx, b, len(posts))
-	for i, gp := range posts {
+	for i, r := range posts {
+		if r.Err != nil {
+			if ferr := rows.Bad(r.Err); ferr != nil {
+				return nil, fmt.Errorf("gem %q: post %d: %w", b.Token, i, ferr)
+			}
+			continue
+		}
+		gp := r.Value
 		p, err := gp.posting(b, seen)
 		if err != nil {
 			if ferr := rows.Bad(err); ferr != nil {

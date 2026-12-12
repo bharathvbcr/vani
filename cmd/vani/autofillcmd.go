@@ -36,6 +36,14 @@ var autofillManviProvider = func(ctx context.Context, w *wired) (llm.Provider, e
 // autofillHome is the user's home folder, for "~/" paths and the CLIs. Tests replace it.
 var autofillHome = os.UserHomeDir
 
+// loadAutofillContacts reads stored Jarvis contact values for local PII
+// containment when Jarvis is configured. Returns (nil, nil) when Jarvis is not
+// configured. Fails closed on any List or Get error other than a missing key
+// (jarvisio.NotStored). Contact values are never logged or included in errors.
+func loadAutofillContacts(ctx context.Context) ([]autofill.Answer, error) {
+	return loadJarvisContacts(ctx, "autofill")
+}
+
 // autofillReply is the one JSON object `vani autofill` writes.
 type autofillReply struct {
 	Provider string `json:"provider,omitempty"`

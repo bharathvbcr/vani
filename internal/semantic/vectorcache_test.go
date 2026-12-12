@@ -6,9 +6,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
 )
 
@@ -286,5 +290,171 @@ func TestVectorCacheConcurrent(t *testing.T) {
 	}
 	if c.Len() != 400 {
 		t.Fatalf("%d entries", c.Len())
+	}
+}
+
+func TestVectorCacheConcurrentHandlesMerge(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "semantic")
+	// Seed an initial entry on disk.
+	seed := openVC(t, dir, 0)
+	if err := seed.Put("m", KindSimilarity, "seed", hotVec(4, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open two separate handles on the same directory, mutate distinct keys on
+	// each, and save both sequentially: neither may overwrite the other.
+	h1 := openVC(t, dir, 0)
+	h2 := openVC(t, dir, 0)
+	if err := h1.Put("m", KindSimilarity, "from-h1-a", hotVec(4, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h1.Put("m", KindSimilarity, "from-h1-b", hotVec(4, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.Put("m", KindSimilarity, "from-h2-a", hotVec(4, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h1.Save(); err != nil {
+		t.Fatalf("h1.Save: %v", err)
+	}
+	if err := h2.Save(); err != nil {
+		t.Fatalf("h2.Save: %v", err)
+	}
+
+	reopened := openVC(t, dir, 0)
+	for _, key := range []string{"seed", "from-h1-a", "from-h1-b", "from-h2-a"} {
+		if !reopened.Has("m", KindSimilarity, key) {
+			t.Errorf("key %q missing after two-handle save", key)
+		}
+	}
+
+	// Also stress concurrent saves from multiple independent handles in parallel.
+	const workers = 6
+	const perWorker = 10
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			h, err := OpenVectorCache(dir, 0)
+			if err != nil {
+				errs <- err
+				return
+			}
+			for i := 0; i < perWorker; i++ {
+				if err := h.Put("m", KindSimilarity, fmt.Sprintf("w%d-k%d", w, i), hotVec(4, i)); err != nil {
+					errs <- err
+					return
+				}
+			}
+			if err := h.Save(); err != nil {
+				errs <- err
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent handle save failed: %v", err)
+	}
+	final := openVC(t, dir, 0)
+	wantTotal := 4 + workers*perWorker
+	if final.Len() != wantTotal {
+		t.Fatalf("final cache has %d entries, want %d", final.Len(), wantTotal)
+	}
+	for w := 0; w < workers; w++ {
+		for i := 0; i < perWorker; i++ {
+			k := fmt.Sprintf("w%d-k%d", w, i)
+			if !final.Has("m", KindSimilarity, k) {
+				t.Errorf("concurrent key %q lost", k)
+			}
+		}
+	}
+}
+
+func TestVectorCacheSaveLockTimeoutAndSeparateLock(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "semantic")
+	c := openVC(t, dir, 0)
+	if err := c.Put("m", KindSimilarity, "initial", hotVec(4, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold semantic-vectors.lock externally and verify Save fails without overwriting.
+	oldWait := vectorLockWait
+	vectorLockWait = 120 * time.Millisecond
+	t.Cleanup(func() { vectorLockWait = oldWait })
+
+	lockPath := filepath.Join(dir, vectorLockFileName)
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := filelock.TryLock(f, true); err != nil {
+		f.Close()
+		t.Fatalf("acquire test lock: %v", err)
+	}
+
+	c2 := openVC(t, dir, 0)
+	if err := c2.Put("m", KindSimilarity, "blocked-key", hotVec(4, 1)); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	err = c2.Save()
+	_ = filelock.Unlock(f)
+	_ = f.Close()
+	if !errors.Is(err, ErrVectorCacheBusy) || !errors.Is(err, ErrCache) {
+		t.Fatalf("Save while locked = %v, want ErrVectorCacheBusy (wrapping ErrCache)", err)
+	}
+	// On-disk file must not have been overwritten while locked.
+	check := openVC(t, dir, 0)
+	if check.Has("m", KindSimilarity, "blocked-key") {
+		t.Fatal("blocked-key was written despite semantic-vectors.lock being held")
+	}
+
+	// Holding semantic.lock (Matcher.Warm's lock) must NOT block VectorCache.Save.
+	semLock, err := os.OpenFile(filepath.Join(dir, lockFileName), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer semLock.Close()
+	if err := filelock.TryLock(semLock, true); err != nil {
+		t.Fatalf("acquire semantic.lock: %v", err)
+	}
+	defer func() { _ = filelock.Unlock(semLock) }()
+
+	if err := c2.Save(); err != nil {
+		t.Fatalf("Save blocked on semantic.lock: %v", err)
+	}
+	check2 := openVC(t, dir, 0)
+	if !check2.Has("m", KindSimilarity, "initial") || !check2.Has("m", KindSimilarity, "blocked-key") {
+		t.Fatal("retry Save after unlock did not persist both keys")
+	}
+}
+
+func TestVectorCacheHasAndModels(t *testing.T) {
+	c := openVC(t, t.TempDir(), 0)
+	if got := c.Models(""); len(got) != 0 {
+		t.Fatalf("empty cache models = %v", got)
+	}
+	_ = c.Put("tessl/embeddinggemma-2@rev1/f32/d768", KindSimilarity, "a", hotVec(4, 0))
+	_ = c.Put("tessl/embeddinggemma-2@rev2/f32/d768", KindSimilarity, "b", hotVec(4, 1))
+	if !c.Has("tessl/embeddinggemma-2@rev1/f32/d768", KindSimilarity, "a") {
+		t.Error("Has returned false for stored key")
+	}
+	if c.Has("tessl/embeddinggemma-2@rev1/f32/d768", KindQuery, "a") {
+		t.Error("Has returned true for wrong kind")
+	}
+	if got := c.Models("tessl/embeddinggemma-2@rev1/"); !slices.Equal(got, []string{"tessl/embeddinggemma-2@rev1/f32/d768"}) {
+		t.Errorf("Models(rev1) = %v", got)
+	}
+	if got := c.Models(""); len(got) != 2 {
+		t.Errorf("Models(\"\") = %v, want 2", got)
 	}
 }

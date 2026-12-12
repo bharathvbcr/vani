@@ -111,8 +111,13 @@ export function choiceOptions(options: readonly string[] | undefined): string[] 
 }
 
 /** The `vani suggest` request, or an error when there is nothing to ask about. */
-export function buildSuggestRequest(fields: SuggestField[], job: JobInfo, bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null): SuggestRequest {
-  const idents = resolveIdentifyingWords(bankOrIdents);
+export function buildSuggestRequest(
+  fields: SuggestField[],
+  job: JobInfo,
+  bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
+  contacts?: Readonly<Record<string, string>>,
+): SuggestRequest {
+  const idents = resolveIdentifyingWords(bankOrIdents, contacts);
   const seen = new Set<string>();
   const out: WireField[] = [];
   let optionChars = 0;

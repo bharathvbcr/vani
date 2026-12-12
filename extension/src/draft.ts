@@ -46,7 +46,7 @@ export interface JobInfo {
 export type DraftCode =
   | "bad_request" | "budget_exhausted" | "timeout" | "provider" | "empty_reply" | "ungrounded"
   | "config" | "kb" | "account" | "unsupported" | "unreachable" | "bad_reply" | "busy"
-  | "truncated" | "refused" | "not_drafted";
+  | "truncated" | "refused" | "not_drafted" | "unavailable";
 
 /** What an `ungrounded` refusal found unbacked (draft.Kind* in vani's internal/draft). */
 export type UngroundedKind = "figure" | "years" | "credential" | "acronym";
@@ -82,7 +82,7 @@ export function ungroundedHelp(kind?: UngroundedKind): string {
 
 const HOST_CODES: ReadonlySet<string> = new Set([
   "bad_request", "budget_exhausted", "timeout", "provider", "empty_reply", "ungrounded", "config", "kb", "account", "unsupported",
-  "truncated", "refused", "not_drafted",
+  "truncated", "refused", "not_drafted", "unavailable",
 ]);
 
 /** What to tell the user for each failure. */
@@ -103,6 +103,7 @@ export const DRAFT_HELP: Record<DraftCode, string> = {
   truncated: "The model ran out of room before the draft was finished, so it was not used. Try again.",
   refused: "The model declined to write this answer. Write it yourself.",
   not_drafted: "Vani does not draft this question (work authorization or self-identification). Answer it yourself.",
+  unavailable: "Vani could not read your Jarvis contacts, so this request was cancelled.",
 };
 
 /** What to tell the user for a failed reply: DRAFT_HELP, naming what was unbacked for an `ungrounded` one. */
@@ -174,11 +175,26 @@ export const draftTransport: Transport = msg =>
  */
 export function createDrafter(transport: Transport = draftTransport, timeoutMs = DRAFT_TIMEOUT_MS) {
   let inFlight = false;
-  return async (question: string, job: JobInfo, maxWords?: number, attempt?: number, bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null): Promise<DraftReply> => {
+  return async (
+    question: string,
+    job: JobInfo,
+    maxWords?: number,
+    attempt?: number,
+    bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
+    contacts?: Readonly<Record<string, string>>,
+  ): Promise<DraftReply> => {
     if (inFlight) return { ok: false, code: "busy", error: DRAFT_HELP.busy };
     inFlight = true;
     try {
-      return await requestDraft(question, job, { maxWords, attempt, transport, timeoutMs, ...(Array.isArray(bankOrIdents) ? { idents: bankOrIdents } : { bank: bankOrIdents as Pick<Bank, "answers"> | null | undefined }) });
+      return await requestDraft(question, job, {
+        maxWords,
+        attempt,
+        transport,
+        timeoutMs,
+        ...(Array.isArray(bankOrIdents)
+          ? { idents: bankOrIdents }
+          : { bank: bankOrIdents as Pick<Bank, "answers"> | null | undefined, contacts }),
+      });
     } finally {
       inFlight = false;
     }
@@ -192,8 +208,9 @@ export function buildDraftRequest(
   maxWords = DEFAULT_WORDS,
   attempt = 0,
   bankOrIdents?: Pick<Bank, "answers"> | readonly string[] | null,
+  contacts?: Readonly<Record<string, string>>,
 ): { op: "draft"; request: object } {
-  const idents = resolveIdentifyingWords(bankOrIdents);
+  const idents = resolveIdentifyingWords(bankOrIdents, contacts);
   const q = clip(clean(question), MAX_QUESTION_CHARS);
   if (q.length < 3) throw new Error("this field has no readable question to draft an answer for");
   if (isPersonalQuestion(q, idents)) throw new Error("Vani does not draft personal or contact questions.");
@@ -231,11 +248,19 @@ export function parseDraftReply(x: unknown): DraftReply {
 export async function requestDraft(
   question: string,
   job: JobInfo,
-  opts: { maxWords?: number; attempt?: number; transport?: Transport; timeoutMs?: number; bank?: Pick<Bank, "answers"> | null; idents?: readonly string[] } = {},
+  opts: {
+    maxWords?: number;
+    attempt?: number;
+    transport?: Transport;
+    timeoutMs?: number;
+    bank?: Pick<Bank, "answers"> | null;
+    contacts?: Readonly<Record<string, string>>;
+    idents?: readonly string[];
+  } = {},
 ): Promise<DraftReply> {
   let msg: { op: "draft"; request: object };
   try {
-    msg = buildDraftRequest(question, job, opts.maxWords, opts.attempt ?? 0, opts.idents ?? opts.bank);
+    msg = buildDraftRequest(question, job, opts.maxWords, opts.attempt ?? 0, opts.idents ?? opts.bank, opts.idents ? undefined : opts.contacts);
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
