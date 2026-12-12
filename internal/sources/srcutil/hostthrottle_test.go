@@ -949,3 +949,30 @@ func TestTenantsOutsideARecordedFamilyKeepTheirOwnThrottle(t *testing.T) {
 		t.Errorf("Workday tenant not refused after another tenant's block: %v", err)
 	}
 }
+
+// A detail step watching one Workday tenant (DetailStep.Host) must wake when
+// the family's shared entry is blocked through another tenant's 429.
+func TestWatchHostWakesOnFamilyBlock(t *testing.T) {
+	th := NewHostThrottle(nil, (&fakeClock{t: t0}).now)
+	ctx, cancel := context.WithCancel(WithHostThrottle(context.Background(), th))
+	defer cancel()
+	ch := WatchHost(ctx, "b.wd1.myworkdayjobs.com")
+	other := WatchHost(ctx, "c.greenhouse.test")
+	th.limitedBy("a.wd5.myworkdayjobs.com", true, &RateLimitedError{ra: 2 * time.Hour, hasRA: true})
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watcher of a Workday tenant did not wake when the Workday family was blocked")
+	}
+	select {
+	case <-other:
+		t.Fatal("watcher of a host outside the family woke")
+	default:
+	}
+	// Watching a tenant of an already blocked family returns a closed channel.
+	select {
+	case <-WatchHost(ctx, "d.wd3.myworkdayjobs.com"):
+	default:
+		t.Fatal("WatchHost on a tenant of a blocked family did not return a closed channel")
+	}
+}
