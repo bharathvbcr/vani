@@ -324,16 +324,22 @@ func TestIdentityURL(t *testing.T) {
 		"https://boards.greenhouse.io/acme/jobs/4012345/apply":                  "https://boards.greenhouse.io/acme/jobs/4012345",
 		"https://acme.example/careers/apply?gh_jid=77&utm_source=x":             "https://acme.example/careers?gh_jid=77",
 		"https://acme.example/careers/apply":                                    "", // base has no posting id
-		// Workday route folding requires an ID in the folded slug and no query-string job ID.
+		// Workday route folding preserves query-string job IDs and intermediate requisition IDs,
+		// and requires a posting ID outside the site segment.
 		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer_JR123/apply/applyManually": "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123",
 		"https://acme.wd5.myworkdayjobs.com/careers/details/Senior-Software-Engineer_JR123":                                 "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123",
 		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/job/Austin-TX/Senior-Engineer_JR123/apply":             "https://wd5.myworkdaysite.com/recruiting/acme/careers/job/Senior-Engineer_JR123",
+		"https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Senior-Software-Engineer":                          "",
+		"https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Senior-Software-Engineer":                          "",
 		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Senior-Software-Engineer":                           "",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer":                                           "",
 		"https://wd5.myworkdaysite.com/en-US/recruiting/acme/careers/job/Austin-TX/Senior-Engineer/apply":                   "",
-		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101",
-		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202",
-		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7":                        "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Software-Engineer?req_id=R101",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202":                               "https://acme.wd5.myworkdayjobs.com/careers/job/Software-Engineer?req_id=R202",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Senior-Software-Engineer_JR123?jid=7":                        "https://acme.wd5.myworkdayjobs.com/careers/job/Senior-Software-Engineer_JR123?jid=7",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer":                                   "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
+		"https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Senior-Software-Engineer/apply":             "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
+		"https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer":                                   "https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer":                                     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin-78701/Software-Engineer",
 		"https://acme.wd5.myworkdayjobs.com/careers/login":                                                                  "",
 		// A numeric Workday site names a board, not a posting: only the posting
@@ -526,6 +532,12 @@ func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
 			wantFold: true,
 		},
 		{
+			name:     "Workday ID-less generic slug across countries never folds",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Senior-Software-Engineer",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/en-GB/External/job/London-UK/Senior-Software-Engineer",
+			wantFold: false,
+		},
+		{
 			name:     "Workday ID-less generic slug across locations never folds",
 			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer",
 			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Seattle/Software-Engineer",
@@ -539,9 +551,27 @@ func TestCrossBoardURLFoldingFoldsExactTwins(t *testing.T) {
 		},
 		{
 			name:     "Workday distinct query IDs never fold",
-			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R101",
-			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=R202",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=1001",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/Austin/Software-Engineer?req_id=2002",
 			wantFold: false,
+		},
+		{
+			name:     "Workday same query ID folds across routes",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/Software-Engineer?req_id=1001",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/details/Software-Engineer?req_id=1001",
+			wantFold: true,
+		},
+		{
+			name:     "Workday distinct intermediate requisition ID segments never fold",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/careers/job/JR-2002/Senior-Software-Engineer",
+			wantFold: false,
+		},
+		{
+			name:     "Workday same intermediate requisition ID segment folds across routes",
+			urlA:     "https://acme.wd5.myworkdayjobs.com/careers/job/JR-1001/Senior-Software-Engineer",
+			urlB:     "https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Austin-TX/JR-1001/Senior-Software-Engineer/apply/applyManually",
+			wantFold: true,
 		},
 		{
 			name:     "Workday slug ID with distinct query jid never folds",
