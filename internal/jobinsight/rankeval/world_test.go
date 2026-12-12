@@ -394,6 +394,7 @@ func (w *world) observe(r *rand.Rand) {
 		}
 
 		// Age.
+		in.UndatedBoard = !co.dated
 		switch {
 		case p.dated:
 			in.AgeKnown, in.AgeDays = true, p.age
