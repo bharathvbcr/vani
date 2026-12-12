@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { buildAutofillRequest, type ReviewSource } from "../src/autofilljob";
 import { CONTACT_BY_ID, loadReviewContacts, readGet } from "../src/contacts";
 import { askWithin, DEADLINE_REPLY } from "../src/nativewait";
@@ -234,5 +234,116 @@ describe("loadReviewContacts for reviewAll", () => {
       return readGet(reply);
     });
     expect(timedOut.ok).toBe(false);
+  });
+});
+
+describe("AI Review redacts Jarvis-only PII after late Jarvis setup", () => {
+  type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
+  const g = globalThis as Record<string, unknown>;
+  const savedGlobals = { chrome: g.chrome, browser: g.browser };
+  let listener: Listener | undefined;
+  let nativeCalls = 0;
+  let nativeReply: (m: { op?: string; request?: { op?: string; key?: string } }) => unknown = () => undefined;
+
+  beforeAll(async () => {
+    g.browser = undefined;
+    g.chrome = {
+      runtime: {
+        onMessage: { addListener(cb: Listener) { listener = cb; } },
+        sendNativeMessage(_a: string, m: { op?: string; request?: { op?: string; key?: string } }, cb: (r: unknown) => void) {
+          nativeCalls++;
+          (g.chrome as { runtime: { lastError?: unknown } }).runtime.lastError = undefined;
+          cb(nativeReply(m));
+        },
+        connectNative() { throw new Error("no host"); },
+        lastError: undefined,
+      },
+      storage: { local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined }, session: undefined },
+      tabs: { onUpdated: { addListener() {} }, onRemoved: { addListener() {} }, query: async () => [], get: async (id: number) => ({ id }), sendMessage: async () => undefined },
+      action: undefined,
+      scripting: { executeScript: async () => [] },
+      commands: { onCommand: { addListener() {} } },
+    };
+    await import("../src/background.ts?autofill-containment");
+  });
+
+  afterAll(() => {
+    g.chrome = savedGlobals.chrome;
+    g.browser = savedGlobals.browser;
+  });
+
+  async function ask(msg: unknown, sender: object): Promise<unknown> {
+    let out: unknown;
+    let done: () => void = () => undefined;
+    const answered = new Promise<void>(r => { done = r; });
+    listener!(msg, sender, r => { out = r; done(); });
+    await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
+    return out;
+  }
+
+  test("fresh: true reviewAll contact fetches bypass cached unsupported from an earlier Fill and scrub all Jarvis-only PII", async () => {
+    const page = { tab: { id: 12 }, frameId: 0, url: HREF };
+    const unsupportedReply = {
+      status: "not_run",
+      note: "the check did not run",
+      code: "unsupported",
+      error: "contacts are not available here",
+      jarvis_owns_contacts: false,
+    };
+
+    // 1. Earlier Fill before Jarvis is configured seeds the negative cache.
+    nativeReply = () => unsupportedReply;
+    expect(await ask({ type: "contacts", op: "get", key: "email" }, page)).toEqual(unsupportedReply);
+    const afterSeed = nativeCalls;
+    // Confirm the negative cache is active for non-fresh Fill reads.
+    expect(await ask({ type: "contacts", op: "get", key: "email" }, page)).toEqual(unsupportedReply);
+    expect(nativeCalls).toBe(afterSeed);
+
+    // 2. User configures Jarvis; host now serves Jarvis-only contacts dynamically.
+    nativeReply = m => {
+      const key = m.request?.key;
+      if (m.op === "contacts" && m.request?.op === "get" && key && key in JARVIS_ONLY_CONTACTS) {
+        return { text: JARVIS_ONLY_CONTACTS[key] };
+      }
+      return { status: "missing" };
+    };
+
+    // 3. AI Review runs loadReviewContacts with fresh: true, bypassing the negative cache.
+    const loaded = await loadReviewContacts(key =>
+      ask({ type: "contacts", op: "get", key, fresh: true }, page).then(readGet),
+    );
+    expect(loaded).toEqual({ ok: true, contacts: JARVIS_ONLY_CONTACTS });
+    expect(nativeCalls).toBe(afterSeed + Object.values(CONTACT_BY_ID).length);
+
+    // 4. buildAutofillRequest scrubs all Jarvis-only contact sentinels.
+    const res = buildAutofillRequest(
+      [
+        src(info("Welcome back, Zqjarvisgiven! Confirm role?")),
+        src(info("Notes", { value: ["Contact Zqjarvisfamily at zqjarvis@example.invalid or +1 555 019 8888"] })),
+        src(info("Office", { value: ["Zqjarviscity"] })),
+        src(info("Region", { value: ["Zqjarviscountry"] })),
+        src(info("Profile", { value: ["https://www.linkedin.com/in/zqjarvislink"] })),
+        src(info("Handle", { value: ["zqjarvishandle"] })),
+        src(info("Site", { value: ["https://zqjarvissite.example.invalid"] })),
+        src(info("Years of Go", { value: ["7"] }), { filledBy: { key: "years of go", review: false } }),
+      ],
+      {
+        provider: "claude-code",
+        job: { company: "Acme", title: "Engineer", description: "Build distributed systems." },
+        href: HREF,
+        bank: bankOf([answer("years of go", ["7"])]),
+        contacts: loaded.ok ? loaded.contacts : {},
+      },
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const json = JSON.stringify(res.built.request);
+    for (const s of JARVIS_SENTINELS) {
+      expect([s, json.toLowerCase().includes(s.toLowerCase())]).toEqual([s, false]);
+    }
+    expect(json).toContain("Years of Go");
+
+    // 5. The live reply cleared the negative cache, so subsequent non-fresh Fill reads also see Jarvis.
+    expect(await ask({ type: "contacts", op: "get", key: "email" }, page)).toEqual({ text: JARVIS_ONLY_CONTACTS.email });
   });
 });

@@ -111,6 +111,24 @@ describe("attack: message shape", () => {
     // choose is page-only: the popup does not choose through this message
     expect(refused(await ask({ type: "contacts", op: "choose", label: "Email", kind: "email" }, popup))).toBe(true);
   });
+
+  test("contacts get and choose accept boolean fresh and reject non-boolean fresh values before reaching the host", async () => {
+    for (const fresh of [true, false]) {
+      expect(refused(await ask({ type: "contacts", op: "get", key: "email", fresh }, top))).toBe(false);
+      expect(refused(await ask({ type: "contacts", op: "choose", label: "Email", kind: "email", fresh }, top))).toBe(false);
+    }
+    nativeSent = [];
+    for (const badFresh of ["true", "false", 1, 0, null, {}, []]) {
+      for (const msg of [
+        { type: "contacts", op: "get", key: "email", fresh: badFresh },
+        { type: "contacts", op: "choose", label: "Email", kind: "email", fresh: badFresh },
+      ]) {
+        const r = await ask(msg, top);
+        expect((r.replies[0] as { error?: string }).error, JSON.stringify(badFresh)).toBe("malformed contacts message");
+      }
+    }
+    expect(nativeSent).toEqual([]);
+  });
 });
 
 const pageBodies: Record<string, Record<string, unknown>> = {

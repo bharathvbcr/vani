@@ -1205,7 +1205,7 @@ function jobInfo(): JobInfo {
 async function loadContainmentContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
   const contactsUntil = Date.now() + REVIEW_CONTACTS_BUDGET_MS;
   return loadReviewContacts(key =>
-    askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })).then(readGet),
+    askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, fresh: true, ...budgetField(budgetMs) })).then(readGet),
   );
 }
 
