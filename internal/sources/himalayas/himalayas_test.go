@@ -431,3 +431,161 @@ func TestPagesArePaced(t *testing.T) {
 		}
 	}
 }
+
+// A later page with a lower totalCount cannot end pagination early below page 1's
+// floor; an empty trailing page still succeeds if within shortfall(target).
+func TestDroppingTotalCountDoesNotTruncate(t *testing.T) {
+	rowsRange := func(start, end int) []string {
+		var rows []string
+		for i := start; i < end; i++ {
+			rows = append(rows, row(strconv.Itoa(i)))
+		}
+		return rows
+	}
+
+	t.Run("empty page 2 fails with ErrShape", func(t *testing.T) {
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			switch u.Query().Get("page") {
+			case "1":
+				return srctest.Reply{Status: 200, Body: []byte(page(45, rowsRange(0, 20)))}, true
+			case "2":
+				return srctest.Reply{Status: 200, Body: []byte(page(20, nil))}, true
+			}
+			return srctest.Reply{}, false
+		})
+		got, err := withDoer(d).List(context.Background(), board)
+		if !errors.Is(err, ErrShape) || got != nil {
+			t.Fatalf("got %d postings, err %v; want ErrShape and nil postings", len(got), err)
+		}
+		if !strings.Contains(err.Error(), "20 of 45 read") {
+			t.Fatalf("err = %v, want message reporting page 1 floor (20 of 45 read)", err)
+		}
+	})
+
+	t.Run("continues paging to page 1 floor", func(t *testing.T) {
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			switch u.Query().Get("page") {
+			case "1":
+				return srctest.Reply{Status: 200, Body: []byte(page(45, rowsRange(0, 20)))}, true
+			case "2":
+				return srctest.Reply{Status: 200, Body: []byte(page(20, rowsRange(20, 40)))}, true
+			case "3":
+				return srctest.Reply{Status: 200, Body: []byte(page(20, rowsRange(40, 45)))}, true
+			}
+			return srctest.Reply{}, false
+		})
+		got, err := withDoer(d).List(context.Background(), board)
+		if err != nil || len(got) != 45 || len(d.URLs()) != 3 {
+			t.Fatalf("got %d postings, err %v, in %d requests; want 45 in 3", len(got), err, len(d.URLs()))
+		}
+	})
+
+	t.Run("empty trailing page uses page 1 floor for shortfall", func(t *testing.T) {
+		serve := func(listed, trailingTotal int) *srctest.Doer {
+			return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+				u, _ := url.Parse(r.URL)
+				p, _ := strconv.Atoi(u.Query().Get("page"))
+				start := (p - 1) * pageSize
+				if start >= listed {
+					return srctest.Reply{Status: 200, Body: []byte(page(trailingTotal, nil))}, true
+				}
+				end := min(listed, start+pageSize)
+				total := 205
+				if p > 1 {
+					total = trailingTotal
+				}
+				return srctest.Reply{Status: 200, Body: []byte(page(total, rowsRange(start, end)))}, true
+			})
+		}
+		// 203 of 205 read (within shortfall(205)=2) with trailing totalCount dropped to 0: kept.
+		if got, err := withDoer(serve(203, 0)).List(context.Background(), board); err != nil || len(got) != 203 {
+			t.Fatalf("within shortfall: got %d postings, err %v; want 203", len(got), err)
+		}
+		// 202 of 205 read (past shortfall(205)=2) with trailing totalCount dropped to 202: ErrShape.
+		if _, err := withDoer(serve(202, 202)).List(context.Background(), board); !errors.Is(err, ErrShape) {
+			t.Fatalf("past shortfall: err = %v, want ErrShape", err)
+		}
+	})
+}
+
+// Repeated empty or invalid GUID rows are not deduplicated in search, so every
+// malformed row reaches List and counts toward srcutil.MaxGone.
+func TestRepeatedBadGUIDsAllCountTowardMaxGone(t *testing.T) {
+	cases := map[string]string{
+		"empty guid":   `{"title":"T","companyName":"C","guid":""}`,
+		"blank guid":   `{"title":"T","companyName":"C","guid":"   "}`,
+		"invalid guid": `{"title":"T","companyName":"C","guid":"https://evil.example/companies/c/jobs/bad"}`,
+	}
+	for name, badRow := range cases {
+		t.Run(name, func(t *testing.T) {
+			// 10 rows with 2 identical bad GUIDs: exceeds MaxGone(10)=1 and must fail.
+			overRows := make([]string, 10)
+			for i := 0; i < 8; i++ {
+				overRows[i] = row(strconv.Itoa(i))
+			}
+			overRows[8] = badRow
+			overRows[9] = badRow
+			sinkCalled := false
+			ctx := srcutil.WithBadRowSink(context.Background(), func(sources.Board, int, string) {
+				sinkCalled = true
+			})
+			d := srctest.New(map[string]srctest.Reply{page1: {Status: 200, Body: []byte(page(10, overRows))}})
+			if got, err := withDoer(d).List(ctx, board); !errors.Is(err, ErrShape) || got != nil {
+				t.Fatalf("over MaxGone: got %d postings, err %v; want ErrShape", len(got), err)
+			}
+			if sinkCalled {
+				t.Fatal("over MaxGone: sink was called on a failed board")
+			}
+
+			// 20 rows with 2 identical bad GUIDs: within MaxGone(20)=2, and both must be counted.
+			okRows := make([]string, 20)
+			for i := 0; i < 18; i++ {
+				okRows[i] = row(strconv.Itoa(i))
+			}
+			okRows[18] = badRow
+			okRows[19] = badRow
+			var skipped int
+			ctxOK := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) {
+				skipped += n
+			})
+			dOK := srctest.New(map[string]srctest.Reply{page1: {Status: 200, Body: []byte(page(20, okRows))}})
+			got, err := withDoer(dOK).List(ctxOK, board)
+			if err != nil || len(got) != 18 {
+				t.Fatalf("within MaxGone: got %d postings, err %v; want 18", len(got), err)
+			}
+			if skipped != 2 {
+				t.Fatalf("within MaxGone: sink skipped = %d, want 2", skipped)
+			}
+		})
+	}
+}
+
+// A valid GUID with surrounding whitespace trims before deduplication so search
+// and posting normalize keys the same way.
+func TestValidGUIDTrimmedBeforeDedup(t *testing.T) {
+	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+		u, _ := url.Parse(r.URL)
+		switch u.Query().Get("page") {
+		case "1":
+			var rows []string
+			for i := 0; i < 20; i++ {
+				rows = append(rows, row(strconv.Itoa(i)))
+			}
+			return srctest.Reply{Status: 200, Body: []byte(page(25, rows))}, true
+		case "2":
+			spaced := `{"title":"Role 19","companyName":"Acme","companySlug":"acme","guid":"  https://himalayas.app/companies/acme/jobs/role-19  ","description":"<p>Body 19</p>","pubDate":1794735000}`
+			rows := []string{spaced}
+			for i := 20; i < 25; i++ {
+				rows = append(rows, row(strconv.Itoa(i)))
+			}
+			return srctest.Reply{Status: 200, Body: []byte(page(25, rows))}, true
+		}
+		return srctest.Reply{}, false
+	})
+	got, err := withDoer(d).List(context.Background(), board)
+	if err != nil || len(got) != 25 {
+		t.Fatalf("got %d postings, err %v; want 25 distinct", len(got), err)
+	}
+}
