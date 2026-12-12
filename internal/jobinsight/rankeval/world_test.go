@@ -327,6 +327,16 @@ func (w *world) scanCanonical(p *posting) (matched, total int) {
 // is independent of the true grade except through the hidden truth it
 // distorts.
 func (w *world) observe(r *rand.Rand) {
+	boardDates := make([]jobinsight.BoardDates, len(w.companies))
+	for i := range w.postings {
+		p := &w.postings[i]
+		bd := boardDates[p.company]
+		bd.Total++
+		if p.dated {
+			bd.Dated++
+		}
+		boardDates[p.company] = bd
+	}
 	for i := range w.postings {
 		p := &w.postings[i]
 		co := w.companies[p.company]
@@ -402,6 +412,7 @@ func (w *world) observe(r *rand.Rand) {
 		default:
 			in.AgeDays = -1
 			in.SeenKnown, in.SeenDays = true, p.firstSeenAge
+			in.BoardUndated = boardDates[p.company].Undated()
 		}
 
 		if p.hasPenalty {

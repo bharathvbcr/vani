@@ -149,6 +149,12 @@ type Options struct {
 	// for the hand weights.
 	Weights *jobinsight.Weights
 
+	// RankContext, when non-nil, builds the jobinsight.RankContext newScorer
+	// ranks by from all, m, and now. Callers that set it share one factory with
+	// notes drain and notes relevance gating; nil builds the context from the
+	// individual Options fields above.
+	RankContext func(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time) jobinsight.RankContext
+
 	// Quiet is the marks history the "Quiet since applied" section reads; nil
 	// leaves the section out. It is not a ranking input.
 	Quiet *Quiet
@@ -252,9 +258,14 @@ type scorer struct {
 }
 
 func newScorer(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time, o Options) *scorer {
-	c := jobinsight.NewRankContext(all, m, now)
-	c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
-	c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
+	var c jobinsight.RankContext
+	if o.RankContext != nil {
+		c = o.RankContext(all, m, now)
+	} else {
+		c = jobinsight.NewRankContext(all, m, now)
+		c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
+		c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
+	}
 	return &scorer{c: c, memo: map[posting.Key]jobinsight.Result{}}
 }
 

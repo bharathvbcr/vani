@@ -172,15 +172,47 @@ var rtVariants = []rtVariant{
 		cut := append([]float64(nil), rw.adj...)
 		sort.Float64s(cut)
 		top := cut[len(cut)*8/10]
+		// Model board-level undated populations: ~60% of boards omit dates,
+		// biased toward companies that hold the strongest matches (~80%).
+		coHasTop := make([]bool, len(w.companies))
 		for i := range rw.in {
-			pu := 0.55
 			if rw.adj[i] >= top {
-				pu = 0.8 // the best matches are the undated ones
+				coHasTop[w.postings[i].company] = true
 			}
-			if r.Float64() < pu {
-				setAge(&rw.in[i], -1, rw.age[i])
+		}
+		coUndated := make([]bool, len(w.companies))
+		for ci := range w.companies {
+			pu := 0.55
+			if coHasTop[ci] {
+				pu = 0.80 // the best matches come from undated boards
+			}
+			coUndated[ci] = r.Float64() < pu
+		}
+		boardDates := make([]jobinsight.BoardDates, len(w.companies))
+		for i := range rw.in {
+			ci := w.postings[i].company
+			bd := boardDates[ci]
+			bd.Total++
+			if !coUndated[ci] {
+				bd.Dated++
+			}
+			boardDates[ci] = bd
+		}
+		for i := range rw.in {
+			ci := w.postings[i].company
+			co := w.companies[ci]
+			if coUndated[ci] {
+				if rw.age[i] <= co.crawlAge {
+					// Appeared after the board's first crawl: FreshAge knows its age from FirstSeen.
+					setAge(&rw.in[i], rw.age[i])
+				} else {
+					// Present on the board's first crawl: age unknown, bounded below by crawlAge.
+					setAge(&rw.in[i], -1, co.crawlAge)
+				}
+				rw.in[i].BoardUndated = boardDates[ci].Undated()
 			} else {
 				setAge(&rw.in[i], rw.age[i])
+				rw.in[i].BoardUndated = false
 			}
 		}
 		return rw

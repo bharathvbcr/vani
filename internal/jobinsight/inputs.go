@@ -29,6 +29,34 @@ type DropRule struct {
 	Values []string
 }
 
+// BoardDates counts postings and how many carry a plausible posted date
+// (Fresh returning FromPosted) for one board (BoardOf).
+type BoardDates struct {
+	Total int
+	Dated int
+}
+
+const (
+	// MinBoardUndatedPostings is the minimum observed postings a board must
+	// have in the ledger snapshot before it is classified as predominantly
+	// undated. Cold-start or single-posting boards fall back to the global
+	// unknown-age prior.
+	MinBoardUndatedPostings = 5
+
+	// MaxBoardUndatedDatedShare is the maximum share of dated postings
+	// (Dated / Total) for a board to be classified as predominantly undated.
+	MaxBoardUndatedDatedShare = 0.10
+)
+
+// Undated reports whether b has enough observed postings and omits plausible
+// posted dates on nearly all of them.
+func (b BoardDates) Undated() bool {
+	if b.Total < MinBoardUndatedPostings {
+		return false
+	}
+	return float64(b.Dated)/float64(b.Total) <= MaxBoardUndatedDatedShare
+}
+
 // RankContext is everything InputsFor needs beyond the record itself. Build it
 // once per call with NewRankContext, then set the optional parts.
 type RankContext struct {
@@ -36,6 +64,9 @@ type RankContext struct {
 	// FirstCrawl is, per board (BoardOf), the earliest first-seen among the
 	// records NewRankContext was given.
 	FirstCrawl map[string]time.Time
+	// BoardDates is, per board (BoardOf), the total postings and how many
+	// carried a plausible posted date among the records NewRankContext was given.
+	BoardDates map[string]BoardDates
 	// Company counts marks per company, keyed by lower-cased trimmed name.
 	Company map[string]CompanyMarks
 	// Marks are the marks Company was counted from; InputsFor takes a
@@ -138,11 +169,17 @@ func (c RankContext) CloseOrder(b *Blend, r ledger.Record) Result {
 }
 
 // ClosingFor is ClosingOf(InputsFor(r, c)) without the rest of the Inputs: r's
-// age against the clock, the half-life, its employer's age-neutrality and its
-// company's marks less its own.
+// age against the clock, the half-life, its employer's age-neutrality, its
+// board's undated prior, and its company's marks less its own.
 func (c RankContext) ClosingFor(r ledger.Record) Closing {
-	cl := Closing{HalfLifeDays: c.HalfLifeDays, AgeDays: -1, AgeNeutral: c.AgeNeutral[companyKey(r.Posting.Company)]}
-	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[BoardOf(string(r.Key))], c.Now); known && !(cl.AgeNeutral && src == FromSeen) {
+	b := BoardOf(string(r.Key))
+	cl := Closing{
+		HalfLifeDays: c.HalfLifeDays,
+		AgeDays:      -1,
+		AgeNeutral:   c.AgeNeutral[companyKey(r.Posting.Company)],
+		BoardUndated: c.BoardDates[b].Undated(),
+	}
+	if at, src, known := FreshAge(r.Posting.PostedAt, r.FirstSeen, c.FirstCrawl[b], c.Now); known && !(cl.AgeNeutral && src == FromSeen) {
 		cl.AgeDays, cl.AgeKnown = AgeDays(at, c.Now), true
 	} else if !at.IsZero() {
 		// Age unknown (or an undated sighting of an age-neutral employer), but
@@ -176,22 +213,29 @@ func AgeNeutralSet(names []string) map[string]bool {
 	return set
 }
 
-// NewRankContext counts the first crawl per board and the marks per company
-// across recs. m may be nil.
+// NewRankContext counts the first crawl and date coverage per board and the
+// marks per company across recs. m may be nil.
 func NewRankContext(recs []ledger.Record, m map[posting.Key]marks.Mark, now time.Time) RankContext {
 	c := RankContext{
 		Now:        now,
 		FirstCrawl: map[string]time.Time{},
+		BoardDates: map[string]BoardDates{},
 		Company:    map[string]CompanyMarks{},
 		Marks:      m,
 	}
 	for _, r := range recs {
+		b := BoardOf(string(r.Key))
 		if !r.FirstSeen.IsZero() {
-			b := BoardOf(string(r.Key))
 			if t, ok := c.FirstCrawl[b]; !ok || r.FirstSeen.Before(t) {
 				c.FirstCrawl[b] = r.FirstSeen
 			}
 		}
+		bd := c.BoardDates[b]
+		bd.Total++
+		if _, src := Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == FromPosted {
+			bd.Dated++
+		}
+		c.BoardDates[b] = bd
 		cm := c.Company[companyKey(r.Posting.Company)]
 		switch m[r.Key] {
 		case marks.Saved, marks.Applied:
@@ -351,7 +395,7 @@ const employerBoostSlack = 1e-6
 func InputsFor(r ledger.Record, c RankContext) Inputs {
 	in := blendInputsFor(r, c)
 	cl := c.ClosingFor(r)
-	in.HalfLifeDays, in.AgeNeutral, in.Company = cl.HalfLifeDays, cl.AgeNeutral, cl.Company
+	in.HalfLifeDays, in.AgeNeutral, in.BoardUndated, in.Company = cl.HalfLifeDays, cl.AgeNeutral, cl.BoardUndated, cl.Company
 	in.AgeKnown, in.AgeDays, in.SeenKnown, in.SeenDays = cl.AgeKnown, cl.AgeDays, cl.SeenKnown, cl.SeenDays
 	return in
 }

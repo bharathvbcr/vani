@@ -6,7 +6,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
-	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/decide"
 )
@@ -30,39 +29,22 @@ func buildFunnel(cfg config.Config, scoring bool, notes *decide.DailyCap, releva
 }
 
 // notesRelevance reads a record's age-free relevance: jobinsight.Result.Relevance
-// from the same ranking context the Jobs views build (newInsightFor), the number
-// the app shows and --min-relevance filters on. DevPrism coverage 0 is one input
-// to it, never "unknown". ok is false only when the relevance rests on no known
-// part at all (Result.RelevanceKnown is 0: it fell back to priors), or the
-// context could not be built; the gate then defers the note. The context is
-// built once, from the ledger as it stands when the first record is asked about.
+// from the same digest-parity ranking context (newRankContext) used by notes
+// drain and the digest, the number the app shows and --min-relevance filters on.
+// DevPrism coverage 0 is one input to it, never "unknown". ok is false only
+// when the relevance rests on no known part at all (Result.RelevanceKnown is 0:
+// it fell back to priors); the gate then defers the note. The context is built
+// once, from the ledger as it stands when the first record is asked about.
 func notesRelevance(cfg config.Config, stateDir string, all func() []ledger.Record, warnf func(string, ...any)) func(ledger.Record) (float64, bool) {
 	var (
 		once sync.Once
-		in   *insight
+		rc   jobinsight.RankContext
 	)
 	return func(r ledger.Record) (float64, bool) {
 		once.Do(func() {
-			mk, merr := marks.Read(marks.Dir(stateDir))
-			if merr != nil {
-				if warnf != nil {
-					warnf("notes relevance: marks unreadable, continuing without marks: %v", merr)
-				}
-				mk = nil
-			}
-			var err error
-			in, err = newInsightFor(cfg, nil, stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all()}, mk)
-			if err != nil {
-				if warnf != nil {
-					warnf("notes relevance unavailable, notes deferred: %v", err)
-				}
-				in = nil
-			}
+			rc = newRankContext(cfg, stateDir, all(), warnf)
 		})
-		if in == nil {
-			return 0, false
-		}
-		res := in.rc.OrderOf(r)
+		res := rc.OrderOf(r)
 		return res.Relevance, res.RelevanceKnown > 0
 	}
 }
