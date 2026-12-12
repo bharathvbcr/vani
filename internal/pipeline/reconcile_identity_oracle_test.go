@@ -49,9 +49,9 @@ func bruteURLClaim(p posting.Posting, existing []ledger.Record) (ledger.Record, 
 
 func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (posting.Key, string, bool) {
 	// Rule 1: a link exactly one live ATS-keyed record carries. An employer-tier
-	// ATS posting beats a non-terminal, unprotected job-board record.
+	// posting never folds onto a job-board record.
 	if found, ok := bruteURLClaim(p, existing); ok {
-		if weakKey(p.Key) || tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
+		if tierOf(p.Key) >= tierOf(found.Key) {
 			return found.Key, "same url", true
 		}
 	}
@@ -90,7 +90,13 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 					if rootRec, exists := byKey[cur]; !exists || rootRec.Status == posting.Dead {
 						continue
 					}
+					if tierOf(p.Key) < tierOf(cur) {
+						continue
+					}
 					return cur, "", true
+				}
+				if tierOf(p.Key) < tierOf(r.Key) {
+					continue
 				}
 				return r.Key, "", true
 			}
@@ -147,8 +153,8 @@ func bruteSurvivor(p posting.Posting, now time.Time, fk posting.Key, existing []
 	if len(cands) == 0 {
 		return "", false
 	}
-	// Employer tier (and settled job-board records) before non-terminal
-	// job-board records, then earliest first seen, ties by key.
+	// Employer tier before job-board tier unconditionally, then earliest first
+	// seen, ties by key.
 	type ranked struct {
 		tier int8
 		at   time.Time
@@ -156,7 +162,7 @@ func bruteSurvivor(p posting.Posting, now time.Time, fk posting.Key, existing []
 	}
 	all := []ranked{{tierOf(p.Key), now, p.Key}}
 	for _, r := range cands {
-		all = append(all, ranked{identityTier(r.Key, r.Status, nil), r.FirstSeen, r.Key})
+		all = append(all, ranked{tierOf(r.Key), r.FirstSeen, r.Key})
 	}
 	slices.SortFunc(all, func(a, b ranked) int {
 		return cmp.Or(cmp.Compare(a.tier, b.tier), a.at.Compare(b.at), compareKeys(a.key, b.key))

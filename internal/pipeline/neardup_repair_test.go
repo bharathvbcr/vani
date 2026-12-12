@@ -107,7 +107,7 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 
 	const sharedURL = "https://boards.greenhouse.io/acme/jobs/4012345"
 
-	t.Run("urlTwin onto Digested job-board survivor stays Duplicate", func(t *testing.T) {
+	t.Run("urlTwin coexists with Digested job-board survivor without wrong-way repair", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "d1", "Staff Engineer", "Remote", sharedURL)
 		emp := empJob(t, "4012345", "Staff Engineer", "Remote", sharedURL)
@@ -116,17 +116,18 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 			t.Fatal(err)
 		}
 		reconcileOne(t, l, board, t1, emp)
-		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantStatus(t, l, emp.Key, posting.Live)
+		wantStatus(t, l, jb.Key, posting.Digested)
 
 		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
-		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
-			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		if rep.WrongWayRepaired != 0 || rep.DigestedBoardWaiting != 1 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 DigestedBoardWaiting=1", rep)
 		}
-		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantStatus(t, l, emp.Key, posting.Live)
 		wantStatus(t, l, jb.Key, posting.Digested)
 	})
 
-	t.Run("crossSurvivor onto Digested job-board survivor stays Duplicate", func(t *testing.T) {
+	t.Run("crossSurvivor coexists with Digested job-board survivor without wrong-way repair", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "d1", "Staff Engineer", "Remote", "")
 		emp := empJob(t, "1", "Staff Engineer", "Remote", "")
@@ -135,17 +136,18 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 			t.Fatal(err)
 		}
 		reconcileOne(t, l, board, t1, emp)
-		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantStatus(t, l, emp.Key, posting.Live)
+		wantStatus(t, l, jb.Key, posting.Digested)
 
 		rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{})
-		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
-			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
+		if rep.WrongWayRepaired != 0 || rep.DigestedBoardWaiting != 1 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 DigestedBoardWaiting=1", rep)
 		}
-		wantDuplicate(t, l, emp.Key, jb.Key)
+		wantStatus(t, l, emp.Key, posting.Live)
 		wantStatus(t, l, jb.Key, posting.Digested)
 	})
 
-	t.Run("urlTwin and crossSurvivor onto Protected Live job-board survivor stay Duplicate", func(t *testing.T) {
+	t.Run("urlTwin and crossSurvivor coexist with Protected Live job-board survivor without wrong-way repair", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			url  string
@@ -164,14 +166,48 @@ func TestNearDupRepairSparesDigestedAndProtectedJobBoardSurvivors(t *testing.T) 
 				if _, err := rc.Reconcile(ctx, board, []posting.Posting{emp}, t1); err != nil {
 					t.Fatal(err)
 				}
-				wantDuplicate(t, l, emp.Key, jb.Key)
+				wantStatus(t, l, emp.Key, posting.Live)
+				wantStatus(t, l, jb.Key, posting.Live)
 
+				rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{Protected: protect})
+				if rep.WrongWayRepaired != 0 || rep.Duplicates != 0 {
+					t.Fatalf("report %+v, want WrongWayRepaired=0 Duplicates=0", rep)
+				}
+				wantStatus(t, l, emp.Key, posting.Live)
+				wantStatus(t, l, jb.Key, posting.Live)
+			})
+		}
+	})
+
+	t.Run("historical fold onto Digested or Protected job-board survivor stays Duplicate", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			status  posting.Status
+			protect bool
+		}{
+			{"digested", posting.Digested, false},
+			{"protected", posting.Live, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := openLedger(t)
+				jb := ndPut(t, l, posting.Key("dc:dice:d1"), "Acme", "Staff Engineer", "Remote", jd, t0, tc.status)
+				empKey := ndPut(t, l, posting.Key("gh:acme:8"), "Acme", "Staff Engineer", "Remote", jd, t1, posting.Live)
+				if err := l.Append(ctx, ledger.Event{
+					V: ledger.SchemaVersion, At: t1, Key: empKey, Status: posting.Duplicate,
+					Annotations: map[string]string{DuplicateOfKey: string(jb)},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var protect func(posting.Key) bool
+				if tc.protect {
+					protect = func(k posting.Key) bool { return k == jb }
+				}
 				rep := annotate(t, l, t1.Add(time.Hour), NearDupOptions{Protected: protect})
 				if rep.WrongWayRepaired != 0 || rep.Written != 0 {
 					t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
 				}
-				wantDuplicate(t, l, emp.Key, jb.Key)
-				wantStatus(t, l, jb.Key, posting.Live)
+				wantDuplicate(t, l, empKey, jb)
+				wantStatus(t, l, jb, tc.status)
 			})
 		}
 	})

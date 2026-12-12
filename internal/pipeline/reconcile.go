@@ -278,7 +278,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: posting.Live, Posting: &p,
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "new"}
 			var orig posting.Key
-			if o, why, ok := twinOf(p, now, idx, rc.protected); ok {
+			if o, why, ok := twinOf(p, now, idx); ok {
 				orig = o
 				e.Status = posting.Duplicate
 				e.Annotations[DuplicateOfKey] = string(orig)
@@ -736,6 +736,9 @@ func markWeakTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, idx 
 	var evs, reparents []ledger.Event
 	seen := map[posting.Key]bool{}
 	for _, k := range idx.weak[fk] {
+		if tierOf(k) < tierOf(p.Key) {
+			continue
+		}
 		if !sharesIdentity(p, idx.info[k]) {
 			continue // the tuple alone is not proof (reconcile_requisition.go)
 		}
