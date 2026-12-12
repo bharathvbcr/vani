@@ -93,18 +93,38 @@ func (e *env) cmdSource(args []string) error {
 		HmlCreds:    w.himalayasCredentials,
 		Now:         now,
 	}
-	res := verifySourceWith(ctx, ats, client, opts)
-	var cmdErr error
-	if !res.OK {
-		if res.Error != "" {
-			cmdErr = errors.New(res.Error)
-		} else {
-			cmdErr = fmt.Errorf("source verify %s failed", ats)
+	return e.replyVerify(*asJSON, verifySourceWith(ctx, ats, client, opts))
+}
+
+// replyVerify writes a verification result and returns the command's exit
+// error. A failed result is written too, checks and all, so the reader sees
+// which check failed: as text, then the error, and as JSON the result itself
+// (its error naming the failed checks when no command-level error was set),
+// with the exit still nonzero.
+func (e *env) replyVerify(asJSON bool, res verifyResult) error {
+	if res.OK {
+		return e.reply(asJSON, res, nil, func() {
+			printVerifyResult(e.stdout, res)
+		})
+	}
+	if res.Error == "" {
+		var failed []string
+		for _, c := range res.Checks {
+			if !c.OK {
+				failed = append(failed, c.Name)
+			}
+		}
+		res.Error = fmt.Sprintf("source verify %s failed", res.ATS)
+		if len(failed) > 0 {
+			res.Error += ": " + strings.Join(failed, ", ")
 		}
 	}
-	return e.reply(*asJSON, res, cmdErr, func() {
-		printVerifyResult(e.stdout, res)
-	})
+	cmdErr := errors.New(res.Error)
+	if asJSON {
+		return e.writeReply(res, cmdErr)
+	}
+	printVerifyResult(e.stdout, res)
+	return cmdErr
 }
 
 func printVerifyResult(w interface{ Write([]byte) (int, error) }, res verifyResult) {
