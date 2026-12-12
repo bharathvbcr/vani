@@ -264,6 +264,20 @@ public final class ExclusionsEditor {
         return unsaved ? (problem ?? "not saved") : nil
     }
 
+    /// Removes an entry from `list` (matching as Vani compares entries) and waits for its save.
+    /// Returns why it was not saved, or nil.
+    public func remove(_ entry: String, from list: WritableKeyPath<ExclusionLists, [String]>) async -> String? {
+        let target = ExclusionLists.fold(entry)
+        guard !target.isEmpty else { return nil }
+        if saved == nil { await load() }
+        guard saved != nil else { return problem ?? "the exclusions could not be read" }
+        var edited = lists
+        edited[keyPath: list].removeAll { ExclusionLists.fold($0) == target }
+        lists = edited
+        await settled()
+        return unsaved ? (problem ?? "not saved") : nil
+    }
+
     /// Saves the edited lists again after a refused save.
     public func retry() { requestSave() }
 

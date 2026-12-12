@@ -19,8 +19,8 @@ import (
 //
 // A family is what the run shares across its hosts: how many of its boards
 // list at once (cmd/vani's list gate), one retry budget, so no family can
-// spend what the run's other hosts need, and one request pace (FamilyPace).
-// The per-host throttle, pace and cooldowns are unchanged.
+// spend what the run's other hosts need, one request pace (FamilyPace), and
+// one HostThrottle cooldown entry.
 
 // rateFamilies maps a family name to the host suffixes that belong to it.
 var rateFamilies = []struct {
@@ -28,6 +28,20 @@ var rateFamilies = []struct {
 	suffixes []string
 }{
 	{"Workday", []string{".myworkdayjobs.com", ".myworkdaysite.com"}},
+	// Add a family only on evidence that its edge limits across tenants (as
+	// above): a family shares one pace, one retry budget, a list cap and one
+	// throttle entry, so a wrong one serializes and blocks tenants that are
+	// limited on their own.
+}
+
+// isKnownFamily reports whether name is a registered rate-limit family.
+func isKnownFamily(name string) bool {
+	for _, f := range rateFamilies {
+		if f.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // RateFamily is the name of the rate-limit family host belongs to, or "" for a
@@ -93,26 +107,38 @@ const (
 	// family still limited at this pace is left to the per-host throttle and
 	// the family's retry budget, which end its boards as rate limited (and
 	// stop sending, so a refused family costs far less than the bound).
+	// Consecutive 200s step the gap back down (familyAnswered).
 	maxFamilyPaceEvery = 2 * time.Second
+	// familyPaceRecoverThreshold is the number of consecutive HTTP 200
+	// responses required before AIMD reduces the inter-request gap by
+	// familyPaceRecoverStep.
+	familyPaceRecoverThreshold = 5
+	// familyPaceRecoverStep is the additive decrease applied after
+	// familyPaceRecoverThreshold consecutive HTTP 200 responses.
+	familyPaceRecoverStep = time.Second
 )
 
 // FamilyPace spaces the requests to one rate-limit family's hosts: each
 // request reserves the next slot of one shared schedule, every Every apart,
-// and waits for it. A 429 from a family host doubles the gap, up to
-// maxFamilyPaceEvery. It is safe for concurrent use; a nil *FamilyPace
-// paces nothing.
+// and waits for it. It uses AIMD pacing: a 429 from a family host doubles the
+// gap up to maxFamilyPaceEvery, and consecutive HTTP 200 responses reduce the
+// gap additively back toward the starting floor (FamilyPaceEvery). It is safe
+// for concurrent use; a nil *FamilyPace paces nothing.
 type FamilyPace struct {
-	name   string
-	mu     sync.Mutex
-	every  time.Duration
-	next   time.Time
-	slowed int
+	name     string
+	mu       sync.Mutex
+	minEvery time.Duration
+	every    time.Duration
+	next     time.Time
+	slowed   int
+	okStreak int
 }
 
 // NewFamilyPace returns the pace of family name, starting at every (at least
 // a millisecond, so a zero or negative gap cannot turn the pace off).
 func NewFamilyPace(name string, every time.Duration) *FamilyPace {
-	return &FamilyPace{name: name, every: max(every, time.Millisecond)}
+	floor := max(every, time.Millisecond)
+	return &FamilyPace{name: name, minEvery: floor, every: floor}
 }
 
 // With returns ctx with requests to p's family's hosts paced by p. A nil p
@@ -173,7 +199,7 @@ func paceFamily(ctx context.Context, host string) error {
 }
 
 // familyLimited widens host's family gap after a 429 from host, when ctx
-// paces that family.
+// paces that family, and resets the consecutive-200 recovery streak.
 func familyLimited(ctx context.Context, host string) {
 	p := familyPace(ctx, host)
 	if p == nil {
@@ -181,8 +207,30 @@ func familyLimited(ctx context.Context, host string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.okStreak = 0
 	if p.every < maxFamilyPaceEvery {
 		p.every = min(p.every*2, maxFamilyPaceEvery)
 		p.slowed++
+	}
+}
+
+// familyAnswered records a successful HTTP 200 from host, when ctx paces its
+// family. After familyPaceRecoverThreshold consecutive 200s while the gap is
+// above its starting floor, the gap steps down additively toward p.minEvery.
+func familyAnswered(ctx context.Context, host string) {
+	p := familyPace(ctx, host)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.every <= p.minEvery {
+		p.okStreak = 0
+		return
+	}
+	p.okStreak++
+	if p.okStreak >= familyPaceRecoverThreshold {
+		p.okStreak = 0
+		p.every = max(p.every-familyPaceRecoverStep, p.minEvery)
 	}
 }

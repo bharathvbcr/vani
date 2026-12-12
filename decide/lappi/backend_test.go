@@ -278,10 +278,12 @@ func TestRoutedNotTrainedIsPerFamily(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantWM := decide.Refused
+		wantReason := decide.NotAskedReason("")
 		if i == 1 {
 			wantWM = decide.NotAsked
+			wantReason = decide.ReasonTaskNotTrained
 		}
-		if wm := ans.Slots["work_mode"]; wm.Reading != wantWM || wm.Detail != KindTaskNotTrained {
+		if wm := ans.Slots["work_mode"]; wm.Reading != wantWM || wm.NotAskedReason != wantReason || wm.Detail != KindTaskNotTrained {
 			t.Fatalf("round %d work_mode = %+v", i, wm)
 		}
 		if s := ans.Slots["seniority"]; s.Reading != decide.Answered || s.Value != "mid" {
@@ -315,7 +317,7 @@ func TestRoutedAbsentAgentDialsOnce(t *testing.T) {
 	if wm := ans.Slots["work_mode"]; wm.Reading != decide.Unavailable || wm.Detail != UnavailableSocketNotFound {
 		t.Fatalf("work_mode = %+v", wm)
 	}
-	if s := ans.Slots["seniority"]; s.Reading != decide.NotAsked || s.Detail != "no_route" {
+	if s := ans.Slots["seniority"]; s.Reading != decide.NotAsked || s.NotAskedReason != decide.ReasonNoRoute || !s.IsStructuralNotAsked() || s.Detail != "no_route" {
 		t.Fatalf("seniority = %+v", s)
 	}
 }

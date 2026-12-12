@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  boundControls, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
+  boundControls, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, scanBars, scanControls, section, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
-import { DARK_TOKENS, LIGHT_TOKENS, injectPopupTokens } from "../src/tokens";
+import { DARK_TOKENS, LIGHT_TOKENS, TOKEN_END, TOKEN_START, injectHtmlTokens } from "../src/tokens";
 
 // bun has no DOM, so this is the small slice of one that pageui.ts uses.
 class FakeNode {
@@ -36,6 +36,15 @@ class FakeNode {
       return null;
     };
     return find(this, 0);
+  }
+  getRootNode(): FakeNode {
+    let n: FakeNode = this;
+    while (n.parent && n.tagName !== "#shadow-root") n = n.parent;
+    return n;
+  }
+  querySelectorAll(sel: string): FakeNode[] {
+    const tag = sel.trim().toLowerCase();
+    return this.children.flatMap(c => c.walk()).filter(n => n.tagName.toLowerCase() === tag);
   }
   get isConnected(): boolean { let n: FakeNode | null = this; while (n?.parent) n = n.parent; return n?.tagName === "#document-root"; }
   get textContent(): string { return this.own + this.children.map(c => c.textContent).join(""); }
@@ -125,7 +134,25 @@ describe("design tokens match the popup", () => {
   });
 
   test("popup.html token block stays synced with extension/src/tokens.ts", () => {
-    expect(injectPopupTokens(popup)).toBe(popup);
+    expect(injectHtmlTokens(popup, "popup.html")).toBe(popup);
+  });
+
+  test("every static HTML page in extension/static/ contains @vani-tokens markers and stays synced with tokens.ts", () => {
+    const staticDir = join(import.meta.dir, "../static");
+    const htmlFiles = readdirSync(staticDir).filter(f => f.endsWith(".html")).sort();
+    expect(htmlFiles).toContain("popup.html");
+    expect(htmlFiles).toContain("picker.html");
+    for (const file of htmlFiles) {
+      const html = readFileSync(join(staticDir, file), "utf8");
+      expect(html).toContain(TOKEN_START);
+      expect(html).toContain(TOKEN_END);
+      expect(injectHtmlTokens(html, file)).toBe(html);
+    }
+  });
+
+  test("injectHtmlTokens names the failing HTML file when markers are missing or reversed", () => {
+    expect(() => injectHtmlTokens("<style></style>", "picker.html")).toThrow("picker.html is missing @vani-tokens markers");
+    expect(() => injectHtmlTokens(`${TOKEN_END}\n${TOKEN_START}`, "custom.html")).toThrow("custom.html is missing @vani-tokens markers");
   });
 
   test("WCAG 2.2 contrast: all text pairings reach >= 4.5:1 and focus indicators reach >= 3:1 in light and dark modes", () => {
@@ -186,10 +213,16 @@ describe("design tokens match the popup", () => {
         ["danger-text on danger-bg over surface-card", t["--danger-text"]!, t["--danger-bg"]!, t["--surface-card"]!],
         ["white on accent (primary/hero-cta)", "#ffffff", t["--accent"]!],
         ["white on accent-hover (primary:hover)", "#ffffff", t["--accent-hover"]!],
+        ["white on accent-active (primary:active/hero-cta:active)", "#ffffff", t["--accent-active"]!],
         ["white on ai (button.accent)", "#ffffff", t["--ai"]!],
+        ["white on ai-hover (button.accent:hover)", "#ffffff", t["--ai-hover"]!],
+        ["white on ai-active (button.accent:active)", "#ffffff", t["--ai-active"]!],
         ["white on danger-fill (button.danger:hover)", "#ffffff", t["--danger-fill"]!],
+        ["white on danger-active (button.danger:active)", "#ffffff", t["--danger-active"]!],
         ["white on kbd-bg over accent", "#ffffff", t["--kbd-bg"]!, t["--accent"]!],
         ["white on kbd-bg over accent-hover", "#ffffff", t["--kbd-bg"]!, t["--accent-hover"]!],
+        ["white on kbd-bg over accent-active", "#ffffff", t["--kbd-bg"]!, t["--accent-active"]!],
+        ["toast-text on toast-bg", t["--toast-text"]!, t["--toast-bg"]!],
       ];
 
       for (const [label, fg, bg, under] of textPairings) {
@@ -208,6 +241,12 @@ describe("design tokens match the popup", () => {
         ["accent-text focus on surface-card", t["--accent-text"]!, t["--surface-card"]!],
         ["ai-text focus on bg", t["--ai-text"]!, t["--bg"]!],
         ["ai-text focus on surface", t["--ai-text"]!, t["--surface"]!],
+        ["toast-bg on bg", t["--toast-bg"]!, t["--bg"]!],
+        ["toast-bg on surface", t["--toast-bg"]!, t["--surface"]!],
+        ["toast-bg on surface-card", t["--toast-bg"]!, t["--surface-card"]!],
+        ["toast-border on bg", t["--toast-border"]!, t["--bg"]!],
+        ["toast-border on surface", t["--toast-border"]!, t["--surface"]!],
+        ["toast-border on surface-card", t["--toast-border"]!, t["--surface-card"]!],
       ];
 
       for (const [label, fg, bg] of focusPairings) {
@@ -229,6 +268,44 @@ describe("design tokens match the popup", () => {
     expect(PAGE_CSS).toContain("background: var(--danger-fill);");
     expect(popup).toContain("background: var(--kbd-bg);");
     expect(PAGE_CSS).toContain("background: var(--kbd-bg);");
+  });
+
+  test("base button states use low-specificity :where() and button variants map hover/active to semantic tokens", () => {
+    for (const sheet of [popup, PAGE_CSS]) {
+      expect(sheet).toContain(":where(button)");
+      expect(sheet).toContain(":where(button:hover:not(:disabled))");
+      expect(sheet).toContain(":where(button:active:not(:disabled))");
+      expect(sheet).toContain("button.primary:active:not(:disabled)");
+      expect(sheet).toContain("background: var(--accent-active);");
+      expect(sheet).toContain("button.accent:hover:not(:disabled)");
+      expect(sheet).toContain("background: var(--ai-hover);");
+      expect(sheet).toContain("button.accent:active:not(:disabled)");
+      expect(sheet).toContain("background: var(--ai-active);");
+      expect(sheet).toContain("button.danger:active:not(:disabled)");
+      expect(sheet).toContain("background: var(--danger-active);");
+    }
+    expect(popup).toContain(".hero-cta:active:not(:disabled)");
+  });
+
+  test("toast and relevance bar fills use semantic tokens without hardcoded hex colors", () => {
+    const toastRule = /\.toast\s*\{([^}]*)\}/.exec(popup);
+    expect(toastRule).not.toBeNull();
+    expect(toastRule![1]).toContain("background: var(--toast-bg);");
+    expect(toastRule![1]).toContain("color: var(--toast-text);");
+    expect(toastRule![1]).toContain("border: 1px solid var(--toast-border);");
+    expect(toastRule![1]).not.toMatch(/#[0-9a-f]{3,6}/i);
+
+    const fillOkRule = /\.rel-bar-fill\.fill-ok\s*\{([^}]*)\}/.exec(popup);
+    expect(fillOkRule).not.toBeNull();
+    expect(fillOkRule![1]).toContain("var(--ok)");
+    expect(fillOkRule![1]).toContain("var(--ok-dark)");
+    expect(fillOkRule![1]).not.toMatch(/#[0-9a-f]{3,6}/i);
+
+    const fillRevRule = /\.rel-bar-fill\.fill-rev\s*\{([^}]*)\}/.exec(popup);
+    expect(fillRevRule).not.toBeNull();
+    expect(fillRevRule![1]).toContain("var(--rev)");
+    expect(fillRevRule![1]).toContain("var(--rev-dark)");
+    expect(fillRevRule![1]).not.toMatch(/#[0-9a-f]{3,6}/i);
   });
 });
 
@@ -272,7 +349,9 @@ describe("mountUi", () => {
     ui.notices.append(notice(doc, "Applied to Acme?", { label: "Yes", onClick: () => { clicked++; } }, { label: "No", onClick: noop }));
     expect(asNode(ui.dock).children.length).toBe(0);
     const n = asNode(ui.notices).children[0]!;
-    expect(n.getAttribute("role")).toBe("status");
+    expect(n.getAttribute("role")).toBeNull();
+    expect(asNode(ui.live).getAttribute("role")).toBe("status");
+    expect(asNode(ui.live).getAttribute("aria-live")).toBe("polite");
     n.walk().find(x => x.tagName === "button" && x.textContent === "Yes")!.click();
     expect(clicked).toBe(1);
   });
@@ -1180,6 +1259,18 @@ describe("scanControls", () => {
       expect(overlapped.length).toBe(3);
     } finally { pg.end(); }
   });
+
+  test("returns a visible WORDED_SELECTOR Next button even when more than 400 PRIMARY_SELECTOR nodes precede it", () => {
+    const pg = livePage();
+    try {
+      const submits = Array.from({ length: 450 }, (_, i) => btn("Submit " + i, 10, 5000 + i, 80, 20, "BUTTON", { type: "submit" }));
+      const next = btn("Next", 1100, 700, 120, 40, "BUTTON", { type: "button" });
+      pg.lists.primary.push(...submits);
+      pg.lists.worded.push(next);
+      const found = scan(pg);
+      expect(found).toEqual([{ box: { left: 1100, top: 700, right: 1220, bottom: 740 }, weight: PRIMARY_WEIGHT }]);
+    } finally { pg.end(); }
+  });
 });
 
 describe("primary passes cover every control the skipped secondary pass could rate primary", () => {
@@ -1282,6 +1373,63 @@ describe("scanBars and visibility lifecycle", () => {
       pg.end();
     }
   });
+
+  test("a layout shift with no DOM mutation (an image or frame loading, a transition or animation ending) wakes an idle dock", () => {
+    for (const type of ["load", "transitionend", "animationend"]) {
+      const pg = livePage();
+      const docListeners = new Map<string, Set<() => void>>();
+      const d = pg.doc as unknown as Record<string, unknown>;
+      d["addEventListener"] = (t: string, fn: () => void) => { (docListeners.get(t) ?? docListeners.set(t, new Set()).get(t)!).add(fn); };
+      d["removeEventListener"] = (t: string, fn: () => void) => { docListeners.get(t)?.delete(fn); };
+      try {
+        const ui = mountUi(pg.doc);
+        const p = panel(pg.doc, opts());
+        ui.dock.append(p.el);
+        asNode(p.el).rect = rectAt(884, 584, 380, 200);
+        pg.advance(32);
+        pg.advance(6000);
+        const idle = pg.queries.primary;
+        // The image above a Next button finished loading and pushed it under the dock: nothing in the DOM changed.
+        for (const f of [...(docListeners.get(type) ?? [])]) f();
+        pg.advance(SCROLL_CHECK_MS + 100);
+        expect({ type, scanned: pg.queries.primary > idle }).toEqual({ type, scanned: true });
+        ui.destroy();
+        expect({ type, left: docListeners.get(type)?.size ?? 0 }).toEqual({ type, left: 0 });
+      } finally { pg.end(); }
+    }
+  });
+
+  test("visible idle document runs zero scanBars or scanControls across SAFETY_MS ticks while detached host still destroys", () => {
+    const pg = livePage();
+    let barScans = 0;
+    const d = pg.doc as unknown as Record<string, unknown>;
+    d["elementsFromPoint"] = () => { barScans++; return []; };
+    try {
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      // Initial mount check runs once.
+      pg.advance(32);
+      expect(pg.queries.primary).toBe(1);
+      expect(barScans).toBeGreaterThan(0);
+
+      // Idle across multiple SAFETY_MS intervals: zero scanBars or scanControls calls.
+      const queriesBefore = pg.queries.primary;
+      const barsBefore = barScans;
+      pg.advance(6000);
+      expect(pg.queries.primary).toBe(queriesBefore);
+      expect(barScans).toBe(barsBefore);
+
+      // Removing the host still triggers ui.destroy() on the next SAFETY_MS tick.
+      ui.host.remove();
+      pg.advance(1600);
+      expect(pg.intervals.size).toBe(0);
+      expect(pg.listeners.get("scroll")?.size ?? 0).toBe(0);
+    } finally {
+      pg.end();
+    }
+  });
 });
 
 describe("accessible tooltips and closed shadow live region", () => {
@@ -1332,5 +1480,244 @@ describe("accessible tooltips and closed shadow live region", () => {
     expect(live.textContent).toBe("");
     ui.destroy();
   });
+
+  test("notice and noticeCard never set role=status on interactive cards", () => {
+    const { doc } = fakeDoc();
+    const n1 = asNode(notice(doc, "Applied?", { label: "Yes", onClick: noop }, { label: "No", onClick: noop }));
+    const n2 = asNode(noticeCard(doc, "Build resume?", [{ label: "Build", onClick: noop, primary: true }]));
+    expect(n1.getAttribute("role")).toBeNull();
+    expect(n2.getAttribute("role")).toBeNull();
+    expect(n1.walk().some(el => el.getAttribute("role") === "status")).toBe(false);
+    expect(n2.walk().some(el => el.getAttribute("role") === "status")).toBe(false);
+  });
+
+  test("createNoticeStack.put restores focus to matching button label or first enabled button when replacing a focused card", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const stack = createNoticeStack(() => ui.notices);
+
+    // 1. Focus on "Not now" -> replaced by a card that also has "Not now" -> restores focus to "Not now"
+    const card1 = noticeCard(doc, "Build a resume?", [
+      { label: "Build and attach", onClick: noop },
+      { label: "Not now", onClick: noop },
+    ]);
+    stack.put("resume", card1);
+    const notNow1 = asNode(card1).walk().find(n => n.tagName === "button" && n.textContent === "Not now")!;
+    asNode(ui.root).activeElement = notNow1;
+
+    const card2 = noticeCard(doc, "Build or attach recent?", [
+      { label: "Attach resume.pdf (chosen 2026-10-01)", onClick: noop, primary: true },
+      { label: "Build and attach", onClick: noop },
+      { label: "Not now", onClick: noop },
+    ]);
+    stack.put("resume", card2);
+    const notNow2 = asNode(card2).walk().find(n => n.tagName === "button" && n.textContent === "Not now")!;
+    const recent2 = asNode(card2).walk().find(n => n.tagName === "button" && n.textContent.startsWith("Attach"))!;
+    expect(notNow2.focused).toBe(1);
+    expect(recent2.focused).toBe(0);
+
+    // 2. Focus on "Build and attach" -> replaced by card without that label -> falls back to first enabled button
+    const build2 = asNode(card2).walk().find(n => n.tagName === "button" && n.textContent === "Build and attach")!;
+    asNode(ui.root).activeElement = build2;
+    const card3 = noticeCard(doc, "Attached resume.pdf", [
+      { label: "View resume", onClick: noop, primary: true },
+      { label: "Dismiss", onClick: noop },
+    ]);
+    stack.put("resume", card3);
+    const view3 = asNode(card3).walk().find(n => n.tagName === "button" && n.textContent === "View resume")!;
+    expect(view3.focused).toBe(1);
+
+    // 3. Replacement with all disabled buttons does not focus any disabled button
+    asNode(ui.root).activeElement = view3;
+    const card4 = noticeCard(doc, "Opening...", [
+      { label: "View resume", onClick: noop, disabled: true },
+      { label: "Dismiss", onClick: noop, disabled: true },
+    ]);
+    stack.put("resume", card4);
+    for (const b of asNode(card4).walk().filter(n => n.tagName === "button")) {
+      expect(b.focused).toBe(0);
+    }
+
+    // 4. Replacing an unfocused card never steals focus
+    asNode(ui.root).activeElement = null;
+    const card5 = noticeCard(doc, "Ready", [{ label: "View resume", onClick: noop }]);
+    stack.put("resume", card5);
+    expect(asNode(card5).walk().find(n => n.tagName === "button")!.focused).toBe(0);
+
+    ui.destroy();
+  });
+
+  test("PAGE_CSS includes WCAG 2.2 rules for button wrapping, disclosure chevron, focus-visible, 24px link-btn, rv-bar, and tokens", () => {
+    expect(PAGE_CSS).toContain("max-width: 100%; overflow-wrap: anywhere;");
+    expect(PAGE_CSS).toContain("details.card > summary::after {");
+    expect(PAGE_CSS).toContain("details.card[open] > summary::after { transform: rotate(45deg); }");
+    expect(PAGE_CSS).toContain("a.stitle:focus-visible");
+    expect(PAGE_CSS).toContain('.ssave input[type="checkbox"]:focus-visible');
+    expect(PAGE_CSS).toContain(".link-btn { min-width: 24px; min-height: 24px;");
+    expect(PAGE_CSS).toContain(".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }");
+    expect(PAGE_CSS).toContain("button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }");
+    expect(PAGE_CSS).toContain(".kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);");
+    expect(PAGE_CSS).toContain("details.card > summary::after, .stack { transition: none; }");
+  });
 });
+
+describe("computeTipPosition", () => {
+  test("places the tooltip above the target with a 6px gap using measured height", () => {
+    const pos = computeTipPosition(
+      { left: 120, top: 200, bottom: 236 },
+      { width: 280, height: 84 },
+      { width: 1280, height: 800 },
+    );
+    expect(pos).toEqual({ left: 120, top: 110 });
+    expect(pos.top + 84).toBe(194); // 6px clear of target top (200)
+  });
+
+  test("flips below the target when space above is smaller than the 10px viewport margin", () => {
+    const pos = computeTipPosition(
+      { left: 120, top: 70, bottom: 104 },
+      { width: 280, height: 80 },
+      { width: 1280, height: 800 },
+    );
+    // 70 - 80 - 6 = -16 < 10 -> flip to 104 + 6 = 110
+    expect(pos).toEqual({ left: 120, top: 110 });
+  });
+
+  test("clamps top inside the bottom viewport margin when flipped or near the bottom edge", () => {
+    const flippedOverflow = computeTipPosition(
+      { left: 100, top: 40, bottom: 760 },
+      { width: 280, height: 80 },
+      { width: 1280, height: 800 },
+    );
+    // 40 - 80 - 6 = -46 < 10 -> flips to 766; 766 + 80 > 790 -> clamped to 800 - 80 - 10 = 710
+    expect(flippedOverflow).toEqual({ left: 100, top: 710 });
+
+    const tinyViewport = computeTipPosition(
+      { left: 100, top: 20, bottom: 40 },
+      { width: 280, height: 100 },
+      { width: 1280, height: 60 },
+    );
+    // Viewport shorter than tooltip: bottom clamp would go negative, so top clamps to 10px margin
+    expect(tinyViewport).toEqual({ left: 100, top: 10 });
+  });
+
+  test("clamps left inside right edge at 320px width and inside left margin", () => {
+    const rightClamped = computeTipPosition(
+      { left: 900, top: 200, bottom: 236 },
+      { width: 320, height: 72 },
+      { width: 1000, height: 800 },
+    );
+    // 900 + 320 = 1220 > 990 -> 1000 - 320 - 10 = 670
+    expect(rightClamped).toEqual({ left: 670, top: 122 });
+
+    const leftClamped = computeTipPosition(
+      { left: -24, top: 200, bottom: 236 },
+      { width: 320, height: 72 },
+      { width: 1000, height: 800 },
+    );
+    expect(leftClamped).toEqual({ left: 10, top: 122 });
+  });
+
+  test("falls back to 260x64 defaults when measured tooltip dimensions are zero or non-finite", () => {
+    const zeroSize = computeTipPosition(
+      { left: 800, top: 200, bottom: 236 },
+      { width: 0, height: 0 },
+      { width: 1000, height: 800 },
+    );
+    // Fallback width=260 -> 1000 - 260 - 10 = 730; fallback height=64 -> 200 - 64 - 6 = 130
+    expect(zeroSize).toEqual({ left: 730, top: 130 });
+
+    const nanSize = computeTipPosition(
+      { left: 100, top: 200, bottom: 236 },
+      { width: Number.NaN, height: -5 },
+      { width: 1000, height: 800 },
+    );
+    expect(nanSize).toEqual({ left: 100, top: 130 });
+  });
+});
+
+describe("stack vertical scrolling and symmetric margins", () => {
+  test(".stack uses symmetric 16px viewport margins, vertical scrolling, and non-shrinking children", () => {
+    const stackBlock = blockAfter(PAGE_CSS, 0, ".stack {");
+    expect(stackBlock).toContain("width: min(380px, calc(100vw - 32px));");
+    expect(stackBlock).toContain("max-height: calc(100vh - 32px);");
+    expect(stackBlock).toContain("overflow-y: auto;");
+    expect(stackBlock).toContain("overscroll-behavior: contain;");
+    expect(stackBlock).toContain("pointer-events: none;");
+    expect(PAGE_CSS).toContain(".stack > * { pointer-events: auto; width: 100%; flex-shrink: 0; }");
+  });
+
+  test("narrow viewports keep symmetric 16px left and right margins in decideDock", () => {
+    for (const vw of [320, 360, 404]) {
+      const stackWidth = Math.min(380, vw - 32);
+      for (const corner of ["br", "bl", "tr", "tl"] as const) {
+        const d = decideDock({
+          viewport: { width: vw, height: 600 },
+          size: { width: stackWidth, height: 240 },
+          stackWidth,
+          controls: [],
+          bars: [],
+          current: corner,
+          dragged: null
+        });
+        expect(d.action).toBe("place");
+        if (d.action !== "place") continue;
+        expect(d.placement.right).toBe(16);
+        const left = vw - d.placement.right - stackWidth;
+        expect(left).toBe(16);
+      }
+    }
+  });
+
+  test("footprint clamps overflowing cards to the visible stack rect for decideDock and moveToCorner", () => {
+    const pg = livePage(1280, 500);
+    try {
+      const saved: Array<{ right: number; bottom: number }> = [];
+      const ui = mountUi(pg.doc, { setPos: p => { saved.push(p); } });
+      const n = notice(pg.doc, "Applied to Acme?", { label: "Yes", onClick: noop }, { label: "No", onClick: noop });
+      const p = panel(pg.doc, opts());
+      ui.notices.append(n);
+      ui.dock.append(p.el);
+      const stack = asNode(ui.root).children.find(c => (c.attrs.get("class") ?? "") === "stack")!;
+      // Stack is capped at calc(100vh - 32px) = 468px tall; children overflow vertically to 900px total.
+      stack.rect = rectAt(884, 16, 380, 468);
+      asNode(n).rect = rectAt(884, 16, 380, 84);
+      asNode(p.el).rect = rectAt(884, 108, 380, 808);
+      ui.drag(p.dragHandle, p.move);
+      const rulesText = (): string => asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+
+      // Auto-placement (decideDock) keeps the 16px bottom margin instead of clamping to 0 from unclipped overflow.
+      pg.advance(100);
+      expect(rulesText()).toContain("right: 16px; bottom: 16px;");
+
+      // Moving to top-right (br -> bl -> tr) keeps 16px top/bottom inset (500 - 468 - 16 = 16).
+      asNode(p.move).click(); // bl
+      asNode(p.move).click(); // tr
+      expect(saved).toEqual([
+        { right: 884, bottom: 16 },
+        { right: 16, bottom: 16 }
+      ]);
+
+      // Even when scrolled so children extend both above and below the stack box, footprint stays clamped to 468px.
+      asNode(n).rect = rectAt(884, -184, 380, 84);
+      asNode(p.el).rect = rectAt(884, -92, 380, 808);
+      asNode(p.move).click(); // tl
+      expect(saved[2]).toEqual({ right: 884, bottom: 16 });
+    } finally { pg.end(); }
+  });
+
+  test("footprint skips clamping when stack.getBoundingClientRect() has zero dimensions", () => {
+    const pg = livePage(1280, 800);
+    try {
+      const ui = mountUi(pg.doc);
+      const p = panel(pg.doc, opts());
+      ui.dock.append(p.el);
+      asNode(p.el).rect = rectAt(884, 584, 380, 200);
+      pg.lists.primary.push(btn("Next", 1150, 750, 100, 30));
+      pg.advance(100);
+      const rules = asNode(ui.root).children.filter(c => c.tagName === "style")[1]!.textContent;
+      expect(rules).toContain("right: 884px; bottom: 16px;");
+    } finally { pg.end(); }
+  });
+});
+
 

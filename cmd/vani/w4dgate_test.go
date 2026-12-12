@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/feedback"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
+	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
 
@@ -170,5 +176,201 @@ func TestW4dStatusSaysWhichPartsAreInUse(t *testing.T) {
 	}
 	if !strings.Contains(txt, "could not be used") {
 		t.Errorf("text status:\n%s", txt)
+	}
+}
+
+func w4dStratifiedResult() *rankfit.FitResult {
+	r := w4dResult()
+	r.Stratified = true
+	r.ScoredPairs = rankfit.MinScoredStratumPairs
+	r.ScoredItems = 16
+	r.ScoredGainLo = 0
+	r.ScoredGainHi = 0.05
+	r.Strata = []rankfit.StratumAccuracy{
+		{Stratum: rankfit.StratumDropped, Pairs: 250, FitAccuracy: 0.70, HandAccuracy: 0.58},
+		{Stratum: "mixed", Pairs: 100, FitAccuracy: 0.65, HandAccuracy: 0.60},
+		{Stratum: rankfit.StratumScored, Pairs: rankfit.MinScoredStratumPairs, FitAccuracy: 0.62, HandAccuracy: 0.62},
+	}
+	return r
+}
+
+// Stratified weights files must enforce scored-stratum non-regression and valid
+// scored-stratum accuracies in sharesGate, while keeping valid calibration and
+// surfacing the refusal reason in `vani status`.
+func TestW4dStratifiedSharesGateAndStatus(t *testing.T) {
+	if !w4dStratifiedResult().Beats() {
+		t.Fatalf("setup: stratified boundary result does not Beat: %s", w4dStratifiedResult().NoGainReason())
+	}
+	// Valid stratified result with boundary ScoredGainLo == 0 passes.
+	okCfg := gateFile(t, "ok-strat.json", rankfit.File{Shares: &gateShares, Report: &rankfit.Report{Weights: w4dStratifiedResult()}})
+	if w, _, warn, checked := rankWeightsChecked(okCfg); w == nil || w.Keyword <= jobinsight.DefaultWeights().Keyword || warn != "" || !checked {
+		t.Fatalf("valid stratified result refused: w=%+v warn=%q checked=%v", w, warn, checked)
+	}
+
+	cal := map[string]jobinsight.Calibration{"d1-ultra": {B: 1.5}}
+	hand := jobinsight.DefaultWeights()
+	for name, tc := range map[string]struct {
+		mod    func(*rankfit.FitResult)
+		reason string
+	}{
+		"missing scored stratum": {func(r *rankfit.FitResult) {
+			r.Strata = []rankfit.StratumAccuracy{{Stratum: rankfit.StratumDropped, Pairs: 350, FitAccuracy: 0.70, HandAccuracy: 0.58}}
+		}, "scored-stratum"},
+		"scored stratum regressed": {func(r *rankfit.FitResult) {
+			r.Strata[2].FitAccuracy, r.Strata[2].HandAccuracy = 0.58, 0.62
+		}, "scored-stratum"},
+		"scored gain interval below 0": {func(r *rankfit.FitResult) {
+			r.ScoredGainLo = -0.01
+		}, "scored-stratum"},
+		"scored accuracy above 1": {func(r *rankfit.FitResult) {
+			r.Strata[2].FitAccuracy, r.Strata[2].HandAccuracy = 1.2, 0.60
+		}, "scored-stratum"},
+		"scored accuracy negative": {func(r *rankfit.FitResult) {
+			r.Strata[2].FitAccuracy, r.Strata[2].HandAccuracy = -0.1, -0.2
+		}, "scored-stratum"},
+		"scored accuracy zero": {func(r *rankfit.FitResult) {
+			r.Strata[2].FitAccuracy, r.Strata[2].HandAccuracy = 0, 0
+		}, "scored-stratum"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := w4dStratifiedResult()
+			tc.mod(r)
+			cfg := gateFile(t, "w.json", rankfit.File{Shares: &gateShares, Calibration: cal, Report: &rankfit.Report{Weights: r}})
+			w, used, warn := rankWeights(cfg)
+			if w == nil || w.Keyword != hand.Keyword || w.Calibration["d1-ultra"].B != 1.5 {
+				t.Fatalf("shares used or calibration lost: %+v", w)
+			}
+			if used != "fitted 2026-10-18 (calibration only; shares refused)" || !strings.Contains(warn, w4dGateMsg) || !strings.Contains(warn, tc.reason) {
+				t.Errorf("used %q warn %q: want refusal containing %q", used, warn, tc.reason)
+			}
+		})
+	}
+
+	// Verify `vani status` surfaces the scored-stratum refusal while keeping calibration in use.
+	cfgPath, _ := setup(t)
+	mustCode(t, 0, "init")
+	reg := w4dStratifiedResult()
+	reg.Strata[2].FitAccuracy, reg.Strata[2].HandAccuracy = 0.55, 0.62
+	wCfg := gateFile(t, "reg.json", rankfit.File{Shares: &gateShares, Calibration: cal, Report: &rankfit.Report{Weights: reg}})
+	cfg := config.Default()
+	cfg.RankWeightsFile = wCfg.RankWeightsFile
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	txt, _ := mustCode(t, 0, "status")
+	if !strings.Contains(txt, "scored-stratum") || !strings.Contains(txt, "calibration only; shares refused") {
+		t.Errorf("status text missing scored-stratum refusal:\n%s", txt)
+	}
+}
+
+// `vani rankfit --part weights` prints the scored-stratum gain interval when
+// stratified and writes no weights file when the scored-stratum guard fails.
+func TestRankfitWeightsPrintsScoredIntervalAndBlocksRegression(t *testing.T) {
+	_, stateDir := setup(t)
+	fixedNow(t)
+	mustCode(t, 0, "init")
+
+	// Seed a stratified dataset where scored postings follow the hand weights
+	// (fit > coverage) while dropped postings strongly prefer coverage over fit,
+	// so pooled accuracy gains while StratumScored regresses.
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fits := []string{"strong_fit", "partial_fit", "adjacent"}
+	// The weight fit post-stratifies sampled judgments by the ledger's pool per
+	// audit cell, so the dropped cell is named as eval.AuditCell names a dropped
+	// record with no triage readings, and the ledger below gives it a pool far
+	// larger than the kept one (as on live data), which lets the dropped pairs
+	// carry the pooled accuracy.
+	droppedCell := eval.DroppedPrefix + "unknown:other"
+	var rows []feedback.Impression
+	addItem := func(id string, cov float64, fitIdx int, verdict, src string, p float64) {
+		in := jobinsight.Inputs{
+			RoleFit:     jobinsight.Slot{Value: fits[fitIdx], Answered: true, HasP: true, P: 0.9},
+			Coverage:    cov,
+			HasCoverage: true,
+			AgeKnown:    true,
+			AgeDays:     2,
+		}
+		k := posting.Key(id)
+		if err := s.Put(eval.Entry{Key: k, Labels: map[string]string{eval.WouldApply: verdict}, Source: src, PSelect: p}); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, feedback.Impression{
+			At: jobsT0, SlateID: "audit-reg", Surface: feedback.SurfaceAudit, Key: k, Position: len(rows) + 1,
+			Source: src, PSelect: p, Scores: feedback.ScoresOf(jobinsight.Score(in)),
+		})
+	}
+	// Scored stratum: RoleFit decides the verdict (hand weights get this right),
+	// while Coverage is anti-correlated with the verdict.
+	for i := range 90 {
+		switch i % 3 {
+		case 0:
+			addItem(fmt.Sprintf("gh:sc:%04d", i), 15, 0, "yes", "decile:5", 0.5)
+		case 1:
+			addItem(fmt.Sprintf("gh:sc:%04d", i), 50, 1, "maybe", "decile:5", 0.5)
+		default:
+			addItem(fmt.Sprintf("gh:sc:%04d", i), 85, 2, "no", "decile:5", 0.5)
+		}
+	}
+	// Dropped stratum (larger): Coverage decides the verdict while RoleFit is
+	// anti-correlated, so the fitted shares shift heavily onto Coverage.
+	for i := range 360 {
+		switch i % 3 {
+		case 0:
+			addItem(fmt.Sprintf("gh:dr:%04d", i), 90, 2, "yes", droppedCell, 0.5)
+		case 1:
+			addItem(fmt.Sprintf("gh:dr:%04d", i), 50, 1, "maybe", droppedCell, 0.5)
+		default:
+			addItem(fmt.Sprintf("gh:dr:%04d", i), 10, 0, "no", droppedCell, 0.5)
+		}
+	}
+	for len(rows) > 0 {
+		m := min(len(rows), feedback.MaxAppend)
+		if _, err := feedback.AppendImpressions(context.Background(), stateDir, rows[:m]); err != nil {
+			t.Fatal(err)
+		}
+		rows = rows[m:]
+	}
+
+	var evs []ledger.Event
+	pool := func(id string, st posting.Status) {
+		k := posting.Key(id)
+		evs = append(evs, ledger.Event{V: 1, At: jobsT0, Key: k, Status: st,
+			Posting: &posting.Posting{Key: k, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}})
+	}
+	for i := range 90 {
+		pool(fmt.Sprintf("gh:sc:%04d", i), posting.Scored)
+	}
+	for i := range 360 {
+		pool(fmt.Sprintf("gh:dr:%04d", i), posting.Dropped)
+	}
+	for i := range 1500 {
+		pool(fmt.Sprintf("gh:pool:%04d", i), posting.Dropped)
+	}
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.AppendBatch(context.Background(), evs); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	o, e := mustCode(t, 1, "rankfit", "--part", "weights")
+	if !strings.Contains(o, "scored-stratum gain interval") {
+		t.Errorf("output missing scored-stratum gain interval:\n%s", o)
+	}
+	if !strings.Contains(o, "no gain:") || !strings.Contains(o, "scored-stratum") {
+		t.Errorf("output missing scored-stratum no-gain reason:\n%s", o)
+	}
+	if !strings.Contains(e, errRankfitNoGain.Error()) {
+		t.Errorf("stderr %q does not contain errRankfitNoGain", e)
+	}
+	if _, err := os.Stat(weightsPath(stateDir)); !os.IsNotExist(err) {
+		t.Fatalf("weights file was written despite scored-stratum regression: %v", err)
 	}
 }

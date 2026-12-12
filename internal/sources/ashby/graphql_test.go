@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -395,7 +396,7 @@ func TestJobBoardFormFailureCircuitBreaker(t *testing.T) {
 		listJobs = append(listJobs, fmt.Sprintf(`{"id":"j%d","title":"Role %d"}`, i+1, i+1))
 	}
 	list := gqlList("["+strings.Join(listJobs, ",")+"]", "")
-	withFormCount, withoutFormCount := 0, 0
+	var withFormCount, withoutFormCount atomic.Int32
 	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
 		switch r.URL {
 		case boardURL:
@@ -413,10 +414,10 @@ func TestJobBoardFormFailureCircuitBreaker(t *testing.T) {
 				return srctest.Reply{}, false
 			}
 			if strings.Contains(req.Query, "applicationForm") {
-				withFormCount++
+				withFormCount.Add(1)
 				return srctest.Reply{Status: 200, Body: []byte(`{"errors":[{"message":"form field broken"}],"data":{"jobPosting":null}}`)}, true
 			}
-			withoutFormCount++
+			withoutFormCount.Add(1)
 			return srctest.Reply{Status: 200, Body: []byte(gqlDetail(jobJSON(req.Variables.ID, "Role", "Eng", "NYC", "Hybrid", "<p>Body</p>", "", true)))}, true
 		default:
 			return srctest.Reply{}, false
@@ -430,8 +431,8 @@ func TestJobBoardFormFailureCircuitBreaker(t *testing.T) {
 	if len(got) != total {
 		t.Fatalf("got %d postings, want %d", len(got), total)
 	}
-	if withFormCount != maxFormFailures || withoutFormCount != total {
-		t.Fatalf("withForm=%d withoutForm=%d, want %d and %d", withFormCount, withoutFormCount, maxFormFailures, total)
+	if gotWith, gotWithout := int(withFormCount.Load()), int(withoutFormCount.Load()); gotWith != maxFormFailures || gotWithout != total {
+		t.Fatalf("withForm=%d withoutForm=%d, want %d and %d", gotWith, gotWithout, maxFormFailures, total)
 	}
 }
 

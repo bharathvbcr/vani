@@ -51,7 +51,7 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 	// Rule 1: a link exactly one live ATS-keyed record carries. An employer-tier
 	// ATS posting beats a non-terminal, unprotected job-board record.
 	if found, ok := bruteURLClaim(p, existing); ok {
-		if weakKey(p.Key) || tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
+		if tierOfPosting(p.Key, p.SourceHost) >= identityTier(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
 			return found.Key, "same url", true
 		}
 	}
@@ -87,10 +87,17 @@ func bruteTwinOf(p posting.Posting, now time.Time, existing []ledger.Record) (po
 					if cur == "" {
 						continue
 					}
-					if rootRec, exists := byKey[cur]; !exists || rootRec.Status == posting.Dead {
+					rootRec, exists := byKey[cur]
+					if !exists || rootRec.Status == posting.Dead {
+						continue
+					}
+					if tierOfPosting(p.Key, p.SourceHost) < identityTier(cur, rootRec.Status, rootRec.Posting.SourceHost, p.Key, survivorPolicy{}) {
 						continue
 					}
 					return cur, "", true
+				}
+				if tierOfPosting(p.Key, p.SourceHost) < identityTier(r.Key, r.Status, r.Posting.SourceHost, p.Key, survivorPolicy{}) {
+					continue
 				}
 				return r.Key, "", true
 			}
@@ -154,9 +161,9 @@ func bruteSurvivor(p posting.Posting, now time.Time, fk posting.Key, existing []
 		at   time.Time
 		key  posting.Key
 	}
-	all := []ranked{{tierOf(p.Key), now, p.Key}}
+	all := []ranked{{tierOfPosting(p.Key, p.SourceHost), now, p.Key}}
 	for _, r := range cands {
-		all = append(all, ranked{identityTier(r.Key, r.Status, nil), r.FirstSeen, r.Key})
+		all = append(all, ranked{identityTier(r.Key, r.Status, r.Posting.SourceHost, p.Key, survivorPolicy{}), r.FirstSeen, r.Key})
 	}
 	slices.SortFunc(all, func(a, b ranked) int {
 		return cmp.Or(cmp.Compare(a.tier, b.tier), a.at.Compare(b.at), compareKeys(a.key, b.key))
@@ -165,11 +172,11 @@ func bruteSurvivor(p posting.Posting, now time.Time, fk posting.Key, existing []
 }
 
 func oracleMarkURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, existing []ledger.Record) (int, error) {
-	if weakKey(p.Key) || tierOf(p.Key) != tierEmployer {
+	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
 		return 0, nil
 	}
 	found, ok := bruteURLClaim(p, existing)
-	if !ok || tierOf(p.Key) >= identityTier(found.Key, found.Status, nil) {
+	if !ok || tierOfPosting(p.Key, p.SourceHost) >= identityTier(found.Key, found.Status, found.Posting.SourceHost, p.Key, survivorPolicy{}) {
 		return 0, nil
 	}
 	r, ok := l.Get(found.Key)

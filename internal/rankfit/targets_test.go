@@ -32,13 +32,17 @@ func TestTargets(t *testing.T) {
 		{At: at(3), Key: "gh:a:passed", Scores: sc(51)}, // newest impression's scores
 		{At: at(2), Key: "gh:a:passed", Scores: sc(49)},
 		{At: at(1), Key: "gh:a:saved", Scores: sc(60)},
-		{At: at(1), Key: "gh:a:skip", Scores: sc(70)},  // a skip labels nothing; shown, it is passed
+		{At: at(1), Key: "gh:a:skip", Scores: sc(70)},  // a skip never turns a digest/Jobs impression into a passed negative
 		{At: at(1), Key: "gh:a:maybe", Scores: sc(30)}, // a judgment takes the scores the owner was shown
 	}
-	m := map[posting.Key]marks.Mark{
-		"gh:a:saved": marks.Saved, "gh:a:applied": marks.Applied, "gh:a:hidden": marks.Hidden,
-		"gh:a:overrules": marks.Saved, "gh:a:skipsaved": marks.Saved, "gh:a:unshown": marks.None,
-		"gh:a:slotonly": marks.Hidden,
+	m := map[posting.Key]marks.Entry{
+		"gh:a:saved":     {Mark: marks.Saved, MarkedAt: at(1)},
+		"gh:a:applied":   {Mark: marks.Applied, MarkedAt: at(1)},
+		"gh:a:hidden":    {Mark: marks.Hidden, MarkedAt: at(1)},
+		"gh:a:overrules": {Mark: marks.Saved, MarkedAt: at(1)},
+		"gh:a:skipsaved": {Mark: marks.Saved, MarkedAt: at(1)},
+		"gh:a:unshown":   {Mark: marks.None},
+		"gh:a:slotonly":  {Mark: marks.Hidden, MarkedAt: at(1)},
 	}
 	got, c, err := Targets(labels, shown, m)
 	if err != nil {
@@ -59,7 +63,6 @@ func TestTargets(t *testing.T) {
 		"gh:a:skipsaved": {GradeYes, false, -1},
 		"gh:a:slotonly":  {GradeNo, false, -1},
 		"gh:a:passed":    {GradeNo, false, 51},
-		"gh:a:skip":      {GradeNo, false, 70},
 	}
 	if len(got) != len(wants) {
 		t.Fatalf("got %d targets, want %d: %+v", len(got), len(wants), got)
@@ -74,10 +77,13 @@ func TestTargets(t *testing.T) {
 			t.Errorf("%s: %+v (priority %v), want %+v", k, g, p, w)
 		}
 	}
+	if _, ok := got["gh:a:skip"]; ok {
+		t.Error("a skipped posting with an impression became a passed negative")
+	}
 	if _, ok := got["gh:a:unshown"]; ok {
 		t.Error("an unmarked posting nothing showed became a label")
 	}
-	if c != (TargetCounts{Yes: 1, Maybe: 1, No: 1, Saved: 3, Hidden: 2, Passed: 2, Skipped: 2}) || c.Judged() != 3 {
+	if c != (TargetCounts{Yes: 1, Maybe: 1, No: 1, Saved: 3, Hidden: 2, Passed: 1, Skipped: 2}) || c.Judged() != 3 {
 		t.Errorf("counts %+v", c)
 	}
 	if got, c, err := Targets(nil, nil, nil); err != nil || len(got) != 0 || c != (TargetCounts{}) {

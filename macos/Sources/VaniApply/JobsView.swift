@@ -40,9 +40,9 @@ struct JobsView: View {
             ActiveFiltersBar()
             HSplitView {
                 JobList()
-                    .frame(minWidth: 300, idealWidth: 380, maxWidth: 560)
+                    .frame(minWidth: 260, idealWidth: 340, maxWidth: 560)
                 JobDetail()
-                    .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxHeight: .infinity)
         }
@@ -73,20 +73,15 @@ struct JobsView: View {
                 FilterMenu()
                     .labelStyle(.titleAndIcon)
                 LocationMenu()
-                    .labelStyle(.titleAndIcon)
                 ExportMenu()
-                    .labelStyle(.titleAndIcon)
                 TriageTopMenu()
-                    .labelStyle(.titleAndIcon)
                 Toggle(isOn: $jobs.showInsights) {
                     Label("Insights", systemImage: "chart.dots.scatter")
                 }
                 .keyboardShortcut("i")
-                .labelStyle(.titleAndIcon)
                 .help("Charts over the roles in this list (⌘I)")
                 Button { jobs.reload() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r")
-                    .labelStyle(.titleAndIcon)
                     .help("Reload the list (⌘R)")
             }
         }
@@ -226,32 +221,46 @@ private struct ViewSwitcher: View {
     @Environment(JobsModel.self) private var jobs
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            capsuleBar(compact: false)
+            capsuleBar(compact: true)
+            ScrollView(.horizontal, showsIndicators: false) {
+                capsuleBar(compact: true)
+            }
+        }
+    }
+
+    private func capsuleBar(compact: Bool) -> some View {
         HStack(spacing: 2) {
-            ForEach(JobView.allCases) { v in tab(v) }
+            ForEach(JobView.allCases) { v in tab(v, compact: compact) }
         }
         .padding(2)
         .background(.quaternary.opacity(0.5), in: Capsule())
+        .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func tab(_ v: JobView) -> some View {
+    private func tab(_ v: JobView, compact: Bool) -> some View {
         let selected = jobs.view == v
         let n = JobListPresentation.count(jobs.page, v)
         let empty = n == 0
         return Button {
             jobs.view = v
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: JobBadge.symbol(for: v)).font(.caption)
+            HStack(spacing: compact ? 4 : 5) {
+                if !compact {
+                    Image(systemName: JobBadge.symbol(for: v)).font(.caption)
+                }
                 Text(v.title)
+                    .lineLimit(1)
                 if let n {
                     Text(n.formatted())
                         .font(.caption2.weight(.medium).monospacedDigit())
-                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .padding(.horizontal, compact ? 4 : 5).padding(.vertical, 1)
                         .background(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.16), in: Capsule())
                 }
             }
             .foregroundStyle(selected ? Color.primary : (empty ? Color.secondary.opacity(0.55) : Color.secondary))
-            .padding(.horizontal, 10).padding(.vertical, 4)
+            .padding(.horizontal, compact ? 7 : 10).padding(.vertical, 4)
             .background {
                 if selected { Capsule().fill(.background).shadow(color: .black.opacity(0.12), radius: 1, y: 0.5) }
             }
@@ -861,15 +870,12 @@ private struct ActiveFiltersBar: View {
                     ForEach(filterChips) { chip in
                         HStack(spacing: 4) {
                             Text(chip.label)
-                            Button {
+                            AccessibleIconButton("Remove filter: \(chip.label)", systemImage: "xmark") {
                                 chip.remove()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8, weight: .bold))
                             }
+                            .font(.system(size: 8, weight: .bold))
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
-                            .help("Remove filter: \(chip.label)")
                         }
                         .font(.caption)
                         .padding(.horizontal, 7)
@@ -1297,11 +1303,11 @@ private struct JobList: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let warning {
-                // The same yellow-triangle label Insights shows for this warning.
+                // The same warning-triangle label Insights shows for this warning.
                 Label {
                     Text(verbatim: warning)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 .font(.caption)
                 .lineLimit(2)
@@ -1326,7 +1332,7 @@ private struct JobList: View {
                             .help("The list is capped at \(page.shown) roles; \(page.total) match. Search or filter to see the rest.")
                     }
                     if page.torn == true {
-                        StatePill(symbol: "arrow.triangle.2.circlepath", text: "A run is writing: refresh soon", tint: .yellow)
+                        StatePill(symbol: "arrow.triangle.2.circlepath", text: "A run is writing: refresh soon", tint: .warning)
                     }
                 }
             }
@@ -1352,7 +1358,7 @@ private struct JobList: View {
                     Text(verbatim: String(err.prefix(180)))
                         .lineLimit(2)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 .help(err)
             }
@@ -1362,8 +1368,10 @@ private struct JobList: View {
             Spacer()
             if let ledger = page.ledger {
                 // A count vani did not send is unknown, not zero postings.
+                let ledgerLabel = page.records.map { "Reading \(ledger) (\($0) postings)" } ?? "Reading \(ledger)"
                 Image(systemName: "externaldrive")
-                    .help(page.records.map { "Reading \(ledger) (\($0) postings)" } ?? "Reading \(ledger)")
+                    .accessibilityLabel(ledgerLabel)
+                    .help(ledgerLabel)
             }
         }
         .font(.caption)
@@ -1580,6 +1588,7 @@ func copyJobDetailsToPasteboard(job: Job, description: String? = nil) {
 private struct JobMenu: View {
     @Environment(ExclusionsEditor.self) private var exclusions
     @Environment(JobsModel.self) private var jobs
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     let job: Job
 
     var body: some View {
@@ -1617,7 +1626,18 @@ private struct JobMenu: View {
         // Exclude postings. Roles you saved, applied to or hid stay.
         if !job.company.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Button("Exclude \u{201C}\(job.company)\u{201D}", systemImage: "nosign") {
-                Task { await jobs.excludeCompany(of: job, using: exclusions) }
+                let request = DestructiveActionRequest(
+                    title: "Exclude \u{201C}\(job.company)\u{201D}?",
+                    message: "Jobs will hide unmarked roles from \(job.company) and future runs will drop them. Roles you saved, applied to, or hid will stay.",
+                    confirmLabel: "Exclude Company"
+                ) {
+                    await jobs.excludeCompany(of: job, using: exclusions, feedback: feedback)
+                }
+                if let feedback {
+                    feedback.confirm(request)
+                } else {
+                    Task { await jobs.excludeCompany(of: job, using: exclusions) }
+                }
             }
             .help("Add this company to Settings › Exclude postings: Jobs hides its roles and the next run drops them.")
         }
@@ -1672,7 +1692,6 @@ private struct JobDetailContent: View {
     @Environment(JobsModel.self) private var jobs
     let job: Job
     @State private var copiedDetails = false
-    @State private var copiedTitle = false
     // While the note has focus, ⌘⌫ and ⌘S belong to the note, not to Hide and Save.
     @State private var noteFocused = false
     /// Tracks whether the header card has scrolled out of view without redrawing this view.
@@ -1806,21 +1825,7 @@ private struct JobDetailContent: View {
                 Text(verbatim: job.title)
                     .font(.title2.bold())
                     .textSelection(.enabled)
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(job.title, forType: .string)
-                    copiedTitle = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(1500))
-                        copiedTitle = false
-                    }
-                } label: {
-                    Image(systemName: copiedTitle ? "checkmark" : "doc.on.doc")
-                        .foregroundStyle(copiedTitle ? .green : .secondary)
-                }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
-                .help("Copy job title")
+                AccessibleCopyButton("Copy job title", text: job.title)
             }
             Text(verbatim: [job.company, job.whereLabel ?? "", job.department ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                 .foregroundStyle(.secondary)
@@ -1914,6 +1919,8 @@ private struct JobDetailContent: View {
             }
             .menuIndicator(.hidden)
             .fixedSize()
+            .accessibilityLabel("More actions")
+            .accessibilityValue(copiedDetails ? "Copied details" : "")
             .help("More: Hide (⌘⌫), Copy Details (⇧⌘C), Copy Title, Description or Link, Share")
         }
         .controlSize(.large)
@@ -1950,7 +1957,7 @@ private struct JobDetailContent: View {
         .help("Record whether you would apply to this posting, for the weekly audit")
         if let pending, state == nil {
             // No keyboard shortcuts here: bare digits would fire while typing in the search field.
-            HStack(spacing: 6) {
+            WrapLayout(spacing: 6) {
                 Text("\(pending.title): what kept it from a yes?").font(.callout).foregroundStyle(.secondary)
                 ForEach(AuditReason.allCases, id: \.self) { r in
                     Button(r.title) { Task { await jobs.giveWouldApplyReason(job.key, r) } }
@@ -1962,8 +1969,8 @@ private struct JobDetailContent: View {
                     .controlSize(.small)
                 Button("Cancel", role: .cancel) { jobs.cancelWouldApplyReason(job.key) }
                     .controlSize(.small)
-                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(busy)
         }
     }
@@ -1982,6 +1989,7 @@ private struct JobDetailContent: View {
         }
         .buttonStyle(.bordered)
         .tint(active ? JobBadge.tint(for: mark) : nil)
+        .accessibilitySelectable(active)
     }
 
     /// Relevance, priority and freshness, with what each rests on.
@@ -2778,15 +2786,6 @@ private struct StatePill: View {
     }
 }
 
-extension View {
-    /// The rounded secondary card Home uses.
-    func cardStyle(padding: CGFloat = 14) -> some View {
-        self.padding(padding)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
-    }
-}
-
 private struct JobBadge: View {
     let mark: JobMark?
 
@@ -2821,8 +2820,8 @@ private struct JobBadge: View {
 
     static func tint(for mark: JobMark) -> Color {
         switch mark {
-        case .saved: .yellow
-        case .applied: .green
+        case .saved: .saved
+        case .applied: .applied
         case .hidden: .gray
         }
     }
@@ -2862,53 +2861,5 @@ private struct ScoreBar: View {
         case 35...: .accentColor
         default: .secondary
         }
-    }
-}
-
-/// Lays chips out in rows, wrapping at the proposed width.
-struct WrapLayout: Layout {
-    var spacing: CGFloat = 4
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(proposal.width ?? .infinity, subviews)
-        let width = rows.map(\.width).max() ?? 0
-        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
-        return CGSize(width: width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in arrange(bounds.width, subviews) {
-            var x = bounds.minX
-            for i in row.items {
-                let size = subviews[i].sizeThatFits(.unspecified)
-                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-                x += size.width + spacing
-            }
-            y += row.height + spacing
-        }
-    }
-
-    private struct Row {
-        var items: [Int] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func arrange(_ maxWidth: CGFloat, _ subviews: Subviews) -> [Row] {
-        var rows: [Row] = [Row()]
-        for i in subviews.indices {
-            let size = subviews[i].sizeThatFits(.unspecified)
-            let needed = rows[rows.count - 1].items.isEmpty ? size.width : rows[rows.count - 1].width + spacing + size.width
-            if needed > maxWidth, !rows[rows.count - 1].items.isEmpty {
-                rows.append(Row())
-            }
-            var r = rows[rows.count - 1]
-            r.width = r.items.isEmpty ? size.width : r.width + spacing + size.width
-            r.height = max(r.height, size.height)
-            r.items.append(i)
-            rows[rows.count - 1] = r
-        }
-        return rows.filter { !$0.items.isEmpty }
     }
 }

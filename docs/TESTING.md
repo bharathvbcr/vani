@@ -66,8 +66,10 @@ failed), and more Go parallelism: `-p 18` panicked once in Manvi's locked-memory
 
 ## The Jobs tab UI tests
 
-`macos/Tests/VaniApplyUITests` has three classes that drive a second process (`JobsTabHost`) through the
-accessibility API: `JobsGapsPanelTests`, `JobsControlsTests`, `JobsBackToTopTests`. Their windows are now fully
+`macos/Tests/VaniApplyUITests` has classes that drive a second process (`JobsTabHost`) through the
+accessibility API: `JobsGapsPanelTests`, `JobsControlsTests`, `JobsBackToTopTests`, `JobsTabInvisibleTests`,
+`AccessibilityRegressionTests`. Each is named in `WINDOW_TESTS` in `scripts/test.sh`;
+`TestTestScriptWindowTestsCoverEveryJobsTabSessionClass` fails when a class that constructs a `JobsTabSession` is not. Their windows are now fully
 transparent (and kept out of window cycling and Spaces), so nothing is drawn. But macOS makes the host the active
 app: in the last 12 runs of the focus test it did every time; earlier in the same session the same test passed in
 1 of 1, 6 of 10 and 7 of 10 runs with different code and machine state, and one `fresh --ui` run late in the work

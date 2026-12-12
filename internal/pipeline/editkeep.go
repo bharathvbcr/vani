@@ -97,7 +97,7 @@ func keepAcrossEdit(rec ledger.Record, cur posting.Posting) (string, bool) {
 func keptEvent(rec ledger.Record, p posting.Posting, hash string, now time.Time, score string) ledger.Event {
 	ann := keptAnnotations(rec, score)
 	ann[DescHashKey] = hash
-	return ledger.Event{V: ledger.SchemaVersion, At: now, Key: p.Key, Status: rec.Status, Posting: &p,
+	return ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: rec.Status, Posting: &p,
 		Annotations: ann, Reason: "changed (kept)"}
 }
 

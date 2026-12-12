@@ -218,3 +218,46 @@ func TestReaderAgreementBoundsDistinctValues(t *testing.T) {
 		t.Errorf("%d rows, %d counted: %+v", len(rows), total, rows)
 	}
 }
+
+func TestReaderAgreementSeparatesSparedSeniorityFromMismatchDomain(t *testing.T) {
+	labels := map[posting.Key]Entry{
+		"gh:m:1": judged("yes", "decile:9"),
+		"gh:m:2": judged("no", "decile:2"),
+		"gh:m:3": judged("no", "decile:1"),
+	}
+	mk := func(k posting.Key, rf, sen string) ledger.Record {
+		return ledger.Record{Key: k, Annotations: map[string]string{
+			"triage.role_fit":          rf,
+			"triage.role_fit.reading":  "answered",
+			"triage.role_fit.backend":  "d1-ultra",
+			"triage.seniority":         sen,
+			"triage.seniority.reading": "answered",
+			"triage.seniority.backend": "d1-ultra",
+		}}
+	}
+	recs := []ledger.Record{
+		mk("gh:m:1", "mismatch_seniority", "senior"),  // spared
+		mk("gh:m:2", "mismatch_seniority", "manager"), // unspared
+		mk("gh:m:3", "mismatch_domain", "senior"),     // domain
+	}
+	a := BuildReaderAgreement(labels, recs, nil, TeacherProxyMissing, Names{SparedSeniority: []string{"mid", "senior"}})
+	if len(a.Readers) != 1 {
+		t.Fatalf("readers = %+v", a.Readers)
+	}
+	r := a.Readers[0]
+	if r.SparedMismatchSeniority == nil || *r.SparedMismatchSeniority != (ReaderCell{Value: "spared_mismatch_seniority", Yes: 1}) {
+		t.Errorf("spared mismatch: %+v", r.SparedMismatchSeniority)
+	}
+	if r.UnsparedMismatchSeniority == nil || *r.UnsparedMismatchSeniority != (ReaderCell{Value: "unspared_mismatch_seniority", No: 1}) {
+		t.Errorf("unspared mismatch: %+v", r.UnsparedMismatchSeniority)
+	}
+	if r.MismatchDomain == nil || *r.MismatchDomain != (ReaderCell{Value: "mismatch_domain", No: 1}) {
+		t.Errorf("domain mismatch: %+v", r.MismatchDomain)
+	}
+	md := a.Markdown()
+	for _, want := range []string{"mismatch separation | yes | maybe | no", "spared_mismatch_seniority | 1 | 0 | 0", "unspared_mismatch_seniority | 0 | 0 | 1", "mismatch_domain | 0 | 0 | 1"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q:\n%s", want, md)
+		}
+	}
+}

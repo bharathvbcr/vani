@@ -27,6 +27,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/avature"
 	"github.com/bharathvbcr/Vani/internal/sources/dice"
 	"github.com/bharathvbcr/Vani/internal/sources/eightfold"
+	"github.com/bharathvbcr/Vani/internal/sources/icims"
+	"github.com/bharathvbcr/Vani/internal/sources/jazzhr"
 	"github.com/bharathvbcr/Vani/internal/sources/oraclehcm"
 	"github.com/bharathvbcr/Vani/internal/sources/rippling"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
@@ -292,7 +294,7 @@ func oracleFake() fake {
 }
 
 func all() []fake {
-	return []fake{workdayFake(), eightfoldFake(), appleFake(), smartrecruitersFake(), avatureFake(), oracleFake(), talentbrewFake(), ripplingFake(), diceFake()}
+	return []fake{workdayFake(), eightfoldFake(), appleFake(), smartrecruitersFake(), avatureFake(), oracleFake(), talentbrewFake(), ripplingFake(), diceFake(), icimsFake(), jazzhrFake()}
 }
 
 // ---- rippling ----
@@ -536,6 +538,88 @@ func diceFake() fake {
 	}}
 }
 
+// ---- icims ----
+
+func icimsFake() fake {
+	return fake{"icims", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		const host = "careers-acme.icims.com"
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			switch u.Path {
+			case "/robots.txt":
+				return ok("User-agent: *\nDisallow: /jobs/login\n"), true
+			case "/sitemap.xml":
+				var b strings.Builder
+				b.WriteString(`<?xml version="1.0" encoding="utf-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
+				for i := 0; i < n; i++ {
+					fmt.Fprintf(&b, `<url><loc>https://%s/jobs/%d/role-%d/job</loc></url>`, host, 1000+i, i)
+				}
+				b.WriteString(`</urlset>`)
+				return ok(b.String()), true
+			}
+			var id, i int
+			if _, err := fmt.Sscanf(u.Path, "/jobs/%d/role-%d/job", &id, &i); err != nil || i < 0 || i >= n {
+				return srctest.Reply{}, false
+			}
+			if rp, hit := bad[i]; hit {
+				return rp, true
+			}
+			return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"R%d","description":"<p>d</p>","datePosted":"2026-12-01","hiringOrganization":{"name":"Acme"}}</script></head></html>`, i)), true
+		})
+		s, err := icims.NewWith(d, icims.Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st icims.Stats) { rep.add(st.Listed, st.Gone) },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, sources.Board{ATS: posting.ICIMS, Token: "careers-acme", Company: "Acme"}, rep
+	}}
+}
+
+// ---- jazzhr ----
+
+func jazzhrFake() fake {
+	return fake{"jazzhr", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		const host = "acme.applytojob.com"
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			switch u.Path {
+			case "/robots.txt":
+				return ok("User-agent: *\nDisallow: /cb\n"), true
+			case "/apply":
+				var b strings.Builder
+				b.WriteString(`<html><body><ul>`)
+				for i := 0; i < n; i++ {
+					fmt.Fprintf(&b, `<li><a href="https://%s/apply/job%04d/Role-%d">R%d</a></li>`, host, i, i, i)
+				}
+				b.WriteString(`</ul></body></html>`)
+				return ok(b.String()), true
+			}
+			var i, slugI int
+			if _, err := fmt.Sscanf(u.Path, "/apply/job%04d/Role-%d", &i, &slugI); err != nil || i < 0 || i >= n {
+				return srctest.Reply{}, false
+			}
+			if rp, hit := bad[i]; hit {
+				return rp, true
+			}
+			return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"R%d","description":"<p>d</p>","datePosted":"2026-12-01","hiringOrganization":{"name":"Acme"}}</script></head></html>`, i)), true
+		})
+		s, err := jazzhr.NewWith(d, jazzhr.Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st jazzhr.Stats) { rep.add(st.Listed, st.Gone) },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, sources.Board{ATS: posting.JazzHR, Token: "acme", Company: "Acme"}, rep
+	}}
+}
+
 func notFound() srctest.Reply { return srctest.Reply{Status: http.StatusNotFound, Body: []byte("{}")} }
 
 func goneSet(k int) map[int]srctest.Reply {
@@ -613,6 +697,11 @@ func TestNotGoneParity(t *testing.T) {
 			"htmlpage":  ok("<html><body>404 Page Not Found</body></html>"),
 		} {
 			t.Run(f.name+"/"+name, func(t *testing.T) {
+				if name == "410" && (f.name == "icims" || f.name == "jazzhr") {
+					// Live classic iCIMS and JazzHR portals return HTTP 410 Gone
+					// for closed job details, so 410 is intentionally treated as gone.
+					return
+				}
 				s, b, r := f.build(t, 20, map[int]srctest.Reply{5: rep})
 				ps, err := s.List(context.Background(), b)
 				switch {

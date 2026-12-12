@@ -1,6 +1,10 @@
 package jobinsight
 
-import "math"
+import (
+	"math"
+
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+)
 
 // Score is the one owner of how a posting is ordered for a person: the Jobs
 // views' default and priority sorts, the Mac app's Home list (which reads
@@ -51,9 +55,17 @@ const MaxCalibrationCoef = 50.0
 // calibrationPClamp keeps logit(p) finite for a reading of p 0 or 1.
 const calibrationPClamp = 1e-6
 
-// Valid reports whether c can be used: both coefficients finite and bounded.
+// CalibrationKey identifies a slot-specific calibration by backend and triage
+// slot name (one of jdtriage.Slots).
+type CalibrationKey struct {
+	Backend string
+	Slot    string
+}
+
+// Valid reports whether c can be used: both coefficients finite, A non-negative
+// (no confidence inversion), and both bounded by MaxCalibrationCoef.
 func (c Calibration) Valid() bool {
-	return finite(c.A) && finite(c.B) && math.Abs(c.A) <= MaxCalibrationCoef && math.Abs(c.B) <= MaxCalibrationCoef
+	return finite(c.A) && finite(c.B) && c.A >= 0 && c.A <= MaxCalibrationCoef && math.Abs(c.B) <= MaxCalibrationCoef
 }
 
 // Conf is the calibrated confidence of an answered reading with probability p
@@ -117,6 +129,10 @@ type CompanyMarks struct {
 // posting nothing is known about; every field is optional.
 type Inputs struct {
 	RoleFit Slot
+	// DomainFit is the additive, seniority-free domain_fit slot reading.
+	// BlendOf reads it only when Weights.UseDomainFit is true, falling back to
+	// RoleFit when absent, unanswered, or malformed.
+	DomainFit Slot
 	// Seniority is the seniority slot's reading. Only
 	// Weights.SpareSeniorityMismatch reads it: a mismatch_seniority role_fit at
 	// a spared level is not a mismatch.
@@ -169,6 +185,12 @@ type Inputs struct {
 	// the guess is held at Weights.NeutralFresh and does not age. A date the board
 	// gave (FromPosted) still counts.
 	AgeNeutral bool
+	// UndatedBoard is true when NewRankContext detected that this posting's board
+	// omits posted dates. When AgeKnown is false, SeenKnown is true, and
+	// AgeNeutral is false, Score uses a gentler assumed initial age
+	// (undatedBoardHalfLives) instead of unknownAgeHalfLives while still ageing
+	// from SeenDays. AgeNeutral takes precedence over UndatedBoard.
+	UndatedBoard bool
 
 	// KBMatch is a language model's read of whether the posting's work is the
 	// work in the owner's knowledge base (one of KBMatchOrder). Only the postings
@@ -265,10 +287,14 @@ type Weights struct {
 	UnknownPrior float64
 	// AnsweredConf is the confidence of an answered reading with no decision-model p.
 	AnsweredConf float64
-	// Calibration, keyed by Slot.Backend, replaces AnsweredConf and the raw p
-	// for the backends it names (a rank weights file's Platt fits). A backend
-	// it does not name, or cannot read, keeps the rule above.
+	// Calibration, keyed by Slot.Backend, holds backend-level triage fallback
+	// calibrations (a rank weights file's pooled Platt fits). It is consulted
+	// only for known triage slots (jdtriage.Slots) when SlotCalibration has no
+	// curve for (backend, slot), never for KBMatch or other non-triage slots.
 	Calibration map[string]Calibration
+	// SlotCalibration, keyed by (Slot.Backend, slot), holds slot-specific Platt
+	// calibrations. Weights.calibrated checks it before falling back to Calibration.
+	SlotCalibration map[CalibrationKey]Calibration
 	// DisagreeConf multiplies a reading's confidence when the shadow
 	// backend disagreed, unless that shadow was ShadowEscalate.
 	DisagreeConf float64
@@ -287,6 +313,22 @@ type Weights struct {
 	// nothing. Empty (the default) spares nothing. It only loosens: a spared
 	// posting can rank higher, never lower, and nothing is dropped by it.
 	SpareSeniorityMismatch []string
+	// UseDomainFit switches BlendOf to read Inputs.DomainFit as the additive fit
+	// signal and gate only on mismatch_domain, leaving level gating to seniority
+	// penalties. When Inputs.DomainFit is absent, unanswered, or malformed,
+	// BlendOf falls back to Inputs.RoleFit. False (the default) preserves
+	// bit-for-bit parity with role_fit scoring.
+	UseDomainFit bool
+	// NeutralizeSparedFit, when true alongside SpareSeniorityMismatch, zeroes
+	// the fit part's nominal weight (w.Fit -> 0) for spared mismatch_seniority
+	// postings instead of leaving that 0.30 share in the denominator as an
+	// unknown part. That prevents MatchShrink and relevanceShrink from pulling
+	// spared engineering postings toward UnknownPrior and lets title, coverage,
+	// semantic, and keyword signals carry the blend without inverted fit
+	// ordering against non-engineering roles. Off by default; display-only
+	// (Rule 7). It applies on the role_fit path only: a posting scored on
+	// domain_fit (UseDomainFit) is never spared.
+	NeutralizeSparedFit bool
 	// ExcludedTitle and UnsureGate are the gates for an excluded title and
 	// an unsure triage.
 	ExcludedTitle, UnsureGate float64
@@ -343,6 +385,16 @@ func (w Weights) fitValue(v string) (val float64, ok bool) {
 	return 0, false
 }
 
+// domainFitValue is domain_fit option v's value under w; ok is false for
+// mismatch_seniority or any option outside domain_fit's four seniority-free
+// values.
+func (w Weights) domainFitValue(v string) (val float64, ok bool) {
+	if v == mismatchSeniority {
+		return 0, false
+	}
+	return w.fitValue(v)
+}
+
 // KBMatchOrder is the kb_match options from closest to the owner's work to
 // furthest; kbMatchValues gives each a value in this order. internal/decide/kbmatch
 // asks the question with exactly these options.
@@ -375,6 +427,10 @@ const (
 const relevanceShrink = 0.10
 
 // Score ranks in by DefaultWeights.
+//
+// Deprecated: Score ignores fitted weights, Platt calibration, and marks.
+// Production code must score via RankContext.ScoreOf or RankContext.OrderOf
+// (or ScoreWith with explicit Weights).
 func Score(in Inputs) Result { return ScoreWith(in, DefaultWeights()) }
 
 // DefaultWeights are the shipped constants.
@@ -405,12 +461,30 @@ func DefaultWeights() Weights {
 // freshness at 0.35 + 0.65*0.50 = 0.675 at the default floor.
 const unknownAgeHalfLives = 1.0
 
+// undatedBoardHalfLives is the gentler assumed age, in half-lives, for an
+// initial-crawl posting on a board detected as omitting posted dates: 2^-0.75
+// puts its day-0 freshness at 0.35 + 0.65*0.595 = 0.736 at the default floor,
+// strictly below same-day dated (1.0) and DefaultNeutralFresh (0.78), above
+// unknownAgeHalfLives (0.675), while still decaying monotonically as SeenDays
+// grows.
+const undatedBoardHalfLives = 0.75
+
 // finite reports whether v is neither NaN nor infinite.
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
+// isTriageSlot reports whether slot is one of jdtriage.Slots.
+func isTriageSlot(slot string) bool {
+	for _, sl := range jdtriage.Slots {
+		if sl.Name == slot {
+			return true
+		}
+	}
+	return false
+}
+
 // conf is how far a slot's reading is trusted, in [0,1].
-func (w Weights) conf(s Slot) float64 {
-	c, calibrated := w.calibrated(s)
+func (w Weights) conf(slot string, s Slot) float64 {
+	c, calibrated := w.calibrated(slot, s)
 	switch {
 	case calibrated:
 	case s.HasP && finite(s.P):
@@ -424,11 +498,19 @@ func (w Weights) conf(s Slot) float64 {
 	return c
 }
 
-// calibrated is s's confidence under its backend's Calibration; ok is false
-// when there is none for it or it cannot read s.
-func (w Weights) calibrated(s Slot) (float64, bool) {
+// calibrated is s's confidence under its (backend, slot) Calibration, falling
+// back to the backend-level triage Calibration only for known triage slots
+// (jdtriage.Slots). At most two map lookups run on the scoring path; KBMatch
+// and other non-triage slots never read triage calibration.
+func (w Weights) calibrated(slot string, s Slot) (float64, bool) {
+	if !s.Answered || s.Backend == "" || !isTriageSlot(slot) {
+		return 0, false
+	}
+	if cal, ok := w.SlotCalibration[CalibrationKey{Backend: s.Backend, Slot: slot}]; ok {
+		return cal.Conf(s.P, s.HasP)
+	}
 	cal, ok := w.Calibration[s.Backend]
-	if !ok || !s.Answered || s.Backend == "" {
+	if !ok {
 		return 0, false
 	}
 	return cal.Conf(s.P, s.HasP)

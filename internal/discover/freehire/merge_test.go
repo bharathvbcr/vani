@@ -67,14 +67,14 @@ func TestMergeCountsAResultOnceAndCreditsEverySearch(t *testing.T) {
 	gamma2 := titled("greenhouse", "gamma:2", "https://boards.greenhouse.io/gamma/jobs/2", "Gamma", "Rust Engineer")
 	gamma3 := titled("greenhouse", "gamma:3", "https://boards.greenhouse.io/gamma/jobs/3", "Gamma", "Systems Engineer")
 	wd := titled("workday", "w1", "https://r1rcm.wd1.myworkdayjobs.com/en-US/R1RCM/job/X/Inference-Engineer_R1", "R1", "Inference Engineer")
-	jazz := titled("jazzhr", "j1", "https://acme.applytojob.com/apply/j1", "Jazz", "Inference Engineer")
+	loxo := titled("loxo", "l1", "https://acme.app.loxo.co/job/l1", "LoxoCo", "Inference Engineer")
 
 	m := merge([]Hit{
-		{Search: "Inference", Jobs: []Job{acme1, beta, wd, jazz}},
-		{Search: "Rust", Jobs: []Job{acme1, gamma1, gamma2, gamma3, wd, jazz}},
+		{Search: "Inference", Jobs: []Job{acme1, beta, wd, loxo}},
+		{Search: "Rust", Jobs: []Job{acme1, gamma1, gamma2, gamma3, wd, loxo}},
 		{Search: "LLM", Jobs: []Job{acme2}},
 	})
-	// acme1, wd and jazz were each found twice.
+	// acme1, wd and loxo were each found twice.
 	if m.Repeated != 3 || m.Distinct != 8 {
 		t.Errorf("distinct %d repeated %d, want 8 and 3", m.Distinct, m.Repeated)
 	}
@@ -115,7 +115,7 @@ func TestMergeCountsAResultOnceAndCreditsEverySearch(t *testing.T) {
 	for _, u := range m.Unreadable {
 		total += u.Count
 	}
-	if total != m.Distinct || !slices.Contains(m.Unreadable, Unreadable{Source: "jazzhr", Reason: ReasonNoAdapter, Count: 1}) {
+	if total != m.Distinct || !slices.Contains(m.Unreadable, Unreadable{Source: "loxo", Reason: ReasonNoAdapter, Count: 1}) {
 		t.Errorf("accounted %d of %d; unreadable %+v", total, m.Distinct, m.Unreadable)
 	}
 }

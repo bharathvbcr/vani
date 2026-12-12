@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,9 +32,23 @@ func (e *env) cmdRelevance(args []string) error {
 	labels := fs.String("labels", "", "label directory (default: state dir)")
 	ks := fs.String("k", "", "comma list of k for precision@k (default 5,10,20)")
 	whatIf := fs.String("what-if-summary", "", "a file holding a draft target_summary: report what it would do to the judged postings' order (keyword and semantic parts, computed locally, nothing written)")
+	whatIfTriage := fs.Bool("what-if-triage", false, "with --what-if-summary: opt in to a bounded triage sample on judged postings under the draft summary to measure before-and-after role_fit sensitivity and AUC")
+	whatIfTriageCap := fs.Int("what-if-triage-cap", defaultWhatIfTriageCap, fmt.Sprintf("with --what-if-triage: max judged postings to triage (1..%d)", maxWhatIfTriageCap))
+	whatIfTriageBudget := fs.Float64("what-if-triage-budget-usd", defaultWhatIfTriageBudgetUSD, fmt.Sprintf("with --what-if-triage: max USD spend for this run, also bounded by the daily cap (0..%.2f)", maxWhatIfTriageBudgetUSD))
 	asJSON := e.jsonFlag(fs, `{"relevance","drop_recall","teacher_proxy","drop_agreement","readers","part_auc"} on stdout: the raw counts the tables are built from`)
 	if err := parse(fs, args); err != nil {
 		return err
+	}
+	if *whatIfTriage {
+		if *whatIf == "" {
+			return usagef("relevance: --what-if-triage requires --what-if-summary")
+		}
+		if *whatIfTriageCap < 1 || *whatIfTriageCap > maxWhatIfTriageCap {
+			return usagef("relevance: --what-if-triage-cap must be within 1..%d", maxWhatIfTriageCap)
+		}
+		if math.IsNaN(*whatIfTriageBudget) || math.IsInf(*whatIfTriageBudget, 0) || *whatIfTriageBudget <= 0 || *whatIfTriageBudget > maxWhatIfTriageBudgetUSD {
+			return usagef("relevance: --what-if-triage-budget-usd must be above 0 and at most %.2f", maxWhatIfTriageBudgetUSD)
+		}
 	}
 	kk := eval.DefaultPrecisionKs
 	if *ks != "" {
@@ -148,15 +164,23 @@ func (e *env) cmdRelevance(args []string) error {
 	eng := engineeringOf(b.snap)
 	sens := buildSensitivity(sampled, b.snap.Records, store, status, names, items, itemsErr, base, eng)
 	out.Sensitivity = &sens
-	// One setup (the open pool's Score inputs under the live weights) for both shadows.
+	// One setup (the open pool's Score inputs under the live weights) for all shadows.
 	setup, setupErr := e.newShadowSetup(b.snap)
 	shadow := buildSeniorityShadow(sampled, setup, setupErr)
 	out.SeniorityShadow = &shadow
+	dfShadow := buildDomainFitShadow(sampled, setup, setupErr, store, names)
+	out.DomainFitShadow = &dfShadow
 	weights := buildWeightShadow(sampled, setup, setupErr)
 	out.WeightShadow = &weights
 	if *whatIf != "" {
 		ctx, stop := signalContext()
-		w := e.buildSummaryWhatIf(ctx, sampled, b.snap, *whatIf)
+		triageOpts := whatIfTriageOpts{
+			Enabled:   *whatIfTriage,
+			Cap:       *whatIfTriageCap,
+			BudgetUSD: *whatIfTriageBudget,
+			Timeout:   whatIfTriageTimeout,
+		}
+		w := e.buildSummaryWhatIf(ctx, sampled, b.snap, *whatIf, triageOpts)
 		stop()
 		out.SummaryWhatIf = &w
 	}
@@ -184,6 +208,7 @@ func (e *env) cmdRelevance(args []string) error {
 		}
 		fmt.Fprint(e.stdout, sens.Markdown())
 		fmt.Fprint(e.stdout, shadow.Markdown())
+		fmt.Fprint(e.stdout, dfShadow.Markdown())
 		fmt.Fprint(e.stdout, weights.Markdown())
 		if out.SummaryWhatIf != nil {
 			fmt.Fprint(e.stdout, out.SummaryWhatIf.Markdown())
@@ -290,6 +315,9 @@ type relevanceReply struct {
 	// SeniorityShadow is what sparing mismatch_seniority at some levels would
 	// do to the judged postings' order (measurement only).
 	SeniorityShadow *seniorityShadow `json:"seniority_shadow,omitempty"`
+	// DomainFitShadow compares the additive seniority-free domain_fit slot
+	// against v2 role_fit on owner would_apply labels (measurement only).
+	DomainFitShadow *domainFitShadow `json:"domain_fit_shadow,omitempty"`
 	// WeightShadow is what other additive weights or match shrink would do to
 	// the judged open postings' order, with the open pool's part coverage
 	// (measurement only).
@@ -327,6 +355,9 @@ func (e *env) namesAndDropRules() (eval.Names, []eval.DropRuleSpec, error) {
 	}
 	if cfg.LLM.Provider != "" {
 		n.LLMModel = cfg.LLM.EffectiveTriageModel()
+	}
+	if live, _, _ := rankWeights(cfg); live != nil && len(live.SpareSeniorityMismatch) > 0 {
+		n.SparedSeniority = slices.Clone(live.SpareSeniorityMismatch)
 	}
 	specs := make([]eval.DropRuleSpec, 0, len(cfg.DropRules))
 	for _, r := range cfg.DropRules {

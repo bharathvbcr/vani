@@ -97,6 +97,52 @@ type Place struct {
 	} `json:"address"`
 }
 
+// PlaceList is a single schema.org Place or an array of Places, as schema.org
+// allows for jobLocation (JazzHR writes a single object, iCIMS an array).
+type PlaceList []Place
+
+func (l *PlaceList) UnmarshalJSON(b []byte) error {
+	var many []Place
+	if err := json.Unmarshal(b, &many); err == nil {
+		*l = PlaceList(many)
+		return nil
+	}
+	var one Place
+	if err := json.Unmarshal(b, &one); err != nil {
+		return errors.New("not a Place or an array of Places")
+	}
+	*l = PlaceList{one}
+	return nil
+}
+
+// Locations formats up to maxPlaces unique non-empty places as "; "-joined
+// "locality, region, country" strings.
+func Locations(places []Place, maxPlaces int) string {
+	var out []string
+	seen := map[string]bool{}
+	for _, pl := range places {
+		var parts []string
+		for _, p := range []string{pl.Address.Locality, pl.Address.Region, pl.Address.Country} {
+			if p = htmltext.Plain(srcutil.Title(p), srcutil.MaxTitle); p != "" {
+				parts = append(parts, p)
+			}
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		loc := strings.Join(parts, ", ")
+		if seen[loc] {
+			continue
+		}
+		seen[loc] = true
+		out = append(out, loc)
+		if len(out) >= maxPlaces {
+			break
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
 // ControlToSpace replaces the raw control characters (U+0000 to U+001F) of a
 // JSON-LD block with spaces. Citi's pages write a raw tab inside the
 // description string ("<p>●\tDesign and configure API proxies…", job

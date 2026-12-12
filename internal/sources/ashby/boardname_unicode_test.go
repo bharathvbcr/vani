@@ -42,13 +42,15 @@ func TestUnicodeBoardNameIsEscapedAndKeysUseTheToken(t *testing.T) {
 
 func TestUnsafeUnicodeBoardNamesAreRefusedBeforeAnyRequest(t *testing.T) {
 	for name, bn := range map[string]string{
-		"RTL override":      "Acme‮Labs",
-		"zero-width joiner": "Acme‍Labs",
-		"combining mark":    "Café",
-		"invalid UTF-8":     "Z\xc3",
-		"fullwidth slash":   "a／b",
-		"65 runes":          strings.Repeat("字", sources.MaxBoardNameLen+1),
-		"too many bytes":    strings.Repeat("𠀀", sources.MaxBoardNameLen),
+		"RTL override":        "Acme‮Labs",
+		"zero-width joiner":   "Acme‍Labs",
+		"lone combining mark": "\u0301",
+		"Zalgo marks":         "A\u0301\u0302\u0303\u0304",
+		"variation selector":  "Acme\ufe0f",
+		"invalid UTF-8":       "Z\xc3",
+		"fullwidth slash":     "a／b",
+		"65 runes":            strings.Repeat("字", sources.MaxBoardNameLen+1),
+		"too many bytes":      strings.Repeat("𠀀", sources.MaxBoardNameLen),
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, d := newSource(one(200, `{"jobs":[]}`))

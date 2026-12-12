@@ -51,7 +51,11 @@ func TestHeldOutEvaluationRefusesNonFiniteWeight(t *testing.T) {
 		idx[i] = i
 	}
 	test := []pair{{win: 0, lose: 1}, {win: 2, lose: 3}}
-	if _, err := evaluateHeldOut(items, idx, test, blendOf(jobinsight.DefaultWeights()), hand, hand, 1); err == nil {
+	huge := make([]float64, len(items))
+	for i := range huge {
+		huge[i] = 1e200
+	}
+	if _, err := evaluateHeldOut(items, idx, test, huge, blendOf(jobinsight.DefaultWeights()), hand, hand, 1); err == nil {
 		t.Fatal("non-finite held-out weights were scored")
 	}
 }

@@ -23,6 +23,8 @@ final class AppModel {
     /// The last failed action, shown as an alert.
     var actionError: String?
     var notice: String?
+    /// Main-window feedback coordinator for routing save errors to active modal sheets.
+    @ObservationIgnored var feedback: FeedbackCoordinator?
     /// True when `bank.pre-import.json` is available in the store folder for one-click restore.
     private(set) var hasPreImportBackup = false
     /// The sidebar's selection: Home at launch; a notification click sets it to
@@ -535,11 +537,18 @@ final class AppModel {
 
     // MARK: - Editing
 
+    private func reportActionError(_ message: String) {
+        if feedback?.reportError(message) == true {
+            return
+        }
+        actionError = message
+    }
+
     /// The bank write, its log line and the activity re-read take the bank lock off the main
     /// actor. The snapshot, activity, generation and action error are applied back here.
     private func change(_ event: ActivityEntry.Event, counts: [String: Int]? = nil, _ body: @escaping @Sendable (inout Bank) throws -> Void) async -> Bool {
         guard let store, storeError == nil else {
-            actionError = storeError ?? "The answer bank is unavailable."
+            reportActionError(storeError ?? "The answer bank is unavailable.")
             return false
         }
         let previous = activityStamp
@@ -563,7 +572,7 @@ final class AppModel {
             return true
         case let .failure(error):
             bankGeneration += 1
-            actionError = String(describing: error)
+            reportActionError(String(describing: error))
             return false
         }
     }
@@ -646,8 +655,9 @@ final class AppModel {
         }
     }
 
-    func enable(host: String) async {
-        _ = await change(.settings) { bank in
+    @discardableResult
+    func enable(host: String) async -> Bool {
+        await change(.settings) { bank in
             bank.settings.disabledHosts.removeAll { $0 == host }
         }
     }

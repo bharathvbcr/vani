@@ -22,13 +22,17 @@ import (
 // pool before and after. Promotion is the owner's (`vani rankfit
 // --spare-seniority`), or the weight fit's gate; this only measures.
 
-// spareVariants are the levels each shadow variant spares.
+// spareVariants are the levels each shadow variant spares, and whether it also
+// neutralizes the spared posting's fit weight (Weights.NeutralizeSparedFit).
 var spareVariants = []struct {
-	name   string
-	levels []string
+	name       string
+	levels     []string
+	neutralize bool
 }{
-	{"spare mid and senior", []string{"mid", "senior"}},
-	{"spare mid, senior and staff_plus", []string{"mid", "senior", "staff_plus"}},
+	{"spare mid and senior", []string{"mid", "senior"}, false},
+	{"spare mid and senior (neutralize fit)", []string{"mid", "senior"}, true},
+	{"spare mid, senior and staff_plus", []string{"mid", "senior", "staff_plus"}, false},
+	{"spare mid, senior and staff_plus (neutralize fit)", []string{"mid", "senior", "staff_plus"}, true},
 }
 
 // shadowModes are the label modes the shadow reports AUCs under.
@@ -46,8 +50,13 @@ type seniorityShadow struct {
 }
 
 type shadowVariant struct {
-	Name   string   `json:"name"`
-	Spared []string `json:"spared"`
+	Name          string   `json:"name"`
+	Spared        []string `json:"spared"`
+	NeutralizeFit bool     `json:"neutralize_fit,omitempty"`
+	// NoRegression is true when no computable label mode has Spare < Base AUC.
+	// RegressedModes lists any modes where Spare < Base.
+	NoRegression   bool             `json:"no_regression"`
+	RegressedModes []eval.LabelMode `json:"regressed_modes,omitempty"`
 	// Changed counts judged postings whose Relevance the variant changes;
 	// PoolChanged the open postings.
 	Changed     int           `json:"changed"`
@@ -107,11 +116,27 @@ func buildSeniorityShadow(done map[posting.Key]eval.Entry, s shadowSetup, err er
 	for _, v := range spareVariants {
 		w := s.base
 		w.SpareSeniorityMismatch = slices.Clone(v.levels)
+		w.NeutralizeSparedFit = v.neutralize
 		sv := compareArms(v.name, s.recs, done, s.eng, baseRel, relevance(w))
 		sv.Spared = v.levels
+		sv.NeutralizeFit = v.neutralize
+		sv.NoRegression, sv.RegressedModes = checkShadowRegression(sv.AUC)
 		out.Variants = append(out.Variants, sv)
 	}
 	return out
+}
+
+// checkShadowRegression reports whether aucs show zero negative AUC regression
+// across all computable label modes (Spare >= Base within floating-point
+// tolerance). Regressed modes are returned in display order.
+func checkShadowRegression(aucs []shadowAUC) (bool, []eval.LabelMode) {
+	var regressed []eval.LabelMode
+	for _, a := range aucs {
+		if a.OK && a.Spare < a.Base-1e-12 {
+			regressed = append(regressed, a.Mode)
+		}
+	}
+	return len(regressed) == 0, regressed
 }
 
 // shadowSetup is what every ranking shadow scores from: one record per key,
@@ -281,7 +306,7 @@ func percentile(sorted []float64, v float64) float64 {
 // Markdown renders the shadow.
 func (s seniorityShadow) Markdown() string {
 	var b strings.Builder
-	b.WriteString("\n## Seniority-gate shadow\n\nWhat sparing a mismatch_seniority reading at some seniority levels would do (Weights.SpareSeniorityMismatch): the gate is dropped and the fit part is unknown for those postings. It only loosens. Nothing here changes the ranking; `vani rankfit --spare-seniority mid,senior` writes it to the rank weights file.\n\n")
+	b.WriteString("\n## Seniority-gate shadow\n\nWhat sparing a mismatch_seniority reading at some seniority levels would do (Weights.SpareSeniorityMismatch, with optional Weights.NeutralizeSparedFit): the gate is dropped and the fit part is unknown (or neutralized to weight 0) for those postings. It only loosens. Nothing here changes the ranking; `vani rankfit --spare-seniority mid,senior --neutralize-spared-fit --check-shadow` verifies zero negative AUC regression and writes it to the rank weights file.\n\n")
 	if s.Error != "" {
 		fmt.Fprintf(&b, "not computed: %s\n", s.Error)
 		return b.String()
@@ -289,6 +314,15 @@ func (s seniorityShadow) Markdown() string {
 	fmt.Fprintf(&b, "- weights the variants start from: %s\n- open postings (percentiles are over these): %d\n", s.Weights, s.Pool)
 	for _, v := range s.Variants {
 		b.WriteString(v.Markdown("live", "Relevance"))
+		if v.NoRegression {
+			b.WriteString("\n- shadow regression check: pass (zero negative AUC regression across computable modes)\n")
+		} else {
+			modes := make([]string, len(v.RegressedModes))
+			for i, m := range v.RegressedModes {
+				modes[i] = string(m)
+			}
+			fmt.Fprintf(&b, "\n- shadow regression check: FAIL (negative AUC regression in %s)\n", strings.Join(modes, ", "))
+		}
 	}
 	return b.String()
 }

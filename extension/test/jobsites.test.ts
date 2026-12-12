@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { runCrawlToVani } from "../src/crawlrun";
-import { JOB_SITES, MAX_SEARCH_CHARS, jobSiteOf, searchDefaults, searchUrl, unreadSite } from "../src/jobsites";
+import { JOB_SITES, MAX_SEARCH_CHARS, isUnsupportedSaveHost, jobSiteOf, searchDefaults, searchUrl, unreadSite } from "../src/jobsites";
 import { detectPortal } from "../src/portal";
 import { DEFAULT_PROFILE } from "../src/relevance";
 import { scrapePageJobs } from "../src/scraper";
@@ -133,5 +135,39 @@ describe("unread sites are not read", () => {
 
   test("LinkedIn keeps its existing reader and portal", () => {
     expect(detectPortal({ querySelector: () => null, querySelectorAll: () => [] }, "https://www.linkedin.com/jobs/search/").id).toBe("linkedin");
+  });
+});
+
+interface AggregatorVector {
+  sites: { id: string; name: string; domains: string[] }[];
+  reject: string[];
+}
+
+describe("shared aggregator host vector parity", () => {
+  const vec = JSON.parse(
+    readFileSync(join(import.meta.dir, "vectors", "aggregator-hosts.json"), "utf8"),
+  ) as AggregatorVector;
+
+  test("every registered domain and subdomain matches isUnsupportedSaveHost and jobSiteOf where applicable", () => {
+    const jobSiteIds = new Set<string>(JOB_SITES.map(s => s.id));
+    for (const site of vec.sites) {
+      for (const domain of site.domains) {
+        for (const host of [domain, `www.${domain}`, `JOBS.${domain.toUpperCase()}.`]) {
+          expect(isUnsupportedSaveHost(host)).toBe(true);
+          if (jobSiteIds.has(site.id)) {
+            expect(jobSiteOf(host)?.id).toBe(site.id);
+          } else {
+            expect(jobSiteOf(host)).toBeNull();
+          }
+        }
+      }
+    }
+  });
+
+  test("every rejected and spoofed host is refused by both isUnsupportedSaveHost and jobSiteOf", () => {
+    for (const host of vec.reject) {
+      expect(isUnsupportedSaveHost(host)).toBe(false);
+      expect(jobSiteOf(host)).toBeNull();
+    }
   });
 });

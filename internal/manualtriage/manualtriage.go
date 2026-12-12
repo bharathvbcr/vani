@@ -414,6 +414,24 @@ func Set(dir string, rd Reading) error {
 	return write(dir, setEvent(rd))
 }
 
+// SetIfNoCurrent records rd under the store lock only when the store does not
+// already hold a Current reading for rd.Key matching rd.Text. It reports
+// whether rd was written; when an existing Current reading is found, it writes
+// nothing and returns (false, nil).
+func SetIfNoCurrent(dir string, rd Reading) (wrote bool, err error) {
+	err = writeWith(dir, setEvent(rd), func(r replayed) bool {
+		if cur, ok := r.m[rd.Key]; ok && cur.StateOfText(rd.Text) == Current {
+			return false
+		}
+		wrote = true
+		return true
+	})
+	if err != nil {
+		return false, err
+	}
+	return wrote, nil
+}
+
 // Clear removes k's manual reading at now and reports whether there was one.
 // Clearing a posting with no reading writes nothing.
 func Clear(dir string, k posting.Key, now time.Time) (had bool, err error) {

@@ -21,12 +21,20 @@ const (
 	tierJobBoard int8 = 1 // a job board that lists many employers
 )
 
-// tierOf is k's tier.
-func tierOf(k posting.Key) int8 {
-	if posting.SourceOf(k).Name != "" {
+// tierOfPosting is the tier of a posting with key k and optional sourceHost
+// (Posting.SourceHost). When sourceHost is set on a Page posting, it checks
+// IsAggregatorHost via posting.SourceOfPosting instead of the flattened scrape
+// slug; legacy records with empty sourceHost fall back to posting.SourceOf(k).
+func tierOfPosting(k posting.Key, sourceHost string) int8 {
+	if posting.SourceOfPosting(k, sourceHost).Name != "" {
 		return tierJobBoard
 	}
 	return tierEmployer
+}
+
+// tierOf is k's tier when no SourceHost metadata is available.
+func tierOf(k posting.Key) int8 {
+	return tierOfPosting(k, "")
 }
 
 // subjKind is what the stage may do to an indexed (open) posting.

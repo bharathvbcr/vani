@@ -58,7 +58,8 @@ func TestAgencyMatchesFiltersCompanyAndSkipBeforeTheCap(t *testing.T) {
 		return out
 	}
 
-	first := js(agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil))
+	firstM, _ := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, nil, nil)
+	first := js(firstM)
 	if len(first) == 0 || len(first) > nearDupAgencyMaxCandidates {
 		t.Fatalf("first pass returned %d candidates, want 1..%d", len(first), nearDupAgencyMaxCandidates)
 	}
@@ -70,11 +71,51 @@ func TestAgencyMatchesFiltersCompanyAndSkipBeforeTheCap(t *testing.T) {
 	for j := range distractors {
 		skip[j] = true
 	}
-	retry := js(agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, skip))
+	retryM, _ := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, skip, nil, nil)
+	retry := js(retryM)
 	if !slices.Equal(retry, []int{empJ}) {
 		t.Fatalf("retry with every distractor skipped = %v, want only the employer [%d]", retry, empJ)
 	}
-	if got := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, map[int]bool{empJ: true, sameJ: true}); slices.ContainsFunc(got, func(m dupMatch) bool { return m.j == empJ || m.j == sameJ }) {
+	if got, _ := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, map[int]bool{empJ: true, sameJ: true}, nil, nil); slices.ContainsFunc(got, func(m dupMatch) bool { return m.j == empJ || m.j == sameJ }) {
 		t.Fatalf("skipped or same-company candidate returned: %v", js(got))
+	}
+}
+
+// agencyMatches excludes conflicting-location employers before applying the
+// nearDupAgencyMaxCandidates cap so they cannot crowd out an eligible twin.
+func TestAgencyMatchesFiltersPlaceConflictBeforeTheCap(t *testing.T) {
+	mk := func(k posting.Key, co, loc, desc string) *dupRec {
+		const title = "Senior Software Engineer"
+		return &dupRec{
+			rec:     ledger.Record{Key: k, Posting: posting.Posting{Company: co, Title: title, Location: loc, Description: desc}},
+			company: looseCompany(co),
+			role:    roleTitle(title),
+			tier:    tierOf(k),
+		}
+	}
+	var recs []*dupRec
+	var board strings.Builder
+	const distractors = nearDupAgencyMaxCandidates + 4
+	for i := range distractors {
+		d := words(fmt.Sprintf("locseg%dw", i), 380)
+		recs = append(recs, mk(boardKey(t, "gh", fmt.Sprint(i)), fmt.Sprintf("ConflictCo%d", i), "Seattle, WA", d))
+		board.WriteString(d)
+	}
+	emp := words("employerseg", 380)
+	recs = append(recs, mk(boardKey(t, "gh", "emp"), "Acme", "Austin, TX", emp))
+	empJ := len(recs) - 1
+	board.WriteString(emp)
+	recs = append(recs, mk(boardKey(t, "dc", "1"), "Apex Staffing Partners", "Austin, TX", board.String()))
+	bi := len(recs) - 1
+	recs[bi].subj = subjDigestedBoard
+	a := recs[bi]
+
+	ix := newAgencyIndex(recs)
+	if !ix.ensureRole(a.role, recs, nil) {
+		t.Fatal("ensureRole stopped without a stop func")
+	}
+	got, _ := agencyMatches(a, bi, recs, ix, NearDupFullTextMaxBytes, nil, nil, nil)
+	if len(got) != 1 || got[0].j != empJ {
+		t.Fatalf("agencyMatches with %d placeConflict distractors = %v, want only [%d]", distractors, got, empJ)
 	}
 }

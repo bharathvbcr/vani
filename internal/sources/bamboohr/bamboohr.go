@@ -57,20 +57,6 @@ const (
 // list that answered: the job closed after it was listed.
 var errDetailGone = errors.New("detail is gone")
 
-// badRowError marks a malformed detail row that DetailStep may skip via
-// Rows.Bad when a BadRowSink is installed.
-type badRowError struct{ err error }
-
-func (e badRowError) Error() string { return e.err.Error() }
-func (e badRowError) Unwrap() error { return e.err }
-
-func badRow(err error) error { return badRowError{err: err} }
-
-func isBadRow(err error) bool {
-	var br badRowError
-	return errors.As(err, &br)
-}
-
 func isGoneStatus(err error) bool {
 	if errors.Is(err, srcutil.ErrBoardNotFound) {
 		return true
@@ -104,6 +90,12 @@ type Options struct {
 	// Location and remote are omitted because /careers/list omits country. A
 	// new row it drops is neither fetched nor returned. Nil drops nothing.
 	DropListed func(p posting.Posting) bool
+	// DropListedRemoteKnown, when set, is called instead of DropListed with
+	// the list row's city/state location and remote status plus
+	// remoteKnown=true when the list row already carries a recognised
+	// locationType ("0", "1" or "2") and false when remote status must wait
+	// for the detail endpoint. Nil falls back to DropListed.
+	DropListedRemoteKnown func(p posting.Posting, remoteKnown bool) bool
 	// Report, when set, receives each listed board's detail counts.
 	Report func(sources.Board, srcutil.DetailStats)
 }
@@ -294,8 +286,12 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 			Stored:   ok,
 			Unusable: ok && s.opt != nil && srcutil.Marked(s.opt.Unusable, key),
 		}
-		if !ok && s.opt != nil && s.opt.DropListed != nil {
-			plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
+		if !ok && s.opt != nil {
+			if s.opt.DropListedRemoteKnown != nil {
+				plan[i].Drop = s.opt.DropListedRemoteKnown(listedPostingWithLocation(b, j), workSite(string(j.LocationType)) != "")
+			} else if s.opt.DropListed != nil {
+				plan[i].Drop = s.opt.DropListed(listedPosting(b, j))
+			}
 		}
 	}
 	pl := srcutil.PlanDetails(plan, srcutil.Day(seen), MaxDetails)
@@ -343,7 +339,6 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 		GoneErr: func(gone, fetch int) error {
 			return fmt.Errorf("bamboohr %q: %d of %d job details are gone; the detail endpoint is not answering", b.Token, gone, fetch)
 		},
-		BadRow: isBadRow,
 		FetchErr: func(i int, err error) error {
 			return fmt.Errorf("bamboohr %q: job %d: %w", b.Token, i, err)
 		},
@@ -369,19 +364,31 @@ func listedPosting(b sources.Board, j listJob) posting.Posting {
 	}
 }
 
+// listedPostingWithLocation is what a careers/list row says of its job before
+// any detail, including its city/state location (without country) and remote
+// status for completeness-aware DropListedRemoteKnown callers.
+func listedPostingWithLocation(b sources.Board, j listJob) posting.Posting {
+	site := workSite(string(j.LocationType))
+	remote := site == "remote" || (site == "" && j.IsRemote != nil && *j.IsRemote)
+	p := listedPosting(b, j)
+	p.Location = srcutil.JoinDistinct(", ", j.Location.City, j.Location.State)
+	p.Remote = remote
+	return p
+}
+
 // posting maps one detail. Malformed detail fields (empty or invalid
 // jobOpeningShareUrl, empty title, invalid datePosted) are classified as bad
 // rows so DetailStep can skip them within MaxGone when a BadRowSink is set.
 func (jo *jobOpening) posting(b sources.Board, l listJob, seen time.Time) (posting.Posting, bool, error) {
 	if jo == nil || strings.TrimSpace(jo.ShareURL) == "" {
-		return posting.Posting{}, false, badRow(errors.New("detail has no jobOpening with a jobOpeningShareUrl"))
+		return posting.Posting{}, false, srcutil.MarkBadRow(errors.New("detail has no jobOpening with a jobOpeningShareUrl"))
 	}
 	if st := strings.TrimSpace(jo.Status); st != "" && !strings.EqualFold(st, "open") {
 		return posting.Posting{}, false, nil
 	}
 	key, err := posting.BambooHRKey(b.Token, l.ID)
 	if err != nil {
-		return posting.Posting{}, false, badRow(err)
+		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	if !strings.HasPrefix(string(key), b.KeyPrefix()) {
 		return posting.Posting{}, false, fmt.Errorf("key %q is outside %q", key, b.KeyPrefix())
@@ -391,15 +398,15 @@ func (jo *jobOpening) posting(b sources.Board, l listJob, seen time.Time) (posti
 		title = srcutil.Title(jo.Name)
 	}
 	if title == "" {
-		return posting.Posting{}, false, badRow(errors.New("empty title"))
+		return posting.Posting{}, false, srcutil.MarkBadRow(errors.New("empty title"))
 	}
 	rawURL := strings.TrimSpace(jo.ShareURL)
 	if err := srcutil.CheckURL("jobOpeningShareUrl", rawURL); err != nil {
-		return posting.Posting{}, false, badRow(err)
+		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	posted, err := parseDate("datePosted", jo.DatePosted)
 	if err != nil {
-		return posting.Posting{}, false, badRow(err)
+		return posting.Posting{}, false, srcutil.MarkBadRow(err)
 	}
 	dept := srcutil.Title(jo.DepartmentLabel)
 	if dept == "" {
