@@ -636,3 +636,67 @@ describe("stopCrawl and onCrawlState", () => {
     expect(isCrawlSendOk(undefined)).toBe(false);
   });
 });
+
+describe("runLockedCrawl send status", () => {
+  test("returns ok: false when send returns unreachable, refusal, or throws, and ok: true when queued", async () => {
+    const unreachable = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async () => ({ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }),
+      },
+      false,
+      () => {},
+    );
+    expect(unreachable.ok).toBe(false);
+    expect(unreachable.report.jobs.length).toBe(2);
+    expect(unreachable.text).toContain("not reachable");
+
+    const refused = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async () => ({ error: "ingest queue full" }),
+      },
+      false,
+      () => {},
+    );
+    expect(refused.ok).toBe(false);
+    expect(refused.report.jobs.length).toBe(2);
+    expect(refused.text).toContain("ingest queue full");
+
+    const thrown = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async () => { throw new Error("port closed"); },
+      },
+      false,
+      () => {},
+    );
+    expect(thrown.ok).toBe(false);
+    expect(thrown.report.jobs.length).toBe(2);
+    expect(thrown.text).toContain("port closed");
+
+    const queued = await runLockedCrawl(
+      {
+        doc: doc("Acme"),
+        pageUrl: PAGE,
+        pageTitle: "Careers at Acme",
+        http: board(2),
+        send: async m => ({ queued: (m as { jobs: unknown[] }).jobs.length }),
+      },
+      false,
+      () => {},
+    );
+    expect(queued.ok).toBe(true);
+    expect(queued.report.jobs.length).toBe(2);
+    expect(queued.text).toContain("2 queued");
+  });
+});
