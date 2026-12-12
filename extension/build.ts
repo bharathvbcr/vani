@@ -90,7 +90,7 @@ const permissions = [...base.permissions, "nativeMessaging"];
 
 await rm(join(root, "dist"), { recursive: true, force: true }); // retired output directory
 await buildTarget(distChrome, { ...base, permissions, key, background: { service_worker: "background.js" } });
-await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"] } });
+await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"], persistent: false } });
 
 await rm(distTest, { recursive: true, force: true });
 await bundle(["test/dom-runner.ts", "test/workdayprompt-runner.ts", "test/workdayentries-runner.ts", "test/workdayresume-runner.ts", "test/dockavoid-runner.ts"], distTest, false);

@@ -348,5 +348,65 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(unsupported["code"] as? String, "unsupported")
         XCTAssertEqual(unsupported["status"] as? String, "not_run")
         XCTAssertEqual(unsupported[jarvisOwnsContactsKey] as? Bool, false)
+        XCTAssertNotNil(unsupported[contactsGenerationKey] as? String)
+    }
+
+    func testContactsGenerationChangesOnJarvisConfigAndMarkerUpdates() throws {
+        let dir = try tempDir(self)
+        let store = BankStore(directory: dir)
+        let getReq: [String: Any] = ["op": "get"]
+        let contactsReq: [String: Any] = ["op": "contacts", "request": ["op": "get", "key": "email"]]
+        let agentReqData = try JSONSerialization.data(withJSONObject: ["op": "get", "key": "email"])
+
+        func agentGen() throws -> String {
+            let res = ContactsOp.agentReply(request: agentReqData, storeDir: dir) {
+                DraftRunner(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani"))
+            }
+            let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: try XCTUnwrap(res.reply)) as? [String: Any])
+            return try XCTUnwrap(obj[contactsGenerationKey] as? String)
+        }
+
+        // 1. Baseline: no jarvis.json, no ContactsMarker — get, contacts, and agentReply agree.
+        let gen0Get = try XCTUnwrap(NativeProtocol.handle(getReq, store: store, source: .chrome)[contactsGenerationKey] as? String)
+        let gen0Contacts = try XCTUnwrap(NativeProtocol.handle(contactsReq, store: store, source: .chrome)[contactsGenerationKey] as? String)
+        let gen0Agent = try agentGen()
+        XCTAssertFalse(gen0Get.isEmpty)
+        XCTAssertEqual(gen0Get, gen0Contacts)
+        XCTAssertEqual(gen0Get, gen0Agent)
+
+        // 2. Creating jarvis.json changes contacts_generation on both Chrome (NativeProtocol) and Safari (ContactsOp.agentReply).
+        let jarvisFile = dir.appendingPathComponent(JarvisLocation.fileName)
+        try Data(#"{"binary":"/nonexistent/jarvis","root":"/nonexistent"}"#.utf8).write(to: jarvisFile)
+        let gen1Get = try XCTUnwrap(NativeProtocol.handle(getReq, store: store, source: .chrome)[contactsGenerationKey] as? String)
+        let gen1Contacts = try XCTUnwrap(NativeProtocol.handle(contactsReq, store: store, source: .chrome)[contactsGenerationKey] as? String)
+        let gen1Agent = try agentGen()
+        XCTAssertNotEqual(gen1Get, gen0Get)
+        XCTAssertEqual(gen1Get, gen1Contacts)
+        XCTAssertEqual(gen1Get, gen1Agent)
+
+        // 3. Modifying jarvis.json (content + mtime) changes contacts_generation again.
+        try Data(#"{"binary":"/nonexistent/jarvis-v2","root":"/nonexistent/root"}"#.utf8).write(to: jarvisFile)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: jarvisFile.path)
+        let gen2Get = try XCTUnwrap(NativeProtocol.handle(getReq, store: store, source: .chrome)[contactsGenerationKey] as? String)
+        let gen2Agent = try agentGen()
+        XCTAssertNotEqual(gen2Get, gen1Get)
+        XCTAssertEqual(gen2Get, gen2Agent)
+
+        // 4. Deleting jarvis.json changes contacts_generation back to the absent state.
+        try FileManager.default.removeItem(at: jarvisFile)
+        let gen3Get = try XCTUnwrap(NativeProtocol.handle(getReq, store: store, source: .chrome)[contactsGenerationKey] as? String)
+        let gen3Agent = try agentGen()
+        XCTAssertNotEqual(gen3Get, gen2Get)
+        XCTAssertEqual(gen3Get, gen0Get)
+        XCTAssertEqual(gen3Get, gen3Agent)
+
+        // 5. Writing ContactsMarker changes contacts_generation as well.
+        ContactsMarker.write(in: dir)
+        let gen4Get = try XCTUnwrap(NativeProtocol.handle(getReq, store: store, source: .chrome)[contactsGenerationKey] as? String)
+        let gen4Contacts = try XCTUnwrap(NativeProtocol.handle(contactsReq, store: store, source: .safari)[contactsGenerationKey] as? String)
+        let gen4Agent = try agentGen()
+        XCTAssertNotEqual(gen4Get, gen3Get)
+        XCTAssertEqual(gen4Get, gen4Contacts)
+        XCTAssertEqual(gen4Get, gen4Agent)
     }
 }

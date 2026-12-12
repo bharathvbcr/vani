@@ -1534,7 +1534,7 @@ async function reviewAll(): Promise<void> {
     // Fails closed if Jarvis is configured and unreachable; succeeds with {} if Jarvis is absent.
     const contactsUntil = Date.now() + REVIEW_CONTACTS_BUDGET_MS;
     const loadedContacts = await loadReviewContacts(key =>
-      askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })).then(readGet),
+      askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, fresh: true, ...budgetField(budgetMs) })).then(readGet),
     );
     if (!loadedContacts.ok) {
       toast(`Review cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);

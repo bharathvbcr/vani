@@ -1,6 +1,7 @@
-// The background stops asking a host that answers contacts with code "unsupported" (whether jarvis_owns_contacts
-// is false, true, or omitted), for the rest of its life: those calls cannot succeed, and a choose is a 45 s call.
-// Anything else that did not run (unreachable, unavailable, silent, uncoded) is asked again next time.
+// The background caches a host's `code === "unsupported"` contacts reply keyed on `contacts_generation`
+// for `get` (non-fresh) and `choose`. Any native reply carrying a different `contacts_generation`
+// (including `getBank`) invalidates the cache immediately. AI Review (`fresh: true`), popup `list`/`put`,
+// and `import` always bypass the cache. Older hosts omitting `contacts_generation` never cache forever.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
@@ -8,7 +9,7 @@ type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => vo
 const g = globalThis as Record<string, unknown>;
 const savedGlobals = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
-const natives: Array<{ op?: string; request?: { op?: string } }> = [];
+const natives: Array<{ op?: string; request?: { op?: string; [k: string]: unknown } }> = [];
 let nativeReply: (m: object) => unknown = () => undefined;
 
 function installChrome(): void {
@@ -53,16 +54,23 @@ async function ask(msg: unknown, sender: object): Promise<unknown> {
 const page = { tab: { id: 5 }, frameId: 0, url: "https://jobs.example/apply" };
 const popup = {};
 const get = { type: "contacts", op: "get", key: "email" };
+const freshGet = { type: "contacts", op: "get", key: "email", fresh: true };
 const choose = { type: "contacts", op: "choose", label: "Hobby", kind: "text" };
 const contactCalls = (op?: string) => natives.filter(n => n.op === "contacts" && (op === undefined || n.request?.op === op)).length;
-const unsupported = (owns: boolean | undefined) => ({ status: "not_run", note: "the check did not run", code: "unsupported", error: "contacts are not available here", ...(owns === undefined ? {} : { jarvis_owns_contacts: owns }) });
+const unsupported = (owns: boolean | undefined, gen: string | null = "j:0|m:0") => ({
+  status: "not_run",
+  note: "the check did not run",
+  code: "unsupported",
+  error: "contacts are not available here",
+  ...(owns === undefined ? {} : { jarvis_owns_contacts: owns }),
+  ...(gen === null ? {} : { contacts_generation: gen }),
+});
 
-describe("a host that answers contacts unsupported is asked once", () => {
+describe("generation-keyed contacts unsupported cache", () => {
   test("replies without code unsupported stay askable: uncoded, unavailable, unreachable, silent", async () => {
-    // Each is asked twice, so a memo set by any of them would show as a missing second call.
     const replies: unknown[] = [
-      { status: "not_run", note: "the check did not run", jarvis_owns_contacts: false },
-      { status: "not_run", note: "the check did not run", code: "unavailable", jarvis_owns_contacts: true },
+      { status: "not_run", note: "the check did not run", jarvis_owns_contacts: false, contacts_generation: "j:0|m:0" },
+      { status: "not_run", note: "the check did not run", code: "unavailable", jarvis_owns_contacts: true, contacts_generation: "j:1|m:0" },
       { error: "x", code: "unreachable" },
       undefined,
     ];
@@ -76,53 +84,107 @@ describe("a host that answers contacts unsupported is asked once", () => {
     }
   });
 
-  test("the first unsupported reply reaches the page as sent; list, get, put and choose are then answered here, in the same shape, with no host call", async () => {
-    nativeReply = () => unsupported(false);
+  test("caches unsupported get/choose for the same contacts_generation, while fresh get and popup list/put bypass the cache", async () => {
+    nativeReply = () => unsupported(false, "j:0|m:0");
     const before = contactCalls();
-    expect(await ask(get, page)).toEqual(unsupported(false));
+    expect(await ask(get, page)).toEqual(unsupported(false, "j:0|m:0"));
     expect(contactCalls() - before).toBe(1);
-    nativeReply = () => { throw new Error("the host must not be asked again"); };
-    expect(await ask(get, page)).toEqual(unsupported(false));
-    expect(await ask(choose, page)).toEqual(unsupported(false));
-    expect(await ask({ ...get, key: "phone" }, page)).toEqual(unsupported(false));
-    expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
-    expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup)).toEqual(unsupported(false));
+
+    // Non-fresh get and choose hit the cache without calling the host.
+    nativeReply = () => { throw new Error("the host must not be asked for cached get/choose"); };
+    expect(await ask(get, page)).toEqual(unsupported(false, "j:0|m:0"));
+    expect(await ask(choose, page)).toEqual(unsupported(false, "j:0|m:0"));
+    expect(await ask({ ...get, key: "phone" }, page)).toEqual(unsupported(false, "j:0|m:0"));
+    expect(contactCalls() - before).toBe(1);
+
+    // AI Review (fresh: true) always bypasses the cache and does not forward `fresh` to the native host.
+    nativeReply = () => unsupported(false, "j:0|m:0");
+    expect(await ask(freshGet, page)).toEqual(unsupported(false, "j:0|m:0"));
+    expect(contactCalls() - before).toBe(2);
+    expect(natives.at(-1)?.request).toEqual({ op: "get", key: "email" });
+
+    // Popup list and put always bypass the cache.
+    expect(await ask({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false, "j:0|m:0"));
+    expect(await ask({ type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, popup)).toEqual(unsupported(false, "j:0|m:0"));
+    expect(contactCalls("list")).toBeGreaterThanOrEqual(1);
+    expect(contactCalls("put")).toBeGreaterThanOrEqual(1);
+    expect(contactCalls() - before).toBe(4);
+  });
+
+  test("any native reply with a new contacts_generation (including getBank) invalidates the negative cache immediately", async () => {
+    // Seed cache with generation g1.
+    nativeReply = () => unsupported(false, "j:0|m:0");
+    await ask(get, page);
+    const before = contactCalls();
+    nativeReply = () => { throw new Error("should be cached at j:0|m:0"); };
+    expect(await ask(get, page)).toEqual(unsupported(false, "j:0|m:0"));
+    expect(contactCalls() - before).toBe(0);
+
+    // Simulate user configuring Jarvis: getBank receives a new contacts_generation (j:1:100:50:9|m:0).
+    nativeReply = (m: object) => {
+      const op = (m as { op?: string }).op;
+      if (op === "ping") return { ok: true, protocol: 1, rev: 1 };
+      if (op === "get") {
+        return {
+          rev: 1,
+          bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } },
+          contacts_generation: "j:1:100:50:9|m:0",
+        };
+      }
+      return { key: "email", text: "jarvis@example.test", contacts_generation: "j:1:100:50:9|m:0" };
+    };
+    const bankReply = await ask({ type: "getBank", fresh: true }, popup) as { mode?: string };
+    expect(bankReply.mode).toBe("mac-app");
+
+    // Next non-fresh get immediately calls the host and returns the live Jarvis value.
+    expect(await ask(get, page)).toEqual({ key: "email", text: "jarvis@example.test", contacts_generation: "j:1:100:50:9|m:0" });
     expect(contactCalls() - before).toBe(1);
   });
 
-  test("import still reaches the host even after noJarvis is cached; only a successful import clears the cache", async () => {
+  test("import still reaches the host even after unsupported is cached; only a successful import clears the cache", async () => {
+    // Seed cache at g1.
+    nativeReply = () => unsupported(false, "j:0|m:0");
+    await ask(get, page);
     const importMsg = { type: "contacts", op: "import", items: [{ key: "email", text: "synthetic@example.test" }] };
-    // An import that is itself refused, or stores nothing, leaves the cached reply in place.
-    for (const refused of [unsupported(false), { stored: [], failed: ["email"] }, { error: "x", code: "unreachable" }]) {
+    // An import that is itself refused, or stores nothing, leaves the cached reply in place when generation is unchanged.
+    for (const refused of [unsupported(false, "j:0|m:0"), { stored: [], failed: ["email"], contacts_generation: "j:0|m:0" }, { error: "x", code: "unreachable" }]) {
       nativeReply = () => refused;
       const before = contactCalls();
       await ask(importMsg, popup);
       expect(contactCalls() - before).toBe(1);
       nativeReply = () => { throw new Error("the host must not be asked while the cache holds"); };
-      expect(await ask(get, page)).toEqual(unsupported(false));
+      expect(await ask(get, page)).toEqual(unsupported(false, "j:0|m:0"));
     }
-    nativeReply = () => ({ stored: ["email"], failed: [] });
+    nativeReply = () => ({ stored: ["email"], failed: [], contacts_generation: "j:1:100:50:9|m:1:101:0:10" });
     const before = contactCalls();
     await ask(importMsg, popup);
     expect(natives.slice(-1).map(n => n.request?.op)).toEqual(["import"]);
     expect(contactCalls() - before).toBe(1);
     // Jarvis answered the import, so contacts are asked again.
-    nativeReply = () => ({ status: "ok", value: "synthetic@example.test" });
-    expect(await ask(get, page)).toEqual({ status: "ok", value: "synthetic@example.test" });
+    nativeReply = () => ({ key: "email", text: "synthetic@example.test", contacts_generation: "j:1:100:50:9|m:1:101:0:10" });
+    expect(await ask(get, page)).toEqual({ key: "email", text: "synthetic@example.test", contacts_generation: "j:1:100:50:9|m:1:101:0:10" });
     expect(contactCalls() - before).toBe(2);
-    // Re-seed the cache for the tests that follow on this module instance.
-    nativeReply = () => unsupported(false);
-    await ask(get, page);
   });
 
-  test("list or put receiving unsupported(false) first caches noJarvis for all of list, get, put, and choose", async () => {
+  test("older native hosts that omit contacts_generation bypass the negative cache safely", async () => {
+    installChrome();
+    await import("../src/background.ts?fillflowcontacts-legacy");
+    nativeReply = () => unsupported(false, null);
+    const before = contactCalls();
+    expect(await ask(get, page)).toEqual(unsupported(false, null));
+    expect(await ask(get, page)).toEqual(unsupported(false, null));
+    expect(await ask(choose, page)).toEqual(unsupported(false, null));
+    expect(contactCalls() - before).toBe(3);
+  });
+
+  test("list or put receiving unsupported with a generation caches for get/choose while list/put still bypass", async () => {
     for (const first of [
       { tag: "list", msg: { type: "contacts", op: "list" }, sender: popup },
       { tag: "put", msg: { type: "contacts", op: "put", key: "email", text: "synthetic@example.test" }, sender: popup },
     ]) {
       let freshListener: Listener | undefined;
       const freshNatives: Array<{ op?: string; request?: { op?: string } }> = [];
-      let freshReply: (m: object) => unknown = () => unsupported(false);
+      let freshReply: (m: object) => unknown = () => unsupported(false, "j:0|m:0");
       (g.chrome as Record<string, unknown>).runtime = {
         onMessage: { addListener(cb: Listener) { freshListener = cb; } },
         sendNativeMessage(_a: string, m: object, cb: (r: unknown) => void) {
@@ -141,27 +203,29 @@ describe("a host that answers contacts unsupported is asked once", () => {
         await Promise.race([answered, new Promise(r => setTimeout(r, 2000))]);
         return out;
       };
-      expect(await askFresh(first.msg, first.sender)).toEqual(unsupported(false));
-      freshReply = () => { throw new Error(`host asked again after ${first.tag}`); };
-      expect(await askFresh({ type: "contacts", op: "list" }, popup)).toEqual(unsupported(false));
-      expect(await askFresh(get, page)).toEqual(unsupported(false));
-      expect(await askFresh({ type: "contacts", op: "put", key: "phone", text: "555-0100" }, popup)).toEqual(unsupported(false));
-      expect(await askFresh(choose, page)).toEqual(unsupported(false));
+      expect(await askFresh(first.msg, first.sender)).toEqual(unsupported(false, "j:0|m:0"));
+      // Cached for get/choose at same generation.
+      freshReply = () => { throw new Error(`host asked again for get/choose after ${first.tag}`); };
+      expect(await askFresh(get, page)).toEqual(unsupported(false, "j:0|m:0"));
+      expect(await askFresh(choose, page)).toEqual(unsupported(false, "j:0|m:0"));
       expect(freshNatives.filter(n => n.op === "contacts").length).toBe(1);
+      // Popup list/put still bypasses and reaches the host.
+      freshReply = () => ({ keys: ["email"], contacts_generation: "j:1|m:0" });
+      expect(await askFresh({ type: "contacts", op: "list" }, popup)).toEqual({ keys: ["email"], contacts_generation: "j:1|m:0" });
+      expect(freshNatives.filter(n => n.op === "contacts").length).toBe(2);
     }
   });
 
-  test("an unsupported reply with jarvis_owns_contacts: true is also cached and preserves jarvis_owns_contacts", async () => {
-    // Load a fresh background module instance to test caching independently of the previous test.
+  test("an unsupported reply with jarvis_owns_contacts: true is also cached per generation and preserves jarvis_owns_contacts", async () => {
     installChrome();
     await import("../src/background.ts?fillflowcontacts-owned");
-    nativeReply = () => unsupported(true);
+    nativeReply = () => unsupported(true, "j:1:50:10:2|m:0");
     const before = contactCalls();
-    expect(await ask(get, page)).toEqual(unsupported(true));
+    expect(await ask(get, page)).toEqual(unsupported(true, "j:1:50:10:2|m:0"));
     expect(contactCalls() - before).toBe(1);
     nativeReply = () => { throw new Error("the host must not be asked again"); };
-    expect(await ask(get, page)).toEqual(unsupported(true));
-    expect(await ask(choose, page)).toEqual(unsupported(true));
+    expect(await ask(get, page)).toEqual(unsupported(true, "j:1:50:10:2|m:0"));
+    expect(await ask(choose, page)).toEqual(unsupported(true, "j:1:50:10:2|m:0"));
     expect(contactCalls() - before).toBe(1);
   });
 });

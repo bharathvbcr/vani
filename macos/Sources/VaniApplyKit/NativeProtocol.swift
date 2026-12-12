@@ -110,6 +110,7 @@ public enum NativeProtocol {
         case "get":
             let snap = try store.read()
             let rawData = try snap.bank.encoded()
+            let contactsGen = ContactsOp.generation(in: store.directory)
             if rawData.count > NativeMessaging.chunkThreshold {
                 let ranges = NativeMessaging.chunkRanges(of: rawData)
                 let chunkCount = ranges.count
@@ -120,11 +121,16 @@ public enum NativeProtocol {
                     "totalBytes": rawData.count,
                     "chunkIndex": 0,
                     "chunkCount": chunkCount,
-                    "chunk": chunkStr
+                    "chunk": chunkStr,
+                    contactsGenerationKey: contactsGen,
                 ]
             }
             // Reuse the bytes already encoded for the size check.
-            return ["rev": snap.rev, "bank": try JSONSerialization.jsonObject(with: rawData)]
+            return [
+                "rev": snap.rev,
+                "bank": try JSONSerialization.jsonObject(with: rawData),
+                contactsGenerationKey: contactsGen,
+            ]
         case "getChunk":
             guard let rev = BankValidator.strictInt(req["rev"]),
                   let index = BankValidator.strictInt(req["chunkIndex"]), index >= 0 else {
@@ -281,6 +287,7 @@ public enum NativeProtocol {
                     || FileManager.default.fileExists(atPath: store.directory.appendingPathComponent(JarvisLocation.fileName).path)
                     || JarvisLocation.load(from: store.directory) != nil
             }
+            reply[contactsGenerationKey] = ContactsOp.generation(in: store.directory)
             return reply
         case "draft":
             guard let drafter else {

@@ -118,4 +118,74 @@ describe("built bundles", () => {
     expect(content).toContain("/[\\u0300-\\u036f]/g");
     expect(new Function('return "Renée".normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")')()).toBe("Renee");
   });
+
+  test("dist-safari manifest uses non-persistent background and registers listeners synchronously at startup", async () => {
+    const safariManifest = JSON.parse(readFileSync(join(root, "dist-safari/manifest.json"), "utf8")) as {
+      background?: { scripts?: string[]; persistent?: boolean };
+    };
+    expect(safariManifest.background).toEqual({ scripts: ["background.js"], persistent: false });
+
+    const chromeManifest = JSON.parse(readFileSync(join(root, "dist-chrome/manifest.json"), "utf8")) as {
+      background?: { service_worker?: string };
+    };
+    expect(chromeManifest.background).toEqual({ service_worker: "background.js" });
+
+    // Smoke test: evaluate dist-safari/background.js against a fake Safari WebExtension environment
+    // to confirm top-level listener registration and message handling work without a persistent page.
+    let onMessage: ((msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean) | undefined;
+    let onUpdatedCount = 0;
+    let onRemovedCount = 0;
+    let onCommandCount = 0;
+    const fakeChrome = {
+      runtime: {
+        onMessage: { addListener(cb: typeof onMessage) { onMessage = cb; } },
+        getURL: (p: string) => `safari-web-extension://test-id/${p}`,
+        getManifest: () => ({ version: "1.0.0" }),
+        lastError: undefined,
+      },
+      storage: {
+        local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+        session: undefined,
+      },
+      tabs: {
+        onUpdated: { addListener() { onUpdatedCount++; } },
+        onRemoved: { addListener() { onRemovedCount++; } },
+        query: async () => [],
+        get: async (id: number) => ({ id }),
+        sendMessage: async () => undefined,
+      },
+      action: undefined,
+      scripting: { executeScript: async () => [] },
+      commands: { onCommand: { addListener() { onCommandCount++; } } },
+    };
+    const fakeBrowser = {
+      runtime: {
+        sendNativeMessage: async (_host: string, msg: { op?: string }) => {
+          if (msg.op === "ping") return { ok: true, protocol: 1, rev: 0 };
+          return { status: "not_run", note: "the check did not run", code: "unsupported", jarvis_owns_contacts: false, contacts_generation: "j:0|m:0" };
+        },
+      },
+    };
+    const code = readFileSync(join(root, "dist-safari/background.js"), "utf8");
+    const g = globalThis as Record<string, unknown>;
+    const saved = { chrome: g.chrome, browser: g.browser };
+    g.chrome = fakeChrome;
+    g.browser = fakeBrowser;
+    try {
+      new Function(code)();
+      expect(typeof onMessage).toBe("function");
+      expect(onUpdatedCount).toBe(1);
+      expect(onRemovedCount).toBe(1);
+      expect(onCommandCount).toBe(1);
+
+      const reply = await new Promise<unknown>(resolve => {
+        const asyncReply = onMessage!({ type: "contacts", op: "get", key: "email", fresh: true }, { tab: { id: 1 }, frameId: 0, url: "https://jobs.example/apply" }, resolve);
+        expect(asyncReply).toBe(true);
+      });
+      expect(reply).toMatchObject({ code: "unsupported", jarvis_owns_contacts: false, contacts_generation: "j:0|m:0" });
+    } finally {
+      g.chrome = saved.chrome;
+      g.browser = saved.browser;
+    }
+  });
 });
