@@ -80,15 +80,15 @@ func credit(d float64) float64 {
 // heldOutEval is the held-out accuracy of the fitted and the hand shares, the
 // same by stratum, and the gain interval between them.
 type heldOutEval struct {
-	fit, hand                    float64
-	gainLo, gainHi               float64
-	scoredGainLo, scoredGainHi   float64
-	strata                       []StratumAccuracy
-	scoredPairs                  int
-	scoredItems                  int
-	stratified                   bool // any held-out posting is audit-sampled
-	pairs, items                 int
-	bootstrapSamples             int
+	fit, hand                  float64
+	gainLo, gainHi             float64
+	scoredGainLo, scoredGainHi float64
+	strata                     []StratumAccuracy
+	scoredPairs                int
+	scoredItems                int
+	stratified                 bool // any held-out posting is audit-sampled
+	pairs, items               int
+	bootstrapSamples           int
 }
 
 // evaluateHeldOut scores test (pairs of positions in items) under the fitted

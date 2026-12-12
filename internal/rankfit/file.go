@@ -86,7 +86,7 @@ type File struct {
 	// FittedAt is when the file was last fitted, of any part: a platt-only or a
 	// weights-only fit refreshes it over the part it kept, and --spare-seniority
 	// leaves it alone. It is not the age of the shares or of the calibration.
-	FittedAt    time.Time                         `json:"fitted_at"`
+	FittedAt        time.Time                                    `json:"fitted_at"`
 	Shares          *Shares                                      `json:"shares,omitempty"`
 	Calibration     map[string]jobinsight.Calibration            `json:"calibration,omitempty"`
 	SlotCalibration map[string]map[string]jobinsight.Calibration `json:"slot_calibration,omitempty"`

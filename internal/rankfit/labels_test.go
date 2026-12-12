@@ -64,12 +64,12 @@ func TestPlattSamplesExcludesInheritedAndPartitionsSlots(t *testing.T) {
 		}),
 		rec("gh:a:2", map[string]string{
 			ledger.AnnTriageInheritedFrom: "gh:a:1",
-			"triage.role_fit": "strong_fit", "triage.role_fit.reading": "answered", "triage.role_fit.backend": "d1-ultra", "triage.role_fit.p": "0.9",
+			"triage.role_fit":             "strong_fit", "triage.role_fit.reading": "answered", "triage.role_fit.backend": "d1-ultra", "triage.role_fit.p": "0.9",
 			"triage.sponsorship": "ok", "triage.sponsorship.reading": "answered", "triage.sponsorship.backend": "d1-ultra", "triage.sponsorship.p": "0.8",
 		}),
 		rec("gh:a:3", map[string]string{
 			ledger.AnnTriageInheritedFrom: "gh:a:1",
-			"triage.work_mode": "remote", "triage.work_mode.reading": "answered", "triage.work_mode.backend": "d1-ultra", "triage.work_mode.p": "0.7",
+			"triage.work_mode":            "remote", "triage.work_mode.reading": "answered", "triage.work_mode.backend": "d1-ultra", "triage.work_mode.p": "0.7",
 		}),
 	}
 	labels := map[posting.Key]eval.Entry{
