@@ -83,6 +83,46 @@ func TestSlotCalibrationFileRoundTripAndApply(t *testing.T) {
 	}
 }
 
+// TestSlotCalibrationAndDomainFitKnobsRoundTrip guards the merge of the
+// rankfit lane (slot_calibration) and the triage lane (use_domain_fit,
+// neutralize_spared_fit): Write and Load must carry all of them together.
+func TestSlotCalibrationAndDomainFitKnobsRoundTrip(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "rank", "weights.json")
+	in := File{
+		V:        FileVersion,
+		FittedAt: t0,
+		SlotCalibration: map[string]map[string]jobinsight.Calibration{
+			"d1-ultra": {"role_fit": {A: 0.9, B: -0.1, UsesP: true}},
+		},
+		SpareSeniorityMismatch: []string{"senior"},
+		UseDomainFit:           true,
+		NeutralizeSparedFit:    true,
+	}
+	if err := Write(path, in); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.UseDomainFit || !f.NeutralizeSparedFit || len(f.SpareSeniorityMismatch) != 1 {
+		t.Errorf("domain-fit knobs lost in round trip: %+v", f)
+	}
+	w := f.Apply(jobinsight.DefaultWeights())
+	if !w.UseDomainFit || !w.NeutralizeSparedFit {
+		t.Errorf("domain-fit knobs not applied: UseDomainFit=%v NeutralizeSparedFit=%v", w.UseDomainFit, w.NeutralizeSparedFit)
+	}
+	if got := w.SlotCalibration[jobinsight.CalibrationKey{Backend: "d1-ultra", Slot: "role_fit"}]; got != (jobinsight.Calibration{A: 0.9, B: -0.1, UsesP: true}) {
+		t.Errorf("slot calibration lost beside the domain-fit knobs: %+v", w.SlotCalibration)
+	}
+	// A file carrying only use_domain_fit is still a valid file.
+	only := File{V: FileVersion, FittedAt: t0, UseDomainFit: true}
+	if err := only.Validate(); err != nil {
+		t.Errorf("use_domain_fit-only file refused: %v", err)
+	}
+}
+
 func TestLoadRefusesDefectiveFiles(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

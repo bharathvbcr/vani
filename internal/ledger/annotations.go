@@ -55,12 +55,13 @@ const (
 	// and the backend whose reading it is.
 	AnnTriageSuffixReading = ".reading"
 	AnnTriageSuffixBackend = ".backend"
-	// AnnTriageSuffixReason is the structural skip reason for a NotAsked slot
-	// (such as "no_route", "task_not_trained", "no_backend", "slot_filtered"
-	// or "not_served"), written under "triage.<slot>.reason" so partial-outage
-	// detection and ReadCache preserve structural skips across ledger
-	// round-trips. Because the key starts with AnnTriagePrefix, re-triage and
-	// reopenEvent forget it automatically.
+	// AnnTriageSuffixReason is the typed NotAskedReason persisted for a
+	// structural NotAsked slot (such as "no_route", "task_not_trained",
+	// "no_backend", "slot_filtered" or "not_served"), written under
+	// "triage.<slot>.reason" so partial-outage detection, Unread, and ReadCache
+	// preserve structural skips across ledger round-trips. Because the key
+	// starts with AnnTriagePrefix, re-triage and reopenEvent forget it
+	// automatically.
 	AnnTriageSuffixReason = ".reason"
 	// AnnTriageInheritedFrom is the key of the posting whose triage reading this
 	// posting copied instead of asking a backend. A copy is not a second

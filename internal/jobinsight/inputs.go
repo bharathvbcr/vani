@@ -320,9 +320,14 @@ func SlotOf(ann map[string]string, slot string) Slot {
 	return s
 }
 
-// listedValues is each triage slot's legal values (the fixture's options): an
-// escalation reading outside them is not an answer the ranking can use.
-var listedValues = jdtriage.SlotValues()
+// listedValues is each triage slot's legal values (the fixture's options plus
+// the additive domain_fit slot): an escalation or manual reading outside them
+// is not an answer the ranking can use.
+var listedValues = func() map[string][]string {
+	m := jdtriage.SlotValues()
+	m[jdtriage.SlotDomainFit] = jdtriage.DomainFitOptionValues()
+	return m
+}()
 
 // SlotFor is the reading of slot the ranking uses for r, and the one owner of
 // which reading that is. In order:
@@ -401,6 +406,7 @@ func blendInputsFor(r ledger.Record, c RankContext) Inputs {
 	ann := r.Annotations
 	in := Inputs{
 		RoleFit:       c.SlotFor(r, "role_fit"),
+		DomainFit:     c.SlotFor(r, jdtriage.SlotDomainFit),
 		Seniority:     c.SlotFor(r, seniorityName),
 		Unsure:        c.IsUnsure(r),
 		PartialOutage: IsPartialOutage(r),

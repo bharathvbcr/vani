@@ -155,7 +155,7 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 		return decide.Answer{}, err
 	}
 	if !b.Serves(q.Task) {
-		return all(q, decide.SlotReading{Reading: decide.NotAsked, Detail: "not_served"}), nil
+		return all(q, decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonNotServed, Detail: string(decide.ReasonNotServed)}), nil
 	}
 	if b.tasks[q.Task] {
 		return b.ask(ctx, q.Task, q.Prompt, q), nil
@@ -170,10 +170,10 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 		r, ok := b.routes[q.Task][s.Name]
 		switch {
 		case !ok:
-			out.Slots[s.Name] = decide.SlotReading{Reading: decide.NotAsked, Detail: "no_route"}
+			out.Slots[s.Name] = decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonNoRoute, Detail: string(decide.ReasonNoRoute)}
 			continue
 		case !b.trained(r.Family):
-			out.Slots[s.Name] = decide.SlotReading{Reading: decide.NotAsked, Detail: KindTaskNotTrained}
+			out.Slots[s.Name] = decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonTaskNotTrained, Detail: KindTaskNotTrained}
 			continue
 		case down != nil:
 			out.Slots[s.Name] = *down
@@ -216,7 +216,7 @@ func (b *Backend) ask(ctx context.Context, family, question string, q decide.Que
 	case Unavailable:
 		return all(q, decide.SlotReading{Reading: decide.Unavailable, Detail: res.Kind})
 	default:
-		return all(q, decide.SlotReading{Reading: decide.NotAsked, Detail: res.NotAskedReason})
+		return all(q, decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.NotAskedReason(res.NotAskedReason), Detail: res.NotAskedReason})
 	}
 }
 

@@ -426,6 +426,15 @@ type Decide struct {
 	// and label wordings and eligible skill terms are embedded, on this Mac,
 	// never a saved value.
 	EmbedRerank bool `json:"embed_rerank,omitempty"`
+	// DomainFit attaches the additive, seniority-free domain_fit slot to triage
+	// requests (Triager.ExtraSlots) and teacher runs without altering fixture.json.
+	// Off by default so existing triage cache keys stay unchanged.
+	DomainFit bool `json:"domain_fit,omitempty"`
+	// UseDomainFit switches ranking's BlendOf to score domain_fit as the additive
+	// fit signal and gate only on mismatch_domain, leaving level gating to
+	// seniority penalties. Off by default until shadow evaluation on owner
+	// would_apply labels justifies promotion.
+	UseDomainFit bool `json:"use_domain_fit,omitempty"`
 }
 
 // Escalate configures decide.escalate. BelowP and MaxPerRun are pointers so an

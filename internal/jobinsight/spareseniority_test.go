@@ -44,4 +44,61 @@ func TestSpareSeniorityMismatchOnlyLoosensAtListedLevels(t *testing.T) {
 	if len(DefaultWeights().SpareSeniorityMismatch) != 0 {
 		t.Error("the default must spare nothing")
 	}
+	if DefaultWeights().NeutralizeSparedFit {
+		t.Error("NeutralizeSparedFit must be off by default")
+	}
+}
+
+func TestNeutralizeSparedFitRenormalizesAndAvoidsInvertedOrdering(t *testing.T) {
+	slot := func(v string) Slot { return Slot{Value: v, Answered: true, P: 0.95, HasP: true} }
+	// Spared engineering posting: strong title and coverage, but tagged
+	// mismatch_seniority by the early-career rubric.
+	eng := Inputs{
+		RoleFit: slot("mismatch_seniority"), Seniority: slot("senior"),
+		Coverage: 75, HasCoverage: true,
+		TitleSignals: true, TitleRank: 3,
+		AgeKnown: true, AgeDays: 1,
+	}
+	// Non-engineering posting: adjacent fit, mediocre coverage, no title match.
+	nonEng := Inputs{
+		RoleFit: slot("adjacent"), Seniority: slot("mid"),
+		Coverage: 65, HasCoverage: true,
+		TitleSignals: true, TitleRank: 0,
+		AgeKnown: true, AgeDays: 1,
+	}
+	sparePlain := DefaultWeights()
+	sparePlain.SpareSeniorityMismatch = []string{"mid", "senior"}
+
+	spareNeut := sparePlain
+	spareNeut.NeutralizeSparedFit = true
+
+	engPlain := ScoreWith(eng, sparePlain)
+	engNeut := ScoreWith(eng, spareNeut)
+	nonEngPlain := ScoreWith(nonEng, sparePlain)
+	nonEngNeut := ScoreWith(nonEng, spareNeut)
+
+	if !(engNeut.Score > engPlain.Score) || !(engNeut.Relevance > engPlain.Relevance) {
+		t.Errorf("neutralizing spared fit did not lift engineering posting: plain=(%v,%v) neut=(%v,%v)",
+			engPlain.Score, engPlain.Relevance, engNeut.Score, engNeut.Relevance)
+	}
+	if nonEngNeut.Score != nonEngPlain.Score || nonEngNeut.Relevance != nonEngPlain.Relevance {
+		t.Errorf("non-spared posting changed under NeutralizeSparedFit: %v -> %v", nonEngPlain, nonEngNeut)
+	}
+	if !(engNeut.Relevance > nonEngNeut.Relevance) {
+		t.Errorf("spared engineering posting (%v) should outrank non-engineering posting (%v)",
+			engNeut.Relevance, nonEngNeut.Relevance)
+	}
+	// Non-spared mismatch_domain is unaffected by NeutralizeSparedFit.
+	dom := eng
+	dom.RoleFit = slot("mismatch_domain")
+	domNeut, domPlain := ScoreWith(dom, spareNeut), ScoreWith(dom, sparePlain)
+	if domNeut.Score != domPlain.Score || domNeut.Relevance != domPlain.Relevance || domNeut.Gate != domPlain.Gate {
+		t.Errorf("mismatch_domain was affected by NeutralizeSparedFit: %+v vs %+v", domPlain, domNeut)
+	}
+	// Adversarial: all non-fit weights zero -> finite fallback to UnknownPrior, no NaN/Inf.
+	onlyFit := Weights{Fit: 1, UnknownPrior: 0.4, SpareSeniorityMismatch: []string{"senior"}, NeutralizeSparedFit: true, KnownMatch: true, MatchShrink: 0.3}
+	res := ScoreWith(eng, onlyFit)
+	if !finite(res.Score) || !finite(res.Relevance) || res.Match != 0.4 {
+		t.Errorf("all-zero remaining weights: %+v", res)
+	}
 }

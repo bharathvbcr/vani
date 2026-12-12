@@ -100,19 +100,51 @@ func BlendOf(in Inputs, w Weights) Blend {
 	var b Blend
 	parts := &b.parts
 
-	// When role_fit is unavailable (for example during a partial remote outage),
-	// fitConf is 0 so the posting still loses the 0.30 fit weight (w.Fit) until
-	// retried via `vani retriage --partial`.
-	fitConf := w.conf("role_fit", in.RoleFit)
-	base, ok := w.fitValue(in.RoleFit.Value)
-	if !ok || w.sparesLevel(in) {
-		fitConf = 0
+	// When UseDomainFit is enabled and domain_fit has an answered, valid reading,
+	// score domain_fit as the additive fit signal and gate only on
+	// mismatch_domain, leaving level gating to seniority penalties. Otherwise
+	// fall back to role_fit (preserving bit-for-bit parity when UseDomainFit is
+	// false).
+	fitSlot := in.RoleFit
+	usingDomainFit := false
+	spared := false
+	var fitConf, base float64
+	var ok bool
+	if w.UseDomainFit && in.DomainFit.Answered {
+		if dfBase, dfOK := w.domainFitValue(in.DomainFit.Value); dfOK {
+			fitSlot = in.DomainFit
+			fitConf = w.conf("domain_fit", in.DomainFit)
+			base, ok = dfBase, true
+			usingDomainFit = true
+		}
 	}
-	parts[0] = blendPart{"fit", w.Fit, base, fitConf > 0, fitConf}
+	if !usingDomainFit {
+		// When role_fit is unavailable (for example during a partial remote outage),
+		// fitConf is 0 so the posting still loses the 0.30 fit weight (w.Fit) until
+		// retried via `vani retriage --partial`. When a mismatch_seniority reading
+		// is spared by SpareSeniorityMismatch and NeutralizeSparedFit is set, the
+		// fit part's weight is zeroed so the remaining signals renormalize cleanly.
+		spared = w.sparesLevel(in)
+		fitConf = w.conf("role_fit", in.RoleFit)
+		base, ok = w.fitValue(in.RoleFit.Value)
+		if !ok || spared {
+			fitConf = 0
+		}
+	}
+	fitWeight := w.Fit
+	if spared && w.NeutralizeSparedFit {
+		fitWeight = 0
+	}
+	parts[0] = blendPart{"fit", fitWeight, base, fitConf > 0, fitConf}
 	// A confident mismatch is penalised once, by the gate below. Its low fit
 	// value would penalise the same reading a second time, so the part leaves the
 	// blend (the gate, not the match, is what no coverage can rescue).
-	mismatch := fitConf > 0 && (in.RoleFit.Value == "mismatch_domain" || in.RoleFit.Value == "mismatch_seniority")
+	mismatch := false
+	if usingDomainFit {
+		mismatch = fitConf > 0 && fitSlot.Value == "mismatch_domain"
+	} else {
+		mismatch = fitConf > 0 && (in.RoleFit.Value == "mismatch_domain" || in.RoleFit.Value == "mismatch_seniority")
+	}
 	if mismatch {
 		parts[0].conf = 0
 	}
@@ -235,11 +267,11 @@ func BlendOf(in Inputs, w Weights) Blend {
 	// gate below takes the stronger of the two, never their product.
 	level := 1.0
 	for _, p := range in.Penalties {
-		if mismatch && p.Slot.Value == in.RoleFit.Value {
+		if mismatch && p.Slot.Value == fitSlot.Value {
 			continue // the same reading, penalised once by the mismatch gate below
 		}
 		f := 1 - clamp01(w.PenaltyStrength)*w.conf(p.Name, p.Slot)
-		if mismatch && in.RoleFit.Value == mismatchSeniority && p.Name == seniorityName {
+		if !usingDomainFit && mismatch && in.RoleFit.Value == mismatchSeniority && p.Name == seniorityName {
 			level = min(level, f)
 			continue
 		}
@@ -259,10 +291,10 @@ func BlendOf(in Inputs, w Weights) Blend {
 	gate = clamp01(gate)
 
 	b.match, b.relMatch, b.relKnown, b.gate, b.basis = match, relMatch, relKnown, gate, basis
-	if in.RoleFit.Backend == ShadowEscalate || in.RoleFit.Backend == BackendManual {
+	if fitSlot.Backend == ShadowEscalate || fitSlot.Backend == BackendManual {
 		// The fit rests on the escalation tier's reading or the owner's manual one
 		// (SlotFor), not the primary's: the fit factor says so, and which option it chose.
-		b.fitBackend, b.fitReading = in.RoleFit.Backend, in.RoleFit.Value
+		b.fitBackend, b.fitReading = fitSlot.Backend, fitSlot.Value
 	}
 	return b
 }

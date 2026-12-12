@@ -33,6 +33,9 @@ func assertRule7AnswerInvariant(t *testing.T, q Question, ans Answer) {
 		}
 		switch rd.Reading {
 		case Answered:
+			if rd.NotAskedReason != "" || rd.IsStructuralNotAsked() {
+				t.Fatalf("Answered slot %q smuggled NotAskedReason=%q", name, rd.NotAskedReason)
+			}
 			if err := CheckValue(spec, rd.Value); err != nil {
 				t.Fatalf("Rule 7 violation on slot %q: Answered with out-of-options Value=%q (%v)", name, rd.Value, err)
 			}
@@ -61,6 +64,9 @@ func assertRule7AnswerInvariant(t *testing.T, q Question, ans Answer) {
 			if rd.Lappi != nil || rd.Jev != nil {
 				t.Fatalf("non-Answered slot %q (%s) smuggled calibration: %+v", name, rd.Reading, rd)
 			}
+			if rd.Reading != NotAsked && (rd.NotAskedReason != "" || rd.IsStructuralNotAsked()) {
+				t.Fatalf("non-NotAsked slot %q (%s) smuggled NotAskedReason=%q", name, rd.Reading, rd.NotAskedReason)
+			}
 		default:
 			t.Fatalf("closed Reading sum violated on slot %q: %q", name, rd.Reading)
 		}
@@ -78,6 +84,9 @@ func checkRule7ViolationBool(q Question, ans Answer) bool {
 			return false
 		}
 		if rd.Reading == Answered {
+			if rd.NotAskedReason != "" || rd.IsStructuralNotAsked() {
+				return false
+			}
 			if CheckValue(spec, rd.Value) != nil {
 				return false
 			}
@@ -99,7 +108,7 @@ func checkRule7ViolationBool(q Question, ans Answer) bool {
 					return false
 				}
 			}
-		} else if rd.Value != "" || rd.Lappi != nil || rd.Jev != nil {
+		} else if rd.Value != "" || rd.Lappi != nil || rd.Jev != nil || (rd.Reading != NotAsked && (rd.NotAskedReason != "" || rd.IsStructuralNotAsked())) {
 			return false
 		}
 	}
@@ -249,6 +258,17 @@ func TestFormalRule7ExhaustiveNonEscalation(t *testing.T) {
 		}},
 		{"generic_err", true, func(_ context.Context, _ Question) (Answer, error) {
 			return Answer{}, errors.New("bearer-secret-xyz failed")
+		}},
+		{"smuggle_not_asked_reason", true, func(_ context.Context, sub Question) (Answer, error) {
+			m := map[string]SlotReading{}
+			for i, s := range sub.Slots {
+				if i == 0 {
+					m[s.Name] = SlotReading{Reading: Unavailable, NotAskedReason: ReasonNoRoute, Detail: "no_route"}
+				} else {
+					m[s.Name] = SlotReading{Reading: Answered, Value: s.Options[0], NotAskedReason: ReasonSlotFiltered}
+				}
+			}
+			return Answer{Backend: "b", Slots: m}, nil
 		}},
 		{"panic_backend", true, func(_ context.Context, _ Question) (Answer, error) {
 			panic("adversarial backend panic")

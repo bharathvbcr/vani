@@ -31,10 +31,15 @@ var ErrStageMissing = errors.New("pipeline: stage not configured")
 var ErrTriageUnavailable = errors.New("pipeline: no decision backend could read the posting")
 
 // noReading is true when every slot of a non-empty answer is an outage reading
-// (Unavailable or NotAsked): no backend read the posting, so it stays Live and
-// the next run asks again. A Failed slot is a backend's unusable reading, not
-// an outage (see outageReading); an answer with one goes to the DropPolicy and
-// becomes Unsure.
+// (Unavailable or NotAsked, structural skips included): no backend read the
+// posting, so it stays Live and the next run asks again. An answer made only
+// of structural skips (an empty router's no_backend, a chain that serves
+// nothing) is still no reading: recording it would turn a misconfigured chain
+// into a run of Unsure postings instead of tripping the unread breaker, and
+// only a real reading may make a posting Unsure. Structural skips matter only
+// beside a real reading (partialOutageSlots). A Failed slot is a backend's
+// unusable reading, not an outage (see outageReading); an answer with one
+// goes to the DropPolicy and becomes Unsure.
 func noReading(a decide.Answer) bool {
 	if len(a.Slots) == 0 {
 		return false
@@ -75,39 +80,11 @@ func partialOutageSlots(a decide.Answer) []string {
 	return outaged
 }
 
-// isStructuralSkipReason reports whether token is a recognized structural
-// NotAsked reason that no retry can change.
-func isStructuralSkipReason(token string) bool {
-	switch token {
-	case "no_route", "task_not_trained", "no_backend", "slot_filtered", "not_served":
-		return true
-	}
-	return false
-}
-
-// structuralSkipReason returns the recognized structural skip token from
-// sr.Detail when sr.Reading is decide.NotAsked, or "" otherwise. It splits
-// sr.Detail on semicolons like slotBackend and slotModel, so router-appended
-// tags such as "no_route;backend=lappi" still match.
-func structuralSkipReason(sr decide.SlotReading) string {
-	if sr.Reading != decide.NotAsked {
-		return ""
-	}
-	for _, part := range strings.Split(sr.Detail, ";") {
-		if tok := strings.TrimSpace(part); isStructuralSkipReason(tok) {
-			return tok
-		}
-	}
-	return ""
-}
-
-// structuralNotAsked reports a NotAsked reading that no retry can change:
-// the backend chain has no route, no trained task, no backend, a filtered slot
-// or an unserved task for the slot (Lappi's "no_route", lappi.KindTaskNotTrained
-// and "not_served", slotFilter's "slot_filtered", the router's "no_backend" and
-// "not_served"). A Lappi-only setup reads category this way on every posting.
+// structuralNotAsked reports a NotAsked reading that no retry can change.
+// Classification lives in package decide so routing, caching, retriage, and
+// outage breakers share a single typed contract.
 func structuralNotAsked(sr decide.SlotReading) bool {
-	return structuralSkipReason(sr) != ""
+	return sr.IsStructuralNotAsked()
 }
 
 // Triager asks the decision backends about a posting. Its answer only
@@ -446,8 +423,8 @@ func triageAnnotations(a decide.Answer) map[string]string {
 		if b := slotBackend(a, sr); b != "" {
 			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixBackend] = b
 		}
-		if reason := structuralSkipReason(sr); reason != "" {
-			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixReason] = reason
+		if sr.IsStructuralNotAsked() {
+			ann[ledger.AnnTriagePrefix+name+ledger.AnnTriageSuffixReason] = string(sr.NotAskedReason)
 		}
 		// Calibration keys are serialized at full float64 precision because
 		// DropPolicy reads them back through answerFromAnnotations (for
