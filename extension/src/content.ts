@@ -11,7 +11,7 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { uploadItems, uploadRoot } from "./wdupload";
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
@@ -49,12 +49,12 @@ import {
   fillShortcutLabel,
   type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, section, setHidden, tooltip,
 } from "./pageui";
-import { auditForm, jumpToField, watchUploads, type FormAuditReport } from "./formaudit";
+import { auditForm, hasUploadedPreview, jumpToField, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { isCoverField, parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, decideSubmit, looksConfirmed, waitForConfirmation, waitForSubmitConfirmation } from "./submit";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, decideSubmit, looksConfirmed, waitForSubmitConfirmation } from "./submit";
 import { collectSubmitControls, confirmedInDocuments, findSubmitTarget, frameRectInWindow } from "./iframes";
 import { boardTotalText, scrapePageJobs, type ScrapeResult, skippedText, unreadText } from "./scraper";
 import { DRAWER_PREVIEW, companyLine, drawerSummary, scorePillText, scoreTone, selectJobs } from "./joblist";
@@ -831,7 +831,7 @@ function getUi(): Ui {
 /** Tear down the shadow host, timers, and observers once dock, notices, and overlay are all empty. */
 function destroyIdleUi(): void {
   if (!ui) return;
-  if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0) return;
+  if ((ui.dock?.children?.length ?? 0) > 0 || (ui.notices?.children?.length ?? 0) > 0 || (ui.overlay?.children?.length ?? 0) > 0) return;
   ui.destroy();
   ui = null;
 }
@@ -1202,9 +1202,22 @@ function jobInfo(): JobInfo {
   return jobCache.job;
 }
 
+/** Load Jarvis contact basics locally within the bounded budget; fails closed when configured and unreachable. */
+async function loadContainmentContacts(): Promise<{ ok: true; contacts: Record<string, string> } | { ok: false; note: string }> {
+  const contactsUntil = Date.now() + REVIEW_CONTACTS_BUDGET_MS;
+  return loadReviewContacts(key =>
+    askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })).then(readGet),
+  );
+}
+
 /** One draft. The request is the question and the posting; the field's text never leaves the page. */
 async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
-  const idents = bankIdentifyingWords(lastBank);
+  const loadedContacts = await loadContainmentContacts();
+  if (!loadedContacts.ok) {
+    return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
+  }
+  const contacts = loadedContacts.contacts;
+  const idents = bankIdentifyingWords(lastBank, contacts);
   if (isPersonalQuestion(question, idents)) return { ok: false, code: "not_drafted", error: DRAFT_HELP.not_drafted };
   const scrubbedJob = scrubJobInfo(job, idents, MAX_COMPANY_CHARS, MAX_TITLE_CHARS, MAX_DESCRIPTION_CHARS);
   let r: DraftResponse;
@@ -1215,7 +1228,7 @@ async function askDraft(question: string, job: JobInfo, attempt = 0, maxWords?: 
   }
   if (!r || typeof r !== "object" || !("ok" in r)) r = { ok: false, code: "bad_reply", error: "No reply from the extension." };
   // Safari's extension cannot start vani: the same draft runs as a job in the agent.
-  if (!r.ok && r.code === "unsupported") r = await draftJob(question, scrubbedJob, attempt, maxWords);
+  if (!r.ok && r.code === "unsupported") r = await draftJob(question, scrubbedJob, attempt, maxWords, contacts);
   return r;
 }
 
@@ -1352,10 +1365,24 @@ async function startDraft(ref: FieldRef, job: JobInfo, li: HTMLElement, offer: D
 }
 
 /** One draft through the agent (Safari's path). Never throws. */
-async function draftJob(question: string, job: JobInfo, attempt = 0, maxWords?: number): Promise<DraftReply> {
+async function draftJob(
+  question: string,
+  job: JobInfo,
+  attempt = 0,
+  maxWords?: number,
+  preloadedContacts?: Readonly<Record<string, string>>,
+): Promise<DraftReply> {
+  let contacts = preloadedContacts;
+  if (contacts === undefined) {
+    const loadedContacts = await loadContainmentContacts();
+    if (!loadedContacts.ok) {
+      return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
+    }
+    contacts = loadedContacts.contacts;
+  }
   let request: object;
   try {
-    request = buildDraftRequest(question, job, maxWords, attempt, lastBank).request;
+    request = buildDraftRequest(question, job, maxWords, attempt, lastBank, contacts).request;
   } catch (e) {
     return { ok: false, code: "bad_request", error: e instanceof Error ? e.message : String(e) };
   }
@@ -1386,43 +1413,51 @@ async function suggestAll(): Promise<void> {
   if (suggesting) { toast("Suggest is already running on this page."); return; }
   if (helpBusy) { toast("Finish or close the open draft in the list first, then Suggest."); return; }
   if (reviewing || reviewOpen) { toast("Close Review's list first, then Suggest."); return; }
-  const job = jobInfo();
-  const idents = bankIdentifyingWords(lastBank);
-  // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
-  // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
-  const split = splitUnknown(lastUnknown, idents);
-  const refs = split.eligible;
-  const asks = split.choiceAsk;
-  // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
-  const tooShort = refs.length + asks.length > 0 ? postingTooShort(job.description.trim().length) : null;
-  if (tooShort) { toast(tooShort); return; }
-  // `max_chars` goes with a field only when the page gives it a limit, so an essay is written to fit. A choice question
-  // goes with its option labels and nothing else (never the field's current value, which is empty).
-  const fields: SuggestField[] = [
-    ...refs.map((r, i): SuggestField => ({
-      id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
-      ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
-    })),
-    ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r, idents) ?? [] })),
-  ];
-  let request: SuggestRequest;
-  try {
-    request = buildSuggestRequest(fields, job, lastBank);
-  } catch (e) {
-    const why = e instanceof Error ? e.message : String(e);
-    // Counts only, never labels or values: enough to tell which filter emptied the list.
-    console.warn("Vani Suggest:", why, { unknown: lastUnknown.length, eligible: refs.length, posting: job.description.length });
-    toast(`Suggest: ${why} (${lastUnknown.length} new questions: ${split.choice} choice, ${split.prefilled} already have text, ${split.byHand} self-identification or by hand, ${split.other} other).`);
-    return;
-  }
-  const byId = new Map<string, FieldRef>([...refs.map((r, i): [string, FieldRef] => [`f${i}`, r]), ...asks.map((r, i): [string, FieldRef] => [`c${i}`, r])]);
   suggesting = true;
   helpBusy = true;
   const b = suggestButton();
   if (b) b.disabled = true;
-  const count = request.fields.length;
-  toast(`Asking Vani about ${count} questions...`);
+  let ran = false;
   try {
+    const loadedContacts = await loadContainmentContacts();
+    if (!loadedContacts.ok) {
+      toast(`Suggest cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
+      return;
+    }
+    const contacts = loadedContacts.contacts;
+    const job = jobInfo();
+    const idents = bankIdentifyingWords(lastBank, contacts);
+    // Only empty free-text fields and single-choice selects and radio groups that are neither secret nor self-identification;
+    // the rest are counted by kind (suggest.splitUnknown). A field the bank already matches is not in lastUnknown at all.
+    const split = splitUnknown(lastUnknown, idents);
+    const refs = split.eligible;
+    const asks = split.choiceAsk;
+    // Nothing is started for a posting too short to draft from: the model would be asked, and paid, for a draft that has nothing to stand on.
+    const tooShort = refs.length + asks.length > 0 ? postingTooShort(job.description.trim().length) : null;
+    if (tooShort) { toast(tooShort); return; }
+    // `max_chars` goes with a field only when the page gives it a limit, so an essay is written to fit. A choice question
+    // goes with its option labels and nothing else (never the field's current value, which is empty).
+    const fields: SuggestField[] = [
+      ...refs.map((r, i): SuggestField => ({
+        id: `f${i}`, label: labelOf(r), kind: r.info.kind === "text" ? "text" : "textarea",
+        ...(r.info.maxChars !== undefined ? { maxChars: r.info.maxChars } : {}),
+      })),
+      ...asks.map((r, i): SuggestField => ({ id: `c${i}`, label: labelOf(r), kind: "choice", options: askableChoice(r, idents) ?? [] })),
+    ];
+    let request: SuggestRequest;
+    try {
+      request = buildSuggestRequest(fields, job, lastBank, contacts);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      // Counts only, never labels or values: enough to tell which filter emptied the list.
+      console.warn("Vani Suggest:", why, { unknown: lastUnknown.length, eligible: refs.length, posting: job.description.length });
+      toast(`Suggest: ${why} (${lastUnknown.length} new questions: ${split.choice} choice, ${split.prefilled} already have text, ${split.byHand} self-identification or by hand, ${split.other} other).`);
+      return;
+    }
+    const byId = new Map<string, FieldRef>([...refs.map((r, i): [string, FieldRef] => [`f${i}`, r]), ...asks.map((r, i): [string, FieldRef] => [`c${i}`, r])]);
+    ran = true;
+    const count = request.fields.length;
+    toast(`Asking Vani about ${count} questions...`);
     // An older vani refuses the newer request shape whole; runSuggest resends it once in the old one (suggestjob.ts).
     const run = await runSuggest(request, req => ({
       start: () => send({ type: "jobStart", kind: "suggest", request: req }),
@@ -1462,7 +1497,7 @@ async function suggestAll(): Promise<void> {
     suggesting = false;
     helpBusy = false;
     if (b) b.disabled = false;
-    void scheduleScan();
+    if (ran) void scheduleScan();
   }
 }
 
@@ -1533,10 +1568,7 @@ async function reviewAll(): Promise<void> {
   try {
     // Load Jarvis contact basics locally before building the request so Jarvis-only PII is scrubbed.
     // Fails closed if Jarvis is configured and unreachable; succeeds with {} if Jarvis is absent.
-    const contactsUntil = Date.now() + REVIEW_CONTACTS_BUDGET_MS;
-    const loadedContacts = await loadReviewContacts(key =>
-      askWithin(contactsUntil, budgetMs => send({ type: "contacts", op: "get", key, ...budgetField(budgetMs) })).then(readGet),
-    );
+    const loadedContacts = await loadContainmentContacts();
     if (!loadedContacts.ok) {
       toast(`Review cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`);
       return;
@@ -2376,11 +2408,11 @@ function wireTooltips(doc: Document): void {
 // Real-time reactivity as user types or selects options in form controls
 let liveInputTimer: ReturnType<typeof setTimeout> | undefined;
 function onLiveInput(ev?: Event): void {
-  // An edit after an unconfirmed submit lifts this frame's lock and asks the background to clear its record (#195).
+  // Only a trusted user edit outside an active fill lifts this frame's unconfirmed lock and asks the background to clear its record (#195).
   // Typing in Vani's own panel is not an edit of the application (#159).
   const target = ev?.target;
   const fromPanel = typeof Node !== "undefined" && target instanceof Node && !!panelH?.el?.contains?.(target);
-  if (submitUnconfirmed && !fromPanel) {
+  if (submitUnconfirmed && !fromPanel && ev?.isTrusted === true && !fillClaimHeld() && !fillActing()) {
     clearSubmitUnconfirmed();
     void send({ type: "submitClear" }).catch(() => undefined);
   }
@@ -2693,10 +2725,18 @@ function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
     const mark = el.getAttribute("data-vani-file");
     if (mark !== null && ref.info.kind === "file") {
       const [name, size] = mark.split("\t");
+      const files = (el as HTMLInputElement).files;
+      const f = files?.[0];
+      const matches = !!f && f.name === name && String(f.size) === size;
       // A Workday widget takes the file and may empty its input: it holds the file while the widget shows an item.
-      const f = (el as HTMLInputElement).files?.[0];
-      if (uploadRoot(el)) { out.push({ label: ref.info.label, held: uploadItems(el) > 0 || (!!f && f.name === name && String(f.size) === size) }); continue; }
-      out.push({ label: ref.info.label, held: !!f && f.name === name && String(f.size) === size });
+      if (uploadRoot(el)) { out.push({ label: ref.info.label, held: uploadItems(el) > 0 || matches }); continue; }
+      // A widget that took the file and emptied its input holds it while it shows the upload. What Vani once attached is no
+      // proof: a page's Remove button can clear the input and the preview without a trusted change, so history never passes here.
+      const cleared = !files || files.length === 0;
+      out.push({
+        label: ref.info.label,
+        held: matches || (cleared && hasUploadedPreview(el)),
+      });
       continue;
     }
     const status = writeStatus(el, readRefValue(ref));
@@ -2711,9 +2751,14 @@ async function coverGate(refs: FieldRef[]): Promise<"absent" | "attached" | "mis
   if (required.length === 0) return "absent";
   const got = await coverForThisJob();
   if (!got.ok || !got.hasPDF) return "missing";
+  const expectedMark = `${got.name}\t${got.bytes.length}`;
   const ok = required.every(r => {
-    const f = (r.els[0] as HTMLInputElement | undefined)?.files?.[0];
-    return !!f && f.name === got.name && f.size === got.bytes.length;
+    const el = r.els[0] as HTMLInputElement | undefined;
+    if (!el) return false;
+    const f = el.files?.[0];
+    if (f) return f.name === got.name && f.size === got.bytes.length;
+    if (el.getAttribute("data-vani-file") !== expectedMark) return false;
+    return uploadItems(el) > 0 || hasUploadedPreview(el);
   });
   return ok ? "attached" : "missing";
 }
@@ -2764,7 +2809,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     // render, an ARIA live region or an SPA route change (#159), bounded by CONFIRM_WAIT_MS so the background's
     // submitPage wait (#195, CONFIRM_WAIT_MS + 3 s) outlasts it.
     const confirmed = confirmedInDocuments(document, scan.roots, looksConfirmed)
-      || await waitForSubmitConfirmation({ doc: document, win: window, startHref, timeoutMs: CONFIRM_WAIT_MS })
+      || await waitForSubmitConfirmation({ doc: document, win: window, roots: scan.roots, startHref, timeoutMs: CONFIRM_WAIT_MS })
       || confirmedInDocuments(document, scan.roots, looksConfirmed);
     if (confirmed) {
       clearSubmitUnconfirmed();
@@ -2805,6 +2850,7 @@ if (!window.__vaniApply && !coveredByParent()) {
         panelDismissed = false; // a new page: a panel the owner closed may come back
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
+        resetUploadedFields();
         void resumeOffer.onRouteChange(location.href);
       }
       reportStep("step", reason === "route change");
@@ -2821,7 +2867,9 @@ if (!window.__vaniApply && !coveredByParent()) {
     scan,
     fill,
     submitPage: () => submitThisPage(),
-    checkConfirm: async () => ({ confirmed: await waitForConfirmation(document, POST_REDIRECT_CONFIRM_WAIT_MS) }),
+    checkConfirm: async () => ({
+      confirmed: await waitForSubmitConfirmation({ doc: document, win: window, timeoutMs: POST_REDIRECT_CONFIRM_WAIT_MS }),
+    }),
     fillSettled: () => { void send({ type: "fillSettled" }).catch(() => undefined); },
     fillBusy: () => { sendReport(busyReport); toast(stillFillingNow()); },
     noFields: () => { sendReport(noFieldsReport); toast(NO_FIELDS_TEXT); },

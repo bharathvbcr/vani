@@ -6,7 +6,8 @@ import type { Bank, FieldInfo, Settings } from "./types";
 import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
 import type { Coverage } from "./coverage";
-import { MAX_ATTEMPT, type DraftReply, type JobInfo } from "./draft";
+import { MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo } from "./draft";
+import { isPersonalOption, isPersonalQuestion, scrubJobInfo } from "./privacy";
 
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
@@ -598,4 +599,53 @@ export function sanitizeDraftPayload(question: string, job: JobInfo): { question
 export function sanitizeJobStartPayload(kind: JobKind, request: object): object {
   if (kind === "resumeJob") return request;
   return sanitizeValue(request, SANITIZE_SKIP_KEYS) as object;
+}
+
+/**
+ * Trust-boundary identifying-word scrubber for `jobStart` (`draft` and `suggest`) payloads.
+ * Runs after `sanitizeJobStartPayload` so bank and Jarvis contact names/handles never leave
+ * the browser even if a buggy content script omits local scrubbing.
+ */
+export function scrubJobStartIdentifying(
+  kind: "draft" | "suggest",
+  request: object,
+  idents: readonly string[],
+): { ok: true; request: object } | { ok: false; error: string; code: "bad_request" } {
+  const safe = sanitizeJobStartPayload(kind, request);
+  if (!isRecord(safe)) return { ok: true, request: safe };
+  const out: Record<string, unknown> = { ...safe };
+  if (isRecord(out.job)) {
+    out.job = scrubJobInfo(
+      {
+        company: typeof out.job.company === "string" ? out.job.company : "",
+        title: typeof out.job.title === "string" ? out.job.title : "",
+        description: typeof out.job.description === "string" ? out.job.description : "",
+      },
+      idents,
+      MAX_COMPANY_CHARS,
+      MAX_TITLE_CHARS,
+      MAX_DESCRIPTION_CHARS,
+    );
+  }
+  if (kind === "draft") {
+    if (typeof out.question === "string" && isPersonalQuestion(out.question, idents)) {
+      return { ok: false, error: "Vani does not draft personal or contact questions.", code: "bad_request" };
+    }
+    return { ok: true, request: out };
+  }
+  if (Array.isArray(out.fields)) {
+    const kept = out.fields.filter(f => {
+      if (!isRecord(f) || typeof f.label !== "string") return false;
+      if (isPersonalQuestion(f.label, idents)) return false;
+      if (f.kind === "choice" && Array.isArray(f.options)) {
+        if (f.options.some(o => typeof o === "string" && isPersonalOption(o, idents))) return false;
+      }
+      return true;
+    });
+    if (kept.length === 0) {
+      return { ok: false, error: "no new free-text questions on this page to suggest answers for", code: "bad_request" };
+    }
+    out.fields = kept;
+  }
+  return { ok: true, request: out };
 }

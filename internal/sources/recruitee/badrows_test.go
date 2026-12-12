@@ -11,7 +11,7 @@ import (
 )
 
 func TestBadRows(t *testing.T) {
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			s, _ := newSource(payload)
 			return s.List(ctx, board)
@@ -27,9 +27,10 @@ func TestBadRows(t *testing.T) {
 			return `{"offers":[` + strings.Join(rows, ",") + `]}`
 		},
 		BadRows: map[string]string{
-			"blank title":    `{"id":1,"title":"   ","careers_url":"https://syrve.recruitee.com/o/t"}`,
-			"javascript url": `{"id":2,"title":"T","careers_url":"javascript:alert(1)"}`,
-			"missing url":    `{"id":3,"title":"T"}`,
+			"blank title":         `{"id":1,"title":"   ","careers_url":"https://syrve.recruitee.com/o/t"}`,
+			"javascript url":      `{"id":2,"title":"T","careers_url":"javascript:alert(1)"}`,
+			"missing url":         `{"id":3,"title":"T"}`,
+			"salary min a number": `{"id":4,"title":"T","careers_url":"https://syrve.recruitee.com/o/t","salary":{"min":100000}}`,
 		},
 	})
 }
