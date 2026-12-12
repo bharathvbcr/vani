@@ -7,7 +7,7 @@ import { genericFollowUp, intentByKey, intentOf, motivationEssay } from "./inten
 import { authorizationWording } from "./legal";
 import { canonPlacePart } from "./places";
 import { familyOption } from "./optionfamilies";
-import { NO, YES, polarityOf, polarityOfNormalized } from "./polarity";
+import { canonicalYesNo, polarityOf, polarityOfNormalized } from "./polarity";
 
 /** Below this a fuzzy label match is not trusted at all. */
 export const MIN_FUZZY = 0.6;
@@ -88,29 +88,29 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
     const declines = norm.flatMap((o, i) => (DECLINE.test(o) ? [i] : []));
     return declines.length === 1 ? sure(options[declines[0]!]!) : null;
   }
-  const yesNoHits = (polarity: "yes" | "no"): number[] => {
-    const set = polarity === "yes" ? YES : NO;
-    return norm.flatMap((o, i) => (set.has(o) || o.startsWith(polarity + " ") ? [i] : []));
-  };
-  const yesNo = (polarity: "yes" | "no"): number => yesNoHits(polarity)[0] ?? -1;
-  const pol = polarityOfNormalized(v);
-  if (pol && !pol.verbose) {
-    const i = yesNo(pol.polarity);
-    if (i >= 0) return sure(options[i]!);
-    if (pol.polarity === "yes") {
+  // Work authorization, citizenship, sponsorship and the other questions an embedding must not settle (legal.ts):
+  // evaluated before yes/no matching so every non-literal yes/no mapping on a legal question is marked inferred (review: true)
+  // and ambiguous same-polarity options fail closed.
+  const legal = authorizationWording(question);
+  const yesNoHits = (polarity: "yes" | "no"): number[] =>
+    norm.flatMap((o, i) => (polarityOfNormalized(o, question)?.polarity === polarity ? [i] : []));
+  const pol = polarityOfNormalized(v, question);
+  if (pol) {
+    const hits = yesNoHits(pol.polarity);
+    const hit = onlyOne(options, hits);
+    if (hit !== null) return { option: hit, inferred: pol.verbose || legal };
+    if (hits.length > 0) return null;
+    if (!pol.verbose && pol.polarity === "yes") {
       // Agreeing takes the one acknowledgement the form offers ("I will read the agreement below"), never a refusal.
       const acks = norm.flatMap((o, i) => (ACK.test(o) && !REFUSAL.test(o) ? [i] : []));
-      if (acks.length === 1) return sure(options[acks[0]!]!);
+      if (acks.length === 1) return { option: options[acks[0]!]!, inferred: legal };
     }
-  } else if (pol && pol.verbose) {
-    const hit = onlyOne(options, yesNoHits(pol.polarity));
-    if (hit !== null) return { option: hit, inferred: true };
   }
   const q = normalizeLabel(question);
   if (q && !pol) {
     const concept = SELF_ID_CONCEPTS.find(re => re.test(q) && re.test(v));
-    const yes = yesNo("yes"), no = yesNo("no");
-    if (concept && yes >= 0 && no >= 0) return { option: options[negated(v) ? no : yes]!, inferred: true };
+    const yes = onlyOne(options, yesNoHits("yes")), no = onlyOne(options, yesNoHits("no"));
+    if (concept && yes !== null && no !== null) return { option: negated(v) ? no : yes, inferred: true };
   }
   // A degree level or field of study in another wording (Workday's "Bachelors" for Greenhouse's "Bachelor's Degree", "ECE" for
   // "Electrical Engineering"): the one option of that family, checked (optionfamilies.ts). Only on a list about that kind of
@@ -122,9 +122,6 @@ export function mapChoiceFor(value: string, options: string[], question = ""): C
   // checked; a bare "City" begins many such options and so takes none of them. A state's postal code is its name.
   const parts = (s: string) => s.split(",").map(p => normalizeLabel(p)).filter(p => p !== "").map((p, i) => (i === 0 ? p : canonPlacePart(p)));
   const vp = parts(value);
-  // Work authorization, citizenship, sponsorship and the other questions an embedding must not settle (legal.ts): an inferred pick,
-  // by shared parts or shared words, is no answer to them. The exact, normalized, yes/no rules above and a folded-equal pick still are.
-  const legal = authorizationWording(question);
   if (vp.length >= 2 && !legal) {
     // An option with as many parts as the value ("City, TX" for "City, Texas") wins when it is the only one; otherwise the one
     // option that goes on past the value's parts ("City, State, Country").
@@ -164,7 +161,7 @@ export function valueChoice(field: FieldInfo, a: Answer): { value: string[]; inf
   const many = field.kind === "checkbox" || field.multi === true;
   if (field.kind === "checkbox" && field.options.length <= 1 && field.multi !== true) {
     // A single checkbox: the answer's meaning decides checked or not.
-    const pol = polarityOf(a.value[0] ?? "");
+    const pol = polarityOf(a.value[0] ?? "", field.label);
     return pol ? { value: [pol.polarity], inferred: pol.verbose } : null;
   }
   if (CHOICE_KINDS.has(field.kind) && field.options.length === 0) {
@@ -423,10 +420,20 @@ function walk(field: FieldInfo, bank: Bank, host: string, now: number, sink?: Re
     const dx = direct(x), dy = direct(y);
     if (dx !== dy) return dx ? -1 : 1;
     if (!dx && x.score !== y.score) return y.score - x.score;
-    return stamp(y.a) - stamp(x.a) || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0) || y.score - x.score;
+    return stamp(y.a) - stamp(x.a) || y.score - x.score || y.a.uses - x.a.uses || (x.a.key < y.a.key ? -1 : x.a.key > y.a.key ? 1 : 0);
   });
   for (const c of candidates) {
-    const chosen = valueChoice(field, c.a);
+    let chosen = valueChoice(field, c.a);
+    // Cross-wording yes/no intent capture: derive canonical Yes/No polarity at read time from verbose captures
+    // when no exact signature/label capture mapped literally. Contradictory or caveated values remain unmapped.
+    if (intent?.answer === "yesno" && c.via === "intent" && c.a.value.length === 1) {
+      const srcPol = polarityOf(c.a.value[0]!, c.a.labels.at(-1) ?? c.a.key);
+      const dstPol = srcPol ? polarityOf(c.a.value[0]!, field.label) : null;
+      if (srcPol && dstPol && srcPol.verbose) {
+        const derived = valueChoice(field, { ...c.a, value: [canonicalYesNo(srcPol.polarity)] });
+        chosen = derived ? { value: derived.value, inferred: true } : null;
+      }
+    }
     const value = chosen?.value ?? null;
     if (!value) {
       // The best claim on this question has no option here. An older answer to the same question would be a

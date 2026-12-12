@@ -25,7 +25,7 @@ func TestBadRows(t *testing.T) {
 		mut(row)
 		return raw(row)
 	}
-	rowstest.Check(t, rowstest.Case{
+	rowstest.CheckJSON(t, rowstest.Case{
 		List: func(ctx context.Context, payload string) ([]posting.Posting, error) {
 			s := &source{d: serve([]byte(payload), 200), now: func() time.Time { return fixedNow }}
 			return s.List(ctx, board())
@@ -44,6 +44,7 @@ func TestBadRows(t *testing.T) {
 			"empty title":       bad(func(r map[string]any) { r["title"] = "  " }),
 			"missing id":        bad(func(r map[string]any) { delete(r, "id") }),
 			"portal id differs": bad(func(r map[string]any) { r["portalJobPost"].(map[string]any)["id"] = 1 }),
+			"id a string":       bad(func(r map[string]any) { r["id"] = "not-a-number" }),
 		},
 	})
 }

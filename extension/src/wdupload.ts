@@ -170,7 +170,7 @@ function hasUploadCue(n: Element): boolean {
  * plain <button>Upload application</button> inside a form is a submit control, never an upload trigger. A button with no
  * form owner cannot submit anything.
  */
-function submitsForm(n: Element): boolean {
+export function submitsForm(n: Element): boolean {
   const raw = (n.getAttribute("type") ?? "").trim().toLowerCase();
   if (raw === "button") return false;
   if (raw === "reset") return true;
