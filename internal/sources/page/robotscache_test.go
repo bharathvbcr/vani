@@ -784,3 +784,53 @@ func TestRobotsCacheRespectsHostThrottleBlockedCoolingAndProbe(t *testing.T) {
 		}
 	})
 }
+
+// A flight whose only caller cancelled is detached: a replacement flight may
+// then cache a newer policy, and the detached flight finishing later must not
+// overwrite it with the older one it fetched.
+func TestRobotsCacheDetachedFlightDoesNotOverwriteReplacement(t *testing.T) {
+	c := NewRobotsCache(0, 0)
+	const host = "detached.example.com"
+	release := make(chan struct{})
+	started := make(chan struct{})
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() {
+		_, _, err := c.do(ctxA, host, func(context.Context) ([]byte, bool, error) {
+			close(started)
+			<-release // finishes its fetch despite the cancel
+			return []byte("old"), true, nil
+		})
+		errA <- err
+	}()
+	<-started
+	c.mu.Lock()
+	flightA := c.inflight[host]
+	c.mu.Unlock()
+	if flightA == nil {
+		t.Fatal("no flight for A")
+	}
+	cancelA()
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Fatalf("A returned %v, want context.Canceled", err)
+	}
+
+	body, _, err := c.do(context.Background(), host, func(context.Context) ([]byte, bool, error) {
+		return []byte("new"), true, nil
+	})
+	if err != nil || string(body) != "new" {
+		t.Fatalf("replacement = %q, %v; want new", body, err)
+	}
+
+	close(release)
+	<-flightA.done
+
+	body, _, err = c.do(context.Background(), host, func(context.Context) ([]byte, bool, error) {
+		t.Error("a cached host was fetched again")
+		return nil, false, errors.New("unexpected fetch")
+	})
+	if err != nil || string(body) != "new" {
+		t.Fatalf("after the detached flight finished: %q, %v; want the replacement's new policy", body, err)
+	}
+}
