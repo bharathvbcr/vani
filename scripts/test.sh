@@ -36,7 +36,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUNS="${VANI_TEST_RUNS:-$ROOT/tmp/test-runs}"
 export VANI_NO_KEYCHAIN=1   # a `vani` that builds a decision backend would otherwise read the owner's key
 
-WINDOW_TESTS='JobsGapsPanelTests|JobsControlsTests|JobsBackToTopTests|JobsTabInvisibleTests|JobsTabHost'
+WINDOW_TESTS='JobsGapsPanelTests|JobsControlsTests|JobsBackToTopTests|JobsTabInvisibleTests|AccessibilityRegressionTests|JobsTabHost'
 
 # <Tests dir>: every class with a superclass (XCTestCase itself or a shared base such as StudioFakeCase) in a file
 # that throws XCTSkip, except the window ones. A class named here runs in the serial pass, where its skips are
