@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Answer, Match } from "../src/types";
-import { type FieldRef, readRefValue, scanForm } from "../src/extract";
+import { type FieldRef, onPutBack, readRefValue, scanForm } from "../src/extract";
 import { KEPT_NOT, beginFill, fillRef, newPromptBudget, undoFill } from "../src/fill";
+import { runRounds } from "../src/rounds";
 import { FDocument, FElement, FEvent, FInput } from "./wddom";
 
 // Synthetic tests for combobox split dates, editable dialog/grid inputs, and verified non-Workday split-date writes.
@@ -465,5 +466,519 @@ describe("verified non-Workday split-date writes and rollback", () => {
     expect(out.detail).toBe(KEPT_NOT);
     expect(mo.value).toBe("");
     expect(yr.value).toBe("");
+  });
+});
+
+describe("strict datePartKept on clamped or masked inputs", () => {
+  test("clamped year input fails datePartKept, rolls back month, and reports manual (KEPT_NOT)", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Graduation Date"));
+    const mo = doc.el("input", { id: "clamp-m", type: "text", "aria-label": "Month" }) as FInput;
+    const yr = doc.el("input", { id: "clamp-y", type: "text", "aria-label": "Year" }) as FInput;
+    yr.addEventListener("input", () => {
+      if (yr.value === "2022") yr.value = "2021"; // page clamps year
+    });
+    row.append(mo, yr);
+    doc.body.append(row);
+
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    const out = await fillRef(ref, makeMatch("graduation date", ["2022-03"]));
+    expect(out.filled).toBe(false);
+    expect(out.reason).toBe("manual");
+    expect(out.detail).toBe(KEPT_NOT);
+    expect(mo.value).toBe("");
+    expect(yr.value).toBe("");
+  });
+
+  test("masked month or day input that changes the value fails datePartKept and rolls back", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    const mo = doc.el("input", { id: "mask-m", type: "text", "aria-label": "Month" }) as FInput;
+    const dy = doc.el("input", { id: "mask-d", type: "text", "aria-label": "Day" }) as FInput;
+    const yr = doc.el("input", { id: "mask-y", type: "text", "aria-label": "Year" }) as FInput;
+    dy.addEventListener("input", () => {
+      if (dy.value === "15") dy.value = "01"; // page clamps day
+    });
+    row.append(mo, dy, yr);
+    doc.body.append(row);
+
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    const out = await fillRef(ref, makeMatch("start date", ["2022-03-15"]));
+    expect(out.filled).toBe(false);
+    expect(out.reason).toBe("manual");
+    expect(out.detail).toBe(KEPT_NOT);
+    expect(mo.value).toBe("");
+    expect(dy.value).toBe("");
+    expect(yr.value).toBe("");
+  });
+
+  test("valid numeric/month reformatting (03 -> 3, 05 -> 5) still passes datePartKept", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    const mo = doc.el("input", { id: "fmt-m", type: "text", "aria-label": "Month" }) as FInput;
+    const dy = doc.el("input", { id: "fmt-d", type: "text", "aria-label": "Day" }) as FInput;
+    const yr = doc.el("input", { id: "fmt-y", type: "text", "aria-label": "Year" }) as FInput;
+    mo.addEventListener("input", () => { if (mo.value === "03") mo.value = "3"; });
+    dy.addEventListener("input", () => { if (dy.value === "05") dy.value = "5"; });
+    row.append(mo, dy, yr);
+    doc.body.append(row);
+
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    const out = await fillRef(ref, makeMatch("start date", ["2022-03-05"]));
+    expect(out.filled).toBe(true);
+    expect(mo.value).toBe("3");
+    expect(dy.value).toBe("5");
+    expect(yr.value).toBe("2022");
+  });
+});
+
+describe("two-pass native <select> date option matching", () => {
+  test("prefers visible text over 0-indexed and offset option.value attributes for month, day, and year", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+
+    const mo = new FSelect(doc);
+    mo.setAttribute("aria-label", "Month");
+    mo.addOpt("Select", "");
+    mo.addOpt("January", "2"); // offset value="2" would falsely match February in single-pass!
+    mo.addOpt("February", "3");
+    mo.addOpt("March", "4");
+
+    const dy = new FSelect(doc);
+    dy.setAttribute("aria-label", "Day");
+    dy.addOpt("Select", "");
+    dy.addOpt("4", "5"); // offset value="5" would falsely match day 5 in single-pass!
+    dy.addOpt("5", "6");
+
+    const yr = new FSelect(doc);
+    yr.setAttribute("aria-label", "Year");
+    yr.addOpt("Select", "");
+    yr.addOpt("2021", "2022"); // offset value="2022" would falsely match 2022 in single-pass!
+    yr.addOpt("2022", "2023");
+
+    row.append(mo, dy, yr);
+    doc.body.append(row);
+
+    const ref: FieldRef = {
+      info: { kind: "date", label: "Start Date", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] },
+      els: [mo as unknown as HTMLElement, dy as unknown as HTMLElement, yr as unknown as HTMLElement],
+      widget: "split-date",
+      manual: "",
+      parts: ["month", "day", "year"],
+    };
+
+    const out = await fillRef(ref, makeMatch("start date", ["2022-02-05"]));
+    expect(out.filled).toBe(true);
+    expect(mo.value).toBe("3");
+    expect(mo.selectedOptions[0]?.text).toBe("February");
+    expect(dy.value).toBe("6");
+    expect(dy.selectedOptions[0]?.text).toBe("5");
+    expect(yr.value).toBe("2023");
+    expect(yr.selectedOptions[0]?.text).toBe("2022");
+  });
+
+  test("0-indexed month select picks March (value=2) and refuses conflicting fallback when target month is absent", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Graduation Date"));
+
+    const mo = new FSelect(doc);
+    mo.setAttribute("aria-label", "Month");
+    mo.addOpt("Select", "");
+    mo.addOpt("January", "0");
+    mo.addOpt("February", "1");
+    mo.addOpt("April", "3"); // March missing; value="3" conflicts with text "April"
+
+    const yr = new FSelect(doc);
+    yr.setAttribute("aria-label", "Year");
+    yr.addOpt("Select", "");
+    yr.addOpt("2022", "2022");
+
+    row.append(mo, yr);
+    doc.body.append(row);
+
+    const ref: FieldRef = {
+      info: { kind: "date", label: "Graduation Date", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] },
+      els: [mo as unknown as HTMLElement, yr as unknown as HTMLElement],
+      widget: "split-date",
+      manual: "",
+      parts: ["month", "year"],
+    };
+
+    const out = await fillRef(ref, makeMatch("graduation date", ["2022-03"]));
+    expect(out.filled).toBe(false);
+    expect(mo.value).toBe("");
+    expect(yr.value).toBe("");
+  });
+
+  test("falls back to option.value when no visible text matches and fallback text does not conflict", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+
+    const mo = new FSelect(doc);
+    mo.setAttribute("aria-label", "Month");
+    mo.addOpt("Select", "");
+    mo.addOpt("Marzo", "03"); // localized label does not conflict with month 3
+
+    const yr = new FSelect(doc);
+    yr.setAttribute("aria-label", "Year");
+    yr.addOpt("Select", "");
+    yr.addOpt("'22", "2022");
+
+    row.append(mo, yr);
+    doc.body.append(row);
+
+    const ref: FieldRef = {
+      info: { kind: "date", label: "Start Date", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] },
+      els: [mo as unknown as HTMLElement, yr as unknown as HTMLElement],
+      widget: "split-date",
+      manual: "",
+      parts: ["month", "year"],
+    };
+
+    const out = await fillRef(ref, makeMatch("start date", ["2022-03"]));
+    expect(out.filled).toBe(true);
+    expect(mo.value).toBe("03");
+    expect(yr.value).toBe("2022");
+  });
+});
+
+describe("post-Escape dialog revert verification", () => {
+  test("single editable dialog input reports manual (KEPT_NOT) when Escape reverts the value", async () => {
+    const doc = new FDocument();
+    const wrap = doc.el("div", {});
+    const lbl = doc.el("label", { for: "esc-rev" }, "Start Date");
+    const inp = doc.el("input", { id: "esc-rev", type: "text", "aria-haspopup": "dialog", "aria-expanded": "false" }) as FInput;
+    inp.addEventListener("input", () => { inp.setAttribute("aria-expanded", "true"); });
+    inp.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        inp.setAttribute("aria-expanded", "false");
+        queueMicrotask(() => { inp.value = ""; });
+      }
+    });
+    wrap.append(lbl, inp);
+    doc.body.append(wrap);
+
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    const out = await fillRef(ref, makeMatch("start date", ["2026-06-01"]));
+    expect(out.filled).toBe(false);
+    expect(out.reason).toBe("manual");
+    expect(out.detail).toBe(KEPT_NOT);
+    expect(inp.value).toBe("");
+  });
+
+  test("split-date dialog input reports manual (KEPT_NOT) and rolls back earlier part when Escape reverts it", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    const mo = doc.el("input", { id: "sd-esc-m", type: "text", "aria-label": "Month" }) as FInput;
+    const yr = doc.el("input", { id: "sd-esc-y", type: "text", "aria-label": "Year", "aria-haspopup": "dialog", "aria-expanded": "false" }) as FInput;
+    yr.addEventListener("input", () => { yr.setAttribute("aria-expanded", "true"); });
+    yr.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        yr.setAttribute("aria-expanded", "false");
+        yr.value = "";
+      }
+    });
+    row.append(mo, yr);
+    doc.body.append(row);
+
+    const ref = scanForm(doc as unknown as Document).refs[0]!;
+    const out = await fillRef(ref, makeMatch("start date", ["2022-03"]));
+    expect(out.filled).toBe(false);
+    expect(out.reason).toBe("manual");
+    expect(out.detail).toBe(KEPT_NOT);
+    expect(mo.value).toBe("");
+    expect(yr.value).toBe("");
+  });
+});
+
+describe("static preflight, combobox rollback, and retryable split dates", () => {
+  test("static preflight avoids mutating Month combobox when Year <select> lacks the target option", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    const mo = reactSelect(doc, "pre-m", "Month", ["March", "April"]);
+    let monthClicks = 0;
+    mo.input.addEventListener("click", () => { monthClicks++; });
+    const yr = new FSelect(doc);
+    yr.setAttribute("aria-label", "Year");
+    yr.addOpt("Select", "");
+    yr.addOpt("2020", "2020"); // 2022 missing
+    row.append(mo.control, yr);
+    doc.body.append(row, mo.list);
+
+    const ref: FieldRef = {
+      info: { kind: "date", label: "Start Date", name: "", autocomplete: "", automationId: "", options: [], required: false, value: [] },
+      els: [mo.input as unknown as HTMLElement, yr as unknown as HTMLElement],
+      widget: "split-date",
+      manual: "",
+      parts: ["month", "year"],
+    };
+
+    const out = await fillRef(ref, makeMatch("start date", ["2022-03"]));
+    expect(out.filled).toBe(false);
+    expect(monthClicks).toBe(0);
+    expect(mo.single.textContent).toBe("");
+  });
+
+  test("putBackDate clears first combobox via clear indicator and does not emit unsettled putBackDone", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    const mo = reactSelect(doc, "clr-m", "Month", ["March", "April"]);
+    const clearBtn = doc.el("div", { class: "select__indicator select__clear-indicator", "aria-label": "Clear" });
+    clearBtn.addEventListener("click", () => { mo.single.textContent = ""; });
+    mo.control.append(clearBtn);
+    const yr = reactSelect(doc, "clr-y", "Year", ["2020", "2021"]); // 2022 missing
+    row.append(mo.control, yr.control);
+    doc.body.append(row, mo.list, yr.list);
+
+    const unsettled: Array<{ ref: FieldRef; settled: boolean }> = [];
+    const off = onPutBack((ref, settled) => unsettled.push({ ref, settled }));
+    try {
+      const ref = scanForm(doc as unknown as Document).refs[0]!;
+      const out = await fillRef(ref, makeMatch("start date", ["2022-03"]));
+      expect(out.filled).toBe(false);
+      expect(out.reason).toBe("manual");
+      expect(out.code).toBe("no_option_matched");
+      expect(out.retryable).toBe(true);
+      expect(mo.single.textContent).toBe("");
+      expect(unsettled).toEqual([]);
+    } finally {
+      off();
+    }
+  });
+
+  test("putBackDate clears first combobox via placeholder option when no clear indicator exists", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Graduation Date"));
+    const mkBtn = (id: string, label: string, opts: string[]) => {
+      const btn = doc.el("button", { id, type: "button", "aria-haspopup": "listbox", "aria-label": label, "aria-expanded": "false", "aria-controls": `${id}-list` }, "Select...");
+      const list = doc.el("div", { id: `${id}-list`, role: "listbox" });
+      const optEls = opts.map(t => {
+        const o = doc.el("div", { role: "option" }, t);
+        o.box = { x: 0, y: 0, w: 0, h: 0 };
+        o.css.display = "none";
+        o.addEventListener("click", () => {
+          btn.textContent = t;
+          btn.setAttribute("aria-expanded", "false");
+          for (const x of optEls) { x.box = { x: 0, y: 0, w: 0, h: 0 }; x.css.display = "none"; }
+        });
+        list.append(o);
+        return o;
+      });
+      btn.addEventListener("click", () => {
+        btn.setAttribute("aria-expanded", "true");
+        for (const x of optEls) { x.box = { x: 0, y: 0, w: 100, h: 24 }; x.css.display = "block"; }
+      });
+      btn.addEventListener("keydown", e => {
+        if (e.key === "Escape") {
+          btn.setAttribute("aria-expanded", "false");
+          for (const x of optEls) { x.box = { x: 0, y: 0, w: 0, h: 0 }; x.css.display = "none"; }
+        }
+      });
+      return { btn, list };
+    };
+    const mo = mkBtn("ph-m", "Month", ["Select...", "March", "April"]);
+    const yr = mkBtn("ph-y", "Year", ["Select...", "2020"]); // 2022 missing
+    row.append(mo.btn, yr.btn);
+    doc.body.append(row, mo.list, yr.list);
+
+    const unsettled: boolean[] = [];
+    const off = onPutBack((_ref, settled) => unsettled.push(settled));
+    try {
+      const ref = scanForm(doc as unknown as Document).refs[0]!;
+      const out = await fillRef(ref, makeMatch("graduation date", ["2022-03"]));
+      expect(out.filled).toBe(false);
+      expect(out.retryable).toBe(true);
+      expect(mo.btn.textContent).toBe("Select...");
+      expect(unsettled).toEqual([]);
+    } finally {
+      off();
+    }
+  });
+
+  test("putBackDate clears input-backed combobox via input clear when no clear indicator or placeholder exists", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    const mkInputCombo = (id: string, label: string, opts: string[]) => {
+      const inp = doc.el("input", { id, role: "combobox", "aria-label": label, "aria-expanded": "false", "aria-controls": `${id}-list` }) as FInput;
+      const list = doc.el("div", { id: `${id}-list`, role: "listbox" });
+      const optEls = opts.map(t => {
+        const o = doc.el("div", { role: "option" }, t);
+        o.css.display = "none";
+        o.addEventListener("click", () => {
+          inp.value = t;
+          inp.setAttribute("aria-expanded", "false");
+          for (const x of optEls) x.css.display = "none";
+        });
+        list.append(o);
+        return o;
+      });
+      inp.addEventListener("click", () => {
+        inp.setAttribute("aria-expanded", "true");
+        for (const x of optEls) x.css.display = "block";
+      });
+      inp.addEventListener("keydown", e => {
+        if (e.key === "Escape") {
+          inp.setAttribute("aria-expanded", "false");
+          for (const x of optEls) x.css.display = "none";
+        }
+      });
+      return { inp, list };
+    };
+    const mo = mkInputCombo("ic-m", "Month", ["March", "April"]);
+    const yr = mkInputCombo("ic-y", "Year", ["2020"]); // 2022 missing
+    row.append(mo.inp, yr.inp);
+    doc.body.append(row, mo.list, yr.list);
+
+    const unsettled: boolean[] = [];
+    const off = onPutBack((_ref, settled) => unsettled.push(settled));
+    try {
+      const ref = scanForm(doc as unknown as Document).refs[0]!;
+      const out = await fillRef(ref, makeMatch("start date", ["2022-03"]));
+      expect(out.filled).toBe(false);
+      expect(mo.inp.value).toBe("");
+      expect(unsettled).toEqual([]);
+    } finally {
+      off();
+    }
+  });
+
+  test("putBackDate restores previous non-empty combobox value on overwrite failure without emitting unsettled putBackDone", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    const mo = reactSelect(doc, "rst-m", "Month", ["January", "March"], { initial: "January" });
+    const yr = reactSelect(doc, "rst-y", "Year", ["2020", "2021"], { initial: "2020" }); // 2022 missing
+    row.append(mo.control, yr.control);
+    doc.body.append(row, mo.list, yr.list);
+
+    const unsettled: boolean[] = [];
+    const off = onPutBack((_ref, settled) => unsettled.push(settled));
+    try {
+      const ref = scanForm(doc as unknown as Document).refs[0]!;
+      const out = await fillRef(ref, makeMatch("start date", ["2022-03"]), { overwrite: true });
+      expect(out.filled).toBe(false);
+      expect(mo.single.textContent).toBe("January");
+      expect(yr.single.textContent).toBe("2020");
+      expect(unsettled).toEqual([]);
+    } finally {
+      off();
+    }
+  });
+
+  test("putBackDate emits putBackDone(ref, false) only when combobox cannot be cleared", async () => {
+    const doc = new FDocument();
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    // No clear indicator, no placeholder option, value lives in .select__single-value (not input.value)
+    const mo = reactSelect(doc, "stuck-m", "Month", ["March", "April"]);
+    const yr = reactSelect(doc, "stuck-y", "Year", ["2020"]); // 2022 missing
+    row.append(mo.control, yr.control);
+    doc.body.append(row, mo.list, yr.list);
+
+    const unsettled: Array<{ ref: FieldRef; settled: boolean }> = [];
+    const off = onPutBack((ref, settled) => unsettled.push({ ref, settled }));
+    try {
+      const ref = scanForm(doc as unknown as Document).refs[0]!;
+      const out = await fillRef(ref, makeMatch("start date", ["2022-03"]));
+      expect(out.filled).toBe(false);
+      expect(mo.single.textContent).toBe("March");
+      expect(unsettled.length).toBe(1);
+      expect(unsettled[0]!.ref).toBe(ref);
+      expect(unsettled[0]!.settled).toBe(false);
+    } finally {
+      off();
+    }
+  });
+
+  test("split-date combobox failing with list_empty returns retryable: true, clears Month, and succeeds on round 2 once Year options load", async () => {
+    const doc = new FDocument();
+    const other = doc.el("input", { id: "company", type: "text", "aria-label": "Company" }) as FInput;
+    const row = doc.el("fieldset", {});
+    row.append(doc.el("legend", {}, "Start Date"));
+    const mo = reactSelect(doc, "r2-m", "Month", ["March", "April"]);
+    const clearBtn = doc.el("div", { class: "select__indicator select__clear-indicator", "aria-label": "Clear" });
+    clearBtn.addEventListener("click", () => { mo.single.textContent = ""; });
+    mo.control.append(clearBtn);
+
+    // Year starts with an empty listbox (list_empty in round 1); options are added before round 2.
+    const yrControl = doc.el("div", { class: "select__control" });
+    const yrSingle = doc.el("div", { class: "select__single-value" }, "");
+    const yrInput = doc.el("input", {
+      id: "r2-y", role: "combobox", "aria-label": "Year", "aria-expanded": "false", "aria-controls": "r2-y-list",
+    }) as FInput;
+    yrControl.append(yrSingle, yrInput);
+    const yrList = doc.el("div", { id: "r2-y-list", role: "listbox" });
+    const yrOptEls: FElement[] = [];
+    const addYearOption = (label: string): void => {
+      const opt = doc.el("div", { role: "option" }, label);
+      opt.css.display = "none";
+      opt.addEventListener("click", () => {
+        yrSingle.textContent = label;
+        yrInput.setAttribute("aria-expanded", "false");
+        for (const o of yrOptEls) o.css.display = "none";
+      });
+      yrOptEls.push(opt);
+      yrList.append(opt);
+    };
+    yrInput.addEventListener("click", () => {
+      yrInput.setAttribute("aria-expanded", "true");
+      for (const o of yrOptEls) o.css.display = "block";
+    });
+    yrInput.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        yrInput.setAttribute("aria-expanded", "false");
+        for (const o of yrOptEls) o.css.display = "none";
+      }
+    });
+
+    row.append(mo.control, yrControl);
+    doc.body.append(other, row, mo.list, yrList);
+
+    let clock = 0;
+    const roundLogs: Array<{ round: number; labels: string[] }> = [];
+    const outcomes = await runRounds({
+      scan: () => scanForm(doc as unknown as Document).refs,
+      fill: async (refs, round) => {
+        roundLogs.push({ round, labels: refs.map(r => r.info.label) });
+        const out = [];
+        for (const r of refs) {
+          if (r.info.label === "Company") {
+            out.push(await fillRef(r, makeMatch("company", ["Acme"])));
+          } else {
+            out.push(await fillRef(r, makeMatch("start date", ["2022-03"])));
+          }
+        }
+        return out;
+      },
+      settle: async () => {
+        clock += 50;
+        // Year options load while the page settles after round 1
+        addYearOption("2021");
+        addYearOption("2022");
+      },
+      now: () => clock,
+    });
+
+    expect(roundLogs).toEqual([
+      { round: 1, labels: ["Company", "Start Date"] },
+      { round: 2, labels: ["Start Date"] },
+    ]);
+    // Round 1 Start Date failed with list_empty and retryable: true
+    expect(outcomes[1]).toMatchObject({ filled: false, reason: "manual", code: "list_empty", retryable: true });
+    // Round 2 Start Date succeeded
+    expect(outcomes[2]).toMatchObject({ filled: true });
+    expect(mo.single.textContent).toBe("March");
+    expect(yrSingle.textContent).toBe("2022");
   });
 });

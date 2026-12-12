@@ -186,6 +186,31 @@ describe("runRounds", () => {
     expect(out.at(-1)?.filled).toBe(true);
   });
 
+  test("a multi-part split-date field with retryable: true and clean rollback is retried in round 2", async () => {
+    const splitDate: FakeRef = {
+      id: "start_date",
+      els: [el("month"), el("year")],
+      info: { value: [], kind: "date", label: "Start Date", name: "start_date", options: [] },
+      widget: "split-date",
+      manual: "",
+    };
+    const { p, deps } = page([field("country"), splitDate]);
+    let tries = 0;
+    const fill = deps.fill;
+    deps.fill = async (refs, round) => {
+      const out = await fill(refs, round);
+      return refs.map((r, i) => {
+        if (r.id !== "start_date" || tries++ > 0) return out[i]!;
+        // Round 1 failed with list_empty/no_option_matched after rolling back Month to empty.
+        r.info.value = [];
+        return { filled: false, reason: "manual", retryable: true };
+      });
+    };
+    const out = await runRounds<FakeRef, FakeOutcome>(deps as never);
+    expect(p.rounds).toEqual([["country", "start_date"], ["start_date"]]);
+    expect(out.at(-1)?.filled).toBe(true);
+  });
+
   test("the round number is passed through, so the caller can restrict overwriting to round 1", async () => {
     const seen: number[] = [];
     const { p, deps } = page([field("country")]);
