@@ -560,15 +560,18 @@ async function notifyAppliedAfterConfirm(tabId: number | undefined, urls: Array<
 async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; code?: string; detail?: string } | null> {
   const rec = await submitTracker.get(tabId);
   if (!rec || rec.status !== "pending") return null;
-  const timeoutMs = POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
+  const deadline = Date.now() + POST_REDIRECT_CONFIRM_WAIT_MS + 1_500;
   let confirmed = false;
+  const tried = new Set<number>();
 
-  // Prioritize the recorded submitting frame first so iframe confirmations resolve without waiting on other frames.
+  // 1. Prioritize the recorded submitting frame first so iframe confirmations resolve without waiting on other frames.
   if (rec.frameId !== undefined) {
+    tried.add(rec.frameId);
+    const remaining = Math.max(1, deadline - Date.now());
     try {
       const primary = await toFrames<{ confirmed: boolean }>(
         { type: "checkConfirm" },
-        { registered: async () => [rec.frameId!], tabId, frameId: rec.frameId, timeoutMs },
+        { registered: async () => [rec.frameId!], tabId, frameId: rec.frameId, timeoutMs: remaining },
       );
       confirmed = primary.answered.some(a => a.reply.confirmed === true);
     } catch {
@@ -576,21 +579,46 @@ async function runPostRedirectConfirm(tabId: number): Promise<{ sent: boolean; c
     }
   }
 
-  if (!confirmed) {
-    try {
-      const registered = await frameRegistry.list(tabId).catch((): number[] => []);
-      const others = [...new Set([...registered, 0])].filter(id => id !== rec.frameId);
-      if (others.length > 0) {
-        const results = await Promise.all(others.map(frameId =>
-          toFrames<{ confirmed: boolean }>(
+  // 2. Query any other frames matching the submitting frame's origin (captures cross-origin ATS iframe reloads
+  // with a new frameId without fanning out to unrelated frames on the page).
+  if (!confirmed && rec.origin) {
+    const remaining = deadline - Date.now();
+    if (remaining > 0) {
+      try {
+        const sameOrigin = (await frameRegistry.list(tabId, rec.origin).catch((): number[] => []))
+          .filter(id => !tried.has(id));
+        if (sameOrigin.length > 0) {
+          for (const id of sameOrigin) tried.add(id);
+          const pinned = await toFrames<{ confirmed: boolean }>(
             { type: "checkConfirm" },
-            { registered: async () => [frameId], tabId, frameId, timeoutMs },
-          ).catch(() => null),
-        ));
-        confirmed = results.some(r => r?.answered.some(a => a.reply.confirmed === true) === true);
+            { registered: async () => sameOrigin, tabId, origin: rec.origin, timeoutMs: remaining },
+          );
+          confirmed = pinned.answered.some(a => a.reply.confirmed === true);
+        }
+      } catch {
+        confirmed = false;
       }
-    } catch {
-      confirmed = false;
+    }
+  }
+
+  // 3. Fall back to remaining registered frames (plus top frame 0 in case frameReady hasn't arrived yet)
+  // when a cross-origin redirect occurred or no submitting/origin-pinned frame confirmed.
+  if (!confirmed) {
+    const remaining = deadline - Date.now();
+    if (remaining > 0) {
+      try {
+        const registered = await frameRegistry.list(tabId).catch((): number[] => []);
+        const others = [...new Set([...registered, 0])].filter(id => !tried.has(id));
+        if (others.length > 0) {
+          const fallback = await toFrames<{ confirmed: boolean }>(
+            { type: "checkConfirm" },
+            { registered: async () => others, tabId, timeoutMs: remaining },
+          );
+          confirmed = fallback.answered.some(a => a.reply.confirmed === true);
+        }
+      } catch {
+        confirmed = false;
+      }
     }
   }
 
@@ -1493,7 +1521,10 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "submitBegin": {
       const url = jobPageURL(ctx, msg);
       if (typeof url !== "string") return { ok: false, code: "bad_request", detail: url.error };
-      return submitTracker.begin(ctx.tabId, url, ctx.tabURL, ctx.frameId);
+      return submitTracker.begin(ctx.tabId, url, ctx.tabURL, {
+        frameId: ctx.frameId,
+        origin: ctx.origin ?? undefined,
+      });
     }
     case "submitConfirm": {
       const url = pageURL(ctx, msg);
