@@ -118,6 +118,20 @@ function workdaySegmentIsID(seg: string): boolean {
 }
 
 /**
+ * One escaped path segment with its percent-encoded unreserved characters (RFC 3986 2.3: ALPHA,
+ * DIGIT, "-", ".", "_", "~") decoded and the hex of every escape it keeps upper-cased, so
+ * JR%2D1001 and JR-1001 are one segment to the ID check and to the key, while an encoded "/", ","
+ * or "%" stays encoded. The URL parser keeps the escapes a page used, so two routes of one posting
+ * can spell a segment differently. Mirrors internal/joburl.canonicalSegment.
+ */
+function canonicalSegment(seg: string): string {
+  return seg.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => {
+    const c = String.fromCharCode(parseInt(hex, 16));
+    return /^[A-Za-z0-9._~-]$/.test(c) ? c : `%${hex.toUpperCase()}`;
+  });
+}
+
+/**
  * One key per posting. Same as pageKey except on Workday, where one posting has several routes
  * (/site/job/Location/Title_ID, /en-US/site/job/..., /en-US/site/details/Title_ID from a search,
  * and its /apply/... pages, whose location may be encoded differently): they fold to
@@ -134,7 +148,7 @@ export function postingKey(raw: unknown): string | null {
   const u = new URL(page);
   const shared = isWorkdaySharedHost(u.hostname);
   if (!shared && !WORKDAY_HOST.test(u.hostname)) return page;
-  let segs = u.pathname.split("/").filter(Boolean);
+  let segs = u.pathname.split("/").filter(Boolean).map(canonicalSegment);
   if (segs.length > 0 && WORKDAY_LOCALE.test(segs[0]!)) segs.shift();
   // On the shared host the site is recruiting/{tenant}/{site}; elsewhere it is the first segment.
   let site: string | undefined;

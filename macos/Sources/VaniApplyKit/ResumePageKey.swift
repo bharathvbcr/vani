@@ -120,6 +120,48 @@ public enum ResumePageKey {
         return true
     }
 
+    /// One escaped path segment with its percent-encoded unreserved characters (RFC 3986
+    /// 2.3: ALPHA, DIGIT, "-", ".", "_", "~") decoded and the hex of every escape it keeps
+    /// upper-cased, so JR%2D1001 and JR-1001 are one segment to the ID check and to the
+    /// key, while an encoded "/", "," or "%" stays encoded. Mirrors
+    /// internal/joburl.canonicalSegment and applied.ts canonicalSegment.
+    static func canonicalSegment(_ seg: String) -> String {
+        let bytes = Array(seg.utf8)
+        guard bytes.contains(37) else { return seg }
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 37, i + 2 < bytes.count, let hi = hexValue(bytes[i + 1]), let lo = hexValue(bytes[i + 2]) {
+                let c = hi << 4 | lo
+                if unreserved(c) {
+                    out.append(c)
+                } else {
+                    out.append(37)
+                    out.append(contentsOf: String(format: "%02X", c).utf8)
+                }
+                i += 3
+                continue
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func hexValue(_ b: UInt8) -> UInt8? {
+        switch b {
+        case 48...57: return b - 48
+        case 65...70: return b - 55
+        case 97...102: return b - 87
+        default: return nil
+        }
+    }
+
+    private static func unreserved(_ c: UInt8) -> Bool {
+        (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126
+    }
+
     /// One key per posting. The pageKey string itself when the page is not a Workday
     /// posting, so a caller can compare it without a second serialisation.
     public static func postingKey(_ raw: String) -> String? {
@@ -127,7 +169,7 @@ public enum ResumePageKey {
         guard let parts = split(page) else { return page }
         let shared = matches(parts.host, sharedHost)
         guard shared || parts.host.hasSuffix(".myworkdayjobs.com") else { return page }
-        var segs = normalizePath(parts.path).split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        var segs = normalizePath(parts.path).split(separator: "/", omittingEmptySubsequences: true).map { canonicalSegment(String($0)) }
         if let first = segs.first, matches(first, localeValue) { segs.removeFirst() }
         let site: String
         if shared {
